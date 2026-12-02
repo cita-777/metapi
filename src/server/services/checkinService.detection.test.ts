@@ -271,14 +271,23 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(await stored(site.id)).toBeNull();
     expect(notify).not.toHaveBeenCalled();
   });
-  it.each(['auto', proId])('does not recover or re-detect a %s preset mismatch', async (setting) => {
+  it.each(['auto', proId])('does not claim on a %s mismatch without a replacement match', async (setting) => {
     const { site, account } = await seed(setting);
     await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
       state: 'matched', presetId: proId, accountId: account.id, detectedAt: new Date().toISOString(),
     }) }).where(eq(database.schema.sites.id, site.id)).run();
-    expect((await checkinAccount(account.id)).status).toBe('failed');
-    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', `/panel${paths[2]}`]]);
-    expect(await stored(site.id)).toMatchObject({ state: 'matched' });
+    const result = await checkinAccount(account.id);
+    if (setting === 'auto') {
+      expect(result.status).toBe('skipped');
+      expect(requests.map(({ method, path }) => [method, path])).toEqual([
+        ['GET', `/panel${paths[2]}`], ...paths.map((path) => ['GET', `/panel${path}`]),
+      ]);
+      expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+    } else {
+      expect(result).toMatchObject({ status: 'failed', reason: 'preset_mismatch' });
+      expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', `/panel${paths[2]}`]]);
+      expect(await stored(site.id)).toMatchObject({ state: 'matched' });
+    }
   });
   it('rejects absent, invalid, disabled and unsupported sites without probing', async () => {
     expect((await detect(999999)).statusCode).toBe(404);

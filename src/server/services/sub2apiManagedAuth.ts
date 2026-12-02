@@ -142,6 +142,8 @@ export async function refreshSub2ApiManagedSession(params: {
   try {
     const response = await fetch(endpoint, withSiteRecordProxyRequestInit(params.site, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
       headers,
       body: JSON.stringify({ refresh_token: refreshToken }),
     }, resolveProxyUrlFromExtraConfig(params.currentExtraConfig)));

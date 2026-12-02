@@ -1,12 +1,17 @@
 import { checkinMessages, findCheckinPreset, type CheckinPresetSummary, type CheckinRunResult } from './catalogue.js';
 import { normalizeSessionToken, parseSiteUrl, requestPreset, type PresetRequestInput } from './transport.js';
 
-export type RunPresetCheckinInput = PresetRequestInput & { presetId: string; platform: string };
+export type RunPresetCheckinInput = PresetRequestInput & {
+  presetId: string;
+  platform: string;
+  refreshSession?: () => Promise<string | null>;
+};
 export type VerificationState = 'verified' | 'unverified' | 'not_applicable';
 export type PresetExecution = CheckinRunResult & {
   rewardKind?: CheckinPresetSummary['rewardKind'];
   verificationState?: VerificationState;
   refreshedBalance?: number;
+  failureCode?: 'preset_mismatch';
 };
 
 /** Read only the balance field from the site session's management endpoint. */
@@ -31,31 +36,56 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
   const siteUrl = parseSiteUrl(input.site.url);
   if (!siteUrl) return { kind: 'failed', message: '签到站点地址无效' };
 
-  const token = normalizeSessionToken(input.accessToken);
+  let token = normalizeSessionToken(input.accessToken);
   if (!token) {
     return { kind: 'failed', message: '缺少有效的签到访问令牌' };
   }
 
+  const metadata = { rewardKind: preset.rewardKind };
+  let refreshed = false;
+  const refresh = async () => {
+    if (refreshed || !input.refreshSession) return false;
+    refreshed = true;
+    const updated = normalizeSessionToken(await input.refreshSession());
+    if (!updated) return false;
+    token = updated;
+    return true;
+  };
+  const readStatus = () => requestPreset(input, siteUrl, token!, 'GET', preset.statusPath);
   try {
-    const status = preset.matchStatus(await requestPreset(input, siteUrl, token, 'GET', preset.statusPath));
-    if (!status) return { kind: 'failed', message: '签到状态响应与预设不匹配' };
+    let reply = await readStatus();
+    if (reply.status === 401 && await refresh()) reply = await readStatus();
+    if (reply.refusal) return { ...metadata, kind: 'failed', message: '签到状态查询失败' };
+    const status = preset.matchStatus(reply);
+    if (!status) return { ...metadata, kind: 'failed', failureCode: 'preset_mismatch', message: '签到状态响应与预设不匹配' };
     if (status.kind === 'claimed') {
-      return { kind: 'already_claimed', message: checkinMessages.already_claimed };
+      return { ...metadata, kind: 'already_claimed', message: checkinMessages.already_claimed };
     }
     if (status.kind !== 'claimable') {
-      return { kind: status.kind, message: checkinMessages[status.kind] };
+      return { ...metadata, kind: status.kind, message: checkinMessages[status.kind] };
     }
     if (preset.automationMode === 'recognize_only') {
-      return { kind: 'manual_verification_required', message: checkinMessages.manual_verification_required };
+      return { ...metadata, kind: 'manual_verification_required', message: checkinMessages.manual_verification_required };
     }
     const baseline = preset.rewardKind === 'balance' ? status.balance ?? await readBalance(input, siteUrl, token) : undefined;
-    const claim = await requestPreset(input, siteUrl, token, 'POST', preset.claimPath);
+    // A submitted claim consumes the only POST even if its response is lost or rejected.
+    const claim = await requestPreset(input, siteUrl, token!, 'POST', preset.claimPath).catch(() => null);
+    if (!claim || claim.status === 401 || (claim.body === null && (claim.refusal === 'temporary_failure'
+      || (claim.status >= 200 && claim.status < 300 && !claim.refusal)))) {
+      if (claim?.status === 401) await refresh();
+      const resolved = await readStatus();
+      if (!resolved.refusal && preset.matchStatus(resolved)?.kind === 'claimed') {
+        return { ...metadata, kind: 'already_claimed', message: checkinMessages.already_claimed };
+      }
+      return { ...metadata, kind: 'failed', message: '签到结果未能确认，未重复提交' };
+    }
+    if (claim.refusal) return { ...metadata, kind: 'failed', message: '签到请求失败' };
     const outcome = preset.interpretClaim(claim);
     if (outcome.kind !== 'claimed') return { ...outcome, rewardKind: preset.rewardKind };
     if (preset.rewardKind !== 'balance') {
       return { ...outcome, rewardKind: preset.rewardKind, verificationState: 'not_applicable' };
     }
-    const refreshedBalance = await readBalance(input, siteUrl, token);
+    const refreshedBalance = await readBalance(input, siteUrl, token!);
     const verificationState = baseline !== undefined && refreshedBalance !== undefined && refreshedBalance > baseline
       ? 'verified' : outcome.reward > 0 ? 'unverified' : 'not_applicable';
     return { ...outcome, rewardKind: preset.rewardKind, verificationState, refreshedBalance };

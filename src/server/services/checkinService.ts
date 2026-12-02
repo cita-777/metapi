@@ -4,6 +4,7 @@ import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
 import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
+import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
@@ -12,6 +13,7 @@ import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getAutoReloginConfig,
+  getSub2ApiAuthFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -302,10 +304,41 @@ async function resolvePresetOutcome(
       }
     }
     attemptedPreset = !pending;
-    execution = pending ?? await runPresetCheckin({
-      presetId: setting, platform, site, accessToken: account.accessToken,
+    let accessToken = account.accessToken;
+    let refreshAttempted = false;
+    const run = () => runPresetCheckin({
+      presetId: setting, platform, site, accessToken,
       accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
+      refreshSession: async () => {
+        if (refreshAttempted || !getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken) return null;
+        refreshAttempted = true;
+        try {
+          const refreshed = await refreshSub2ApiManagedSessionSingleflight({
+            account, site, currentAccessToken: accessToken, currentExtraConfig: account.extraConfig,
+          });
+          accessToken = refreshed.accessToken;
+          return accessToken;
+        } catch { return null; }
+      },
     });
+    execution = pending ?? await run();
+    // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
+    if ('failureCode' in execution && execution.failureCode === 'preset_mismatch' && site.checkinPreset === 'auto') {
+      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id });
+      const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
+      if (latest && latest.url === site.url && latest.platform === site.platform
+        && latest.checkinPreset === 'auto' && latest.status !== 'disabled' && redetected.success) {
+        if (redetected.detection.state === 'matched' && redetected.detection.presetId !== setting) {
+          setting = redetected.detection.presetId;
+          execution = await run();
+        } else if (redetected.detection.state !== 'matched') {
+          const state = redetected.detection.state;
+          detectionBlocked = state === 'blocked';
+          attemptedPreset = false;
+          execution = { kind: detectionBlocked ? 'failed' : 'preset_pending', message: checkinDetectionLabels[state] };
+        }
+      }
+    }
   }
 
   const { kind, message } = execution;
@@ -318,7 +351,7 @@ async function resolvePresetOutcome(
     return {
       kind,
       status: 'failed',
-      result: { success: false, message },
+      result: { success: false, message, ...('failureCode' in execution && execution.failureCode ? { reason: execution.failureCode } : {}) },
       logMessage: message,
       health: { state: 'unhealthy', reason: message },
       cloudflare: false,

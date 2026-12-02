@@ -79,6 +79,9 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       if (request.method === 'GET' && request.url === statusPath) statusReply(response);
       else if (request.method === 'POST' && request.url === claimPath) claimReply(response);
       else if (request.method === 'GET' && request.url === balancePath) json(response, { balance: freshBalance });
+      else if (request.method === 'POST' && request.url === `${prefix}/api/v1/auth/refresh`) {
+        json(response, { access_token: 'renewed-session', refresh_token: 'renewed-refresh', expires_in: 3600 });
+      }
       else response.writeHead(404).end();
     });
   });
@@ -153,6 +156,33 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(JSON.stringify({ result, log, updated })).not.toContain('fixture@example.invalid');
     expect(updated.lastCheckinAt).toEqual(expect.any(String));
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a managed session once after a status 401 and sends one claim with the new token', async () => {
+    let probes = 0;
+    statusReply = (response) => {
+      if (++probes === 1) envelope(response, 401, { code: 401 });
+      else json(response, baseStatus);
+    };
+    const { result } = await runCheckin(presetId, JSON.stringify({ sub2apiAuth: { refreshToken: 'fixture-refresh' } }));
+    expect(result.status).toBe('success');
+    expect(requests.map(({ method, path, auth }) => [method, path, auth])).toEqual([
+      ['GET', statusPath, 'Bearer fixture-session'],
+      ['POST', `${prefix}/api/v1/auth/refresh`, 'Bearer fixture-session'],
+      ['GET', statusPath, 'Bearer renewed-session'],
+      ['POST', claimPath, 'Bearer renewed-session'],
+      ['GET', balancePath, 'Bearer renewed-session'],
+    ]);
+  });
+
+  it('rechecks status after the claim response is lost without sending a second POST', async () => {
+    let claimed = false;
+    statusReply = (response) => json(response, { ...baseStatus, checked_in_today: claimed });
+    claimReply = (response) => { claimed = true; response.destroy(); };
+    const { result, log } = await runCheckin();
+    expect(result.status).toBe('success');
+    expect(log.reward).toBeNull();
+    expect(checkinRequests().map(({ method }) => method)).toEqual(['GET', 'POST', 'GET']);
   });
 
   it('flags a positive reward when the fresh balance did not rise', async () => {
@@ -357,7 +387,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       if (step === 'status') statusReply = oversized;
       else claimReply = oversized;
       const { result, log } = await runCheckin(fixture.id);
-      expectRequests(step !== 'status');
+      expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual(step === 'status'
+        ? [['GET', statusPath]] : [['GET', statusPath], ['POST', claimPath], ['GET', statusPath]]);
       expect(result).toMatchObject({ success: false, status: 'failed' });
       expect(log).toMatchObject({ status: 'failed', reward: null });
     });
