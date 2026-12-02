@@ -150,6 +150,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
     "name": "My New API",
     "url": "https://api.example.com",
     "platform": "new-api",
+    "checkinPreset": "auto",
     "status": "active",
     "useSystemProxy": false,
     "totalBalance": 42.5,
@@ -157,6 +158,16 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
   }
 ]
 ```
+
+`GET /api/sites/:id` 返回单个站点的配置，包括 `checkinPreset` 和 `apiEndpoints`；不存在时返回 `404`。
+
+### 签到预设
+
+`GET /api/sites/checkin-presets` 返回预设数组。每项包含 `id`、`label`、`platform`、`automationMode` 和 `rewardKind`。
+
+创建或通过 `PUT /api/sites/:id` 更新站点时，可将 `checkinPreset` 设为 `auto`、`none`，或当前平台支持的预设 ID（如 Sub2API 的 `sub2api-qingxiang-streak`）。`auto` 是默认值，目前暂不执行检测；`none` 不执行预设签到。选中具体预设时，签到使用主站点 URL 的原有路径前缀，而不是 `apiEndpoints`。
+
+更新时省略 `checkinPreset` 会保留原值；切换到不兼容的平台时，需在同一请求中明确选择 `auto`、`none` 或新平台支持的预设，否则返回 `400`。
 
 ### 2. 自动识别站点类型
 
@@ -224,6 +235,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites/detect" \
 | `useSystemProxy` | `boolean` | 否 | 是否使用全局 `SYSTEM_PROXY_URL` |
 | `customHeaders` | `string \| null` | 否 | 自定义请求头，注意这里传的是 **JSON 字符串** |
 | `externalCheckinUrl` | `string \| null` | 否 | 外部签到地址，需为 `http(s)` |
+| `checkinPreset` | `string` | 否 | `auto`（默认）、`none` 或与站点平台匹配的签到预设 ID |
 | `status` | `string` | 否 | `active` 或 `disabled` |
 | `isPinned` | `boolean` | 否 | 是否置顶 |
 | `sortOrder` | `number` | 否 | 排序值，非负整数 |

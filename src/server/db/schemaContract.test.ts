@@ -10,6 +10,11 @@ describe('schema contract generation', () => {
       notNull: true,
       primaryKey: false,
     });
+    expect(contract.tables.sites.columns.checkin_preset).toMatchObject({
+      logicalType: 'text',
+      notNull: true,
+      defaultValue: "'auto'",
+    });
     expect(contract.tables.account_tokens.columns.token_group).toBeDefined();
     expect(contract.tables.account_tokens.columns.value_status).toMatchObject({
       logicalType: 'text',

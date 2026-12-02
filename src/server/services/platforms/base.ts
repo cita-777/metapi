@@ -99,6 +99,7 @@ export interface CreateApiTokenOptions {
 
 export interface PlatformAdapter {
   readonly platformName: string;
+  readonly supportsCheckinPresets: boolean;
   detect(url: string): Promise<boolean>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
@@ -116,6 +117,7 @@ export interface PlatformAdapter {
 
 export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
+  readonly supportsCheckinPresets: boolean = false;
 
   abstract detect(url: string): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;

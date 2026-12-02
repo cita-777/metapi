@@ -1,1 +1,1 @@
-ALTER TABLE `sites` ADD COLUMN `custom_headers_override_request_headers` BOOLEAN DEFAULT false;
+ALTER TABLE `sites` ADD COLUMN `checkin_preset` VARCHAR(191) NOT NULL DEFAULT 'auto';

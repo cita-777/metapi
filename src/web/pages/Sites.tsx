@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { api } from '../api.js';
+import { api, type SiteCheckinPreset } from '../api.js';
 import { getAuthToken } from '../authSession.js';
 import { getBrand } from '../components/BrandIcon.js';
 import CenteredModal from '../components/CenteredModal.js';
@@ -58,6 +58,7 @@ type SiteRow = {
   name: string;
   url: string;
   externalCheckinUrl?: string | null;
+  checkinPreset?: string | null;
   platform?: string;
   status?: string;
   proxyUrl?: string | null;
@@ -257,6 +258,21 @@ const SITE_PLATFORM_OPTIONS = [
   { value: 'cliproxyapi', label: 'cliproxyapi', description: 'CPA接入口' },
 ];
 
+const CHECKIN_AUTOMATION_MODE_LABELS = new Map([
+  ['automatic', '自动签到'],
+  ['recognize_only', '仅识别'],
+  ['conditional', '条件自动签到'],
+]);
+
+/** Return whether the site is configured to use a concrete check-in preset. */
+function isNamedCheckinPreset(preset: string | null | undefined): boolean {
+  return !!preset && preset !== 'auto' && preset !== 'none';
+}
+
+type SiteCheckinCatalogue =
+  | { status: 'loading' | 'error' }
+  | { status: 'ready'; presets: SiteCheckinPreset[] };
+
 export default function Sites() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -286,6 +302,7 @@ export default function Sites() {
   };
   const createEmptySiteForm = (): SiteForm => hydrateSiteForm(emptySiteForm());
   const [form, setForm] = useState<SiteForm>(() => createEmptySiteForm());
+  const [checkinCatalogue, setCheckinCatalogue] = useState<SiteCheckinCatalogue>({ status: 'loading' });
   const [detecting, setDetecting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<number | null>(null);
@@ -337,7 +354,9 @@ export default function Sites() {
     () => getSiteInitializationPreset(selectedInitializationPresetId),
     [selectedInitializationPresetId],
   );
-  const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url), [form.url]);
+  const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url, {
+    preservePath: isNamedCheckinPreset(form.checkinPreset),
+  }), [form.url, form.checkinPreset]);
   const latestPrimarySiteUrlRef = useRef(form.url);
   const latestPlatformRef = useRef(form.platform);
   const latestInitializationPresetIdRef = useRef(selectedInitializationPresetId);
@@ -396,6 +415,16 @@ export default function Sites() {
   const activeEditor = editor || lastEditorRef.current;
   const isEditing = activeEditor?.mode === 'edit';
   const isAdding = editor?.mode === 'add';
+  const editedSite = editor?.mode === 'edit' ? sites.find((site) => site.id === editor.editingSiteId) : undefined;
+  const sitePlatform = form.platform.trim().toLowerCase();
+  const checkinPresets = checkinCatalogue.status === 'ready'
+    ? checkinCatalogue.presets.filter((preset) => preset.platform === sitePlatform)
+    : [];
+  const hasNamedCheckinPreset = isNamedCheckinPreset(form.checkinPreset);
+  const samePlatform = sitePlatform === editedSite?.platform?.trim().toLowerCase();
+  const supportsCheckinPresets = checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
+  const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
+    && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
   const formInputStyle = {
     width: '100%',
     padding: '10px 14px',
@@ -422,6 +451,24 @@ export default function Sites() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (!editor) return;
+    const controller = new AbortController();
+    const loadCheckinPresets = async () => {
+      setCheckinCatalogue({ status: 'loading' });
+      try {
+        const presets = await api.getSiteCheckinPresets(controller.signal);
+        if (!controller.signal.aborted) {
+          setCheckinCatalogue(Array.isArray(presets) ? { status: 'ready', presets } : { status: 'error' });
+        }
+      } catch {
+        if (!controller.signal.aborted) setCheckinCatalogue({ status: 'error' });
+      }
+    };
+    void loadCheckinPresets();
+    return () => controller.abort();
+  }, [editor]);
 
   const sortedSites = useMemo(
     () => sortItemsForDisplay(sites, sortMode, (site) => site.totalBalance || 0),
@@ -766,11 +813,20 @@ export default function Sites() {
       return;
     }
 
+    // Leave unchanged settings on the server, even if the catalogue is unavailable.
+    let checkinPreset: string | undefined;
+    if (clearsCheckinPreset) {
+      checkinPreset = 'auto';
+    } else if (supportsCheckinPresets && (editor.mode === 'add' || form.checkinPreset !== (editedSite?.checkinPreset ?? 'auto'))) {
+      checkinPreset = form.checkinPreset;
+    }
+
     const payload = {
       name: form.name.trim(),
       url: primarySiteUrlAnalysis.persistedUrl || form.url.trim(),
       externalCheckinUrl: form.externalCheckinUrl.trim(),
       platform: form.platform.trim(),
+      ...(checkinPreset !== undefined ? { checkinPreset } : {}),
       initializationPresetId: selectedInitializationPresetId,
       proxyUrl: form.proxyUrl.trim(),
       useSystemProxy: !!form.useSystemProxy,
@@ -963,7 +1019,9 @@ export default function Sites() {
       toast.error('请先输入 URL');
       return;
     }
-    const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl);
+    const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl, {
+      preservePath: isNamedCheckinPreset(form.checkinPreset),
+    });
     setDetecting(true);
     try {
       const result = await api.detectSite(requestedUrl);
@@ -1407,6 +1465,46 @@ export default function Sites() {
               style={formInputStyle}
             />
           </ResponsiveFormGrid>
+          {supportsCheckinPresets ? (
+            <div style={{ display: 'grid', gap: 6 }}>
+              <label htmlFor="site-checkin-preset" style={{ fontSize: 13, fontWeight: 600 }}>
+                签到预设
+              </label>
+              <select
+                id="site-checkin-preset"
+                aria-describedby="site-checkin-preset-help"
+                value={form.checkinPreset}
+                onChange={(e) => {
+                  const checkinPreset = e.target.value;
+                  setForm((prev) => ({ ...prev, checkinPreset }));
+                }}
+                style={{ ...formInputStyle, outline: undefined }}
+              >
+                <option value="auto">自动检测</option>
+                <option value="none">不签到</option>
+                {checkinPresets.map(({ id, label, automationMode }) => (
+                  <option key={id} value={id}>
+                    {`${label} · ${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'}`}
+                  </option>
+                ))}
+                {hasNamedCheckinPreset && !checkinPresets.some(({ id }) => id === form.checkinPreset) && (
+                  <option value={form.checkinPreset} disabled>{`${form.checkinPreset}（当前值）`}</option>
+                )}
+              </select>
+              <div id="site-checkin-preset-help" style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+                目前仅手动选择的预设会执行签到，“自动检测”暂未启用。
+                {checkinCatalogue.status !== 'ready' && (
+                  <div role="status">
+                    {checkinCatalogue.status === 'loading' ? '正在加载签到预设…' : '签到预设加载失败。重新打开表单可重试。'}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : clearsCheckinPreset ? (
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+              保存为其他平台后，将清除所选的签到预设。
+            </div>
+          ) : null}
           {activeInitializationPreset && (
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">已应用官方预设 · {activeInitializationPreset.label}</div>
@@ -1426,7 +1524,7 @@ export default function Sites() {
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">检测到常见 API 路径后缀</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                保存或自动检测时会将主站点 URL 规范化为 {primarySiteUrlAnalysis.persistedUrl}。
+                保存时会将主站点 URL 规范化为 {primarySiteUrlAnalysis.persistedUrl}。如需保留此前缀，请先选择具体的签到预设。
               </div>
             </div>
           ) : null}

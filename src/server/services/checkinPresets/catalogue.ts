@@ -1,0 +1,140 @@
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
+
+export type CheckinReply = { status: number; body: unknown };
+type NonClaimableStatus = 'claimed' | 'disabled' | 'not_eligible' | 'manual_verification_required';
+export type CheckinStatusMatch = { kind: 'claimable' | NonClaimableStatus };
+
+type CheckinRunOutcome = 'already_claimed' | Exclude<NonClaimableStatus, 'claimed'> | 'failed';
+export type CheckinRunResult =
+  | { kind: 'claimed'; message: string; reward: number; serverBalance?: number }
+  | { kind: CheckinRunOutcome; message: string; reward?: never; serverBalance?: never };
+
+export type CheckinPresetSummary = {
+  id: string;
+  label: string;
+  platform: string;
+  automationMode: 'automatic' | 'conditional' | 'recognize_only';
+  rewardKind: 'balance' | 'points' | 'welfare' | 'expiring';
+};
+
+export type CheckinPresetDefinition = CheckinPresetSummary & {
+  statusPath: `/${string}`;
+  matchStatus: (reply: CheckinReply) => CheckinStatusMatch | null;
+  evidence: string;
+} & (
+  | { automationMode: 'recognize_only'; claimPath?: never; interpretClaim?: never }
+  | {
+    automationMode: 'automatic' | 'conditional';
+    claimPath: `/${string}`;
+    interpretClaim: (reply: CheckinReply) => CheckinRunResult;
+  }
+);
+
+export const checkinMessages = {
+  claimed: '签到成功',
+  already_claimed: '今日已签到',
+  disabled: '站点未开启签到',
+  not_eligible: '当前不符合签到条件',
+  manual_verification_required: '签到需要人工验证',
+  claimMismatch: '签到响应与预设不匹配',
+} as const;
+
+/** Check whether the reply can contain a successful application response. */
+export function isCheckinHttpSuccess(status: number): boolean {
+  return Number.isInteger(status) && status >= 200 && status < 300;
+}
+
+/** Narrow a JSON value to a non-array object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Unwrap a successful Sub2API response. */
+function successData(reply: CheckinReply): Record<string, unknown> | null {
+  if (!isCheckinHttpSuccess(reply.status) || !isRecord(reply.body) || reply.body.code !== 0) {
+    return null;
+  }
+  return isRecord(reply.body.data) ? reply.body.data : null;
+}
+
+/** Validate a finite, nonnegative reward or price. */
+function isAmount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** Validate an integral count in the Qingxiang status. */
+function isCount(value: unknown): boolean {
+  return isAmount(value) && Number.isSafeInteger(value);
+}
+
+/** Recognize the Qingxiang contract using its streak and makeup fields. */
+function matchQingxiangStatus(reply: CheckinReply): CheckinStatusMatch | null {
+  const data = successData(reply);
+  // V02 baseline + public CheckInView bundle. The streak and makeup fields distinguish
+  // Qingxiang from Linxi and PR #1531 at the same route; makeup never gates a daily claim.
+  if (!data
+    || typeof data.enabled !== 'boolean'
+    || typeof data.checked_in_today !== 'boolean'
+    || !isCount(data.current_streak)
+    || !isAmount(data.today_reward)
+    || !isAmount(data.base_reward)
+    || !isAmount(data.streak_bonus_percent)
+    || typeof data.makeup_enabled !== 'boolean'
+    || !isCount(data.makeup_cards)
+    || !isAmount(data.makeup_balance_cost)
+    || !isCount(data.makeup_max_days)) {
+    return null;
+  }
+  // These optional flags are not part of the observed V02 fingerprint. If a fork
+  // adds an explicit gate, treat it only as a veto after matching the full shape.
+  const verificationFlags = ['verification_required', 'captcha_required', 'turnstile_required'];
+  const eligibilityFlags = ['eligible', 'can_checkin', 'can_check_in'];
+  if ([...verificationFlags, ...eligibilityFlags].some((key) => key in data && typeof data[key] !== 'boolean')) {
+    return null;
+  }
+  if (!data.enabled) return { kind: 'disabled' };
+  if (data.checked_in_today) return { kind: 'claimed' };
+  if (eligibilityFlags.some((key) => data[key] === false)) return { kind: 'not_eligible' };
+  if (verificationFlags.some((key) => data[key] === true)) return { kind: 'manual_verification_required' };
+  return { kind: 'claimable' };
+}
+
+/** Read a Qingxiang claim receipt without recording unrelated rewards or metadata. */
+function interpretQingxiangClaim(reply: CheckinReply): CheckinRunResult {
+  const data = successData(reply);
+  if (data?.already_checked_in === true) {
+    return { kind: 'already_claimed', message: checkinMessages.already_claimed };
+  }
+  if (!data
+    || ('already_checked_in' in data && data.already_checked_in !== false)
+    || !isAmount(data.reward_amount)) {
+    return { kind: 'failed', message: checkinMessages.claimMismatch };
+  }
+  return {
+    kind: 'claimed',
+    message: checkinMessages.claimed,
+    reward: data.reward_amount,
+    ...(isAmount(data.balance_after) ? { serverBalance: data.balance_after } : {}),
+  };
+}
+
+export const checkinPresets: readonly CheckinPresetDefinition[] = [
+  {
+    id: 'sub2api-qingxiang-streak',
+    label: '轻享 AI（连续签到）',
+    platform: 'sub2api',
+    evidence: 'Qingxiang 0.2.21 status and claim replies; CheckInView frontend contract.',
+    automationMode: 'automatic',
+    rewardKind: 'balance',
+    statusPath: '/api/v1/check-in/status',
+    matchStatus: matchQingxiangStatus,
+    claimPath: '/api/v1/check-in',
+    interpretClaim: interpretQingxiangClaim,
+  },
+];
+
+/** Find a catalogue entry, optionally requiring a compatible platform. */
+export function findCheckinPreset(id: unknown, platform?: string): CheckinPresetDefinition | undefined {
+  const family = platform === undefined ? undefined : normalizePlatformAlias(platform);
+  return checkinPresets.find((preset) => preset.id === id && (family === undefined || preset.platform === family));
+}

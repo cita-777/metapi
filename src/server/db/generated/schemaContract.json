@@ -2125,6 +2125,12 @@
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
+        },
+        "checkin_preset": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'auto'",
+          "primaryKey": false
         }
       }
     },

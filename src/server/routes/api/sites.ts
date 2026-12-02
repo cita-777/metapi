@@ -19,6 +19,7 @@ import { getSiteInitializationPreset } from '../../../shared/siteInitializationP
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { probeSiteModels } from '../../services/modelService.js';
+import { isCheckinPresetSetting, listCheckinPresets, validateCheckinPresetEdit } from '../../services/checkinPresets/index.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
@@ -109,15 +110,14 @@ type ErrorLike = {
   cause?: unknown;
 };
 
-function normalizeCanonicalSiteUrl(value: string): string {
-  return analyzePrimarySiteUrl(value).persistedUrl;
-}
-
 function normalizeSitePlatform(value: string | undefined): string | null {
   if (value === undefined) return null;
   const normalized = value.trim().toLowerCase();
   return normalized || null;
 }
+
+const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
+const incompatibleCheckinPreset = 'checkinPreset does not match the selected platform.';
 
 type SiteApiEndpointInputRow = {
   url: string;
@@ -471,6 +471,20 @@ export async function sitesRoutes(app: FastifyInstance) {
     }));
   });
 
+  app.get('/api/sites/checkin-presets', async () => listCheckinPresets());
+
+  app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid site id' });
+    }
+    const site = await loadSiteWithApiEndpoints(id);
+    if (!site) {
+      return reply.code(404).send({ error: 'Site not found' });
+    }
+    return site;
+  });
+
   // Add a site
   app.post<{ Body: unknown }>('/api/sites', async (request, reply) => {
     const parsedBody = parseSiteCreatePayload(request.body);
@@ -488,6 +502,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       customHeaders,
       customHeadersOverrideRequestHeaders,
       externalCheckinUrl,
+      checkinPreset,
       status,
       isPinned,
       sortOrder,
@@ -552,11 +567,13 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
     }
 
+    if (checkinPreset !== undefined && !isCheckinPresetSetting(checkinPreset)) {
+      return reply.code(400).send({ error: invalidCheckinPreset });
+    }
     const existingSites = await db.select().from(schema.sites).all() as SiteSelectRow[];
     const maxSortOrder = existingSites.reduce((max, site) => Math.max(max, site.sortOrder || 0), -1);
     const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url);
-    const canonicalUrl = analyzedPrimarySiteUrl.persistedUrl;
-    const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
+    const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl;
     const canonicalPlatform = normalizeSitePlatform(platform);
     let detectedPlatform = canonicalPlatform;
     let responseInitializationPresetId: string | null = explicitInitializationPreset?.id || null;
@@ -575,6 +592,12 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!detectedPlatform) {
       return { error: 'Could not detect platform. Please specify manually.' };
     }
+    if (checkinPreset !== undefined && !isCheckinPresetSetting(checkinPreset, detectedPlatform)) {
+      return reply.code(400).send({ error: incompatibleCheckinPreset });
+    }
+    const canonicalUrl = checkinPreset && checkinPreset !== 'auto' && checkinPreset !== 'none'
+      ? analyzedPrimarySiteUrl.canonicalUrl
+      : analyzedPrimarySiteUrl.persistedUrl;
     const conflictingSite = findExistingSiteBinding(existingSites, detectedPlatform, canonicalUrl);
     if (conflictingSite) {
       return sendSiteBindingConflict(reply, detectedPlatform, canonicalUrl);
@@ -592,6 +615,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           customHeaders: normalizedCustomHeaders.customHeaders,
           customHeadersOverrideRequestHeaders: normalizedCustomHeadersOverrideRequestHeaders ?? false,
           externalCheckinUrl: normalizedExternalCheckinUrl.url,
+          checkinPreset,
           status: normalizedStatus ?? 'active',
           isPinned: normalizedPinned ?? false,
           sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
@@ -703,13 +727,21 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const canonicalPlatform = normalizeSitePlatform(body.platform);
-    const nextUrl = body.url !== undefined ? normalizeCanonicalSiteUrl(body.url) : existingSite.url;
     const nextPlatform = body.platform !== undefined
       ? canonicalPlatform
       : existingSite.platform;
-    if (body.platform !== undefined && !nextPlatform) {
+    if (nextPlatform === null) {
       return reply.code(400).send({ error: 'Invalid platform. Expected non-empty string.' });
     }
+    const presetError = validateCheckinPresetEdit(body.checkinPreset, nextPlatform, existingSite);
+    if (presetError) {
+      return reply.code(400).send({ error: presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset });
+    }
+    if (body.checkinPreset !== undefined) updates.checkinPreset = body.checkinPreset;
+    const nextPreset = body.checkinPreset ?? existingSite.checkinPreset;
+    const nextUrl = body.url === undefined ? existingSite.url : analyzePrimarySiteUrl(body.url, {
+      preservePath: !!nextPreset && nextPreset !== 'auto' && nextPreset !== 'none',
+    }).persistedUrl;
     const siteIdentityChanged = nextUrl !== existingSite.url || nextPlatform !== existingSite.platform;
     if (siteIdentityChanged) {
       const siteRows = await db.select({

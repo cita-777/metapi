@@ -6,6 +6,7 @@ import { upsertSetting } from '../db/upsertSetting.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
+import { isCheckinPresetSetting } from './checkinPresets/index.js';
 
 const BACKUP_VERSION = '2.1';
 
@@ -751,6 +752,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       name: asString(input.name) || normalizedUrl,
       url: normalizedUrl,
       externalCheckinUrl: null,
+      checkinPreset: 'auto',
       platform: input.platform,
       proxyUrl: null,
       useSystemProxy: false,
@@ -1000,6 +1002,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
         name: siteName,
         url: siteUrl,
         externalCheckinUrl: null,
+        checkinPreset: 'auto',
         platform,
         proxyUrl: null,
         useSystemProxy: false,
@@ -1551,6 +1554,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         name: row.name,
         url: row.url,
         externalCheckinUrl: row.externalCheckinUrl ?? null,
+        checkinPreset: isCheckinPresetSetting(row.checkinPreset, row.platform) ? row.checkinPreset : 'auto',
         platform: row.platform,
         proxyUrl: row.proxyUrl ?? null,
         useSystemProxy: row.useSystemProxy ?? false,

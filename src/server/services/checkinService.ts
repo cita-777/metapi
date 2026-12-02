@@ -1,6 +1,7 @@
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
+import { runPresetCheckin } from './checkinPresets/index.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
@@ -9,6 +10,7 @@ import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getAutoReloginConfig,
+  getCredentialModeFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -28,11 +30,13 @@ type CheckinOutcome = {
   | { kind: 'disabled'; status: 'skipped' }
   | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean }
   | {
-    kind: 'claimed' | 'already_claimed' | 'unsupported' | 'manual_verification_required';
+    kind: 'claimed' | 'already_claimed' | 'unsupported' | 'manual_verification_required'
+      | 'preset_disabled' | 'not_eligible' | 'preset_pending';
     status: 'success' | 'skipped';
     refreshBalance: boolean;
     advanceLastCheckinAt: boolean;
     inferReward: boolean;
+    updateLegacyAccount: boolean;
   }
 );
 
@@ -139,6 +143,7 @@ function classifyLegacyCheckin(
     refreshBalance: result.success || alreadyClaimed,
     advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
     inferReward: directClaim,
+    updateLegacyAccount: true,
   };
 }
 
@@ -261,6 +266,55 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
   return result;
 }
 
+/** Resolve the site's explicit setting and map the preset result without legacy text heuristics. */
+async function resolvePresetOutcome(
+  account: CheckinAccountRecord,
+  site: CheckinSiteRecord,
+  platform: string,
+  scheduleMode?: 'cron' | 'interval',
+): Promise<CheckinOutcome> {
+  // Auto is a saved choice, not permission to try a claim before detection ships.
+  const setting = site.checkinPreset ?? 'auto';
+  const execution = setting === 'auto'
+    ? { kind: 'preset_pending' as const, message: '尚未选择签到预设' }
+    : getCredentialModeFromExtraConfig(account.extraConfig) === 'apikey' || !account.accessToken.trim()
+      ? { kind: 'not_eligible' as const, message: '签到需要会话凭据' }
+      : await runPresetCheckin({
+        presetId: setting,
+        platform,
+        site,
+        accessToken: account.accessToken,
+        accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
+      });
+
+  const { kind, message } = execution;
+  if (kind === 'failed') {
+    return {
+      kind,
+      status: 'failed',
+      result: { success: false, message },
+      logMessage: message,
+      health: { state: 'unhealthy', reason: message },
+      cloudflare: false,
+      tokenExpired: false,
+    };
+  }
+
+  const success = kind === 'claimed' || kind === 'already_claimed';
+  return {
+    kind: kind === 'disabled' ? 'preset_disabled' : kind,
+    status: success ? 'success' : 'skipped',
+    result: { success: true, message, ...(execution.kind === 'claimed' ? { reward: String(execution.reward) } : {}) },
+    logMessage: message,
+    health: { state: success ? 'healthy' : 'degraded', reason: message },
+    // Balance verification is a separate step; never infer a preset's reward from legacy text.
+    refreshBalance: false,
+    advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && scheduleMode !== 'interval'),
+    inferReward: false,
+    updateLegacyAccount: false,
+  };
+}
+
 export async function checkinAccount(accountId: number, options?: { skipEvent?: boolean; scheduleMode?: 'cron' | 'interval' }) {
   const rows = await db
     .select()
@@ -279,8 +333,9 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     const adapter = getAdapter(site.platform);
     if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
 
-    const result = await runLegacyCheckin(account, site, adapter);
-    outcome = classifyLegacyCheckin(result, options?.scheduleMode);
+    outcome = adapter.supportsCheckinPresets && site.checkinPreset !== 'none'
+      ? await resolvePresetOutcome(account, site, adapter.platformName, options?.scheduleMode)
+      : classifyLegacyCheckin(await runLegacyCheckin(account, site, adapter), options?.scheduleMode);
   }
 
   const { result, logMessage, status } = outcome;
@@ -296,19 +351,20 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     if (outcome.advanceLastCheckinAt) {
       updates.lastCheckinAt = new Date().toISOString();
     }
-    // If re-login reported the authoritative id, the current config already
-    // carries it. Only persist a guess when that config is still missing an id.
-    if (!getPlatformUserIdFromExtraConfig(account.extraConfig)) {
-      const guessedPlatformUserId = guessPlatformUserIdFromUsername(account.username);
-      if (guessedPlatformUserId) {
-        updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
-          platformUserId: guessedPlatformUserId,
-        });
+    if (outcome.updateLegacyAccount) {
+      // A re-login may already have persisted the authoritative id.
+      if (!getPlatformUserIdFromExtraConfig(account.extraConfig)) {
+        const guessedPlatformUserId = guessPlatformUserIdFromUsername(account.username);
+        if (guessedPlatformUserId) {
+          updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+            platformUserId: guessedPlatformUserId,
+          });
+        }
       }
-    }
-    if (account.status === 'expired') {
-      updates.status = 'active';
-      updates.updatedAt = new Date().toISOString();
+      if (account.status === 'expired') {
+        updates.status = 'active';
+        updates.updatedAt = new Date().toISOString();
+      }
     }
 
     if (Object.keys(updates).length > 0) {
