@@ -14,7 +14,8 @@ vi.mock('./checkinPresets/catalogue.js', async (original) => {
   return { ...actual, checkinPresets: [...actual.checkinPresets] };
 });
 
-const paths = ['/api/v1/check-in/status', '/api/checkin/status', '/api/v1/redeem/checkin/status'];
+const paths = ['/api/v1/check-in/status', '/api/checkin/status', '/api/v1/redeem/checkin/status',
+  '/api/v1/user/checkin', '/api/v1/user/check-in/status', '/api/v1/checkin/status', '/api/v1/user/daily-checkin'];
 const proId = 'sub2api-pro-redeem';
 const proStatus = { code: 0, data: { enabled: true, checked_in_today: false, reward_min: 1, reward_max: 3 } };
 function json(res: ServerResponse, body: unknown, status = 200) {
@@ -56,7 +57,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => json(res, { menu: [{ url: '/lottery' }], private: 'do-not-store' });
   });
   afterEach(async () => {
-    (catalogue.checkinPresets as unknown[]).splice(3);
+    const entries = catalogue.checkinPresets as { id: string }[];
+    const fixture = entries.findIndex(({ id }) => id === 'fixture-overlap');
+    if (fixture !== -1) entries.splice(fixture, 1);
     await database.db.delete(database.schema.sites).run();
   });
   afterAll(async () => {
@@ -155,6 +158,15 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => json(res, {}, 401);
     await detect(site.id);
     expect(notify).toHaveBeenCalledTimes(2);
+  });
+  it('disambiguates the shared user/checkin route by its DomenLee payload', async () => {
+    reply = (res, path) => path === '/panel/api/v1/user/checkin'
+      ? json(res, { code: 0, data: { config: { enabled: true }, checked_today: false, today_reward: 0,
+        total_reward: 0, recent_checkins: [], server_date: '2026-12-03', server_timezone: 'Asia/Shanghai' } })
+      : res.writeHead(404).end();
+    const { site } = await seed();
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'matched', presetId: 'sub2api-domen-user' });
+    expectProbes();
   });
   it('returns detection objects in list/detail and never replaces a hand-picked preset', async () => {
     const { site } = await seed('sub2api-qingxiang-streak');

@@ -1,4 +1,5 @@
 import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
+import { buildForkPresets } from './forkPresets.js';
 
 export type CheckinReply = { status: number; body: unknown };
 type NonClaimableStatus = 'claimed' | 'disabled' | 'not_eligible' | 'manual_verification_required';
@@ -240,6 +241,9 @@ export const checkinPresets: readonly CheckinPresetDefinition[] = [
     claimPath: '/api/v1/redeem/checkin',
     interpretClaim: interpretProClaim,
   },
+  ...buildForkPresets({
+    successData, conflictBody, isRecord, isAmount, isCount, isTimestamp, matchStatusGates, messages: checkinMessages,
+  }),
 ];
 
 /** Find a catalogue entry, optionally requiring a compatible platform. */
