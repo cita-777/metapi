@@ -302,6 +302,32 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       expect(await stored(site.id)).toMatchObject({ state: 'matched' });
     }
   });
+  it('replaces a stale automatic preset and claims only through the new match', async () => {
+    const { site, account } = await seed();
+    await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
+      state: 'matched', presetId: proId, accountId: account.id, detectedAt: new Date().toISOString(),
+    }) }).where(eq(database.schema.sites.id, site.id)).run();
+    const replacementId = 'sub2api-tokenstation-activity';
+    reply = (res, path, method) => {
+      if (path === '/panel/api/v1/user/check-in/status' && method === 'GET') {
+        json(res, { code: 0, data: {
+          state: 'active', active: true, claimed_today: false, reward_amount: 1.5,
+          start_at: '2026-11-28T00:00:00+08:00', end_at: '2026-12-06T00:00:00+08:00',
+          check_in_date: '2026-12-01', next_reset_at: '2026-12-02T00:00:00+08:00',
+        } });
+      } else if (path === '/panel/api/v1/user/check-in/claim' && method === 'POST') {
+        json(res, { code: 0, data: {
+          reward_amount: 1.5, balance_after: 3, check_in_date: '2026-12-01', claimed_at: '2026-12-01T12:00:00+08:00',
+        } });
+      } else res.writeHead(404).end();
+    };
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '1.5' });
+    expect(await stored(site.id)).toMatchObject({ state: 'matched', presetId: replacementId });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([
+      ['GET', `/panel${paths[2]}`], ...paths.map((path) => ['GET', `/panel${path}`]),
+      ['GET', '/panel/api/v1/user/check-in/status'], ['POST', '/panel/api/v1/user/check-in/claim'],
+    ]);
+  });
   it('rejects absent, invalid, disabled and unsupported sites without probing', async () => {
     expect((await detect(999999)).statusCode).toBe(404);
     expect((await app.inject({ method: 'POST', url: '/api/sites/no/checkin-detect' })).statusCode).toBe(400);

@@ -6,6 +6,7 @@ import {
   resolveProxyUrlFromExtraConfig,
 } from './accountExtraConfig.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { normalizeSessionToken, parseSiteUrl, protectSessionHeaders } from './checkinPresets/transport.js';
 
 export const SUB2API_MANAGED_REFRESH_LEAD_MS = 120 * 1000;
 
@@ -126,27 +127,24 @@ export async function refreshSub2ApiManagedSession(params: {
   const refreshToken = managedAuth?.refreshToken || '';
   if (!refreshToken) throw new Error('sub2api managed refresh token missing');
 
-  const endpoint = `${params.site.url.replace(/\/+$/, '')}/api/v1/auth/refresh`;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const authHeaderToken = normalizeNonEmptyString(params.currentAccessToken);
-  if (authHeaderToken) {
-    headers.Authorization = `Bearer ${authHeaderToken}`;
-  }
-
-  const { fetch } = await import('undici');
+  const siteUrl = parseSiteUrl(params.site.url);
+  if (!siteUrl) throw new Error('Invalid Sub2API site URL');
+  siteUrl.pathname = `${siteUrl.pathname.replace(/\/+$/, '')}/api/v1/auth/refresh`;
+  const { fetch, Headers } = await import('undici');
   let status = 0;
   let rawText = '';
   let payload: unknown = null;
   try {
-    const response = await fetch(endpoint, withSiteRecordProxyRequestInit(params.site, {
+    const init = withSiteRecordProxyRequestInit(params.site, {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(5_000),
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
-    }, resolveProxyUrlFromExtraConfig(params.currentExtraConfig)));
+    }, resolveProxyUrlFromExtraConfig(params.currentExtraConfig));
+    const headers = protectSessionHeaders(new Headers(init.headers), normalizeSessionToken(params.currentAccessToken));
+    headers.set('content-type', 'application/json');
+    const response = await fetch(siteUrl.toString(), { ...init, headers: Object.fromEntries(headers) });
     status = response.status;
     if (typeof response.text === 'function') {
       rawText = await response.text().catch(() => '');
@@ -159,7 +157,7 @@ export async function refreshSub2ApiManagedSession(params: {
     throw new Error(err?.message || 'sub2api token refresh request failed');
   }
 
-  const refreshed = parseSub2ApiRefreshPayload(payload);
+  const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;
   if (!refreshed) {
     throw new Error(buildSub2ApiRefreshFailureMessage({
       status,

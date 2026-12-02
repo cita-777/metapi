@@ -8,6 +8,14 @@ it('keeps the preset catalogue and matcher independent of network and integratio
   expect(importedFiles.map(({ fileName }) => fileName)).toEqual(['../../../shared/platformIdentity.js', './forkPresets.js', './manualPresets.js']);
 });
 
+it('keeps fork and manual definitions independent of network and persistence code', () => {
+  for (const file of ['forkPresets.ts', 'manualPresets.ts']) {
+    const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
+    expect(ts.preProcessFile(source).importedFiles.map(({ fileName }) => fileName)).toEqual(['./catalogue.js']);
+    expect(source).not.toMatch(/\b(?:fetch|requestPreset)\s*\(/);
+  }
+});
+
 it('keeps detection GET-only on the shared transport and persistence outside the engine', () => {
   const source = readFileSync(new URL('./detection.ts', import.meta.url), 'utf8');
   const { importedFiles } = ts.preProcessFile(source);

@@ -1,15 +1,10 @@
 import { FastifyInstance } from 'fastify';
 import { config } from '../../config.js';
-import { db, schema } from '../../db/index.js';
 import { upsertSetting } from '../../db/upsertSetting.js';
-import { eq, desc } from 'drizzle-orm';
 import { checkinAccount, checkinAll } from '../../services/checkinService.js';
 import { updateCheckinSchedule } from '../../services/checkinScheduler.js';
 import { startBackgroundTask, summarizeCheckinResults } from '../../services/backgroundTaskService.js';
-import { classifyFailureReason } from '../../services/failureReasonService.js';
-import { listCheckinPresets } from '../../services/checkinPresets/index.js';
-
-const checkinPresetLabels = new Map(listCheckinPresets().map(({ id, label }) => [id, label]));
+import { listCheckinLogs } from '../../services/checkinLogService.js';
 
 function buildCheckinAccountLabel(item: any): string {
   const username = item?.username || (item?.accountId ? `#${item.accountId}` : 'unknown');
@@ -121,28 +116,7 @@ export async function checkinRoutes(app: FastifyInstance) {
     const limit = parseInt(request.query.limit || '50', 10);
     const offset = parseInt(request.query.offset || '0', 10);
     const accountId = request.query.accountId ? parseInt(request.query.accountId, 10) : undefined;
-    const rows = await db.select().from(schema.checkinLogs)
-      .innerJoin(schema.accounts, eq(schema.checkinLogs.accountId, schema.accounts.id))
-      .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-      .where(accountId === undefined ? undefined : eq(schema.checkinLogs.accountId, accountId))
-      .orderBy(desc(schema.checkinLogs.createdAt))
-      .limit(limit)
-      .offset(offset)
-      .all();
-
-    return rows.map((row) => {
-      const { message, status, presetId } = row.checkin_logs;
-      const failureReason = classifyFailureReason({ message, status });
-      const outcomeLabel = !presetId && failureReason.code !== 'unknown_error'
-        ? failureReason.title
-        : message?.trim() || (status === 'success' ? '签到成功' : status === 'skipped' ? '签到已跳过' : '签到失败');
-      return {
-        ...row,
-        presetLabel: presetId ? (checkinPresetLabels.get(presetId) ?? presetId) : null,
-        outcomeLabel,
-        failureReason,
-      };
-    });
+    return listCheckinLogs({ accountId, limit, offset });
   });
 
   // Update check-in schedule

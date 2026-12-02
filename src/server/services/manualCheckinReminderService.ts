@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
-import { formatLocalDate, formatUtcSqlDateTime, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
+import { getLocalDayRangeUtc, formatLocalDate, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
 
 const reminderSettingKey = 'manual_checkin_last_reminder_date';
@@ -53,9 +53,7 @@ function singleLine(value: string): string {
 
 async function collectWaitingAccounts(now: Date): Promise<CheckinCandidate[]> {
   const { accounts, sites, checkinLogs } = schema;
-  const [year, month, day] = [now.getFullYear(), now.getMonth(), now.getDate()];
-  const startUtc = formatUtcSqlDateTime(new Date(year, month, day));
-  const endUtc = formatUtcSqlDateTime(new Date(year, month, day + 1));
+  const { startUtc, endUtc } = getLocalDayRangeUtc(now);
   const latestLogId = db.select({ id: checkinLogs.id })
     .from(checkinLogs)
     .where(and(eq(checkinLogs.accountId, accounts.id), gte(checkinLogs.createdAt, startUtc), lt(checkinLogs.createdAt, endUtc)))
@@ -127,6 +125,11 @@ export async function sendDailyManualCheckinReminder(now = new Date()): Promise<
     `- ${name}：${accounts.join('、')}`,
     ...(url ? [url] : []),
   ]);
-  // Retain the claim even after a dispatch error; some channels may already have delivered it.
-  await sendNotification(`人工签到提醒（${day}）`, ['以下账号需要人工签到：', ...lines].join('\n'), 'info');
+  // Keep the claim on uncertain delivery; release it only if no channel delivered.
+  const delivery = await sendNotification(`人工签到提醒（${day}）`, ['以下账号需要人工签到：', ...lines].join('\n'), 'info', { bypassThrottle: true });
+  if (delivery.succeeded === 0) {
+    await db.update(schema.settings).set({ value: null }).where(and(
+      eq(schema.settings.key, reminderSettingKey), eq(schema.settings.value, JSON.stringify(day)),
+    )).run();
+  }
 }

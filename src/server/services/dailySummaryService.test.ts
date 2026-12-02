@@ -76,6 +76,7 @@ describe('dailySummaryService', () => {
     const { endUtc } = getLocalDayRangeUtc(now);
     await db.insert(schema.checkinLogs).values([
       { createdAt, accountId: northAccount.id, status: 'success', rewardKind: 'balance', reward: '2.5', verificationState: 'verified' },
+      { createdAt, accountId: northAccount.id, status: 'success', rewardKind: 'balance', reward: '99', verificationState: 'unverified' },
       { createdAt, accountId: northAccount.id, status: 'success', rewardKind: 'points', reward: '20' },
       { createdAt, accountId: northOtherAccount.id, status: 'success', rewardKind: 'points', reward: '5' },
       { createdAt, accountId: northAccount.id, status: 'success', rewardKind: 'expiring', reward: '4' },

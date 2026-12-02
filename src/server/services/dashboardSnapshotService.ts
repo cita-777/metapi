@@ -1,7 +1,7 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import { buildModelAnalysisFromDailyUsage } from "./modelAnalysisService.js";
-import { parseCheckinRewardAmount } from "./checkinRewardParser.js";
+import { readCheckinLogReward } from "./checkinRewardParser.js";
 import {
   formatUtcSqlDateTime,
   getLocalDayRangeUtc,
@@ -188,16 +188,13 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
     const checkin = row.checkin_logs;
     if (checkin.status !== "success") continue;
     const accountId = row.accounts.id;
-    successCountByAccount[accountId] =
-      (successCountByAccount[accountId] || 0) + 1;
-    const rewardValue =
-      parseCheckinRewardAmount(checkin.reward) ||
-      parseCheckinRewardAmount(checkin.message);
+    const { amount: rewardValue, legacy, kind } = readCheckinLogReward(checkin);
+    if (kind !== "balance") continue;
+    if (legacy) successCountByAccount[accountId] = (successCountByAccount[accountId] || 0) + 1;
     if (rewardValue <= 0) continue;
     rewardByAccount[accountId] =
       (rewardByAccount[accountId] || 0) + rewardValue;
-    parsedRewardCountByAccount[accountId] =
-      (parsedRewardCountByAccount[accountId] || 0) + 1;
+    if (legacy) parsedRewardCountByAccount[accountId] = (parsedRewardCountByAccount[accountId] || 0) + 1;
   }
 
   const proxySuccess = Number(proxy24hRow?.success || 0);

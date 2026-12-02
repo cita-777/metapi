@@ -1,7 +1,7 @@
 import { and, eq, gte, lt } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { getLocalDayRangeUtc, formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { readCheckinLogReward } from './checkinRewardParser.js';
 import { estimateRewardWithTodayIncomeFallback } from './todayIncomeRewardService.js';
 import { getProxyLogBaseSelectFields } from './proxyLogStore.js';
 
@@ -85,11 +85,7 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
 
   for (const { checkin_logs: checkin, accounts: account, sites: site } of todayCheckinRows) {
     if (checkin.status !== 'success') continue;
-    const legacy = checkin.rewardKind == null && checkin.presetId == null;
-    // Presets store an explicit amount. Their messages (e.g. reset times) are not reward data.
-    const reward = parseCheckinRewardAmount(checkin.reward)
-      || (legacy ? parseCheckinRewardAmount(checkin.message) : 0);
-    const kind = legacy ? 'balance' : checkin.rewardKind;
+    const { legacy, amount: reward, kind } = readCheckinLogReward(checkin);
     if (kind === 'points' || kind === 'welfare' || kind === 'expiring') {
       addSiteReward(site, kind, reward);
     } else if (kind === 'balance') {

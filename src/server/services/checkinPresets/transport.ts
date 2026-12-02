@@ -1,4 +1,4 @@
-import { fetch, Headers, type Response } from 'undici';
+import { request, Headers, type Dispatcher } from 'undici';
 import type { SiteProxyConfigLike } from '../siteProxy.js';
 import { stripTrailingSlashes } from '../urlNormalization.js';
 import type { CheckinReply } from './catalogue.js';
@@ -36,6 +36,7 @@ export type TransportReply = CheckinReply & {
   refusal?: 'auth' | 'blocked' | 'temporary_failure';
 };
 
+/** Normalize the account session for a Bearer header. */
 export function normalizeSessionToken(value: string | null | undefined): string | null {
   const token = value?.trim().replace(/^bearer\s+/i, '');
   return token && /^[A-Za-z0-9._~+/-]+=*$/.test(token) ? token : null;
@@ -56,25 +57,22 @@ function classifyReply(status: number, text: string, body: unknown, challenge: b
 }
 
 /** Bound every response, including diagnostic HTML. Raw text never leaves the transport. */
-async function readReply(response: Response): Promise<TransportReply> {
-  const status = response.status;
+async function readReply(response: Dispatcher.ResponseData): Promise<TransportReply> {
+  const { statusCode: status, body: stream, headers } = response;
   // These routes cannot match; a redirect is never followed, even on the same origin.
   if (status === 404 || status === 405 || (status >= 300 && status < 400)) {
-    await response.body?.cancel();
+    stream.on('error', () => {});
+    stream.destroy();
     return { status, body: null };
   }
-  const challenge = response.headers.get('cf-mitigated') === 'challenge';
-  const mediaType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  const isJson = mediaType === 'application/json' || mediaType?.endsWith('+json');
-  if (!response.body) return { status, body: null, refusal: classifyReply(status, '', null, challenge) };
-  const reader = response.body.getReader();
+  const challenge = headers['cf-mitigated'] === 'challenge';
+  const mediaType = String(headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+  const isJson = mediaType === 'application/json' || mediaType.endsWith('+json');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let size = 0;
   let text = '';
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    for await (const value of stream) {
       size += value.byteLength;
       if (size > MAX_REPLY_BYTES) throw new Error('reply limit');
       text += decoder.decode(value, { stream: true });
@@ -89,11 +87,18 @@ async function readReply(response: Response): Promise<TransportReply> {
       ?? (malformedJson ? 'temporary_failure' : undefined);
     return { status, body, refusal };
   } catch {
-    await reader.cancel().catch(() => {});
+    stream.destroy();
     return { status, body: null, refusal: classifyReply(status, text, null, challenge) ?? 'temporary_failure' };
-  } finally {
-    reader.releaseLock();
   }
+}
+
+/** Preserve normal custom headers but never allow changes to routing or session identity. */
+export function protectSessionHeaders(headers: Headers, token: string | null): Headers {
+  for (const name of PROTECTED_HEADERS) headers.delete(name);
+  for (const name of Array.from(headers.keys())) if (name.startsWith('x-forwarded-')) headers.delete(name);
+  headers.delete('authorization');
+  if (token) headers.set('authorization', `Bearer ${token}`);
+  return headers;
 }
 
 /** Send one catalogue request without following redirects or changing account identity. */
@@ -114,14 +119,13 @@ export async function requestPreset(
     redirect: 'manual',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   }, input.accountProxyUrl);
-  const headers = new Headers(init.headers);
-  for (const name of PROTECTED_HEADERS) headers.delete(name);
-  for (const name of Array.from(headers.keys())) {
-    if (name.startsWith('x-forwarded-')) headers.delete(name);
-  }
-  // Site custom headers may override normal headers, but not the account identity.
-  headers.set('authorization', `Bearer ${token}`);
-  const response = await fetch(url, { ...init, headers });
+  const headers = protectSessionHeaders(new Headers(init.headers), token);
+  headers.set('accept-encoding', 'identity');
+  // Use the dispatcher request API rather than fetch's transparent replay logic.
+  const response = await request(url, {
+    method, headers: Object.fromEntries(headers), dispatcher: init.dispatcher,
+    signal: init.signal ?? undefined, idempotent: false, maxRedirections: 0,
+  });
   return readReply(response);
 }
 

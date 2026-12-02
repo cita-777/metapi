@@ -33,7 +33,7 @@ describe('daily Manual check-in reminder', () => {
     const { db, schema } = database;
     await db.delete(schema.sites).run();
     await db.delete(schema.settings).where(eq(schema.settings.key, 'manual_checkin_last_reminder_date')).run();
-    notify.mockReset();
+    notify.mockReset().mockResolvedValue({ succeeded: 1 });
   });
 
   afterAll(async () => {
@@ -121,6 +121,16 @@ describe('daily Manual check-in reminder', () => {
 
     await log(account.id, manualReason, 'skipped', tomorrow);
     await sendReminder(tomorrow);
+    await sendReminder(today);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('can retry on the same day when no notification channel delivered', async () => {
+    const site = await addSite('manual');
+    await log((await addAccount(site.id, 'waiting')).id);
+    notify.mockResolvedValueOnce({ succeeded: 0 });
+    await sendReminder(today);
+    await sendReminder(today);
     await sendReminder(today);
     expect(notify).toHaveBeenCalledTimes(2);
   });

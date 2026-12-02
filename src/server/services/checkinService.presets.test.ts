@@ -353,10 +353,12 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       ['incorrect reward types', 200, { code: 0, data: { amount: '50', reward_amount: '2.5' } }],
       ['negative reward', 200, { code: 0, data: { amount: -1, reward_amount: -1 } }],
       ['success data on HTTP failure', 500, { code: 0, data: fixture.receipt }],
-    ])('fails on %s without retrying', async (_label, httpStatus, body) => {
+    ])('fails on %s without resubmitting the claim', async (_label, httpStatus, body) => {
       claimReply = (response) => envelope(response, httpStatus, body);
       const { result, log, updated } = await runCheckin(fixture.id);
-      expectRequests();
+      expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([
+        ['GET', statusPath], ['POST', claimPath], ...(httpStatus === 200 ? [['GET', statusPath]] : []),
+      ]);
       expect(result).toMatchObject({ success: false, status: 'failed' });
       expect(log).toMatchObject({ status: 'failed', reward: null });
       expect(updated.lastCheckinAt).toBeNull();
@@ -406,6 +408,23 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     });
   });
 
+  it('does not replay a claim when the server rejects it', async () => {
+    claimReply = (response) => envelope(response, 421, { code: 421 });
+    const { result } = await runCheckin();
+    expect(result.status).toBe('failed');
+    expect(checkinRequests().map(({ method }) => method)).toEqual(['GET', 'POST']);
+  });
+
+  it('refreshes after a claim auth refusal but only retries the status read', async () => {
+    claimReply = (response) => envelope(response, 401, { code: 401 });
+    const { result } = await runCheckin(presetId, JSON.stringify({ sub2apiAuth: { refreshToken: 'fixture-refresh' } }));
+    expect(result.status).toBe('failed');
+    expect(requests.map(({ method, path, auth }) => [method, path, auth])).toEqual([
+      ['GET', statusPath, 'Bearer fixture-session'], ['POST', claimPath, 'Bearer fixture-session'],
+      ['POST', `${prefix}/api/v1/auth/refresh`, 'Bearer fixture-session'], ['GET', statusPath, 'Bearer renewed-session'],
+    ]);
+  });
+
   it('marks an expiring Tokenstation reward not applicable without reading balance', async () => {
     claimPath = `${prefix}/api/v1/user/check-in/claim`;
     statusPath = `${prefix}/api/v1/user/check-in/status`;
@@ -438,6 +457,62 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath]]);
   });
 
+  it.each([
+    ['sub2api-aboutnb-normal', '/api/v1/user/checkin/status', {
+      enabled: true, normal_enabled: true, lucky_enabled: true, eligible: true, can_check_in: true,
+      business_date: '2026-12-02', timezone: 'Asia/Shanghai', checked_in_today: false,
+      turnstile_enabled: true, next_reset_at: '2026-12-03T00:00:00+08:00',
+    }],
+    ['sub2api-minikites-daily', '/api/v1/user/daily-checkin', {
+      enabled: true, ads_enabled: false, checked_in_today: false, today_reward: 0,
+      reward_validity_days: 7, recharge_window_days: 30, recharge_eligible: true,
+      checkin_date: '2026-12-02', next_available_at: '2026-12-03T00:00:00+08:00', exhausted_today: false,
+    }],
+    ['sub2api-youdao-state', '/api/v1/user/checkin', {
+      enabled: true, status: 'available', today: '2026-12-02', seconds_until_reset: 3600,
+      needs_captcha: true, needs_email: true, today_amount: null,
+      stats: { total_days: 0, total_amount: 0, streak: 0 }, month: '2026-12', month_amount: 0, records: [],
+    }],
+  ] as const)('never submits a claim for the recognise-only %s preset', async (id, path, data) => {
+    statusPath = `${prefix}${path}`;
+    statusReply = (response) => json(response, data);
+    const { log } = await runCheckin(id);
+    expect(log).toMatchObject({ status: 'skipped', presetId: id, reward: null });
+    expect(log.message).toContain('人工签到：');
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath]]);
+  });
+
+  it.each([
+    ['sub2api-domen-user', '/api/v1/user/checkin', '/api/v1/user/checkin', {
+      config: { enabled: true }, checked_today: false, today_reward: 0, total_reward: 0,
+      recent_checkins: [], server_date: '2026-12-02', server_timezone: 'Asia/Shanghai',
+    }, { already_checked: false, record: { id: 1, date: '2026-12-02', reward: 2, created_at: '2026-12-02T12:00:00+08:00' }, new_balance: 12 }, 2],
+    ['sub2api-rulanup-checkin', '/api/v1/checkin/status', '/api/v1/checkin', {
+      enabled: true, checked_in: false, amount: 0, min_amount: 1, max_amount: 3,
+    }, { amount: 2, message: 'ok', timestamp: '2026-12-02T12:00:00+08:00' }, 2],
+    ['sub2api-gaotk-streak', '/api/v1/user/checkin', '/api/v1/user/checkin', {
+      enabled: true, today_checked_in: false, today_amount: 0, streak_days: 6, min_amount: 1, max_amount: 3,
+      streak_bonus_amount: 5, streak_bonus_days: 7, month_records: [], total_checkin_count: 6, total_awarded_amount: 10,
+    }, { amount_awarded: 7, base_amount: 2, streak_bonus_applied: true, streak_bonus_amount: 5, streak_days: 7, new_balance: 17 }, 7],
+    ['sub2api-hvjava-daily', '/api/v1/user/daily-checkin', '/api/v1/user/daily-checkin', {
+      checked_in_today: false, min_reward: 10, max_reward: 29,
+    }, { checked_in_today: true, min_reward: 10, max_reward: 29, reward: 13, balance_after: 23,
+      today: { id: 1, user_id: 2, checkin_date: '2026-12-02T00:00:00Z', reward: 13, balance_after: 23, created_at: '2026-12-02T12:00:00Z' },
+    }, 13],
+  ] as const)('claims and verifies only the declared reward for %s', async (id, status, claim, data, receipt, reward) => {
+    statusPath = `${prefix}${status}`;
+    claimPath = `${prefix}${claim}`;
+    freshBalance = 10;
+    statusReply = (response) => json(response, data);
+    claimReply = (response) => { freshBalance += reward; json(response, receipt); };
+    const { log } = await runCheckin(id);
+    expect(log).toMatchObject({ status: 'success', presetId: id, reward: String(reward), verificationState: 'verified' });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([
+      ['GET', statusPath], ['GET', balancePath], ['POST', claimPath], ['GET', balancePath],
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('skips a disabled Pro status without posting', async () => {
     claimPath = `${prefix}/api/v1/redeem/checkin`;
     statusPath = `${claimPath}/status`;
@@ -461,7 +536,9 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     const { result, log } = await runCheckin(fixture.id);
     expect(result).toMatchObject({ success: false, status: 'failed' });
     expect(log).toMatchObject({ status: 'failed', reward: null });
-    expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
+    expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([
+      ['GET', statusPath], ['POST', claimPath], ['GET', statusPath],
+    ]);
   });
 
   it('honors the new Chatflows period at noon on the same Beijing calendar day', async () => {

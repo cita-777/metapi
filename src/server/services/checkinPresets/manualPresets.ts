@@ -51,7 +51,7 @@ const matchAboutnbStatus = manualStatus((data) => (
   && typeof data.timezone === 'string' && !!data.timezone.trim()
   && isDate(data.business_date)
   && isTimestamp(data.next_reset_at)
-), (data) => !!data.enabled && !!data.eligible && !!data.can_check_in && !data.checked_in_today);
+), (data) => !!data.enabled && !!data.normal_enabled && !!data.eligible && !!data.can_check_in && !data.checked_in_today);
 
 const matchMinikitesStatus = manualStatus((data) => (
   typeof data.enabled === 'boolean'

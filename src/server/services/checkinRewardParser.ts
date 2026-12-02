@@ -26,3 +26,20 @@ export function parseCheckinRewardAmount(value: unknown): number {
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
   return parsed;
 }
+
+/** Normalize a successful log without mixing reward units or counting unverified credit. */
+export function readCheckinLogReward(log: {
+  reward?: string | null;
+  message?: string | null;
+  presetId?: string | null;
+  rewardKind?: 'balance' | 'points' | 'welfare' | 'expiring' | null;
+  verificationState?: string | null;
+}) {
+  const legacy = log.rewardKind == null && log.presetId == null;
+  return {
+    legacy,
+    kind: legacy ? 'balance' : log.rewardKind,
+    amount: log.verificationState === 'unverified' ? 0
+      : parseCheckinRewardAmount(log.reward) || (legacy ? parseCheckinRewardAmount(log.message) : 0),
+  };
+}
