@@ -41,9 +41,9 @@ function parseSiteUrl(value: string): URL | null {
 }
 
 /** Read a bounded JSON body without exposing upstream response text in errors. */
-async function readReplyBody(response: Response): Promise<unknown> {
+async function readReplyBody(response: Response, allowConflict: boolean): Promise<unknown> {
   const mediaType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  if (!isCheckinHttpSuccess(response.status)
+  if ((!isCheckinHttpSuccess(response.status) && !(allowConflict && response.status === 409))
     || !(mediaType === 'application/json' || mediaType?.endsWith('+json'))) {
     await response.body?.cancel();
     return null;
@@ -100,7 +100,8 @@ async function requestPreset(
   // Site custom headers may override normal headers, but not the account identity.
   headers.set('authorization', `Bearer ${token}`);
   const response = await fetch(url, { ...init, headers });
-  return { status: response.status, body: await readReplyBody(response) };
+  // Only claim replies may carry a documented conflict; each preset must verify it.
+  return { status: response.status, body: await readReplyBody(response, method === 'POST') };
 }
 
 /** Read status and send at most one daily claim if the preset recognizes it as claimable. */

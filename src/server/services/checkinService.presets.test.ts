@@ -10,8 +10,8 @@ vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
 
 const presetId = 'sub2api-qingxiang-streak';
 const prefix = '/panel';
-const statusPath = `${prefix}/api/v1/check-in/status`;
-const claimPath = `${prefix}/api/v1/check-in`;
+let statusPath = `${prefix}/api/v1/check-in/status`;
+let claimPath = `${prefix}/api/v1/check-in`;
 const baseStatus = {
   enabled: true,
   checked_in_today: false,
@@ -27,6 +27,31 @@ const baseStatus = {
   makeup_balance_cost: 5,
 };
 
+// Modeled V01/V03 protocol fixtures; these are not captured upstream responses.
+const additionalPresets = [
+  {
+    id: 'sub2api-chatflows-period', path: '/api/checkin', reward: 50,
+    status: {
+      period_key: 'upstream-period-17', can_checkin: true, checked_in: false, amount: 50,
+      next_reset_at: '2026-12-02T12:00:00+08:00', timezone: 'Asia/Shanghai', reset_hour: 12,
+    },
+    claimed: { checked_in: true }, receipt: { amount: 50, reward_amount: 999 },
+    duplicate: { code: 409, message: '本轮已签到，请等待下轮' },
+    otherDuplicate: { code: 409, reason: 'DAILY_CHECKIN_ALREADY_DONE', message: 'already checked in today' },
+  },
+  {
+    id: 'sub2api-pro-redeem', path: '/api/v1/redeem/checkin', reward: 2.5,
+    status: { enabled: true, checked_in_today: false, reward_min: 1, reward_max: 3 },
+    claimed: { checked_in_today: true, reward_amount: 2.5 },
+    receipt: {
+      reward_amount: 2.5, amount: 999, message: '签到成功', new_balance: 12.5,
+      checked_in_at: '2026-12-02T12:00:00+08:00',
+    },
+    duplicate: { code: 409, reason: 'DAILY_CHECKIN_ALREADY_DONE', message: 'already checked in today' },
+    otherDuplicate: { code: 409, message: '本轮已签到，请等待下轮' },
+  },
+];
+
 describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, () => {
   let dataDir: string;
   let database: typeof import('../db/index.js');
@@ -34,17 +59,24 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   let baseUrl: string;
   let statusReply: (response: ServerResponse) => void;
   let claimReply: (response: ServerResponse) => void;
-  const requests: Array<{ method: string | undefined; path: string | undefined; auth?: string; custom?: string }> = [];
+  const requests: Array<{
+    method: string | undefined; path: string | undefined; auth?: string; custom?: string; body: string;
+  }> = [];
   const server = createServer((request, response) => {
-    requests.push({
-      method: request.method,
-      path: request.url,
-      auth: request.headers.authorization,
-      custom: request.headers['x-test-checkin'] as string | undefined,
+    let body = '';
+    request.on('data', (chunk) => { body += chunk.toString(); });
+    request.on('end', () => {
+      requests.push({
+        method: request.method,
+        path: request.url,
+        auth: request.headers.authorization,
+        custom: request.headers['x-test-checkin'] as string | undefined,
+        body,
+      });
+      if (request.method === 'GET' && request.url === statusPath) statusReply(response);
+      else if (request.method === 'POST' && request.url === claimPath) claimReply(response);
+      else response.writeHead(404).end();
     });
-    if (request.method === 'GET' && request.url === statusPath) statusReply(response);
-    else if (request.method === 'POST' && request.url === claimPath) claimReply(response);
-    else response.writeHead(404).end();
   });
 
   beforeAll(async () => {
@@ -63,6 +95,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
   beforeEach(() => {
     requests.length = 0;
+    statusPath = `${prefix}/api/v1/check-in/status`;
+    claimPath = `${prefix}/api/v1/check-in`;
     notify.mockReset();
     statusReply = (response) => json(response, baseStatus);
     claimReply = (response) => json(response, { reward_amount: 5.75, balance_after: 15.75, already_checked_in: false });
@@ -104,8 +138,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     const { result, log, updated } = await runCheckin();
 
     expect(requests).toEqual([
-      { method: 'GET', path: statusPath, auth: 'Bearer fixture-session', custom: 'configured' },
-      { method: 'POST', path: claimPath, auth: 'Bearer fixture-session', custom: 'configured' },
+      { method: 'GET', path: statusPath, auth: 'Bearer fixture-session', custom: 'configured', body: '' },
+      { method: 'POST', path: claimPath, auth: 'Bearer fixture-session', custom: 'configured', body: '' },
     ]);
     expect(result).toMatchObject({ success: true, status: 'success', reward: '5.75' });
     expect(log).toMatchObject({ status: 'success', reward: '5.75' });
@@ -180,9 +214,206 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(updated.lastCheckinAt).toBeNull();
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { code: 409, message: '本轮已签到，请等待下轮' },
+    { code: 409, reason: 'DAILY_CHECKIN_ALREADY_DONE' },
+    { code: 0, data: { already_checked_in: true, reward_amount: 5.75 } },
+    { code: 409, data: { already_checked_in: true } },
+  ])('rejects every Qingxiang claim conflict: %j', async (body) => {
+    claimReply = (response) => envelope(response, 409, body);
+    const { result, log } = await runCheckin();
+    expect(result).toMatchObject({ success: false, status: 'failed' });
+    expect(log).toMatchObject({ status: 'failed', reward: null });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
+  });
+
+  describe.each(additionalPresets)('$id with local HTTP and real SQLite', (fixture) => {
+    beforeEach(() => {
+      claimPath = `${prefix}${fixture.path}`;
+      statusPath = `${claimPath}/status`;
+      statusReply = (response) => json(response, fixture.status);
+      claimReply = (response) => json(response, fixture.receipt);
+    });
+
+    /** Assert the complete request sequence, including bodyless authentication. */
+    function expectRequests(post = true) {
+      expect(requests).toEqual((post ? ['GET', 'POST'] : ['GET']).map((method) => ({
+        method, path: method === 'GET' ? statusPath : claimPath,
+        auth: 'Bearer fixture-session', custom: 'configured', body: '',
+      })));
+    }
+
+    it('claims once without a body and records only the declared balance reward', async () => {
+      statusReply = (response) => json(response, { ...fixture.status, email: 'private-status@example.invalid' });
+      claimReply = (response) => envelope(response, 201, {
+        code: 0, message: 'private-receipt-marker',
+        data: { ...fixture.receipt, user_id: 'private-user-marker', email: 'private-claim@example.invalid' },
+      });
+      const { result, log, updated } = await runCheckin(fixture.id);
+      expectRequests();
+      expect(result).toMatchObject({ success: true, status: 'success', reward: String(fixture.reward) });
+      expect(log).toMatchObject({ status: 'success', reward: String(fixture.reward) });
+      expect(updated.lastCheckinAt).toEqual(expect.any(String));
+      expect(JSON.stringify({ result, log, updated })).not.toContain('private-');
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('accepts a completed status without posting or recording another reward', async () => {
+      statusReply = (response) => json(response, { ...fixture.status, ...fixture.claimed });
+      const { result, log } = await runCheckin(fixture.id);
+      expectRequests(false);
+      expect(result).toMatchObject({ success: true, status: 'success' });
+      expect(log).toMatchObject({ status: 'success', reward: null });
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['verification_required', true], ['captcha_required', true], ['turnstile_required', true],
+      ['eligible', false], ['can_checkin', false], ['can_check_in', false],
+    ] as const)('skips the explicit %s gate without posting', async (field, value) => {
+      statusReply = (response) => json(response, { ...fixture.status, [field]: value });
+      const { result, log, updated } = await runCheckin(fixture.id);
+      expectRequests(false);
+      expect(result).toMatchObject({ success: true, status: 'skipped' });
+      expect(log).toMatchObject({ status: 'skipped', reward: null });
+      expect(updated.lastCheckinAt).toBeNull();
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('recognizes only its documented HTTP 409 duplicate', async () => {
+      claimReply = (response) => envelope(response, 409, { ...fixture.duplicate, email: 'private-conflict@example.invalid' });
+      const { result, log, updated } = await runCheckin(fixture.id);
+      expectRequests();
+      expect(result).toMatchObject({ success: true, status: 'success' });
+      expect(log).toMatchObject({ status: 'success', reward: null });
+      expect(JSON.stringify({ result, log, updated })).not.toContain('private-');
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another preset duplicate', 409, fixture.otherDuplicate],
+      ['unrelated conflict', 409, { code: 409, reason: 'OTHER_CONFLICT', message: 'private-upstream-error' }],
+      ['string conflict code', 409, { ...fixture.duplicate, code: '409' }],
+      ['success code on conflict', 409, { ...fixture.duplicate, code: 0, data: fixture.receipt }],
+      ['missing conflict code', 409, { ...fixture.duplicate, code: undefined }],
+      ['duplicate on HTTP success', 200, fixture.duplicate],
+      ['duplicate on HTTP forbidden', 403, fixture.duplicate],
+      ['string success code', 200, { code: '0', data: fixture.receipt }],
+      ['missing reward', 200, { code: 0, data: {} }],
+      ['incorrect reward types', 200, { code: 0, data: { amount: '50', reward_amount: '2.5' } }],
+      ['negative reward', 200, { code: 0, data: { amount: -1, reward_amount: -1 } }],
+      ['success data on HTTP failure', 500, { code: 0, data: fixture.receipt }],
+    ])('fails on %s without retrying', async (_label, httpStatus, body) => {
+      claimReply = (response) => envelope(response, httpStatus, body);
+      const { result, log, updated } = await runCheckin(fixture.id);
+      expectRequests();
+      expect(result).toMatchObject({ success: false, status: 'failed' });
+      expect(log).toMatchObject({ status: 'failed', reward: null });
+      expect(updated.lastCheckinAt).toBeNull();
+      expect(JSON.stringify({ result, log, updated })).not.toContain('private-');
+    });
+
+    it.each([
+      ['sparse status', 200, { code: 0, data: { enabled: false } }],
+      ['malformed verification', 200, { code: 0, data: { ...fixture.status, captcha_required: 'true' } }],
+      ['string code', 200, { code: '0', data: fixture.status }],
+      ['unauthorized', 401, { code: 0, data: fixture.status }],
+      ['WAF', 403, { errors: [{ code: 1010 }] }],
+      ['duplicate on status', 409, fixture.duplicate],
+      ['Qingxiang sibling', 200, { code: 0, data: baseStatus }],
+    ])('fails on %s without guessing another endpoint or posting', async (_label, httpStatus, body) => {
+      statusReply = (response) => envelope(response, httpStatus, body);
+      const { result, log } = await runCheckin(fixture.id);
+      expectRequests(false);
+      expect(result).toMatchObject({ success: false, status: 'failed' });
+      expect(log).toMatchObject({ status: 'failed', reward: null });
+    });
+
+    it.each(['status', 'claim', 'conflict'] as const)('bounds the %s body', async (step) => {
+      const oversized = (response: ServerResponse) => envelope(response, step === 'conflict' ? 409 : 200, {
+        ...(step === 'conflict' ? fixture.duplicate : { code: 0, data: step === 'status' ? fixture.status : fixture.receipt }),
+        padding: 'x'.repeat(64 * 1024),
+      });
+      if (step === 'status') statusReply = oversized;
+      else claimReply = oversized;
+      const { result, log } = await runCheckin(fixture.id);
+      expectRequests(step !== 'status');
+      expect(result).toMatchObject({ success: false, status: 'failed' });
+      expect(log).toMatchObject({ status: 'failed', reward: null });
+    });
+
+    it.each(['status', 'claim'] as const)('does not follow a redirect on the %s request', async (step) => {
+      const redirect = (response: ServerResponse) => response.writeHead(307, {
+        location: `${baseUrl.replace('127.0.0.1', 'localhost')}/sibling`, 'content-type': 'text/html',
+      }).end('<html>Human verification required</html>');
+      if (step === 'status') statusReply = redirect;
+      else claimReply = redirect;
+      const { result, log } = await runCheckin(fixture.id);
+      expectRequests(step !== 'status');
+      expect(result).toMatchObject({ success: false, status: 'failed' });
+      expect(log.status).toBe('failed');
+    });
+  });
+
+  it('skips a disabled Pro status without posting', async () => {
+    claimPath = `${prefix}/api/v1/redeem/checkin`;
+    statusPath = `${claimPath}/status`;
+    statusReply = (response) => json(response, { ...additionalPresets[1].status, enabled: false });
+    const { result, log, updated } = await runCheckin('sub2api-pro-redeem');
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath]]);
+    expect(result).toMatchObject({ success: true, status: 'skipped' });
+    expect(log).toMatchObject({ status: 'skipped', reward: null });
+    expect(updated.lastCheckinAt).toBeNull();
+  });
+
+  it.each([
+    { message: undefined }, { new_balance: '12.5' }, { checked_in_at: 'not-a-timestamp' },
+  ])('rejects an incomplete or malformed Sub2API Pro receipt: %j', async (fields) => {
+    const fixture = additionalPresets[1];
+    claimPath = `${prefix}${fixture.path}`;
+    statusPath = `${claimPath}/status`;
+    statusReply = (response) => json(response, fixture.status);
+    claimReply = (response) => json(response, { ...fixture.receipt, ...fields });
+
+    const { result, log } = await runCheckin(fixture.id);
+    expect(result).toMatchObject({ success: false, status: 'failed' });
+    expect(log).toMatchObject({ status: 'failed', reward: null });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
+  });
+
+  it('honors the new Chatflows period at noon on the same Beijing calendar day', async () => {
+    const fixture = additionalPresets[0];
+    claimPath = `${prefix}${fixture.path}`;
+    statusPath = `${claimPath}/status`;
+    // Stub Date only: socket timers and the fake HTTP server stay real.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-02T11:59:00+08:00'));
+      statusReply = (response) => json(response, { ...fixture.status, ...fixture.claimed, can_checkin: false });
+      const { updated } = await runCheckin(fixture.id);
+
+      vi.setSystemTime(new Date('2026-12-02T12:01:00+08:00'));
+      statusReply = (response) => json(response, {
+        ...fixture.status, period_key: 'upstream-period-18', next_reset_at: '2026-12-03T12:00:00+08:00',
+      });
+      claimReply = (response) => json(response, fixture.receipt);
+      expect(await checkinAccount(updated.id)).toMatchObject({ success: true, status: 'success', reward: '50' });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([
+      ['GET', statusPath], ['GET', statusPath], ['POST', claimPath],
+    ]);
+  });
 });
 
 /** Send a fixture in the Sub2API response envelope. */
 function json(response: ServerResponse, data: unknown) {
-  response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ code: 0, data, message: 'ok' }));
+  envelope(response, 200, { code: 0, data, message: 'ok' });
+}
+
+/** Send a modeled envelope with an explicit HTTP status. */
+function envelope(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 }

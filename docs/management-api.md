@@ -165,7 +165,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 `GET /api/sites/checkin-presets` 返回预设数组。每项包含 `id`、`label`、`platform`、`automationMode` 和 `rewardKind`。
 
-创建或通过 `PUT /api/sites/:id` 更新站点时，可将 `checkinPreset` 设为 `auto`、`none`，或当前平台支持的预设 ID（如 Sub2API 的 `sub2api-qingxiang-streak`）。`auto` 是默认值，目前暂不执行检测；`none` 不执行预设签到。选中具体预设时，签到使用主站点 URL 的原有路径前缀，而不是 `apiEndpoints`。
+创建或通过 `PUT /api/sites/:id` 更新站点时，可将 `checkinPreset` 设为 `auto`、`none`，或当前平台支持的预设 ID。Sub2API 目前支持 `sub2api-qingxiang-streak`（轻享 AI）、`sub2api-chatflows-period`（ChatflowsAI，按北京时间中午 12:00 重置）和 `sub2api-pro-redeem`（Sub2API Pro）。`auto` 是默认值，目前暂不执行检测；`none` 不执行预设签到。选中具体预设时，签到使用主站点 URL 的原有路径前缀，而不是 `apiEndpoints`。
 
 更新时省略 `checkinPreset` 会保留原值；切换到不兼容的平台时，需在同一请求中明确选择 `auto`、`none` 或新平台支持的预设，否则返回 `400`。
 

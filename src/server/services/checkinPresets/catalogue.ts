@@ -67,6 +67,26 @@ function isCount(value: unknown): boolean {
   return isAmount(value) && Number.isSafeInteger(value);
 }
 
+/** Apply explicit vetoes only after a preset has recognized its complete status. */
+function matchStatusGates(
+  data: Record<string, unknown>,
+  enabled: boolean,
+  claimed: boolean,
+): CheckinStatusMatch | null {
+  // These optional flags are not contract fingerprints. A fork may add a gate,
+  // but no preset can use one to bypass eligibility or human verification.
+  const verificationFlags = ['verification_required', 'captcha_required', 'turnstile_required'];
+  const eligibilityFlags = ['eligible', 'can_checkin', 'can_check_in'];
+  if ([...verificationFlags, ...eligibilityFlags].some((key) => key in data && typeof data[key] !== 'boolean')) {
+    return null;
+  }
+  if (!enabled) return { kind: 'disabled' };
+  if (claimed) return { kind: 'claimed' };
+  if (eligibilityFlags.some((key) => data[key] === false)) return { kind: 'not_eligible' };
+  if (verificationFlags.some((key) => data[key] === true)) return { kind: 'manual_verification_required' };
+  return { kind: 'claimable' };
+}
+
 /** Recognize the Qingxiang contract using its streak and makeup fields. */
 function matchQingxiangStatus(reply: CheckinReply): CheckinStatusMatch | null {
   const data = successData(reply);
@@ -85,18 +105,7 @@ function matchQingxiangStatus(reply: CheckinReply): CheckinStatusMatch | null {
     || !isCount(data.makeup_max_days)) {
     return null;
   }
-  // These optional flags are not part of the observed V02 fingerprint. If a fork
-  // adds an explicit gate, treat it only as a veto after matching the full shape.
-  const verificationFlags = ['verification_required', 'captcha_required', 'turnstile_required'];
-  const eligibilityFlags = ['eligible', 'can_checkin', 'can_check_in'];
-  if ([...verificationFlags, ...eligibilityFlags].some((key) => key in data && typeof data[key] !== 'boolean')) {
-    return null;
-  }
-  if (!data.enabled) return { kind: 'disabled' };
-  if (data.checked_in_today) return { kind: 'claimed' };
-  if (eligibilityFlags.some((key) => data[key] === false)) return { kind: 'not_eligible' };
-  if (verificationFlags.some((key) => data[key] === true)) return { kind: 'manual_verification_required' };
-  return { kind: 'claimable' };
+  return matchStatusGates(data, data.enabled, data.checked_in_today);
 }
 
 /** Read a Qingxiang claim receipt without recording unrelated rewards or metadata. */
@@ -118,6 +127,82 @@ function interpretQingxiangClaim(reply: CheckinReply): CheckinRunResult {
   };
 }
 
+const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+/** Recognize a timezone-qualified timestamp, not a date in the gateway's local zone. */
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+/** Recognize the upstream Chatflows period; never derive a period from local time. */
+function matchChatflowsStatus(reply: CheckinReply): CheckinStatusMatch | null {
+  const data = successData(reply);
+  if (!data
+    || typeof data.period_key !== 'string' || !data.period_key.trim()
+    || typeof data.can_checkin !== 'boolean'
+    || typeof data.checked_in !== 'boolean'
+    || !isAmount(data.amount)
+    || !isTimestamp(data.next_reset_at)
+    || shanghaiClock.format(Date.parse(data.next_reset_at)) !== '12:00:00'
+    || data.timezone !== 'Asia/Shanghai'
+    || data.reset_hour !== 12) {
+    return null;
+  }
+  return matchStatusGates(data, true, data.checked_in);
+}
+
+/** Recognize the Pro redeem check-in contract without visiting regular redemption. */
+function matchProStatus(reply: CheckinReply): CheckinStatusMatch | null {
+  const data = successData(reply);
+  if (!data
+    || typeof data.enabled !== 'boolean'
+    || typeof data.checked_in_today !== 'boolean'
+    || !isAmount(data.reward_min)
+    || !isAmount(data.reward_max)
+    || data.reward_min > data.reward_max
+    || ('reward_amount' in data && !isAmount(data.reward_amount))) {
+    return null;
+  }
+  return matchStatusGates(data, data.enabled, data.checked_in_today);
+}
+
+/** Read the documented ChatflowsAI receipt or its period-specific duplicate. */
+function interpretChatflowsClaim(reply: CheckinReply): CheckinRunResult {
+  const conflict = conflictBody(reply);
+  if (typeof conflict?.message === 'string' && conflict.message.startsWith('本轮已签到')) {
+    return { kind: 'already_claimed', message: '本轮已签到' };
+  }
+  const amount = successData(reply)?.amount;
+  return isAmount(amount)
+    ? { kind: 'claimed', message: checkinMessages.claimed, reward: amount }
+    : { kind: 'failed', message: checkinMessages.claimMismatch };
+}
+
+/** A conflict envelope alone is not evidence that a claim already happened. */
+function conflictBody(reply: CheckinReply): Record<string, unknown> | null {
+  return reply.status === 409 && isRecord(reply.body) && reply.body.code === 409 ? reply.body : null;
+}
+
+/** Read the documented Pro receipt or its exact duplicate reason. */
+function interpretProClaim(reply: CheckinReply): CheckinRunResult {
+  if (conflictBody(reply)?.reason === 'DAILY_CHECKIN_ALREADY_DONE') {
+    return { kind: 'already_claimed', message: checkinMessages.already_claimed };
+  }
+  const data = successData(reply);
+  if (!data || typeof data.message !== 'string' || !isAmount(data.reward_amount)
+    || typeof data.new_balance !== 'number' || !Number.isFinite(data.new_balance)
+    || !isTimestamp(data.checked_in_at)) {
+    return { kind: 'failed', message: checkinMessages.claimMismatch };
+  }
+  return {
+    kind: 'claimed', message: checkinMessages.claimed, reward: data.reward_amount, serverBalance: data.new_balance,
+  };
+}
+
 export const checkinPresets: readonly CheckinPresetDefinition[] = [
   {
     id: 'sub2api-qingxiang-streak',
@@ -130,6 +215,30 @@ export const checkinPresets: readonly CheckinPresetDefinition[] = [
     matchStatus: matchQingxiangStatus,
     claimPath: '/api/v1/check-in',
     interpretClaim: interpretQingxiangClaim,
+  },
+  {
+    id: 'sub2api-chatflows-period',
+    label: 'ChatflowsAI（周期签到）',
+    platform: 'sub2api',
+    evidence: 'V01 supplied ChatflowsAI 0.2.18 period contract; modeled fixtures, not captured replies.',
+    automationMode: 'automatic',
+    rewardKind: 'balance',
+    statusPath: '/api/checkin/status',
+    matchStatus: matchChatflowsStatus,
+    claimPath: '/api/checkin',
+    interpretClaim: interpretChatflowsClaim,
+  },
+  {
+    id: 'sub2api-pro-redeem',
+    label: 'Sub2API Pro（每日签到）',
+    platform: 'sub2api',
+    evidence: 'V03 jiangmuran/sub2api_pro 05f7bee7a8ff46c545a3ce7dad17e16a736a27de contract; modeled fixtures.',
+    automationMode: 'automatic',
+    rewardKind: 'balance',
+    statusPath: '/api/v1/redeem/checkin/status',
+    matchStatus: matchProStatus,
+    claimPath: '/api/v1/redeem/checkin',
+    interpretClaim: interpretProClaim,
   },
 ];
 
