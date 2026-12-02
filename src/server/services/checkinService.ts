@@ -1,5 +1,6 @@
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
+import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
@@ -15,11 +16,39 @@ import {
   resolvePlatformUserId,
 } from './accountExtraConfig.js';
 import { decryptAccountPassword } from './accountCredentialService.js';
-import { setAccountRuntimeHealth } from './accountHealthService.js';
+import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 
-type CheckinExecutionStatus = 'success' | 'failed' | 'skipped';
+type CheckinOutcome = {
+  result: CheckinResult;
+  logMessage: string;
+  health: { state: RuntimeHealthState; reason: string };
+} & (
+  | { kind: 'disabled'; status: 'skipped' }
+  | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean }
+  | {
+    kind: 'claimed' | 'already_claimed' | 'unsupported' | 'manual_verification_required';
+    status: 'success' | 'skipped';
+    refreshBalance: boolean;
+    advanceLastCheckinAt: boolean;
+    inferReward: boolean;
+  }
+);
+
+const MANUAL_CHECKIN_MESSAGE = '站点开启了 Turnstile 校验，需要人工签到';
+
+/** Describe a disabled site without making an upstream request. */
+function disabledCheckinOutcome(): CheckinOutcome {
+  const message = 'site disabled';
+  return {
+    kind: 'disabled',
+    status: 'skipped',
+    result: { success: true, message },
+    logMessage: message,
+    health: { state: 'disabled', reason: '站点已禁用' },
+  };
+}
 
 function isSiteDisabled(status?: string | null): boolean {
   return (status || 'active') === 'disabled';
@@ -68,6 +97,51 @@ function isManualVerificationRequiredMessage(message?: string | null): boolean {
   );
 }
 
+/** Translate a legacy adapter reply into a check-in outcome and its side effects. */
+function classifyLegacyCheckin(
+  result: CheckinResult,
+  scheduleMode?: 'cron' | 'interval',
+): CheckinOutcome {
+  const { message } = result;
+  // Preserve the legacy first check, including errors for malformed adapter messages.
+  const cloudflare = isCloudflareChallenge(message);
+  const alreadyClaimed = isAlreadyCheckedInMessage(message);
+  const unsupported = isUnsupportedCheckinMessage(message);
+  const manual = isManualVerificationRequiredMessage(message);
+  if (!result.success && !alreadyClaimed && !unsupported && !manual) {
+    return {
+      kind: 'failed',
+      status: 'failed',
+      result,
+      logMessage: message,
+      health: { state: 'unhealthy', reason: message || '签到失败' },
+      cloudflare,
+      tokenExpired: isTokenExpiredError({ message }),
+    };
+  }
+
+  // Legacy messages can match multiple signals. Skip reasons take priority
+  // for status and health, but must not change the old timing/reward rules.
+  const kind = unsupported ? 'unsupported'
+    : manual ? 'manual_verification_required'
+      : alreadyClaimed ? 'already_claimed' : 'claimed';
+  const directClaim = result.success && !alreadyClaimed && !unsupported;
+  const skipped = unsupported || manual;
+  const healthReason = unsupported ? '站点不支持签到接口'
+    : manual ? MANUAL_CHECKIN_MESSAGE
+      : alreadyClaimed ? '今日已签到' : (message || '签到成功');
+  return {
+    kind,
+    status: skipped ? 'skipped' : 'success',
+    result,
+    logMessage: manual ? MANUAL_CHECKIN_MESSAGE : message,
+    health: { state: skipped ? 'degraded' : 'healthy', reason: healthReason },
+    refreshBalance: result.success || alreadyClaimed,
+    advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
+    inferReward: directClaim,
+  };
+}
+
 function shouldAttemptAutoRelogin(message?: string | null): boolean {
   if (!message) return false;
   if (isTokenExpiredError({ message })) return true;
@@ -107,10 +181,14 @@ type AutoReloginResult = {
   extraConfig?: string;
 };
 
-async function tryAutoRelogin(account: any, site: any): Promise<AutoReloginResult | null> {
-  const adapter = getAdapter(site.platform);
-  if (!adapter) return null;
+type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
+type CheckinSiteRecord = typeof schema.sites.$inferSelect;
 
+async function tryAutoRelogin(
+  account: CheckinAccountRecord,
+  site: CheckinSiteRecord,
+  adapter: PlatformAdapter,
+): Promise<AutoReloginResult | null> {
   const relogin = getAutoReloginConfig(account.extraConfig);
   if (!relogin) return null;
 
@@ -156,61 +234,8 @@ async function tryAutoRelogin(account: any, site: any): Promise<AutoReloginResul
   };
 }
 
-export async function checkinAccount(accountId: number, options?: { skipEvent?: boolean; scheduleMode?: 'cron' | 'interval' }) {
-  const rows = await db
-    .select()
-    .from(schema.accounts)
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.accounts.id, accountId))
-    .all();
-
-  if (rows.length === 0) return { success: false, message: 'account not found' };
-
-  const account = rows[0].accounts;
-  const site = rows[0].sites;
-
-  if (isSiteDisabled(site.status)) {
-    const createdAt = formatUtcSqlDateTime(new Date());
-    setAccountRuntimeHealth(account.id, {
-      state: 'disabled',
-      reason: '\u7ad9\u70b9\u5df2\u7981\u7528',
-      source: 'checkin',
-    });
-    await db.insert(schema.checkinLogs).values({
-      accountId: account.id,
-      status: 'skipped',
-      message: 'site disabled',
-      createdAt,
-    }).run();
-
-    if (!options?.skipEvent) {
-      await db.insert(schema.events).values({
-        type: 'checkin',
-        title: 'checkin skipped',
-        message: `${account.username || 'ID:' + accountId} @ ${site.name}: site disabled`,
-        level: 'info',
-        relatedId: accountId,
-        relatedType: 'account',
-        createdAt,
-      }).run();
-    }
-
-    return {
-      success: true,
-      status: 'skipped' as const,
-      skipped: true,
-      reason: 'site_disabled',
-      message: 'site disabled',
-    };
-  }
-
-  const adapter = getAdapter(site.platform);
-  if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
-
-  const storedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
-  const guessedPlatformUserId = storedPlatformUserId
-    ? undefined
-    : guessPlatformUserIdFromUsername(account.username);
+/** Run the adapter's check-in, retrying once if automatic re-login succeeds. */
+async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, adapter: PlatformAdapter) {
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
 
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
@@ -219,7 +244,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     () => adapter.checkin(site.url, activeAccessToken, platformUserId));
 
   if (!result.success && shouldAttemptAutoRelogin(result.message)) {
-    const relogin = await tryAutoRelogin(account, site);
+    const relogin = await tryAutoRelogin(account, site, adapter);
     if (relogin) {
       activeAccessToken = relogin.accessToken;
       // Adopt whatever the re-login reported before retrying, and refresh our
@@ -233,49 +258,53 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     }
   }
 
-  const isCloudflare = isCloudflareChallenge(result.message);
-  const alreadyCheckedIn = isAlreadyCheckedInMessage(result.message);
-  const unsupportedCheckin = isUnsupportedCheckinMessage(result.message);
-  const manualVerificationRequired = isManualVerificationRequiredMessage(result.message);
-  const manualVerificationMessage = '\u7ad9\u70b9\u5f00\u542f\u4e86 Turnstile \u6821\u9a8c\uff0c\u9700\u8981\u4eba\u5de5\u7b7e\u5230';
-  const logMessage = manualVerificationRequired ? manualVerificationMessage : result.message;
-  const effectiveSuccess = result.success || alreadyCheckedIn || unsupportedCheckin || manualVerificationRequired;
-  const shouldRefreshBalance = result.success || alreadyCheckedIn;
-  const directCheckinSuccess = result.success && !alreadyCheckedIn && !unsupportedCheckin;
-  const shouldAdvanceLastCheckinAt = directCheckinSuccess || (alreadyCheckedIn && options?.scheduleMode !== 'interval');
-  const normalizedStatus: CheckinExecutionStatus = effectiveSuccess
-    ? ((unsupportedCheckin || manualVerificationRequired) ? 'skipped' : 'success')
-    : 'failed';
+  return result;
+}
+
+export async function checkinAccount(accountId: number, options?: { skipEvent?: boolean; scheduleMode?: 'cron' | 'interval' }) {
+  const rows = await db
+    .select()
+    .from(schema.accounts)
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(eq(schema.accounts.id, accountId))
+    .all();
+
+  if (rows.length === 0) return { success: false, message: 'account not found' };
+
+  const { accounts: account, sites: site } = rows[0];
+  let outcome: CheckinOutcome;
+  if (isSiteDisabled(site.status)) {
+    outcome = disabledCheckinOutcome();
+  } else {
+    const adapter = getAdapter(site.platform);
+    if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
+
+    const result = await runLegacyCheckin(account, site, adapter);
+    outcome = classifyLegacyCheckin(result, options?.scheduleMode);
+  }
+
+  const { result, logMessage, status } = outcome;
+  // Keep the legacy timestamp for disabled sites: capture it before the health update.
+  const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
   let logReward = result.reward;
-  let refreshedBalanceInfo: Awaited<ReturnType<typeof refreshBalance>> | null = null;
+  if (outcome.kind !== 'failed') {
+    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+  }
 
-  if (effectiveSuccess) {
-    const healthState = (unsupportedCheckin || manualVerificationRequired) ? 'degraded' : 'healthy';
-    const healthReason = unsupportedCheckin
-      ? '\u7ad9\u70b9\u4e0d\u652f\u6301\u7b7e\u5230\u63a5\u53e3'
-      : manualVerificationRequired
-        ? manualVerificationMessage
-      : (alreadyCheckedIn ? '\u4eca\u65e5\u5df2\u7b7e\u5230' : (result.message || '\u7b7e\u5230\u6210\u529f'));
-    setAccountRuntimeHealth(account.id, {
-      state: healthState,
-      reason: healthReason,
-      source: 'checkin',
-    });
-
+  if (outcome.kind !== 'failed' && outcome.kind !== 'disabled') {
     const updates: Record<string, unknown> = {};
-    if (shouldAdvanceLastCheckinAt) {
+    if (outcome.advanceLastCheckinAt) {
       updates.lastCheckinAt = new Date().toISOString();
     }
-    // Both ids above were computed before any re-login. If a re-login has since
-    // reported the authoritative one, `account.extraConfig` already carries it,
-    // and persisting the guess here would replace a known-good id with digits
-    // scraped off the end of the username. Check the current config, not the
-    // pre-login snapshot. (`guessedPlatformUserId` is only set when
-    // `storedPlatformUserId` was empty, so this stays equivalent otherwise.)
-    if (guessedPlatformUserId && !getPlatformUserIdFromExtraConfig(account.extraConfig)) {
-      updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
-        platformUserId: guessedPlatformUserId,
-      });
+    // If re-login reported the authoritative id, the current config already
+    // carries it. Only persist a guess when that config is still missing an id.
+    if (!getPlatformUserIdFromExtraConfig(account.extraConfig)) {
+      const guessedPlatformUserId = guessPlatformUserIdFromUsername(account.username);
+      if (guessedPlatformUserId) {
+        updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+          platformUserId: guessedPlatformUserId,
+        });
+      }
     }
     if (account.status === 'expired') {
       updates.status = 'active';
@@ -289,25 +318,25 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
         .run();
     }
 
-    if (shouldRefreshBalance) {
+    let refreshedBalanceInfo: Awaited<ReturnType<typeof refreshBalance>> | null = null;
+    if (outcome.refreshBalance) {
       try {
         refreshedBalanceInfo = await refreshBalance(account.id);
       } catch {}
     }
 
-    const parsedReward = parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message);
-    if (directCheckinSuccess && parsedReward <= 0) {
+    if (outcome.inferReward && !(parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message))) {
       const inferredReward = inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance);
-      if (inferredReward > 0) {
-        logReward = inferredReward.toString();
-      }
+      if (inferredReward > 0) logReward = inferredReward.toString();
     }
   }
 
-  const createdAt = formatUtcSqlDateTime(new Date());
+  const createdAt = disabledCreatedAt ?? formatUtcSqlDateTime(new Date());
+  const success = status !== 'failed';
+  const label = `${account.username || 'ID:' + accountId} @ ${site.name}`;
   await db.insert(schema.checkinLogs).values({
     accountId: account.id,
-    status: normalizedStatus,
+    status,
     message: logMessage,
     reward: logReward,
     createdAt,
@@ -316,24 +345,19 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   if (!options?.skipEvent) {
     await db.insert(schema.events).values({
       type: 'checkin',
-      title: effectiveSuccess
-        ? (normalizedStatus === 'skipped' ? 'checkin skipped' : 'checkin success')
-        : (isCloudflare ? 'checkin failed (cloudflare challenge)' : 'checkin failed'),
-      message: `${account.username || 'ID:' + accountId} @ ${site.name}: ${logMessage}`,
-      level: effectiveSuccess ? 'info' : 'error',
+      title: outcome.kind === 'failed' && outcome.cloudflare
+        ? 'checkin failed (cloudflare challenge)' : `checkin ${status}`,
+      message: `${label}: ${logMessage}`,
+      level: success ? 'info' : 'error',
       relatedId: accountId,
       relatedType: 'account',
       createdAt,
     }).run();
   }
 
-  if (!effectiveSuccess) {
-    setAccountRuntimeHealth(account.id, {
-      state: 'unhealthy',
-      reason: result.message || '\u7b7e\u5230\u5931\u8d25',
-      source: 'checkin',
-    });
-    if (isTokenExpiredError({ message: result.message })) {
+  if (outcome.kind === 'failed') {
+    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+    if (outcome.tokenExpired) {
       await reportTokenExpired({
         accountId: account.id,
         username: account.username,
@@ -342,29 +366,19 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
       });
     }
 
-    if (isCloudflare) {
-      await sendNotification(
-        'Cloudflare challenge',
-        `${account.username || 'ID:' + accountId} @ ${site.name}: ${result.message}`,
-        'warning',
-      );
+    const message = `${label}: ${result.message}`;
+    if (outcome.cloudflare) {
+      await sendNotification('Cloudflare challenge', message, 'warning');
     }
-
-    if (!unsupportedCheckin && !manualVerificationRequired) {
-      await sendNotification(
-        'checkin failed',
-        `${account.username || 'ID:' + accountId} @ ${site.name}: ${result.message}`,
-        'error',
-      );
-    }
+    await sendNotification('checkin failed', message, 'error');
   }
-
 
   return {
     ...result,
-    success: effectiveSuccess,
-    status: normalizedStatus,
-    ...(normalizedStatus === 'skipped' ? { skipped: true } : {}),
+    success,
+    status,
+    ...(status === 'skipped' ? { skipped: true } : {}),
+    ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
   };
 }
 
