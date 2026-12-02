@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { getInsertedRowId } from '../../db/insertHelpers.js';
 import { and, asc, eq, inArray } from 'drizzle-orm';
+import { getAdapter } from '../../services/platforms/index.js';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
@@ -19,7 +20,8 @@ import { getSiteInitializationPreset } from '../../../shared/siteInitializationP
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { probeSiteModels } from '../../services/modelService.js';
-import { isCheckinPresetSetting, listCheckinPresets, validateCheckinPresetEdit } from '../../services/checkinPresets/index.js';
+import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
+import { isCheckinPresetSetting, listCheckinPresets, validateCheckinPresetEdit, parseCheckinDetection } from '../../services/checkinPresets/index.js';
 
 function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
   try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
@@ -266,11 +268,12 @@ async function loadSiteApiEndpointsBySiteIds(siteIds: number[]) {
   return bySiteId;
 }
 
-async function attachSiteApiEndpoints<T extends { id: number }>(siteRows: T[]) {
+async function attachSiteApiEndpoints<T extends { id: number; platform: string; checkinDetection?: string | null }>(siteRows: T[]) {
   const bySiteId = await loadSiteApiEndpointsBySiteIds(siteRows.map((row) => row.id));
   return siteRows.map((row) => ({
     ...row,
     apiEndpoints: bySiteId.get(row.id) || [],
+    checkinDetection: parseCheckinDetection(row.checkinDetection, row.platform),
   }));
 }
 
@@ -473,6 +476,14 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   app.get('/api/sites/checkin-presets', async () => listCheckinPresets());
 
+  app.post<{ Params: { id: string } }>('/api/sites/:id/checkin-detect', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ error: '站点编号无效' });
+    const result = await detectSiteCheckin(id, { force: true });
+    if (!result.success) return reply.code(result.statusCode).send({ error: result.error });
+    return result.detection;
+  });
+
   app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
     const id = Number(request.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -595,7 +606,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (checkinPreset !== undefined && !isCheckinPresetSetting(checkinPreset, detectedPlatform)) {
       return reply.code(400).send({ error: incompatibleCheckinPreset });
     }
-    const canonicalUrl = checkinPreset && checkinPreset !== 'auto' && checkinPreset !== 'none'
+    const canonicalUrl = (checkinPreset !== 'none' && getAdapter(detectedPlatform)?.supportsCheckinPresets) || (checkinPreset && checkinPreset !== 'auto' && checkinPreset !== 'none')
       ? analyzedPrimarySiteUrl.canonicalUrl
       : analyzedPrimarySiteUrl.persistedUrl;
     const conflictingSite = findExistingSiteBinding(existingSites, detectedPlatform, canonicalUrl);
@@ -740,10 +751,11 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (body.checkinPreset !== undefined) updates.checkinPreset = body.checkinPreset;
     const nextPreset = body.checkinPreset ?? existingSite.checkinPreset;
     const nextUrl = body.url === undefined ? existingSite.url : analyzePrimarySiteUrl(body.url, {
-      preservePath: !!nextPreset && nextPreset !== 'auto' && nextPreset !== 'none',
+      preservePath: (nextPreset !== 'none' && !!getAdapter(nextPlatform)?.supportsCheckinPresets) || (!!nextPreset && nextPreset !== 'auto' && nextPreset !== 'none'),
     }).persistedUrl;
     const siteIdentityChanged = nextUrl !== existingSite.url || nextPlatform !== existingSite.platform;
     if (siteIdentityChanged) {
+      updates.checkinDetection = null;
       const siteRows = await db.select({
         id: schema.sites.id,
         url: schema.sites.url,

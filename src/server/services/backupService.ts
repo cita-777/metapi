@@ -753,6 +753,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       url: normalizedUrl,
       externalCheckinUrl: null,
       checkinPreset: 'auto',
+      checkinDetection: null,
       platform: input.platform,
       proxyUrl: null,
       useSystemProxy: false,
@@ -1003,6 +1004,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
         url: siteUrl,
         externalCheckinUrl: null,
         checkinPreset: 'auto',
+        checkinDetection: null,
         platform,
         proxyUrl: null,
         useSystemProxy: false,
@@ -1555,6 +1557,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         url: row.url,
         externalCheckinUrl: row.externalCheckinUrl ?? null,
         checkinPreset: isCheckinPresetSetting(row.checkinPreset, row.platform) ? row.checkinPreset : 'auto',
+        checkinDetection: null, // Imported account ids and sessions must be detected locally.
         platform: row.platform,
         proxyUrl: row.proxyUrl ?? null,
         useSystemProxy: row.useSystemProxy ?? false,

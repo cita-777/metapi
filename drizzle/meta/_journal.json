@@ -204,6 +204,13 @@
       "when": 1796217105071,
       "tag": "0028_site_checkin_preset",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1796229209448,
+      "tag": "0029_site_checkin_detection",
+      "breakpoints": true
     }
   ]
 }

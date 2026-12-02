@@ -1,0 +1,329 @@
+import { createServer, type ServerResponse } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const notify = vi.hoisted(() => vi.fn());
+vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
+// A controlled catalogue fixture exercises overlap without shipping a fake preset.
+vi.mock('./checkinPresets/catalogue.js', async (original) => {
+  const actual = await original<typeof import('./checkinPresets/catalogue.js')>();
+  return { ...actual, checkinPresets: [...actual.checkinPresets] };
+});
+
+const paths = ['/api/v1/check-in/status', '/api/checkin/status', '/api/v1/redeem/checkin/status'];
+const proId = 'sub2api-pro-redeem';
+const proStatus = { code: 0, data: { enabled: true, checked_in_today: false, reward_min: 1, reward_max: 3 } };
+function json(res: ServerResponse, body: unknown, status = 200) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+describe('check-in detection through real SQLite, HTTP and management routes', { timeout: 20_000 }, () => {
+  let dir: string;
+  let database: typeof import('../db/index.js');
+  let checkinAccount: typeof import('./checkinService.js').checkinAccount;
+  let catalogue: typeof import('./checkinPresets/catalogue.js');
+  let app: FastifyInstance;
+  let baseUrl: string;
+  let reply: (res: ServerResponse, path: string, method: string, auth?: string) => void;
+  const requests: { path: string; method: string; auth?: string; custom?: string }[] = [];
+  const server = createServer((req, res) => {
+    requests.push({ path: req.url!, method: req.method!, auth: req.headers.authorization, custom: req.headers['x-checkin-test'] as string });
+    reply(res, req.url!, req.method!, req.headers.authorization);
+  });
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'metapi-detection-'));
+    vi.stubEnv('DATA_DIR', dir);
+    vi.stubEnv('DB_TYPE', 'sqlite');
+    vi.stubEnv('DB_URL', '');
+    await import('../db/migrate.js');
+    database = await import('../db/index.js');
+    ({ checkinAccount } = await import('./checkinService.js'));
+    catalogue = await import('./checkinPresets/catalogue.js');
+    app = Fastify();
+    await app.register((await import('../routes/api/sites.js')).sitesRoutes);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('localhost server unavailable');
+    baseUrl = `http://127.0.0.1:${address.port}/panel`;
+  });
+  beforeEach(() => {
+    requests.length = 0;
+    notify.mockReset();
+    reply = (res) => json(res, { menu: [{ url: '/lottery' }], private: 'do-not-store' });
+  });
+  afterEach(async () => {
+    (catalogue.checkinPresets as unknown[]).splice(3);
+    await database.db.delete(database.schema.sites).run();
+  });
+  afterAll(async () => {
+    await app?.close();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    await database?.closeDbConnections();
+    vi.unstubAllEnvs();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+  async function seed(setting = 'auto', extraConfig?: string, token = 'fixture-session') {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({ name: '检测站点', url: baseUrl, platform: 'sub2api', checkinPreset: setting,
+      customHeaders: JSON.stringify({ 'x-checkin-test': 'configured' }) }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: token, extraConfig }).returning().get();
+    return { site, account };
+  }
+  async function stored(id: number) {
+    const { db, schema } = database;
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
+    return site.checkinDetection ? JSON.parse(site.checkinDetection) : null;
+  }
+  function detect(id: number) { return app.inject({ method: 'POST', url: `/api/sites/${id}/checkin-detect` }); }
+  function expectProbes() {
+    expect(requests.map(({ method, path }) => [method, path])).toEqual(paths.map((path) => ['GET', `/panel${path}`]));
+    expect(requests.every(({ auth, custom }) => auth === 'Bearer fixture-session' && custom === 'configured')).toBe(true);
+  }
+  it('auto detects, persists a canonical match and claims exactly once in the same run', async () => {
+    reply = (res, path, method) => {
+      if (method === 'POST') json(res, { code: 0, data: { reward_amount: 2, new_balance: 12, message: '签到成功', checked_in_at: '2026-12-03T12:00:00+08:00' } });
+      else if (path.endsWith(paths[2])) json(res, proStatus);
+      else res.writeHead(404).end();
+    };
+    const { site, account } = await seed();
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '2' });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([
+      ...paths.map((path) => ['GET', `/panel${path}`]), ['GET', `/panel${paths[2]}`], ['POST', '/panel/api/v1/redeem/checkin'],
+    ]);
+    expect(await stored(site.id)).toEqual({ state: 'matched', presetId: proId, detectedAt: expect.any(String), accountId: account.id });
+    requests.length = 0;
+    await checkinAccount(account.id);
+    expect(requests.map(({ method }) => method)).toEqual(['GET', 'POST']);
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['unknown', 200, { code: 0, data: {} }],
+    ['unknown', 403, { message: 'Forbidden' }],
+    ['needs_login', 401, { message: 'Unauthorized' }],
+    ['needs_login', 200, { code: 401, message: 'session expired' }],
+    ['blocked', 403, { message: 'Cloudflare challenge', private: 'do-not-store' }],
+    ['temporary_failure', 429, {}],
+    ['temporary_failure', 503, {}],
+  ] as const)('classifies %s for HTTP %i safely without claiming', async (state, code, body) => {
+    reply = (res) => json(res, body, code);
+    const { site, account } = await seed();
+    const result = await checkinAccount(account.id);
+    expectProbes();
+    expect(result.status).toBe(state === 'blocked' ? 'failed' : 'skipped');
+    expect(result.message).toContain('签到检测');
+    expect(await stored(site.id)).toEqual({
+      state, detectedAt: expect.any(String), accountId: account.id,
+    });
+    const row = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
+    expect(JSON.parse(row.extraConfig).runtimeHealth.reason).toContain('签到检测');
+    expect(JSON.stringify({ result, detection: await stored(site.id), notifications: notify.mock.calls })).not.toMatch(/do-not-store|fixture-session/);
+    expect(notify.mock.calls.filter((call) => call[2] === 'warning')).toHaveLength(state === 'temporary_failure' ? 0 : 1);
+  });
+  it.each([200, 404, 405])('treats HTML HTTP %i as no match', async (status) => {
+    reply = (res) => res.writeHead(status, { 'content-type': 'text/html' }).end('<html>SPA</html>');
+    const { site, account } = await seed();
+    expect((await checkinAccount(account.id)).status).toBe('skipped');
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+  });
+  it('deduplicates a shared path and records every matching candidate without claiming', async () => {
+    (catalogue.checkinPresets as unknown[]).push({ ...catalogue.checkinPresets[2], id: 'fixture-overlap' });
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
+    const { site, account } = await seed();
+    expect((await checkinAccount(account.id)).status).toBe('skipped');
+    expectProbes();
+    expect(await stored(site.id)).toEqual({ state: 'ambiguous', candidates: ['fixture-overlap', proId], detectedAt: expect.any(String), accountId: account.id });
+  });
+  it('warns only after persisting a state transition and shares overlapping route/account probes', async () => {
+    const { site, account } = await seed();
+    notify.mockImplementation(async () => { expect(await stored(site.id)).toMatchObject({ state: 'unknown' }); });
+    await Promise.all([detect(site.id), detect(site.id), checkinAccount(account.id)]);
+    expectProbes();
+    expect(notify).toHaveBeenCalledTimes(1);
+    await detect(site.id);
+    expect(notify).toHaveBeenCalledTimes(1);
+    notify.mockImplementation(async () => { expect(await stored(site.id)).toMatchObject({ state: 'needs_login' }); });
+    reply = (res) => json(res, {}, 401);
+    await detect(site.id);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+  it('returns detection objects in list/detail and never replaces a hand-picked preset', async () => {
+    const { site } = await seed('sub2api-qingxiang-streak');
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
+    const response = await detect(site.id);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ state: 'matched', presetId: proId });
+    expectProbes();
+    const detail = (await app.inject(`/api/sites/${site.id}`)).json();
+    expect(detail).toMatchObject({ checkinPreset: 'sub2api-qingxiang-streak', checkinDetection: response.json() });
+    expect((await app.inject('/api/sites')).json()).toContainEqual(expect.objectContaining({ checkinDetection: response.json() }));
+  });
+  it('clears stale detection on identity changes but preserves it for unrelated edits', async () => {
+    const { site } = await seed();
+    await detect(site.id);
+    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { name: '改名' } });
+    expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { url: `${baseUrl}/changed` } });
+    expect(await stored(site.id)).toBeNull();
+    await detect(site.id);
+    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { platform: 'new-api' } });
+    expect(await stored(site.id)).toBeNull();
+  });
+  it('uses the first active session account, excluding API-key-only and empty-token accounts', async () => {
+    const { site } = await seed('auto', JSON.stringify({ credentialMode: 'apikey' }));
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values([
+      { siteId: site.id, accessToken: 'expired-session', status: 'expired' },
+      { siteId: site.id, accessToken: '   ' },
+      { siteId: site.id, accessToken: 'fixture-session' },
+      { siteId: site.id, accessToken: 'later-session' },
+    ]).run();
+    const response = await detect(site.id);
+    expect(response.statusCode).toBe(200);
+    expectProbes();
+    const selected = await db.select().from(schema.accounts).where(eq(schema.accounts.id, response.json().accountId)).get();
+    expect(selected.accessToken).toBe('fixture-session');
+  });
+  it('never probes with API keys and allows retry after a transient result', async () => {
+    const { site, account } = await seed('auto', JSON.stringify({ credentialMode: 'apikey' }));
+    await checkinAccount(account.id);
+    expect(requests).toEqual([]);
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'needs_login', accountId: null });
+    expect(requests).toEqual([]);
+    await database.db.update(database.schema.accounts).set({ extraConfig: null }).where(eq(database.schema.accounts.id, account.id)).run();
+    reply = (res) => json(res, {}, 503);
+    await detect(site.id);
+    expect(await stored(site.id)).toMatchObject({ state: 'temporary_failure' });
+    reply = (res) => json(res, {});
+    requests.length = 0;
+    await checkinAccount(account.id);
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+  });
+  it.each([['missing', 404], ['method', 405], ['SPA', 200]] as const)('needs login when the only relevant path refuses auth beside %s paths', async (_, status) => {
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, { message: 'invalid token' }, 403)
+      : res.writeHead(status, { 'content-type': 'text/html' }).end('<html>SPA</html>');
+    const { site, account } = await seed();
+    await checkinAccount(account.id);
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'needs_login' });
+  });
+  it.each([401, 403, 503])('one exact match wins despite unrelated HTTP %i refusals', async (status) => {
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : json(res, { message: 'Cloudflare challenge' }, status);
+    const { site } = await seed();
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'matched', presetId: proId });
+    expectProbes();
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it.each(['same-origin', 'cross-origin'])('does not follow %s redirects or advertised menu URLs', async (kind) => {
+    reply = (res) => res.writeHead(307, { location: kind === 'same-origin' ? `${baseUrl}/lottery` : baseUrl.replace('127.0.0.1', 'localhost') }).end();
+    const { site, account } = await seed();
+    await checkinAccount(account.id);
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+  });
+  it.each(['html', 'header'])('recognizes a precise WAF %s marker', async (kind) => {
+    reply = (res) => res.writeHead(200, { 'content-type': 'text/html', ...(kind === 'header' ? { 'cf-mitigated': 'challenge' } : {}) })
+      .end(kind === 'html' ? '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>' : 'Please wait');
+    const { site, account } = await seed();
+    expect((await checkinAccount(account.id)).status).toBe('failed');
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'blocked' });
+  });
+  it.each(['oversized', 'lost', 'timeout'])('keeps %s replies retryable with no retry within a probe', async (mode) => {
+    reply = (res, path) => {
+      if (!path.endsWith(paths[0])) { res.writeHead(404).end(); return; }
+      if (mode === 'timeout') return;
+      if (mode === 'lost') { res.destroy(); return; }
+      json(res, { data: 'x'.repeat(70 * 1024) });
+    };
+    const { site, account } = await seed();
+    expect((await checkinAccount(account.id)).message).toContain('暂时失败');
+    expectProbes();
+    expect(await stored(site.id)).toMatchObject({ state: 'temporary_failure' });
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it('probes sequentially and discards a result when the site identity changed during HTTP', async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const firstRequest = new Promise<void>((resolve) => { started = resolve; });
+    reply = (res, path) => {
+      if (path.endsWith(paths[0])) { release = () => json(res, {}); started(); }
+      else json(res, proStatus);
+    };
+    const { site, account } = await seed();
+    const running = checkinAccount(account.id);
+    await firstRequest;
+    expect(requests).toHaveLength(1);
+    expect((await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { url: `${baseUrl}/new` } })).statusCode).toBe(200);
+    release();
+    expect((await running).status).toBe('skipped');
+    expectProbes();
+    expect(await stored(site.id)).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it.each(['auto', proId])('does not recover or re-detect a %s preset mismatch', async (setting) => {
+    const { site, account } = await seed(setting);
+    await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
+      state: 'matched', presetId: proId, accountId: account.id, detectedAt: new Date().toISOString(),
+    }) }).where(eq(database.schema.sites.id, site.id)).run();
+    expect((await checkinAccount(account.id)).status).toBe('failed');
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', `/panel${paths[2]}`]]);
+    expect(await stored(site.id)).toMatchObject({ state: 'matched' });
+  });
+  it('rejects absent, invalid, disabled and unsupported sites without probing', async () => {
+    expect((await detect(999999)).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: '/api/sites/no/checkin-detect' })).statusCode).toBe(400);
+    const { site } = await seed();
+    await database.db.update(database.schema.sites).set({ status: 'disabled' }).where(eq(database.schema.sites.id, site.id)).run();
+    expect((await detect(site.id)).statusCode).toBe(400);
+    await database.db.update(database.schema.sites).set({ status: 'active', platform: 'new-api' }).where(eq(database.schema.sites.id, site.id)).run();
+    expect((await detect(site.id)).statusCode).toBe(400);
+    expect(requests).toEqual([]);
+  });
+  it('retains a configured prefix for automatic detection through create and update routes', async () => {
+    const origin = new URL(baseUrl).origin;
+    const created = await app.inject({ method: 'POST', url: '/api/sites', payload: { name: '自动检测前缀', url: `${origin}/v1/`, platform: 'sub2api' } });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().url).toBe(`${origin}/v1`);
+    const updated = await app.inject({ method: 'PUT', url: `/api/sites/${created.json().id}`, payload: { url: `${origin}/v1beta/` } });
+    expect(updated.json().url).toBe(`${origin}/v1beta`);
+  });
+
+  it('keeps management account selection deterministic while another account is probing', async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const firstRequest = new Promise<void>((resolve) => { started = resolve; });
+    reply = (res, path, _method, auth) => {
+      if (auth === 'Bearer second-session' && path.endsWith(paths[0])) { release = () => json(res, {}); started(); }
+      else json(res, {});
+    };
+    const { site, account } = await seed();
+    const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'second-session' }).returning().get();
+    const running = checkinAccount(second.id);
+    await firstRequest;
+    const management = await detect(site.id);
+    expect(management.json()).toMatchObject({ state: 'unknown', accountId: account.id });
+    release();
+    await running;
+    for (const token of ['fixture-session', 'second-session']) {
+      expect(requests.filter(({ auth }) => auth === `Bearer ${token}`).map(({ method, path }) => [method, path]))
+        .toEqual(paths.map((path) => ['GET', `/panel${path}`]));
+    }
+    expect(await stored(site.id)).toMatchObject({ state: 'unknown', accountId: account.id });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+  it.each([null, false, [], { code: 'INVALID_TOKEN' }])('safely classifies JSON %j', async (body) => {
+    reply = (res) => json(res, body);
+    const { site } = await seed();
+    const state = body && !Array.isArray(body) ? 'needs_login' : 'unknown';
+    expect((await detect(site.id)).json()).toMatchObject({ state });
+    expect(await stored(site.id)).toMatchObject({ state });
+    expectProbes();
+  });
+
+});

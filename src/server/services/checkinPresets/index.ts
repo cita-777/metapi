@@ -36,3 +36,5 @@ export function validateCheckinPresetEdit(
 export function matchCheckinStatus(presetId: string, reply: CheckinReply): CheckinStatusMatch | null {
   return findCheckinPreset(presetId)?.matchStatus(reply) ?? null;
 }
+
+export { detectCheckinPreset, parseCheckinDetection } from './detection.js';

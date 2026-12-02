@@ -196,7 +196,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(log.status).toBe('failed');
   });
 
-  it.each(['auto', 'none'])('makes no preset requests for %s', async (setting) => {
+  it('makes no preset requests for none', async () => {
+    const setting = 'none';
     const { result, log, updated } = await runCheckin(setting);
 
     expect(requests).toEqual([]);

@@ -5,6 +5,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import CheckinDetectionPanel from './sites/CheckinDetectionPanel.js';
+import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import { api, type SiteCheckinPreset } from '../api.js';
 import { getAuthToken } from '../authSession.js';
 import { getBrand } from '../components/BrandIcon.js';
@@ -59,6 +61,7 @@ type SiteRow = {
   url: string;
   externalCheckinUrl?: string | null;
   checkinPreset?: string | null;
+  checkinDetection?: CheckinDetection | null;
   platform?: string;
   status?: string;
   proxyUrl?: string | null;
@@ -355,8 +358,8 @@ export default function Sites() {
     [selectedInitializationPresetId],
   );
   const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url, {
-    preservePath: isNamedCheckinPreset(form.checkinPreset),
-  }), [form.url, form.checkinPreset]);
+    preservePath: (form.checkinPreset !== 'none' && form.platform.trim().toLowerCase() === 'sub2api') || isNamedCheckinPreset(form.checkinPreset),
+  }), [form.url, form.checkinPreset, form.platform]);
   const latestPrimarySiteUrlRef = useRef(form.url);
   const latestPlatformRef = useRef(form.platform);
   const latestInitializationPresetIdRef = useRef(selectedInitializationPresetId);
@@ -422,7 +425,7 @@ export default function Sites() {
     : [];
   const hasNamedCheckinPreset = isNamedCheckinPreset(form.checkinPreset);
   const samePlatform = sitePlatform === editedSite?.platform?.trim().toLowerCase();
-  const supportsCheckinPresets = checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
+  const supportsCheckinPresets = sitePlatform === 'sub2api' || checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
   const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
     && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
   const formInputStyle = {
@@ -1020,7 +1023,7 @@ export default function Sites() {
       return;
     }
     const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl, {
-      preservePath: isNamedCheckinPreset(form.checkinPreset),
+      preservePath: (form.checkinPreset !== 'none' && form.platform.trim().toLowerCase() === 'sub2api') || isNamedCheckinPreset(form.checkinPreset),
     });
     setDetecting(true);
     try {
@@ -1034,10 +1037,12 @@ export default function Sites() {
       }
       if (result?.platform) {
         const detectedPreset = getSiteInitializationPreset(result?.initializationPresetId);
+        const preserveDetectedPath = form.checkinPreset !== 'none' && (result.supportsCheckinPresets === true
+          || checkinCatalogue.status === 'ready' && checkinCatalogue.presets.some((preset) => preset.platform === result.platform));
         setForm((prev) => ({
           ...prev,
           platform: result.platform,
-          url: requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
+          url: !preserveDetectedPath && requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
             && typeof result?.url === 'string'
             && result.url.trim()
             ? result.url.trim()
@@ -1050,7 +1055,7 @@ export default function Sites() {
           return current;
         });
         if (
-          requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
+          !preserveDetectedPath && requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
           && typeof result?.url === 'string'
           && result.url.trim()
         ) {
@@ -1492,13 +1497,24 @@ export default function Sites() {
                 )}
               </select>
               <div id="site-checkin-preset-help" style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
-                目前仅手动选择的预设会执行签到，“自动检测”暂未启用。
+                自动检测仅查询已验证的签到状态接口；手动选择的预设优先于检测结果。
                 {checkinCatalogue.status !== 'ready' && (
                   <div role="status">
                     {checkinCatalogue.status === 'loading' ? '正在加载签到预设…' : '签到预设加载失败。重新打开表单可重试。'}
                   </div>
                 )}
               </div>
+              {editedSite && (
+                <CheckinDetectionPanel
+                  key={`${editedSite.id}:${editedSite.url}:${editedSite.platform}`}
+                  siteId={editedSite.id}
+                  detection={editedSite.checkinDetection}
+                  presets={checkinPresets}
+                  disabled={!samePlatform || primarySiteUrlAnalysis.persistedUrl !== editedSite.url || editedSite.status === 'disabled'}
+                  onDetected={(checkinDetection) => setSites((rows) => rows.map((row) => row.id === editedSite.id
+                    ? { ...row, checkinDetection } : row))}
+                />
+              )}
             </div>
           ) : clearsCheckinPreset ? (
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>

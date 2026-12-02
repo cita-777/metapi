@@ -822,7 +822,10 @@ export default function Accounts() {
         : state === "unhealthy"
           ? "最近健康检查失败"
           : "尚未获取运行健康信息");
-    return { state, reason, ...cfg };
+    const badgeLabel = account.runtimeHealth?.source === 'checkin'
+      ? reason.startsWith('签到检测') ? '待检测签到' : undefined
+      : undefined;
+    return { state, reason, ...cfg, label: badgeLabel ?? cfg.label };
   };
 
   const resolveAccountCapabilities = (account: any) => {

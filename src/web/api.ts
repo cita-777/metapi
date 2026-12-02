@@ -1,3 +1,4 @@
+import type { CheckinDetection } from '../shared/checkinDetection.js';
 import { clearAuthSession, getAuthToken } from "./authSession.js";
 
 type BufferLike = {
@@ -773,6 +774,8 @@ export type SiteCheckinPreset = {
 export const api = {
   // Sites
   getSites: () => request("/api/sites"),
+  detectSiteCheckin: (siteId: number) =>
+    request<CheckinDetection>(`/api/sites/${siteId}/checkin-detect`, { method: 'POST' }),
   getSiteCheckinPresets: (signal?: AbortSignal) =>
     request<SiteCheckinPreset[]>("/api/sites/checkin-presets", { signal }),
   addSite: (data: any) =>

@@ -1,7 +1,9 @@
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
-import { runPresetCheckin } from './checkinPresets/index.js';
+import { runPresetCheckin, type CheckinRunResult } from './checkinPresets/index.js';
+import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
+import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
@@ -10,7 +12,6 @@ import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getAutoReloginConfig,
-  getCredentialModeFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -28,7 +29,7 @@ type CheckinOutcome = {
   health: { state: RuntimeHealthState; reason: string };
 } & (
   | { kind: 'disabled'; status: 'skipped' }
-  | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean }
+  | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean; detectionBlocked?: boolean }
   | {
     kind: 'claimed' | 'already_claimed' | 'unsupported' | 'manual_verification_required'
       | 'preset_disabled' | 'not_eligible' | 'preset_pending';
@@ -273,19 +274,35 @@ async function resolvePresetOutcome(
   platform: string,
   scheduleMode?: 'cron' | 'interval',
 ): Promise<CheckinOutcome> {
-  // Auto is a saved choice, not permission to try a claim before detection ships.
-  const setting = site.checkinPreset ?? 'auto';
-  const execution = setting === 'auto'
-    ? { kind: 'preset_pending' as const, message: '尚未选择签到预设' }
-    : getCredentialModeFromExtraConfig(account.extraConfig) === 'apikey' || !account.accessToken.trim()
-      ? { kind: 'not_eligible' as const, message: '签到需要会话凭据' }
-      : await runPresetCheckin({
-        presetId: setting,
-        platform,
-        site,
-        accessToken: account.accessToken,
-        accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
-      });
+  let setting = site.checkinPreset ?? 'auto';
+  let execution: CheckinRunResult | { kind: 'preset_pending'; message: string };
+  let detectionBlocked = false;
+  if (!hasCheckinSession(account)) {
+    execution = { kind: 'not_eligible', message: '签到检测需要登录：签到需要会话凭据' };
+  } else {
+    let pending: typeof execution | undefined;
+    if (setting === 'auto') {
+      const detected = await detectSiteCheckin(site.id, { accountId: account.id });
+      // A site edit during a probe must never authorize a claim on an obsolete target or setting.
+      const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
+      if (!latest || latest.url !== site.url || latest.platform !== site.platform
+        || latest.checkinPreset !== setting || latest.status === 'disabled') {
+        pending = { kind: 'preset_pending', message: '签到检测期间站点设置已变更，请重试' };
+      } else if (!detected.success) {
+        pending = { kind: 'preset_pending', message: `签到检测未完成：${detected.error}` };
+      } else if (detected.detection.state === 'matched') {
+        setting = detected.detection.presetId;
+      } else {
+        detectionBlocked = detected.detection.state === 'blocked';
+        pending = { kind: detectionBlocked ? 'failed' : 'preset_pending',
+          message: checkinDetectionLabels[detected.detection.state] };
+      }
+    }
+    execution = pending ?? await runPresetCheckin({
+      presetId: setting, platform, site, accessToken: account.accessToken,
+      accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
+    });
+  }
 
   const { kind, message } = execution;
   if (kind === 'failed') {
@@ -297,6 +314,7 @@ async function resolvePresetOutcome(
       health: { state: 'unhealthy', reason: message },
       cloudflare: false,
       tokenExpired: false,
+      detectionBlocked,
     };
   }
 
@@ -426,7 +444,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     if (outcome.cloudflare) {
       await sendNotification('Cloudflare challenge', message, 'warning');
     }
-    await sendNotification('checkin failed', message, 'error');
+    if (!outcome.detectionBlocked) await sendNotification('checkin failed', message, 'error');
   }
 
   return {
