@@ -114,6 +114,9 @@ export const checkinLogs = sqliteTable('checkin_logs', {
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
   message: text('message'),
   reward: text('reward'),
+  presetId: text('preset_id'),
+  rewardKind: text('reward_kind', { enum: ['balance', 'points', 'welfare', 'expiring'] }),
+  verificationState: text('verification_state', { enum: ['verified', 'unverified', 'not_applicable'] }),
   createdAt: text('created_at').default(sql`(datetime('now'))`),
 }, (table) => ({
   accountCreatedIdx: index('checkin_logs_account_created_at_idx').on(table.accountId, table.createdAt),

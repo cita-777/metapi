@@ -1,7 +1,7 @@
 import { checkinPresets, findCheckinPreset, type CheckinPresetSummary, type CheckinReply, type CheckinStatusMatch } from './catalogue.js';
 
 export type { CheckinPresetSummary, CheckinReply, CheckinRunResult, CheckinStatusMatch } from './catalogue.js';
-export { runPresetCheckin, type RunPresetCheckinInput } from './engine.js';
+export { runPresetCheckin, type RunPresetCheckinInput, type PresetExecution } from './engine.js';
 
 /** Describe the available presets without exposing their protocol details. */
 export function listCheckinPresets(): CheckinPresetSummary[] {

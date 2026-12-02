@@ -84,20 +84,25 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(requests.every(({ auth, custom }) => auth === 'Bearer fixture-session' && custom === 'configured')).toBe(true);
   }
   it('auto detects, persists a canonical match and claims exactly once in the same run', async () => {
+    let balance = 10;
     reply = (res, path, method) => {
-      if (method === 'POST') json(res, { code: 0, data: { reward_amount: 2, new_balance: 12, message: '签到成功', checked_in_at: '2026-12-03T12:00:00+08:00' } });
+      if (method === 'POST') {
+        balance += 2;
+        json(res, { code: 0, data: { reward_amount: 2, new_balance: balance, message: '签到成功', checked_in_at: '2026-12-03T12:00:00+08:00' } });
+      } else if (path === '/panel/api/v1/auth/me') json(res, { code: 0, data: { balance } });
       else if (path.endsWith(paths[2])) json(res, proStatus);
       else res.writeHead(404).end();
     };
     const { site, account } = await seed();
     expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '2' });
     expect(requests.map(({ method, path }) => [method, path])).toEqual([
-      ...paths.map((path) => ['GET', `/panel${path}`]), ['GET', `/panel${paths[2]}`], ['POST', '/panel/api/v1/redeem/checkin'],
+      ...paths.map((path) => ['GET', `/panel${path}`]), ['GET', `/panel${paths[2]}`],
+      ['GET', '/panel/api/v1/auth/me'], ['POST', '/panel/api/v1/redeem/checkin'], ['GET', '/panel/api/v1/auth/me'],
     ]);
     expect(await stored(site.id)).toEqual({ state: 'matched', presetId: proId, detectedAt: expect.any(String), accountId: account.id });
     requests.length = 0;
     await checkinAccount(account.id);
-    expect(requests.map(({ method }) => method)).toEqual(['GET', 'POST']);
+    expect(requests.map(({ method }) => method)).toEqual(['GET', 'GET', 'POST', 'GET']);
     expect(notify).not.toHaveBeenCalled();
   });
   it.each([
@@ -306,9 +311,10 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'second-session' }).returning().get();
     const running = checkinAccount(second.id);
     await firstRequest;
-    const management = await detect(site.id);
-    expect(management.json()).toMatchObject({ state: 'unknown', accountId: account.id });
+    const detecting = detect(site.id);
     release();
+    const management = await detecting;
+    expect(management.json()).toMatchObject({ state: 'unknown', accountId: account.id });
     await running;
     for (const token of ['fixture-session', 'second-session']) {
       expect(requests.filter(({ auth }) => auth === `Bearer ${token}`).map(({ method, path }) => [method, path]))

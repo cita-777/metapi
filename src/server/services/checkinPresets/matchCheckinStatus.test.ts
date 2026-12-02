@@ -23,7 +23,7 @@ it('recognizes the Qingxiang streak and makeup status as claimable without expos
   expect(matchCheckinStatus(presetId, {
     status: 200,
     body: { code: 0, message: 'upstream-only message', data: claimableStatus },
-  })).toEqual({ kind: 'claimable' });
+  })).toEqual({ kind: 'claimable', balance: 65.75 });
 });
 
 it.each([

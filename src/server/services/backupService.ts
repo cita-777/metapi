@@ -1853,6 +1853,9 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         status: row.status,
         message: row.message ?? null,
         reward: row.reward ?? null,
+        presetId: row.presetId,
+        rewardKind: row.rewardKind,
+        verificationState: row.verificationState,
         createdAt: row.createdAt,
       }).run();
     }

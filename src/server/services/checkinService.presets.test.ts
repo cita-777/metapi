@@ -59,6 +59,9 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   let baseUrl: string;
   let statusReply: (response: ServerResponse) => void;
   let claimReply: (response: ServerResponse) => void;
+  let freshBalance: number;
+  const balancePath = `${prefix}/api/v1/auth/me`;
+  const checkinRequests = () => requests.filter(({ path }) => path !== balancePath);
   const requests: Array<{
     method: string | undefined; path: string | undefined; auth?: string; custom?: string; body: string;
   }> = [];
@@ -75,6 +78,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       });
       if (request.method === 'GET' && request.url === statusPath) statusReply(response);
       else if (request.method === 'POST' && request.url === claimPath) claimReply(response);
+      else if (request.method === 'GET' && request.url === balancePath) json(response, { balance: freshBalance });
       else response.writeHead(404).end();
     });
   });
@@ -98,6 +102,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     statusPath = `${prefix}/api/v1/check-in/status`;
     claimPath = `${prefix}/api/v1/check-in`;
     notify.mockReset();
+    freshBalance = 15.75;
     statusReply = (response) => json(response, baseStatus);
     claimReply = (response) => json(response, { reward_amount: 5.75, balance_after: 15.75, already_checked_in: false });
   });
@@ -140,12 +145,22 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(requests).toEqual([
       { method: 'GET', path: statusPath, auth: 'Bearer fixture-session', custom: 'configured', body: '' },
       { method: 'POST', path: claimPath, auth: 'Bearer fixture-session', custom: 'configured', body: '' },
+      { method: 'GET', path: balancePath, auth: 'Bearer fixture-session', custom: 'configured', body: '' },
     ]);
     expect(result).toMatchObject({ success: true, status: 'success', reward: '5.75' });
-    expect(log).toMatchObject({ status: 'success', reward: '5.75' });
+    expect(log).toMatchObject({ status: 'success', reward: '5.75', presetId, rewardKind: 'balance', verificationState: 'verified' });
+    expect(updated.balance).toBe(15.75);
     expect(JSON.stringify({ result, log, updated })).not.toContain('fixture@example.invalid');
     expect(updated.lastCheckinAt).toEqual(expect.any(String));
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('flags a positive reward when the fresh balance did not rise', async () => {
+    freshBalance = 10;
+    const { result, log } = await runCheckin();
+    expect(result.status).toBe('success');
+    expect(log.verificationState).toBe('unverified');
+    expect(notify).toHaveBeenCalledWith('签到奖励未验证', expect.stringContaining(presetId), 'warning');
   });
 
   it.each([
@@ -239,7 +254,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
     /** Assert the complete request sequence, including bodyless authentication. */
     function expectRequests(post = true) {
-      expect(requests).toEqual((post ? ['GET', 'POST'] : ['GET']).map((method) => ({
+      expect(checkinRequests()).toEqual((post ? ['GET', 'POST'] : ['GET']).map((method) => ({
         method, path: method === 'GET' ? statusPath : claimPath,
         auth: 'Bearer fixture-session', custom: 'configured', body: '',
       })));
@@ -247,10 +262,13 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
     it('claims once without a body and records only the declared balance reward', async () => {
       statusReply = (response) => json(response, { ...fixture.status, email: 'private-status@example.invalid' });
-      claimReply = (response) => envelope(response, 201, {
+      claimReply = (response) => {
+        freshBalance += fixture.reward;
+        envelope(response, 201, {
         code: 0, message: 'private-receipt-marker',
-        data: { ...fixture.receipt, user_id: 'private-user-marker', email: 'private-claim@example.invalid' },
-      });
+          data: { ...fixture.receipt, user_id: 'private-user-marker', email: 'private-claim@example.invalid' },
+        });
+      };
       const { result, log, updated } = await runCheckin(fixture.id);
       expectRequests();
       expect(result).toMatchObject({ success: true, status: 'success', reward: String(fixture.reward) });
@@ -380,7 +398,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     const { result, log } = await runCheckin(fixture.id);
     expect(result).toMatchObject({ success: false, status: 'failed' });
     expect(log).toMatchObject({ status: 'failed', reward: null });
-    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
+    expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
   });
 
   it('honors the new Chatflows period at noon on the same Beijing calendar day', async () => {
@@ -403,7 +421,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     } finally {
       vi.useRealTimers();
     }
-    expect(requests.map(({ method, path }) => [method, path])).toEqual([
+    expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([
       ['GET', statusPath], ['GET', statusPath], ['POST', claimPath],
     ]);
   });

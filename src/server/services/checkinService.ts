@@ -1,7 +1,7 @@
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
-import { runPresetCheckin, type CheckinRunResult } from './checkinPresets/index.js';
+import { runPresetCheckin, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
 import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { eq, and } from 'drizzle-orm';
@@ -27,6 +27,8 @@ type CheckinOutcome = {
   result: CheckinResult;
   logMessage: string;
   health: { state: RuntimeHealthState; reason: string };
+  presetLog?: Pick<typeof schema.checkinLogs.$inferInsert, 'presetId' | 'rewardKind' | 'verificationState'>;
+  refreshedBalance?: number;
 } & (
   | { kind: 'disabled'; status: 'skipped' }
   | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean; detectionBlocked?: boolean }
@@ -275,7 +277,8 @@ async function resolvePresetOutcome(
   scheduleMode?: 'cron' | 'interval',
 ): Promise<CheckinOutcome> {
   let setting = site.checkinPreset ?? 'auto';
-  let execution: CheckinRunResult | { kind: 'preset_pending'; message: string };
+  let execution: PresetExecution | { kind: 'preset_pending'; message: string };
+  let attemptedPreset = false;
   let detectionBlocked = false;
   if (!hasCheckinSession(account)) {
     execution = { kind: 'not_eligible', message: '签到检测需要登录：签到需要会话凭据' };
@@ -298,6 +301,7 @@ async function resolvePresetOutcome(
           message: checkinDetectionLabels[detected.detection.state] };
       }
     }
+    attemptedPreset = !pending;
     execution = pending ?? await runPresetCheckin({
       presetId: setting, platform, site, accessToken: account.accessToken,
       accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
@@ -305,6 +309,11 @@ async function resolvePresetOutcome(
   }
 
   const { kind, message } = execution;
+  const presetLog = attemptedPreset ? {
+    presetId: setting,
+    rewardKind: 'rewardKind' in execution ? execution.rewardKind : undefined,
+    verificationState: 'verificationState' in execution ? execution.verificationState : undefined,
+  } : undefined;
   if (kind === 'failed') {
     return {
       kind,
@@ -315,6 +324,7 @@ async function resolvePresetOutcome(
       cloudflare: false,
       tokenExpired: false,
       detectionBlocked,
+      presetLog,
     };
   }
 
@@ -324,8 +334,11 @@ async function resolvePresetOutcome(
     status: success ? 'success' : 'skipped',
     result: { success: true, message, ...(execution.kind === 'claimed' ? { reward: String(execution.reward) } : {}) },
     logMessage: message,
-    health: { state: success ? 'healthy' : 'degraded', reason: message },
-    // Balance verification is a separate step; never infer a preset's reward from legacy text.
+    health: { state: presetLog?.verificationState === 'unverified' ? 'degraded' : success ? 'healthy' : 'degraded',
+      reason: presetLog?.verificationState === 'unverified' ? '奖励未验证' : success ? '签到正常' : message },
+    presetLog,
+    refreshedBalance: 'refreshedBalance' in execution ? execution.refreshedBalance : undefined,
+    // Preset balance reads are origin-pinned; do not use legacy refresh or reward heuristics.
     refreshBalance: false,
     advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && scheduleMode !== 'interval'),
     inferReward: false,
@@ -366,6 +379,11 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
 
   if (outcome.kind !== 'failed' && outcome.kind !== 'disabled') {
     const updates: Record<string, unknown> = {};
+    if (outcome.refreshedBalance !== undefined) {
+      updates.balance = outcome.refreshedBalance;
+      updates.quota = outcome.refreshedBalance;
+      updates.lastBalanceRefresh = new Date().toISOString();
+    }
     if (outcome.advanceLastCheckinAt) {
       updates.lastCheckinAt = new Date().toISOString();
     }
@@ -413,6 +431,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     status,
     message: logMessage,
     reward: logReward,
+    ...outcome.presetLog,
     createdAt,
   }).run();
 
@@ -427,6 +446,10 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
       relatedType: 'account',
       createdAt,
     }).run();
+  }
+
+  if (outcome.presetLog?.verificationState === 'unverified') {
+    await sendNotification('签到奖励未验证', `${label}：${outcome.presetLog.presetId} 报告奖励 ${logReward}，未确认余额增加`, 'warning');
   }
 
   if (outcome.kind === 'failed') {

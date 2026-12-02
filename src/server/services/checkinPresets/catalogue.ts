@@ -2,7 +2,7 @@ import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 
 export type CheckinReply = { status: number; body: unknown };
 type NonClaimableStatus = 'claimed' | 'disabled' | 'not_eligible' | 'manual_verification_required';
-export type CheckinStatusMatch = { kind: 'claimable' | NonClaimableStatus };
+export type CheckinStatusMatch = { kind: 'claimable' | NonClaimableStatus; balance?: number };
 
 type CheckinRunOutcome = 'already_claimed' | Exclude<NonClaimableStatus, 'claimed'> | 'failed';
 export type CheckinRunResult =
@@ -84,7 +84,7 @@ function matchStatusGates(
   if (claimed) return { kind: 'claimed' };
   if (eligibilityFlags.some((key) => data[key] === false)) return { kind: 'not_eligible' };
   if (verificationFlags.some((key) => data[key] === true)) return { kind: 'manual_verification_required' };
-  return { kind: 'claimable' };
+  return { kind: 'claimable', ...(typeof data.balance === 'number' && Number.isFinite(data.balance) ? { balance: data.balance } : {}) };
 }
 
 /** Recognize the Qingxiang contract using its streak and makeup fields. */
