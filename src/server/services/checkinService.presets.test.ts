@@ -406,6 +406,38 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     });
   });
 
+  it('marks an expiring Tokenstation reward not applicable without reading balance', async () => {
+    claimPath = `${prefix}/api/v1/user/check-in/claim`;
+    statusPath = `${prefix}/api/v1/user/check-in/status`;
+    statusReply = (response) => json(response, {
+      state: 'active', active: true, claimed_today: false, reward_amount: 1.5,
+      start_at: '2026-11-28T00:00:00+08:00', end_at: '2026-12-06T00:00:00+08:00',
+      check_in_date: '2026-12-01', next_reset_at: '2026-12-02T00:00:00+08:00',
+    });
+    claimReply = (response) => json(response, {
+      reward_amount: 1.5, balance_after: 3, check_in_date: '2026-12-01', claimed_at: '2026-12-01T12:00:00+08:00',
+    });
+    const { log } = await runCheckin('sub2api-tokenstation-activity');
+    expect(log).toMatchObject({ status: 'success', reward: '1.5', rewardKind: 'expiring', verificationState: 'not_applicable' });
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath], ['POST', claimPath]]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps the combined daily-and-bonus preset GET-only (claimed=%s)', async (dailyClaimed) => {
+    statusPath = `${prefix}/api/v1/checkin`;
+    claimPath = statusPath;
+    statusReply = (response) => json(response, {
+      enabled: true, amount_min: 1, amount_max: 2, daily_claimed: dailyClaimed, daily_available: !dailyClaimed,
+      bonus_available: 1, bonus_earned_today: 1, bonus_claimed_today: 0, spend_per_extra: 10,
+      today_spend: 10, spend_to_next_bonus: 10, can_claim: true, next_reset_at: '2026-12-03T00:00:00+08:00',
+      min_tokens: 100, today_tokens: 120, tokens_met: true,
+    });
+    const { log } = await runCheckin('sub2api-hiyo-daily-bonus');
+    expect(log.status).toBe('skipped');
+    expect(log.message).toContain(dailyClaimed ? '当前无需操作' : '人工签到：');
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath]]);
+  });
+
   it('skips a disabled Pro status without posting', async () => {
     claimPath = `${prefix}/api/v1/redeem/checkin`;
     statusPath = `${claimPath}/status`;

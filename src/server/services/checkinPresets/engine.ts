@@ -54,10 +54,13 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
   const readStatus = () => requestPreset(input, siteUrl, token!, 'GET', preset.statusPath);
   try {
     let reply = await readStatus();
-    if (reply.status === 401 && await refresh()) reply = await readStatus();
+    if (reply.status === 401 && reply.refusal !== 'blocked' && await refresh()) reply = await readStatus();
     if (reply.refusal) return { ...metadata, kind: 'failed', message: '签到状态查询失败' };
     const status = preset.matchStatus(reply);
     if (!status) return { ...metadata, kind: 'failed', failureCode: 'preset_mismatch', message: '签到状态响应与预设不匹配' };
+    if (preset.automationMode === 'recognize_only' && status.manualWaiting === false) {
+      return { ...metadata, kind: 'manual_verification_required', message: '该预设仅支持人工签到，当前无需操作' };
+    }
     if (status.kind === 'claimed') {
       return { ...metadata, kind: 'already_claimed', message: checkinMessages.already_claimed };
     }
@@ -70,6 +73,7 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
     const baseline = preset.rewardKind === 'balance' ? status.balance ?? await readBalance(input, siteUrl, token) : undefined;
     // A submitted claim consumes the only POST even if its response is lost or rejected.
     const claim = await requestPreset(input, siteUrl, token!, 'POST', preset.claimPath).catch(() => null);
+    if (claim?.refusal === 'blocked') return { ...metadata, kind: 'failed', message: '签到请求被防护拦截' };
     if (!claim || claim.status === 401 || (claim.body === null && (claim.refusal === 'temporary_failure'
       || (claim.status >= 200 && claim.status < 300 && !claim.refusal)))) {
       if (claim?.status === 401) await refresh();

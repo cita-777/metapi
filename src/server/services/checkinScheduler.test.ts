@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cronStopMock = vi.fn();
-const scheduleMock = vi.fn(() => ({
+const scheduleMock = vi.fn((_cronExpr: string, _task: () => Promise<void>) => ({
   stop: cronStopMock,
 }));
 const validateMock = vi.fn(() => true);
 const allMock = vi.fn();
+const rowsMock = vi.fn();
+const reminderMock = vi.fn();
 
 vi.mock('node-cron', () => ({
   default: {
-    schedule: (...args: unknown[]) => scheduleMock(...args),
-    validate: (...args: unknown[]) => validateMock(...args),
+    schedule: scheduleMock,
+    validate: validateMock,
   },
 }));
 
@@ -18,7 +20,7 @@ vi.mock('../db/index.js', () => {
   const queryChain = {
     where: () => queryChain,
     get: () => undefined,
-    all: () => [],
+    all: () => rowsMock(),
     from: () => queryChain,
     innerJoin: () => queryChain,
   };
@@ -39,13 +41,19 @@ vi.mock('./checkinService.js', () => ({
   checkinAll: (...args: unknown[]) => allMock(...args),
 }));
 
+vi.mock('./manualCheckinReminderService.js', () => ({
+  sendDailyManualCheckinReminder: (...args: unknown[]) => reminderMock(...args),
+}));
+
 describe('checkinScheduler', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     cronStopMock.mockReset();
     scheduleMock.mockClear();
     validateMock.mockClear();
-    allMock.mockReset();
+    allMock.mockReset().mockResolvedValue([]);
+    rowsMock.mockReset().mockReturnValue([]);
+    reminderMock.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -80,6 +88,31 @@ describe('checkinScheduler', () => {
     });
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
     expect(scheduleMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks for a reminder only after the scheduled cron account checks finish', async () => {
+    const scheduler = await import('./checkinScheduler.js');
+    let complete!: (value: unknown[]) => void;
+    allMock.mockReturnValue(new Promise<unknown[]>((resolve) => { complete = resolve; }));
+    scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
+    const [, runCron] = scheduleMock.mock.calls[0];
+    const done = runCron();
+    expect(allMock).toHaveBeenCalledWith({ scheduleMode: 'cron' });
+    expect(reminderMock).not.toHaveBeenCalled();
+    complete([]);
+    await done;
+    expect(reminderMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks for a reminder after a completed interval pass, not on each empty poll', async () => {
+    const scheduler = await import('./checkinScheduler.js');
+    rowsMock.mockReturnValue([{ accounts: { id: 1, checkinEnabled: true, status: 'active' }, sites: { status: 'active' } }]);
+    allMock.mockResolvedValue([{ accountId: 1, result: { success: true, skipped: true } }]);
+    scheduler.updateCheckinSchedule({ mode: 'interval', intervalHours: 6 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(allMock).toHaveBeenCalledTimes(1);
+    expect(allMock).toHaveBeenCalledWith({ scheduleMode: 'interval', accountIds: [1] });
+    expect(reminderMock).toHaveBeenCalledTimes(1);
   });
 
   it('selects due accounts from the last successful checkin time', async () => {

@@ -1,9 +1,10 @@
 import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { buildForkPresets } from './forkPresets.js';
+import { manualCheckinPresets } from './manualPresets.js';
 
 export type CheckinReply = { status: number; body: unknown };
 type NonClaimableStatus = 'claimed' | 'disabled' | 'not_eligible' | 'manual_verification_required';
-export type CheckinStatusMatch = { kind: 'claimable' | NonClaimableStatus; balance?: number };
+export type CheckinStatusMatch = { kind: 'claimable' | NonClaimableStatus; balance?: number; manualWaiting?: false };
 
 type CheckinRunOutcome = 'already_claimed' | Exclude<NonClaimableStatus, 'claimed'> | 'failed';
 export type CheckinRunResult =
@@ -36,7 +37,7 @@ export const checkinMessages = {
   already_claimed: '今日已签到',
   disabled: '站点未开启签到',
   not_eligible: '当前不符合签到条件',
-  manual_verification_required: '签到需要人工验证',
+  manual_verification_required: '人工签到：需要人工验证',
   claimMismatch: '签到响应与预设不匹配',
 } as const;
 
@@ -244,6 +245,7 @@ export const checkinPresets: readonly CheckinPresetDefinition[] = [
   ...buildForkPresets({
     successData, conflictBody, isRecord, isAmount, isCount, isTimestamp, matchStatusGates, messages: checkinMessages,
   }),
+  ...manualCheckinPresets,
 ];
 
 /** Find a catalogue entry, optionally requiring a compatible platform. */

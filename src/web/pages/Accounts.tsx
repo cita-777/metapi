@@ -823,7 +823,8 @@ export default function Accounts() {
           ? "最近健康检查失败"
           : "尚未获取运行健康信息");
     const badgeLabel = account.runtimeHealth?.source === 'checkin'
-      ? reason.startsWith('签到检测') ? '待检测签到' : undefined
+      ? reason.startsWith('签到检测') ? '待检测签到'
+        : reason.startsWith('人工签到') || reason === '站点开启了 Turnstile 校验，需要人工签到' ? '人工签到' : undefined
       : undefined;
     return { state, reason, ...cfg, label: badgeLabel ?? cfg.label };
   };

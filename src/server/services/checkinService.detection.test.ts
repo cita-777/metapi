@@ -15,7 +15,8 @@ vi.mock('./checkinPresets/catalogue.js', async (original) => {
 });
 
 const paths = ['/api/v1/check-in/status', '/api/checkin/status', '/api/v1/redeem/checkin/status',
-  '/api/v1/user/checkin', '/api/v1/user/check-in/status', '/api/v1/checkin/status', '/api/v1/user/daily-checkin'];
+  '/api/v1/user/checkin', '/api/v1/user/check-in/status', '/api/v1/checkin/status', '/api/v1/user/daily-checkin',
+  '/api/v1/user/checkin/status', '/api/v1/checkin'];
 const proId = 'sub2api-pro-redeem';
 const proStatus = { code: 0, data: { enabled: true, checked_in_today: false, reward_min: 1, reward_max: 3 } };
 function json(res: ServerResponse, body: unknown, status = 200) {
