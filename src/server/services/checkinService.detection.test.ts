@@ -380,4 +380,74 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
   });
 
+  it('recovers auto detection from an expired session via one managed refresh and claims', async () => {
+    const expiredAt = Date.now() - 60_000;
+    const { site, account } = await seed('auto', JSON.stringify({
+      sub2apiAuth: { refreshToken: 'refresh-1', tokenExpiresAt: expiredAt },
+    }));
+    let refreshes = 0;
+    let balance = 10;
+    reply = (res, path, method, auth) => {
+      if (path === '/panel/api/v1/auth/refresh' && method === 'POST') {
+        refreshes += 1;
+        return json(res, {
+          code: 0,
+          data: {
+            access_token: 'fresh-session',
+            refresh_token: 'refresh-2',
+            expires_in: 3600,
+          },
+        });
+      }
+      if (auth !== 'Bearer fresh-session') return json(res, { message: 'Unauthorized' }, 401);
+      if (path === '/panel/api/v1/auth/me') return json(res, { code: 0, data: { balance } });
+      if (path.endsWith(paths[2]) && method === 'GET') return json(res, proStatus);
+      if (path === '/panel/api/v1/redeem/checkin' && method === 'POST') {
+        balance = 15;
+        return json(res, {
+          code: 0,
+          data: { message: 'ok', reward_amount: 5, new_balance: balance, checked_in_at: '2026-12-03T03:00:00Z' },
+        });
+      }
+      return res.writeHead(404).end();
+    };
+    const result = await checkinAccount(account.id);
+    expect(refreshes).toBe(1);
+    expect(result).toMatchObject({ success: true, status: 'success', reward: '5' });
+    expect(await stored(site.id)).toMatchObject({ state: 'matched', presetId: proId });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('re-probes a persisted needs_login detection on subsequent runs without duplicate warnings', async () => {
+    reply = (res, path, method, auth) => {
+      if (auth !== 'Bearer renewed-session') return json(res, { message: 'Unauthorized' }, 401);
+      if (path === '/panel/api/v1/auth/me') return json(res, { code: 0, data: { balance: 15 } });
+      if (path.endsWith(paths[2]) && method === 'GET') return json(res, proStatus);
+      if (path === '/panel/api/v1/redeem/checkin' && method === 'POST') {
+        return json(res, {
+          code: 0,
+          data: { message: 'ok', reward_amount: 5, new_balance: 15, checked_in_at: '2026-12-03T03:00:00Z' },
+        });
+      }
+      return res.writeHead(404).end();
+    };
+    const { site, account } = await seed();
+    expect((await checkinAccount(account.id)).status).toBe('skipped');
+    expect(await stored(site.id)).toMatchObject({ state: 'needs_login' });
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Still expired: re-probes, stays needs_login, does not resend warning.
+    expect((await checkinAccount(account.id)).status).toBe('skipped');
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Renew credentials: next run recovers automatically without manual re-detect.
+    await database.db.update(database.schema.accounts)
+      .set({ accessToken: 'renewed-session' })
+      .where(eq(database.schema.accounts.id, account.id))
+      .run();
+    const recovered = await checkinAccount(account.id);
+    expect(recovered).toMatchObject({ success: true, status: 'success', reward: '5' });
+    expect(await stored(site.id)).toMatchObject({ state: 'matched', presetId: proId });
+  });
+
 });

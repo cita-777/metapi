@@ -175,4 +175,3 @@ it('recognizes disabled Pro and validates its optional reward even when disabled
     status: 200, body: { code: 0, data: { ...automaticFixtures[1].data, enabled: false, reward_amount: '2' } },
   })).toBeNull();
 });
-

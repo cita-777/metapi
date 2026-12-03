@@ -1,9 +1,9 @@
 import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
-import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
 import { getLocalDayRangeUtc, formatLocalDate, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
+import { getAdapter } from './platforms/index.js';
 
 const reminderSettingKey = 'manual_checkin_last_reminder_date';
 const manualReasonPrefix = '人工签到：';
@@ -24,7 +24,7 @@ type CheckinCandidate = {
 };
 
 function isWaiting(row: CheckinCandidate, day: string): boolean {
-  if (row.checkinPreset === 'none' && normalizePlatformAlias(row.platform) === 'sub2api') return false;
+  if (row.checkinPreset === 'none' && getAdapter(row.platform)?.supportsCheckinPresets) return false;
   if (row.latestStatus !== null) {
     return row.latestStatus === 'skipped' && !!row.latestMessage
       && (row.latestMessage.startsWith(manualReasonPrefix) || legacyManualMessages.has(row.latestMessage));

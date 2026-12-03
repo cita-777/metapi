@@ -16,8 +16,15 @@ export function hasCheckinSession(account: { accessToken: string; extraConfig: s
   return getCredentialModeFromExtraConfig(account.extraConfig) !== 'apikey' && !!account.accessToken.trim();
 }
 
+function isReusableDetection(detection: CheckinDetection | null): detection is CheckinDetection {
+  return !!detection && detection.state !== 'temporary_failure' && detection.state !== 'needs_login';
+}
+
 /** Share probes and state transitions across automatic and management callers. */
-export async function detectSiteCheckin(siteId: number, options: { accountId?: number; force?: boolean } = {}): Promise<DetectionResult> {
+export async function detectSiteCheckin(
+  siteId: number,
+  options: { accountId?: number; force?: boolean; refreshSession?: () => Promise<string | null> } = {},
+): Promise<DetectionResult> {
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
   if (!site) return { success: false, statusCode: 404, error: '站点不存在' };
   if (site.status === 'disabled') return { success: false, statusCode: 400, error: '站点已禁用' };
@@ -25,7 +32,7 @@ export async function detectSiteCheckin(siteId: number, options: { accountId?: n
     return { success: false, statusCode: 400, error: '此平台不支持签到预设检测' };
   }
   const previous = parseCheckinDetection(site.checkinDetection, site.platform);
-  if (!options.force && previous && previous.state !== 'temporary_failure') return { success: true, detection: previous };
+  if (!options.force && isReusableDetection(previous)) return { success: true, detection: previous };
   const accounts = await db.select().from(schema.accounts)
     .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'),
       options.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
@@ -44,8 +51,8 @@ export async function detectSiteCheckin(siteId: number, options: { accountId?: n
       return { success: false, statusCode: 409, error: '签到检测期间站点设置已变更，请重试' };
     }
     const latest = parseCheckinDetection(current.checkinDetection, current.platform);
-    if (!options.force && latest && latest.state !== 'temporary_failure') return { success: true, detection: latest };
-    return detectAndSave(current, account, latest);
+    if (!options.force && isReusableDetection(latest)) return { success: true, detection: latest };
+    return detectAndSave(current, account, latest, options.refreshSession);
   })().finally(() => {
     if (siteQueue.get(siteId) === task) siteQueue.delete(siteId);
     if (inFlight.get(key) === task) inFlight.delete(key);
@@ -60,13 +67,27 @@ async function detectAndSave(
   site: typeof schema.sites.$inferSelect,
   account: typeof schema.accounts.$inferSelect | undefined,
   previous: CheckinDetection | null,
+  refreshSession?: () => Promise<string | null>,
 ): Promise<DetectionResult> {
   const siteId = site.id;
-  const detection = await detectCheckinPreset({
+  const accountProxyUrl = account ? resolveProxyUrlFromExtraConfig(account.extraConfig) : undefined;
+  let accessToken = account?.accessToken;
+  let detection = await detectCheckinPreset({
     platform: site.platform, site, accountId: account?.id ?? null,
-    accessToken: account?.accessToken,
-    accountProxyUrl: account ? resolveProxyUrlFromExtraConfig(account.extraConfig) : undefined,
+    accessToken,
+    accountProxyUrl,
   });
+  if (detection.state === 'needs_login' && account && refreshSession) {
+    const refreshedToken = await refreshSession();
+    if (refreshedToken) {
+      accessToken = refreshedToken;
+      detection = await detectCheckinPreset({
+        platform: site.platform, site, accountId: account.id,
+        accessToken,
+        accountProxyUrl,
+      });
+    }
+  }
   // Compare-and-set also protects against identity edits and another process winning the transition.
   const updated = await db.update(schema.sites).set({ checkinDetection: JSON.stringify(detection) })
     .where(and(eq(schema.sites.id, siteId), eq(schema.sites.url, site.url), eq(schema.sites.platform, site.platform),

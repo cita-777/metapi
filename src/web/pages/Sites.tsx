@@ -267,6 +267,13 @@ const CHECKIN_AUTOMATION_MODE_LABELS = new Map([
   ['conditional', '条件自动签到'],
 ]);
 
+const CHECKIN_REWARD_KIND_LABELS = new Map([
+  ['balance', '余额'],
+  ['points', '积分'],
+  ['welfare', '福利金'],
+  ['expiring', '限时额度'],
+]);
+
 /** Return whether the site is configured to use a concrete check-in preset. */
 function isNamedCheckinPreset(preset: string | null | undefined): boolean {
   return !!preset && preset !== 'auto' && preset !== 'none';
@@ -1487,9 +1494,9 @@ export default function Sites() {
               >
                 <option value="auto">自动检测</option>
                 <option value="none">不签到</option>
-                {checkinPresets.map(({ id, label, automationMode }) => (
+                {checkinPresets.map(({ id, label, automationMode, rewardKind }) => (
                   <option key={id} value={id}>
-                    {`${label} · ${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'}`}
+                    {`${label} · ${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'} · ${CHECKIN_REWARD_KIND_LABELS.get(rewardKind) ?? rewardKind}`}
                   </option>
                 ))}
                 {hasNamedCheckinPreset && !checkinPresets.some(({ id }) => id === form.checkinPreset) && (

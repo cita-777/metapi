@@ -285,9 +285,22 @@ async function resolvePresetOutcome(
   if (!hasCheckinSession(account)) {
     execution = { kind: 'not_eligible', message: '签到检测需要登录：签到需要会话凭据' };
   } else {
+    let accessToken = account.accessToken;
+    let refreshAttempted = false;
+    const refreshSession = async () => {
+      if (refreshAttempted || !getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken) return null;
+      refreshAttempted = true;
+      try {
+        const refreshed = await refreshSub2ApiManagedSessionSingleflight({
+          account, site, currentAccessToken: accessToken, currentExtraConfig: account.extraConfig,
+        });
+        accessToken = refreshed.accessToken;
+        return accessToken;
+      } catch { return null; }
+    };
     let pending: typeof execution | undefined;
     if (setting === 'auto') {
-      const detected = await detectSiteCheckin(site.id, { accountId: account.id });
+      const detected = await detectSiteCheckin(site.id, { accountId: account.id, refreshSession });
       // A site edit during a probe must never authorize a claim on an obsolete target or setting.
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (!latest || latest.url !== site.url || latest.platform !== site.platform
@@ -304,27 +317,15 @@ async function resolvePresetOutcome(
       }
     }
     attemptedPreset = !pending;
-    let accessToken = account.accessToken;
-    let refreshAttempted = false;
     const run = () => runPresetCheckin({
       presetId: setting, platform, site, accessToken,
       accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
-      refreshSession: async () => {
-        if (refreshAttempted || !getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken) return null;
-        refreshAttempted = true;
-        try {
-          const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-            account, site, currentAccessToken: accessToken, currentExtraConfig: account.extraConfig,
-          });
-          accessToken = refreshed.accessToken;
-          return accessToken;
-        } catch { return null; }
-      },
+      refreshSession,
     });
     execution = pending ?? await run();
     // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
     if ('failureCode' in execution && execution.failureCode === 'preset_mismatch' && site.checkinPreset === 'auto') {
-      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id });
+      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id, refreshSession });
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (latest && latest.url === site.url && latest.platform === site.platform
         && latest.checkinPreset === 'auto' && latest.status !== 'disabled' && redetected.success) {
