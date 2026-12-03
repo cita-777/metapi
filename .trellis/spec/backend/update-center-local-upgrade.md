@@ -310,6 +310,8 @@ route -> Zod parser -> background task -> local update service
 - SQLite 顶层异步事务和事务外查询由 db 连接层统一串行，站点写入与导入不得使用互不相知的队列。查询在实际执行时入队；事务内部通过 `AsyncLocalStorage` 识别当前连接上下文，嵌套事务使用 `tx.transaction()` 的 savepoint，不能再次排入顶层队列。事务结束后失效上下文，防止延迟回调继承过期所有权。真实 SQLite 回归必须覆盖并发提交、回滚、外部查询隔离和嵌套 savepoint。
 - 备份和恢复必须以数据库、data 与 runtime 为匹配快照。恢复前停止服务与自动重启，不得只恢复数据库或单独清除兼容高水位。终止失败后保留恢复记录，避免重启重复迁移。
 - 桌面、服务器 Bundle 和 Docker 必须携带 scripts/runtime 下实际依赖的中性模块；桌面编译通过不足以证明安装包后端可启动。
+- 发布流水线应由 electron-builder 获取目标平台和架构的 Electron 二进制。Electron 42 起不能假定依赖安装已填充 `node_modules/electron/dist`。
+- 发布前运行各桌面架构的安装包启动检查。macOS 更新清单必须保留 Intel 和 Apple Silicon 两个 ZIP 条目，清单版本与待发布版本一致。
 - 已公开 Release 的资产不可覆盖；重试验证既有资产后继续推广步骤，发布队列保留等待中的 tag。
 
 数据库 floor 副本位于 SQLite 文件同目录或外部数据库 DATA_DIR，按数据库身份 hash 分离；不保存明文连接字符串。运行时与数据目录记录不一致且互不兼容时拒绝启动。仅恢复外部数据库 dump 而丢弃 data/runtime 不属于可验证的恢复路径。
