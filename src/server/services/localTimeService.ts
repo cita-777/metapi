@@ -1,5 +1,16 @@
-const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+
+function localMidnight(year: number, month: number, day: number): Date {
+  return new Date(year, month, day, 0, 0, 0, 0);
+}
+
+// Resolve each midnight from its calendar date, not from elapsed 24-hour intervals.
+function localDayRange(year: number, month: number, day: number) {
+  return {
+    startUtc: formatUtcSqlDateTime(localMidnight(year, month, day)),
+    endUtc: formatUtcSqlDateTime(localMidnight(year, month, day + 1)),
+  };
+}
 
 export type StoredUtcDateTimeInput = string | number | Date | null | undefined;
 
@@ -97,17 +108,7 @@ export function toLocalHourStartUtcFromStoredUtc(raw: StoredUtcDateTimeInput): s
 export function toLocalDayStartUtcFromStoredUtc(raw: StoredUtcDateTimeInput): string | null {
   const parsed = parseStoredUtcDateTime(raw);
   if (!parsed) return null;
-  return formatUtcSqlDateTime(
-    new Date(
-      parsed.getFullYear(),
-      parsed.getMonth(),
-      parsed.getDate(),
-      0,
-      0,
-      0,
-      0,
-    ),
-  );
+  return formatUtcSqlDateTime(localMidnight(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
 }
 
 export function getLocalDayKeyRangeUtc(dayKey: string): {
@@ -121,13 +122,7 @@ export function getLocalDayKeyRangeUtc(dayKey: string): {
   const day = Number(match[3]);
   if (![year, monthIndex, day].every(Number.isInteger)) return null;
 
-  const startLocal = new Date(year, monthIndex, day, 0, 0, 0, 0);
-  if (Number.isNaN(startLocal.getTime())) return null;
-  const endLocal = new Date(startLocal.getTime() + DAY_MS);
-  return {
-    startUtc: formatUtcSqlDateTime(startLocal),
-    endUtc: formatUtcSqlDateTime(endLocal),
-  };
+  return localDayRange(year, monthIndex, day);
 }
 
 export function getLocalDayRangeUtc(now = new Date()): {
@@ -135,27 +130,23 @@ export function getLocalDayRangeUtc(now = new Date()): {
   startUtc: string;
   endUtc: string;
 } {
-  const localStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const nextLocalStart = new Date(localStart.getTime() + DAY_MS);
   return {
     localDay: formatLocalDate(now),
-    startUtc: formatUtcSqlDateTime(localStart),
-    endUtc: formatUtcSqlDateTime(nextLocalStart),
+    ...localDayRange(now.getFullYear(), now.getMonth(), now.getDate()),
   };
 }
 
-export function getLocalRangeStartUtc(days: number, now = new Date()): string {
+function getLocalRangeStart(days: number, now: Date): Date {
   const normalizedDays = Math.max(1, Math.floor(days || 1));
-  const localStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const start = new Date(localStart.getTime() - (normalizedDays - 1) * DAY_MS);
-  return formatUtcSqlDateTime(start);
+  return localMidnight(now.getFullYear(), now.getMonth(), now.getDate() - (normalizedDays - 1));
+}
+
+export function getLocalRangeStartUtc(days: number, now = new Date()): string {
+  return formatUtcSqlDateTime(getLocalRangeStart(days, now));
 }
 
 export function getLocalRangeStartDayKey(days: number, now = new Date()): string {
-  const normalizedDays = Math.max(1, Math.floor(days || 1));
-  const localStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const start = new Date(localStart.getTime() - (normalizedDays - 1) * DAY_MS);
-  return formatLocalDate(start);
+  return formatLocalDate(getLocalRangeStart(days, now));
 }
 
 export function getLocalHourRangeStartUtc(hours: number, now = new Date()): string {

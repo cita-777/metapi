@@ -1,0 +1,1 @@
+ALTER TABLE `sites` ADD `checkin_preset` text DEFAULT 'auto' NOT NULL;

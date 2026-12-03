@@ -118,6 +118,12 @@ describe('NewApiAdapter', () => {
             payload = JSON.parse(bodyRaw || '{}');
           } catch {}
 
+          if (payload.username === 'esa-login-fixture') {
+            res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<html><meta name="aliyun_waf_aa" content="fixture"></html>');
+            return;
+          }
+
           const isShieldLogin =
             payload.username === SHIELD_LOGIN_USERNAME &&
             payload.password === SHIELD_LOGIN_PASSWORD;
@@ -640,6 +646,13 @@ describe('NewApiAdapter', () => {
     const token = await adapter.getApiToken(baseUrl, 'session-token', 11494);
 
     expect(token).toBe('api-key-from-token-list');
+  });
+
+  it('reports an ESA browser challenge and sends the login only once', async () => {
+    const adapter = new NewApiAdapter();
+    const result = await adapter.login(baseUrl, 'esa-login-fixture', 'fixture');
+    expect(result).toEqual({ success: false, message: expect.stringContaining('阿里云 ESA 浏览器验证') });
+    expect(requests.filter((request) => request.url === '/api/user/login')).toHaveLength(1);
   });
 
   it('solves anyrouter acw challenge for account-password login', async () => {

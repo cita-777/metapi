@@ -3,6 +3,13 @@ import { withSiteProxyRequestInit } from '../siteProxy.js';
 
 const SHIELD_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
 
+export const NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE =
+  '站点返回了阿里云 ESA 浏览器验证页面，需要在浏览器中完成验证';
+
+export function isAliyunEsaBrowserChallenge(text: string): boolean {
+  return /<meta\b[^>]*\bname\s*=\s*["']aliyun_waf_(?:aa|bb)["'][^>]*>/i.test(text);
+}
+
 export function buildNewApiCookieCandidates(token: string): string[] {
   const trimmed = (token || '').trim();
   if (!trimmed) return [];
@@ -240,6 +247,7 @@ export async function fetchJsonWithShieldCookieRetry<T>(
     const parsed = parseJsonSafe<T>(text);
     if (parsed) return { data: parsed, cookieHeader };
 
+    if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
     if (!isShieldChallenge(response.headers.get('content-type') || '', text)) {
       return { data: null, cookieHeader };
     }

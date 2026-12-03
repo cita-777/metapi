@@ -81,7 +81,8 @@ vi.mock('./accountHealthService.js', () => ({
   extractRuntimeHealth: (...args: unknown[]) => extractRuntimeHealthMock(...args),
 }));
 
-vi.mock('undici', () => ({
+vi.mock('undici', async (importOriginal) => ({
+  ...await importOriginal<typeof import('undici')>(),
   fetch: (...args: unknown[]) => undiciFetchMock(...args),
 }));
 
@@ -386,6 +387,7 @@ describe('balanceService auto relogin', () => {
 
     undiciFetchMock.mockResolvedValueOnce({
       ok: true,
+      status: 200,
       json: async () => ({
         code: 0,
         message: 'success',
@@ -445,6 +447,7 @@ describe('balanceService auto relogin', () => {
     adapterMock.login.mockResolvedValue({ success: false });
     undiciFetchMock.mockResolvedValueOnce({
       ok: true,
+      status: 200,
       json: async () => ({
         code: 0,
         message: 'success',

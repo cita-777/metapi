@@ -9,7 +9,7 @@ import {
   buildRuntimeHealthForAccount,
   type RuntimeHealthInfo,
 } from "./accountHealthService.js";
-import { parseCheckinRewardAmount } from "./checkinRewardParser.js";
+import { readCheckinLogReward } from "./checkinRewardParser.js";
 import { getLocalDayRangeUtc } from "./localTimeService.js";
 import {
   readSnapshotCache,
@@ -140,6 +140,9 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         accountId: schema.checkinLogs.accountId,
         reward: schema.checkinLogs.reward,
         message: schema.checkinLogs.message,
+        presetId: schema.checkinLogs.presetId,
+        rewardKind: schema.checkinLogs.rewardKind,
+        verificationState: schema.checkinLogs.verificationState,
       })
       .from(schema.checkinLogs)
       .where(
@@ -168,16 +171,13 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   const successCountByAccount: Record<number, number> = {};
   const parsedRewardCountByAccount: Record<number, number> = {};
   for (const log of todayCheckins) {
-    successCountByAccount[log.accountId] =
-      (successCountByAccount[log.accountId] || 0) + 1;
-    const rewardNum =
-      parseCheckinRewardAmount(log.reward) ||
-      parseCheckinRewardAmount(log.message);
+    const { amount: rewardNum, legacy, kind } = readCheckinLogReward(log);
+    if (kind !== "balance") continue;
+    if (legacy) successCountByAccount[log.accountId] = (successCountByAccount[log.accountId] || 0) + 1;
     if (rewardNum <= 0) continue;
     rewardByAccount[log.accountId] =
       (rewardByAccount[log.accountId] || 0) + rewardNum;
-    parsedRewardCountByAccount[log.accountId] =
-      (parsedRewardCountByAccount[log.accountId] || 0) + 1;
+    if (legacy) parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
   }
 
   return {

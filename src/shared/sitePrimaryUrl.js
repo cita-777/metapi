@@ -43,7 +43,8 @@ const SEMANTIC_PRIMARY_SITE_PATHS = new Set([
   '/v1beta/openai',
 ]);
 
-export function analyzePrimarySiteUrl(url) {
+/** Normalize a main site URL, preserving its path when used by a named check-in preset. */
+export function analyzePrimarySiteUrl(url, { preservePath = false } = {}) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) {
     const trimmed = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
@@ -80,7 +81,7 @@ export function analyzePrimarySiteUrl(url) {
     };
   }
 
-  if (AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath)) {
+  if (!preservePath && AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath)) {
     return {
       canonicalUrl,
       persistedUrl: parsed.origin,

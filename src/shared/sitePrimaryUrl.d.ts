@@ -12,4 +12,7 @@ export type PrimarySiteUrlAnalysis = {
   action: PrimarySiteUrlAction;
 };
 
-export declare function analyzePrimarySiteUrl(url: string | null | undefined): PrimarySiteUrlAnalysis;
+export declare function analyzePrimarySiteUrl(
+  url: string | null | undefined,
+  options?: { preservePath?: boolean },
+): PrimarySiteUrlAnalysis;
