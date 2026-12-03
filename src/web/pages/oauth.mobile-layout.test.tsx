@@ -13,5 +13,7 @@ describe('OAuthManagement mobile layout', () => {
     expect(cssSource).toContain('.oauth-row-actions');
     expect(cssSource).toContain('.oauth-mobile-trigger-row');
     expect(cssSource).toContain('.oauth-toolbar-actions');
+    expect(pageSource).toContain('className="oauth-table-scroll" role="region" aria-label="OAuth 连接表格" tabIndex={0}');
+    expect(cssSource).toMatch(/\.oauth-table-scroll\s*\{[^}]*overflow-x:\s*auto/);
   });
 });

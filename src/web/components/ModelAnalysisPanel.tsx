@@ -112,9 +112,9 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   if (!hasData) return <EmptyBlock />;
 
   return (
-    <div>
+    <div className="model-analysis-panel">
       {/* Summary Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 20 }}>
+      <div className="model-analysis-summary">
         <div className="stat-summary-card stat-summary-purple">
           <div className="stat-summary-card-label">总消耗</div>
           <div className="stat-summary-card-value">{formatCurrency(totals.spend)}</div>
@@ -190,7 +190,7 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
       )}
 
       {activeTab === 'rank' && (
-        <div style={{ overflow: 'hidden', border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-md)' }}>
+        <div className="model-analysis-ranking" style={{ overflowX: 'auto', border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-md)' }}>
           <table className="data-table" style={{ width: '100%' }}>
             <thead>
               <tr>

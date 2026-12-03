@@ -52,8 +52,8 @@ export default function CheckinDetectionPanel({ siteId, detection, presets, disa
         {result?.state === 'ambiguous' && <div>候选预设：{result.candidates.map(label).join('、')}</div>}
         {result && <div>检测时间：<time dateTime={result.detectedAt}>{formatDateTimeLocal(result.detectedAt)}</time></div>}
       </div>
-      {error && <div role="alert">{error}</div>}
-      <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || busy} onClick={detect}>
+      {error && <div role="alert" style={{ color: 'var(--color-danger)' }}>{error}</div>}
+      <button type="button" className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12, marginTop: 8 }} disabled={disabled || busy} onClick={detect}>
         {busy ? '检测中…' : '重新检测'}
       </button>
       {disabled && <div>请先保存站点地址及平台，并启用站点后再检测。</div>}

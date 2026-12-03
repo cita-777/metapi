@@ -1,3 +1,4 @@
+import { formInputStyle } from '../components/formStyles.js';
 /**
  * @Author: 橘子
  * @Project_description: Metapi 站点管理页
@@ -442,16 +443,7 @@ export default function Sites() {
   const supportsCheckinPresets = sitePlatform === 'sub2api' || checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
   const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
     && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
-  const formInputStyle = {
-    width: '100%',
-    padding: '10px 14px',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)',
-    fontSize: 13,
-    outline: 'none',
-    background: 'var(--color-bg)',
-    color: 'var(--color-text-primary)',
-  } as const;
+
 
   const load = async () => {
     try {
@@ -1478,27 +1470,24 @@ export default function Sites() {
               <label htmlFor="site-checkin-preset" style={{ fontSize: 13, fontWeight: 600 }}>
                 签到预设
               </label>
-              <select
+              <ModernSelect
                 id="site-checkin-preset"
+                aria-label="签到预设"
                 aria-describedby="site-checkin-preset-help"
                 value={form.checkinPreset}
-                onChange={(e) => {
-                  const checkinPreset = e.target.value;
-                  setForm((prev) => ({ ...prev, checkinPreset }));
-                }}
-                style={{ ...formInputStyle, outline: undefined }}
-              >
-                <option value="auto">自动检测</option>
-                <option value="none">不签到</option>
-                {checkinPresets.map(({ id, label, automationMode, rewardKind }) => (
-                  <option key={id} value={id}>
-                    {`${label} · ${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'} · ${CHECKIN_REWARD_KIND_LABELS.get(rewardKind) ?? rewardKind}`}
-                  </option>
-                ))}
-                {hasNamedCheckinPreset && !checkinPresets.some(({ id }) => id === form.checkinPreset) && (
-                  <option value={form.checkinPreset} disabled>{`${form.checkinPreset}（当前值）`}</option>
-                )}
-              </select>
+                onChange={(checkinPreset) => setForm((prev) => ({ ...prev, checkinPreset }))}
+                options={[
+                  { value: 'auto', label: '自动检测' },
+                  { value: 'none', label: '不签到' },
+                  ...checkinPresets.map(({ id, label, automationMode, rewardKind }) => ({
+                    value: id,
+                    label,
+                    description: `${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'} · ${CHECKIN_REWARD_KIND_LABELS.get(rewardKind) ?? rewardKind}`,
+                  })),
+                  ...(hasNamedCheckinPreset && !checkinPresets.some(({ id }) => id === form.checkinPreset)
+                    ? [{ value: form.checkinPreset, label: `${form.checkinPreset}（当前值）`, disabled: true }] : []),
+                ]}
+              />
               <div id="site-checkin-preset-help" style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
                 自动检测仅查询已验证的签到状态接口；手动选择的预设优先于检测结果。
                 {checkinCatalogue.status !== 'ready' && (
@@ -1575,7 +1564,7 @@ export default function Sites() {
               padding: 12,
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius-sm)',
-              background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)',
+              background: 'color-mix(in srgb, var(--color-bg-card) 82%, transparent)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1634,7 +1623,7 @@ export default function Sites() {
                       type="button"
                       onClick={() => moveApiEndpointRow(index, 'up')}
                       disabled={index === 0}
-                      className="btn btn-link btn-link-muted"
+                      className="btn btn-link"
                     >
                       上移
                     </button>
@@ -1642,7 +1631,7 @@ export default function Sites() {
                       type="button"
                       onClick={() => moveApiEndpointRow(index, 'down')}
                       disabled={index >= form.apiEndpoints.length - 1}
-                      className="btn btn-link btn-link-muted"
+                      className="btn btn-link"
                     >
                       下移
                     </button>
@@ -1666,7 +1655,7 @@ export default function Sites() {
               padding: 12,
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius-sm)',
-              background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)',
+              background: 'color-mix(in srgb, var(--color-bg-card) 82%, transparent)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1767,7 +1756,7 @@ export default function Sites() {
                           onChange={(e) => setDisabledModelSearch(e.target.value)}
                           style={{
                             width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
-                            borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                            borderRadius: 'var(--radius-sm)', fontSize: 12,
                             background: 'var(--color-bg)', color: 'var(--color-text-primary)', marginBottom: 8,
                           }}
                         />
@@ -1857,7 +1846,7 @@ export default function Sites() {
                         }}
                         style={{
                           flex: 1, padding: '8px 12px', border: '1px solid var(--color-border)',
-                          borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                          borderRadius: 'var(--radius-sm)', fontSize: 12,
                           background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                         }}
                       />
@@ -1939,7 +1928,7 @@ export default function Sites() {
                   disabled={!probeEnabled}
                   style={{
                     width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                    borderRadius: 'var(--radius-sm)', fontSize: 12,
                     background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                     marginBottom: 10, opacity: probeEnabled ? 1 : 0.5,
                     fontFamily: 'var(--font-mono)',
@@ -1957,7 +1946,7 @@ export default function Sites() {
                   onChange={(e) => setProbeLatencyThreshold(e.target.value)}
                   style={{
                     width: 90, padding: '5px 8px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                    borderRadius: 'var(--radius-sm)', fontSize: 12,
                     background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                   }}
                 />
@@ -2309,14 +2298,14 @@ export default function Sites() {
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'up')}
                                 disabled={orderingSiteId === site.id}
-                                className="btn btn-link btn-link-muted"
+                                className="btn btn-link"
                               >
                                 ↑ 上移
                               </button>
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'down')}
                                 disabled={orderingSiteId === site.id}
-                                className="btn btn-link btn-link-muted"
+                                className="btn btn-link"
                               >
                                 ↓ 下移
                               </button>
@@ -2480,14 +2469,14 @@ export default function Sites() {
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'up')}
                               disabled={orderingSiteId === site.id}
-                              className="btn btn-link btn-link-muted"
+                              className="btn btn-link"
                             >
                               ↑
                             </button>
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'down')}
                               disabled={orderingSiteId === site.id}
-                              className="btn btn-link btn-link-muted"
+                              className="btn btn-link"
                             >
                               ↓
                             </button>

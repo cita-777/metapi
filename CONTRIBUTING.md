@@ -114,6 +114,10 @@ npm run db:migrate       # Run database migrations / 运行数据库迁移
 npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 ```
 
+## 界面设计与组件复用
+
+修改前端界面前先阅读 [design.md](./design.md)，核对当前分支实际存在的组件与样式。功能变更保持现有首屏；选择框复用 `ModernSelect`，设置区复用领域样式和响应式布局。交付需使用本地合成数据完成明暗主题和移动端浏览器检查。
+
 ## Project Structure / 项目结构
 
 ```

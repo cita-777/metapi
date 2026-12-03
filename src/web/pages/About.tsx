@@ -69,12 +69,12 @@ export default function About() {
   return (
     <div className="animate-fade-in" style={{ maxWidth: 860 }}>
       {/* Header */}
-      <div className="page-header" style={{ marginBottom: 14 }}>
+      <div className="page-header">
         <h2 className="page-title">{tr('关于 Metapi')}</h2>
       </div>
 
       {/* Hero card */}
-      <div className="card animate-slide-up stagger-1" style={{ padding: 22, marginBottom: 14 }}>
+      <div className="card animate-slide-up stagger-1 surface-card" style={{ marginBottom: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14 }}>
           <img
             src="/logo.png"
@@ -83,7 +83,7 @@ export default function About() {
           />
           <div>
             <div style={{ fontSize: 18, fontWeight: 700 }}>Metapi</div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 2 }}>{currentVersion}</div>
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>{currentVersion}</div>
           </div>
         </div>
         <div style={{ fontSize: 14, color: 'var(--color-text-secondary)', lineHeight: 1.8 }}>
@@ -91,8 +91,8 @@ export default function About() {
         </div>
       </div>
 
-      <div className="card animate-slide-up stagger-1" style={{ padding: 22, marginBottom: 14 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>更新提醒</h3>
+      <div className="card animate-slide-up stagger-1 surface-card" style={{ marginBottom: 16 }}>
+        <h3 className="card-title">更新提醒</h3>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <span className={`${updateReminder.badgeClassName} ${updateReminder.highlight ? 'stat-value-glow' : ''}`.trim()}>
             {updateReminder.label}
@@ -112,11 +112,11 @@ export default function About() {
       </div>
 
       {/* Features */}
-      <div className="card animate-slide-up stagger-2" style={{ padding: 22, marginBottom: 14 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>{tr('核心特色')}</h3>
+      <div className="card animate-slide-up stagger-2 surface-card" style={{ marginBottom: 16 }}>
+        <h3 className="card-title">{tr('核心特色')}</h3>
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))',
           gap: 10,
         }}>
           {FEATURES.map((f) => (
@@ -127,7 +127,7 @@ export default function About() {
               <span style={{ fontSize: 18, lineHeight: '24px', flexShrink: 0 }}>{f.icon}</span>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>{tr(f.title)}</div>
-                <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 2, lineHeight: 1.5 }}>
+                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2, lineHeight: 1.5 }}>
                   {tr(f.desc)}
                 </div>
               </div>
@@ -137,11 +137,11 @@ export default function About() {
       </div>
 
       {/* Tech Stack */}
-      <div className="card animate-slide-up stagger-3" style={{ padding: 22, marginBottom: 14 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>{tr('技术栈')}</h3>
+      <div className="card animate-slide-up stagger-3 surface-card" style={{ marginBottom: 16 }}>
+        <h3 className="card-title">{tr('技术栈')}</h3>
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 220px), 1fr))',
           gap: 10,
         }}>
           {TECH_STACK.map((t) => (
@@ -149,10 +149,10 @@ export default function About() {
               padding: '10px 14px',
               borderRadius: 8,
               border: '1px solid var(--color-border-light)',
-              background: 'var(--color-bg-secondary)',
+              background: 'var(--color-bg)',
             }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>{t.name}</div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-tertiary)', marginTop: 2 }}>
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
                 {tr(t.desc)}
               </div>
             </div>
@@ -161,8 +161,8 @@ export default function About() {
       </div>
 
       {/* Links */}
-      <div className="card animate-slide-up stagger-4" style={{ padding: 22, marginBottom: 14 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>{tr('项目链接')}</h3>
+      <div className="card animate-slide-up stagger-4 surface-card" style={{ marginBottom: 16 }}>
+        <h3 className="card-title">{tr('项目链接')}</h3>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           {LINKS.map((l) => (
             <a
@@ -174,7 +174,7 @@ export default function About() {
                 display: 'inline-flex', alignItems: 'center', gap: 6,
                 padding: '8px 16px', borderRadius: 8,
                 border: '1px solid var(--color-border-light)',
-                background: 'var(--color-bg-secondary)',
+                background: 'var(--color-bg)',
                 color: 'var(--color-text-primary)',
                 textDecoration: 'none', fontSize: 13, fontWeight: 500,
                 transition: 'border-color 0.15s',
@@ -190,8 +190,8 @@ export default function About() {
       </div>
 
       {/* Privacy */}
-      <div className="card animate-slide-up stagger-5" style={{ padding: 22 }}>
-        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 10 }}>{tr('数据与隐私')}</h3>
+      <div className="card animate-slide-up stagger-5 surface-card">
+        <h3 className="card-title">{tr('数据与隐私')}</h3>
         <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.8 }}>
           {tr('Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均存储在本地 SQLite 数据库中，不会向任何第三方发送数据。代理请求仅在你的服务器与上游站点之间直连传输。')}
         </div>

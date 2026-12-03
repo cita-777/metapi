@@ -1,3 +1,4 @@
+import { formInputStyle, formFieldLabelStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -83,25 +84,8 @@ const WEBDAV_EXPORT_TYPE_OPTIONS = [
   { value: 'preferences', label: '系统设置' },
 ] as const;
 
-const formFieldLabelStyle: React.CSSProperties = {
-  fontSize: 13,
-  fontWeight: 500,
-  marginBottom: 8,
-  color: 'var(--color-text-secondary)',
-};
 
-const settingsInputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '10px 14px',
-  border: '1px solid var(--color-border)',
-  borderRadius: 'var(--radius-sm)',
-  fontSize: 13,
-  outline: 'none',
-  background: 'var(--color-bg)',
-  color: 'var(--color-text-primary)',
-  boxSizing: 'border-box',
-  transition: 'border-color 0.2s',
-};
+const settingsInputStyle = formInputStyle;
 
 const webdavToggleStyle: React.CSSProperties = {
   display: 'inline-flex',
@@ -505,10 +489,10 @@ export default function ImportExport() {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header" style={{ alignItems: 'flex-end', marginBottom: 18 }}>
+      <div className="page-header">
         <div>
-          <h2 className="page-title" style={{ marginBottom: 6 }}>{tr('导入 / 导出')}</h2>
-          <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
+          <h2 className="page-title">{tr('导入 / 导出')}</h2>
+          <div className="page-subtitle">
             支持配置型备份、分区备份与手动恢复。
           </div>
         </div>
@@ -518,14 +502,14 @@ export default function ImportExport() {
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(360px,1fr))', gap: 14 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,360px),1fr))', gap: 16 }}>
         {/* ====== 导出区 ====== */}
-        <div className="card animate-slide-up stagger-1" style={{ padding: 18 }}>
+        <div className="card animate-slide-up stagger-1 surface-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="var(--color-primary)">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
             </svg>
-            <span style={{ fontSize: 15, fontWeight: 700 }}>导出数据</span>
+            <span className="card-title" style={{ marginBottom: 0 }}>导出数据</span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 14 }}>
             将连接、路由策略与设置导出为 JSON 文件进行备份
@@ -563,12 +547,12 @@ export default function ImportExport() {
         </div>
 
         {/* ====== 导入区 ====== */}
-        <div className="card animate-slide-up stagger-2" style={{ padding: 18 }}>
+        <div className="card animate-slide-up stagger-2 surface-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="var(--color-primary)">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
             </svg>
-            <span style={{ fontSize: 15, fontWeight: 700 }}>导入数据</span>
+            <span className="card-title" style={{ marginBottom: 0 }}>导入数据</span>
           </div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 14 }}>
             从备份文件恢复数据
@@ -713,12 +697,12 @@ export default function ImportExport() {
         </div>
       </div>
 
-      <div className="card animate-slide-up stagger-3" style={{ marginTop: 14, padding: 18 }}>
+      <div className="card animate-slide-up stagger-3 surface-card" style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="var(--color-primary)">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999A5.002 5.002 0 006 9a4 4 0 00-3 6z" />
           </svg>
-          <span style={{ fontSize: 15, fontWeight: 700 }}>WebDAV 同步</span>
+          <span className="card-title" style={{ marginBottom: 0 }}>WebDAV 同步</span>
         </div>
         <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 14 }}>
           支持手动推送、手动拉取，以及定时自动导出到 WebDAV。

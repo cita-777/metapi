@@ -1032,7 +1032,7 @@ export default function Dashboard({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
+          gridTemplateColumns: isMobile ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
           gap: 16,
           marginBottom: 24,
         }}
@@ -1251,7 +1251,7 @@ export default function Dashboard({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1fr 300px",
+          gridTemplateColumns: isMobile ? "minmax(0, 1fr)" : "minmax(0, 1fr) 300px",
           gap: 16,
         }}
       >
@@ -1301,7 +1301,7 @@ export default function Dashboard({
         </div>
 
         <div
-          className="chart-container animate-slide-up stagger-9"
+          className="chart-container dashboard-site-info animate-slide-up stagger-9"
           style={{ display: "flex", flexDirection: "column" }}
         >
           <div
@@ -1312,6 +1312,8 @@ export default function Dashboard({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
               color: "var(--color-text-primary)",
             }}
           >

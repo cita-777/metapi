@@ -3,6 +3,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { ToastProvider } from '../../components/Toast.js';
 
 import UpdateCenterSection from './UpdateCenterSection.js';
+import ModernSelect from '../../components/ModernSelect.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -75,6 +76,10 @@ describe('UpdateCenterSection', () => {
       expect(text).toContain('已安装版本');
       expect(text).toContain('1.1.0');
       expect(text).not.toContain('Helm');
+      expect(text).not.toContain('local-bundle');
+      expect(text).toContain('任务日志暂无任务');
+      expect(root.root.findAllByType('select')).toHaveLength(0);
+      expect(root.root.findByType(ModernSelect).props['aria-label']).toBe('更新通道');
     } finally {
       root?.unmount();
     }
@@ -85,7 +90,7 @@ describe('UpdateCenterSection', () => {
     const development = { ...baseStatus, config: { ...baseStatus.config, channel: 'development' }, latestRelease: null, canUpdate: false };
     try {
       await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
-      await act(async () => { root.root.findByProps({ 'aria-label': '更新通道' }).props.onChange({ target: { value: 'development' } }); });
+      await act(async () => { root.root.findByType(ModernSelect).props.onChange('development'); });
       expect(collectText(root.root)).toContain('请先保存所选通道');
       apiMock.saveUpdateCenterConfig.mockResolvedValue({ config: development.config });
       apiMock.getUpdateCenterStatus.mockResolvedValue(development);
@@ -93,6 +98,45 @@ describe('UpdateCenterSection', () => {
       expect(apiMock.saveUpdateCenterConfig).toHaveBeenCalledWith(development.config);
       expect(apiMock.deployUpdateCenter).not.toHaveBeenCalled();
       expect(collectText(root.root)).toContain('开发通道最新 Release');
+    } finally { root?.unmount(); }
+  });
+
+  it('retains completion for a real update task even when the stream has no log entries', async () => {
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      expect(collectText(root.root)).toContain('任务日志暂无任务');
+      const updateButton = root.root.findAllByType('button').find((button) => collectText(button) === '一键升级');
+      await act(async () => { await updateButton?.props.onClick(); });
+      expect(apiMock.deployUpdateCenter).toHaveBeenCalledWith({ targetVersion: '1.3.0' });
+      expect(collectText(root.root)).toContain('任务日志已完成');
+    } finally { root?.unmount(); }
+  });
+
+  it('shows completion after reload when runtime history identifies a finished task', async () => {
+    apiMock.getUpdateCenterStatus.mockResolvedValue({ ...baseStatus, runtime: { taskId: 'previous-update' } });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      expect(collectText(root.root)).toContain('任务日志已完成');
+    } finally { root?.unmount(); }
+  });
+
+  it.each([
+    ['release check failed before any installation', { lastError: 'Release 检查失败' }, '暂无任务'],
+    ['unsupported runtime without task history', { updateState: 'unsupported', supported: false, lastError: '当前运行环境暂不支持' }, '暂无任务'],
+    ['task failed before the runtime state changed', { lastFinishedTask: { id: 'failed-update', status: 'failed' } }, '失败'],
+    ['queued task before the runtime state changed', { runningTask: { id: 'queued-update', status: 'pending' } }, '排队中'],
+    ['running task with an older healthy runtime', { runningTask: { id: 'new-update', status: 'running' }, runtime: { taskId: 'previous-update' } }, '执行中'],
+    ['running task with matching download progress', { updateState: 'downloading', runningTask: { id: 'new-update', status: 'running' }, runtime: { taskId: 'new-update' } }, '下载中'],
+    ['finished task without persisted runtime progress', { updateState: 'idle', lastFinishedTask: { id: 'finished-update', status: 'succeeded' } }, '已完成'],
+    ['runtime rolled back after restart', { updateState: 'rolled_back' }, '已回滚'],
+  ])('renders %s independently of general runtime health', async (_case, overrides, expectedLabel) => {
+    apiMock.getUpdateCenterStatus.mockResolvedValue({ ...baseStatus, ...overrides });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      expect(collectText(root.root)).toContain(`任务日志${expectedLabel}`);
     } finally { root?.unmount(); }
   });
 
@@ -123,11 +167,11 @@ describe('UpdateCenterSection', () => {
     try {
       await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
       await act(async () => { root.root.findAllByType('button').find((button) => collectText(button) === '检查更新')?.props.onClick(); });
-      await act(async () => { root.root.findByProps({ 'aria-label': '更新通道' }).props.onChange({ target: { value: 'development' } }); });
+      await act(async () => { root.root.findByType(ModernSelect).props.onChange('development'); });
       let saving!: Promise<void>;
       await act(async () => { saving = root.root.findAllByType('button').find((button) => collectText(button) === '保存设置')?.props.onClick(); });
       await act(async () => { finishCheck(baseStatus); });
-      expect(root.root.findByProps({ 'aria-label': '更新通道' }).props.value).toBe('development');
+      expect(root.root.findByType(ModernSelect).props.value).toBe('development');
       apiMock.getUpdateCenterStatus.mockResolvedValue(development);
       await act(async () => { finishSave({ config: development.config }); await saving; });
       expect(collectText(root.root)).toContain('开发通道最新 Release');

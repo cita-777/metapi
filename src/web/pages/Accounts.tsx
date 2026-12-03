@@ -1,3 +1,4 @@
+import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
@@ -753,16 +754,7 @@ export default function Accounts() {
     }
   };
 
-  const inputStyle: React.CSSProperties = {
-    width: "100%",
-    padding: "10px 14px",
-    border: "1px solid var(--color-border)",
-    borderRadius: "var(--radius-sm)",
-    fontSize: 13,
-    outline: "none",
-    background: "var(--color-bg)",
-    color: "var(--color-text-primary)",
-  };
+  const inputStyle = formInputStyle;
 
   const runtimeHealthMap: Record<
     string,
@@ -2980,7 +2972,7 @@ export default function Accounts() {
                             </span>
                             {parseAccountExtraConfig(a)?.proxyUrl && (
                               <span
-                                className="badge badge-purple"
+                                className="badge badge-info"
                                 style={{ fontSize: 10 }}
                               >
                                 代理
@@ -3190,7 +3182,7 @@ export default function Accounts() {
                                     disabled={
                                       !!actionLoading[`reorder-${a.id}`]
                                     }
-                                    className="btn btn-link btn-link-muted"
+                                    className="btn btn-link"
                                   >
                                     ↑ 上移
                                   </button>
@@ -3201,7 +3193,7 @@ export default function Accounts() {
                                     disabled={
                                       !!actionLoading[`reorder-${a.id}`]
                                     }
-                                    className="btn btn-link btn-link-muted"
+                                    className="btn btn-link"
                                   >
                                     ↓ 下移
                                   </button>
@@ -3349,7 +3341,7 @@ export default function Accounts() {
                               </span>
                               {parseAccountExtraConfig(a)?.proxyUrl && (
                                 <span
-                                  className="badge badge-purple"
+                                  className="badge badge-info"
                                   style={{ fontSize: 10 }}
                                 >
                                   代理
@@ -3514,7 +3506,7 @@ export default function Accounts() {
                                     disabled={
                                       !!actionLoading[`reorder-${a.id}`]
                                     }
-                                    className="btn btn-link btn-link-muted"
+                                    className="btn btn-link"
                                   >
                                     ↑
                                   </button>
@@ -3525,7 +3517,7 @@ export default function Accounts() {
                                     disabled={
                                       !!actionLoading[`reorder-${a.id}`]
                                     }
-                                    className="btn btn-link btn-link-muted"
+                                    className="btn btn-link"
                                   >
                                     ↓
                                   </button>

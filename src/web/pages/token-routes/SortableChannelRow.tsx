@@ -310,7 +310,7 @@ export function SortableChannelRow({
                     ]}
                     placeholder="选择令牌绑定方式"
                   />
-                  <div style={{ marginTop: 3, fontSize: 10.5, color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
+                  <div style={{ marginTop: 3, fontSize: 'var(--font-size-help)', color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
                     {tokenBinding.helperText}
                   </div>
                 </div>
@@ -545,7 +545,7 @@ export function SortableChannelRow({
                 ]}
                 placeholder="选择令牌绑定方式"
               />
-              <div style={{ marginTop: 3, fontSize: 10.5, color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
+              <div style={{ marginTop: 3, fontSize: 'var(--font-size-help)', color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
                 {tokenBinding.helperText}
               </div>
             </div>

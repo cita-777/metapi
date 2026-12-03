@@ -470,10 +470,12 @@ describe('ImportExport', () => {
 
       expect(fileUrlInput?.props.style).toEqual(expect.objectContaining({
         width: '100%',
-        padding: '10px 14px',
+        padding: '9px 14px',
         border: '1px solid var(--color-border)',
         borderRadius: 'var(--radius-sm)',
-        fontSize: 13,
+        fontSize: 'var(--font-size-body)',
+        minHeight: 'var(--control-height)',
+        lineHeight: '20px',
         background: 'var(--color-bg)',
         color: 'var(--color-text-primary)',
       }));

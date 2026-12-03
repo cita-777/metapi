@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 import Sites from './Sites.js';
+import ModernSelect from '../components/ModernSelect.js';
 
 const api = vi.hoisted(() => ({
   getSites: vi.fn(), getSiteCheckinPresets: vi.fn(), detectSiteCheckin: vi.fn(), updateSite: vi.fn(),
@@ -38,7 +39,7 @@ it('shows the stored Chinese result/time and re-detects without changing a hand-
   await act(async () => { detect.props.onClick(); });
   expect(api.detectSiteCheckin).toHaveBeenCalledWith(7);
   expect(JSON.stringify(root.toJSON())).toContain('已匹配签到预设');
-  expect(root.root.findByProps({ id: 'site-checkin-preset' }).props.value).toBe(presetId);
+  expect(root.root.findAllByType(ModernSelect).find((select) => select.props.id === 'site-checkin-preset')!.props.value).toBe(presetId);
   expect(api.updateSite).not.toHaveBeenCalled();
 });
 it('keeps temporary errors retryable and disables detection for unsaved identity edits', async () => {
@@ -71,7 +72,7 @@ it('shows the API rejection reason and clears it on a successful retry', async (
 it('omits the unchanged deployment URL when turning off a named preset', async () => {
   await openEditor({ url: 'http://localhost/v1' });
   await act(async () => {
-    root.root.findByProps({ id: 'site-checkin-preset' }).props.onChange({ target: { value: 'none' } });
+    root.root.findAllByType(ModernSelect).find((select) => select.props.id === 'site-checkin-preset')!.props.onChange('none');
   });
   expect(root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.disabled).toBe(false);
   await act(async () => {
@@ -104,7 +105,7 @@ it('leaves the primary URL untouched when a named preset is picked during platfo
   await act(async () => { void detect.props.onClick(); });
   expect(api.detectSite).toHaveBeenCalledWith(url);
   await act(async () => {
-    root.root.findByProps({ id: 'site-checkin-preset' }).props.onChange({ target: { value: presetId } });
+    root.root.findAllByType(ModernSelect).find((select) => select.props.id === 'site-checkin-preset')!.props.onChange(presetId);
   });
   await act(async () => { finishDetection({ platform: 'sub2api', url: 'http://localhost', supportsCheckinPresets: true }); });
   expect(root.root.findByProps({ 'data-testid': 'site-primary-url-input' }).props.value).toBe(url);
@@ -118,4 +119,14 @@ it.each([new Error('  '), undefined])('uses the retry message if the rejection h
     await root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.onClick();
   });
   expect(root.root.findByProps({ role: 'alert' }).props.children).toBe('签到检测请求失败，请稍后重试');
+});
+
+  it('uses the shared selector and preserves an unavailable saved preset as a disabled option', async () => {
+  api.getSiteCheckinPresets.mockResolvedValue([]);
+  await openEditor();
+  const selector = root.root.findAllByType(ModernSelect).find((select) => select.props.id === 'site-checkin-preset')!;
+  expect(root.root.findAllByType('select')).toHaveLength(0);
+  expect(selector.props.value).toBe(presetId);
+  expect(selector.props.options).toContainEqual({ value: presetId, label: `${presetId}（当前值）`, disabled: true });
+  expect(selector.props['aria-describedby']).toBe('site-checkin-preset-help');
 });

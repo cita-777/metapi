@@ -3,6 +3,9 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { parseReleaseVersion } from '../../../shared/stableVersion.js';
 import { api, type UpdateCenterConfig, type UpdateCenterStatus } from '../../api.js';
 import { useToast } from '../../components/Toast.js';
+import ModernSelect from '../../components/ModernSelect.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
+import { getSettingsSurfaceStyles } from './settingsSurfaceStyles.js';
 import { useIsMobile } from '../../components/useIsMobile.js';
 import { buildUpdateReminder, describeUpdateState } from '../helpers/updateCenterPresentation.js';
 
@@ -12,30 +15,11 @@ const DEFAULT_CONFIG: UpdateCenterConfig = {
   autoCheck: false,
 };
 
-const panelStyle: CSSProperties = {
-  border: '1px solid var(--color-border-light)',
-  borderRadius: 'var(--radius-md)',
-  padding: 14,
-  background: 'var(--color-bg)',
-};
-
-const labelStyle: CSSProperties = {
-  fontSize: 12,
-  color: 'var(--color-text-muted)',
-  marginBottom: 6,
-};
-
 const valueStyle: CSSProperties = {
   fontSize: 14,
   fontWeight: 600,
   color: 'var(--color-text-primary)',
   lineHeight: 1.45,
-};
-
-const hintStyle: CSSProperties = {
-  fontSize: 12,
-  color: 'var(--color-text-muted)',
-  lineHeight: 1.55,
 };
 
 function formatTime(value?: string | null): string {
@@ -71,6 +55,18 @@ function taskLabel(status?: string | null): string {
 export default function UpdateCenterSection() {
   const toast = useToast();
   const isMobile = useIsMobile();
+  const {
+    settingsModernCardStyle: cardStyle,
+    settingsModernHeaderStyle: headerStyle,
+    settingsModernTitleBlockStyle: titleBlockStyle,
+    settingsModernTitleStyle: titleStyle,
+    settingsModernDescriptionStyle: hintStyle,
+    settingsModernFieldCardStyle: panelStyle,
+    settingsModernFieldLabelStyle: labelStyle,
+    settingsModernToggleStyle: toggleStyle,
+    settingsModernToggleCopyStyle: toggleCopyStyle,
+    settingsModernActionsStyle: actionsStyle,
+  } = getSettingsSurfaceStyles(isMobile);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -83,6 +79,7 @@ export default function UpdateCenterSection() {
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(false);
+  const observedTaskRef = useRef(false);
   const savingRef = useRef(false);
   const statusRequestRef = useRef<Promise<UpdateCenterStatus> | null>(null);
   const checkRequestRef = useRef<Promise<UpdateCenterStatus> | null>(null);
@@ -97,9 +94,20 @@ export default function UpdateCenterSection() {
 
   const applyStatus = (next: UpdateCenterStatus) => {
     if (!mountedRef.current) return;
+    if (next.runningTask || next.lastFinishedTask || next.runtime?.taskId || next.restartPending) observedTaskRef.current = true;
     setStatus(next);
     setConfig(next.config || DEFAULT_CONFIG);
-    if (next.updateState) setTaskStatus(next.updateState);
+    if (next.runningTask) {
+      const runtimeTracksTask = next.runtime?.taskId === next.runningTask.id;
+      const runtimeHasProgress = ['checking', 'downloading', 'staging', 'switching', 'restarting'].includes(next.updateState);
+      setTaskStatus(runtimeTracksTask && runtimeHasProgress ? next.updateState : next.runningTask.status);
+    } else if (next.restartPending) {
+      setTaskStatus('restarting');
+    } else if (next.lastFinishedTask?.status === 'failed') {
+      setTaskStatus('failed');
+    } else {
+      setTaskStatus(next.updateState === 'idle' && next.lastFinishedTask ? next.lastFinishedTask.status : next.updateState);
+    }
     if (next.restartPending || next.runningTask) {
       pollUntilSettled();
     } else if (['idle', 'healthy', 'failed', 'rolled_back', 'unsupported'].includes(next.updateState)) {
@@ -216,6 +224,7 @@ export default function UpdateCenterSection() {
         : await api.rollbackUpdateCenter({ targetVersion }) as { task?: { id?: string } };
       taskId = String(response.task?.id || '').trim();
       if (!taskId) throw new Error('服务器未返回任务编号');
+      observedTaskRef.current = true;
       await api.streamUpdateCenterTaskLogs(taskId, {
         signal: controller.signal,
         onLog: (entry) => {
@@ -264,7 +273,8 @@ export default function UpdateCenterSection() {
   });
   const reminder = buildUpdateReminder({ currentVersion: status?.currentVersion, latestRelease: latest });
   const runningTask = status?.runningTask;
-  const visibleTaskStatus = taskStatus || status?.updateState || runningTask?.status || 'idle';
+  const hasTask = observedTaskRef.current || working || logs.length > 0 || ['failed', 'rolled_back'].includes(status?.updateState || '');
+  const visibleTaskStatus = hasTask ? taskStatus || status?.updateState || runningTask?.status || 'idle' : null;
   const installedVersions = Array.isArray(status?.installedVersions) ? status.installedVersions : [];
   const configDirty = config.channel !== status?.config.channel;
   const canUpdate = !working && !saving && !configDirty && !!status?.canUpdate && updateState.canDeploy;
@@ -272,7 +282,7 @@ export default function UpdateCenterSection() {
 
   if (loading) {
     return (
-      <div className="card" style={{ padding: 20 }}>
+      <div className="card" style={cardStyle} data-settings-card="update-center">
         <div style={{ fontWeight: 600, fontSize: 14 }}>更新中心</div>
         <div style={{ ...hintStyle, marginTop: 6 }}>正在读取本地运行时状态...</div>
       </div>
@@ -280,14 +290,16 @@ export default function UpdateCenterSection() {
   }
 
   return (
-    <div className="card" style={{ padding: 20 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
-        <div style={{ fontWeight: 600, fontSize: 14 }}>更新中心</div>
+    <div className="card" style={cardStyle} data-settings-card="update-center">
+      <div style={headerStyle}>
+        <div style={titleBlockStyle}>
+          <div style={titleStyle}>更新中心</div>
+          <div style={hintStyle}>{reminder.detail}</div>
+        </div>
         <span className={`${reminder.badgeClassName} ${reminder.highlight ? 'stat-value-glow' : ''}`.trim()}>{reminder.label}</span>
       </div>
-      <div style={{ ...hintStyle, marginBottom: 14 }}>{reminder.detail}</div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: 12, marginBottom: 12 }}>
+      <ResponsiveFormGrid columns={3}>
         <div style={panelStyle}>
           <div style={labelStyle}>当前版本</div>
           <div style={{ ...valueStyle, fontFamily: 'var(--font-mono)' }}>{status?.currentVersion || '-'}</div>
@@ -301,39 +313,49 @@ export default function UpdateCenterSection() {
         <div style={panelStyle}>
           <div style={labelStyle}>运行时能力</div>
           <div style={{ marginBottom: 4 }}><span className={status?.supported ? 'badge badge-success' : 'badge badge-warning'}>{status?.supported ? '支持一键升级' : '暂不支持'}</span></div>
-          <div style={hintStyle}>{status?.reason || `模式：${status?.mode || 'local-bundle'}`}</div>
+          {status?.reason ? <div style={hintStyle}>{status.reason}</div> : null}
         </div>
-      </div>
+      </ResponsiveFormGrid>
 
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: 12, marginBottom: 12 }}>
-        <label style={{ ...panelStyle, display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
-          <input type="checkbox" checked={config.enabled} onChange={(event) => setConfig((previous) => ({ ...previous, enabled: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, accentColor: 'var(--color-primary)' }} />
-          <span style={{ display: 'grid', gap: 4 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>启用应用内升级</span>
+      <ResponsiveFormGrid columns={3}>
+        <label style={toggleStyle}>
+          <span style={toggleCopyStyle}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>启用应用内升级</span>
             <span style={hintStyle}>允许下载并切换官方服务器 Release。</span>
           </span>
+          <input type="checkbox" checked={config.enabled} onChange={(event) => setConfig((previous) => ({ ...previous, enabled: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
         </label>
-        <label style={{ ...panelStyle, display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
-          <input type="checkbox" checked={config.autoCheck} onChange={(event) => setConfig((previous) => ({ ...previous, autoCheck: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, accentColor: 'var(--color-primary)' }} />
-          <span style={{ display: 'grid', gap: 4 }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>后台检查</span>
+        <label style={toggleStyle}>
+          <span style={toggleCopyStyle}>
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>后台检查</span>
             <span style={hintStyle}>定期检查所选通道并生成站内提醒，不自动安装。</span>
           </span>
+          <input type="checkbox" checked={config.autoCheck} onChange={(event) => setConfig((previous) => ({ ...previous, autoCheck: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
         </label>
         <div style={panelStyle}>
-          <div style={labelStyle}>更新通道</div>
-          <select aria-label="更新通道" value={config.channel} onChange={(event) => setConfig((previous) => ({ ...previous, channel: event.target.value as UpdateCenterConfig['channel'] }))} className="input" disabled={saving || working}>
-            <option value="stable">正式版（Stable）</option>
-            <option value="development">开发版（Development）</option>
-          </select>
-          <div style={hintStyle}>正式通道仅含正式版；开发通道包含最新开发版和正式版。保存后需点击安装才会切换。</div>
+          <label htmlFor="update-channel" style={labelStyle}>更新通道</label>
+          <ModernSelect
+            id="update-channel"
+            aria-label="更新通道"
+            aria-describedby="update-channel-help"
+            value={config.channel}
+            onChange={(channel) => {
+              if (channel === 'stable' || channel === 'development') setConfig((previous) => ({ ...previous, channel }));
+            }}
+            options={[
+              { value: 'stable', label: '正式版（Stable）' },
+              { value: 'development', label: '开发版（Development）' },
+            ]}
+            disabled={saving || working}
+          />
+          <div id="update-channel-help" style={hintStyle}>正式通道仅含正式版；开发通道包含最新开发版和正式版。保存后需点击安装才会切换。</div>
         </div>
-      </div>
+      </ResponsiveFormGrid>
 
-      <div style={{ ...panelStyle, marginBottom: 12 }}>
+      <div style={panelStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>操作</div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={actionsStyle}>
             <button type="button" className="btn btn-ghost" onClick={() => void checkNow()} disabled={checking || saving || configDirty}>{checking ? '检查中...' : '检查更新'}</button>
             <button type="button" className="btn btn-primary" onClick={() => latest?.normalizedVersion && void runTask('update', latest.normalizedVersion)} disabled={!canUpdate} title={updateState.reason}>{status?.updateAction === 'switch' ? '切回正式版' : '一键升级'}</button>
             <button type="button" className="btn btn-ghost" onClick={saveConfig} disabled={saving}>{saving ? '保存中...' : '保存设置'}</button>
@@ -343,7 +365,7 @@ export default function UpdateCenterSection() {
         {status?.restartPending ? <div className="badge badge-warning">正在等待重启确认</div> : null}
       </div>
 
-      <div style={{ ...panelStyle, marginBottom: 12 }}>
+      <div style={panelStyle}>
         <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>已安装版本</div>
         {installedVersions.length ? (
           <div style={{ display: 'grid', gap: 8 }}>
@@ -365,13 +387,13 @@ export default function UpdateCenterSection() {
       <div style={panelStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>任务日志</div>
-          <span className="badge badge-muted">{taskLabel(visibleTaskStatus)}</span>
+          <span className="badge badge-muted">{visibleTaskStatus ? taskLabel(visibleTaskStatus) : '暂无任务'}</span>
         </div>
-        <div style={{ ...hintStyle, marginBottom: 8 }}>进程重启后，状态文件会继续提供最终结果。</div>
+        <div style={{ ...hintStyle, marginBottom: 8 }}>更新过程中连接可能暂时中断，恢复后可继续查看结果。</div>
         <div style={{ minHeight: 100, border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-sm)', background: 'var(--color-bg-card)', padding: 12 }}>
           {logs.length ? <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, lineHeight: 1.6, color: 'var(--color-text-secondary)', fontFamily: 'var(--font-mono)' }}>{logs.join('\n')}</pre> : <div style={{ ...hintStyle, minHeight: 76, display: 'flex', alignItems: 'center' }}>开始操作后，这里会显示下载、校验、切换与健康检查阶段。</div>}
         </div>
-        {status?.lastError ? <div style={{ color: 'var(--color-danger)', ...hintStyle, marginTop: 8 }}>最近错误：{status.lastError}</div> : null}
+        {status?.lastError ? <div style={{ ...hintStyle, color: 'var(--color-danger)', marginTop: 8 }}>最近错误：{status.lastError}</div> : null}
         {status?.lastFinishedTask?.finishedAt ? <div style={{ ...hintStyle, marginTop: 8 }}>最近完成：{formatTime(status.lastFinishedTask.finishedAt)}</div> : null}
       </div>
     </div>

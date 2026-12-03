@@ -1,3 +1,4 @@
+import { formInputStyle } from '../../components/formStyles.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import CenteredModal from '../../components/CenteredModal.js';
 import { generateDownstreamSkKey } from '../helpers/generateDownstreamSkKey.js';
@@ -334,16 +335,7 @@ export default function DownstreamKeyEditorModal({
 
   const selectedModelCount = form.selectedModels.length;
   const selectedGroupCount = normalizedSelectedGroupRouteIds.length;
-  const inputStyle: React.CSSProperties = {
-    width: '100%',
-    padding: '10px 12px',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)',
-    background: 'var(--color-bg)',
-    color: 'var(--color-text-primary)',
-    fontSize: 13,
-    lineHeight: 1.45,
-  };
+  const inputStyle = formInputStyle;
 
   return (
     <CenteredModal

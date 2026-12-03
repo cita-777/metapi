@@ -41,6 +41,24 @@ describe('ModelAnalysisPanel token summaries', () => {
     globalThis.MutationObserver = originalMutationObserver;
   });
 
+  it('keeps long model names available in the scrollable ranking', () => {
+    const model = 'model-with-a-very-long-deployment-and-version-name-2026-12-03';
+    let root!: WebTestRenderer;
+    try {
+      act(() => {
+        root = create(<ModelAnalysisPanel data={{
+          totals: { calls: 12 },
+          callRanking: [{ model, calls: 12, successRate: 75, avgLatencyMs: 500, spend: 0.012, tokens: 1200 }],
+        }} />);
+      });
+      act(() => { root.root.findAllByType('button').find((button) => collectText(button).includes('排行榜'))!.props.onClick(); });
+      const ranking = root.root.findByProps({ className: 'model-analysis-ranking' });
+      expect(collectText(ranking)).toContain(model);
+      expect(collectText(ranking)).toContain('75.0%');
+      expect(ranking.props.style.overflowX).toBe('auto');
+    } finally { root?.unmount(); }
+  });
+
   it('renders total token summaries with compact units', () => {
     let root!: WebTestRenderer;
 

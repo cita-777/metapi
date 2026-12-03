@@ -85,8 +85,8 @@ export default function NotificationPanel({
   return (
     <div
       ref={panelRef}
-      className={`user-dropdown ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-      style={{ right: 0, top: '100%', width: 360, maxHeight: 480, padding: 0, marginTop: 4 }}
+      className={`user-dropdown notification-dropdown ${presence.isVisible ? '' : 'is-closing'}`.trim()}
+      style={{ maxHeight: 480, padding: 0, marginTop: 4 }}
     >
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--color-border-light)' }}>

@@ -267,6 +267,12 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
   202/409、`/healthz` 和 response close 后的 SSE `log/done`。前端测试覆盖 unsupported
   禁用、重复 check single-flight、SSE unmount abort、重载后根据 `restartPending`
   或 `runningTask` 恢复轮询，以及终态和卸载时结束轮询。
+- 更新中心界面遵循根目录 `design.md`。渠道使用现有 `ModernSelect`，复用 Settings
+  领域样式；尚无任务时显示空状态，不能由 runtime 的 `healthy` 推导出任务已完成。
+  `lastError` 同时承载检查及环境诊断，不能作为存在升级任务的依据；真实运行中或
+  失败的任务状态优先于 runtime 的 `healthy`。
+  浏览器验收必须实际展开控件，分别检查明暗主题、桌面／375px、键盘选择、保存后刷新、
+  错误可见性及未改动页面的视觉基准。容器安装／回滚测试不能代替这些 UI 检查。
 - 交付门禁包括 `npm run typecheck`、`npm run build`、`npm run repo:drift-check`、
   `npm test`、`npm run docs:build` 和 `git diff --check`。双架构容器冒烟应验证
   非 root UID、原生 SQLite、匿名卷禁用升级及持久卷跨重建恢复。

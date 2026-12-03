@@ -2015,7 +2015,7 @@ export default function ProxyLogs() {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header" style={{ marginBottom: 16 }}>
+      <div className="page-header">
         <div>
           <h2 className="page-title">{tr("使用日志")}</h2>
           <div className="page-subtitle">
