@@ -109,7 +109,7 @@ export function assertLoopbackBase(base) {
   assertLoopbackUrl(base, 'e2e runner only accepts a loopback --base');
 }
 
-export async function executeCases(cases, { base, env = process.env, fetchImpl = fetch } = {}) {
+export async function executeCases(cases, { base, env = process.env, fetchImpl = fetch, billingWaitMs = 5_000, billingPollMs = 100 } = {}) {
   assertLoopbackBase(base);
   if (cases.length === 0) throw new Error('no e2e cases selected');
   const results = [];
@@ -136,20 +136,19 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
         if (billingClientId && step.expect?.billingLog) {
           url.searchParams.set('client', `app:${billingClientId}`);
         }
-        const response = await fetchImpl(url.href, {
-          redirect: 'error',
-          method: step.method || 'GET',
-          headers,
-          body,
-        });
-        const text = typeof response.text === 'function'
-          ? await response.text()
-          : String(response.body ?? '');
-        const failure = checkResponse({
-          status: response.status,
-          contentType: response.headers?.get('content-type'),
-          text,
-        }, step.expect, billingClientId);
+        const deadline = Date.now() + billingWaitMs;
+        let failure;
+        do {
+          const response = await fetchImpl(url.href, { redirect: 'error', method: step.method || 'GET', headers, body });
+          const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
+          failure = checkResponse({ status: response.status, contentType: response.headers?.get('content-type'), text }, step.expect, billingClientId);
+          let rowsMissing = false;
+          if (step.expect?.billingLog && response.status === 200 && (step.method || 'GET') === 'GET') {
+            try { const payload = JSON.parse(text); rowsMissing = Array.isArray(payload.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
+          }
+          if (!rowsMissing || Date.now() >= deadline) break;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(billingPollMs, Math.max(0, deadline - Date.now()))));
+        } while (true);
         if (failure) {
           result.ok = false;
           result.detail = failure;

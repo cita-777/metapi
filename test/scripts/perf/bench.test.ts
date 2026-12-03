@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { compareResults, isLatencyRegression, median, runBench as measureBench } from './bench.mjs';
+import { parseBenchArgs, compareResults, isLatencyRegression, median, runBench as measureBench } from './bench.mjs';
 
 function listen(): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((_request, response) => {
@@ -116,4 +116,9 @@ describe('latency bench', () => {
       globalThis.fetch = original;
     }
   });
+});
+
+it.each(['--compare', '--out', '--rounds', '--n', '--warmup', '--alternate', '--concurrency'])('rejects missing values for %s', (option) => {
+  expect(() => parseBenchArgs([option])).toThrow('requires a value');
+  expect(() => parseBenchArgs([option, '--rounds', '3'])).toThrow('requires a value');
 });

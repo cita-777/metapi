@@ -12,6 +12,7 @@ permissions:
 concurrency:
   group: metapi-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   verify:
@@ -250,6 +251,9 @@ jobs:
           expectedMacArch: ${{ matrix.expectedMacArch }}
         run: |
           node scripts/desktop/verifyMacArchitecture.mjs --release-dir release --expected-arch "$expectedMacArch"
+
+      - name: Smoke test packaged backend startup
+        run: node scripts/desktop/smokePackagedBackend.mjs --release-dir release
 
       - name: Upload desktop package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -493,9 +497,13 @@ jobs:
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           set -euo pipefail
-          # Published version tags and assets are immutable. Only an unfinished draft may be retried.
-          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
-            node -e "if (!JSON.parse(require('node:fs').readFileSync('release-state.json')).isDraft) process.exit(1)"
+          # 已公开资产保持不变；重试只继续未完成的发布推广步骤。
+          if gh release view "$RELEASE_TAG" --json isDraft,assets > release-state.json 2>/dev/null; then
+            if node -e "if (JSON.parse(require('node:fs').readFileSync('release-state.json')).isDraft) process.exit(1)"; then
+              node scripts/release/verify-public-assets.mjs release-state.json
+              echo "Release is already public; retaining its immutable assets."
+              exit 0
+            fi
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false --generate-notes
           fi
@@ -678,4 +686,7 @@ jobs:
           fi
           for image in "$DOCKERHUB_IMAGE" "ghcr.io/$REPOSITORY"; do
             docker buildx imagetools create --tag "$image:latest" "$image:$RELEASE_TAG"
+            for arch in amd64 arm64; do
+              docker buildx imagetools create --tag "$image:latest-$arch" "$image:$RELEASE_TAG-$arch"
+            done
           done

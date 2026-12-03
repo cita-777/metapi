@@ -22,7 +22,7 @@ describe('box staging e2e runner', () => {
     const proxyToken = 'proxy-token-should-not-appear';
     const seen: string[] = [];
     const results = await executeCases(selectCases(catalog.cases, ['auth']), {
-      base: 'http://127.0.0.1',
+      base: 'http://127.0.0.1', billingWaitMs: 0,
       env: { AUTH_TOKEN: token, PROXY_TOKEN: proxyToken },
       fetchImpl: async (_url: string, init: { headers?: Record<string, string> }) => {
         seen.push(init.headers?.authorization || '');
@@ -76,7 +76,7 @@ describe('box staging e2e runner', () => {
     ['a terminal marker without chunks', 'text/event-stream', 'data: [DONE]\n\n', false],
   ])('checks stream framing and payload for %s', async (_name, type, body, ok) => {
     const results = await executeCases(selectCases(catalog.cases, ['stream']), {
-      base: 'http://127.0.0.1',
+      base: 'http://127.0.0.1', billingWaitMs: 0,
       env: { PROXY_TOKEN: 'mock' },
       fetchImpl: async () => new Response(body, { headers: { 'content-type': type } }),
     });
@@ -90,7 +90,7 @@ describe('box staging e2e runner', () => {
       let clientId = '';
       const calls: string[] = [];
       const results = await executeCases(cases, {
-        base: 'http://127.0.0.1',
+        base: 'http://127.0.0.1', billingWaitMs: 0,
         env: { AUTH_TOKEN: 'mock-admin', PROXY_TOKEN: 'mock-proxy' },
         fetchImpl: async (target: string, init: RequestInit) => {
           const url = new URL(target);
@@ -123,6 +123,23 @@ describe('box staging e2e runner', () => {
       expect(results[0]).toMatchObject({ id: 'proxy-billing-log', ok: scenario === 'matching' });
     },
   );
+
+  it('waits for an asynchronously persisted billing row without retrying the proxy request', async () => {
+    let clientId = ''; let polls = 0; let proxyRequests = 0;
+    const cases = catalog.cases.filter((item: { id: string }) => item.id === 'proxy-billing-log');
+    const result = await executeCases(cases, { base: 'http://127.0.0.1', billingWaitMs: 1000, billingPollMs: 1,
+      env: { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy' },
+      fetchImpl: async (_url: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          proxyRequests++; clientId = new Headers(init.headers).get('x-openai-client-user-agent')!;
+          return Response.json({ usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } });
+        }
+        polls++;
+        return Response.json({ items: polls < 3 ? [] : [{ clientAppId: clientId, modelRequested: 'mock-chat', status: 'success', httpStatus: 200, isStream: false, promptTokens: 3, completionTokens: 1, totalTokens: 4, estimatedCost: 0.000008, usageSource: 'upstream' }] });
+      },
+    });
+    expect(result[0].ok).toBe(true); expect(polls).toBe(3); expect(proxyRequests).toBe(1);
+  });
 
   it('returns a nonzero CLI exit when an unknown tag selects no cases', () => {
     const script = fileURLToPath(new URL('./box-staging-runner.mjs', import.meta.url));

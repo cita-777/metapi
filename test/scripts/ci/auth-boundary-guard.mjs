@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 export const BOUNDARY_FILES = [
   { id: 'apiPath', path: 'src/server/middleware/apiPath.ts', pick: 'file' },
@@ -20,20 +21,12 @@ export function normalizeText(text) {
 
 export function extractIsPublicApiRoute(source) {
   const text = normalizeText(source);
-  const start = text.indexOf('export function isPublicApiRoute');
-  if (start < 0) return null;
-  const open = text.indexOf('{', start);
-  if (open < 0) return null;
-  let depth = 0;
-  for (let index = open; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === '{') depth += 1;
-    else if (char === '}') {
-      depth -= 1;
-      if (depth === 0) return text.slice(start, index + 1);
-    }
-  }
-  return null;
+  const file = ts.createSourceFile('desktop.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  if (file.parseDiagnostics.length) return null;
+  const declaration = file.statements.find((node) => ts.isFunctionDeclaration(node)
+    && node.name?.text === 'isPublicApiRoute' && node.body
+    && node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+  return declaration ? text.slice(declaration.getStart(file), declaration.end) : null;
 }
 
 export function extractTrustProxyPortion(source) {

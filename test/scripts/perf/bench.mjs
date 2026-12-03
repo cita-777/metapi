@@ -38,6 +38,7 @@ function readOption(argv, name, fallback) {
   const index = argv.indexOf(name);
   if (index < 0) return fallback;
   const value = argv[index + 1];
+  if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`);
   argv.splice(index, 2);
   return value;
 }

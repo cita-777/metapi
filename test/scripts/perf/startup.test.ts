@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -49,7 +49,7 @@ echo "$METAPI_TEST_PID" > run/app.pid
     chmodSync(join(staging, 'stop.sh'), 0o755);
     chmodSync(join(staging, 'start.sh'), 0o755);
     const report = join(staging, 'baseline.txt');
-    const reportArgs = compare ? ['--compare', report, '--out', report] : [];
+    const reportArgs = compare ? ['--compare', relative(process.cwd(), report), '--out', relative(process.cwd(), report)] : [];
     if (compare) writeFileSync(report, 'startup=150\nrss_idle=4096\nrss_after=4096\nhwm=4096\n');
     try {
       const result = await run('bash', [

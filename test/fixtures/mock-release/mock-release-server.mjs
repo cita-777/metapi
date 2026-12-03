@@ -121,7 +121,9 @@ function releaseManifest(version) {
   return Buffer.from(`${JSON.stringify({
     schemaVersion: 1,
     version,
-    files: [PACKAGE_NAME],
+    channel: 'stable', platform: 'linux', arch: process.arch === 'arm64' ? 'arm64' : 'amd64',
+    nodeMajor: 25, entrypoint: 'server.js', migrationEntrypoint: 'migrate.js',
+    databaseCompatibility: { schemaFingerprint: 'a'.repeat(64), migrations: [] },
   }, null, 2)}\n`);
 }
 
@@ -133,6 +135,8 @@ function packageEntries(version, extra = []) {
   return [
     { name: 'server.js', type: 'file', content: `console.log(${JSON.stringify(version)});\n` },
     { name: 'release.json', type: 'file', content: releaseManifest(version) },
+    { name: 'migrate.js', type: 'file', content: 'process.exit(0);\n' },
+    { name: 'package.json', type: 'file', content: '{"type":"module"}' },
     ...extra,
   ];
 }
@@ -252,8 +256,11 @@ export function startMockReleaseServer({ host = '127.0.0.1', port = 0 } = {}) {
       response.writeHead(404).end();
       return;
     }
-    const assets = scenarioAssets(decodeURIComponent(match[1]));
-    const asset = assets && assetBody(assets, decodeURIComponent(match[2]));
+    let scenario, name;
+    try { scenario = decodeURIComponent(match[1]); name = decodeURIComponent(match[2]); }
+    catch { response.writeHead(400).end(); return; }
+    const assets = scenarioAssets(scenario);
+    const asset = assets && assetBody(assets, name);
     if (!asset) {
       response.writeHead(404).end();
       return;

@@ -73,7 +73,7 @@
     "@fastify/cors": "^11.2.0",
     "@fastify/static": "^10.1.10",
     "@visactor/react-vchart": "^2.0.22",
-    "better-sqlite3": "^12.10.0",
+    "better-sqlite3": "^12.11.1",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "electron-log": "^5.4.4",
@@ -130,7 +130,10 @@
     "wait-on": "^9.0.10"
   },
   "overrides": {
-    "minimist": "^1.2.8"
+    "minimist": "^1.2.8",
+    "@electron/rebuild": {
+      "node-abi": "^4.43.0"
+    }
   },
   "author": {
     "name": "cita-777",

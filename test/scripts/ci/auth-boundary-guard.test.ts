@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +56,7 @@ describe('auth boundary guard', () => {
     const body = 'export function isPublicApiRoute(url: string): boolean {\n  return false;\n}\n';
     writeTree(base, body);
     writeTree(head, body);
-    const script = new URL('./auth-boundary-guard.mjs', import.meta.url).pathname;
+    const script = fileURLToPath(new URL('./auth-boundary-guard.mjs', import.meta.url));
     const same = spawnSync(process.execPath, [script, '--base-root', base, '--head-root', head, '--root', head], { encoding: 'utf8' });
     expect(same.status).toBe(0);
     writeTree(head, 'export function isPublicApiRoute(url: string): boolean {\n  return true;\n}\n');
@@ -64,4 +65,10 @@ describe('auth boundary guard', () => {
     expect(changed.stdout).toContain('src/server/desktop.ts');
     expect(changed.stdout).not.toContain('return true');
   });
+});
+
+it('keeps string and comment braces inside the auth boundary', () => {
+  const source = "export function isPublicApiRoute(url: string): boolean { const marker = '}'; /* } */ return false; }";
+  expect(extractIsPublicApiRoute(source)).toContain('return false;');
+  expect(extractIsPublicApiRoute(source.replace('return false', 'return true'))).toContain('return true;');
 });

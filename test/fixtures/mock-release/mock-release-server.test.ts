@@ -91,6 +91,14 @@ describe('mock release server fixture', () => {
     }
   });
 
+  it('rejects malformed percent encoding without terminating the fixture', async () => {
+    const server = await startMockReleaseServer();
+    try {
+      expect((await fetch(`${server.url}/fixture/%/release.json`)).status).toBe(400);
+      expect((await fetch(`${server.url}/fixture/normal/release.json`)).status).toBe(200);
+    } finally { await server.close(); }
+  });
+
   it('refuses a non-loopback bind and is not referenced from src', async () => {
     expect(() => startMockReleaseServer({ host: '0.0.0.0' })).toThrow(/loopback/);
     const sources = walk(join(process.cwd(), 'src')).filter((file) => /\.(ts|tsx|js|mjs)$/.test(file));

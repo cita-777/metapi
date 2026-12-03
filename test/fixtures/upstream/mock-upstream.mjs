@@ -65,7 +65,9 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0 } = {}) {
     }
 
     if (request.method === 'POST' && (path === '/v1/chat/completions' || path === '/chat/completions')) {
-      const raw = await readBody(request);
+      let raw;
+      try { raw = await readBody(request); }
+      catch { response.destroy(); return; }
       let stream = false;
       try {
         stream = JSON.parse(raw || '{}').stream === true;

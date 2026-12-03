@@ -37,6 +37,10 @@ settle="${METAPI_STARTUP_SETTLE_SEC:-5}"
 bench_n="${METAPI_BENCH_N:-200}"
 bench_concurrency="${METAPI_BENCH_CONCURRENCY:-10}"
 
+# 参数路径属于调用方，不随后续 staging 工作目录改变。
+if [[ -n "$compare_file" && "$compare_file" != /* ]]; then compare_file="$PWD/$compare_file"; fi
+if [[ -n "$out_file" && "$out_file" != /* ]]; then out_file="$PWD/$out_file"; fi
+
 baseline_metrics=""
 if [[ -n "$compare_file" ]]; then
   baseline_metrics="$(cat "$compare_file")"

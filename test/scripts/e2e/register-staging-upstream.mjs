@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../src/shared/urlNormalization.js';
 // Register a staging-only site, account, and route refresh against a loopback mock upstream.
 // This talks to a running staging server. It does not write a committed seed.
 // AUTH_TOKEN is read from the environment and is never printed.
@@ -33,7 +34,7 @@ export function accountBody(siteId) {
 }
 
 async function send(fetchImpl, base, token, method, path, body) {
-  const response = await fetchImpl(`${base}${path}`, {
+  const response = await fetchImpl(`${stripTrailingSlashes(base)}${path}`, {
     redirect: 'error',
     method,
     headers: {

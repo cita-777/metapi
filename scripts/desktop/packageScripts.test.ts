@@ -23,4 +23,9 @@ describe('desktop package scripts', () => {
     expect(distDesktop).toContain('npm run build');
     expect(distDesktopIntel).toContain('npm run build');
   });
+  it('includes runtime modules imported by the packaged unbundled backend', () => {
+    const config = readFileSync('electron-builder.yml', 'utf8');
+    expect(config).toContain('scripts/runtime/**/*.mjs');
+  });
+
 });
