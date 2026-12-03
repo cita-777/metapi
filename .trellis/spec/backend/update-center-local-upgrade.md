@@ -291,3 +291,9 @@ route -> Zod parser -> background task -> local update service
 
 路由不拥有下载、重试、解包或持久化；Runner 不调用 Docker API；所有跨重启结论都
 从 `state.json`/`pending.json` 和真实指针重新读取。
+
+## CI 实库与发布外围守卫
+
+真实数据库 schema parity、upgrade、runtime bootstrap 涉及数据库重建、DDL 与 introspection，三份 live suite 使用局部 `timeout: 120_000`；不更改普通单测默认预算或降低断言。
+
+标签工作流使用受信任默认分支上的 `workflow_run(CI/completed)`，仅处理原始事件为 pull_request 的运行。不得检出或执行 PR 代码、下载 PR 产物。修改标签前重新核对 open、head SHA 与 base repository ID；无唯一匹配时跳过。公开仓库限制 `pull_request_target` 时不得通过放开仓库安全策略绕过。

@@ -72,7 +72,8 @@ async function applyPostgresStatements(connectionString: string, statements: str
   }
 }
 
-describe('runtime schema bootstrap live upgrade path', () => {
+// Live reset, DDL and introspection span many database round trips on CI service containers.
+describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () => {
   mysqlRuntime('upgrades mysql runtime schemas from an older live contract', async () => {
     const connectionString = process.env.DB_PARITY_MYSQL_URL!;
     const baselineStatements = __schemaIntrospectionTestUtils.splitSqlStatements(

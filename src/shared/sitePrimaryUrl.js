@@ -1,11 +1,10 @@
+import { stripTrailingSlashes } from './urlNormalization.js';
+
 function normalizePathname(pathname) {
   let normalized = typeof pathname === 'string' ? pathname.trim() : '';
   if (!normalized || normalized === '/') return '/';
   if (!normalized.startsWith('/')) normalized = `/${normalized}`;
-  while (normalized.length > 1 && normalized.endsWith('/')) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
+  return stripTrailingSlashes(normalized) || '/';
 }
 
 function parseUrlCandidate(url) {
@@ -47,7 +46,7 @@ const SEMANTIC_PRIMARY_SITE_PATHS = new Set([
 export function analyzePrimarySiteUrl(url, { preservePath = false } = {}) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) {
-    const trimmed = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+    const trimmed = typeof url === 'string' ? stripTrailingSlashes(url.trim()) : '';
     return {
       canonicalUrl: trimmed,
       persistedUrl: trimmed,

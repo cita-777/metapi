@@ -14,7 +14,8 @@ const sqliteParity = !skipLiveSchema && process.env.DB_PARITY_SQLITE !== 'false'
 const mysqlParity = process.env.DB_PARITY_MYSQL_URL ? it : it.skip;
 const postgresParity = process.env.DB_PARITY_POSTGRES_URL ? it : it.skip;
 
-describe('live schema parity', () => {
+// Keep external database DDL budgets separate from the default unit-test timeout.
+describe('live schema parity', { timeout: 120_000 }, () => {
   sqliteParity('matches the contract for sqlite', async () => {
     const sqliteUrl = await materializeFreshSchema('sqlite');
     const live = await introspectLiveSchema({ dialect: 'sqlite', connectionString: sqliteUrl });

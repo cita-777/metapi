@@ -14,6 +14,7 @@ describe('siteApiEndpointService', () => {
   let selectSiteApiEndpointTarget: SiteApiEndpointServiceModule['selectSiteApiEndpointTarget'];
   let recordSiteApiEndpointFailure: SiteApiEndpointServiceModule['recordSiteApiEndpointFailure'];
   let recordSiteApiEndpointSuccess: SiteApiEndpointServiceModule['recordSiteApiEndpointSuccess'];
+  let normalizeSiteApiEndpointBaseUrl: SiteApiEndpointServiceModule['normalizeSiteApiEndpointBaseUrl'];
   let dataDir = '';
 
   beforeAll(async () => {
@@ -29,6 +30,7 @@ describe('siteApiEndpointService', () => {
     selectSiteApiEndpointTarget = serviceModule.selectSiteApiEndpointTarget;
     recordSiteApiEndpointFailure = serviceModule.recordSiteApiEndpointFailure;
     recordSiteApiEndpointSuccess = serviceModule.recordSiteApiEndpointSuccess;
+    normalizeSiteApiEndpointBaseUrl = serviceModule.normalizeSiteApiEndpointBaseUrl;
   });
 
   beforeEach(async () => {
@@ -39,6 +41,16 @@ describe('siteApiEndpointService', () => {
 
   afterAll(() => {
     delete process.env.DATA_DIR;
+  });
+
+  it('normalizes valid and invalid endpoint URLs with long slash runs in linear time', () => {
+    const middle = '/'.repeat(100_000);
+    const valid = `https://example.com/${middle}v1`;
+    const invalid = `invalid host ${middle}v1`;
+    expect(normalizeSiteApiEndpointBaseUrl(` ${valid}///?key=value#fragment `)).toBe(valid);
+    expect(normalizeSiteApiEndpointBaseUrl(` ${invalid}/// `)).toBe(invalid);
+    expect(normalizeSiteApiEndpointBaseUrl(' https://example.com/v1///?key=value#fragment ')).toBe('https://example.com/v1');
+    expect(normalizeSiteApiEndpointBaseUrl('////')).toBe('');
   });
 
   it('returns a synthetic site-url fallback when the site has no configured api endpoints', async () => {

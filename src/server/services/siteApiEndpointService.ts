@@ -4,6 +4,7 @@ import { db, schema } from '../db/index.js';
 import { RETRYABLE_TIMEOUT_PATTERNS } from './proxyRetryPolicy.js';
 import { proxyChannelCoordinator, type ProxySiteLease } from './proxyChannelCoordinator.js';
 import { copyObservedResponseMeta } from '../proxy-core/firstByteTimeout.js';
+import { stripTrailingSlashes } from './urlNormalization.js';
 
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
 const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404, 422]);
@@ -189,9 +190,9 @@ export function normalizeSiteApiEndpointBaseUrl(raw: string): string {
     const parsed = new URL(trimmed);
     parsed.search = '';
     parsed.hash = '';
-    return parsed.toString().replace(/\/+$/, '');
+    return stripTrailingSlashes(parsed.toString());
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return stripTrailingSlashes(trimmed);
   }
 }
 
