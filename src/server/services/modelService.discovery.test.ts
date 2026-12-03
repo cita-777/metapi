@@ -262,7 +262,7 @@ describe('refreshModelsForAccount credential discovery', () => {
           await gate;
         }
       }
-      return [];
+      return ['mock-concurrent-model'];
     });
 
     const site = await db.insert(schema.sites).values({
@@ -283,19 +283,17 @@ describe('refreshModelsForAccount credential discovery', () => {
 
     const firstRefresh = refreshModelsForAccount(account.id);
     const secondRefresh = refreshModelsForAccount(account.id);
-    const waitDeadline = Date.now() + 5_000;
-    while (seenScopes.length < 2) {
-      if (Date.now() > waitDeadline) {
-        throw new Error(`Timed out waiting for concurrent refresh scopes, saw ${seenScopes.length}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await vi.waitFor(() => expect(seenScopes).toHaveLength(1));
+    expect(getModelsMock).toHaveBeenCalledTimes(1);
     releaseGate?.();
 
     const [firstResult, secondResult] = await Promise.all([firstRefresh, secondRefresh]);
 
-    expect(firstResult.status).toBe('failed');
-    expect(secondResult.status).toBe('failed');
+    expect(firstResult.status).toBe('success');
+    expect(secondResult.status).toBe('success');
+    const persisted = await db.select().from(schema.modelAvailability)
+      .where(eq(schema.modelAvailability.accountId, account.id)).all();
+    expect(persisted.map((row) => row.modelName)).toEqual(['mock-concurrent-model']);
     expect(seenScopes).toHaveLength(2);
     expect(seenScopes[0]).not.toBe(seenScopes[1]);
     expect(seenScopes[0]).toMatch(/^account:\d+:refresh:[^:]+:scan:1$/);

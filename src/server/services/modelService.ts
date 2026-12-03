@@ -640,7 +640,28 @@ async function runPostRefreshProbeIfEnabled(params: {
   };
 }
 
+const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>>();
+
 export async function refreshModelsForAccount(
+  accountId: number,
+  options?: { allowInactive?: boolean },
+): Promise<ModelRefreshResult> {
+  const previous = pendingAccountModelRefreshes.get(accountId);
+  const current = (async () => {
+    await previous?.catch(() => undefined);
+    return refreshAccountModelAvailability(accountId, options);
+  })();
+  pendingAccountModelRefreshes.set(accountId, current);
+  try {
+    return await current;
+  } finally {
+    if (pendingAccountModelRefreshes.get(accountId) === current) {
+      pendingAccountModelRefreshes.delete(accountId);
+    }
+  }
+}
+
+async function refreshAccountModelAvailability(
   accountId: number,
   options?: { allowInactive?: boolean },
 ): Promise<ModelRefreshResult> {

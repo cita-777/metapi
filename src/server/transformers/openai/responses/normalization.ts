@@ -121,13 +121,20 @@ function normalizeResponsesContentItem(
   }
 
   if (type === 'input_image' || type === 'image_url') {
-    const imageUrl = normalizeImageUrlValue(item.image_url) ?? normalizeImageUrlValue(item.url);
-    if (!imageUrl) return null;
-    return {
-      ...item,
-      type: 'input_image',
-      image_url: imageUrl,
-    };
+    const { file_id: fileId, image_url: rawImageUrl, url, ...fields } = item;
+    const imageUrl = normalizeImageUrlValue(rawImageUrl) ?? normalizeImageUrlValue(url);
+    if (imageUrl) {
+      return {
+        ...fields,
+        ...(url === undefined ? {} : { url }),
+        type: 'input_image',
+        image_url: imageUrl,
+      };
+    }
+    const normalizedFileId = asTrimmedString(fileId);
+    return normalizedFileId
+      ? { ...fields, type: 'input_image', file_id: normalizedFileId }
+      : null;
   }
 
   if (type === 'input_audio') {
