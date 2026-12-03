@@ -59,3 +59,9 @@ describe('auth middleware IP helpers', () => {
     expect(isIpAllowed('8.8.8.8', ['not-an-ip/24'])).toBe(false);
   });
 });
+
+it('preserves IPv4 proxy forwarding when the exact trusted loopback is IPv6', () => {
+  const client = extractClientIp('127.0.0.1', '198.51.100.7', ['::1']);
+  expect(client).toBe('198.51.100.7');
+  expect(isIpAllowed(client, ['127.0.0.1'])).toBe(false);
+});

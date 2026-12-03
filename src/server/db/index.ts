@@ -19,6 +19,7 @@ import { mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, resolve } from 'path';
 import { threadId } from 'worker_threads';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export type RuntimeDbDialect = 'sqlite' | 'mysql' | 'postgres';
 type SqlMethod = 'all' | 'get' | 'run' | 'values' | 'execute';
@@ -1387,11 +1388,30 @@ function initSqliteDb() {
   ensureProxyVideoTaskSchema();
   ensureProxyFileSchema();
 
+  // 所有事务外查询与顶层事务共用队列，防止其他请求读到未提交数据或被一起回滚。
+  const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
+  let queryTail: Promise<unknown> = Promise.resolve();
+  const enqueue = <R>(operation: () => Promise<R> | R): Promise<R> => {
+    const pending = queryTail.then(operation);
+    queryTail = pending.catch(() => {});
+    return pending;
+  };
   const rawDb = drizzleSqliteProxy(
-    (sqlText, params, method) => sqliteProxyQuery(sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => {
+      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      return transactionContext.getStore()?.active ? execute() : enqueue(execute);
+    },
     { schema },
   ) as any;
-  return wrapDbClient(rawDb);
+  return wrapDbClient(rawDb, <R>(operation: (tx: any) => Promise<R> | R): Promise<R> => {
+    return enqueue(() => {
+      const context = { active: true };
+      return transactionContext.run(context, async () => {
+        try { return await rawDb.transaction((tx: object) => operation(wrapDbClient(tx))) as R; }
+        finally { context.active = false; }
+      });
+    });
+  });
 }
 
 type AppDb = ReturnType<typeof initSqliteDb>;

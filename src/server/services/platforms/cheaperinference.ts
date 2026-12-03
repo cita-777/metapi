@@ -8,9 +8,10 @@ export class CheaperInferenceAdapter extends StandardApiProviderAdapterBase {
     return detectPlatformByUrlHint(url) === this.platformName;
   }
 
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+  async getModels(baseUrl: string, apiToken: string, _platformUserId?: number, contextSourceScope?: string): Promise<string[]> {
     return this.fetchModelsFromStandardEndpoint({
       baseUrl,
+      contextSourceScope,
       headers: { Authorization: `Bearer ${apiToken}` },
     });
   }

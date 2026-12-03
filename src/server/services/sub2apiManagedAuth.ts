@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import {
   getSub2ApiAuthFromExtraConfig,
@@ -166,24 +166,24 @@ export async function refreshSub2ApiManagedSession(params: {
     }));
   }
 
-  const nextExtraConfig = mergeAccountExtraConfig(params.currentExtraConfig, {
-    sub2apiAuth: {
-      refreshToken: refreshed.refreshToken,
-      tokenExpiresAt: refreshed.tokenExpiresAt,
-    },
-  });
-  await db.update(schema.accounts)
-    .set({
+  // 网络请求期间允许编辑账户；只在凭据未被替换时合并当前配置。
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
+    if (!current || current.accessToken !== params.currentAccessToken
+      || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
+      throw new Error('sub2api credentials changed during refresh');
+    }
+    const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
+      sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
+    });
+    const result = await db.update(schema.accounts).set({
       accessToken: refreshed.accessToken,
       extraConfig: nextExtraConfig,
-      status: params.account.status === 'expired' ? 'active' : params.account.status,
+      status: current.status === 'expired' ? 'active' : current.status,
       updatedAt: new Date().toISOString(),
-    })
-    .where(eq(schema.accounts.id, params.account.id))
-    .run();
-
-  return {
-    accessToken: refreshed.accessToken,
-    extraConfig: nextExtraConfig,
-  };
+    }).where(and(eq(schema.accounts.id, current.id), eq(schema.accounts.accessToken, current.accessToken),
+      eq(schema.accounts.status, current.status), current.extraConfig == null ? isNull(schema.accounts.extraConfig) : eq(schema.accounts.extraConfig, current.extraConfig))).run();
+    if (result.changes === 1) return { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig };
+  }
+  throw new Error('sub2api account changed during refresh');
 }

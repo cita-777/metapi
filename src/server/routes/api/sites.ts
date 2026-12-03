@@ -97,6 +97,10 @@ function aggregateSiteSubscription(
   };
 }
 
+function parseSiteId(value: string): number {
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : Number.NaN;
+}
+
 export async function sitesRoutes(app: FastifyInstance) {
   // List all sites
   app.get('/api/sites', async () => {
@@ -125,7 +129,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.get('/api/sites/checkin-presets', async () => listCheckinPresets());
 
   app.post<{ Params: { id: string } }>('/api/sites/:id/checkin-detect', async (request, reply) => {
-    const id = Number(request.params.id);
+    const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ error: '站点编号无效' });
     const result = await detectSiteCheckin(id, { force: true });
     if (!result.success) return reply.code(result.statusCode).send({ error: result.error });
@@ -133,7 +137,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
-    const id = Number(request.params.id);
+    const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -155,7 +159,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Update a site
   app.put<{ Params: { id: string }; Body: unknown }>('/api/sites/:id', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) return reply.code(400).send({ error: 'Invalid site id' });
     const parsed = parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
@@ -165,8 +170,9 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Delete a site
-  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request) => {
-    const id = parseInt(request.params.id);
+  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     await deleteSiteConfiguration(id);
     return { success: true };
   });
@@ -190,7 +196,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Get disabled models for a site
   app.get<{ Params: { id: string } }>('/api/sites/:id/disabled-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -212,7 +219,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsedBody.error });
     }
 
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -246,7 +254,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Get all discovered models for a site (from model_availability and token_model_availability)
   app.get<{ Params: { id: string } }>('/api/sites/:id/available-models', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -290,7 +299,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Manually probe site models now (one-shot JSON)
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
-    const id = parseInt(request.params.id);
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
@@ -310,6 +320,8 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
+    const id = parseSiteId(request.params.id);
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -317,12 +329,6 @@ export async function sitesRoutes(app: FastifyInstance) {
         'Connection': 'keep-alive',
       });
 
-      const id = parseInt(request.params.id);
-      if (Number.isNaN(id)) {
-        sseWrite(reply.raw, 'error', { message: 'Invalid site id' });
-        reply.raw.end();
-        return;
-      }
 
       const q = request.query;
       const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;

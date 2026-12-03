@@ -688,7 +688,7 @@ describe('checkinService auto relogin', () => {
     expect(result).toEqual({ success: true, status: 'skipped', skipped: true, message });
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
       status: 'skipped',
-      message: '站点开启了 Turnstile 校验，需要人工签到',
+      message: '今日已签到',
     }));
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
       extraConfig: expect.stringContaining('"reason":"站点不支持签到接口"'),

@@ -202,6 +202,7 @@ export default function Accounts() {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRebindTargetRef = useRef<any | null>(null);
   const modelModalRequestSeqRef = useRef(0);
+  const rebindOperationRef = useRef(0);
   const toast = useToast();
   if (rebindTarget) lastRebindTargetRef.current = rebindTarget;
   const activeRebindTarget = rebindTarget || lastRebindTargetRef.current;
@@ -258,6 +259,7 @@ export default function Accounts() {
     ],
     [sites],
   );
+  const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
   const isSub2ApiSelected =
     (selectedTokenSite?.platform || "").toLowerCase() === "sub2api";
   const activeAddCredentialMode =
@@ -1109,6 +1111,8 @@ export default function Accounts() {
   };
 
   const openRebindPanel = (account: any) => {
+    rebindOperationRef.current += 1;
+    setRebindSaving(false);
     closeAddPanel();
     setEditingAccount(null);
     setRebindTarget(account);
@@ -1125,6 +1129,7 @@ export default function Accounts() {
   };
 
   const closeRebindPanel = () => {
+    rebindOperationRef.current += 1;
     setRebindTarget(null);
     setRebindForm(createRebindForm());
     setRebindVerifyResult(null);
@@ -1143,13 +1148,16 @@ export default function Accounts() {
       toast.error("请输入站点邮箱和密码");
       return;
     }
+    const operation = ++rebindOperationRef.current;
     setRebindSaving(true);
     try {
       const result = await api.loginAccount({
+        accountId: rebindTarget.id,
         siteId: rebindTarget.siteId,
         username: email,
         password,
       });
+      if (operation !== rebindOperationRef.current) { void load(true); return; }
       if (!result?.success) {
         toast.error(result?.message || "登录失败");
         return;
@@ -1164,9 +1172,9 @@ export default function Accounts() {
       closeRebindPanel();
       load(true);
     } catch (e: any) {
-      toast.error(e?.message || "登录失败");
+      if (operation === rebindOperationRef.current) toast.error(e?.message || "登录失败");
     } finally {
-      setRebindSaving(false);
+      if (operation === rebindOperationRef.current) setRebindSaving(false);
     }
   };
 
@@ -2052,7 +2060,7 @@ export default function Accounts() {
                     }}
                   >
                     <div className="info-tip">
-                      {isSub2ApiSelected
+                      {isSub2ApiLoginSelected
                         ? "输入该 Sub2API 站点的登录邮箱和密码，将自动获取会话与 refresh_token"
                         : "输入目标站点的账号密码，将自动登录并获取访问令牌和 API Key"}
                     </div>
@@ -2068,7 +2076,7 @@ export default function Accounts() {
                       searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
                     />
                     <input
-                      placeholder={isSub2ApiSelected ? "邮箱" : "用户名"}
+                      placeholder={isSub2ApiLoginSelected ? "邮箱" : "用户名"}
                       value={loginForm.username}
                       onChange={(e) =>
                         setLoginForm((f) => ({
@@ -2079,6 +2087,8 @@ export default function Accounts() {
                       style={inputStyle}
                     />
                     <input
+                      type="password"
+                      autoComplete="current-password"
                       placeholder="密码"
                       value={loginForm.password}
                       onChange={(e) =>
@@ -2094,7 +2104,7 @@ export default function Accounts() {
                         fontFamily: "var(--font-mono)",
                       }}
                     />
-                    {isSub2ApiSelected && (
+                    {isSub2ApiLoginSelected && (
                       <div className="info-tip">
                         站点开启验证码或两步验证时，账号密码登录会被拦截，请改用
                         Session Token 添加。
@@ -2535,6 +2545,8 @@ export default function Accounts() {
                           style={inputStyle}
                         />
                         <input
+                          type="password"
+                          autoComplete="current-password"
                           placeholder="登录密码"
                           value={rebindLoginForm.password}
                           onChange={(e) =>

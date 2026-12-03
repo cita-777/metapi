@@ -144,7 +144,7 @@ function classifyLegacyCheckin(
     kind,
     status: skipped ? 'skipped' : 'success',
     result,
-    logMessage: manual ? MANUAL_CHECKIN_MESSAGE : message,
+    logMessage: manual && !alreadyClaimed ? MANUAL_CHECKIN_MESSAGE : (alreadyClaimed ? '今日已签到' : message),
     health: { state: skipped ? 'degraded' : 'healthy', reason: healthReason },
     refreshBalance: result.success || alreadyClaimed,
     advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
@@ -291,6 +291,8 @@ async function resolvePresetOutcome(
     const refreshSession = async (rejectedToken: string) => {
       if (refreshAttempted) return null;
       refreshAttempted = true;
+      const latestSite = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
+      if (!latestSite || latestSite.status === 'disabled' || latestSite.url !== site.url || latestSite.platform !== site.platform) return null;
       const latest = await readCurrentAccount();
       if (!latest) return null;
       // A background refresh may already have rotated this account's session.
@@ -301,7 +303,7 @@ async function resolvePresetOutcome(
       if (!getSub2ApiAuthFromExtraConfig(latest.extraConfig)?.refreshToken) return null;
       try {
         const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-          account: latest, site, currentAccessToken: latest.accessToken, currentExtraConfig: latest.extraConfig,
+          account: latest, site: latestSite, currentAccessToken: latest.accessToken, currentExtraConfig: latest.extraConfig,
         });
         currentAccount = { ...latest, ...refreshed };
         return refreshed.accessToken;
@@ -353,7 +355,7 @@ async function resolvePresetOutcome(
             || !credential || credential.status === 'disabled' || !hasCheckinSession(credential)
             || credential.accessToken !== currentAccount.accessToken
             || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
-            || (account.checkinEnabled && !credential.checkinEnabled)) return false;
+            || ((!!scheduleMode || account.checkinEnabled) && !credential.checkinEnabled)) return false;
           if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
           const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
           return detection?.state === 'matched' && detection.presetId === setting;
@@ -613,6 +615,7 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
     const success = results.filter(({ result }) => 'status' in result && result.status === 'success').length;
     const skipped = results.filter(({ result }) => 'status' in result && result.status === 'skipped').length;
     const failed = results.length - success - skipped;
+    try {
     await db.insert(schema.events).values({
       type: 'checkin',
       title: 'checkin summary',
@@ -621,6 +624,7 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
       relatedType: 'account',
       createdAt: formatUtcSqlDateTime(new Date()),
     }).run();
+    } catch { console.warn('[checkin] summary event persistence failed'); }
   }
   return results;
 }

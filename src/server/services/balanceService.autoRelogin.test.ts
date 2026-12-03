@@ -26,7 +26,7 @@ vi.mock('../db/index.js', () => {
   };
 
   const updateWhereChain = {
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
   };
 
   const updateSetChain = {
@@ -92,6 +92,7 @@ describe('balanceService auto relogin', () => {
     adapterMock.login.mockReset();
     selectAllMock.mockReset();
     selectGetMock.mockReset();
+    selectGetMock.mockImplementation(() => selectAllMock()?.[0]?.accounts);
     updateSetMock.mockReset();
     insertValuesMock.mockReset();
     reportTokenExpiredMock.mockReset();

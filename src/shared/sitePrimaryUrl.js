@@ -80,7 +80,7 @@ export function analyzePrimarySiteUrl(url, { preservePath = false } = {}) {
     };
   }
 
-  if (!preservePath && AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath)) {
+  if (AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath) && (!preservePath || (matchedPath !== '/v1' && matchedPath !== '/v1beta'))) {
     return {
       canonicalUrl,
       persistedUrl: parsed.origin,

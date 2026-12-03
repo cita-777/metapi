@@ -32,9 +32,9 @@ export default function CheckinDetectionPanel({ siteId, detection, presets, disa
     setError('');
     try {
       const value = await api.detectSiteCheckin(siteId);
+      onDetected(value);
       if (current !== generation.current) return;
       setLatest(value);
-      onDetected(value);
     } catch (cause) {
       if (current === generation.current) {
         const message = cause instanceof Error ? cause.message.trim() : '';

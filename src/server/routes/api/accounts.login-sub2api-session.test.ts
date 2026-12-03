@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -37,6 +38,8 @@ describe('accounts login for Sub2API sessions', () => {
 
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-login-sub2api-'));
+    vi.stubEnv('DB_TYPE', 'sqlite');
+    vi.stubEnv('DB_URL', '');
     process.env.DATA_DIR = dataDir;
 
     await import('../../db/migrate.js');
@@ -69,6 +72,7 @@ describe('accounts login for Sub2API sessions', () => {
       }
     }
     delete process.env.DATA_DIR;
+    vi.unstubAllEnvs();
   });
 
   async function createSub2ApiSite() {
@@ -210,4 +214,53 @@ describe('accounts login for Sub2API sessions', () => {
     expect(response.json().message).toContain('邮箱或密码不正确');
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
   });
+  it('does not reuse a different user based on guessed username digits', async () => {
+    const site = await createSub2ApiSite();
+    const bob = await db.insert(schema.accounts).values({ siteId: site.id, username: 'bob', accessToken: 'bob-token', extraConfig: JSON.stringify({ platformUserId: 420 }) }).returning().get();
+    loginMock.mockResolvedValue({ success: true, accessToken: 'alice-token' });
+    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { siteId: site.id, username: 'alice_420', password: 'secret' } });
+    expect(response.json()).toMatchObject({ success: true, reusedAccount: false });
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, bob.id)).get()).toMatchObject({ username: 'bob', accessToken: 'bob-token' });
+    expect(await db.select().from(schema.accounts).all()).toHaveLength(2);
+  });
+
+  it('rebinds the explicit custom-named account without creating a duplicate', async () => {
+    const site = await createSub2ApiSite();
+    const target = await db.insert(schema.accounts).values({ siteId: site.id, username: 'custom display', accessToken: 'old', status: 'expired' }).returning().get();
+    loginMock.mockResolvedValue({ success: true, accessToken: 'new', refreshToken: 'new-refresh', platformUserId: 42 });
+    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice@example.com', password: 'secret' } });
+    expect(response.json()).toMatchObject({ success: true, reusedAccount: true, account: { id: target.id, username: 'custom display', status: 'active', accessToken: 'new' } });
+    expect(await db.select().from(schema.accounts).all()).toHaveLength(1);
+  });
+
+  it('rejects a target from a different site before calling upstream', async () => {
+    const site = await createSub2ApiSite();
+    const other = await db.insert(schema.sites).values({ name: 'other', url: 'https://other.example.test', platform: 'sub2api' }).returning().get();
+    const target = await db.insert(schema.accounts).values({ siteId: other.id, accessToken: 'old' }).returning().get();
+    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice', password: 'secret' } });
+    expect(response.statusCode).toBe(404);
+    expect(loginMock).not.toHaveBeenCalled();
+  });
+
+  it('clears an expiry carried by the previous refresh token', async () => {
+    const site = await createSub2ApiSite();
+    await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: 'old', extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'old-refresh', tokenExpiresAt: 9999999999999 } }) }).run();
+    loginMock.mockResolvedValue({ success: true, accessToken: 'new', refreshToken: 'new-refresh' });
+    await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { siteId: site.id, username: 'alice', password: 'secret' } });
+    const account = (await db.select().from(schema.accounts).all())[0];
+    expect(getSub2ApiAuthFromExtraConfig(account.extraConfig)).toEqual({ refreshToken: 'new-refresh' });
+  });
+
+  it('does not overwrite a rebind target edited while login is pending', async () => {
+    const site = await createSub2ApiSite();
+    const target = await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: 'old' }).returning().get();
+    loginMock.mockImplementation(async () => {
+      await db.update(schema.accounts).set({ accessToken: 'manually-changed' }).where(eq(schema.accounts.id, target.id)).run();
+      return { success: true, accessToken: 'upstream-token' };
+    });
+    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice', password: 'secret' } });
+    expect(response.statusCode).toBe(409);
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, target.id)).get())?.accessToken).toBe('manually-changed');
+  });
+
 });

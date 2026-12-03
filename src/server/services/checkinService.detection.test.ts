@@ -147,12 +147,24 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
     expect(await stored(site.id)).toEqual({ state: 'ambiguous', candidates: ['fixture-overlap', proId], detectedAt: expect.any(String), accountId: account.id });
   });
-  it('warns only after persisting a state transition and shares overlapping route/account probes', async () => {
+  it('warns once per state transition and deduplicates overlapping management probes separately from account probes', async () => {
     const { site, account } = await seed();
     const statesAtWarning: string[] = [];
     notify.mockImplementation(async () => { statesAtWarning.push((await stored(site.id))?.state); });
-    await Promise.all([detect(site.id), detect(site.id), checkinAccount(account.id)]);
-    expectProbes();
+    const started = Promise.withResolvers<void>();
+    let release!: () => void;
+    let held = false;
+    reply = (res) => {
+      if (!held) { held = true; release = () => json(res, {}); started.resolve(); }
+      else json(res, {});
+    };
+    const running = checkinAccount(account.id);
+    await started.promise;
+    const { detectSiteCheckin, __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
+    const management = [detectSiteCheckin(site.id, { force: true }), detectSiteCheckin(site.id, { force: true })];
+    try { await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2)); }
+    finally { release(); await Promise.all([running, ...management]); }
+    expect(requests.map(({ method, path }) => [method, path])).toEqual([...paths, ...paths].map((path) => ['GET', `/panel${path}`]));
     expect(notify).toHaveBeenCalledTimes(1);
     await detect(site.id);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -411,8 +423,10 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'second-session' }).returning().get();
     const running = checkinAccount(second.id);
     await firstRequest;
-    const detecting = detect(site.id);
-    release();
+    const { __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
+    const detecting = Promise.resolve(detect(site.id));
+    try { await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2)); }
+    finally { release(); await Promise.all([running, detecting]); }
     const management = await detecting;
     expect(management.json()).toMatchObject({ state: 'unknown', accountId: account.id });
     await running;
@@ -501,6 +515,92 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const recovered = await checkinAccount(account.id);
     expect(recovered).toMatchObject({ success: true, status: 'success', reward: '5' });
     expect(await stored(site.id)).toMatchObject({ state: 'matched', presetId: proId });
+  });
+
+  it('does not persist a probe after the account proxy changes', async () => {
+    const { site, account } = await seed();
+    let changed = false;
+    reply = (res) => {
+      if (!changed) {
+        changed = true;
+        void database.db.update(database.schema.accounts).set({ extraConfig: JSON.stringify({ proxyUrl: 'http://127.0.0.1:1' }) })
+          .where(eq(database.schema.accounts.id, account.id)).run().then(() => json(res, { message: 'Cloudflare challenge' }, 403));
+      } else json(res, { message: 'Cloudflare challenge' }, 403);
+    };
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'temporary_failure' });
+    expect(await stored(site.id)).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'replaced-token'])('does not cache results after the probing account is %s', async (change) => {
+    const { site, account } = await seed();
+    let changed = false;
+    reply = (res) => {
+      if (changed) { json(res, { message: 'Cloudflare challenge' }, 403); return; }
+      changed = true;
+      void database.db.update(database.schema.accounts)
+        .set(change === 'disabled' ? { status: 'disabled' } : { accessToken: 'replacement' })
+        .where(eq(database.schema.accounts.id, account.id)).run()
+        .then(() => json(res, { message: 'Cloudflare challenge' }, 403));
+    };
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'temporary_failure' });
+    expect(await stored(site.id)).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps an account refresh callback separate when queued management reselects another account', async () => {
+    const { site, account } = await seed('auto', JSON.stringify({ sub2apiAuth: { refreshToken: 'refresh-A' } }), 'account-A');
+    const second = await database.db.insert(database.schema.accounts).values({ siteId: site.id, accessToken: 'account-B' }).returning().get();
+    const { detectSiteCheckin, __getPendingCheckinDetectionCountForTests } = await import('./checkinDetectionService.js');
+    const started = Promise.withResolvers<void>();
+    let release!: () => void;
+    let held = false;
+    reply = (res, _path, _method, auth) => {
+      if (!held && auth === 'Bearer account-B') {
+        held = true; release = () => json(res, { message: 'Unauthorized' }, 401); started.resolve();
+      } else json(res, { message: 'Unauthorized' }, 401);
+    };
+    const first = detectSiteCheckin(site.id, { accountId: second.id, force: true });
+    await started.promise;
+    const management = detectSiteCheckin(site.id, { force: true });
+    const refresh = vi.fn(async () => null);
+    let managed: ReturnType<typeof detectSiteCheckin> | undefined;
+    try {
+      await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(2));
+      managed = detectSiteCheckin(site.id, { accountId: account.id, force: true, refreshSession: refresh });
+      await vi.waitFor(() => expect(__getPendingCheckinDetectionCountForTests()).toBe(3));
+      await database.db.update(database.schema.accounts).set({ status: 'expired' }).where(eq(database.schema.accounts.id, account.id)).run();
+    } finally { release(); await Promise.all([first, management, managed]); }
+    expect(await management).toMatchObject({ success: true, detection: { accountId: second.id } });
+    expect(await managed).toMatchObject({ success: true, detection: { accountId: account.id } });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledWith('account-A');
+  });
+
+  it.each(['cron', 'interval'] as const)('does not submit scheduled %s claims after opting out', async (scheduleMode) => {
+    const { site, account } = await seed(proId);
+    await database.db.update(database.schema.accounts).set({ checkinEnabled: false }).where(eq(database.schema.accounts.id, account.id)).run();
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
+    await checkinAccount(account.id, { scheduleMode });
+    expect(requests.some((entry) => entry.method === 'POST')).toBe(false);
+  });
+
+  it('does not send refreshed credentials to a site URL changed during a probe', async () => {
+    const { site, account } = await seed('auto', JSON.stringify({ sub2apiAuth: { refreshToken: 'old-refresh' } }));
+    let changed = false;
+    reply = (res) => {
+      if (!changed) {
+        changed = true;
+        void (async () => {
+          await database.db.update(database.schema.sites).set({ url: baseUrl + '/changed' }).where(eq(database.schema.sites.id, site.id)).run();
+          await database.db.update(database.schema.accounts).set({ extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'new-refresh' } }) }).where(eq(database.schema.accounts.id, account.id)).run();
+          json(res, { message: 'Unauthorized' }, 401);
+        })();
+      } else json(res, { message: 'Unauthorized' }, 401);
+    };
+    await checkinAccount(account.id);
+    expect(requests.some((entry) => entry.path.endsWith('/auth/refresh'))).toBe(false);
+    expect(requests.some((entry) => entry.method === 'POST')).toBe(false);
   });
 
 });

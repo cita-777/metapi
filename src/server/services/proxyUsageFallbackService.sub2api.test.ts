@@ -10,7 +10,8 @@ vi.mock('undici', () => ({
 }));
 
 vi.mock('./platforms/newApiShield.js', () => ({
-  buildNewApiCookieCandidates: () => [],
+  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE: 'fixture ESA challenge',
+  buildNewApiCookieCandidates: () => ['session=first', 'session=second'],
   fetchJsonWithShieldCookieRetry: (...args: unknown[]) => fetchJsonWithShieldCookieRetryMock(...args),
 }));
 
@@ -161,4 +162,13 @@ describe('proxyUsageFallbackService sub2api', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(fetchJsonWithShieldCookieRetryMock).not.toHaveBeenCalled();
   });
+  it('continues cookie candidates and Bearer fallback after ESA challenges', async () => {
+    fetchJsonWithShieldCookieRetryMock.mockRejectedValue(new Error('fixture ESA challenge'));
+    const now = Date.now();
+    fetchMock.mockResolvedValue(Response.json({ data: { items: [{ model_name: 'fixture-model', created_at: Math.floor(now / 1000), prompt_tokens: 3, completion_tokens: 1, quota: 4 }] } }));
+    await resolveProxyUsageWithSelfLogFallback({ site: { url: 'https://usage-esa.example.test', platform: 'anyrouter' }, account: { accessToken: 'session=fixture' }, modelName: 'fixture-model', requestStartedAtMs: now - 100, requestEndedAtMs: now, localLatencyMs: 100, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } });
+    expect(fetchJsonWithShieldCookieRetryMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
 });

@@ -16,7 +16,7 @@ describe('account verification diagnostics architecture boundary', () => {
     expect(routeSource).toContain('requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site');
     expect(routeSource).not.toContain('const detectVerifyFailureReason');
     expect(routeSource).not.toMatch(/from\s+["']undici["']/);
-    expect(routeSource).not.toContain('var\\s+arg1\\s*=');
+    expect(routeSource).not.toMatch(/var\s+arg1\s*=/);
     expect(routeSource).not.toContain('missing new-api-user');
     expect(routeSource).not.toContain('new-api-user required');
 

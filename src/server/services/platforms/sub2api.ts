@@ -24,7 +24,7 @@ function normalizeBaseUrl(baseUrl: string): string {
 
 type Sub2ApiLoginSession = {
   accessToken: string;
-  refreshToken: string;
+  refreshToken?: string;
   tokenExpiresAt?: number;
   platformUserId?: number;
   displayName?: string;
@@ -892,7 +892,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     const accessToken = this.readEnvelopeString(body, ['access_token', 'accessToken', 'token']);
     const refreshToken = this.readEnvelopeString(body, ['refresh_token', 'refreshToken']);
-    if (!accessToken || !refreshToken) return null;
+    if (!accessToken) return null;
 
     const expiresInSeconds = this.readEnvelopeNumber(body, ['expires_in', 'expiresIn']);
     const tokenExpiresAt = Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
@@ -913,7 +913,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     return {
       accessToken,
-      refreshToken,
+      ...(refreshToken ? { refreshToken } : {}),
       ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
       ...(platformUserId ? { platformUserId } : {}),
       ...(displayName ? { displayName } : {}),

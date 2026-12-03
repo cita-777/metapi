@@ -91,3 +91,9 @@ describe('sitePrimaryUrl', () => {
     });
   });
 });
+
+it.each(['/v1/models', '/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1beta/models'])('strips endpoint %s while preserving named-preset deployment prefixes', (path) => {
+  expect(analyzePrimarySiteUrl(`https://example.test${path}`, { preservePath: true }).persistedUrl).toBe('https://example.test');
+  expect(analyzePrimarySiteUrl('https://example.test/v1', { preservePath: true }).persistedUrl).toBe('https://example.test/v1');
+  expect(analyzePrimarySiteUrl('https://example.test/v1beta', { preservePath: true }).persistedUrl).toBe('https://example.test/v1beta');
+});

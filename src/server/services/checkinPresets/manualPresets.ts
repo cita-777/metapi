@@ -82,7 +82,7 @@ const matchHiyoStatus = manualStatus((data) => (
   && typeof data.min_tokens === 'number' && Number.isSafeInteger(data.min_tokens)
   && isCount(data.today_tokens)
   && (isTimestamp(data.next_reset_at) || (!data.enabled && data.next_reset_at === ''))
-), (data) => !!data.enabled && !!data.daily_available && !!data.tokens_met && !data.daily_claimed);
+), (data) => !!data.enabled && !!data.can_claim);
 
 const youdaoStates = new Set(['available', 'done', 'too_new', 'bind_email', 'unavailable']);
 const matchYoudaoStatus = manualStatus((data) => (

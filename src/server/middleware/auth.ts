@@ -102,7 +102,7 @@ export function isIpAllowed(clientIp: string, allowlist: string[]): boolean {
       rules.addSubnet(entry.address, entry.prefix, entry.family);
     }
   }
-  if (version === 4) return ipv4.check(address, 'ipv4');
+  if (version === 4) return ipv4.check(address, 'ipv4') || (address === '127.0.0.1' && allowlist.some((item) => item.trim() === '::1'));
   // Older configurations use the IPv4 loopback for both loopback families.
   return ipv6.check(address, 'ipv6') || (address === '::1' && ipv4.check('127.0.0.1', 'ipv4'));
 }

@@ -876,6 +876,7 @@ export const api = {
   addAccount: (data: any) =>
     request("/api/accounts", { method: "POST", body: JSON.stringify(data) }),
   loginAccount: (data: {
+    accountId?: number;
     siteId: number;
     username: string;
     password: string;

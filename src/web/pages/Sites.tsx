@@ -824,7 +824,9 @@ export default function Sites() {
 
     // Leave unchanged settings on the server, even if the catalogue is unavailable.
     let checkinPreset: string | undefined;
-    if (clearsCheckinPreset) {
+    if (form.checkinPreset === 'none' && form.checkinPreset !== editedSite?.checkinPreset) {
+      checkinPreset = 'none';
+    } else if (clearsCheckinPreset) {
       checkinPreset = 'auto';
     } else if (supportsCheckinPresets && (editor.mode === 'add' || form.checkinPreset !== (editedSite?.checkinPreset ?? 'auto'))) {
       checkinPreset = form.checkinPreset;
@@ -1503,7 +1505,7 @@ export default function Sites() {
                   detection={editedSite.checkinDetection}
                   presets={checkinPresets}
                   disabled={!siteIdentityUnchanged || editedSite.status === 'disabled'}
-                  onDetected={(checkinDetection) => setSites((rows) => rows.map((row) => row.id === editedSite.id
+                  onDetected={(checkinDetection) => setSites((rows) => rows.map((row) => row.id === editedSite.id && row.url === editedSite.url && row.platform === editedSite.platform && row.status === editedSite.status
                     ? { ...row, checkinDetection } : row))}
                 />
               )}

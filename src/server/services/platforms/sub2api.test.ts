@@ -39,7 +39,8 @@ describe('Sub2ApiAdapter', () => {
 
   it('detects sub2api from URL', async () => {
     expect(await adapter.detect('https://sub2api.example.com')).toBe(true);
-    expect(await adapter.detect('https://example.com')).toBe(false);
+    await startServer((_req, res) => res.writeHead(404).end());
+    expect(await adapter.detect(baseUrl)).toBe(false);
   });
 
   it('detects sub2api by auth/me unauthorized envelope even without sub2api domain', async () => {
@@ -567,6 +568,15 @@ describe('Sub2ApiAdapter', () => {
     });
 
     await expect(adapter.getBalance(baseUrl, 'expired-token')).rejects.toThrow();
+  });
+
+  it('accepts a successful access-only login session', async () => {
+    await startServer((req, res) => {
+      if (req.method !== 'POST') { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { access_token: 'access-only', user: { id: 42, email: 'alice@example.com' } } }));
+    });
+    expect(await adapter.login(baseUrl, 'alice@example.com', 'secret')).toMatchObject({ success: true, accessToken: 'access-only' });
   });
 
   it('logs in with email and password and returns the refresh token', async () => {

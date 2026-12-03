@@ -13,6 +13,7 @@ type RefreshSession = (rejectedToken: string) => Promise<string | null>;
 type DetectionTask = {
   promise: Promise<DetectionResult>;
   force: boolean;
+  allowExpired: boolean;
   refreshSession?: RefreshSession;
 };
 const inFlight = new Map<string, DetectionTask>();
@@ -47,23 +48,18 @@ export async function detectSiteCheckin(
   const previous = parseCheckinDetection(site.checkinDetection, site.platform);
   if (!options.force && isReusableDetection(previous)) return { success: true, detection: previous };
   const allowExpired = options.accountId !== undefined && !!options.refreshSession;
-  const accounts: (typeof schema.accounts.$inferSelect)[] = await db.select().from(schema.accounts)
-    .where(and(eq(schema.accounts.siteId, siteId),
-      options.accountId === undefined ? eq(schema.accounts.status, 'active') : eq(schema.accounts.id, options.accountId)))
-    .orderBy(asc(schema.accounts.id)).all();
-  const account = accounts.find((row) => canProbe(row, allowExpired));
-  // Management always selects its first eligible account, including when a different
-  // account is already probing. Identical site/account probes share one request sequence.
-  const key = JSON.stringify([site.id, site.url, site.platform, site.status, account?.id ?? null]);
+  // 管理请求可以在排队后重选账号，不能继承某个指定账号的刷新回调。
+  const key = JSON.stringify([site.id, site.url, site.platform, site.status, options.accountId ?? 'management']);
   const pending = inFlight.get(key);
   if (pending) {
     // A force caller upgrades queued work before it can take the cached-result exit.
     pending.force ||= !!options.force;
+    pending.allowExpired ||= allowExpired;
     pending.refreshSession ??= options.refreshSession;
     return pending.promise;
   }
   const queued = siteQueue.get(siteId);
-  const task: DetectionTask = { force: !!options.force, refreshSession: options.refreshSession, promise: run() };
+  const task: DetectionTask = { allowExpired, force: !!options.force, refreshSession: options.refreshSession, promise: run() };
   siteQueue.set(siteId, task.promise);
   inFlight.set(key, task);
   return task.promise;
@@ -78,9 +74,11 @@ export async function detectSiteCheckin(
       }
       const latest = parseCheckinDetection(current.checkinDetection, current.platform);
       if (!task.force && isReusableDetection(latest)) return { success: true, detection: latest };
-      const selected = account && await db.select().from(schema.accounts)
-        .where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, siteId))).get();
-      return await detectAndSave(current, selected && canProbe(selected, allowExpired) ? selected : undefined, latest, task);
+      const currentAccounts = await db.select().from(schema.accounts).where(and(eq(schema.accounts.siteId, siteId),
+        options.accountId === undefined ? eq(schema.accounts.status, 'active') : eq(schema.accounts.id, options.accountId)))
+        .orderBy(asc(schema.accounts.id)).all();
+      const selected = currentAccounts.find((row) => canProbe(row, task.allowExpired));
+      return await detectAndSave(current, selected, latest, task);
     } finally {
       if (siteQueue.get(siteId) === task.promise) siteQueue.delete(siteId);
       if (inFlight.get(key) === task) inFlight.delete(key);
@@ -113,7 +111,13 @@ async function detectAndSave(
       });
     }
   }
-  if (!await saveSiteCheckinDetection(site, detection)) {
+  const currentAccount = account && await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+  if (account && (!currentAccount || currentAccount.siteId !== site.id
+    || !canProbe(currentAccount, task.allowExpired) || currentAccount.accessToken !== accessToken
+    || resolveProxyUrlFromExtraConfig(currentAccount.extraConfig) !== accountProxyUrl)) {
+    return { success: true, detection: { state: 'temporary_failure', detectedAt: new Date().toISOString(), accountId: account.id } };
+  }
+  if (!await saveSiteCheckinDetection(site, detection, currentAccount)) {
     return { success: true, detection: { state: 'temporary_failure', detectedAt: new Date().toISOString(), accountId: detection.accountId } };
   }
   if (detection.state !== 'matched' && detection.state !== 'temporary_failure' && detection.state !== previous?.state) {
@@ -124,3 +128,5 @@ async function detectAndSave(
   }
   return { success: true, detection };
 }
+
+export function __getPendingCheckinDetectionCountForTests(): number { return inFlight.size; }

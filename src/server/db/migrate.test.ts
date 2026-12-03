@@ -72,8 +72,8 @@ describe('sqlite migrate bootstrap', () => {
     });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping SQLite migrations for mysql'));
     expect(migrateModule.__migrateTestUtils.resolveMigrationsFolder({
-      METAPI_RELEASE_ROOT: '/app/runtime/releases/1.2.3',
-    })).toBe('/app/runtime/releases/1.2.3/drizzle');
+      METAPI_RELEASE_ROOT: resolve('/app/runtime/releases/1.2.3'),
+    })).toBe(resolve('/app/runtime/releases/1.2.3/drizzle'));
     logSpy.mockRestore();
   });
 

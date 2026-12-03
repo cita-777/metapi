@@ -1079,14 +1079,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
         rememberFailure(directMessage);
       } catch (err) {
         const parsed = this.formatRequestErrorMessage(err);
-        if (parsed === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) {
-          return { success: false, message: parsed };
-        }
         rememberFailure(parsed);
       }
     }
 
-    if (firstFailureMessage && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
+    if (firstFailureMessage && firstFailureMessage !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
       return { success: false, message: firstFailureMessage };
     }
 
@@ -1114,9 +1111,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
           rememberFailure(signInMessage);
         } catch (err) {
           const parsed = this.formatRequestErrorMessage(err);
-          if (parsed === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) {
-            return { success: false, message: parsed };
-          }
           rememberFailure(parsed);
         }
 
@@ -1134,9 +1128,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
           rememberFailure(cookieMessage);
         } catch (err) {
           const parsed = this.formatRequestErrorMessage(err);
-          if (parsed === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) {
-            return { success: false, message: parsed };
-          }
           rememberFailure(parsed);
         }
       }

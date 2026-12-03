@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { SiteCreatePayload, SiteUpdatePayload } from '../contracts/siteRoutePayloads.js';
@@ -194,15 +194,8 @@ async function resolvePrimaryUrl(url: string, platform: string, preset: string):
     ?? analyzePrimarySiteUrl(url, { preservePath: named }).persistedUrl;
 }
 
-// SQLite's async proxy shares one connection. Do not open overlapping site
-// transactions on it; the CAS still protects against edits outside this queue.
-let sqliteSiteWriteTail: Promise<unknown> = Promise.resolve();
 function writeSite<T>(operation: (tx: typeof db) => Promise<T>): Promise<T> {
-  const write = (): Promise<T> => db.transaction(operation);
-  if (runtimeDbDialect !== 'sqlite') return write();
-  const pending = sqliteSiteWriteTail.then(write);
-  sqliteSiteWriteTail = pending.catch(() => {});
-  return pending;
+  return db.transaction(operation);
 }
 
 async function insertApiEndpoints(tx: typeof db, siteId: number, rows: ApiEndpointInput[]) {
@@ -374,13 +367,15 @@ function matchesSiteSnapshot(column: typeof schema.sites.url | typeof schema.sit
     : eq(column, value);
 }
 
-export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' | 'platform' | 'status' | 'checkinDetection'>, detection: CheckinDetection) {
+export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' | 'platform' | 'status' | 'checkinDetection'>, detection: CheckinDetection, account?: typeof schema.accounts.$inferSelect) {
   // Do not publish an obsolete decision, or accidentally join another SQLite write.
   return writeSite(async (tx) => {
     const result = await tx.update(schema.sites).set({ checkinDetection: JSON.stringify(detection) })
       .where(and(eq(schema.sites.id, site.id), matchesSiteSnapshot(schema.sites.url, site.url),
         eq(schema.sites.platform, site.platform), eq(schema.sites.status, site.status),
-        site.checkinDetection == null ? isNull(schema.sites.checkinDetection) : eq(schema.sites.checkinDetection, site.checkinDetection)))
+        site.checkinDetection == null ? isNull(schema.sites.checkinDetection) : eq(schema.sites.checkinDetection, site.checkinDetection),
+        account ? exists(tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, account.siteId), eq(schema.accounts.accessToken, account.accessToken),
+          account.status == null ? isNull(schema.accounts.status) : eq(schema.accounts.status, account.status), account.extraConfig == null ? isNull(schema.accounts.extraConfig) : eq(schema.accounts.extraConfig, account.extraConfig)))) : undefined))
       .run();
     return result.changes > 0;
   });

@@ -31,6 +31,7 @@ vi.mock('../../db/index.js', async (importOriginal) => {
 
 describe('site check-in preset routes', () => {
   let app: FastifyInstance;
+  const arrived = vi.fn();
   let closeDbConnections: (() => Promise<void>) | undefined;
   let dataDir: string;
 
@@ -43,6 +44,7 @@ describe('site check-in preset routes', () => {
     ({ closeDbConnections } = await import('../../db/index.js'));
     const { sitesRoutes } = await import('./sites.js');
     app = Fastify();
+    app.addHook('preHandler', async () => { arrived(); });
     await app.register(sitesRoutes);
   });
 
@@ -236,14 +238,14 @@ describe('site check-in preset routes', () => {
     const batch = (id: number, action: string) => app.inject({
       method: 'POST', url: '/api/sites/batch', payload: { ids: [id], action },
     });
+    const requestsBefore = arrived.mock.calls.length;
     const concurrent = Promise.all([
       app.inject({ method: 'DELETE', url: `/api/sites/${removed}` }),
       batch(batchRemoved, 'delete'),
       batch(proxied, 'enableSystemProxy'),
     ]);
-    // Let the requests reach the write boundary while the edit is still open.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    releaseWrite();
+    try { await vi.waitFor(() => expect(arrived.mock.calls.length).toBe(requestsBefore + 3)); }
+    finally { releaseWrite(); }
     const [deleted, batchDeleted, batchUpdated] = await concurrent;
     expect((await edit).statusCode).toBe(500);
     expect(deleted.statusCode).toBe(200);
@@ -269,9 +271,10 @@ describe('site check-in preset routes', () => {
     const disable = app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [site.id], action: 'disable' } });
     await disableInProgress;
     const url = `/api/sites/${site.id}`;
-    const enable = app.inject({ method: 'PUT', url, payload: { status: 'active' } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    releaseDisable();
+    const requestsBefore = arrived.mock.calls.length;
+    const enable = Promise.resolve(app.inject({ method: 'PUT', url, payload: { status: 'active' } }));
+    try { await vi.waitFor(() => expect(arrived.mock.calls.length).toBe(requestsBefore + 1)); }
+    finally { releaseDisable(); }
     expect((await disable).json()).toMatchObject({ successIds: [site.id] });
     expect((await enable).statusCode).toBe(200);
     expect((await app.inject(url)).json()).toMatchObject({ status: 'active' });
@@ -390,4 +393,12 @@ describe('site check-in preset routes', () => {
     expect(detail.statusCode).toBe(404);
     expect(detail.json()).toEqual({ error: 'Site not found' });
   });
+  it.each([
+    ['GET', '/api/sites/1e2'], ['PUT', '/api/sites/1e2'], ['DELETE', '/api/sites/1e2'],
+    ['POST', '/api/sites/1e2/checkin-detect'], ['GET', '/api/sites/1e2/probe-stream'],
+  ] as const)('rejects nondecimal IDs before side effects: %s %s', async (method, url) => {
+    const response = await app.inject({ method, url, ...(method === 'PUT' ? { payload: {} } : {}) });
+    expect(response.statusCode).toBe(400);
+  });
+
 });

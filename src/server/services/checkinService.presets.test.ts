@@ -2,7 +2,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const notify = vi.hoisted(() => vi.fn());
@@ -482,7 +482,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     });
     const { log } = await runCheckin('sub2api-hiyo-daily-bonus');
     expect(log.status).toBe('skipped');
-    expect(log.message).toContain(dailyClaimed ? '当前无需操作' : '人工签到：');
+    expect(log.message).toContain('人工签到：');
     expect(requests.map(({ method, path }) => [method, path])).toEqual([['GET', statusPath]]);
   });
 
@@ -594,6 +594,21 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       ['GET', statusPath], ['GET', statusPath], ['POST', claimPath],
     ]);
   });
+  it('returns completed check-ins when summary event persistence fails', async () => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({ name: 'summary fixture', url: baseUrl, platform: 'sub2api', checkinPreset: 'none' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', checkinEnabled: true, status: 'active' }).returning().get();
+    await db.run(sql`CREATE TRIGGER reject_summary BEFORE INSERT ON events WHEN NEW.title = 'checkin summary' BEGIN SELECT RAISE(ABORT, 'summary rejected'); END`);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { checkinAll } = await import('./checkinService.js');
+      const results = await checkinAll({ accountIds: [account.id], scheduleMode: 'interval' });
+      expect(results).toHaveLength(1);
+      expect(results[0].result).toMatchObject({ status: 'skipped' });
+      expect(warning).toHaveBeenCalledWith('[checkin] summary event persistence failed');
+    } finally { warning.mockRestore(); await db.run(sql`DROP TRIGGER reject_summary`); }
+  });
+
 });
 
 /** Send a fixture in the Sub2API response envelope. */

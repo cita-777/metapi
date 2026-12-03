@@ -648,6 +648,21 @@ describe('NewApiAdapter', () => {
     expect(token).toBe('api-key-from-token-list');
   });
 
+  it('continues cookie check-in after an ESA challenge on sign_in', async () => {
+    const upstream = createServer((req, res) => {
+      if (req.url === '/api/user/sign_in') {
+        res.writeHead(403, { 'content-type': 'text/html' }).end('<html><meta name="aliyun_waf_aa" content="fixture"></html>');
+      } else if (req.url === '/api/user/checkin') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ success: true, message: 'claimed', data: { reward: 2 } }));
+      } else res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = upstream.address() as AddressInfo;
+      expect(await new NewApiAdapter().checkin(`http://127.0.0.1:${address.port}`, 'session=fixture', 42)).toMatchObject({ success: true });
+    } finally { await new Promise<void>((resolve) => upstream.close(() => resolve())); }
+  });
+
   it('reports an ESA browser challenge and sends the login only once', async () => {
     const adapter = new NewApiAdapter();
     const result = await adapter.login(baseUrl, 'esa-login-fixture', 'fixture');

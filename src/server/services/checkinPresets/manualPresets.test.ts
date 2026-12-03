@@ -86,3 +86,15 @@ it.each([
   const preset = manualCheckinPresets.find((item) => item.id === id)!;
   expect(preset.matchStatus({ status: 200, body: { code: 0, data } })).toBeNull();
 });
+
+it.each([
+  { daily_claimed: false, daily_available: true, bonus_available: 0, can_claim: true, waiting: true },
+  { daily_claimed: true, daily_available: false, bonus_available: 1, can_claim: true, waiting: true },
+  { daily_claimed: true, daily_available: false, bonus_available: 0, can_claim: false, waiting: false },
+])('Hiyo respects daily and bonus claim availability: $waiting', ({ waiting, ...changes }) => {
+  const fixture = manualStatusFixtures.find((row) => row.id === 'sub2api-hiyo-daily-bonus')!;
+  const preset = manualCheckinPresets.find((row) => row.id === fixture.id)!;
+  const result = preset.matchStatus({ status: 200, body: { code: 0, data: { ...fixture.data, ...changes } } });
+  expect(result).toMatchObject({ kind: 'manual_verification_required' });
+  expect(result && 'manualWaiting' in result ? result.manualWaiting : true).toBe(waiting);
+});
