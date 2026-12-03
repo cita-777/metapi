@@ -14,10 +14,12 @@ import { probeSiteModels } from '../../services/modelService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
 import {
-  applySiteStatusSideEffects,
   attachSiteApiEndpoints,
+  batchUpdateSiteConfigurations,
   createSiteConfiguration,
+  deleteSiteConfiguration,
   invalidateSiteCaches,
+  isSiteBatchAction,
   loadSiteWithApiEndpoints,
   updateSiteConfiguration,
 } from '../../services/siteConfigurationService.js';
@@ -96,13 +98,6 @@ function aggregateSiteSubscription(
 }
 
 export async function sitesRoutes(app: FastifyInstance) {
-  function normalizeBatchIds(input: unknown): number[] {
-    if (!Array.isArray(input)) return [];
-    return input
-      .map((item) => Number.parseInt(String(item), 10))
-      .filter((id) => Number.isFinite(id) && id > 0);
-  }
-
   // List all sites
   app.get('/api/sites', async () => {
     const siteRows = await db.select().from(schema.sites).all();
@@ -172,8 +167,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Delete a site
   app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request) => {
     const id = parseInt(request.params.id);
-    await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-    invalidateSiteCaches();
+    await deleteSiteConfiguration(id);
     return { success: true };
   });
 
@@ -183,58 +177,15 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
-    const action = String(parsedBody.data.action || '').trim();
+    const ids = parsedBody.data.ids ?? [];
+    const action = (parsedBody.data.action ?? '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: 'ids is required' });
     }
-    if (!['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy'].includes(action)) {
+    if (!isSiteBatchAction(action)) {
       return reply.code(400).send({ message: 'Invalid action' });
     }
-
-    const successIds: number[] = [];
-    const failedItems: Array<{ id: number; message: string }> = [];
-
-    for (const id of ids) {
-      const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-      if (!existingSite) {
-        failedItems.push({ id, message: 'Site not found' });
-        continue;
-      }
-
-      try {
-        if (action === 'delete') {
-          await db.delete(schema.sites).where(eq(schema.sites.id, id)).run();
-        } else if (action === 'enableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: true, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else if (action === 'disableSystemProxy') {
-          await db.update(schema.sites)
-            .set({ useSystemProxy: false, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-        } else {
-          const nextStatus = action === 'enable' ? 'active' : 'disabled';
-          await db.update(schema.sites)
-            .set({ status: nextStatus, updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id))
-            .run();
-          await applySiteStatusSideEffects(id, existingSite.name, nextStatus);
-        }
-        successIds.push(id);
-      } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
-      }
-    }
-
-    invalidateSiteCaches();
-    return {
-      success: true,
-      successIds,
-      failedItems,
-    };
+    return batchUpdateSiteConfigurations(ids, action);
   });
 
   // Get disabled models for a site

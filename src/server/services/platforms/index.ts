@@ -53,24 +53,29 @@ const titleFirstPlatforms = new Set<string>([
   'sub2api',
 ]);
 
-export async function detectPlatform(url: string): Promise<PlatformAdapter | undefined> {
-  const urlHint = detectPlatformByUrlHint(url);
-  if (urlHint) {
-    return getAdapter(urlHint);
+type PlatformDetection = { adapter: PlatformAdapter; primaryUrl?: string };
+
+export async function detectPlatform(url: string): Promise<PlatformDetection | undefined> {
+  async function fromHint(platform: string): Promise<PlatformDetection | undefined> {
+    const adapter = getAdapter(platform);
+    if (!adapter) return undefined;
+    return { adapter, primaryUrl: await adapter.resolvePrimaryUrl?.(url) };
   }
+
+  const urlHint = detectPlatformByUrlHint(url);
+  if (urlHint) return fromHint(urlHint);
 
   const titleHint = await detectPlatformByTitle(url);
-  if (titleHint && titleFirstPlatforms.has(titleHint)) {
-    return getAdapter(titleHint);
-  }
+  if (titleHint && titleFirstPlatforms.has(titleHint)) return fromHint(titleHint);
 
   for (const adapter of adapters) {
-    if (await adapter.detect(url)) return adapter;
+    if (adapter.detectPrimaryUrl) {
+      const primaryUrl = await adapter.detectPrimaryUrl(url);
+      if (primaryUrl) return { adapter, primaryUrl };
+    } else if (await adapter.detect(url)) {
+      return { adapter };
+    }
   }
 
-  if (titleHint) {
-    return getAdapter(titleHint);
-  }
-
-  return undefined;
+  return titleHint ? fromHint(titleHint) : undefined;
 }

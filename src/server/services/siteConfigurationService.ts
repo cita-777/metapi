@@ -1,16 +1,17 @@
-import { and, asc, eq, inArray, max, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { SiteCreatePayload, SiteUpdatePayload } from '../contracts/siteRoutePayloads.js';
 import { getSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
+import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import { isCheckinPresetSetting, parseCheckinDetection, validateCheckinPresetEdit } from './checkinPresets/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
+import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
-import { normalizeSub2ApiPrimaryUrl } from './sub2apiPrimaryUrl.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 
 const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
@@ -186,12 +187,11 @@ function isSiteBindingConflict(error: unknown): boolean {
   return false;
 }
 
-function resolvePrimaryUrl(url: string, platform: string, preset: string): string {
+async function resolvePrimaryUrl(url: string, platform: string, preset: string): Promise<string> {
   const named = preset !== 'auto' && preset !== 'none';
-  if (platform === 'sub2api' && preset !== 'none') {
-    return normalizeSub2ApiPrimaryUrl(url, { preserveVersionPrefix: named });
-  }
-  return analyzePrimarySiteUrl(url, { preservePath: named }).persistedUrl;
+  const adapter = getAdapter(platform);
+  return await adapter?.resolvePrimaryUrl?.(url, { preserveVersionPrefix: named })
+    ?? analyzePrimarySiteUrl(url, { preservePath: named }).persistedUrl;
 }
 
 // SQLite's async proxy shares one connection. Do not open overlapping site
@@ -244,14 +244,17 @@ export function invalidateSiteCaches() {
   invalidateTokenRouterCache();
 }
 
-export async function applySiteStatusSideEffects(siteId: number, siteName: string, status: SiteStatus) {
-  const disabled = status === 'disabled';
-  await db.update(schema.accounts)
+async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteStatus) {
+  await tx.update(schema.accounts)
     .set({ status, updatedAt: new Date().toISOString() })
-    .where(and(eq(schema.accounts.siteId, siteId), disabled ? undefined : eq(schema.accounts.status, 'disabled')))
+    .where(and(eq(schema.accounts.siteId, siteId), status === 'disabled' ? undefined : eq(schema.accounts.status, 'disabled')))
     .run();
+}
+
+async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus) {
+  const disabled = status === 'disabled';
   try {
-    await db.insert(schema.events).values({
+    await writeSite((tx) => tx.insert(schema.events).values({
       type: 'status',
       title: disabled ? '站点已禁用' : '站点已启用',
       message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : `${siteName} 已启用，关联禁用账号已恢复为活跃`,
@@ -259,8 +262,54 @@ export async function applySiteStatusSideEffects(siteId: number, siteName: strin
       relatedId: siteId,
       relatedType: 'site',
       createdAt: formatUtcSqlDateTime(new Date()),
-    }).run();
+    }).run());
   } catch { /* Status changes do not depend on event logging. */ }
+}
+
+export async function deleteSiteConfiguration(id: number) {
+  await writeSite((tx) => tx.delete(schema.sites).where(eq(schema.sites.id, id)).run());
+  invalidateSiteCaches();
+}
+
+const batchActions = ['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy'] as const;
+type SiteBatchAction = (typeof batchActions)[number];
+
+export function isSiteBatchAction(action: string): action is SiteBatchAction {
+  return batchActions.some((item) => item === action);
+}
+
+export async function batchUpdateSiteConfigurations(ids: number[], action: SiteBatchAction) {
+  const successIds: number[] = [];
+  const failedItems: Array<{ id: number; message: string }> = [];
+  const status: SiteStatus | undefined = action === 'enable' ? 'active' : action === 'disable' ? 'disabled' : undefined;
+  for (const id of ids) {
+    try {
+      const name = await writeSite(async (tx) => {
+        const site = await tx.select({ name: schema.sites.name }).from(schema.sites).where(eq(schema.sites.id, id)).get();
+        if (!site) return undefined;
+        if (action === 'delete') {
+          await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+        } else {
+          const result = await tx.update(schema.sites)
+            .set({ ...(status ? { status } : { useSystemProxy: action === 'enableSystemProxy' }), updatedAt: new Date().toISOString() })
+            .where(eq(schema.sites.id, id)).run();
+          if (!result.changes) return undefined;
+          if (status) await propagateSiteStatus(tx, id, status);
+        }
+        return site.name as string;
+      });
+      if (name === undefined) {
+        failedItems.push({ id, message: 'Site not found' });
+        continue;
+      }
+      if (status) await logSiteStatusChange(id, name, status);
+      successIds.push(id);
+    } catch (error) {
+      failedItems.push({ id, message: error instanceof Error ? error.message : 'Batch operation failed' });
+    }
+  }
+  invalidateSiteCaches();
+  return { success: true, successIds, failedItems };
 }
 
 export async function createSiteConfiguration(body: SiteCreatePayload): Promise<SiteResult<ConfiguredSite & { initializationPresetId?: string }>> {
@@ -278,9 +327,11 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
 
   let platform = normalizePlatform(body.platform) ?? initializationPreset?.platform;
   let initializationPresetId = initializationPreset?.id;
+  let detectedUrl: string | undefined;
   if (!platform) {
     const detected = await detectSite(body.url);
     platform = detected?.platform;
+    if (preset === 'auto') detectedUrl = detected?.url;
     initializationPresetId = detected?.initializationPresetId;
   }
   if (initializationPreset && initializationPreset.platform !== platform) {
@@ -289,7 +340,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
   if (!platform) return siteError('undetected', 'Could not detect platform. Please specify manually.');
   if (!isCheckinPresetSetting(preset, platform)) return siteError('invalid', incompatibleCheckinPreset);
 
-  const url = resolvePrimaryUrl(body.url, platform, preset);
+  const url = detectedUrl ?? await resolvePrimaryUrl(body.url, platform, preset);
   let sortOrder = fields.sortOrder;
   if (sortOrder == null) {
     const highest = await db.select({ sortOrder: max(schema.sites.sortOrder) }).from(schema.sites).get();
@@ -323,6 +374,18 @@ function matchesSiteSnapshot(column: typeof schema.sites.url | typeof schema.sit
     : eq(column, value);
 }
 
+export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' | 'platform' | 'status' | 'checkinDetection'>, detection: CheckinDetection) {
+  // Do not publish an obsolete decision, or accidentally join another SQLite write.
+  return writeSite(async (tx) => {
+    const result = await tx.update(schema.sites).set({ checkinDetection: JSON.stringify(detection) })
+      .where(and(eq(schema.sites.id, site.id), matchesSiteSnapshot(schema.sites.url, site.url),
+        eq(schema.sites.platform, site.platform), eq(schema.sites.status, site.status),
+        site.checkinDetection == null ? isNull(schema.sites.checkinDetection) : eq(schema.sites.checkinDetection, site.checkinDetection)))
+      .run();
+    return result.changes > 0;
+  });
+}
+
 export async function updateSiteConfiguration(id: number, body: SiteUpdatePayload): Promise<SiteResult<ConfiguredSite>> {
   const existing: SiteRow | undefined = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
   if (!existing) return siteError('not-found', 'Site not found');
@@ -335,7 +398,8 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
-  const url = body.url === undefined ? existing.url : resolvePrimaryUrl(body.url, platform, preset);
+  const url = body.url === undefined || (body.url === existing.url && platform === existing.platform)
+    ? existing.url : await resolvePrimaryUrl(body.url, platform, preset);
   const updates: Partial<SiteInsert> = {
     ...fields,
     name: body.name,
@@ -367,6 +431,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
         await tx.delete(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.siteId, id)).run();
         await insertApiEndpoints(tx, id, apiEndpoints);
       }
+      if (status) await propagateSiteStatus(tx, id, status);
       return true;
     });
     if (!saved) return siteError('conflict', 'Site configuration changed. Reload and retry.');
@@ -375,7 +440,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     throw error;
   }
 
-  if (status) await applySiteStatusSideEffects(id, existing.name, status);
+  if (status) await logSiteStatusChange(id, existing.name, status);
   invalidateSiteCaches();
   const site = await loadSiteWithApiEndpoints(id);
   return site ? { success: true, data: site } : siteError('not-found', 'Site not found');

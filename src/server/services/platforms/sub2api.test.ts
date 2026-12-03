@@ -66,6 +66,20 @@ describe('Sub2ApiAdapter', () => {
     expect(await adapter.detect(baseUrl)).toBe(true);
   });
 
+  it.each(['models', 'title'])('detects a versioned deployment base using its %s response', async (signal) => {
+    await startServer((req, res) => {
+      if (signal === 'models' && req.url === '/v1/v1/models') {
+        res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 'API_KEY_REQUIRED' }));
+      } else if (signal === 'title' && req.url === '/v1/') {
+        res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Sub2API Console</title>');
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+
+    expect(await adapter.detectPrimaryUrl(`${baseUrl}/v1`)).toBe(`${baseUrl}/v1`);
+  });
+
   it('does not mis-detect generic json 401 responses', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/auth/me' || req.url === '/v1/models') {

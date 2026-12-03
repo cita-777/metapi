@@ -1,10 +1,11 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { checkinDetectionLabels, type CheckinDetection } from '../../shared/checkinDetection.js';
 import { detectCheckinPreset, parseCheckinDetection } from './checkinPresets/index.js';
 import { getCredentialModeFromExtraConfig, getSub2ApiAuthFromExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
+import { saveSiteCheckinDetection } from './siteConfigurationService.js';
 
 type DetectionResult = { success: true; detection: CheckinDetection }
   | { success: false; statusCode: number; error: string };
@@ -94,7 +95,6 @@ async function detectAndSave(
   previous: CheckinDetection | null,
   task: DetectionTask,
 ): Promise<DetectionResult> {
-  const siteId = site.id;
   const accountProxyUrl = account ? resolveProxyUrlFromExtraConfig(account.extraConfig) : undefined;
   let accessToken = account?.accessToken;
   let detection = await detectCheckinPreset({
@@ -113,13 +113,7 @@ async function detectAndSave(
       });
     }
   }
-  // Compare-and-set also protects against identity edits and another process winning the transition.
-  const updated = await db.update(schema.sites).set({ checkinDetection: JSON.stringify(detection) })
-    .where(and(eq(schema.sites.id, siteId), eq(schema.sites.url, site.url), eq(schema.sites.platform, site.platform),
-      eq(schema.sites.status, site.status),
-      site.checkinDetection == null ? isNull(schema.sites.checkinDetection) : eq(schema.sites.checkinDetection, site.checkinDetection)))
-    .run();
-  if (!updated.changes) {
+  if (!await saveSiteCheckinDetection(site, detection)) {
     return { success: true, detection: { state: 'temporary_failure', detectedAt: new Date().toISOString(), accountId: detection.accountId } };
   }
   if (detection.state !== 'matched' && detection.state !== 'temporary_failure' && detection.state !== previous?.state) {

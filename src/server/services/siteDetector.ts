@@ -1,7 +1,6 @@
 import { detectPlatform } from './platforms/index.js';
 import { detectSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
-import { normalizeSub2ApiPrimaryUrl } from './sub2apiPrimaryUrl.js';
 
 export async function detectSite(url: string) {
   const analyzed = analyzePrimarySiteUrl(url);
@@ -15,10 +14,11 @@ export async function detectSite(url: string) {
       initializationPresetId: preset.id,
     };
   }
-  const adapter = await detectPlatform(detectionUrl);
-  if (!adapter) return null;
+  const detected = await detectPlatform(detectionUrl);
+  if (!detected) return null;
+  const { adapter, primaryUrl } = detected;
   return {
-    url: adapter.platformName === 'sub2api' ? normalizeSub2ApiPrimaryUrl(url) : persistedUrl,
+    url: primaryUrl ?? persistedUrl,
     platform: adapter.platformName,
     ...(adapter.supportsCheckinPresets ? { supportsCheckinPresets: true } : {}),
   };

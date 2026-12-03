@@ -5,6 +5,7 @@ import Sites from './Sites.js';
 
 const api = vi.hoisted(() => ({
   getSites: vi.fn(), getSiteCheckinPresets: vi.fn(), detectSiteCheckin: vi.fn(), updateSite: vi.fn(),
+  detectSite: vi.fn(),
   getSiteDisabledModels: vi.fn().mockResolvedValue({ models: [] }),
   getSiteAvailableModels: vi.fn().mockResolvedValue({ models: [] }),
 }));
@@ -21,7 +22,8 @@ beforeEach(() => {
   api.getSiteCheckinPresets.mockResolvedValue([{ id: presetId, label: '每日签到', platform: 'sub2api', automationMode: 'automatic' }]);
 });
 afterEach(() => { if (root) act(() => root.unmount()); });
-async function openEditor() {
+async function openEditor(overrides: Partial<typeof site> = {}) {
+  api.getSites.mockResolvedValue([{ ...site, ...overrides }]);
   await act(async () => { root = create(<MemoryRouter><Sites /></MemoryRouter>); });
   const edit = root.root.findAll((node) => node.type === 'button' && (node.props.title === '编辑' || node.props.children === '编辑'))[0];
   expect(edit).toBeDefined();
@@ -64,6 +66,48 @@ it('shows the API rejection reason and clears it on a successful retry', async (
   await act(async () => { await detect().props.onClick(); });
   expect(root.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
   expect(JSON.stringify(root.toJSON())).toContain('已匹配签到预设');
+});
+
+it('omits the unchanged deployment URL when turning off a named preset', async () => {
+  await openEditor({ url: 'http://localhost/v1' });
+  await act(async () => {
+    root.root.findByProps({ id: 'site-checkin-preset' }).props.onChange({ target: { value: 'none' } });
+  });
+  expect(root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.disabled).toBe(false);
+  await act(async () => {
+    await root.root.find((node) => node.type === 'button' && node.props.children === '保存修改').props.onClick();
+  });
+  expect(api.updateSite).toHaveBeenCalledWith(7, expect.objectContaining({ checkinPreset: 'none' }));
+  expect(api.updateSite.mock.calls[0][1]).not.toHaveProperty('url');
+});
+
+it('sends an edited URL to the server and directs API endpoint suffixes to the endpoint pool', async () => {
+  const url = 'http://localhost/v1/models';
+  await openEditor();
+  await act(async () => {
+    root.root.findByProps({ 'data-testid': 'site-primary-url-input' }).props.onChange({ target: { value: url } });
+  });
+  expect(JSON.stringify(root.toJSON())).toContain('请将 API 请求地址填到下方的 API 请求地址池');
+  expect(JSON.stringify(root.toJSON())).not.toContain('选择具体的签到预设可保留此前缀');
+  await act(async () => {
+    await root.root.find((node) => node.type === 'button' && node.props.children === '保存修改').props.onClick();
+  });
+  expect(api.updateSite).toHaveBeenCalledWith(7, expect.objectContaining({ url }));
+});
+
+it('leaves the primary URL untouched when a named preset is picked during platform detection', async () => {
+  const url = 'http://localhost/v1';
+  let finishDetection!: (value: unknown) => void;
+  api.detectSite.mockReturnValueOnce(new Promise((resolve) => { finishDetection = resolve; }));
+  await openEditor({ url, checkinPreset: 'auto' });
+  const detect = root.root.find((node) => node.type === 'button' && node.props.children === '自动检测');
+  await act(async () => { void detect.props.onClick(); });
+  expect(api.detectSite).toHaveBeenCalledWith(url);
+  await act(async () => {
+    root.root.findByProps({ id: 'site-checkin-preset' }).props.onChange({ target: { value: presetId } });
+  });
+  await act(async () => { finishDetection({ platform: 'sub2api', url: 'http://localhost', supportsCheckinPresets: true }); });
+  expect(root.root.findByProps({ 'data-testid': 'site-primary-url-input' }).props.value).toBe(url);
 });
 
 it.each([new Error('  '), undefined])('uses the retry message if the rejection has no useful text (%s)', async (error) => {

@@ -364,11 +364,11 @@ export default function Sites() {
     () => getSiteInitializationPreset(selectedInitializationPresetId),
     [selectedInitializationPresetId],
   );
-  const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url, {
-    preservePath: isNamedCheckinPreset(form.checkinPreset),
-  }), [form.url, form.checkinPreset]);
+  const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url), [form.url]);
+  const hasVersionPath = /^\/v1(?:beta)?$/.test(primarySiteUrlAnalysis.matchedPath);
   const latestPrimarySiteUrlRef = useRef(form.url);
   const latestPlatformRef = useRef(form.platform);
+  const latestCheckinPresetRef = useRef(form.checkinPreset);
   const latestInitializationPresetIdRef = useRef(selectedInitializationPresetId);
 
   useEffect(() => {
@@ -378,6 +378,10 @@ export default function Sites() {
   useEffect(() => {
     latestPlatformRef.current = form.platform;
   }, [form.platform]);
+
+  useEffect(() => {
+    latestCheckinPresetRef.current = form.checkinPreset;
+  }, [form.checkinPreset]);
 
   useEffect(() => {
     latestInitializationPresetIdRef.current = selectedInitializationPresetId;
@@ -432,6 +436,7 @@ export default function Sites() {
     : [];
   const hasNamedCheckinPreset = isNamedCheckinPreset(form.checkinPreset);
   const samePlatform = sitePlatform === editedSite?.platform?.trim().toLowerCase();
+  const siteIdentityUnchanged = samePlatform && form.url.trim() === editedSite?.url;
   const supportsCheckinPresets = sitePlatform === 'sub2api' || checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
   const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
     && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
@@ -833,7 +838,8 @@ export default function Sites() {
 
     const payload = {
       name: form.name.trim(),
-      url: primarySiteUrlAnalysis.persistedUrl || form.url.trim(),
+      // The server resolves API suffixes against the platform's deployment base.
+      url: form.url.trim(),
       externalCheckinUrl: form.externalCheckinUrl.trim(),
       platform: form.platform.trim(),
       ...(checkinPreset !== undefined ? { checkinPreset } : {}),
@@ -861,11 +867,7 @@ export default function Sites() {
       if (action.kind === 'add') {
         const created = await api.addSite(action.payload);
         toast.success(`站点 "${payload.name}" 已添加`);
-        if (
-          primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix'
-          && typeof created?.url === 'string'
-          && created.url.trim()
-        ) {
+        if (typeof created?.url === 'string' && created.url.trim() && created.url !== payload.url) {
           toast.info(`已自动规范化主站点 URL 为 ${created.url.trim()}`);
         }
         const createdSiteId = Number(created?.id) || 0;
@@ -885,13 +887,10 @@ export default function Sites() {
           });
         }
       } else {
-        const updated = await api.updateSite(action.id, action.payload);
+        const { url, ...updates } = action.payload;
+        const updated = await api.updateSite(action.id, siteIdentityUnchanged ? updates : { ...updates, url });
         toast.success(`站点 "${payload.name}" 已更新`);
-        if (
-          primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix'
-          && typeof updated?.url === 'string'
-          && updated.url.trim()
-        ) {
+        if (!siteIdentityUnchanged && typeof updated?.url === 'string' && updated.url.trim() && updated.url !== payload.url) {
           toast.info(`已自动规范化主站点 URL 为 ${updated.url.trim()}`);
         }
       }
@@ -1024,13 +1023,14 @@ export default function Sites() {
   const handleDetect = async () => {
     const requestedUrl = form.url.trim();
     const requestedPlatform = form.platform.trim();
+    const requestedCheckinPreset = form.checkinPreset;
     const requestedInitializationPresetId = selectedInitializationPresetId;
     if (!requestedUrl) {
       toast.error('请先输入 URL');
       return;
     }
     const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl, {
-      preservePath: isNamedCheckinPreset(form.checkinPreset),
+      preservePath: isNamedCheckinPreset(requestedCheckinPreset),
     });
     setDetecting(true);
     try {
@@ -1044,13 +1044,14 @@ export default function Sites() {
       }
       if (result?.platform) {
         const detectedPreset = getSiteInitializationPreset(result?.initializationPresetId);
-        const normalizeDetectedUrl = !isNamedCheckinPreset(form.checkinPreset)
+        const normalizeDetectedUrl = latestCheckinPresetRef.current === requestedCheckinPreset
+          && !isNamedCheckinPreset(requestedCheckinPreset)
           && (requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix' || result.supportsCheckinPresets === true)
           && typeof result.url === 'string' && result.url.trim() && result.url.trim() !== requestedUrl;
         setForm((prev) => ({
           ...prev,
           platform: result.platform,
-          url: normalizeDetectedUrl ? result.url.trim() : prev.url,
+          url: normalizeDetectedUrl && prev.checkinPreset === requestedCheckinPreset ? result.url.trim() : prev.url,
         }));
         setSelectedInitializationPresetId((current) => {
           if (detectedPreset) return detectedPreset.id;
@@ -1510,7 +1511,7 @@ export default function Sites() {
                   siteId={editedSite.id}
                   detection={editedSite.checkinDetection}
                   presets={checkinPresets}
-                  disabled={!samePlatform || primarySiteUrlAnalysis.persistedUrl !== editedSite.url || editedSite.status === 'disabled'}
+                  disabled={!siteIdentityUnchanged || editedSite.status === 'disabled'}
                   onDetected={(checkinDetection) => setSites((rows) => rows.map((row) => row.id === editedSite.id
                     ? { ...row, checkinDetection } : row))}
                 />
@@ -1536,11 +1537,15 @@ export default function Sites() {
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
             请填写准确的主站点 URL。这里填写主站点/面板/登录地址，用于登录、签到、面板接口和系统访问令牌管理；不要把 OpenAI/Gemini 请求路径直接填到主站点 URL；如果 API 请求地址和主站点不同，请在下面的 API 请求地址池里填写。
           </div>
-          {primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' && primarySiteUrlAnalysis.persistedUrl ? (
+          {!siteIdentityUnchanged && !(hasVersionPath && supportsCheckinPresets && hasNamedCheckinPreset)
+            && primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' ? (
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">检测到常见 API 路径后缀</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                保存时会将主站点 URL 规范化为 {primarySiteUrlAnalysis.persistedUrl}。如需保留此前缀，请先选择具体的签到预设。
+                {supportsCheckinPresets && hasVersionPath ? (
+                  <> 保存时会移除未验证的 API 版本后缀。如果这是实际的部署路径，平台检测或选择具体的签到预设可保留此前缀。</>
+                ) : '保存时会移除 API 路径后缀。'}
+                请将 API 请求地址填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}
@@ -1548,7 +1553,7 @@ export default function Sites() {
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                当前 URL 含 /api 路径，将原样保留。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
+                当前 URL 含 /api 路径。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}
@@ -1556,7 +1561,7 @@ export default function Sites() {
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                当前 URL 含额外路径，将原样保留。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
+                当前 URL 含额外路径。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}

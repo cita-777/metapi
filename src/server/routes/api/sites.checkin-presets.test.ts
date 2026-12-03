@@ -7,9 +7,8 @@ import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 
-// Pause a validated write at the transaction boundary, without replacing the
-// real SQLite transaction or the PUT request under test.
-const { beforeSiteWrite } = vi.hoisted(() => ({ beforeSiteWrite: vi.fn() }));
+// Coordinate concurrent requests without replacing the real SQLite transaction.
+const { beforeSiteWrite, afterSiteWrite } = vi.hoisted(() => ({ beforeSiteWrite: vi.fn(), afterSiteWrite: vi.fn() }));
 vi.mock('../../db/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../db/index.js')>();
   return {
@@ -17,9 +16,13 @@ vi.mock('../../db/index.js', async (importOriginal) => {
     db: new Proxy(actual.db, {
       get(target, property) {
         if (property !== 'transaction') return Reflect.get(target, property);
-        return async (operation: unknown) => {
+        return async (operation: (tx: unknown) => Promise<unknown>) => {
           await beforeSiteWrite();
-          return target.transaction(operation);
+          return target.transaction(async (tx: unknown) => {
+            const result = await operation(tx);
+            await afterSiteWrite();
+            return result;
+          });
         };
       },
     }),
@@ -75,23 +78,26 @@ describe('site check-in preset routes', () => {
   });
 
   it('normalizes known API suffixes for an automatic site but keeps its deployment prefix', async () => {
-    const created = await createSite('auto-api-suffix', { url: 'https://auto-api-suffix.example.test/v1/' });
-    expect(created.statusCode).toBe(200);
-    expect(created.json()).toMatchObject({ url: 'https://auto-api-suffix.example.test', checkinPreset: 'auto' });
-    const siteUrl = `/api/sites/${created.json().id}`;
-
-    for (const [inputPath, expectedPath] of [
-      ['/panel/', '/panel'],
-      ['/panel/v1/models/', '/panel'],
-      ['/panel/api/v1/', '/panel'],
-      ['/v1beta/', ''],
-    ]) {
-      const updated = await app.inject({
-        method: 'PUT', url: siteUrl,
-        payload: { url: `https://auto-api-suffix.example.test${inputPath}` },
-      });
-      expect(updated.statusCode).toBe(200);
-      expect(updated.json()).toMatchObject({ url: `https://auto-api-suffix.example.test${expectedPath}`, checkinPreset: 'auto' });
+    const server = createServer((_, response) => response.writeHead(404).end());
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const created = await createSite('auto-api-suffix', { url: `${origin}/v1/` });
+      expect(created.statusCode).toBe(200);
+      expect(created.json()).toMatchObject({ url: origin, checkinPreset: 'auto' });
+      const siteUrl = `/api/sites/${created.json().id}`;
+      for (const [inputPath, expectedPath] of [
+        ['/panel/', '/panel'],
+        ['/panel/v1/models/', '/panel'],
+        ['/panel/api/v1/', '/panel'],
+        ['/v1beta/', ''],
+      ]) {
+        const updated = await app.inject({ method: 'PUT', url: siteUrl, payload: { url: `${origin}${inputPath}` } });
+        expect(updated.statusCode).toBe(200);
+        expect(updated.json()).toMatchObject({ url: `${origin}${expectedPath}`, checkinPreset: 'auto' });
+      }
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
   });
 
@@ -144,6 +150,52 @@ describe('site check-in preset routes', () => {
     }
   });
 
+  it.each([
+    ['/v1', '/v1/'],
+    ['/panel/v1', '/panel/v1/api/v1/models'],
+    ['', '/v1/models'],
+  ])('detects and saves deployment %s from %s', async (prefix, enteredPath) => {
+    const server = createServer((request, response) => {
+      if (request.url === `${prefix}/api/v1/auth/me`) {
+        response.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ code: 'UNAUTHORIZED' }));
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const enteredUrl = `${origin}${enteredPath}`;
+      const detected = await app.inject({ method: 'POST', url: '/api/sites/detect', payload: { url: enteredUrl } });
+      expect(detected.json()).toMatchObject({ platform: 'sub2api', url: `${origin}${prefix}` });
+
+      const created = await createSite('detected-base', { url: detected.json().url, platform: detected.json().platform });
+      expect(created.json()).toMatchObject({ url: `${origin}${prefix}`, checkinPreset: 'auto' });
+
+      const siteRoute = `/api/sites/${created.json().id}`;
+      const updated = await app.inject({ method: 'PUT', url: siteRoute, payload: { url: enteredUrl, checkinPreset: 'none' } });
+      expect(updated.json()).toMatchObject({ url: `${origin}${prefix}`, checkinPreset: 'none' });
+
+      await app.inject({ method: 'DELETE', url: siteRoute });
+      const inferred = await createSite('inferred-base', { url: enteredUrl, platform: undefined });
+      expect(inferred.json()).toMatchObject({ platform: 'sub2api', url: `${origin}${prefix}`, checkinPreset: 'auto' });
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('strips an API endpoint even when a named preset preserves its versioned deployment prefix', async () => {
+    const created = await createSite('named-api-suffix', {
+      url: 'https://named-api-suffix.example.test/panel/v1/api/v1/models', checkinPreset: 'sub2api-qingxiang-streak',
+    });
+    expect(created.json()).toMatchObject({ url: 'https://named-api-suffix.example.test/panel/v1' });
+    const updated = await app.inject({
+      method: 'PUT', url: `/api/sites/${created.json().id}`,
+      payload: { url: 'https://named-api-suffix.example.test/v1/models' },
+    });
+    expect(updated.json()).toMatchObject({ url: 'https://named-api-suffix.example.test' });
+  });
+
   it('rejects an overlapping edit validated against an older site configuration', async () => {
     const created = await createSite('concurrent-edit');
     expect(created.statusCode).toBe(200);
@@ -164,6 +216,67 @@ describe('site check-in preset routes', () => {
     });
     expect(stale.statusCode).toBe(409);
     expect((await app.inject(url)).json()).toMatchObject({ platform: 'new-api', checkinPreset: 'auto', apiEndpoints: [] });
+  });
+
+  it('keeps overlapping delete and batch requests out of a rolled-back edit', async () => {
+    const create = async (name: string) => (await createSite(name)).json().id as number;
+    const [edited, removed, batchRemoved, proxied] = await Promise.all([
+      create('rollback-edit'), create('overlapping-delete'), create('overlapping-batch-delete'), create('overlapping-batch-update'),
+    ]);
+    let signalWrite!: () => void;
+    const writeInProgress = new Promise<void>((resolve) => { signalWrite = resolve; });
+    let releaseWrite!: () => void;
+    afterSiteWrite.mockImplementationOnce(async () => {
+      signalWrite();
+      await new Promise<void>((resolve) => { releaseWrite = resolve; });
+      throw new Error('Test rollback');
+    });
+    const edit = app.inject({ method: 'PUT', url: `/api/sites/${edited}`, payload: { name: 'discarded edit' } });
+    await writeInProgress;
+    const batch = (id: number, action: string) => app.inject({
+      method: 'POST', url: '/api/sites/batch', payload: { ids: [id], action },
+    });
+    const concurrent = Promise.all([
+      app.inject({ method: 'DELETE', url: `/api/sites/${removed}` }),
+      batch(batchRemoved, 'delete'),
+      batch(proxied, 'enableSystemProxy'),
+    ]);
+    // Let the requests reach the write boundary while the edit is still open.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseWrite();
+    const [deleted, batchDeleted, batchUpdated] = await concurrent;
+    expect((await edit).statusCode).toBe(500);
+    expect(deleted.statusCode).toBe(200);
+    expect(batchDeleted.json()).toMatchObject({ successIds: [batchRemoved] });
+    expect(batchUpdated.json()).toMatchObject({ successIds: [proxied] });
+    expect((await app.inject(`/api/sites/${edited}`)).json()).toMatchObject({ name: 'rollback-edit' });
+    expect((await app.inject(`/api/sites/${removed}`)).statusCode).toBe(404);
+    expect((await app.inject(`/api/sites/${batchRemoved}`)).statusCode).toBe(404);
+    expect((await app.inject(`/api/sites/${proxied}`)).json()).toMatchObject({ useSystemProxy: true });
+  });
+
+  it('keeps accounts active when a single enable overlaps a batch disable', async () => {
+    const site = (await createSite('overlapping-status')).json();
+    const { db, schema } = await import('../../db/index.js');
+    await db.insert(schema.accounts).values({ siteId: site.id, accessToken: '', status: 'active' }).run();
+    let signalDisable!: () => void;
+    const disableInProgress = new Promise<void>((resolve) => { signalDisable = resolve; });
+    let releaseDisable!: () => void;
+    afterSiteWrite.mockImplementationOnce(async () => {
+      signalDisable();
+      await new Promise<void>((resolve) => { releaseDisable = resolve; });
+    });
+    const disable = app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [site.id], action: 'disable' } });
+    await disableInProgress;
+    const url = `/api/sites/${site.id}`;
+    const enable = app.inject({ method: 'PUT', url, payload: { status: 'active' } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    releaseDisable();
+    expect((await disable).json()).toMatchObject({ successIds: [site.id] });
+    expect((await enable).statusCode).toBe(200);
+    expect((await app.inject(url)).json()).toMatchObject({ status: 'active' });
+    expect(await db.select({ status: schema.accounts.status }).from(schema.accounts).where(eq(schema.accounts.siteId, site.id)).get())
+      .toEqual({ status: 'active' });
   });
 
   it('lists check-in preset metadata directly, without private request details', async () => {

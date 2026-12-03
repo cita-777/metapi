@@ -101,6 +101,9 @@ export interface PlatformAdapter {
   readonly platformName: string;
   readonly supportsCheckinPresets: boolean;
   detect(url: string): Promise<boolean>;
+  /** Returns the deployment base that answered a platform probe, if any. */
+  detectPrimaryUrl?(url: string): Promise<string | undefined>;
+  resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;

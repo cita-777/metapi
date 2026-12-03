@@ -10,7 +10,7 @@ import {
   UserInfo,
 } from './base.js';
 import { stripTrailingSlashes } from '../urlNormalization.js';
-import { normalizeSub2ApiPrimaryUrl } from '../sub2apiPrimaryUrl.js';
+import { sub2ApiPrimaryUrlCandidates } from '../sub2apiPrimaryUrl.js';
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
@@ -554,29 +554,52 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
-    if (normalized.includes('sub2api')) return true;
+    return (url || '').toLowerCase().includes('sub2api') || !!await this.detectPrimaryUrl(url);
+  }
 
-    const base = normalizeSub2ApiPrimaryUrl(url);
+  async detectPrimaryUrl(url: string): Promise<string | undefined> {
+    return this.probePrimaryUrls(sub2ApiPrimaryUrlCandidates(url));
+  }
+
+  async resolvePrimaryUrl(url: string, { preserveVersionPrefix = false } = {}): Promise<string> {
+    const candidates = sub2ApiPrimaryUrlCandidates(url);
+    const [normalized, deployment] = candidates;
+    if (preserveVersionPrefix) return deployment;
+    if (normalized === deployment) return normalized;
+    // A bare version segment is ambiguous. Recheck on save rather than trusting
+    // a client-supplied deployment prefix or stripping a verified installation.
+    return await this.probePrimaryUrls(candidates) ?? normalized;
+  }
+
+  private async probePrimaryUrls(candidates: [string, string]): Promise<string | undefined> {
     const { fetch } = await import('undici');
+    const signal = AbortSignal.timeout(5000);
+    const bases = [...new Set(candidates)].filter(Boolean);
+    const matches = await Promise.all(bases.map((base) => this.probePrimaryUrl(base, fetch, signal)));
+    return bases.find((_, index) => matches[index]);
+  }
+
+  private async probePrimaryUrl(base: string, fetch: typeof import('undici').fetch, signal: AbortSignal): Promise<boolean> {
     const probeEndpoint = async (path: string) => {
       try {
         return await fetch(`${base}${path}`, {
           method: 'GET',
-          signal: AbortSignal.timeout(5000),
+          // Redirected responses are not evidence for the requested deployment base.
+          redirect: 'manual',
+          signal,
         });
       } catch {
         return null;
       }
     };
 
-    const matchSub2ApiErrorEnvelope = async (res: {
-      headers: { get(name: string): string | null };
-      json: () => Promise<unknown>;
-    } | null): Promise<boolean> => {
+    const matchSub2ApiErrorEnvelope = async (res: Awaited<ReturnType<typeof probeEndpoint>>): Promise<boolean> => {
       if (!res) return false;
       const contentType = res.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().includes('application/json')) return false;
+      if (!contentType.toLowerCase().includes('application/json') || (res.status >= 300 && res.status < 400)) {
+        await res.body?.cancel().catch(() => {});
+        return false;
+      }
       const body = await res.json().catch(() => null) as Record<string, unknown> | null;
       if (!body || typeof body !== 'object') return false;
       const rawCode = body.code;
@@ -609,9 +632,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const rootProbe = await probeEndpoint('/');
     if (!rootProbe) return false;
     const rootType = rootProbe.headers.get('content-type') || '';
-    if (!rootType.toLowerCase().includes('text/html')) return false;
+    if (!rootProbe.ok || !rootType.toLowerCase().includes('text/html')) {
+      await rootProbe.body?.cancel().catch(() => {});
+      return false;
+    }
     const rootText = await rootProbe.text().catch(() => '');
-    return /<title>\s*sub2api\b/i.test(rootText);
+    return /<title[^>]*>\s*sub2api\b/i.test(rootText);
   }
 
   /**
