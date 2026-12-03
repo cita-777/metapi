@@ -150,6 +150,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
     "name": "My New API",
     "url": "https://api.example.com",
     "platform": "new-api",
+    "checkinPreset": "auto",
     "status": "active",
     "useSystemProxy": false,
     "totalBalance": 42.5,
@@ -157,6 +158,18 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
   }
 ]
 ```
+
+`GET /api/sites/:id` 返回单个站点的配置，包括 `checkinPreset` 和 `apiEndpoints`；不存在时返回 `404`。
+
+### 签到预设
+
+`GET /api/sites/checkin-presets` 返回当前预设数组。每项包含 `id`、`label`、`platform`、`automationMode` 和 `rewardKind`。`recognize_only` 表示仅识别，Metapi 不会提交签到。活动账号需要人工操作时，计划任务每天最多发送一次提醒。
+
+创建或通过 `PUT /api/sites/:id` 更新站点时，可将 `checkinPreset` 设为 `auto`、`none`，或当前平台支持的预设 ID。例如，可选择 `sub2api-qingxiang-streak`（轻享 AI）或 `sub2api-chatflows-period`（ChatflowsAI，按北京时间中午 12:00 重置）；完整目录以列表接口为准。`auto` 是默认值，首次签到时仅查询已知预设的状态；`none` 不执行预设签到。使用预设时，签到使用主站点 URL 的原有路径前缀，而不是 `apiEndpoints`。
+
+`POST /api/sites/:id/checkin-detect` 使用该站点第一个可用的活动会话账号运行 GET-only 检测，不执行签到、不改变所选预设。结果也可在站点单项及列表响应的 `checkinDetection` 字段读取。
+
+更新时省略 `checkinPreset` 会保留原值；切换到不兼容的平台时，需在同一请求中明确选择 `auto`、`none` 或新平台支持的预设，否则返回 `400`。
 
 ### 2. 自动识别站点类型
 
@@ -224,6 +237,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites/detect" \
 | `useSystemProxy` | `boolean` | 否 | 是否使用全局 `SYSTEM_PROXY_URL` |
 | `customHeaders` | `string \| null` | 否 | 自定义请求头，注意这里传的是 **JSON 字符串** |
 | `externalCheckinUrl` | `string \| null` | 否 | 外部签到地址，需为 `http(s)` |
+| `checkinPreset` | `string` | 否 | `auto`（默认）、`none` 或与站点平台匹配的签到预设 ID |
 | `status` | `string` | 否 | `active` 或 `disabled` |
 | `isPinned` | `boolean` | 否 | 是否置顶 |
 | `sortOrder` | `number` | 否 | 排序值，非负整数 |
@@ -649,6 +663,10 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 |------|------|
 | `POST /api/oauth/connections/:accountId/rebind` | 为已有 OAuth 账号重新发起授权 |
 | `DELETE /api/oauth/connections/:accountId` | 删除 OAuth 连接 |
+
+## 签到日志
+
+`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）；没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
 
 ## 常见失败返回
 

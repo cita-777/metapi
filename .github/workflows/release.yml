@@ -10,7 +10,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: metapi-release
   cancel-in-progress: false
 
 jobs:
@@ -18,16 +18,25 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 25
           cache: npm
+
+      - name: Validate release version and channel
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: node scripts/release/validate-release.mjs
 
       - name: Install dependencies
         run: npm ci
@@ -39,7 +48,7 @@ jobs:
         run: npm run build
 
       - name: Upload built dist
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: metapi-dist-${{ github.sha }}
           path: dist
@@ -73,17 +82,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 25
           cache: npm
 
       - name: Restore Electron cache (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ${{ runner.temp }}/.cache/electron
@@ -96,7 +105,7 @@ jobs:
 
       - name: Restore Electron cache (Linux)
         if: runner.os == 'Linux'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ${{ runner.temp }}/.cache/electron
@@ -110,7 +119,7 @@ jobs:
 
       - name: Restore Electron cache (macOS)
         if: runner.os == 'macOS'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ${{ runner.temp }}/.cache/electron
@@ -131,7 +140,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y rpm
 
       - name: Download built dist
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: metapi-dist-${{ github.sha }}
           path: dist
@@ -243,7 +252,7 @@ jobs:
           node scripts/desktop/verifyMacArchitecture.mjs --release-dir release --expected-arch "$expectedMacArch"
 
       - name: Upload desktop package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: metapi-desktop-${{ github.run_id }}-${{ matrix.artifactLabel }}
           path: |
@@ -256,32 +265,259 @@ jobs:
             release/*.blockmap
             release/latest*.yml
             release/latest*.json
+            release/dev*.yml
+            release/dev*.json
             release/builder-debug.yml
+          if-no-files-found: error
+
+  build-server-bundle:
+    name: Build Server Bundle (${{ matrix.arch }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    container: node:25-bookworm-slim
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Install native build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 make g++
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 25
+          cache: npm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-audit --no-fund
+
+      - name: Rebuild native modules for target architecture
+        run: npm rebuild better-sqlite3 --no-audit --no-fund
+
+      - name: Build web and server
+        run: npm run build:web && npm run build:server
+
+      - name: Build server release bundle
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          node scripts/release/build-server-bundle.mjs --version "$version" --arch "${{ matrix.arch }}" --out-dir release-server
+
+      - name: Smoke-test server bundle and stable runner
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          archive="$(find release-server -maxdepth 1 -type f -name "metapi-server-v*-linux-${EXPECTED_ARCH}.tar.gz" -print -quit)"
+          if [ -z "$archive" ]; then
+            echo "Server bundle for ${EXPECTED_ARCH} was not created" >&2
+            exit 1
+          fi
+
+          archive_name="$(basename "$archive")"
+          (cd release-server && sha256sum -c "${archive_name}.sha256")
+
+          smoke_root="$(mktemp -d)"
+          runner_pid=""
+          cleanup() {
+            if [ -n "$runner_pid" ] && kill -0 "$runner_pid" 2>/dev/null; then
+              kill -TERM "$runner_pid" 2>/dev/null || true
+              wait "$runner_pid" 2>/dev/null || true
+            fi
+            rm -rf "$smoke_root"
+          }
+          trap cleanup EXIT
+
+          mkdir -p "$smoke_root/bundle" "$smoke_root/data" "$smoke_root/runtime"
+          tar -xzf "$archive" -C "$smoke_root/bundle"
+          BUNDLE_DIR="$smoke_root/bundle" EXPECTED_ARCH="$EXPECTED_ARCH" ARCHIVE_NAME="$archive_name" node --input-type=module <<'NODE'
+          import { createRequire } from 'node:module';
+          import { existsSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { hashPayload } from './scripts/release/build-server-bundle.mjs';
+          import { validateUpdateCenterBundle } from './dist/server/services/updateCenterLocalUpdateService.js';
+
+          const bundle = process.env.BUNDLE_DIR;
+          const manifest = JSON.parse(readFileSync(join(bundle, 'release.json'), 'utf8'));
+          const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] || '0', 10);
+          if (manifest.schemaVersion !== 1 || manifest.platform !== 'linux') throw new Error('invalid server bundle manifest');
+          if (manifest.arch !== process.env.EXPECTED_ARCH) throw new Error(`expected ${process.env.EXPECTED_ARCH}, got ${manifest.arch}`);
+          if (manifest.nodeMajor !== nodeMajor || nodeMajor !== 25) throw new Error(`server bundle requires Node ${manifest.nodeMajor}, running ${nodeMajor}`);
+          if (manifest.artifactName !== process.env.ARCHIVE_NAME) throw new Error('server bundle artifact name mismatch');
+          if (manifest.artifactSha256 !== hashPayload(bundle)) throw new Error('server bundle payload checksum mismatch');
+          for (const path of [manifest.entrypoint, manifest.migrationEntrypoint]) {
+            if (!path || !existsSync(join(bundle, path))) throw new Error(`server bundle entrypoint is missing: ${path}`);
+          }
+
+          const require = createRequire(join(bundle, 'package.json'));
+          const Database = require('better-sqlite3');
+          const database = new Database(':memory:');
+          database.prepare('select 1').get();
+          database.close();
+          await validateUpdateCenterBundle({
+            bundleDir: bundle,
+            targetVersion: manifest.version,
+            architecture: process.env.EXPECTED_ARCH,
+            expectedNodeMajor: 25,
+          });
+          NODE
+
+          port="$(node -e "import('get-port').then(async ({default: getPort}) => console.log(await getPort()))")"
+          version="$(node -p "require('./package.json').version")"
+          UPDATE_CENTER_RUNTIME_DIR="$smoke_root/runtime" \
+          UPDATE_CENTER_RUNTIME_PERSISTENT=true \
+          METAPI_BOOTSTRAP_DIR="$smoke_root/bundle" \
+          DATA_DIR="$smoke_root/data" \
+          DB_TYPE=sqlite \
+          AUTH_TOKEN=release-smoke-admin \
+          PROXY_TOKEN=release-smoke-proxy \
+          HOST=127.0.0.1 \
+          PORT="$port" \
+          node scripts/runtime/docker-runner.mjs >"$smoke_root/runner.log" 2>&1 &
+          runner_pid=$!
+
+          PORT="$port" RUNTIME_DIR="$smoke_root/runtime" EXPECTED_VERSION="$version" node --input-type=module <<'NODE'
+          import { readFileSync, readlinkSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const runtime = process.env.RUNTIME_DIR;
+          const version = process.env.EXPECTED_VERSION;
+          const deadline = Date.now() + 65_000;
+          let lastError = new Error('health check did not run');
+          while (Date.now() < deadline) {
+            try {
+              const response = await fetch(`http://127.0.0.1:${process.env.PORT}/healthz`, {
+                signal: AbortSignal.timeout(2_000),
+              });
+              const payload = await response.json();
+              if (!response.ok || payload.ready !== true || payload.version !== version) {
+                throw new Error(`unexpected health payload: ${JSON.stringify(payload)}`);
+              }
+              const state = JSON.parse(readFileSync(join(runtime, 'state.json'), 'utf8'));
+              if (state.schemaVersion !== 1 || state.currentVersion !== version || state.updateState !== 'healthy') {
+                throw new Error(`unexpected runner state: ${JSON.stringify(state)}`);
+              }
+              if (readlinkSync(join(runtime, 'current')) !== `releases/${version}`) {
+                throw new Error('runner current pointer mismatch');
+              }
+              process.exit(0);
+            } catch (error) {
+              lastError = error;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+          throw lastError;
+          NODE
+
+          kill -TERM "$runner_pid"
+          wait "$runner_pid"
+          runner_pid=""
+
+      - name: Upload server bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: metapi-server-${{ matrix.arch }}
+          path: release-server/*.tar.gz
           if-no-files-found: error
 
   publish-release:
     name: Publish GitHub Release
-    needs: build-packages
+    needs: [verify, build-packages, build-server-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+      id-token: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Download package artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: metapi-desktop-*
           path: release-assets
           merge-multiple: true
 
-      - name: Show release files
-        run: ls -la release-assets
-
-      - name: Upload Release Assets
-        uses: softprops/action-gh-release@v3
+      - name: Download server bundle artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: release-assets/*
+          pattern: metapi-server-*
+          path: server-assets
+          merge-multiple: true
+
+      - name: Build combined server checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd server-assets
+            sha256sum -- *.tar.gz | sort
+          ) > server-assets/checksums.txt
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Sign the release checksum manifest
+        run: cosign sign-blob --yes --bundle server-assets/checksums.txt.sigstore.json server-assets/checksums.txt
+
+      - name: Show release files
+        run: |
+          ls -la release-assets
+          ls -la server-assets
+
+      - name: Prepare draft release with all verified assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # Published version tags and assets are immutable. Only an unfinished draft may be retried.
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
+            node -e "if (!JSON.parse(require('node:fs').readFileSync('release-state.json')).isDraft) process.exit(1)"
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* server-assets/*.tar.gz \
+            server-assets/checksums.txt server-assets/checksums.txt.sigstore.json --clobber
+
+      - name: Publish the complete release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
+          if [[ "$PRERELEASE" == "false" ]]; then
+            selected="$(gh api --paginate --slurp "repos/$REPOSITORY/releases?per_page=100" | node scripts/release/highest-stable-tag.mjs)"
+            if [[ "$selected" == "$RELEASE_TAG" ]]; then
+              gh release edit "$RELEASE_TAG" --latest
+            fi
+          fi
 
   publish-docker-arch:
     name: Publish Docker Image (${{ matrix.arch }})
@@ -301,13 +537,10 @@ jobs:
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - arch: armv7
-            platform: linux/arm/v7
-            runner: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Ensure Docker Hub secrets are configured
         run: |
@@ -317,35 +550,31 @@ jobs:
           fi
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Set up QEMU
-        if: matrix.arch == 'armv7'
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: |
             ${{ env.DOCKERHUB_IMAGE }}
             ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=ref,event=tag
-            type=raw,value=latest
 
       - name: Add architecture suffix to tags
         id: arch-tags
@@ -364,7 +593,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and push ${{ matrix.platform }} image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/Dockerfile
@@ -377,7 +606,7 @@ jobs:
 
   publish-docker:
     name: Publish Docker Manifests
-    needs: publish-docker-arch
+    needs: [publish-docker-arch, publish-release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/')
@@ -386,7 +615,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Ensure Docker Hub secrets are configured
         run: |
@@ -396,31 +625,31 @@ jobs:
           fi
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: |
             ${{ env.DOCKERHUB_IMAGE }}
             ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=ref,event=tag
-            type=raw,value=latest
 
       - name: Create multi-arch manifests
         shell: bash
@@ -431,6 +660,22 @@ jobs:
             docker buildx imagetools create \
               --tag "$tag" \
               "${tag}-amd64" \
-              "${tag}-arm64" \
-              "${tag}-armv7"
+              "${tag}-arm64"
           done <<< "${{ steps.meta.outputs.tags }}"
+
+      - name: Promote the highest published stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          selected="$(gh api --paginate --slurp "repos/$REPOSITORY/releases?per_page=100" | node scripts/release/highest-stable-tag.mjs)"
+          if [[ "$selected" != "$RELEASE_TAG" ]]; then
+            echo "Latest stays on the highest stable release: $selected"
+            exit 0
+          fi
+          for image in "$DOCKERHUB_IMAGE" "ghcr.io/$REPOSITORY"; do
+            docker buildx imagetools create --tag "$image:latest" "$image:$RELEASE_TAG"
+          done

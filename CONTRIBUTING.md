@@ -16,7 +16,7 @@ Metapi 是 AI API 聚合平台（New API、One API、OneHub 等）的元聚合�
 
 ### Prerequisites / 前置要求
 
-- Node.js 20+ / Node.js 20 或更高版本
+- Node.js 25+ / Node.js 25 或更高版本
 - npm or compatible package manager / npm 或兼容的包管理器
 
 ### Setup Steps / 设置步骤
@@ -195,6 +195,29 @@ chore: upgrade Vite to 6.0
 - Environment files: `.env` (only `.env.example` is tracked) / 环境文件：`.env`（仅跟踪 `.env.example`）
 - Build artifacts: `dist/`, `node_modules/` / 构建产物：`dist/`、`node_modules/`
 - IDE-specific files (unless beneficial to all contributors) / IDE 特定文件（除非对所有贡献者有益）
+
+## 版本与发布维护
+
+开发从 `main` 创建 `feature/`、`fix/` 或 `chore/` 短期分支，经 PR 检查后合入。
+`release/1.3.x` 保留给仍需维护的 1.3 系列；旧版修复还需要回移到 `main`。
+新功能和开发版使用 `main`，不再以长期 `dev` 分支承载另一套历史。
+
+发布前更新 `package.json` 与 `package-lock.json` 的版本，运行质量检查，再对该提交打 tag：
+
+| 类型 | 版本与 tag | GitHub Release | 容器标签 |
+| --- | --- | --- | --- |
+| 正式版 | `1.4.0` / `v1.4.0` | 正式 Release | `v1.4.0`，最高正式版可更新 `latest` |
+| 开发版 | `1.4.1-dev.1` / `v1.4.1-dev.1` | prerelease | `v1.4.1-dev.1` |
+
+`N` 从 1 开始，每次发布递增。发布后的 tag 和资产不改写；修复需使用新版本。
+`release.yml` 验证 tag 与包版本一致，并在 AMD64/ARM64 原生 Linux 环境构建、冒烟。
+服务器校验清单由 GitHub Actions OIDC 签名，全部资产上传到草稿后才公开。
+开发版不会标记为 GitHub Latest，也不会推进 Docker `latest`。
+应用内双渠道适用于服务器更新；Electron 的自动更新有独立机制。
+
+数据库变化必须同步 Drizzle schema、SQLite migration 与生成的多方言契约。
+制品记录结构指纹与迁移 SQL 哈希；历史迁移不得改写。相同契约支持版本双向切换，
+新增迁移只允许前进。数据库已升级后，切回旧契约需要运维恢复匹配的数据备份。
 
 ## Platform Adapters / 平台适配器
 
