@@ -43,6 +43,10 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 --><a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
 </a>
+<!--
+--><a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
+  <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
+</a>
 </p>
 
 <p align="center">
@@ -93,6 +97,7 @@ The AI ecosystem is seeing a growing number of aggregation relay stations based 
 - [AnyRouter](https://anyrouter.top) — Universal routing platform
 - [Sub2API](https://github.com/Wei-Shaw/sub2api) — Subscription-based relay
 - [OrcaRouter](https://www.orcarouter.ai) — OpenAI-compatible gateway with built-in agent security
+- [Cheaper Inference](https://cheaperinference.com) — OpenAI-compatible LLM gateway
 
 | Pain Point | How Metapi Solves It |
 | --- | --- |
@@ -239,8 +244,9 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 | **AnyRouter** | `anyrouter` | Universal routing platform |
 | **Sub2API** | `sub2api` | Subscription-based relay |
 | **OrcaRouter** | `orcarouter` | Official OpenAI-compatible gateway |
+| **Cheaper Inference** | `cheaperinference` | Official OpenAI-compatible gateway |
 
-Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter currently does not); login, check-in, and user-info flows vary by platform.
+Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter and Cheaper Inference currently do not); login, check-in, and user-info flows vary by platform.
 
 ### Account & Token Management
 
@@ -316,7 +322,7 @@ Alert scenarios: low balance warning, site/account anomalies, check-in failures,
 ### Lightweight Deployment
 
 - **Single Docker container** with a default local data directory, plus optional external MySQL / PostgreSQL runtime DB
-- Docker images support `amd64`, `arm64`, and `armv7l` (`linux/arm/v7`) server deployments
+- Docker images and server Release Bundles support `amd64` and `arm64` deployments
 - Full data import/export for worry-free migration
 
 ---
@@ -336,6 +342,7 @@ services:
       - "4000:4000"
     volumes:
       - ./data:/app/data
+      - ./runtime:/app/runtime
     environment:
       AUTH_TOKEN: ${AUTH_TOKEN:?AUTH_TOKEN is required}
       PROXY_TOKEN: ${PROXY_TOKEN:?PROXY_TOKEN is required}
@@ -343,6 +350,8 @@ services:
       BALANCE_REFRESH_CRON: "0 * * * *"
       PORT: ${PORT:-4000}
       DATA_DIR: /app/data
+      UPDATE_CENTER_RUNTIME_DIR: /app/runtime
+      UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
       TZ: ${TZ:-Asia/Shanghai}
     restart: unless-stopped
 EOF
@@ -364,7 +373,9 @@ docker run -d --name metapi \
   -e AUTH_TOKEN=your-admin-token \
   -e PROXY_TOKEN=your-proxy-sk-token \
   -e TZ=Asia/Shanghai \
+  -e UPDATE_CENTER_RUNTIME_PERSISTENT=true \
   -v ./data:/app/data \
+  -v ./runtime:/app/runtime \
   --restart unless-stopped \
   1467078763/metapi:latest
 ```
@@ -374,8 +385,8 @@ docker run -d --name metapi \
 After starting, visit `http://localhost:4000` and log in with your `AUTH_TOKEN`!
 
 > [!NOTE]
-> Docker images support `amd64`, `arm64`, and `armv7l` (`linux/arm/v7`) server deployments.
-> Current `armv7l` support is limited to server / Docker usage and does not include Electron desktop packaging support.
+> Docker images and server Release Bundles support `amd64` and `arm64` server deployments.
+> The in-app updater requires a persistent `/app/runtime` volume for atomic switching and rollback.
 
 <!-- markdownlint-disable-next-line MD028 -->
 > [!IMPORTANT]
@@ -433,6 +444,8 @@ For Docker Compose, desktop installers, reverse proxy, upgrades, and database op
 | `PROXY_TOKEN` | Proxy API Bearer Token (**must change**) | `change-me-proxy-sk-token` |
 | `PORT` | Service listening port | `4000` |
 | `DATA_DIR` | Data directory for local runtime data | `./data` |
+| `UPDATE_CENTER_RUNTIME_DIR` | Runtime directory for in-app upgrades | `./runtime` |
+| `UPDATE_CENTER_RUNTIME_PERSISTENT` | Mark the runtime volume persistent and enable upgrade capability | `false` |
 | `TZ` | Timezone | `Asia/Shanghai` |
 | `ACCOUNT_CREDENTIAL_SECRET` | Account credential encryption key | Defaults to `AUTH_TOKEN` |
 

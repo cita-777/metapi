@@ -1,6 +1,9 @@
 node_modules/
 dist/
 release/
+release-server/
+!/scripts/release/
+!/scripts/release/**
 data/*
 !data/.gitkeep
 .env
@@ -20,6 +23,8 @@ tmp/*
 .DS_Store
 Thumbs.db
 docker/data/
+/docker/runtime/
+/runtime/
 docker/.env
 
 # Local planning docs

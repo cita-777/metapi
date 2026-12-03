@@ -1,9 +1,24 @@
 import { and, eq, gte, lt } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { getLocalDayRangeUtc, formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { readCheckinLogReward } from './checkinRewardParser.js';
 import { estimateRewardWithTodayIncomeFallback } from './todayIncomeRewardService.js';
 import { getProxyLogBaseSelectFields } from './proxyLogStore.js';
+
+type RewardKind = NonNullable<typeof schema.checkinLogs.$inferSelect.rewardKind>;
+
+type SiteCheckinRewards = {
+  siteId: number;
+  siteName: string;
+  rewards: Partial<Record<RewardKind, number>>;
+};
+
+const rewardKindLabels: Record<RewardKind, string> = {
+  balance: '余额',
+  points: '积分',
+  welfare: '福利钱包',
+  expiring: '限时额度',
+};
 
 export type DailySummaryMetrics = {
   localDay: string;
@@ -22,6 +37,7 @@ export type DailySummaryMetrics = {
   proxyTotalTokens: number;
   todaySpend: number;
   todayReward: number;
+  checkinRewardsBySite: SiteCheckinRewards[];
 };
 
 function round6(value: number): number {
@@ -55,18 +71,47 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
   const checkinFailed = todayCheckins.filter((checkin) => checkin.status === 'failed').length;
   const checkinSuccess = todayCheckins.length - checkinSkipped - checkinFailed;
 
-  const rewardByAccount: Record<number, number> = {};
-  const successCountByAccount: Record<number, number> = {};
-  const parsedRewardCountByAccount: Record<number, number> = {};
-  for (const row of todayCheckinRows) {
-    const checkin = row.checkin_logs;
+  const balanceByAccount = new Map<number, { rewardSum: number; successCount: number; parsedRewardCount: number }>();
+  const rewardsBySite = new Map<number, SiteCheckinRewards>();
+  function addSiteReward(site: { id: number; name: string }, kind: RewardKind, amount: number) {
+    if (amount <= 0) return;
+    let group = rewardsBySite.get(site.id);
+    if (!group) {
+      group = { siteId: site.id, siteName: site.name, rewards: {} };
+      rewardsBySite.set(site.id, group);
+    }
+    group.rewards[kind] = (group.rewards[kind] ?? 0) + amount;
+  }
+
+  for (const { checkin_logs: checkin, accounts: account, sites: site } of todayCheckinRows) {
     if (checkin.status !== 'success') continue;
-    const accountId = row.accounts.id;
-    successCountByAccount[accountId] = (successCountByAccount[accountId] || 0) + 1;
-    const rewardValue = parseCheckinRewardAmount(checkin.reward) || parseCheckinRewardAmount(checkin.message);
-    if (rewardValue <= 0) continue;
-    rewardByAccount[accountId] = (rewardByAccount[accountId] || 0) + rewardValue;
-    parsedRewardCountByAccount[accountId] = (parsedRewardCountByAccount[accountId] || 0) + 1;
+    const { legacy, amount: reward, kind } = readCheckinLogReward(checkin);
+    if (kind === 'points' || kind === 'welfare' || kind === 'expiring') {
+      addSiteReward(site, kind, reward);
+    } else if (kind === 'balance') {
+      const balance = balanceByAccount.get(account.id) ?? { rewardSum: 0, successCount: 0, parsedRewardCount: 0 };
+      balance.rewardSum += reward;
+      // Only historical logs can opt into today-income fallback. A preset duplicate
+      // has no new reward and must not pull a snapshot into the balance total.
+      if (legacy) {
+        balance.successCount++;
+        if (reward > 0) balance.parsedRewardCount++;
+      }
+      balanceByAccount.set(account.id, balance);
+    }
+  }
+
+  let todayReward = 0;
+  for (const { accounts: account, sites: site } of accountRows) {
+    const balance = balanceByAccount.get(account.id);
+    if (!balance) continue;
+    const reward = estimateRewardWithTodayIncomeFallback({
+      day: localDay,
+      ...balance,
+      extraConfig: account.extraConfig,
+    });
+    addSiteReward(site, 'balance', reward);
+    todayReward += reward;
   }
 
   const todayProxyRows = await db.select({
@@ -88,14 +133,6 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
   const proxyTotalTokens = todayProxyLogs.reduce((sum, log) => sum + (log.totalTokens || 0), 0);
   const todaySpend = todayProxyLogs.reduce((sum, log) => sum + (typeof log.estimatedCost === 'number' ? log.estimatedCost : 0), 0);
 
-  const todayReward = accounts.reduce((sum, account) => sum + estimateRewardWithTodayIncomeFallback({
-    day: localDay,
-    successCount: successCountByAccount[account.id] || 0,
-    parsedRewardCount: parsedRewardCountByAccount[account.id] || 0,
-    rewardSum: rewardByAccount[account.id] || 0,
-    extraConfig: account.extraConfig,
-  }), 0);
-
   return {
     localDay,
     generatedAtLocal: formatLocalDateTime(now),
@@ -113,12 +150,21 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
     proxyTotalTokens,
     todaySpend: round6(todaySpend),
     todayReward: round6(todayReward),
+    checkinRewardsBySite: [...rewardsBySite.values()].sort((a, b) => a.siteId - b.siteId),
   };
 }
 
 export function buildDailySummaryNotification(metrics: DailySummaryMetrics): { title: string; message: string } {
   const net = round6(metrics.todayReward - metrics.todaySpend);
   const title = `每日总结 ${metrics.localDay}`;
+  const siteRewardLines = metrics.checkinRewardsBySite.map(({ siteName, rewards }) => {
+    const kinds = (Object.keys(rewardKindLabels) as RewardKind[]).flatMap((kind) => {
+      const amount = rewards[kind];
+      if (amount == null) return [];
+      return `${rewardKindLabels[kind]} ${kind === 'balance' ? `$${amount.toFixed(6)}` : round6(amount)}`;
+    });
+    return `${siteName}: ${kinds.join(' | ')}`;
+  });
   const message = [
     `日期: ${metrics.localDay}`,
     `生成时间: ${metrics.generatedAtLocal} (${metrics.timeZone})`,
@@ -127,6 +173,7 @@ export function buildDailySummaryNotification(metrics: DailySummaryMetrics): { t
     `签到统计: 总计 ${metrics.checkinTotal} | 成功 ${metrics.checkinSuccess} | 跳过 ${metrics.checkinSkipped} | 失败 ${metrics.checkinFailed}`,
     `代理统计: 总计 ${metrics.proxyTotal} | 成功 ${metrics.proxySuccess} | 失败 ${metrics.proxyFailed} | Tokens ${metrics.proxyTotalTokens.toLocaleString()}`,
     `费用统计: 支出 $${metrics.todaySpend.toFixed(6)} | 奖励 $${metrics.todayReward.toFixed(6)} | 净值 $${net.toFixed(6)}`,
+    ...(siteRewardLines.length > 0 ? ['', '各站点签到奖励:', ...siteRewardLines] : []),
   ].join('\n');
   return { title, message };
 }

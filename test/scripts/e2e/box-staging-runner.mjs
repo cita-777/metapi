@@ -1,0 +1,216 @@
+// Box-staging e2e runner. Filter with --tag so one PR can run its subset.
+// The original Windows 50-case list is not in this repository; pass --cases when that file is available.
+// Tokens are read from AUTH_TOKEN and PROXY_TOKEN and are never printed.
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assertLoopbackUrl } from '../loopback-url.mjs';
+
+const DEFAULT_CASES = fileURLToPath(new URL('../../fixtures/e2e/cases.json', import.meta.url));
+
+export function loadCases(file) {
+  const parsed = JSON.parse(readFileSync(file, 'utf8'));
+  if (!Array.isArray(parsed.cases)) throw new Error('case file is missing a cases array');
+  return parsed;
+}
+
+export function selectCases(cases, tags) {
+  if (!tags.length) return cases;
+  const wanted = new Set(tags);
+  return cases.filter((item) => (item.tags || []).some((tag) => wanted.has(tag)));
+}
+
+function stepsOf(testCase) {
+  if (Array.isArray(testCase.steps) && testCase.steps.length > 0) return testCase.steps;
+  return [testCase];
+}
+
+function tokenFor(auth, env) {
+  if (auth === 'admin') {
+    if (!env.AUTH_TOKEN) throw new Error('AUTH_TOKEN is required');
+    return env.AUTH_TOKEN;
+  }
+  if (auth === 'proxy') {
+    if (!env.PROXY_TOKEN) throw new Error('PROXY_TOKEN is required');
+    return env.PROXY_TOKEN;
+  }
+  return '';
+}
+
+function checkChatStream(text, contentType, expectedContent) {
+  if (contentType?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+    return 'expected an SSE content type';
+  }
+  const frames = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n\n');
+  if (frames.pop()?.trim()) return 'SSE stream ended with an incomplete event';
+  const events = frames.flatMap((frame) => {
+    const data = frame.split('\n').filter((line) => line.startsWith('data:'));
+    return data.length ? [data.map((line) => line.slice(5).trimStart()).join('\n')] : [];
+  });
+  const done = events.pop();
+  if (done !== '[DONE]') return 'SSE stream is missing the final [DONE] event';
+  const choices = [];
+  try {
+    for (const event of events) {
+      const chunk = JSON.parse(event);
+      if (chunk?.object !== 'chat.completion.chunk' || !Array.isArray(chunk.choices)) {
+        return 'expected a chat completion chunk in the SSE stream';
+      }
+      choices.push(...chunk.choices);
+    }
+  } catch {
+    return 'invalid JSON in an SSE data event';
+  }
+  const firstChoice = choices.filter((choice) => choice?.index === 0);
+  const content = firstChoice.map((choice) => choice.delta?.content ?? '').join('');
+  if (content !== expectedContent || firstChoice.at(-1)?.finish_reason !== 'stop') {
+    return 'SSE stream did not return the expected content and stop reason';
+  }
+  return null;
+}
+
+function checkResponse(response, expectSpec, billingClientId) {
+  if (!expectSpec) return null;
+  if (expectSpec.status != null && response.status !== expectSpec.status) {
+    return `status ${response.status}`;
+  }
+  if (expectSpec.bodyIncludes && !response.text.includes(expectSpec.bodyIncludes)) {
+    return 'response body did not include the expected text';
+  }
+  if (expectSpec.chatStream) {
+    return checkChatStream(response.text, response.contentType, expectSpec.chatStream.content);
+  }
+  if (expectSpec.chatUsage || expectSpec.billingLog) {
+    let body;
+    try {
+      body = JSON.parse(response.text);
+    } catch {
+      return 'expected a JSON response containing usage';
+    }
+    if (expectSpec.chatUsage && !Object.entries(expectSpec.chatUsage).every(([key, value]) => body?.usage?.[key] === value)) {
+      return 'chat response did not contain the expected token usage';
+    }
+    if (expectSpec.billingLog) {
+      const logs = Array.isArray(body?.items) ? body.items : [];
+      const entries = logs.filter((item) => item?.clientAppId === billingClientId);
+      if (entries.length !== 1) return 'expected exactly one proxy log for this request';
+      const entry = entries[0];
+      if (!Object.entries(expectSpec.billingLog).every(([key, value]) => entry[key] === value)
+        || !Number.isFinite(entry.estimatedCost) || entry.estimatedCost <= 0) {
+        return 'proxy log did not record the expected billing data';
+      }
+    }
+  }
+  return null;
+}
+
+export function assertLoopbackBase(base) {
+  assertLoopbackUrl(base, 'e2e runner only accepts a loopback --base');
+}
+
+export async function executeCases(cases, { base, env = process.env, fetchImpl = fetch, billingWaitMs = 5_000, billingPollMs = 100 } = {}) {
+  assertLoopbackBase(base);
+  if (cases.length === 0) throw new Error('no e2e cases selected');
+  const results = [];
+  for (const testCase of cases) {
+    const result = { id: testCase.id, ok: true, detail: '' };
+    try {
+      const steps = stepsOf(testCase);
+      const billingClientId = steps.some((step) => step.expect?.billingLog)
+        ? `metapi-staging-${randomUUID()}`
+        : null;
+      for (const step of steps) {
+        const headers = { accept: '*/*' };
+        const token = tokenFor(step.auth || 'none', env);
+        if (token) headers.authorization = `Bearer ${token}`;
+        if (billingClientId && step.auth === 'proxy') {
+          headers['x-openai-client-user-agent'] = billingClientId;
+        }
+        let body;
+        if (step.body !== undefined) {
+          headers['content-type'] = 'application/json';
+          body = JSON.stringify(step.body);
+        }
+        const url = assertLoopbackUrl(`${base}${step.path}`, 'e2e case must use a loopback URL');
+        if (billingClientId && step.expect?.billingLog) {
+          url.searchParams.set('client', `app:${billingClientId}`);
+        }
+        const deadline = Date.now() + billingWaitMs;
+        let failure;
+        do {
+          const response = await fetchImpl(url.href, { redirect: 'error', method: step.method || 'GET', headers, body });
+          const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
+          failure = checkResponse({ status: response.status, contentType: response.headers?.get('content-type'), text }, step.expect, billingClientId);
+          let rowsMissing = false;
+          if (step.expect?.billingLog && response.status === 200 && (step.method || 'GET') === 'GET') {
+            try { const payload = JSON.parse(text); rowsMissing = Array.isArray(payload.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
+          }
+          if (!rowsMissing || Date.now() >= deadline) break;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(billingPollMs, Math.max(0, deadline - Date.now()))));
+        } while (true);
+        if (failure) {
+          result.ok = false;
+          result.detail = failure;
+          break;
+        }
+      }
+    } catch (error) {
+      result.ok = false;
+      result.detail = error instanceof Error ? error.message : String(error);
+    }
+    results.push(result);
+  }
+  return results;
+}
+
+function parseArgs(argv) {
+  const options = {
+    cases: DEFAULT_CASES,
+    tags: [],
+    base: '',
+    list: false,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--cases') options.cases = resolve(argv[++index]);
+    else if (arg === '--base') options.base = argv[++index];
+    else if (arg === '--list') options.list = true;
+    else if (arg === '--tag') {
+      for (const tag of String(argv[++index] || '').split(',')) {
+        if (tag.trim()) options.tags.push(tag.trim());
+      }
+    } else throw new Error(`unknown argument: ${arg}`);
+  }
+  return options;
+}
+
+function formatList(cases) {
+  return cases.map((item) => `${item.id}\t${(item.tags || []).join(',')}\t${item.title || ''}`).join('\n');
+}
+
+const isMain = process.argv[1]
+  && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
+
+if (isMain) {
+  Promise.resolve().then(async () => {
+    const options = parseArgs(process.argv.slice(2));
+    if (options.base) assertLoopbackBase(options.base);
+    const catalog = loadCases(options.cases);
+    const selected = selectCases(catalog.cases, options.tags);
+    if (selected.length === 0) throw new Error('no e2e cases selected');
+    if (options.list || !options.base) {
+      console.log(formatList(selected));
+      console.log(`${selected.length} case(s)`);
+      return;
+    }
+    const results = await executeCases(selected, { base: options.base });
+    for (const result of results) {
+      console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.id}${result.detail ? ` ${result.detail}` : ''}`);
+    }
+    process.exitCode = results.every((result) => result.ok) ? 0 : 1;
+  }).catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

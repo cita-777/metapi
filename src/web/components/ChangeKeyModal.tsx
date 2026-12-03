@@ -1,3 +1,4 @@
+import { formInputStyle } from './formStyles.js';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
@@ -60,11 +61,7 @@ export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClo
 
   if (!presence.shouldRender) return null;
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '10px 14px', border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)', fontSize: 13, outline: 'none',
-    background: 'var(--color-bg)', color: 'var(--color-text-primary)',
-  };
+  const inputStyle = formInputStyle;
 
   const modal = (
     <div className={`modal-backdrop ${presence.isVisible ? '' : 'is-closing'}`.trim()} onClick={onClose}>

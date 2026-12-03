@@ -1,0 +1,77 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { describe, expect, it } from 'vitest';
+import { databaseFloorPath, readDatabaseHighWater, readDatabaseHighWaterAsync, recordDatabaseAttempt, recordDatabaseAttemptAsync, resolveRuntimeSqlitePath } from './database-state.mjs';
+import { canRunDatabaseContract } from './update-contract.mjs';
+
+describe('database floor outside the runtime volume', () => {
+  it('normalizes database aliases consistently with the application configuration', () => {
+    const env = { DB_TYPE: 'postgres', DB_URL: 'postgres://user:secret@localhost/one', DATA_DIR: tmpdir() };
+    expect(databaseFloorPath({ ...env, DB_TYPE: ' PostgreSQL ', DB_URL: 'postgresql://user:rotated@localhost/one' }))
+      .toBe(databaseFloorPath(env));
+    expect(databaseFloorPath({ DB_TYPE: ' SQLite ', DB_URL: 'sqlite:// ./data/hub.db' }))
+      .toBe(databaseFloorPath({ DB_TYPE: 'sqlite', DB_URL: './data/hub.db' }));
+  });
+  it('keeps the attempted schema after runtime loss and binds it to the database identity', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'database-floor-'));
+    const runtime = join(root, 'runtime'); const env = { DB_TYPE: 'sqlite', DB_URL: join(root, 'data', 'one.db') };
+    const previous = { schemaFingerprint: 'a'.repeat(64), migrations: [] };
+    const next = { schemaFingerprint: 'b'.repeat(64), migrations: [{ id: 'new', hash: 'c'.repeat(64) }] };
+    try {
+      await mkdir(runtime);
+      recordDatabaseAttempt(runtime, { version: '1.5.0', databaseCompatibility: next }, 'migration-started', env);
+      expect(readDatabaseHighWater(runtime, { ...env, DB_URL: join(root, 'data', 'two.db') })).toBeNull();
+      await rm(runtime, { recursive: true }); await mkdir(runtime);
+      const high = readDatabaseHighWater(runtime, env);
+      expect(high).toEqual(next); expect(canRunDatabaseContract(previous, high)).toBe(false);
+      expect(readDatabaseHighWater(runtime, { ...env, DB_URL: join(root, 'data', 'two.db') })).toBeNull();
+      const first = databaseFloorPath({ DB_TYPE: 'postgres', DB_URL: 'postgres://user:secret@localhost/one', DATA_DIR: root });
+      expect(first).not.toContain('secret');
+      expect(databaseFloorPath({ DB_TYPE: 'postgres', DB_URL: 'postgres://user:rotated@localhost/one', DATA_DIR: root })).toBe(first);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it.each(['postgres', 'mysql'])('retains the floor when %s default port syntax changes and rejects distinct ports', async (dialect) => {
+    const root = await mkdtemp(join(tmpdir(), 'database-port-'));
+    const runtime = join(root, 'runtime'); const port = dialect === 'postgres' ? 5432 : 3306;
+    const env = { DB_TYPE: dialect, DB_URL: `${dialect}://user:secret@localhost/one`, DATA_DIR: root };
+    const next = { schemaFingerprint: 'b'.repeat(64), migrations: [{ id: 'new', hash: 'c'.repeat(64) }] };
+    try {
+      await recordDatabaseAttemptAsync(runtime, { version: '1.5.0', databaseCompatibility: next }, 'started', env);
+      const explicit = { ...env, DB_URL: `${dialect}://different:rotated@localhost:${port}/one` };
+      expect(databaseFloorPath(explicit)).toBe(databaseFloorPath(env));
+      expect(await readDatabaseHighWaterAsync(runtime, explicit)).toEqual(next);
+      expect(await readDatabaseHighWaterAsync(runtime, { ...env, DB_URL: `${dialect}://user:secret@localhost:${port + 1}/one` })).toBeNull();
+      await rm(runtime, { recursive: true });
+      expect(await readDatabaseHighWaterAsync(runtime, explicit)).toEqual(next);
+      if (dialect === 'postgres') {
+        expect(databaseFloorPath({ ...env, PGPORT: '5433' })).toBe(databaseFloorPath({ ...env, DB_URL: 'postgres://user:secret@localhost:5433/one' }));
+        expect(databaseFloorPath({ ...env, PGPORT: '5433' })).not.toBe(databaseFloorPath(env));
+        expect(await readDatabaseHighWaterAsync(runtime, { ...env, PGPORT: '5433' })).toBeNull();
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it('does not persist or inherit a durable contract for an in-memory SQLite database', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'database-memory-')); const runtime = join(root, 'runtime');
+    const env = { DB_TYPE: 'sqlite', DB_URL: ':memory:', DATA_DIR: root };
+    const contract = { schemaFingerprint: 'a'.repeat(64), migrations: [] };
+    try {
+      await recordDatabaseAttemptAsync(runtime, { version: '1.4.0', databaseCompatibility: contract }, 'started', env);
+      recordDatabaseAttempt(runtime, { version: '1.4.0', databaseCompatibility: contract }, 'started', env);
+      expect(await readDatabaseHighWaterAsync(runtime, env)).toBeNull();
+      expect(readDatabaseHighWater(runtime, { ...env, DB_URL: join(root, 'hub.db') })).toBeNull();
+      await expect(readFile(join(runtime, 'database-state.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await mkdir(runtime);
+      await writeFile(join(runtime, 'database-state.json'), '{corrupt durable record');
+      expect(readDatabaseHighWater(runtime, env)).toBeNull();
+      expect(await readDatabaseHighWaterAsync(runtime, env)).toBeNull();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it('resolves the same SQLite file URL decoding used by application and migrations', () => {
+    expect(resolveRuntimeSqlitePath('file:///tmp/fixture%20db%2Fhub.db', '/unused')).toBe('/tmp/fixture db/hub.db');
+    expect(resolveRuntimeSqlitePath('sqlite:// ./data/hub.db', '/unused', '/app')).toBe('/app/data/hub.db');
+    expect(resolveRuntimeSqlitePath('', './data', '/app')).toBe('/app/data/hub.db');
+    expect(resolveRuntimeSqlitePath(':memory:', './data')).toBe(':memory:');
+  });
+
+});

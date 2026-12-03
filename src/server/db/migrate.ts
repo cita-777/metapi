@@ -1,3 +1,4 @@
+import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveRuntimeAssetPath } from './runtimeAssetPaths.js';
 
 type MigrationJournalEntry = {
   tag: string;
@@ -87,21 +89,15 @@ const VERIFIED_SCHEMA_MARKERS: SchemaMarker[] = [
 
 
 function resolveSqliteDbPath(): string {
-  const raw = (config.dbUrl || '').trim();
-  if (!raw) return resolve(`${config.dataDir}/hub.db`);
-  if (raw === ':memory:') return raw;
-  if (raw.startsWith('file://')) {
-    const parsed = new URL(raw);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (raw.startsWith('sqlite://')) {
-    return resolve(raw.slice('sqlite://'.length).trim());
-  }
-  return resolve(raw);
+  return resolveRuntimeSqlitePath(config.dbUrl || '', config.dataDir);
 }
 
-function resolveMigrationsFolder(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '../../../drizzle');
+function resolveMigrationsFolder(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveRuntimeAssetPath(
+    'drizzle',
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../../drizzle'),
+    env,
+  );
 }
 
 function tableExists(sqlite: Database.Database, table: string): boolean {
@@ -635,6 +631,7 @@ function deduplicateLegacySitesForUniqueIndex(sqlite: Database.Database): boolea
 }
 
 export const __migrateTestUtils = {
+  resolveMigrationsFolder,
   splitMigrationStatements,
   normalizeSqlForMatch,
   extractFailedSqlFromError,
@@ -705,4 +702,8 @@ export function runSqliteMigrations(): void {
   console.log('Migration complete.');
 }
 
-runSqliteMigrations();
+if (config.dbType === 'sqlite') {
+  runSqliteMigrations();
+} else {
+  console.log(`[db] Skipping SQLite migrations for ${config.dbType}; external schema bootstrap runs during server startup.`);
+}

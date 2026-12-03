@@ -276,7 +276,7 @@ export default function RouteSelectorModal({
                                   fontSize: 10,
                                   padding: '1px 6px',
                                   borderRadius: 999,
-                                  background: 'var(--color-danger-bg)',
+                                  background: 'var(--color-danger-soft)',
                                   color: 'var(--color-danger)',
                                 }}
                               >

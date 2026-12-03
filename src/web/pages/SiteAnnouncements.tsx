@@ -216,12 +216,16 @@ export default function SiteAnnouncements() {
                 borderBottom: index === rows.length - 1 ? 'none' : '1px solid var(--color-border-light)',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', marginBottom: 6 }}>
-                <div style={{ fontSize: 15, fontWeight: 600 }}>{row.title}</div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span className="badge badge-muted">{siteNameById.get(row.siteId) || `站点 #${row.siteId}`}</span>
-                  <span className="badge badge-info">{row.platform}</span>
-                  <span className={`badge ${row.readAt ? 'badge-muted' : 'badge-warning'}`}>{row.readAt ? '已读' : '未读'}</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'center', marginBottom: 6 }}>
+                <div style={{ flex: '1 1 200px', minWidth: 0, overflowWrap: 'anywhere', fontSize: 15, fontWeight: 600 }}>{row.title}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', maxWidth: '100%' }}>
+                  <span
+                    className="badge badge-muted"
+                    title={siteNameById.get(row.siteId) || `站点 #${row.siteId}`}
+                    style={{ display: 'block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >{siteNameById.get(row.siteId) || `站点 #${row.siteId}`}</span>
+                  <span className="badge badge-info" style={{ whiteSpace: 'nowrap' }}>{row.platform}</span>
+                  <span className={`badge ${row.readAt ? 'badge-muted' : 'badge-warning'}`} style={{ whiteSpace: 'nowrap' }}>{row.readAt ? '已读' : '未读'}</span>
                 </div>
               </div>
               <SiteAnnouncementContent content={row.content} />

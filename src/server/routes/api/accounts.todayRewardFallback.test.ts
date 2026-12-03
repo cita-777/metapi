@@ -280,4 +280,16 @@ describe('accounts api today reward fallback', () => {
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todaySpend).toBe(2.25);
   });
+  it('adds verified preset rewards after estimating legacy income', async () => {
+    const today = formatLocalDate(new Date());
+    const site = await db.insert(schema.sites).values({ name: 'mixed reward', url: 'https://mixed.example.test', platform: 'sub2api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', extraConfig: JSON.stringify({ todayIncomeSnapshot: { day: today, baseline: 10, latest: 10, updatedAt: new Date().toISOString() } }) }).returning().get();
+    await db.insert(schema.checkinLogs).values([
+      { accountId: account.id, status: 'success', reward: '', message: 'checked in', createdAt: formatUtcSqlDateTime(new Date()) },
+      { accountId: account.id, status: 'success', reward: '3', presetId: 'sub2api-pro-redeem', rewardKind: 'balance', verificationState: 'verified', message: 'preset reward', createdAt: formatUtcSqlDateTime(new Date()) },
+    ]).run();
+    const response = await app.inject({ method: 'GET', url: '/api/accounts' });
+    expect(response.json().accounts.find((row: { id: number }) => row.id === account.id).todayReward).toBe(13);
+  });
+
 });

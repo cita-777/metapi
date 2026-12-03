@@ -45,6 +45,7 @@ export default function CenteredModal({
   useEffect(() => {
     if (!open || !closeOnEscape || !canUsePortal) return;
     const handleKeydown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', handleKeydown);
@@ -62,7 +63,7 @@ export default function CenteredModal({
     >
       <div
         className={`modal-content ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-        style={{ maxWidth }}
+        style={{ width: '100%', maxWidth }}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-header">

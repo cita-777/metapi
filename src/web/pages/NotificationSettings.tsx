@@ -1,3 +1,5 @@
+import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
+import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useState } from 'react';
 import { api, type RuntimeSettingsPayload } from '../api.js';
 import { useToast } from '../components/Toast.js';
@@ -57,17 +59,7 @@ export default function NotificationSettings() {
     const [testingNotify, setTestingNotify] = useState(false);
     const toast = useToast();
 
-    const inputStyle: React.CSSProperties = {
-        width: '100%',
-        padding: '10px 14px',
-        border: '1px solid var(--color-border)',
-        borderRadius: 'var(--radius-sm)',
-        fontSize: 13,
-        outline: 'none',
-        background: 'var(--color-bg)',
-        color: 'var(--color-text-primary)',
-        transition: 'border-color 0.2s',
-    };
+    const inputStyle = formInputStyle;
 
     const loadSettings = async () => {
         setLoading(true);
@@ -190,15 +182,15 @@ export default function NotificationSettings() {
                 </div>
             </div>
 
-            <div style={{ maxWidth: 860, display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <div style={{ maxWidth: 860, display: 'flex', flexDirection: 'column', gap: 16 }}>
 
-                <div className="card animate-slide-up stagger-1" style={{ padding: 20 }}>
-                    <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 8 }}>告警去噪与冷静期</div>
+                <div className="card animate-slide-up stagger-1 surface-card">
+                    <div className="card-title">告警去噪与冷静期</div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
                         相同告警在冷静期内不会重复推送；冷静期结束后会自动合并重复条数。
                     </div>
                     <div style={{ maxWidth: 260 }}>
-                        <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>
+                        <div className="field-label">
                             冷静期（秒）
                         </div>
                         <input
@@ -215,19 +207,19 @@ export default function NotificationSettings() {
                 </div>
 
                 {/* 卡片：Webhook & Bark */}
-                <div className="card animate-slide-up stagger-2" style={{ padding: 24, border: (runtime.webhookEnabled || runtime.barkEnabled) ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="card animate-slide-up stagger-2 surface-card" style={{ border: (runtime.webhookEnabled || runtime.barkEnabled) ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
+                    <div className="notification-card-header">
+                        <div className="notification-card-heading">
                             <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>
                             </div>
                             <div>
-                                <div style={{ fontWeight: 600, fontSize: 15 }}>Webhook & Bark</div>
+                                <div className="card-title" style={{ marginBottom: 0 }}>Webhook & Bark</div>
                                 <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过 HTTP URL 推送消息通知（自动识别企业微信、飞书格式）</div>
                             </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: 16 }}>
+                        <div className="notification-card-toggles">
                             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                                 <span style={{ fontSize: 13, fontWeight: 500, color: runtime.webhookEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 Webhook</span>
                                 <input
@@ -251,7 +243,7 @@ export default function NotificationSettings() {
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                         <div style={{ opacity: runtime.webhookEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>Webhook URL</div>
+                            <div className="field-label">Webhook URL</div>
                             <input
                                 value={runtime.webhookUrl}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, webhookUrl: e.target.value }))}
@@ -261,7 +253,7 @@ export default function NotificationSettings() {
                             />
                         </div>
                         <div style={{ opacity: runtime.barkEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>Bark URL</div>
+                            <div className="field-label">Bark URL</div>
                             <input
                                 value={runtime.barkUrl}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, barkUrl: e.target.value }))}
@@ -274,14 +266,14 @@ export default function NotificationSettings() {
                 </div>
 
                 {/* 卡片：Server酱 */}
-                <div className="card animate-slide-up stagger-3" style={{ padding: 24, border: runtime.serverChanEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="card animate-slide-up stagger-3 surface-card" style={{ border: runtime.serverChanEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
+                    <div className="notification-card-header">
+                        <div className="notification-card-heading">
                             <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-warning-soft)', color: 'var(--color-warning)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
                             </div>
                             <div>
-                                <div style={{ fontWeight: 600, fontSize: 15 }}>Server酱 (SendKey)</div>
+                                <div className="card-title" style={{ marginBottom: 0 }}>Server酱 (SendKey)</div>
                                 <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>微信推送消息支持</div>
                             </div>
                         </div>
@@ -313,19 +305,19 @@ export default function NotificationSettings() {
                 </div>
 
                 {/* 卡片：Telegram */} 
-                <div className="card animate-slide-up stagger-4" style={{ padding: 24, border: runtime.telegramEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="card animate-slide-up stagger-4 surface-card" style={{ border: runtime.telegramEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
+                    <div className="notification-card-header">
+                        <div className="notification-card-heading">
                             <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 11l18-8-6 18-3-7-9-3z" /></svg>
                             </div>
                             <div>
-                                <div style={{ fontWeight: 600, fontSize: 15 }}>Telegram Bot</div>
+                                <div className="card-title" style={{ marginBottom: 0 }}>Telegram Bot</div>
                                 <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过 Telegram 机器人推送消息通知</div>
                             </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: 16 }}>
+                        <div className="notification-card-toggles">
                             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                                 <span style={{ fontSize: 13, fontWeight: 500, color: runtime.telegramUseSystemProxy ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>使用系统代理</span>
                                 <input
@@ -347,9 +339,10 @@ export default function NotificationSettings() {
                         </div>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '16px 20px', opacity: runtime.telegramEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
+                    <div style={{ opacity: runtime.telegramEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
+                        <ResponsiveFormGrid>
                         <div style={{ gridColumn: '1 / -1' }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>Telegram API Base URL</div>
+                            <div className="field-label">Telegram API Base URL</div>
                             <input
                                 value={runtime.telegramApiBaseUrl}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, telegramApiBaseUrl: e.target.value }))}
@@ -362,7 +355,7 @@ export default function NotificationSettings() {
                             </div>
                         </div>
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>Telegram Chat ID</div>
+                            <div className="field-label">Telegram Chat ID</div>
                             <input
                                 value={runtime.telegramChatId}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, telegramChatId: e.target.value }))}
@@ -372,7 +365,7 @@ export default function NotificationSettings() {
                             />
                         </div>
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>Telegram Topic ID</div>
+                            <div className="field-label">Telegram Topic ID</div>
                             <input
                                 value={runtime.telegramMessageThreadId}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, telegramMessageThreadId: e.target.value }))}
@@ -382,7 +375,7 @@ export default function NotificationSettings() {
                             />
                         </div>
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>
+                            <div className="field-label">
                                 Telegram Bot Token
                                 {runtime.telegramBotTokenMasked && <span style={{ color: 'var(--color-primary)', marginLeft: 8, fontSize: 12 }}>(当前已设置)</span>}
                             </div>
@@ -395,18 +388,19 @@ export default function NotificationSettings() {
                                 disabled={!runtime.telegramEnabled}
                             />
                         </div>
+                    </ResponsiveFormGrid>
                     </div>
                 </div>
 
                 {/* 卡片：SMTP 邮件设置 */}
-                <div className="card animate-slide-up stagger-4" style={{ padding: 24, border: runtime.smtpEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="card animate-slide-up stagger-4 surface-card" style={{ border: runtime.smtpEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
+                    <div className="notification-card-header">
+                        <div className="notification-card-heading">
                             <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
                             </div>
                             <div>
-                                <div style={{ fontWeight: 600, fontSize: 15 }}>邮件服务 (SMTP)</div>
+                                <div className="card-title" style={{ marginBottom: 0 }}>邮件服务 (SMTP)</div>
                                 <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过电子邮件推送提醒</div>
                             </div>
                         </div>
@@ -422,10 +416,11 @@ export default function NotificationSettings() {
                         </label>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '16px 20px', opacity: runtime.smtpEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
+                    <div style={{ opacity: runtime.smtpEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
+                        <ResponsiveFormGrid>
                         {/* Host */}
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>SMTP 服务器</div>
+                            <div className="field-label">SMTP 服务器</div>
                             <input
                                 value={runtime.smtpHost}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, smtpHost: e.target.value }))}
@@ -437,7 +432,7 @@ export default function NotificationSettings() {
                         {/* Port & Secure */}
                         <div style={{ display: 'flex', gap: 16, alignItems: 'flex-end' }}>
                             <div style={{ flex: 1 }}>
-                                <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>端口</div>
+                                <div className="field-label">端口</div>
                                 <input
                                     type="number"
                                     min={1}
@@ -459,7 +454,7 @@ export default function NotificationSettings() {
                         </div>
                         {/* User */}
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>账号用户</div>
+                            <div className="field-label">账号用户</div>
                             <input
                                 value={runtime.smtpUser}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, smtpUser: e.target.value }))}
@@ -470,7 +465,7 @@ export default function NotificationSettings() {
                         </div>
                         {/* Pass */}
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>
+                            <div className="field-label">
                                 账号密码
                                 {runtime.smtpPassMasked && <span style={{ color: 'var(--color-primary)', marginLeft: 8, fontSize: 12 }}>(当前已设置)</span>}
                             </div>
@@ -485,7 +480,7 @@ export default function NotificationSettings() {
                         </div>
                         {/* From */}
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>发件人地址</div>
+                            <div className="field-label">发件人地址</div>
                             <input
                                 value={runtime.smtpFrom}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, smtpFrom: e.target.value }))}
@@ -496,7 +491,7 @@ export default function NotificationSettings() {
                         </div>
                         {/* To */}
                         <div>
-                            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: 'var(--color-text-secondary)' }}>接收地址</div>
+                            <div className="field-label">接收地址</div>
                             <input
                                 value={runtime.smtpTo}
                                 onChange={(e) => setRuntime((prev) => ({ ...prev, smtpTo: e.target.value }))}
@@ -506,6 +501,7 @@ export default function NotificationSettings() {
                             />
                         </div>
 
+                    </ResponsiveFormGrid>
                     </div>
                 </div>
 

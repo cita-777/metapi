@@ -1774,7 +1774,7 @@ export default function OAuthManagement() {
                       >
                         {primaryTitle}
                       </button>
-                      <span className={`badge oauth-badge ${connection.provider === 'codex' ? 'badge-info' : 'badge-primary'}`}>
+                      <span className="badge oauth-badge badge-info">
                         {connection.provider}
                       </span>
                       <span className={`badge oauth-badge ${connection.status === 'abnormal' ? 'badge-warning' : 'badge-success'}`}>
@@ -2040,7 +2040,7 @@ export default function OAuthManagement() {
         <div className={`card oauth-page-message oauth-page-message-${sessionFeedback.tone}`.trim()}>
           <div className="oauth-page-message-head">
             <div className="oauth-page-message-text">{sessionFeedback.message}</div>
-            <span className={`badge ${sessionFeedback.tone === 'success' ? 'badge-success' : sessionFeedback.tone === 'error' ? 'badge-danger' : 'badge-info'}`}>
+            <span className={`badge ${sessionFeedback.tone === 'success' ? 'badge-success' : sessionFeedback.tone === 'error' ? 'badge-error' : 'badge-info'}`}>
               {sessionFeedback.tone === 'success' ? '成功' : sessionFeedback.tone === 'error' ? '失败' : '提示'}
             </span>
           </div>
@@ -2152,7 +2152,11 @@ export default function OAuthManagement() {
             </div>
           </div>
         ) : (
-          isMobile ? mobileList : desktopTable
+          isMobile ? mobileList : (
+            <div className="oauth-table-scroll" role="region" aria-label="OAuth 连接表格" tabIndex={0}>
+              {desktopTable}
+            </div>
+          )
         )}
       </div>
 
@@ -2522,7 +2526,7 @@ export default function OAuthManagement() {
                 <div key={item.sourceName} className="oauth-import-preview-item">
                   <div className="oauth-import-preview-item-head">
                     <div className="oauth-import-preview-item-name">{item.sourceName}</div>
-                    <span className={`badge oauth-import-preview-badge ${item.valid ? 'badge-success' : 'badge-danger'}`}>
+                    <span className={`badge oauth-import-preview-badge ${item.valid ? 'badge-success' : 'badge-error'}`}>
                       {item.valid ? '结构有效' : '结构无效'}
                     </span>
                   </div>

@@ -49,6 +49,15 @@ export interface LoginResult {
    * to guess it from the username or re-discover it on every request.
    */
   platformUserId?: number;
+  /**
+   * Long-lived refresh token returned by session-based logins (currently
+   * Sub2API's `POST /api/v1/auth/login`). Callers persist it so the access
+   * token can be rotated later without asking the user to paste a new
+   * session by hand.
+   */
+  refreshToken?: string;
+  /** Epoch milliseconds when `accessToken` expires, when the site reports it. */
+  tokenExpiresAt?: number;
 }
 
 export interface UserInfo {
@@ -99,7 +108,11 @@ export interface CreateApiTokenOptions {
 
 export interface PlatformAdapter {
   readonly platformName: string;
+  readonly supportsCheckinPresets: boolean;
   detect(url: string): Promise<boolean>;
+  /** Returns the deployment base that answered a platform probe, if any. */
+  detectPrimaryUrl?(url: string): Promise<string | undefined>;
+  resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
@@ -116,6 +129,7 @@ export interface PlatformAdapter {
 
 export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
+  readonly supportsCheckinPresets: boolean = false;
 
   abstract detect(url: string): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;

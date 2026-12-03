@@ -2307,7 +2307,7 @@ export default function ModelTester() {
       <div className="page-header">
         <div>
           <h2 className="page-title">{tr('模型测试')}</h2>
-          <p style={{ fontSize: 13, color: 'var(--color-text-muted)', margin: '4px 0 0' }}>
+          <p className="page-subtitle">
             支持流式输出、任务模式、自定义请求体和调试面板。
           </p>
         </div>
@@ -2929,7 +2929,7 @@ export default function ModelTester() {
                                   padding: '4px 8px',
                                   borderRadius: 999,
                                   border: '1px solid var(--color-border-light)',
-                                  background: 'var(--color-bg-subtle)',
+                                  background: 'var(--color-bg)',
                                   color: 'var(--color-text-secondary)',
                                   fontSize: 11,
                                   maxWidth: '100%',

@@ -1,3 +1,5 @@
+import { prepareUpdateCenterDatabaseAttempt } from './services/updateCenterDatabaseCompatibility.js';
+import { config } from './config.js';
 import {
   bootstrapRuntimeDatabaseSchema,
   type RuntimeSchemaDialect,
@@ -22,6 +24,7 @@ type EnsureRuntimeDatabaseReadyInput = {
 };
 
 export async function ensureRuntimeDatabaseReady(input: EnsureRuntimeDatabaseReadyInput): Promise<void> {
+  await prepareUpdateCenterDatabaseAttempt({ ...input, dataDir: config.dataDir });
   if (input.dialect === 'sqlite') {
     const runSqlite = input.runSqliteRuntimeMigrations || runSqliteRuntimeMigrations;
     await runSqlite();

@@ -1,7 +1,12 @@
 import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, type SiteAnnouncement, type LoginResult } from './base.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
-import { fetchJsonWithShieldCookieRetry, solveNewApiAcwScV2 } from './newApiShield.js';
+import {
+  fetchJsonWithShieldCookieRetry,
+  isAliyunEsaBrowserChallenge,
+  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
+  solveNewApiAcwScV2,
+} from './newApiShield.js';
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
@@ -457,6 +462,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private formatRequestErrorMessage(err: unknown): string | null {
+    if (err instanceof Error && isAliyunEsaBrowserChallenge(err.message)) {
+      return NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE;
+    }
     const raw = typeof (err as { message?: unknown })?.message === 'string'
       ? (err as { message: string }).message.trim()
       : '';
@@ -697,6 +705,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const parsed = this.parseJsonSafe<T>(text);
       if (parsed) return { data: parsed, cookieHeader };
 
+      if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
       if (!this.isShieldChallenge(res.headers.get('content-type') || '', text)) {
         return { data: null, cookieHeader };
       }
@@ -1074,7 +1083,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     }
 
-    if (firstFailureMessage && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
+    if (firstFailureMessage && firstFailureMessage !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
       return { success: false, message: firstFailureMessage };
     }
 

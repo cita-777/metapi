@@ -31,6 +31,9 @@
 </a><a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
 </a>
+<a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
+  <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
+</a>
 </p>
 
 <p align="center">
@@ -73,8 +76,8 @@
 **Metapi** 作为这些中转站之上的**元聚合层（Meta-Aggregation Layer）**，把多个站点统一到 **一个入口（可按项目配置多个下游 API Key）**——下游所有工具（Cursor、Claude Code、Codex、Open WebUI 等）即可无感接入全部模型。当前支持的上游范围已经不止传统聚合面板，还包括：
 
 - 聚合面板： [New API](https://github.com/QuantumNous/new-api)、[One API](https://github.com/songquanpeng/one-api)、[OneHub](https://github.com/MartialBE/one-hub)、[DoneHub](https://github.com/deanxv/done-hub)、[Veloera](https://github.com/Veloera/Veloera)、[AnyRouter](https://anyrouter.top)、[Sub2API](https://github.com/Wei-Shaw/sub2api)
-- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OrcaRouter](https://www.orcarouter.ai)
-- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OrcaRouter，无限星河
+- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OrcaRouter](https://www.orcarouter.ai)、[Cheaper Inference](https://cheaperinference.com)
+- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference
 - OAuth 连接：Codex、Claude、Gemini CLI、Antigravity
 
 详细接法见 [上游接入](./docs/upstream-integration.md) 与 [OAuth 管理](./docs/oauth.md)。
@@ -229,8 +232,9 @@
 | **AnyRouter** | `anyrouter` | 通用路由平台         |
 | **Sub2API**   | `sub2api`   | 订阅制中转平台       |
 | **OrcaRouter** | `orcarouter` | 官方 OpenAI 兼容网关 |
+| **Cheaper Inference** | `cheaperinference` | 官方 OpenAI 兼容网关 |
 
-各平台适配器覆盖模型枚举、代理接入等通用能力；余额查询和 Token 管理仅在上游提供相应接口的平台可用（OrcaRouter 目前不提供这两项能力）；登录、签到、用户信息等能力按平台而异。
+各平台适配器覆盖模型枚举、代理接入等通用能力；余额查询和 Token 管理仅在上游提供相应接口的平台可用（OrcaRouter、Cheaper Inference 目前不提供这两项能力）；登录、签到、用户信息等能力按平台而异。
 
 ### 👥 账号与 Token 管理
 
@@ -257,6 +261,8 @@
 - Cron 定时执行（默认每日 08:00）
 - 智能解析奖励金额，签到失败自动通知
 - 按账号启用/禁用控制
+- Sub2API 支持 GET-only 签到预设检测，也可手动选择预设。自动预设先查询状态，每次最多提交一次领取；人工预设不提交领取。ChatflowsAI 按北京时间中午 12:00 重置。
+- 余额类奖励会单独核对，未确认的奖励不计入余额收益。需要人工操作的账号会出现在每天最多一次的签到提醒中。
 - 完整签到日志与历史查询
 - 并发锁防止重复签到
 
@@ -306,7 +312,7 @@
 ### 📦 轻量部署
 
 - **单 Docker 容器**，默认本地数据目录部署，支持外接 MySQL / PostgreSQL 运行时数据库
-- Docker 镜像支持 `amd64`、`arm64` 和 `armv7l`（`linux/arm/v7`）服务端部署
+- Docker 镜像与服务器 Release Bundle 支持 `amd64`、`arm64` 两种架构
 - 数据完整导入导出，迁移无忧
 
 ---
@@ -318,6 +324,9 @@
 </a>
 <a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
+</a>
+<a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
+  <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
 </a>
 
 ### Docker Compose（推荐）
@@ -333,6 +342,7 @@ services:
       - "4000:4000"
     volumes:
       - ./data:/app/data
+      - ./runtime:/app/runtime
     environment:
       AUTH_TOKEN: ${AUTH_TOKEN:?AUTH_TOKEN is required}
       PROXY_TOKEN: ${PROXY_TOKEN:?PROXY_TOKEN is required}
@@ -340,6 +350,8 @@ services:
       BALANCE_REFRESH_CRON: "0 * * * *"
       PORT: ${PORT:-4000}
       DATA_DIR: /app/data
+      UPDATE_CENTER_RUNTIME_DIR: /app/runtime
+      UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
       TZ: ${TZ:-Asia/Shanghai}
     restart: unless-stopped
 EOF
@@ -361,7 +373,9 @@ docker run -d --name metapi \
   -e AUTH_TOKEN=your-admin-token \
   -e PROXY_TOKEN=your-proxy-sk-token \
   -e TZ=Asia/Shanghai \
+  -e UPDATE_CENTER_RUNTIME_PERSISTENT=true \
   -v ./data:/app/data \
+  -v ./runtime:/app/runtime \
   --restart unless-stopped \
   1467078763/metapi:latest
 ```
@@ -371,8 +385,8 @@ docker run -d --name metapi \
 启动后访问 `http://localhost:4000`，用 `AUTH_TOKEN` 登录即可。
 
 > [!NOTE]
-> Docker 镜像支持 `amd64`、`arm64` 和 `armv7l`（`linux/arm/v7`）服务端部署。
-> 当前 `armv7l` 支持范围仅限服务端 / Docker 运行，不包含桌面安装包。
+> Docker 镜像与服务器 Release Bundle 支持 `amd64`、`arm64` 服务端部署。
+> 设置页的更新中心依赖持久化 `/app/runtime` 卷，支持下载、原子切换和失败回滚。
 
 <!-- markdownlint-disable-next-line MD028 -->
 > [!IMPORTANT]

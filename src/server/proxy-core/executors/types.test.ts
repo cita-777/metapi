@@ -94,3 +94,10 @@ describe('getRuntimeResponseReader', () => {
     expect(Buffer.from(firstChunk?.value ?? []).toString('utf8')).toBe(payload);
   });
 });
+
+it('preserves stream-read failures for callers that require fallback', async () => {
+  const failure = new Error('body stream interrupted');
+  const response = { headers: new Headers(), text: async () => { throw failure; } } as unknown as Parameters<typeof readRuntimeResponseText>[0];
+  await expect(readRuntimeResponseText(response, { strict: true })).rejects.toBe(failure);
+  await expect(readRuntimeResponseText(response)).resolves.toBe('');
+});

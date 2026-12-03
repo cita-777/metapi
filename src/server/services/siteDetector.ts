@@ -14,7 +14,12 @@ export async function detectSite(url: string) {
       initializationPresetId: preset.id,
     };
   }
-  const adapter = await detectPlatform(detectionUrl);
-  if (!adapter) return null;
-  return { url: persistedUrl, platform: adapter.platformName };
+  const detected = await detectPlatform(detectionUrl);
+  if (!detected) return null;
+  const { adapter, primaryUrl } = detected;
+  return {
+    url: primaryUrl ?? persistedUrl,
+    platform: adapter.platformName,
+    ...(adapter.supportsCheckinPresets ? { supportsCheckinPresets: true } : {}),
+  };
 }

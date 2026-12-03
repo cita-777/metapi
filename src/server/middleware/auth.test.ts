@@ -36,8 +36,32 @@ describe('auth middleware IP helpers', () => {
     expect(isIpAllowed('8.8.8.8', ['8.8.0.0/16'])).toBe(true);
   });
 
+  it('accepts IPv6 CIDRs for a trusted proxy and its administrator client', () => {
+    const proxies = ['2001:db8:42::/64'];
+    const administrators = ['2001:db8:10::/64'];
+    const client = extractClientIp('2001:db8:42::5', '2001:db8:10::9', proxies);
+    expect(client).toBe('2001:db8:10::9');
+    expect(isIpAllowed(client, administrators)).toBe(true);
+    expect(isIpAllowed('2001:db8:11::9', administrators)).toBe(false);
+  });
+
+  it('checks canonical addresses and CIDR bounds within the same family', () => {
+    expect(isIpAllowed('2001:0db8::1', ['2001:db8::1'])).toBe(true);
+    expect(isIpAllowed('::1', ['::1/128'])).toBe(true);
+    expect(isIpAllowed('::1', ['127.0.0.1/32'])).toBe(true);
+    expect(isIpAllowed('192.0.2.1', ['::/0'])).toBe(false);
+    expect(isIpAllowed('2001:db8::1', ['0.0.0.0/0'])).toBe(false);
+    expect(isIpAllowed('2001:db8::1', ['2001:db8::/129'])).toBe(false);
+  });
+
   it('ignores malformed CIDR entries instead of matching unexpectedly', () => {
     expect(isIpAllowed('8.8.8.8', ['8.8.8.0/99'])).toBe(false);
     expect(isIpAllowed('8.8.8.8', ['not-an-ip/24'])).toBe(false);
   });
+});
+
+it('preserves IPv4 proxy forwarding when the exact trusted loopback is IPv6', () => {
+  const client = extractClientIp('127.0.0.1', '198.51.100.7', ['::1']);
+  expect(client).toBe('198.51.100.7');
+  expect(isIpAllowed(client, ['127.0.0.1'])).toBe(false);
 });

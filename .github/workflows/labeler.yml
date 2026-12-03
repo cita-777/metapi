@@ -1,8 +1,9 @@
 name: Label Pull Requests
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
 
 permissions:
   contents: read
@@ -11,21 +12,63 @@ permissions:
 jobs:
   apply-labels:
     name: Apply area and size labels
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Apply area labels
-        uses: actions/labeler@v7
+      - name: Resolve current pull request from CI
+        id: pull
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          script: |
+            core.setOutput('pr-number', '');
+            const run = context.payload.workflow_run;
+            if (run?.event !== 'pull_request' || !/^[a-f0-9]{40}$/i.test(run.head_sha || '')) return;
+            const { owner, repo } = context.repo;
+            const { data: repository } = await github.rest.repos.get({ owner, repo });
+            const associated = run.pull_requests?.length ? run.pull_requests : await github.paginate(
+              github.rest.repos.listPullRequestsAssociatedWithCommit,
+              { owner, repo, commit_sha: run.head_sha, per_page: 100 },
+            );
+            const numbers = [...new Set(associated.map((pull) => pull.number))]
+              .filter((number) => Number.isSafeInteger(number) && number > 0);
+            const matches = [];
+            for (const pull_number of numbers) {
+              let pull;
+              try {
+                ({ data: pull } = await github.rest.pulls.get({ owner, repo, pull_number }));
+              } catch (error) {
+                if (error.status === 404) continue;
+                throw error;
+              }
+              if (pull.state === 'open' && pull.head.sha === run.head_sha && pull.base.repo.id === repository.id) {
+                matches.push(pull.number);
+              }
+            }
+            if (matches.length !== 1) {
+              core.info(`Expected one current PR for this CI run; found ${matches.length}. No labels changed.`);
+              return;
+            }
+            core.setOutput('pr-number', String(matches[0]));
+
+      - name: Apply area labels
+        if: steps.pull.outputs.pr-number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+        with:
+          pr-number: ${{ steps.pull.outputs.pr-number }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           sync-labels: false
 
       - name: Apply size label
-        uses: actions/github-script@v9
+        if: steps.pull.outputs.pr-number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.pull.outputs.pr-number }}
         with:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const pull_number = context.payload.pull_request.number;
+            const pull_number = Number(process.env.PR_NUMBER);
+            if (!Number.isSafeInteger(pull_number) || pull_number <= 0) return;
             const sizeLabels = ['size: XS', 'size: S', 'size: M', 'size: L', 'size: XL', 'size: XXL'];
 
             const { data: pull } = await github.rest.pulls.get({
@@ -33,6 +76,7 @@ jobs:
               repo,
               pull_number,
             });
+            if (pull.state !== 'open' || pull.head.sha !== context.payload.workflow_run.head_sha) return;
 
             const totalChanges = pull.additions + pull.deletions;
             let nextSize = 'size: XXL';

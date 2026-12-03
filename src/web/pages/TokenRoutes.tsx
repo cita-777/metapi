@@ -1232,7 +1232,7 @@ export default function TokenRoutes() {
         </div>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button id="__sb_cancel" class="btn btn-ghost" style="padding:6px 16px">取消</button>
-          <button id="__sb_confirm" class="btn btn-warning" style="padding:6px 16px">确认屏蔽</button>
+          <button id="__sb_confirm" class="btn btn-ghost" style="padding:6px 16px">确认屏蔽</button>
         </div>
       `;
       overlay.appendChild(dialog);
@@ -1721,7 +1721,7 @@ export default function TokenRoutes() {
           <button className="btn btn-ghost" style={{ padding: '4px 12px', fontSize: 12 }} onClick={deselectAllRoutes}>{tr('取消全选')}</button>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
             <button
-              className="btn btn-warning"
+              className="btn btn-ghost"
               style={{ padding: '6px 16px', fontSize: 13 }}
               disabled={selectedRouteIds.size === 0 || batchUpdatingRoutes}
               onClick={() => handleBatchUpdateRoutes('disable')}

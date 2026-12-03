@@ -190,8 +190,8 @@ export default function AccountModelsModal({
                             e.stopPropagation();
                             void onRemoveManualModel(model.name);
                           }}
-                          className="btn btn-ghost btn-xs"
-                          style={{ fontSize: 10, padding: '2px 6px', color: 'var(--color-error)', flexShrink: 0 }}
+                          className="btn btn-ghost btn-compact"
+                          style={{ color: 'var(--color-danger)', flexShrink: 0 }}
                           title="删除手动添加的模型"
                         >
                           ✕ 删除
@@ -230,7 +230,7 @@ export default function AccountModelsModal({
               <button
                 disabled={!modelModal.manualModelsInput.trim() || modelModal.addingManualModels}
                 onClick={() => void onAddManualModels()}
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary btn-compact"
                 style={{ whiteSpace: 'nowrap' }}
               >
                 {modelModal.addingManualModels ? <span className="spinner spinner-sm" /> : '添加'}

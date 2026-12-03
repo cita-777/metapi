@@ -6,7 +6,9 @@ export const sites = sqliteTable('sites', {
   name: text('name').notNull(),
   url: text('url').notNull(),
   externalCheckinUrl: text('external_checkin_url'),
-  platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'veloera' | 'one-hub' | 'done-hub' | 'sub2api' | 'orcarouter' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
+  checkinPreset: text('checkin_preset').notNull().default('auto'),
+  checkinDetection: text('checkin_detection'), // Canonical detection result JSON; never upstream replies.
+  platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'veloera' | 'one-hub' | 'done-hub' | 'sub2api' | 'orcarouter' | 'cheaperinference' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
   proxyUrl: text('proxy_url'),
   useSystemProxy: integer('use_system_proxy', { mode: 'boolean' }).default(false),
   customHeaders: text('custom_headers'),
@@ -112,6 +114,9 @@ export const checkinLogs = sqliteTable('checkin_logs', {
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
   message: text('message'),
   reward: text('reward'),
+  presetId: text('preset_id'),
+  rewardKind: text('reward_kind', { enum: ['balance', 'points', 'welfare', 'expiring'] }),
+  verificationState: text('verification_state', { enum: ['verified', 'unverified', 'not_applicable'] }),
   createdAt: text('created_at').default(sql`(datetime('now'))`),
 }, (table) => ({
   accountCreatedIdx: index('checkin_logs_account_created_at_idx').on(table.accountId, table.createdAt),

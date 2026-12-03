@@ -49,6 +49,7 @@ const accountHealthRefreshPayloadSchema = z.object({
 }).passthrough();
 
 const accountLoginPayloadSchema = z.object({
+  accountId: z.number().int().positive().optional(),
   siteId: z.number().int().positive(),
   username: z.string(),
   password: z.string(),

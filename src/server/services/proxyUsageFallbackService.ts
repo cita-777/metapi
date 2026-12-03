@@ -1,6 +1,7 @@
 import { fetch } from 'undici';
 import { resolvePlatformUserId } from './accountExtraConfig.js';
 import {
+  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
   buildNewApiCookieCandidates,
   fetchJsonWithShieldCookieRetry,
 } from './platforms/newApiShield.js';
@@ -404,17 +405,16 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
     const shouldTryShieldCookie = platform === 'anyrouter' || token.includes('=');
     if (shouldTryShieldCookie) {
       for (const cookie of buildNewApiCookieCandidates(token)) {
-        const result = await fetchJsonWithShieldCookieRetry(url, {
-          method: 'GET',
-          headers: {
-            ...Object.fromEntries(
-              Object.entries(headers).filter(([key]) => key.toLowerCase() !== 'authorization'),
-            ),
-            Cookie: cookie,
-          },
-          signal: controller.signal,
-        });
-        if (result.data) return result.data;
+        try {
+          const result = await fetchJsonWithShieldCookieRetry(url, {
+            method: 'GET',
+            headers: { ...Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== 'authorization')), Cookie: cookie },
+            signal: controller.signal,
+          });
+          if (result.data) return result.data;
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
+        }
       }
     }
 

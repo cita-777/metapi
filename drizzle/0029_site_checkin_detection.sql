@@ -1,0 +1,1 @@
+ALTER TABLE `sites` ADD `checkin_detection` text;

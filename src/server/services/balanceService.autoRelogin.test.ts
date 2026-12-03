@@ -26,7 +26,7 @@ vi.mock('../db/index.js', () => {
   };
 
   const updateWhereChain = {
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
   };
 
   const updateSetChain = {
@@ -42,6 +42,7 @@ vi.mock('../db/index.js', () => {
   };
 
   return {
+    runtimeDbDialect: 'sqlite',
     db: {
       select: () => selectChain,
       update: () => ({
@@ -81,7 +82,8 @@ vi.mock('./accountHealthService.js', () => ({
   extractRuntimeHealth: (...args: unknown[]) => extractRuntimeHealthMock(...args),
 }));
 
-vi.mock('undici', () => ({
+vi.mock('undici', async (importOriginal) => ({
+  ...await importOriginal<typeof import('undici')>(),
   fetch: (...args: unknown[]) => undiciFetchMock(...args),
 }));
 
@@ -91,6 +93,7 @@ describe('balanceService auto relogin', () => {
     adapterMock.login.mockReset();
     selectAllMock.mockReset();
     selectGetMock.mockReset();
+    selectGetMock.mockImplementation(() => selectAllMock()?.[0]?.accounts);
     updateSetMock.mockReset();
     insertValuesMock.mockReset();
     reportTokenExpiredMock.mockReset();
@@ -386,6 +389,7 @@ describe('balanceService auto relogin', () => {
 
     undiciFetchMock.mockResolvedValueOnce({
       ok: true,
+      status: 200,
       json: async () => ({
         code: 0,
         message: 'success',
@@ -445,6 +449,7 @@ describe('balanceService auto relogin', () => {
     adapterMock.login.mockResolvedValue({ success: false });
     undiciFetchMock.mockResolvedValueOnce({
       ok: true,
+      status: 200,
       json: async () => ({
         code: 0,
         message: 'success',

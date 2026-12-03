@@ -1,6 +1,5 @@
 import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
-import { insertAndGetById } from "../../db/insertHelpers.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
 import { getAdapter } from "../../services/platforms/index.js";
@@ -15,11 +14,11 @@ import {
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
+  getPlatformUserIdFromExtraConfig,
   resolvePlatformUserId,
-  resolvePlatformUserIdFromLogin,
   type AccountCredentialMode,
 } from "../../services/accountExtraConfig.js";
-import { encryptAccountPassword } from "../../services/accountCredentialService.js";
+import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
 import { applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
 import { parseCheckinRewardAmount } from "../../services/checkinRewardParser.js";
@@ -54,6 +53,10 @@ import {
   runWithSiteApiEndpointPool,
 } from "../../services/siteApiEndpointService.js";
 import {
+  diagnoseAccountVerificationFailure,
+  type AccountVerificationFailureReason,
+} from "../../services/accountVerificationDiagnostics.js";
+import {
   buildBatchApiKeyConnectionName,
   parseBatchApiKeys,
 } from "../../services/apiKeyBatch.js";
@@ -82,12 +85,6 @@ type AccountCapabilities = {
   canRefreshBalance: boolean;
   proxyOnly: boolean;
 };
-
-type VerifyFailureReason =
-  | "needs-user-id"
-  | "invalid-user-id"
-  | "shield-blocked"
-  | null;
 
 const limitAccountLogin = createRateLimitGuard({
   bucket: "accounts-login",
@@ -221,56 +218,10 @@ function normalizeManagedTokenExpiresAt(input: unknown): number | undefined {
   return undefined;
 }
 
-async function getNextAccountSortOrder(): Promise<number> {
-  const rows = await db
-    .select({ sortOrder: schema.accounts.sortOrder })
-    .from(schema.accounts)
-    .all();
-  const max = rows.reduce(
-    (currentMax, row) => Math.max(currentMax, row.sortOrder || 0),
-    -1,
-  );
-  return max + 1;
-}
-
-type LoginFailureInfo = {
-  message: string;
-  shieldBlocked: boolean;
-};
 
 const ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS = 10_000;
 const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
-const ACCOUNT_VERIFY_DIAG_TIMEOUT_MS = 2_500;
 
-function normalizeLoginFailure(
-  message: string | null | undefined,
-): LoginFailureInfo {
-  const raw = (message || "").trim();
-  const lowered = raw.toLowerCase();
-  const looksLikeHtmlJsonParseError =
-    lowered.includes("unexpected token") &&
-    lowered.includes("not valid json") &&
-    (lowered.includes("<html") || lowered.includes("<script"));
-  const looksLikeShieldChallenge =
-    lowered.includes("acw_sc__v2") ||
-    lowered.includes("var arg1") ||
-    lowered.includes("captcha") ||
-    lowered.includes("challenge") ||
-    lowered.includes("cloudflare tunnel error");
-
-  if (looksLikeHtmlJsonParseError || looksLikeShieldChallenge) {
-    return {
-      shieldBlocked: true,
-      message:
-        "This site is shielded by anti-bot challenge. Account/password login is blocked. Create an API key on the target site and import that key.",
-    };
-  }
-
-  return {
-    shieldBlocked: false,
-    message: raw || "login failed",
-  };
-}
 
 function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
   return {
@@ -344,40 +295,6 @@ async function getModelsWithSiteApiEndpointPool(
       timeoutMessage,
     );
   });
-}
-
-function resolveUserIdFailureReason(
-  message: string,
-  hasProvidedUserId: boolean,
-): VerifyFailureReason {
-  const lowered = String(message || "")
-    .trim()
-    .toLowerCase();
-  if (!lowered) return null;
-
-  if (
-    lowered.includes("mismatch") ||
-    lowered.includes("not match") ||
-    lowered.includes("invalid user id") ||
-    lowered.includes("wrong user id")
-  ) {
-    return "invalid-user-id";
-  }
-
-  if (
-    lowered.includes("missing new-api-user") ||
-    lowered.includes("new-api-user required") ||
-    lowered.includes("requires user id") ||
-    lowered.includes("missing user id")
-  ) {
-    return "needs-user-id";
-  }
-
-  if (lowered.includes("new-api-user") || lowered.includes("user id")) {
-    return hasProvidedUserId ? "invalid-user-id" : "needs-user-id";
-  }
-
-  return null;
 }
 
 async function refreshRuntimeHealthForRow(
@@ -513,162 +430,12 @@ export async function accountsRoutes(app: FastifyInstance) {
           .send({ success: false, message: parsedBody.error });
       }
 
-      const { siteId, username, password } = parsedBody.data;
-
-      // Get site info
-      const site = await db
-        .select()
-        .from(schema.sites)
-        .where(eq(schema.sites.id, siteId))
-        .get();
-      if (!site) return { success: false, message: "site not found" };
-
-      // Get platform adapter
-      const adapter = getAdapter(site.platform);
-      if (!adapter)
-        return { success: false, message: `不支持的平台: ${site.platform}` };
-
-      // Login to the target site
-      const loginResult = await adapter.login(site.url, username, password);
-      if (!loginResult.success || !loginResult.accessToken) {
-        const normalizedFailure = normalizeLoginFailure(loginResult.message);
-        return {
-          success: false,
-          shieldBlocked: normalizedFailure.shieldBlocked,
-          message: normalizedFailure.message,
-        };
-      }
-
-      // The id reported by the site itself is authoritative; guessing from the
-      // username only works when it ends with the id (e.g. `linuxdo_80305`)
-      // and silently fails for addresses like `alice@example.com`.
-      const guessedPlatformUserId = resolvePlatformUserIdFromLogin(
-        loginResult.platformUserId,
-        username,
-      );
-
-      // Auto-fetch API token(s)
-      let apiToken: string | null = null;
-      let apiTokens: Array<{
-        name?: string | null;
-        key?: string | null;
-        enabled?: boolean | null;
-      }> = [];
       try {
-        apiToken = await adapter.getApiToken(
-          site.url,
-          loginResult.accessToken,
-          guessedPlatformUserId,
-        );
-      } catch {}
-      try {
-        apiTokens = await adapter.getApiTokens(
-          site.url,
-          loginResult.accessToken,
-          guessedPlatformUserId,
-        );
-      } catch {}
-
-      const preferredApiToken =
-        apiTokens.find((token) => token.enabled !== false && token.key)?.key ||
-        apiToken ||
-        null;
-      const existing = await db
-        .select()
-        .from(schema.accounts)
-        .where(
-          and(
-            eq(schema.accounts.siteId, siteId),
-            eq(schema.accounts.username, username),
-          ),
-        )
-        .get();
-
-      const extraConfigPatch: Record<string, unknown> = {
-        credentialMode: "session",
-        autoRelogin: {
-          username,
-          passwordCipher: encryptAccountPassword(password),
-          updatedAt: new Date().toISOString(),
-        },
-      };
-      if (guessedPlatformUserId) {
-        extraConfigPatch.platformUserId = guessedPlatformUserId;
+        return await loginAndPersistAccount(parsedBody.data);
+      } catch (error) {
+        if (error instanceof AccountLoginError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+        throw error;
       }
-      const extraConfig = mergeAccountExtraConfig(
-        existing?.extraConfig,
-        extraConfigPatch,
-      );
-
-      // Create or update account
-      let accountId = existing?.id;
-      if (existing) {
-        await db
-          .update(schema.accounts)
-          .set({
-            accessToken: loginResult.accessToken,
-            apiToken: preferredApiToken || undefined,
-            checkinEnabled: true,
-            status: "active",
-            extraConfig,
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(schema.accounts.id, existing.id))
-          .run();
-      } else {
-        const created = await insertAndGetById<
-          typeof schema.accounts.$inferSelect
-        >({
-          table: schema.accounts,
-          idColumn: schema.accounts.id,
-          values: {
-            siteId,
-            username,
-            accessToken: loginResult.accessToken,
-            apiToken: preferredApiToken || undefined,
-            checkinEnabled: true,
-            extraConfig,
-            isPinned: false,
-            sortOrder: await getNextAccountSortOrder(),
-          },
-          insertErrorMessage: "account create failed",
-          loadErrorMessage: "account create failed",
-        });
-        accountId = created.id;
-      }
-
-      const result = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.id, accountId!))
-        .get();
-      if (!result) {
-        return { success: false, message: "account create failed" };
-      }
-
-      await convergeAccountMutation({
-        accountId: result.id,
-        preferredApiToken,
-        defaultTokenSource: "sync",
-        upstreamTokens: apiTokens,
-        refreshBalance: true,
-        refreshModels: true,
-        rebuildRoutes: true,
-        continueOnError: true,
-      });
-
-      const account = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.id, result.id))
-        .get();
-      return {
-        success: true,
-        account,
-        apiTokenFound: !!preferredApiToken,
-        tokenCount: apiTokens.length,
-        reusedAccount: !!existing,
-      };
     },
   );
 
@@ -720,116 +487,32 @@ export async function accountsRoutes(app: FastifyInstance) {
         normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter";
       const diagnoseVerificationFailure = async (
         options: { useApiEndpointPool?: boolean } = {},
-      ): Promise<VerifyFailureReason> => {
-        const parseFailureReason = (
-          bodyText: string,
-          contentType: string,
-        ): VerifyFailureReason => {
-          const text = bodyText || "";
-          const ct = (contentType || "").toLowerCase();
-          if (
-            !skipRawShieldDetection &&
-            ct.includes("text/html") &&
-            /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)
-          ) {
-            return "shield-blocked";
-          }
-
-          try {
-            const body = JSON.parse(text) as any;
-            const message =
-              typeof body?.message === "string" ? body.message : "";
-            const userIdReason = resolveUserIdFailureReason(
-              message,
-              hasProvidedUserId,
-            );
-            if (userIdReason) return userIdReason;
-            if (
-              !skipRawShieldDetection &&
-              /shield|challenge|captcha|acw_sc__v2|arg1/i.test(message)
-            ) {
-              return "shield-blocked";
-            }
-          } catch {}
-
-          return null;
-        };
-
+      ): Promise<AccountVerificationFailureReason> => {
+        let diagnosticBaseUrl: string;
         try {
-          const { fetch } = await import("undici");
-          const candidates = new Set<string>();
-          const raw = accessToken.startsWith("Bearer ")
-            ? accessToken.slice(7).trim()
-            : accessToken;
-          if (raw) {
-            if (raw.includes("=")) candidates.add(raw);
-            candidates.add(`session=${raw}`);
-            candidates.add(`token=${raw}`);
-          }
+          diagnosticBaseUrl = options.useApiEndpointPool
+            ? await requireSiteApiBaseUrl(site)
+            : site.url;
+        } catch {
+          // Endpoint selection failures were historically best-effort
+          // diagnostics; retain the generic verification response.
+          return null;
+        }
 
-          const diagnosticUserId = hasProvidedUserId
-            ? String(parsedPlatformUserId)
-            : "0";
-          const headerVariants: Record<string, string>[] = [
-            {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-              "New-Api-User": diagnosticUserId,
-            },
-          ];
-
-          for (const cookie of candidates) {
-            headerVariants.push({
-              Cookie: cookie,
-              "Content-Type": "application/json",
-              "X-Requested-With": "XMLHttpRequest",
-              ...(hasProvidedUserId
-                ? { "New-Api-User": diagnosticUserId }
-                : {}),
-            });
-          }
-
-          const tryBaseUrl = async (
-            baseUrl: string,
-          ): Promise<VerifyFailureReason> => {
-            let sawNetworkError = false;
-            let sawResponse = false;
-            for (const headers of headerVariants) {
-              try {
-                const testRes = await fetch(
-                  `${baseUrl.replace(/\/+$/, "")}/api/user/self`,
-                  withSiteRecordProxyRequestInit(site, {
-                    headers,
-                    signal: AbortSignal.timeout(ACCOUNT_VERIFY_DIAG_TIMEOUT_MS),
-                  }),
-                );
-                sawResponse = true;
-                const bodyText = await testRes.text();
-                const contentType = testRes.headers.get("content-type") || "";
-                const reason = parseFailureReason(bodyText, contentType);
-                if (reason) return reason;
-              } catch {
-                sawNetworkError = true;
-              }
-            }
-            if (sawNetworkError && !sawResponse) {
-              throw new Error(`diagnostic request timed out for ${baseUrl}`);
-            }
-            return null;
-          };
-
-          if (options.useApiEndpointPool) {
-            const diagnosticBaseUrl = await requireSiteApiBaseUrl(site);
-            return await tryBaseUrl(diagnosticBaseUrl);
-          }
-
-          return await tryBaseUrl(site.url);
-        } catch {}
-
-        return null;
+        const diagnostic = await diagnoseAccountVerificationFailure({
+          baseUrl: diagnosticBaseUrl,
+          accessToken,
+          platformUserId: parsedPlatformUserId,
+          skipRawShieldDetection,
+          requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, {
+            headers,
+            signal,
+          }),
+        });
+        return diagnostic.reason;
       };
       const buildVerificationFailureResponse = (
-        failureReason: VerifyFailureReason,
+        failureReason: AccountVerificationFailureReason,
       ) => {
         if (failureReason === "needs-user-id") {
           return {
@@ -964,123 +647,9 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       // Try to explain unknown failures: missing user id vs anti-bot challenge page.
-      const detectVerifyFailureReason =
-        async (): Promise<VerifyFailureReason> => {
-          const parseFailureReason = (
-            bodyText: string,
-            contentType: string,
-          ): VerifyFailureReason => {
-            const text = bodyText || "";
-            const ct = (contentType || "").toLowerCase();
-            if (
-              !skipRawShieldDetection &&
-              ct.includes("text/html") &&
-              /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)
-            ) {
-              return "shield-blocked";
-            }
-
-            try {
-              const body = JSON.parse(text) as any;
-              const message =
-                typeof body?.message === "string" ? body.message : "";
-              const userIdReason = resolveUserIdFailureReason(
-                message,
-                hasProvidedUserId,
-              );
-              if (userIdReason) return userIdReason;
-              if (
-                !skipRawShieldDetection &&
-                /shield|challenge|captcha|acw_sc__v2|arg1/i.test(message)
-              ) {
-                return "shield-blocked";
-              }
-            } catch {}
-
-            return null;
-          };
-
-          try {
-            const { fetch } = await import("undici");
-            const candidates = new Set<string>();
-            const raw = accessToken.startsWith("Bearer ")
-              ? accessToken.slice(7).trim()
-              : accessToken;
-            if (raw) {
-              if (raw.includes("=")) candidates.add(raw);
-              candidates.add(`session=${raw}`);
-              candidates.add(`token=${raw}`);
-            }
-
-            const diagnosticUserId = hasProvidedUserId
-              ? String(parsedPlatformUserId)
-              : "0";
-            const headerVariants: Record<string, string>[] = [
-              {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json",
-                "New-Api-User": diagnosticUserId,
-              },
-            ];
-
-            for (const cookie of candidates) {
-              headerVariants.push({
-                Cookie: cookie,
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-                ...(hasProvidedUserId
-                  ? { "New-Api-User": diagnosticUserId }
-                  : {}),
-              });
-            }
-
-            for (const headers of headerVariants) {
-              try {
-                const testRes = await fetch(
-                  `${site.url}/api/user/self`,
-                  withSiteRecordProxyRequestInit(site, {
-                    headers,
-                    signal: AbortSignal.timeout(ACCOUNT_VERIFY_DIAG_TIMEOUT_MS),
-                  }),
-                );
-                const bodyText = await testRes.text();
-                const contentType = testRes.headers.get("content-type") || "";
-                const reason = parseFailureReason(bodyText, contentType);
-                if (reason) return reason;
-              } catch {}
-            }
-          } catch {}
-
-          return null;
-        };
-
-      const failureReason = await detectVerifyFailureReason();
-      if (failureReason === "needs-user-id") {
-        return {
-          success: false,
-          needsUserId: true,
-          message:
-            "This site requires a user ID. Please fill in your site user ID.",
-        };
-      }
-
-      if (failureReason === "invalid-user-id") {
-        return {
-          success: false,
-          invalidUserId: true,
-          message:
-            "The provided user ID does not match this token. Please check your site user ID.",
-        };
-      }
-
-      if (failureReason === "shield-blocked") {
-        return {
-          success: false,
-          shieldBlocked: true,
-          message:
-            "This site is shielded by anti-bot challenge. Create an API key on the target site and import that key.",
-        };
-      }
+      const failureReason = await diagnoseVerificationFailure();
+      const failureResponse = buildVerificationFailureResponse(failureReason);
+      if (failureResponse) return failureResponse;
 
       return {
         success: false,

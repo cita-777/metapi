@@ -72,24 +72,42 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('orcarouter')?.platformName).toBe('orcarouter');
   });
 
+  it('supports the dedicated cheaperinference adapter', () => {
+    expect(getAdapter('cheaperinference')?.platformName).toBe('cheaperinference');
+  });
+
   it('detects anyrouter URL before generic new-api adapter', async () => {
-    const adapter = await detectPlatform('https://anyrouter.top');
-    expect(adapter?.platformName).toBe('anyrouter');
+    const result = await detectPlatform('https://anyrouter.top');
+    expect(result?.adapter.platformName).toBe('anyrouter');
   });
 
   it('detects done-hub URL before generic adapters', async () => {
-    const adapter = await detectPlatform('https://demo.donehub.example');
-    expect(adapter?.platformName).toBe('done-hub');
+    const result = await detectPlatform('https://demo.donehub.example');
+    expect(result?.adapter.platformName).toBe('done-hub');
   });
 
   it('detects orcarouter URL via the dedicated adapter', async () => {
-    const adapter = await detectPlatform('https://api.orcarouter.ai');
-    expect(adapter?.platformName).toBe('orcarouter');
+    const result = await detectPlatform('https://api.orcarouter.ai');
+    expect(result?.adapter.platformName).toBe('orcarouter');
   });
 
   it('does not detect OrcaRouter from an unrelated URL component', async () => {
-    const adapter = await detectPlatform('https://evil.example.com/orcarouter');
-    expect(adapter?.platformName).not.toBe('orcarouter');
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/orcarouter`);
+      expect(result?.adapter.platformName).not.toBe('orcarouter');
+    });
+  });
+
+  it('detects cheaperinference URL via the dedicated adapter', async () => {
+    const adapter = await detectPlatform('https://api.cheaperinference.com');
+    expect(adapter?.adapter.platformName).toBe('cheaperinference');
+  });
+
+  it('does not detect Cheaper Inference from an unrelated URL component', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/cheaperinference`);
+      expect(result?.adapter.platformName).not.toBe('cheaperinference');
+    });
   });
 
   it('detects official openai/claude/gemini upstream URLs', async () => {
@@ -97,9 +115,9 @@ describe('getAdapter platform aliases', () => {
     const claude = await detectPlatform('https://api.anthropic.com');
     const gemini = await detectPlatform('https://generativelanguage.googleapis.com');
 
-    expect(openai?.platformName).toBe('openai');
-    expect(claude?.platformName).toBe('claude');
-    expect(gemini?.platformName).toBe('gemini');
+    expect(openai?.adapter.platformName).toBe('openai');
+    expect(claude?.adapter.platformName).toBe('claude');
+    expect(gemini?.adapter.platformName).toBe('gemini');
   });
 
   it('detects one-hub by title under custom domain before generic new-api', async () => {
@@ -119,8 +137,8 @@ describe('getAdapter platform aliases', () => {
       }
       res.writeHead(404).end();
     }, async (baseUrl) => {
-      const adapter = await detectPlatform(baseUrl);
-      expect(adapter?.platformName).toBe('one-hub');
+      const result = await detectPlatform(baseUrl);
+      expect(result?.adapter.platformName).toBe('one-hub');
     });
   });
 
@@ -133,8 +151,8 @@ describe('getAdapter platform aliases', () => {
       }
       res.writeHead(404).end();
     }, async (baseUrl) => {
-      const adapter = await detectPlatform(baseUrl);
-      expect(adapter?.platformName).toBe('done-hub');
+      const result = await detectPlatform(baseUrl);
+      expect(result?.adapter.platformName).toBe('done-hub');
     });
   });
 
@@ -155,8 +173,8 @@ describe('getAdapter platform aliases', () => {
       }
       res.writeHead(404).end();
     }, async (baseUrl) => {
-      const adapter = await detectPlatform(baseUrl);
-      expect(adapter?.platformName).toBe('veloera');
+      const result = await detectPlatform(baseUrl);
+      expect(result?.adapter.platformName).toBe('veloera');
     });
   });
 
@@ -169,8 +187,8 @@ describe('getAdapter platform aliases', () => {
       }
       res.writeHead(404).end();
     }, async (baseUrl) => {
-      const adapter = await detectPlatform(baseUrl);
-      expect(adapter?.platformName).toBe('new-api');
+      const result = await detectPlatform(baseUrl);
+      expect(result?.adapter.platformName).toBe('new-api');
     });
   });
 });

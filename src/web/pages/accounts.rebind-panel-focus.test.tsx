@@ -3,6 +3,7 @@ import { act, create, type ReactTestInstance } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
+import CenteredModal from '../components/CenteredModal.js';
 import { installAccountsSnapshotCompat } from './testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const { apiMock } = vi.hoisted(() => ({
     getAccounts: vi.fn(),
     getAccountsSnapshot: vi.fn(),
     getSites: vi.fn(),
+    loginAccount: vi.fn(),
   },
 }));
 
@@ -97,4 +99,31 @@ describe('Accounts rebind modal', () => {
       root?.unmount();
     }
   });
+  it('masks rebind passwords and ignores completion from a closed account panel', async () => {
+    const site = { id: 10, name: 'Local fixture', platform: 'sub2api', status: 'active', url: 'https://example.test' };
+    apiMock.getAccounts.mockResolvedValue([1, 2].map((id) => ({ id, siteId: 10, username: `user${id}@example.test`, site, accessToken: 'local-fixture', status: 'expired', balance: 0, runtimeHealth: { state: 'unhealthy' } })));
+    apiMock.getSites.mockResolvedValue([site]);
+    let finish!: (value: unknown) => void;
+    apiMock.loginAccount.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = create(<MemoryRouter><ToastProvider><Accounts /></ToastProvider></MemoryRouter>); });
+      const rebindButtons = () => root.root.findAll((node) => node.type === 'button' && collectText(node).trim() === '重新绑定');
+      await act(async () => { rebindButtons()[0].props.onClick(); });
+      const password = root.root.findByProps({ placeholder: '登录密码' });
+      expect(password.props.type).toBe('password');
+      await act(async () => { password.props.onChange({ target: { value: 'local-test-password' } }); });
+      const submit = root.root.findAllByType('button').find((node) => collectText(node).includes('登录并重新绑定'));
+      expect(submit).toBeDefined();
+      await act(async () => { submit!.props.onClick(); });
+      expect(apiMock.loginAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: 1 }));
+      expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => node.props.disabled)).toBe(true);
+      await act(async () => { root.root.findAllByType(CenteredModal).find((node) => node.props.open && node.props.onClose)!.props.onClose(); });
+      await act(async () => { rebindButtons()[1].props.onClick(); });
+      await act(async () => { finish({ success: true, account: { id: 1 } }); });
+      expect(root.root.findByProps({ placeholder: '站点登录邮箱' }).props.value).toBe('user2@example.test');
+      expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => !node.props.disabled)).toBe(true);
+    } finally { root?.unmount(); }
+  });
+
 });

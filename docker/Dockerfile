@@ -1,12 +1,24 @@
-# Keep the Docker base on Node 22 because the official Node 24/25 slim images
-# no longer publish linux/arm/v7 manifests, which breaks our armv7 Docker jobs.
-FROM node:22-bookworm-slim AS builder
+FROM node:25-bookworm-slim AS builder
 
 WORKDIR /app
 
+ARG TARGETARCH
+
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 make g++ \
+  && apt-get install -y --no-install-recommends python3 make g++ ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
+
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) digest=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 ;; \
+      arm64) digest=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl --fail --silent --show-error --location --retry 3 \
+      "https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-${TARGETARCH}" \
+      --output /tmp/cosign; \
+    echo "$digest  /tmp/cosign" | sha256sum --check -; \
+    chmod 0755 /tmp/cosign
 
 ENV PYTHON=/usr/bin/python3
 
@@ -16,47 +28,57 @@ RUN npm rebuild esbuild sharp better-sqlite3 --no-audit --no-fund
 
 COPY . .
 RUN npm run build:web && npm run build:server
-RUN npm prune --omit=dev --no-audit --no-fund
 
-FROM node:22-bookworm-slim
+# Bundle the server entrypoints while keeping runtime packages (including
+# better-sqlite3) external so their native ABI remains target-specific.
+RUN node_modules/.bin/esbuild dist/server/index.js \
+  --bundle --platform=node --format=esm --target=node25 --packages=external \
+  --outfile=dist/server/index.js.tmp \
+  && mv dist/server/index.js.tmp dist/server/index.js \
+  && node_modules/.bin/esbuild dist/server/db/migrate.js \
+  --bundle --platform=node --format=esm --target=node25 --packages=external \
+  --outfile=dist/server/db/migrate.js.tmp \
+  && mv dist/server/db/migrate.js.tmp dist/server/db/migrate.js
+
+# Keep an immutable bootstrap bundle in the image.  All user-triggered
+# versions are written to the persistent runtime volume instead.
+RUN mkdir -p /tmp/metapi-bootstrap \
+  && cp -a dist drizzle package.json /tmp/metapi-bootstrap/ \
+  && mkdir -p /tmp/metapi-bootstrap/scripts/runtime \
+  && cp scripts/runtime/*.mjs /tmp/metapi-bootstrap/scripts/runtime/ \
+  && npm prune --omit=dev --no-audit --no-fund \
+  && npm rebuild better-sqlite3 --no-audit --no-fund \
+  && rm -rf node_modules/@resvg/resvg-js-linux-*-musl \
+  && find node_modules -type f -name 'test_extension.node' -delete \
+  && cp -a node_modules /tmp/metapi-bootstrap/node_modules \
+  && find /tmp/metapi-bootstrap -type l -delete \
+  && case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
+  && TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
+
+FROM node:25-bookworm-slim
 
 WORKDIR /app
 
-ARG TARGETARCH
-ARG TARGETVARIANT
-ARG KUBECTL_VERSION=v1.31.8
-ARG HELM_VERSION=v3.18.6
-
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl tar gzip \
-  && case "$TARGETARCH" in \
-    amd64|arm64) export ARCH="$TARGETARCH" ;; \
-    arm) \
-      if [ "${TARGETVARIANT:-}" = "v7" ]; then \
-        export ARCH="arm"; \
-      else \
-        echo "Unsupported TARGETARCH/TARGETVARIANT: $TARGETARCH/${TARGETVARIANT:-}" >&2; exit 1; \
-      fi ;; \
-    *) echo "Unsupported TARGETARCH/TARGETVARIANT: $TARGETARCH/${TARGETVARIANT:-}" >&2; exit 1 ;; \
-  esac \
-  && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" \
-  && chmod +x /usr/local/bin/kubectl \
-  && curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" -o /tmp/helm.tgz \
-  && tar -xzf /tmp/helm.tgz -C /tmp \
-  && mv "/tmp/linux-${ARCH}/helm" /usr/local/bin/helm \
-  && chmod +x /usr/local/bin/helm \
-  && rm -rf /tmp/helm.tgz "/tmp/linux-${ARCH}" /var/lib/apt/lists/*
-
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/drizzle ./drizzle
-
-RUN mkdir -p /app/data
-
-EXPOSE 4000
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production
 ENV DATA_DIR=/app/data
+ENV UPDATE_CENTER_RUNTIME_DIR=/app/runtime
+ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 
-CMD ["sh", "-c", "node dist/server/db/migrate.js && node dist/server/index.js"]
+COPY --from=builder /tmp/cosign /usr/local/bin/cosign
+COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
+COPY scripts/runtime/*.mjs ./
+
+RUN mkdir -p /app/data /app/runtime \
+  && chown -R 1000:1000 /app/data /app/runtime
+
+VOLUME ["/app/data", "/app/runtime"]
+
+USER 1000:1000
+
+EXPOSE 4000
+
+CMD ["node", "/app/docker-runner.mjs"]

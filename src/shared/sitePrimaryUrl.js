@@ -1,11 +1,10 @@
+import { stripTrailingSlashes } from './urlNormalization.js';
+
 function normalizePathname(pathname) {
   let normalized = typeof pathname === 'string' ? pathname.trim() : '';
   if (!normalized || normalized === '/') return '/';
   if (!normalized.startsWith('/')) normalized = `/${normalized}`;
-  while (normalized.length > 1 && normalized.endsWith('/')) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
+  return stripTrailingSlashes(normalized) || '/';
 }
 
 function parseUrlCandidate(url) {
@@ -43,10 +42,11 @@ const SEMANTIC_PRIMARY_SITE_PATHS = new Set([
   '/v1beta/openai',
 ]);
 
-export function analyzePrimarySiteUrl(url) {
+/** Normalize a main site URL, preserving its path when used by a named check-in preset. */
+export function analyzePrimarySiteUrl(url, { preservePath = false } = {}) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) {
-    const trimmed = typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
+    const trimmed = typeof url === 'string' ? stripTrailingSlashes(url.trim()) : '';
     return {
       canonicalUrl: trimmed,
       persistedUrl: trimmed,
@@ -80,7 +80,7 @@ export function analyzePrimarySiteUrl(url) {
     };
   }
 
-  if (AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath)) {
+  if (AUTO_STRIP_PRIMARY_SITE_PATHS.has(matchedPath) && (!preservePath || (matchedPath !== '/v1' && matchedPath !== '/v1beta'))) {
     return {
       canonicalUrl,
       persistedUrl: parsed.origin,

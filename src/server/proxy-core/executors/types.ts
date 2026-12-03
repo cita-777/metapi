@@ -168,20 +168,22 @@ function decodeRuntimeResponseStream(
 
 export async function readRuntimeResponseText(
   response: RuntimeResponse,
+  options: { strict?: boolean } = {},
 ): Promise<string> {
   const contentEncoding = typeof response.headers?.get === 'function'
     ? response.headers.get('content-encoding')
     : null;
   if (!hasZstdContentEncoding(contentEncoding)) {
     return typeof response.text === 'function'
-      ? response.text().catch(() => '')
+      ? response.text().catch((error) => { if (options.strict) throw error; return ''; })
       : '';
   }
 
   const rawBuffer = Buffer.from(await response.arrayBuffer());
   try {
     return decodeRuntimeResponseBuffer(rawBuffer, contentEncoding).toString('utf8');
-  } catch {
+  } catch (error) {
+    if (options.strict && looksLikeZstdFrame(rawBuffer)) throw error;
     return looksLikeZstdFrame(rawBuffer) ? '' : rawBuffer.toString('utf8');
   }
 }
