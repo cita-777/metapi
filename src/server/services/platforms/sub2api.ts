@@ -454,16 +454,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const normalizedBase = normalizeBaseUrl(baseUrl);
     if (!normalizedBase) return [];
     if (/\/models$/i.test(normalizedBase)) return [normalizedBase];
-    if (/\/(?:antigravity\/)?v\d+(?:\.\d+)?(?:beta)?$/i.test(normalizedBase)) {
-      return [`${normalizedBase}/models`];
-    }
     if (/\/antigravity$/i.test(normalizedBase)) {
       return [
         `${normalizedBase}/v1/models`,
         `${normalizedBase}/v1beta/models`,
       ];
     }
+    // A version suffix can be an API root or part of the deployment path.
+    const isVersioned = /\/(?:antigravity\/)?v\d+(?:\.\d+)?(?:beta)?$/i.test(normalizedBase);
     return [
+      ...(isVersioned ? [`${normalizedBase}/models`] : []),
       `${normalizedBase}/v1/models`,
       `${normalizedBase}/api/v1/models`,
       `${normalizedBase}/v1beta/models`,
@@ -772,17 +772,22 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     contextSourceScope?: string,
   ): Promise<string[]> {
     const normalizedBase = normalizeBaseUrl(baseUrl);
-    const managementBase = this.resolveManagementBaseUrl(normalizedBase);
     const directModels = await this.fetchModelsByToken(normalizedBase, apiToken, contextSourceScope);
     if (directModels.length > 0) return directModels;
 
-    // Session JWT cannot access /v1/models directly; discover a user key first.
-    const discoveredApiToken = await this.getApiToken(managementBase, apiToken);
-    if (!discoveredApiToken) return [];
-    if (this.normalizeTokenKeyForCompare(discoveredApiToken) === this.normalizeTokenKeyForCompare(apiToken)) {
-      return [];
+    // Discover a user key without discarding a possible deployment prefix.
+    const managementBases = new Set([normalizedBase, this.resolveManagementBaseUrl(normalizedBase)]);
+    const triedTokens = new Set([this.normalizeTokenKeyForCompare(apiToken)]);
+    for (const managementBase of managementBases) {
+      const discoveredApiToken = await this.getApiToken(managementBase, apiToken);
+      if (!discoveredApiToken) continue;
+      const tokenKey = this.normalizeTokenKeyForCompare(discoveredApiToken);
+      if (triedTokens.has(tokenKey)) continue;
+      triedTokens.add(tokenKey);
+      const models = await this.fetchModelsByToken(normalizedBase, discoveredApiToken, contextSourceScope);
+      if (models.length > 0) return models;
     }
-    return this.fetchModelsByToken(normalizedBase, discoveredApiToken, contextSourceScope);
+    return [];
   }
 
   override async getSiteAnnouncements(baseUrl: string, accessToken: string): Promise<SiteAnnouncement[]> {
