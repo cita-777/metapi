@@ -75,8 +75,10 @@ describe('updateCenterRuntimeStateService', () => {
   it('rejects pointers that traverse a symlinked release directory', async () => {
     const root = await tempRoot();
     await mkdir(join(root, 'releases'), { recursive: true });
-    await symlink('/tmp', join(root, 'releases', 'escape'));
-    await symlink('releases/escape', join(root, 'current'));
+    const outside = await tempRoot();
+    await writeFile(join(outside, 'release.json'), JSON.stringify({ version: '1.2.3' }));
+    await symlink(outside, join(root, 'releases', '1.2.3'));
+    await symlink('releases/1.2.3', join(root, 'current'));
     expect(readUpdateCenterPointer(root, 'current')).toBeNull();
   });
 

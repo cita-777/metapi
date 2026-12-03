@@ -26,7 +26,9 @@ const mocks = vi.hoisted(() => {
     refreshStatus: vi.fn(),
     sendNotification: vi.fn(),
     patchRuntime: vi.fn(),
+    eventGet: vi.fn(),
     db: {
+      select: vi.fn(),
       insert: vi.fn(() => ({
         values: vi.fn(() => ({
           run: vi.fn(async () => undefined),
@@ -81,6 +83,8 @@ describe('updateCenterPollingService', () => {
   beforeEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    mocks.eventGet.mockResolvedValue(undefined);
+    mocks.db.select.mockReturnValue({ from: () => ({ where: () => ({ get: mocks.eventGet }) }) });
     mocks.loadConfig.mockResolvedValue({ enabled: false, channel: 'stable', autoCheck: false });
     mocks.patchRuntime.mockImplementation(async (patch: Record<string, unknown>) => ({ ...mocks.runtime, ...patch }));
     mocks.refreshStatus.mockResolvedValue(statusResult());
@@ -184,12 +188,40 @@ describe('updateCenterPollingService', () => {
     const first = __runUpdateCenterSyncForTests();
     const second = __runUpdateCenterSyncForTests();
     await Promise.resolve();
-    expect(mocks.refreshStatus).toHaveBeenCalledTimes(1);
-    releaseGate();
-    await Promise.all([first, second]);
+    try { expect(mocks.refreshStatus).toHaveBeenCalledTimes(1); } finally {
+      releaseGate();
+      await Promise.all([first, second]);
+    }
   });
 
   it('clamps very short polling intervals to a safe minimum', () => {
     expect(startUpdateCenterPolling(1).intervalMs).toBe(10_000);
   });
+  it.each([[2_147_483_648, 2_147_483_647], [NaN, 900_000], [Infinity, 900_000]])('bounds timer %s', (input, expected) => {
+    expect(startUpdateCenterPolling(input).intervalMs).toBe(expected);
+  });
+  it('does not repeat an event after the runtime marker write failed', async () => {
+    mocks.loadConfig.mockResolvedValue({ enabled: true, channel: 'stable', autoCheck: true });
+    mocks.patchRuntime.mockRejectedValueOnce(new Error('write failed'));
+    mocks.eventGet.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: 1 });
+    await __runUpdateCenterSyncForTests();
+    await __runUpdateCenterSyncForTests();
+    expect(mocks.db.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(2);
+  });
+
+  it('persists external delivery failures and retries only failed channels without another event', async () => {
+    mocks.loadConfig.mockResolvedValue({ enabled: true, channel: 'stable', autoCheck: true });
+    mocks.sendNotification.mockResolvedValueOnce({ failed: 1, failedChannels: ['smtp'] }).mockResolvedValueOnce({ failed: 0, failedChannels: [] });
+    await __runUpdateCenterSyncForTests();
+    expect(mocks.patchRuntime).toHaveBeenCalledWith({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: ['smtp'] } });
+    mocks.refreshStatus.mockResolvedValue({ ...statusResult(), previousRuntime: { ...mocks.runtime,
+      pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: ['smtp'] } } });
+    mocks.eventGet.mockResolvedValue({ id: 1 });
+    await __runUpdateCenterSyncForTests();
+    expect(mocks.db.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.sendNotification).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 'info', { bypassThrottle: true, channels: ['smtp'] });
+    expect(mocks.patchRuntime).toHaveBeenLastCalledWith(expect.objectContaining({ pendingNotification: null, lastNotifiedCandidateKey: candidate.candidateKey }));
+  });
+
 });

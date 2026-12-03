@@ -82,7 +82,7 @@ Runner 以 UID/GID `1000:1000` 运行，是容器 PID 1，使用 `UPDATE_CENTER_
 ├── previous -> releases/<full-version>
 ├── pending.json
 ├── database-state.json
-├── state.json
+├── state.json（含终止失败 startupBlocked）
 ├── .persistent
 └── .update.lock
 ```
@@ -213,7 +213,7 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
 | --- | --- | --- |
 | 非 Linux、非 `amd64`/`arm64`、Node 非 25 | capability `supported=false`，不下载 | `UNSUPPORTED_PLATFORM`、`UNSUPPORTED_ARCHITECTURE`、`NODE_VERSION_MISMATCH`；API `409` |
 | runtime 未持久化、不可写或布局含危险链接 | 不创建更新事务、不改指针 | `RUNTIME_NOT_PERSISTENT`、`RUNTIME_NOT_WRITABLE`、`RUNTIME_PATH_UNSAFE`；API `409` |
-| body 缺失/未知字段/移除字段 | route 立即拒绝 | `400`，稳定 `message` |
+| 非对象 body（如 null）/未知字段/移除字段 | route 立即拒绝 | `400`，稳定 `message` |
 | target 不是支持的正式或开发 SemVer | 不启动后台任务 | `400`、`INVALID_VERSION` |
 | 官方 Release/架构资产/checksum 不存在 | 保持 `current` | `RELEASE_NOT_FOUND`、`ASSET_NOT_FOUND`、`CHECKSUM_MISSING` |
 | 签名清单缺失或身份、签名验证失败 | 清理 staging，保持 `current` | `SIGNATURE_MISSING`、`SIGNATURE_INVALID` |
@@ -303,3 +303,14 @@ route -> Zod parser -> background task -> local update service
 真实数据库 schema parity、upgrade、runtime bootstrap 涉及数据库重建、DDL 与 introspection，三份 live suite 使用局部 `timeout: 120_000`；不更改普通单测默认预算或降低断言。
 
 标签工作流使用受信任默认分支上的 `workflow_run(CI/completed)`，仅处理原始事件为 pull_request 的运行。不得检出或执行 PR 代码、下载 PR 产物。修改标签前重新核对 open、head SHA 与 base repository ID；无唯一匹配时跳过。公开仓库限制 `pull_request_target` 时不得通过放开仓库安全策略绕过。
+
+## 审查补充契约
+
+- Runner 与应用共享状态文件的完整读改写临界区；原子 rename 不能代替跨进程互斥。IO 读取失败不得当作文件不存在。清理只删除本次调用拥有、且仍未被替换的资源。
+- SQLite 顶层异步事务和事务外查询由 db 连接层统一串行，站点写入与导入不得使用互不相知的队列。查询在实际执行时入队；事务内部通过 `AsyncLocalStorage` 识别当前连接上下文，嵌套事务使用 `tx.transaction()` 的 savepoint，不能再次排入顶层队列。事务结束后失效上下文，防止延迟回调继承过期所有权。真实 SQLite 回归必须覆盖并发提交、回滚、外部查询隔离和嵌套 savepoint。
+- 备份和恢复必须以数据库、data 与 runtime 为匹配快照。恢复前停止服务与自动重启，不得只恢复数据库或单独清除兼容高水位。终止失败后保留恢复记录，避免重启重复迁移。
+- 桌面、服务器 Bundle 和 Docker 必须携带 scripts/runtime 下实际依赖的中性模块；桌面编译通过不足以证明安装包后端可启动。
+- 已公开 Release 的资产不可覆盖；重试验证既有资产后继续推广步骤，发布队列保留等待中的 tag。
+
+数据库 floor 副本位于 SQLite 文件同目录或外部数据库 DATA_DIR，按数据库身份 hash 分离；不保存明文连接字符串。运行时与数据目录记录不一致且互不兼容时拒绝启动。仅恢复外部数据库 dump 而丢弃 data/runtime 不属于可验证的恢复路径。
+数据库类型沿用应用配置的归一化规则；`postgresql` 和 `postgres` 及对应 URL scheme 必须映射到相同身份，凭据轮换不改变有明确数据库名的连接身份。

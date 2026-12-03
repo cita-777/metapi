@@ -1,7 +1,7 @@
-import { lstat, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from '../../../scripts/runtime/runtime-state.mjs';
+import { lstat, mkdir } from 'node:fs/promises';
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { isUpdateTaskId } from '../../../scripts/runtime/update-contract.mjs';
 
 import { config } from '../config.js';
 import { parseReleaseVersion, type UpdateCenterVersionCandidate, type UpdateCenterVersionSource } from './updateCenterVersionService.js';
@@ -62,6 +62,8 @@ export type UpdateCenterStatusSnapshot = {
 };
 
 export type UpdateCenterRuntimeState = {
+  startupBlocked?: boolean;
+  pendingNotification?: { candidateKey: string; failedChannels: Array<'webhook' | 'bark' | 'serverchan' | 'telegram' | 'smtp'> } | null;
   schemaVersion: number;
   updateState: UpdateCenterUpdateState;
   currentVersion: string | null;
@@ -145,19 +147,6 @@ function nullableString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
   return normalized || null;
-}
-
-function pendingVersion(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.trim();
-  return parseReleaseVersion(normalized)?.normalized || null;
-}
-
-function pendingTimestamp(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.trim();
-  if (!normalized || !Number.isFinite(Date.parse(normalized))) return null;
-  return normalized;
 }
 
 function booleanValue(value: unknown, fallback: boolean): boolean {
@@ -279,6 +268,14 @@ export function getDefaultUpdateCenterRuntimeState(): UpdateCenterRuntimeState {
   };
 }
 
+function normalizePendingNotification(input: unknown): UpdateCenterRuntimeState['pendingNotification'] {
+  const record = asRecord(input);
+  if (typeof record.candidateKey !== 'string' || !Array.isArray(record.failedChannels)) return null;
+  const channels = record.failedChannels.filter((value): value is 'webhook' | 'bark' | 'serverchan' | 'telegram' | 'smtp' =>
+    ['webhook', 'bark', 'serverchan', 'telegram', 'smtp'].includes(value));
+  return channels.length ? { candidateKey: record.candidateKey, failedChannels: channels } : null;
+}
+
 export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterRuntimeState {
   const defaults = getDefaultUpdateCenterRuntimeState();
   const record = asRecord(input);
@@ -287,6 +284,8 @@ export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterR
     schemaVersion: typeof record.schemaVersion === 'number' && Number.isFinite(record.schemaVersion)
       ? Math.max(1, Math.trunc(record.schemaVersion))
       : defaults.schemaVersion,
+    ...(record.startupBlocked === true ? { startupBlocked: true } : {}),
+    ...(record.pendingNotification === undefined ? {} : { pendingNotification: normalizePendingNotification(record.pendingNotification) }),
     updateState: stateValue(record.updateState),
     currentVersion: nullableString(record.currentVersion),
     previousVersion: nullableString(record.previousVersion),
@@ -308,172 +307,33 @@ export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterR
   };
 }
 
-type JsonFileReadResult = {
-  value: unknown | null;
-  parsed: boolean;
-  remove: boolean;
-};
-
-async function readJsonFile(path: string): Promise<JsonFileReadResult> {
-  let details;
-  try {
-    details = await lstat(path);
-  } catch {
-    return { value: null, parsed: false, remove: false };
-  }
-  if (details.isSymbolicLink() || !details.isFile()) {
-    return { value: null, parsed: false, remove: true };
-  }
-  let contents: string;
-  try {
-    contents = await readFile(path, 'utf8');
-  } catch {
-    return { value: null, parsed: false, remove: false };
-  }
-  try {
-    return { value: JSON.parse(contents) as unknown, parsed: true, remove: false };
-  } catch {
-    return { value: null, parsed: false, remove: true };
-  }
-}
-
-async function removeInvalidJsonPath(path: string): Promise<void> {
-  try {
-    const details = await lstat(path);
-    if (details.isDirectory() && !details.isSymbolicLink()) {
-      await rm(path, { recursive: true, force: true });
-      return;
-    }
-    await unlink(path);
-  } catch {}
-}
-
-/** Write JSON by rename, so a crash cannot leave a half-written state file. */
+/** 所有读、写和损坏清理都通过 Runner 共用的文件临界区。 */
 export async function writeUpdateCenterJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-  try {
-    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    await rename(temporaryPath, path);
-  } finally {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
-  }
+  withRuntimeFileLock(dirname(path), path.endsWith('pending.json') ? 'pending' : 'state', () => writeJsonAtomic(path, value));
 }
-
 export async function loadUpdateCenterRuntimeState(runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
-  const path = getUpdateCenterRuntimeStatePath(resolveUpdateCenterRuntimeDir(runtimeDir));
-  const result = await readJsonFile(path);
-  if (result.remove) await removeInvalidJsonPath(path);
-  return normalizeUpdateCenterRuntimeState(result.value);
+  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
+  return withRuntimeFileLock(root, 'state', () => normalizeUpdateCenterRuntimeState(readRuntimeJson(getUpdateCenterRuntimeStatePath(root))));
 }
-
-export async function saveUpdateCenterRuntimeState(
-  input: unknown,
-  runtimeDir?: string,
-): Promise<UpdateCenterRuntimeState> {
+export async function saveUpdateCenterRuntimeState(input: unknown, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
+  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
   const next = normalizeUpdateCenterRuntimeState(input);
-  await writeUpdateCenterJson(
-    getUpdateCenterRuntimeStatePath(resolveUpdateCenterRuntimeDir(runtimeDir)),
-    next,
-  );
+  withRuntimeFileLock(root, 'state', () => writeJsonAtomic(getUpdateCenterRuntimeStatePath(root), next));
   return next;
 }
-
-export async function patchUpdateCenterRuntimeState(
-  patch: Partial<UpdateCenterRuntimeState>,
-  runtimeDir?: string,
-): Promise<UpdateCenterRuntimeState> {
-  const current = await loadUpdateCenterRuntimeState(runtimeDir);
-  return saveUpdateCenterRuntimeState({
-    ...current,
-    ...patch,
-    updatedAt: patch.updatedAt ?? new Date().toISOString(),
-  }, runtimeDir);
+export async function patchUpdateCenterRuntimeState(patch: Partial<UpdateCenterRuntimeState>, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
+  return normalizeUpdateCenterRuntimeState(patchRuntimeState(resolveUpdateCenterRuntimeDir(runtimeDir), patch));
 }
-
-function pendingPhase(value: unknown): UpdateCenterPendingPhase | null {
-  return value === 'downloading'
-    || value === 'staging'
-    || value === 'switching'
-    || value === 'restarting'
-    || value === 'health-check'
-    ? value
-    : null;
-}
-
-function pendingReason(value: unknown): UpdateCenterPendingState['reason'] | null {
-  return value === 'install' || value === 'manual-rollback' || value === 'bootstrap' ? value : null;
-}
-
-export function normalizeUpdateCenterPendingState(input: unknown): UpdateCenterPendingState | null {
-  const record = asRecord(input);
-  const taskId = nullableString(record.taskId);
-  const targetVersion = pendingVersion(record.targetVersion);
-  const previousVersionInput = record.previousVersion;
-  const previousVersion = previousVersionInput === null ? null : pendingVersion(previousVersionInput);
-  const phase = pendingPhase(record.phase);
-  const reason = pendingReason(record.reason);
-  const rollbackBudget = record.rollbackBudget;
-  const hasPreviousVersion = Object.prototype.hasOwnProperty.call(record, 'previousVersion');
-  const rollbackApplied = record.rollbackApplied;
-  const createdAt = pendingTimestamp(record.createdAt);
-  const updatedAt = pendingTimestamp(record.updatedAt);
-  if (
-    record.schemaVersion !== UPDATE_CENTER_RUNTIME_SCHEMA_VERSION
-    || !hasPreviousVersion
-    || (previousVersionInput !== null && !previousVersion)
-    || !taskId
-    || !isUpdateTaskId(taskId)
-    || !targetVersion
-    || !phase
-    || !reason
-    || typeof rollbackBudget !== 'number'
-    || !Number.isFinite(rollbackBudget)
-    || !Number.isSafeInteger(rollbackBudget)
-    || rollbackBudget < 0
-    || rollbackBudget > 1
-    || !createdAt
-    || !updatedAt
-    || (rollbackApplied !== undefined && typeof rollbackApplied !== 'boolean')
-  ) return null;
-  return {
-    schemaVersion: UPDATE_CENTER_RUNTIME_SCHEMA_VERSION,
-    taskId,
-    targetVersion,
-    previousVersion,
-    phase,
-    rollbackBudget,
-    createdAt,
-    updatedAt,
-    reason,
-    ...(rollbackApplied === undefined ? {} : { rollbackApplied }),
-  };
-}
-
+export function normalizeUpdateCenterPendingState(input: unknown): UpdateCenterPendingState | null { return normalizePending(input); }
 export async function loadUpdateCenterPendingState(runtimeDir?: string): Promise<UpdateCenterPendingState | null> {
-  const path = getUpdateCenterPendingStatePath(resolveUpdateCenterRuntimeDir(runtimeDir));
-  const result = await readJsonFile(path);
-  if (result.remove) await removeInvalidJsonPath(path);
-  const normalized = normalizeUpdateCenterPendingState(result.value);
-  if (result.parsed && !normalized) await removeInvalidJsonPath(path);
-  return normalized;
+  return readPending(resolveUpdateCenterRuntimeDir(runtimeDir));
 }
-
-export async function saveUpdateCenterPendingState(
-  input: UpdateCenterPendingState,
-  runtimeDir?: string,
-): Promise<UpdateCenterPendingState> {
-  const next = normalizeUpdateCenterPendingState(input);
-  if (!next) throw new Error('invalid update center pending state');
-  await writeUpdateCenterJson(
-    getUpdateCenterPendingStatePath(resolveUpdateCenterRuntimeDir(runtimeDir)),
-    next,
-  );
-  return next;
+export async function saveUpdateCenterPendingState(input: UpdateCenterPendingState, runtimeDir?: string): Promise<UpdateCenterPendingState> {
+  return writePending(resolveUpdateCenterRuntimeDir(runtimeDir), input);
 }
-
 export async function clearUpdateCenterPendingState(runtimeDir?: string): Promise<void> {
-  await unlink(getUpdateCenterPendingStatePath(resolveUpdateCenterRuntimeDir(runtimeDir))).catch(() => undefined);
+  removePending(resolveUpdateCenterRuntimeDir(runtimeDir));
 }
 
 function readReleaseManifestVersion(releasePath: string): string | null {

@@ -377,4 +377,14 @@ describe('notifyService', () => {
     expect(payload.content?.text || '').toContain('[metapi][WARNING] 测试通知');
     expect(payload.content?.text || '').toContain('lark message');
   });
+  it('retries only the selected notification channels', async () => {
+    const { config } = await import('../config.js');
+    config.webhookEnabled = true; config.webhookUrl = 'https://example.test/webhook';
+    sendMailMock.mockResolvedValue({});
+    const { sendNotification } = await import('./notifyService.js');
+    const result = await sendNotification('retry', 'message', 'info', { bypassThrottle: true, channels: ['smtp'] });
+    expect(result).toMatchObject({ attempted: 1, succeeded: 1, failed: 0 });
+    expect(sendMailMock).toHaveBeenCalledOnce(); expect(fetchMock).not.toHaveBeenCalled();
+  });
+
 });

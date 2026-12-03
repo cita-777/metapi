@@ -11,7 +11,7 @@ describe('local update center architecture boundaries', () => {
     const service = source('./updateCenterLocalUpdateService.ts');
 
     expect(route).toContain("from '../../services/updateCenterLocalUpdateService.js'");
-    for (const forbidden of ["from 'node:fs", "from 'node:fs/promises'", "from 'undici'", "from 'tar'", 'createHash(', 'tarExtract(']) {
+    for (const forbidden of ["from 'node:fs", "from 'node:fs/promises'", "from 'undici'", "from 'tar'", 'createHash(', 'tarExtract(', 'subscribeToBackgroundTaskLogs', 'setInterval(', 'cleanupStream', 'isSseResponseClosed']) {
       expect(route).not.toContain(forbidden);
     }
     expect(service).toContain("from 'node:fs/promises'");
@@ -28,4 +28,14 @@ describe('local update center architecture boundaries', () => {
     expect(existsSync(new URL('./updateCenterHelperClient.ts', import.meta.url))).toBe(false);
     expect(existsSync(new URL('./updateCenterDeployGuardService.ts', import.meta.url))).toBe(false);
   });
+  it('shares pending parsing and state serialization between the Runner and server', () => {
+    const runner = source('../../../scripts/runtime/docker-runner.mjs');
+    const state = source('./updateCenterRuntimeStateService.ts');
+    expect(runner).toContain("from './runtime-state.mjs'");
+    expect(state).toContain("from '../../../scripts/runtime/runtime-state.mjs'");
+    expect(runner).not.toMatch(/function normalizePending\(/);
+    expect(state).not.toContain('const current = await loadUpdateCenterRuntimeState');
+    expect(source('./updateCenterDatabaseCompatibility.ts')).toContain("from '../../../scripts/runtime/database-state.mjs'");
+  });
+
 });

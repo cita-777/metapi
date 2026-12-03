@@ -1,10 +1,10 @@
+import { streamUpdateCenterTask } from '../../services/updateCenterTaskStreamService.js';
 import type { FastifyInstance } from 'fastify';
 
 import {
   appendBackgroundTaskLog,
   getBackgroundTask,
   startBackgroundTask,
-  subscribeToBackgroundTaskLogs,
 } from '../../services/backgroundTaskService.js';
 import {
   loadUpdateCenterConfig,
@@ -67,40 +67,7 @@ function normalizeTargetVersion(value: unknown): string | null {
   return parseReleaseVersion(typeof value === 'string' ? value.trim() : '')?.normalized || null;
 }
 
-type SseRawResponse = NodeJS.WritableStream & {
-  writableEnded?: boolean;
-  destroyed?: boolean;
-  closed?: boolean;
-};
-
-function isSseResponseClosed(raw: SseRawResponse): boolean {
-  return raw.writableEnded === true || raw.destroyed === true || raw.closed === true;
-}
-
-export function writeSseEvent(
-  reply: { raw: SseRawResponse },
-  event: string,
-  data: unknown,
-): boolean {
-  if (isSseResponseClosed(reply.raw)) return false;
-  try {
-    reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function endSseResponse(raw: SseRawResponse): void {
-  if (isSseResponseClosed(raw)) return;
-  try {
-    raw.end();
-  } catch {}
-}
-
-function isTerminalTask(status: string): boolean {
-  return status !== 'pending' && status !== 'running';
-}
+export { writeSseEvent } from '../../services/updateCenterTaskStreamService.js';
 
 function shouldRestartAfterUpdate(): boolean {
   const value = String(process.env.UPDATE_CENTER_DISABLE_RESTART || '').trim().toLowerCase();
@@ -261,62 +228,6 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
     reply.raw.setHeader('Connection', 'keep-alive');
 
-    let streamClosed = false;
-    let interval: ReturnType<typeof setInterval> | null = null;
-    let unsubscribe: (() => void) | null = null;
-
-    function cleanupStream(): void {
-      if (interval) {
-        clearInterval(interval);
-        interval = null;
-      }
-      if (unsubscribe) {
-        unsubscribe();
-        unsubscribe = null;
-      }
-      request.raw.off?.('close', onClientClosed);
-      reply.raw.off?.('close', onClientClosed);
-    }
-
-    function onClientClosed(): void {
-      streamClosed = true;
-      cleanupStream();
-    }
-
-    request.raw.on('close', onClientClosed);
-    reply.raw.on('close', onClientClosed);
-
-    const writeDone = () => {
-      if (streamClosed) return;
-      streamClosed = true;
-      const latest = getBackgroundTask(taskId);
-      cleanupStream();
-      if (writeSseEvent(reply, 'done', { status: latest?.status || 'unknown' })) {
-        endSseResponse(reply.raw);
-      }
-    };
-    for (const entry of task.logs) {
-      if (!writeSseEvent(reply, 'log', entry)) {
-        onClientClosed();
-        return;
-      }
-    }
-    if (isTerminalTask(task.status)) {
-      writeDone();
-      return;
-    }
-
-    unsubscribe = subscribeToBackgroundTaskLogs(taskId, (entry) => {
-      if (streamClosed || writeSseEvent(reply, 'log', entry)) return;
-      onClientClosed();
-    });
-    interval = setInterval(() => {
-      if (streamClosed) return;
-      const latest = getBackgroundTask(taskId);
-      if (!latest || isTerminalTask(latest.status)) {
-        writeDone();
-      }
-    }, 25);
-    interval.unref?.();
+    streamUpdateCenterTask(taskId, task, request.raw, reply.raw);
   });
 }

@@ -162,7 +162,9 @@ async function main() {
   try {
     copyIfPresent(resolve(SCRIPT_ROOT, 'dist'), join(staging, 'dist'));
     mkdirSync(join(staging, 'scripts/runtime'), { recursive: true });
-    copyIfPresent(resolve(SCRIPT_ROOT, 'scripts/runtime/update-contract.mjs'), join(staging, 'scripts/runtime/update-contract.mjs'));
+    for (const file of readdirSync(resolve(SCRIPT_ROOT, 'scripts/runtime')).filter((name) => name.endsWith('.mjs'))) {
+      copyIfPresent(resolve(SCRIPT_ROOT, 'scripts/runtime', file), join(staging, 'scripts/runtime', file));
+    }
     removeSymlinks(join(staging, 'dist'));
     removeRuntimeNoise(join(staging, 'dist'));
     copyIfPresent(resolve(SCRIPT_ROOT, 'drizzle'), join(staging, 'drizzle'));

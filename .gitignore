@@ -23,6 +23,8 @@ tmp/*
 .DS_Store
 Thumbs.db
 docker/data/
+/docker/runtime/
+/runtime/
 docker/.env
 
 # Local planning docs

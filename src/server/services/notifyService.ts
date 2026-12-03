@@ -10,9 +10,10 @@ import {
 } from './notificationThrottle.js';
 import { formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
 
-type NotificationChannel = 'webhook' | 'bark' | 'serverchan' | 'telegram' | 'smtp';
+export type NotificationChannel = 'webhook' | 'bark' | 'serverchan' | 'telegram' | 'smtp';
 
 export type SendNotificationOptions = {
+  channels?: readonly NotificationChannel[];
   bypassThrottle?: boolean;
   requireChannel?: boolean;
   throwOnFailure?: boolean;
@@ -322,7 +323,8 @@ export async function sendNotification(
     );
   }
 
-  if (tasks.length === 0) {
+  const selectedTasks = options.channels ? tasks.filter((task) => options.channels!.includes(task.channel)) : tasks;
+  if (selectedTasks.length === 0) {
     if (requireChannel || throwOnFailure) {
       throw new Error('未启用任何通知渠道，请先开启并保存至少一种通知方式');
     }
@@ -335,7 +337,7 @@ export async function sendNotification(
     };
   }
 
-  const results = await Promise.all(tasks.map(async (task) => {
+  const results = await Promise.all(selectedTasks.map(async (task) => {
     try {
       await task.run();
       return { channel: task.channel, ok: true as const, error: '' };

@@ -7,3 +7,7 @@ data
 docs
 .github
 *.log
+docker/runtime
+runtime
+.tmp-*
+.playwright-cli

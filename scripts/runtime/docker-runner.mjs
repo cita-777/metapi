@@ -1,7 +1,9 @@
+import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt } from './database-state.mjs';
+import { acquireRuntimeUpdateLock, withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from './runtime-state.mjs';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { parseReleaseVersion, compareReleaseVersions, normalizeDatabaseCompatibility, canRunDatabaseContract, isUpdateTaskId } from './update-contract.mjs';
+import { parseReleaseVersion, compareReleaseVersions, normalizeDatabaseCompatibility, canRunDatabaseContract } from './update-contract.mjs';
 import { fileURLToPath } from 'node:url';
 
 export const HEALTH_TIMEOUT_MS = 60_000;
@@ -13,15 +15,6 @@ function normalize(value) {
   return String(value || '').trim();
 }
 
-
-function strictPendingString(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function strictPendingTimestamp(value) {
-  const normalized = strictPendingString(value);
-  return normalized && Number.isFinite(Date.parse(normalized)) ? normalized : null;
-}
 
 const compareVersions = compareReleaseVersions;
 
@@ -88,97 +81,6 @@ function readJson(path) {
   } catch {
     return null;
   }
-}
-
-function normalizePending(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  if (value.schemaVersion !== RELEASE_SCHEMA_VERSION) return null;
-  const targetVersion = strictPendingString(value.targetVersion);
-  const taskId = strictPendingString(value.taskId);
-  const phase = strictPendingString(value.phase);
-  const parsedTargetVersion = targetVersion ? parseReleaseVersion(targetVersion) : null;
-  const reason = strictPendingString(value.reason);
-  const rollbackBudget = value.rollbackBudget;
-  const hasPreviousVersion = Object.prototype.hasOwnProperty.call(value, 'previousVersion');
-  const rollbackApplied = value.rollbackApplied;
-  const createdAt = strictPendingTimestamp(value.createdAt);
-  const updatedAt = strictPendingTimestamp(value.updatedAt);
-  if (
-    !parsedTargetVersion
-    || !isUpdateTaskId(taskId)
-    || !['downloading', 'staging', 'switching', 'restarting', 'health-check'].includes(phase)
-    || !hasPreviousVersion
-    || (value.previousVersion !== null && typeof value.previousVersion !== 'string')
-    || !['install', 'manual-rollback', 'bootstrap'].includes(reason)
-    || !createdAt
-    || !updatedAt
-    || typeof rollbackBudget !== 'number'
-    || !Number.isFinite(rollbackBudget)
-    || !Number.isSafeInteger(rollbackBudget)
-    || rollbackBudget < 0
-    || rollbackBudget > 1
-    || (rollbackApplied !== undefined && typeof rollbackApplied !== 'boolean')
-  ) return null;
-  const previousVersionValue = strictPendingString(value.previousVersion);
-  const parsedPreviousVersion = previousVersionValue ? parseReleaseVersion(previousVersionValue) : null;
-  if (previousVersionValue && !parsedPreviousVersion) return null;
-  return {
-    schemaVersion: RELEASE_SCHEMA_VERSION,
-    targetVersion: parsedTargetVersion.normalized,
-    previousVersion: parsedPreviousVersion ? parsedPreviousVersion.normalized : null,
-    taskId,
-    phase,
-    rollbackBudget,
-    reason,
-    createdAt,
-    updatedAt,
-    ...(rollbackApplied === undefined ? {} : { rollbackApplied }),
-  };
-}
-
-function readPending(runtime) {
-  const path = join(runtime, 'pending.json');
-  let details;
-  try {
-    details = lstatSync(path);
-  } catch {
-    return null;
-  }
-  if (!details.isFile() || details.isSymbolicLink()) {
-    removePending(runtime);
-    return null;
-  }
-  let contents;
-  try {
-    contents = readFileSync(path, 'utf8');
-  } catch {
-    return null;
-  }
-  let payload;
-  try {
-    payload = JSON.parse(contents);
-  } catch {
-    removePending(runtime);
-    return null;
-  }
-  const pending = normalizePending(payload);
-  if (pending) return pending;
-  removePending(runtime);
-  return null;
-}
-
-function removePending(runtime) {
-  const path = join(runtime, 'pending.json');
-  try {
-    const details = lstatSync(path);
-    rmSync(path, { force: true, recursive: details.isDirectory() && !details.isSymbolicLink() });
-  } catch {}
-}
-
-function writeJsonAtomic(path, value) {
-  const temporary = `${path}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-  renameSync(temporary, path);
 }
 
 function readManifest(root) {
@@ -368,7 +270,7 @@ function restorePointer(runtime, name, releaseRoot) {
   rmSync(pointerPath(runtime, name), { force: true });
 }
 
-function bootstrapRuntime(runtime, bootstrap) {
+function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
   ensureRuntimeLayout(runtime);
   const current = resolveSymlinkPointer(runtime, 'current');
   const manifest = readManifest(bootstrap);
@@ -384,7 +286,14 @@ function bootstrapRuntime(runtime, bootstrap) {
     const previousVersion = pointerVersion(runtime, 'previous');
     if (previousVersion && compareVersions(previousVersion, manifest.version) >= 0) return current;
   }
-  if (current) assertDatabaseCompatibility(runtime, manifest, true);
+  if (current) {
+    try { assertDatabaseCompatibility(runtime, manifest, true); } catch (error) {
+      assertDatabaseCompatibility(runtime, readManifest(current));
+      setState(runtime, { lastError: error.message });
+      onSkipped(error.message);
+      return current;
+    }
+  }
   const destination = join(runtime, 'releases', manifest.version);
   let destinationReady = false;
   let destinationExists = false;
@@ -395,11 +304,19 @@ function bootstrapRuntime(runtime, bootstrap) {
     if (!destinationDetails.isDirectory() || destinationDetails.isSymbolicLink()) {
       throw new Error('release destination is not a real directory');
     }
-    readManifest(destination);
+    const installedManifest = readManifest(destination);
+    if (installedManifest.version !== manifest.version
+      || JSON.stringify(installedManifest.databaseCompatibility) !== JSON.stringify(manifest.databaseCompatibility)) {
+      throw new Error('installed bootstrap destination does not match image manifest');
+    }
     destinationReady = true;
   } catch (error) {
     if (destinationExists) {
-      if (destinationDetails?.isSymbolicLink()) throw error;
+      if (destinationDetails?.isSymbolicLink()
+        || ['current', 'previous'].some((name) => {
+          const target = readlinkSafeSync(pointerPath(runtime, name));
+          return target && resolve(runtime, target) === destination;
+        })) throw error;
       rmSync(destination, { recursive: true, force: true });
     } else if ((error?.code ?? error?.cause?.code) !== 'ENOENT') {
       throw error;
@@ -407,7 +324,7 @@ function bootstrapRuntime(runtime, bootstrap) {
   }
   if (!destinationReady) cpSync(bootstrap, destination, { recursive: true, force: true });
   if (current) {
-    writeJsonAtomic(join(runtime, 'pending.json'), {
+    writePending(runtime, {
       schemaVersion: 1,
       taskId: `bootstrap-${process.pid}`,
       targetVersion: manifest.version,
@@ -425,20 +342,11 @@ function bootstrapRuntime(runtime, bootstrap) {
   return destination;
 }
 
-function setState(runtime, patch) {
-  const statePath = join(runtime, 'state.json');
-  const current = readJson(statePath) || {};
-  writeJsonAtomic(statePath, {
-    ...current,
-    ...patch,
-    schemaVersion: RELEASE_SCHEMA_VERSION,
-    updatedAt: new Date().toISOString(),
-  });
-}
+function setState(runtime, patch) { return patchRuntimeState(runtime, patch); }
 
 function finalizePendingFailure(runtime, pending, message) {
-  removePending(runtime);
   setState(runtime, {
+    startupBlocked: true,
     updateState: 'failed',
     currentVersion: pointerVersion(runtime, 'current'),
     previousVersion: pointerVersion(runtime, 'previous'),
@@ -543,17 +451,15 @@ function reconcilePending(runtime, current, pending) {
 }
 
 export function markPendingHealthCheck(runtime, pending) {
-  const latestPending = readPending(runtime);
-  if (!latestPending || latestPending.taskId !== pending.taskId || latestPending.targetVersion !== pending.targetVersion) {
-    throw new Error('pending update transaction changed during startup');
-  }
-  const nextPending = {
-    ...latestPending,
-    phase: 'health-check',
-    updatedAt: new Date().toISOString(),
-  };
-  writeJsonAtomic(join(runtime, 'pending.json'), nextPending);
-  return nextPending;
+  return withRuntimeFileLock(runtime, 'pending', () => {
+    const latestPending = readRuntimeJson(join(runtime, 'pending.json'), normalizePending);
+    if (!latestPending || latestPending.taskId !== pending.taskId || latestPending.targetVersion !== pending.targetVersion) {
+      throw new Error('pending update transaction changed during startup');
+    }
+    const nextPending = { ...latestPending, phase: 'health-check', updatedAt: new Date().toISOString() };
+    writeJsonAtomic(join(runtime, 'pending.json'), nextPending);
+    return nextPending;
+  });
 }
 
 async function waitForHealth(version, port, timeoutMs = HEALTH_TIMEOUT_MS, intervalMs = HEALTH_INTERVAL_MS, shouldStop = () => false) {
@@ -563,19 +469,20 @@ async function waitForHealth(version, port, timeoutMs = HEALTH_TIMEOUT_MS, inter
     if (shuttingDown || shouldStop()) throw new Error('health check was cancelled');
     try {
       const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
-        signal: AbortSignal.timeout(Math.max(100, Math.min(2_000, intervalMs * 4))),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(deadline - Date.now(), 2_000, intervalMs * 4))),
       });
       if (response.ok) {
         const payload = await response.json();
-        if (payload?.status === 'ok' && payload?.ready === true && normalize(payload.version) === normalize(version)) return payload;
+        if (Date.now() < deadline && payload?.status === 'ok' && payload?.ready === true && normalize(payload.version) === normalize(version)) return payload;
         lastError = `health version mismatch (expected ${version})`;
       } else {
+        await response.body?.cancel();
         lastError = `health HTTP ${response.status}`;
       }
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
     }
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, intervalMs));
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, Math.max(0, Math.min(intervalMs, deadline - Date.now()))));
   }
   throw new Error(lastError);
 }
@@ -616,6 +523,17 @@ async function waitForChildExit(exitPromise, timeoutMs) {
   }
 }
 
+async function stopAndReap(exitPromise, graceMs) {
+  stopActiveChild();
+  if (!(await waitForChildExit(exitPromise, graceMs))) {
+    stopActiveChild('SIGKILL');
+    if (!(await waitForChildExit(exitPromise, graceMs))) {
+      activeChild?.unref();
+      throw new Error('server did not exit after SIGKILL');
+    }
+  }
+}
+
 let activeChild = null;
 let shuttingDown = false;
 for (const signal of ['SIGTERM', 'SIGINT']) {
@@ -625,33 +543,22 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   });
 }
 
-function databaseHighWater(runtime) {
-  const path = join(runtime, 'database-state.json');
-  let details;
-  try { details = lstatSync(path); } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-    return null;
-  }
-  if (!details.isFile() || details.isSymbolicLink()) throw new Error('database compatibility state is unsafe');
-  const payload = readJson(path);
-  const value = normalizeDatabaseCompatibility(payload?.databaseCompatibility);
-  if (!value) throw new Error('database compatibility state is invalid');
-  return value;
-}
-
 function assertDatabaseCompatibility(runtime, manifest, allowForward = false) {
-  const highWater = databaseHighWater(runtime);
+  const highWater = readDatabaseHighWater(runtime, stableDatabaseEnv(process.env));
   if (!canRunDatabaseContract(manifest.databaseCompatibility, highWater, allowForward)) {
     throw new Error('DATABASE_INCOMPATIBLE: target cannot run the schema or data migrations already attempted; automatic database restore is not supported');
   }
 }
 
-function recordDatabaseAttempt(runtime, manifest, phase) {
-  if (!manifest.databaseCompatibility) return;
-  writeJsonAtomic(join(runtime, 'database-state.json'), {
-    schemaVersion: 1, version: manifest.version, databaseCompatibility: manifest.databaseCompatibility,
-    phase, updatedAt: new Date().toISOString(),
-  });
+export function stableDatabaseEnv(env, cwd = process.cwd()) {
+  const next = { ...env };
+  if (env.DATA_DIR) next.DATA_DIR = resolve(cwd, env.DATA_DIR);
+  const dialect = databaseDialect(env);
+  const url = String(env.DB_URL || '').trim();
+  if (dialect === 'sqlite' && url && url !== ':memory:' && !url.startsWith('file://')) {
+    next.DB_URL = resolve(cwd, url.startsWith('sqlite://') ? url.slice('sqlite://'.length).trim() : url);
+  }
+  return next;
 }
 
 async function launchVersion(runtime, root, pending, startupError, options) {
@@ -661,7 +568,7 @@ async function launchVersion(runtime, root, pending, startupError, options) {
   }
   assertDatabaseCompatibility(runtime, manifest, !pending?.rollbackApplied && pending?.reason !== 'manual-rollback');
   const childEnv = {
-    ...process.env,
+    ...stableDatabaseEnv(process.env),
     NODE_ENV: 'production',
     METAPI_RELEASE_ROOT: root,
     METAPI_RELEASE_VERSION: manifest.version,
@@ -686,11 +593,16 @@ async function launchVersion(runtime, root, pending, startupError, options) {
   }
 
   // Persist before starting DDL: a failed migration may already have changed data.
-  recordDatabaseAttempt(runtime, manifest, 'migration-started');
-  const migration = await runChild(process.execPath, [join(root, manifest.migrationEntrypoint)], { cwd: root, env: childEnv });
+  recordDatabaseAttempt(runtime, manifest, 'migration-started', stableDatabaseEnv(process.env));
+  const migrationPromise = runChild(process.execPath, [join(root, manifest.migrationEntrypoint)], { cwd: root, env: childEnv });
+  if (!(await waitForChildExit(migrationPromise, options.migrationTimeoutMs))) {
+    await stopAndReap(migrationPromise, options.childStopGraceMs);
+    throw new Error('migration timed out');
+  }
+  const migration = await migrationPromise;
   if (migration.code !== 0 || migration.signal) throw new Error(`migration exited with ${migration.code || migration.signal}`);
 
-  recordDatabaseAttempt(runtime, manifest, 'ready');
+  recordDatabaseAttempt(runtime, manifest, 'ready', stableDatabaseEnv(process.env));
   if (pending) {
     pending = markPendingHealthCheck(runtime, pending);
   }
@@ -715,57 +627,53 @@ async function launchVersion(runtime, root, pending, startupError, options) {
     if (startup.type === 'exit') {
       throw new Error(`server exited before becoming healthy with ${startup.result.code ?? startup.result.signal ?? 'unknown status'}`);
     }
-  } catch (error) {
-    stopActiveChild();
-    if (!(await waitForChildExit(serverPromise, options.childStopGraceMs))) {
-      stopActiveChild('SIGKILL');
-      if (!(await waitForChildExit(serverPromise, options.childStopGraceMs))) {
-        activeChild?.unref();
-        throw new Error('server did not exit after SIGKILL', { cause: error });
-      }
+    // Retention is deliberately best-effort. A cleanup failure must never turn
+    // an otherwise healthy candidate into a rollback.
+    try {
+      const releaseLock = acquireRuntimeUpdateLock(runtime, 'runner-prune');
+      try { pruneRuntimeReleases(runtime); } finally { releaseLock(); }
+    } catch {}
+    if (pending) {
+      setState(runtime, {
+        updateState: pending?.rollbackApplied ? 'rolled_back' : 'healthy',
+        currentVersion: manifest.version,
+        previousVersion: pointerVersion(runtime, 'previous'),
+        restartPending: false,
+        lastError: pending.rollbackApplied ? launchError : null,
+      });
+      removePending(runtime);
+    } else if (preserveLastResult) {
+      setState(runtime, { previousVersion: pointerVersion(runtime, 'previous') });
+    } else {
+      setState(runtime, {
+        updateState: startupError ? 'failed' : 'healthy',
+        currentVersion: manifest.version,
+        previousVersion: pointerVersion(runtime, 'previous'),
+        restartPending: false,
+        lastError: startupError,
+      });
     }
+    const result = await serverPromise;
+    if (shuttingDown) return result;
+    if (readPending(runtime)) return { ...result, restartRequested: true };
+    if (result.code !== 0 || result.signal) throw new Error(`server exited with ${result.code || result.signal}`);
+    return result;
+  } catch (error) {
+    await stopAndReap(serverPromise, options.childStopGraceMs);
     throw error;
   }
-  // Retention is deliberately best-effort. A cleanup failure must never turn
-  // an otherwise healthy candidate into a rollback.
-  try {
-    pruneRuntimeReleases(runtime);
-  } catch {}
-  if (pending) {
-    setState(runtime, {
-      updateState: pending?.rollbackApplied ? 'rolled_back' : 'healthy',
-      currentVersion: manifest.version,
-      previousVersion: pointerVersion(runtime, 'previous'),
-      restartPending: false,
-      lastError: pending.rollbackApplied ? launchError : null,
-    });
-    removePending(runtime);
-  } else if (preserveLastResult) {
-    setState(runtime, { previousVersion: pointerVersion(runtime, 'previous') });
-  } else {
-    setState(runtime, {
-      updateState: startupError ? 'failed' : 'healthy',
-      currentVersion: manifest.version,
-      previousVersion: pointerVersion(runtime, 'previous'),
-      restartPending: false,
-      lastError: startupError,
-    });
-  }
-  const result = await serverPromise;
-  if (shuttingDown) return result;
-  if (readPending(runtime)) return { ...result, restartRequested: true };
-  if (result.code !== 0 || result.signal) throw new Error(`server exited with ${result.code || result.signal}`);
-  return result;
 }
 
-async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHILD_STOP_GRACE_MS } = {}) {
+async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHILD_STOP_GRACE_MS, migrationTimeoutMs = 5 * 60_000 } = {}) {
   const runtime = resolveRuntimeDir();
   const bootstrap = resolveBootstrapDir();
   if (!existsSync(bootstrap)) throw new Error(`bootstrap bundle is missing: ${bootstrap}`);
   mkdirSync(runtime, { recursive: true });
-  let current = bootstrapRuntime(runtime, bootstrap);
-  let pending = readPending(runtime);
+  const persisted = withRuntimeFileLock(runtime, 'state', () => readRuntimeJson(join(runtime, 'state.json')));
+  if (persisted?.startupBlocked) throw new Error('update transaction exhausted; restore a matched database and runtime snapshot before restarting');
   let startupError = null;
+  let current = bootstrapRuntime(runtime, bootstrap, (reason) => { startupError = reason; });
+  let pending = readPending(runtime);
   if (pending) {
     const reconciled = reconcilePending(runtime, current, pending);
     current = reconciled.current || current;
@@ -777,12 +685,16 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
   }
   while (!shuttingDown) {
     try {
-      const result = await launchVersion(runtime, current, pending, startupError, { healthTimeoutMs, childStopGraceMs });
+      const result = await launchVersion(runtime, current, pending, startupError, { healthTimeoutMs, childStopGraceMs, migrationTimeoutMs });
       if (shuttingDown) return;
       if (result?.restartRequested) {
         current = resolveSymlinkPointer(runtime, 'current') || current;
         pending = readPending(runtime);
-        startupError = null;
+        const reconciled = reconcilePending(runtime, current, pending);
+        current = reconciled.current || current;
+        pending = reconciled.pending;
+        startupError = reconciled.invalid ? reconciled.error || 'pending update transaction does not match the current release' : null;
+        if (reconciled.invalid) removePending(runtime);
         continue;
       }
       return;
@@ -791,7 +703,7 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
       const message = error instanceof Error ? error.message : String(error);
       pending = readPending(runtime);
       setState(runtime, { updateState: 'failed', restartPending: !!pending, lastError: message });
-      if (isActiveChildRunning()) throw error;
+      if (isActiveChildRunning()) { setState(runtime, { startupBlocked: true }); throw error; }
       const previous = resolveSymlinkPointer(runtime, 'previous');
       if (pending && previous && pending.rollbackBudget > 0) {
         const failed = current;
@@ -808,7 +720,7 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
             rollbackApplied: true,
             updatedAt: new Date().toISOString(),
           };
-          writeJsonAtomic(join(runtime, 'pending.json'), rollbackPending);
+          writePending(runtime, rollbackPending);
           pending = rollbackPending;
           switchPointers(runtime, previous, failed);
           current = previous;

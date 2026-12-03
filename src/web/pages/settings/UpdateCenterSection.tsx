@@ -22,6 +22,10 @@ const valueStyle: CSSProperties = {
   lineHeight: 1.45,
 };
 
+function sameConfig(left: UpdateCenterConfig, right: UpdateCenterConfig): boolean {
+  return left.enabled === right.enabled && left.channel === right.channel && left.autoCheck === right.autoCheck;
+}
+
 function formatTime(value?: string | null): string {
   if (!value) return '暂无记录';
   const timestamp = Date.parse(value.includes(' ') ? `${value.replace(' ', 'T')}Z` : value);
@@ -73,6 +77,9 @@ export default function UpdateCenterSection() {
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState<UpdateCenterStatus | null>(null);
   const [config, setConfig] = useState<UpdateCenterConfig>(DEFAULT_CONFIG);
+  const [monitoringTimedOut, setMonitoringTimedOut] = useState(false);
+  const monitoringTimedOutRef = useRef(false);
+  const savedConfigRef = useRef<UpdateCenterConfig | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [taskStatus, setTaskStatus] = useState('');
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -96,13 +103,18 @@ export default function UpdateCenterSection() {
     if (!mountedRef.current) return;
     if (next.runningTask || next.lastFinishedTask || next.runtime?.taskId || next.restartPending) observedTaskRef.current = true;
     setStatus(next);
-    setConfig(next.config || DEFAULT_CONFIG);
+    const savedBefore = savedConfigRef.current;
+    const savedNext = next.config || DEFAULT_CONFIG;
+    setConfig((draft) => !savedBefore || sameConfig(draft, savedBefore) ? savedNext : draft);
+    savedConfigRef.current = savedNext;
     if (next.runningTask) {
       const runtimeTracksTask = next.runtime?.taskId === next.runningTask.id;
       const runtimeHasProgress = ['checking', 'downloading', 'staging', 'switching', 'restarting'].includes(next.updateState);
       setTaskStatus(runtimeTracksTask && runtimeHasProgress ? next.updateState : next.runningTask.status);
     } else if (next.restartPending) {
       setTaskStatus('restarting');
+    } else if (next.updateState === 'rolled_back') {
+      setTaskStatus('rolled_back');
     } else if (next.lastFinishedTask?.status === 'failed') {
       setTaskStatus('failed');
     } else {
@@ -112,6 +124,8 @@ export default function UpdateCenterSection() {
       pollUntilSettled();
     } else if (['idle', 'healthy', 'failed', 'rolled_back', 'unsupported'].includes(next.updateState)) {
       stopPolling();
+      monitoringTimedOutRef.current = false;
+      setMonitoringTimedOut(false);
     }
   };
 
@@ -149,6 +163,7 @@ export default function UpdateCenterSection() {
 
   const checkNow = async () => {
     if (!mountedRef.current || savingRef.current || checkRequestRef.current) return;
+    monitoringTimedOutRef.current = false;
     setChecking(true);
     const requestSequence = ++statusRequestSequenceRef.current;
     const request = Promise.resolve().then(() => api.checkUpdateCenter()) as Promise<UpdateCenterStatus>;
@@ -172,6 +187,8 @@ export default function UpdateCenterSection() {
   const saveConfig = async () => {
     if (!mountedRef.current || savingRef.current) return;
     savingRef.current = true;
+    checkRequestRef.current = null;
+    statusRequestRef.current = null;
     const requestSequence = ++statusRequestSequenceRef.current;
     setChecking(false);
     setSaving(true);
@@ -179,6 +196,7 @@ export default function UpdateCenterSection() {
       const response = await api.saveUpdateCenterConfig(config) as { config?: UpdateCenterConfig };
       if (!mountedRef.current) return;
       const nextConfig = response.config || config;
+      savedConfigRef.current = nextConfig;
       setConfig(nextConfig);
       // A selected channel changes discovery only; refresh the authoritative cache.
       setStatus((previous) => previous ? { ...previous, config: nextConfig, latestRelease: null, canUpdate: false } : previous);
@@ -196,7 +214,8 @@ export default function UpdateCenterSection() {
   };
 
   const pollUntilSettled = () => {
-    if (!mountedRef.current || pollTimerRef.current) return;
+    if (!mountedRef.current || pollTimerRef.current || monitoringTimedOutRef.current) return;
+    setMonitoringTimedOut(false);
     pollTimerRef.current = setInterval(() => {
       void loadStatus(false);
     }, 2_000);
@@ -206,11 +225,14 @@ export default function UpdateCenterSection() {
         pollTimerRef.current = null;
       }
       pollStopTimerRef.current = null;
+      monitoringTimedOutRef.current = true;
+      if (mountedRef.current) setMonitoringTimedOut(true);
     }, 70_000);
   };
 
   const runTask = async (kind: 'update' | 'rollback', targetVersion: string) => {
     if (!targetVersion || working || !mountedRef.current) return;
+    monitoringTimedOutRef.current = false;
     setWorking(true);
     setLogs([]);
     setTaskStatus('running');
@@ -294,11 +316,15 @@ export default function UpdateCenterSection() {
       <div style={headerStyle}>
         <div style={titleBlockStyle}>
           <div style={titleStyle}>更新中心</div>
-          <div style={hintStyle}>{reminder.detail}</div>
+          <div style={hintStyle}>{status?.supported === false && latest ? `发现新版本；${status.reason || "当前运行环境暂不支持应用内安装"}` : reminder.detail}</div>
         </div>
         <span className={`${reminder.badgeClassName} ${reminder.highlight ? 'stat-value-glow' : ''}`.trim()}>{reminder.label}</span>
       </div>
 
+      {monitoringTimedOut && <div role="status" className="info-tip">
+        重启状态监测已超时，请刷新状态确认最终结果。
+        <button type="button" className="btn btn-ghost" onClick={() => { monitoringTimedOutRef.current = false; setMonitoringTimedOut(false); void loadStatus(); }}>刷新状态</button>
+      </div>}
       <ResponsiveFormGrid columns={3}>
         <div style={panelStyle}>
           <div style={labelStyle}>当前版本</div>
@@ -323,14 +349,14 @@ export default function UpdateCenterSection() {
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>启用应用内升级</span>
             <span style={hintStyle}>允许下载并切换官方服务器 Release。</span>
           </span>
-          <input type="checkbox" checked={config.enabled} onChange={(event) => setConfig((previous) => ({ ...previous, enabled: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
+          <input type="checkbox" disabled={saving || working} checked={config.enabled} onChange={(event) => setConfig((previous) => ({ ...previous, enabled: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
         </label>
         <label style={toggleStyle}>
           <span style={toggleCopyStyle}>
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>后台检查</span>
             <span style={hintStyle}>定期检查所选通道并生成站内提醒，不自动安装。</span>
           </span>
-          <input type="checkbox" checked={config.autoCheck} onChange={(event) => setConfig((previous) => ({ ...previous, autoCheck: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
+          <input type="checkbox" disabled={saving || working} checked={config.autoCheck} onChange={(event) => setConfig((previous) => ({ ...previous, autoCheck: event.target.checked }))} style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }} />
         </label>
         <div style={panelStyle}>
           <label htmlFor="update-channel" style={labelStyle}>更新通道</label>

@@ -285,9 +285,10 @@ export function getBackgroundTask(taskId: string): BackgroundTask | null {
   return tasks.get(taskId) || null;
 }
 
-export function listBackgroundTasks(limit = 50): BackgroundTask[] {
+export function listBackgroundTasks(limit = 50, types?: readonly string[]): BackgroundTask[] {
   const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.trunc(limit))) : 50;
   return Array.from(tasks.values())
+    .filter((task) => !types || types.includes(task.type))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, safeLimit);
 }

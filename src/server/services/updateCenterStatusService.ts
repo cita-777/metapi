@@ -67,9 +67,7 @@ function summarizeError(error: unknown): string {
 }
 
 function getUpdateTasks(): UpdateCenterTask[] {
-  return listBackgroundTasks(50).filter((task) => (
-    task.type === UPDATE_CENTER_UPDATE_TASK_TYPE || task.type === UPDATE_CENTER_ROLLBACK_TASK_TYPE
-  ));
+  return listBackgroundTasks(50, [UPDATE_CENTER_UPDATE_TASK_TYPE, UPDATE_CENTER_ROLLBACK_TASK_TYPE]);
 }
 
 function taskSnapshot(): { runningTask: UpdateCenterTask | null; lastFinishedTask: UpdateCenterTask | null } {
@@ -133,7 +131,7 @@ function buildStatusResponse(
   const hasNewRelease = comparison === -1 || switchToStable;
   const installedTarget = installedVersions.find((entry) => entry.version === latestRelease?.normalizedVersion);
   const updateBlockedReason = installedTarget?.switchBlockedReason || null;
-  const busy = !!tasks.runningTask || local.state.restartPending || !!local.pending;
+  const busy = !!local.state.startupBlocked || !!tasks.runningTask || local.state.restartPending || !!local.pending;
   const hasSignedBundle = latestRelease && local.capability.architecture
     && findServerReleaseAsset(latestRelease, local.capability.architecture)
     && findChecksumsAsset(latestRelease)

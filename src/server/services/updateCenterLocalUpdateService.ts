@@ -1,3 +1,4 @@
+import { acquireRuntimeUpdateLock } from '../../../scripts/runtime/runtime-state.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { constants as fsConstants, createReadStream, existsSync, realpathSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { extract as tarExtract, list as tarList } from 'tar';
 import { normalizeDatabaseCompatibility, compareReleaseVersions, isUpdateTaskId, type DatabaseCompatibility, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
 import { updateCenterDatabaseBlockReason } from './updateCenterDatabaseCompatibility.js';
-import { RELEASE_CHECKSUM_SIGNATURE_ASSET, verifyOfficialReleaseChecksums } from './updateCenterReleaseSignature.js';
+import { ReleaseSignatureVerificationError, RELEASE_CHECKSUM_SIGNATURE_ASSET, verifyOfficialReleaseChecksums } from './updateCenterReleaseSignature.js';
 
 import {
   buildServerReleaseAssetName,
@@ -51,7 +52,6 @@ export const UPDATE_CENTER_RELEASE_HOSTS = Object.freeze([
 ]);
 
 const RELEASE_HOST_SET = new Set(UPDATE_CENTER_RELEASE_HOSTS);
-const UPDATE_LOCK_FILE = '.update.lock';
 const MANIFEST_FILE = 'release.json';
 const ALLOWED_TAR_METADATA_TYPES = new Set([
   'GlobalExtendedHeader',
@@ -239,60 +239,15 @@ export function validateUpdateCenterDownloadUrl(input: string | URL): URL {
   return url;
 }
 
-async function readLockOwner(lockPath: string): Promise<Record<string, unknown> | null> {
+export async function acquireUpdateCenterLock(runtimeDir: string, taskId: string): Promise<() => Promise<void>> {
   try {
-    return asRecord(JSON.parse(await readFile(lockPath, 'utf8')));
-  } catch {
-    return null;
-  }
-}
-
-export async function acquireUpdateCenterLock(
-  runtimeDir: string,
-  taskId: string,
-): Promise<() => Promise<void>> {
-  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  await mkdir(root, { recursive: true });
-  const lockPath = join(root, UPDATE_LOCK_FILE);
-  const lockToken = randomUUID();
-  const lockOwner = { taskId, pid: process.pid, acquiredAt: new Date().toISOString(), token: lockToken };
-  let handle;
-  try {
-    handle = await open(lockPath, 'wx', 0o600);
+    const release = acquireRuntimeUpdateLock(resolveUpdateCenterRuntimeDir(runtimeDir), taskId);
+    return async () => release();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
-      const owner = await readLockOwner(lockPath);
-      const ownerPid = typeof owner?.pid === 'number' ? Math.trunc(owner.pid) : 0;
-      if (ownerPid > 0 && ownerPid !== process.pid) {
-        let stale = false;
-        try {
-          process.kill(ownerPid, 0);
-        } catch (probeError) {
-          const code = (probeError as NodeJS.ErrnoException)?.code;
-          stale = code === 'ESRCH' || code === 'EINVAL' || code === 'ERR_INVALID_ARG_TYPE';
-        }
-        if (stale) {
-          await unlink(lockPath).catch(() => undefined);
-          return acquireUpdateCenterLock(root, taskId);
-        }
-      }
-      throw new UpdateCenterUpdateInProgressError(owner);
-    }
-    throw new UpdateCenterLocalUpdateError('LOCK_FAILED', 'unable to acquire update lock', error);
+    const failure = error as { code?: string; owner?: Record<string, unknown> };
+    if (failure.code === 'UPDATE_IN_PROGRESS') throw new UpdateCenterUpdateInProgressError(failure.owner || null);
+    throw new UpdateCenterLocalUpdateError('LOCK_FAILED', 'unable to initialize update lock', error);
   }
-  try {
-    await handle.writeFile(JSON.stringify(lockOwner));
-  } finally {
-    await handle.close();
-  }
-  let released = false;
-  return async () => {
-    if (released) return;
-    released = true;
-    const owner = await readLockOwner(lockPath);
-    if (owner?.token !== lockToken || owner.pid !== process.pid || owner.taskId !== taskId) return;
-    await unlink(lockPath).catch(() => undefined);
-  };
 }
 
 export async function withUpdateCenterLock<T>(
@@ -749,49 +704,53 @@ async function streamResponseToFile(
   onProgress: ((progress: UpdateCenterDownloadProgress) => void) | undefined,
   maxBytes = UPDATE_CENTER_MAX_DOWNLOAD_BYTES,
 ): Promise<{ sha256: string; size: number }> {
-  if (!response.ok) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', `release download failed with HTTP ${response.status}`);
-  const declaredLength = Number.parseInt(response.headers.get('content-length') || '', 10);
-  const totalBytes = Number.isFinite(declaredLength) && declaredLength >= 0 ? declaredLength : null;
-  if (totalBytes !== null && totalBytes > maxBytes) {
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
-  }
-  if (!response.body) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', 'release response did not include a body');
-  await mkdir(dirname(destination), { recursive: true });
-  let output;
+  let output: Awaited<ReturnType<typeof open>> | undefined;
+  const createReader = () => response.body!.getReader();
+  let reader: ReturnType<typeof createReader> | undefined;
+  let created = false;
   try {
-    output = await open(destination, 'wx', 0o600);
-  } catch (error) {
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_WRITE_FAILED', 'unable to create release staging file', error);
-  }
-  const hash = createHash('sha256');
-  let downloadedBytes = 0;
-  const reader = response.body.getReader();
-  try {
+    if (!response.ok) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', `release download failed with HTTP ${response.status}`);
+    const declaredLength = Number.parseInt(response.headers.get('content-length') || '', 10);
+    const totalBytes = Number.isFinite(declaredLength) && declaredLength >= 0 ? declaredLength : null;
+    if (totalBytes !== null && totalBytes > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
+    if (!response.body) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', 'release response did not include a body');
+    await mkdir(dirname(destination), { recursive: true });
+    try { output = await open(destination, 'wx', 0o600); created = true; } catch (error) {
+      throw new UpdateCenterLocalUpdateError('DOWNLOAD_WRITE_FAILED', 'unable to create release staging file', error);
+    }
+    const hash = createHash('sha256');
+    let downloadedBytes = 0;
+    reader = response.body.getReader();
     while (true) {
       if (signal?.aborted) throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', 'release download was aborted');
       const { done, value } = await reader.read();
       if (done) break;
       const chunk = Buffer.from(value);
-      downloadedBytes += chunk.byteLength;
-      if (downloadedBytes > maxBytes) {
-        throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
+      if (downloadedBytes + chunk.byteLength > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
+      for (let offset = 0; offset < chunk.byteLength;) {
+        const { bytesWritten } = await output.write(chunk, offset, chunk.byteLength - offset);
+        if (bytesWritten <= 0) throw new Error('download write made no progress');
+        offset += bytesWritten;
       }
+      downloadedBytes += chunk.byteLength;
       hash.update(chunk);
-      await output.write(chunk);
       onProgress?.({ downloadedBytes, totalBytes });
     }
     await output.sync();
+    await output.close();
+    output = undefined;
+    const sha256 = hash.digest('hex');
+    if (expectedSha256 && sha256 !== expectedSha256) throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'release checksum does not match checksums.txt');
+    return { sha256, size: downloadedBytes };
   } catch (error) {
-    await output.close().catch(() => undefined);
-    await reader.cancel().catch(() => undefined);
+    if (reader) await reader.cancel(undefined).catch(() => undefined);
+    else await response.body?.cancel().catch(() => undefined);
+    await output?.close().catch(() => undefined);
+    if (created) await unlink(destination).catch(() => undefined);
     throw error;
+  } finally {
+    reader?.releaseLock();
   }
-  await output.close();
-  const sha256 = hash.digest('hex');
-  if (expectedSha256 && sha256 !== expectedSha256) {
-    throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'release checksum does not match checksums.txt');
-  }
-  return { sha256, size: downloadedBytes };
 }
 
 export async function downloadUpdateCenterAsset(input: {
@@ -821,7 +780,6 @@ export async function downloadUpdateCenterAsset(input: {
     );
     return await streamResponseToFile(response, input.destination, expectedSha256, input.signal, input.onProgress, input.maxBytes);
   } catch (error) {
-    await unlink(input.destination).catch(() => undefined);
     if (input.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
       throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', 'release download was aborted', error);
     }
@@ -976,10 +934,10 @@ async function switchCurrentPointer(root: string, targetPath: string): Promise<{
 
 async function restorePointer(root: string, pointer: 'current' | 'previous', targetPath: string | null): Promise<void> {
   if (targetPath) {
-    await atomicallySetPointer(root, pointer, targetPath).catch(() => undefined);
+    await atomicallySetPointer(root, pointer, targetPath);
     return;
   }
-  await unlink(join(root, pointer)).catch(() => undefined);
+  await unlink(join(root, pointer)).catch((error) => { if (error?.code !== 'ENOENT') throw error; });
 }
 
 async function refreshState(root: string, patch: Partial<UpdateCenterRuntimeState>): Promise<UpdateCenterRuntimeState> {
@@ -1119,7 +1077,7 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
     if (parsed && (input.channel !== 'stable' || parsed.channel === 'stable')) {
       const installed = (await listInstalledUpdateCenterVersions(ready.root)).find((entry) => entry.version === parsed.normalized && !entry.current);
       if (installed) {
-        const result = await rollbackUpdateCenter({ ...input, targetVersion: installed.version });
+        const result = await switchInstalledRelease({ ...input, targetVersion: installed.version }, true);
         return { ...result, releasePath: installed.path, archiveSha256: '' };
       }
     }
@@ -1135,6 +1093,7 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
   let attemptStarted = false;
   let releaseCreated = false;
   let pendingWritten = false;
+  let stagingOwned = false;
   let releaseLockRelease: (() => Promise<void>) | null = null;
   try {
     releaseLockRelease = await acquireUpdateCenterLock(ready.root, taskId);
@@ -1144,6 +1103,7 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
     releasePath = join(ready.root, 'releases', target.version);
     await assertReleasePathAvailable(ready.root, releasePath);
     attemptStarted = true;
+    stagingOwned = true;
     await rm(stagingPath, { recursive: true, force: true });
     await mkdir(stagingPath, { recursive: true });
     const currentVersion = pointerVersion(ready.root, 'current');
@@ -1170,8 +1130,9 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       await downloadUpdateCenterAsset({ url: signature.downloadUrl, destination: signaturePath, signal: input.signal, maxBytes: 256 * 1024 });
       try {
         await verifyOfficialReleaseChecksums(checksumPath, signaturePath, target.version, input.signal);
-      } catch {
-        throw new UpdateCenterLocalUpdateError('SIGNATURE_INVALID', 'release checksum manifest failed signature verification');
+      } catch (error) {
+        if (error instanceof ReleaseSignatureVerificationError) throw new UpdateCenterLocalUpdateError(error.code, error.message, error);
+        throw error;
       }
       const signedSha256 = parseChecksums(await readFile(checksumPath, 'utf8'), target.asset!.name);
       if (!signedSha256) {
@@ -1249,23 +1210,30 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
     };
   } catch (error) {
     if (!switched && lockAcquired && attemptStarted) {
-      if (pointersSwitched) {
-        await restorePointer(ready.root, 'current', currentPointerBeforeSwitch);
-        await restorePointer(ready.root, 'previous', previousPointerBeforeSwitch);
+      let recovered = true;
+      try {
+        if (pointersSwitched) {
+          await restorePointer(ready.root, 'current', currentPointerBeforeSwitch);
+          await restorePointer(ready.root, 'previous', previousPointerBeforeSwitch);
+        }
+        // switchCurrentPointer 也可能在自己的补偿阶段失败。
+        if (readUpdateCenterPointer(ready.root, 'current') === releasePath
+          || readUpdateCenterPointer(ready.root, 'previous') === releasePath) recovered = false;
+      } catch { recovered = false; }
+      if (recovered) {
+        if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
+        if (releaseCreated) await rm(releasePath, { recursive: true, force: true }).catch(() => undefined);
       }
-      if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
-      if (releaseCreated) await rm(releasePath, { recursive: true, force: true }).catch(() => undefined);
       await refreshState(ready.root, {
-        updateState: 'failed',
-        taskId: null,
-        restartPending: false,
-        lastError: formatError(error),
+        updateState: 'failed', taskId: recovered ? null : taskId,
+        restartPending: !recovered, lastError: formatError(error),
       }).catch(() => undefined);
     }
+
     if (error instanceof UpdateCenterLocalUpdateError || error instanceof UpdateCenterUpdateInProgressError) throw error;
     throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', formatError(error), error);
   } finally {
-    await rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
+    if (stagingOwned) await rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
     await releaseLock(releaseLockRelease);
   }
 }
@@ -1277,6 +1245,10 @@ async function releaseLock(release: (() => Promise<void>) | null): Promise<void>
 export const installUpdate = installUpdateCenterRelease;
 
 export async function rollbackUpdateCenter(input: UpdateCenterRollbackInput = {}): Promise<UpdateCenterRollbackResult> {
+  return switchInstalledRelease(input, false);
+}
+
+async function switchInstalledRelease(input: UpdateCenterRollbackInput, install: boolean): Promise<UpdateCenterRollbackResult> {
   const runtimeDir = resolveUpdateCenterRuntimeDir(input.runtimeDir);
   const taskId = normalizeTaskId(input.taskId);
   const ready = await assertRuntimeReady({
@@ -1309,7 +1281,7 @@ export async function rollbackUpdateCenter(input: UpdateCenterRollbackInput = {}
         validateNativeModules: input.validateNativeModules,
       });
 
-      const databaseBlockReason = await updateCenterDatabaseBlockReason(ready.root, target.manifest.databaseCompatibility);
+      const databaseBlockReason = await updateCenterDatabaseBlockReason(ready.root, target.manifest.databaseCompatibility, install && compareReleaseVersions(target.version, pointerVersion(ready.root, 'current')) === 1);
       if (databaseBlockReason) throw new UpdateCenterLocalUpdateError('DATABASE_INCOMPATIBLE', databaseBlockReason);
       const currentVersion = pointerVersion(ready.root, 'current');
       const pending = buildPending({
@@ -1317,8 +1289,8 @@ export async function rollbackUpdateCenter(input: UpdateCenterRollbackInput = {}
         targetVersion: parsedTargetVersion.normalized,
         previousVersion: currentVersion,
         phase: 'switching',
-        reason: 'manual-rollback',
-        rollbackBudget: 0,
+        reason: install ? 'install' : 'manual-rollback',
+        rollbackBudget: install ? 1 : 0,
       });
       let pendingWritten = false;
       let switched = false;
@@ -1348,11 +1320,11 @@ export async function rollbackUpdateCenter(input: UpdateCenterRollbackInput = {}
         };
       } catch (error) {
         if (!switched) {
-          if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
           if (pointersSwitched) {
             await restorePointer(ready.root, 'current', currentPath);
             await restorePointer(ready.root, 'previous', previousPath);
           }
+          if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
         }
         throw error;
       }
@@ -1367,24 +1339,16 @@ export const rollbackUpdate = rollbackUpdateCenter;
 
 export async function markUpdateCenterHealthy(runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  const pending = await loadUpdateCenterPendingState(root);
-  await clearUpdateCenterPendingState(root);
-  await refreshState(root, {
-    updateState: 'healthy',
-    taskId: pending?.taskId || null,
-    currentVersion: pointerVersion(root, 'current'),
-    previousVersion: pointerVersion(root, 'previous'),
-    restartPending: false,
-    lastError: null,
-  });
-  await pruneUpdateCenterVersions(root).catch(() => undefined);
-  return await refreshState(root, {
-    updateState: 'healthy',
-    taskId: pending?.taskId || null,
-    currentVersion: pointerVersion(root, 'current'),
-    previousVersion: pointerVersion(root, 'previous'),
-    restartPending: false,
-    lastError: null,
+  return withUpdateCenterLock(root, 'mark-healthy', async () => {
+    const pending = await loadUpdateCenterPendingState(root);
+    const state = await refreshState(root, {
+      updateState: 'healthy', taskId: pending?.taskId || null,
+      currentVersion: pointerVersion(root, 'current'), previousVersion: pointerVersion(root, 'previous'),
+      restartPending: false, lastError: null,
+    });
+    await clearUpdateCenterPendingState(root);
+    await pruneVersionsUnderLock(root, 2).catch(() => undefined);
+    return state;
   });
 }
 
@@ -1399,15 +1363,15 @@ export async function markUpdateCenterFailed(error: unknown, runtimeDir?: string
 
 export async function markUpdateCenterRolledBack(error: unknown = null, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  const pending = await loadUpdateCenterPendingState(root);
-  await clearUpdateCenterPendingState(root);
-  return await refreshState(root, {
-    updateState: 'rolled_back',
-    taskId: pending?.taskId || null,
-    currentVersion: pointerVersion(root, 'current'),
-    previousVersion: pointerVersion(root, 'previous'),
-    restartPending: false,
-    lastError: error ? formatError(error) : null,
+  return withUpdateCenterLock(root, 'mark-rolled-back', async () => {
+    const pending = await loadUpdateCenterPendingState(root);
+    const state = await refreshState(root, {
+      updateState: 'rolled_back', taskId: pending?.taskId || null,
+      currentVersion: pointerVersion(root, 'current'), previousVersion: pointerVersion(root, 'previous'),
+      restartPending: false, lastError: error ? formatError(error) : null,
+    });
+    await clearUpdateCenterPendingState(root);
+    return state;
   });
 }
 
@@ -1470,6 +1434,10 @@ export const rollbackPendingUpdate = rollbackPendingUpdateCenter;
 
 export async function pruneUpdateCenterVersions(runtimeDir?: string, keepCount = 2): Promise<string[]> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
+  return withUpdateCenterLock(root, 'prune', () => pruneVersionsUnderLock(root, keepCount));
+}
+
+async function pruneVersionsUnderLock(root: string, keepCount: number): Promise<string[]> {
   if (await loadUpdateCenterPendingState(root)) return [];
   const keep = Math.max(2, Math.trunc(keepCount));
   const installed = await listInstalledUpdateCenterVersions(root);

@@ -135,7 +135,13 @@ function normalizeFetchError(error: unknown, label: string): Error {
   return new Error(`${label} failed`);
 }
 
+let githubRetryAt = 0;
+export class UpdateCenterGitHubRateLimitError extends Error {
+  constructor(public readonly retryAt: number) { super(`GitHub release requests deferred until ${new Date(retryAt).toISOString()}`); }
+}
+
 async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label: string): Promise<unknown> {
+  if (Date.now() < githubRetryAt) throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS);
   timeoutHandle.unref?.();
@@ -146,6 +152,16 @@ async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label:
       signal: controller.signal,
     });
     if (!response.ok) {
+      const retryAfter = response.headers?.get('retry-after');
+      const remaining = response.headers?.get('x-ratelimit-remaining');
+      if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter))) {
+        const retryMs = retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter || '');
+        const resetMs = Number(response.headers?.get('x-ratelimit-reset')) * 1000;
+        githubRetryAt = Math.max(Date.now() + 60_000, Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(resetMs) ? resetMs : 0);
+        await response.body?.cancel().catch(() => undefined);
+        throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
+      }
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(`${label} failed with HTTP ${response.status}`);
     }
     return await response.json();

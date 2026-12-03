@@ -19,9 +19,16 @@ describe('official release checksum identity', () => {
     ], expect.objectContaining({ timeout: 45_000 }), expect.any(Function));
   });
 
-  it('propagates signature or signer rejection to the installer', async () => {
-    execute.mockImplementation((_file, _args, _options, callback) => callback(new Error('certificate identity does not match')));
-    await expect(verifyOfficialReleaseChecksums('/tmp/checksums.txt', '/tmp/signature.json', '1.4.1-dev.12'))
-      .rejects.toThrow('certificate identity does not match');
+
+  it.each([
+    [{ code: 1, stderr: 'certificate identity does not match' }, 'SIGNATURE_INVALID'],
+    [{ code: 'ENOENT' }, 'VERIFIER_UNAVAILABLE'],
+    [{ code: 'EACCES' }, 'VERIFIER_UNAVAILABLE'],
+    [{ killed: true, signal: 'SIGTERM' }, 'VERIFIER_TIMEOUT'],
+    [{ code: 1, stderr: 'network unavailable' }, 'VERIFIER_FAILED'],
+    [{ name: 'AbortError' }, 'DOWNLOAD_ABORTED'],
+  ])('classifies verifier failure %j as %s', async (details, code) => {
+    execute.mockImplementation((_file, _args, _options, callback) => callback(Object.assign(new Error('verification failed'), details), '', details.stderr || ''));
+    await expect(verifyOfficialReleaseChecksums('/tmp/checksums.txt', '/tmp/signature.json', '1.4.0')).rejects.toMatchObject({ code });
   });
 });

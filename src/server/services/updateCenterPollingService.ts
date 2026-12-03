@@ -1,3 +1,4 @@
+import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
@@ -36,7 +37,11 @@ async function runSyncOnce(): Promise<void> {
     if (candidate && candidate.candidateKey !== previousRuntime.lastNotifiedCandidateKey) {
       const event = buildReminderEvent(candidate);
       if (event) {
-        await db.insert(schema.events).values({
+        // 同一候选的文案是稳定的；状态文件标记写入失败时复用已经落库的提醒。
+        const existing = await db.select({ id: schema.events.id }).from(schema.events).where(and(
+          eq(schema.events.relatedType, 'update_center'), eq(schema.events.title, event.title), eq(schema.events.message, event.message),
+        )).get();
+        if (!existing) await db.insert(schema.events).values({
           type: 'status',
           title: event.title,
           message: event.message,
@@ -44,11 +49,18 @@ async function runSyncOnce(): Promise<void> {
           relatedType: 'update_center',
           createdAt: checkedAt,
         }).run();
+        const retry = previousRuntime.pendingNotification;
+        const channels = retry?.candidateKey === candidate.candidateKey ? retry.failedChannels : undefined;
+        const delivery = await sendNotification(event.title, event.message, 'info', { bypassThrottle: true, ...(channels ? { channels } : {}) });
+        if (delivery?.failed) {
+          await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: delivery.failedChannels } });
+          throw new Error(`update notification delivery failed: ${delivery.failedChannels.join(', ')}`);
+        }
         await patchUpdateCenterRuntimeState({
+          pendingNotification: null,
           lastNotifiedCandidateKey: candidate.candidateKey,
           lastNotifiedAt: checkedAt,
         });
-        await sendNotification(event.title, event.message, 'info', { bypassThrottle: true });
       }
     }
   } catch (error) {
@@ -70,7 +82,9 @@ async function runSyncOnce(): Promise<void> {
 
 export function startUpdateCenterPolling(intervalMs = DEFAULT_UPDATE_CENTER_INTERVAL_MS) {
   stopUpdateCenterPolling();
-  const safeIntervalMs = Math.max(10_000, Math.trunc(intervalMs));
+  const safeIntervalMs = Number.isFinite(intervalMs)
+    ? Math.max(10_000, Math.min(2_147_483_647, Math.trunc(intervalMs)))
+    : DEFAULT_UPDATE_CENTER_INTERVAL_MS;
   pollingTimer = setInterval(() => {
     void runSyncOnce();
   }, safeIntervalMs);

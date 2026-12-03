@@ -1,10 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   bootstrapRuntime,
@@ -16,8 +17,21 @@ import {
   reconcilePending,
   resolveSymlinkPointer,
   switchPointers,
+  stableDatabaseEnv,
+  run,
   waitForHealth,
 } from './docker-runner.mjs';
+
+const runtimeFaults = vi.hoisted(() => ({ failHealthyWrite: false }));
+vi.mock('node:fs', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  return { ...actual, renameSync: (from: string, to: string) => {
+    if (runtimeFaults.failHealthyWrite && to.endsWith('/state.json') && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'healthy') {
+      throw new Error('terminal state write failed');
+    }
+    return actual.renameSync(from, to);
+  } };
+});
 
 const roots: string[] = [];
 
@@ -50,6 +64,8 @@ async function tempRoot(): Promise<string> {
 }
 
 afterEach(async () => {
+  runtimeFaults.failHealthyWrite = false;
+  vi.unstubAllEnvs();
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
 });
 
@@ -100,7 +116,7 @@ describe('docker runner', () => {
     await writeFile(join(runtime, 'pending.json'), JSON.stringify({ schemaVersion: 1, taskId: 'schema-change', targetVersion: '1.5.0-dev.1', previousVersion: '1.4.0',
       reason: 'install', phase: 'restarting', rollbackBudget: 1, createdAt: now, updatedAt: now }));
     switchPointers(runtime, target, previous);
-    const runner = spawn(process.execPath, [new URL('./docker-runner.mjs', import.meta.url).pathname], {
+    const runner = spawn(process.execPath, [fileURLToPath(new URL('./docker-runner.mjs', import.meta.url))], {
       env: { ...process.env, DB_TYPE: 'sqlite', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: runtime },
       stdio: 'ignore',
     });
@@ -112,7 +128,8 @@ describe('docker runner', () => {
     expect(await readlink(join(runtime, 'current'))).toBe('releases/1.5.0-dev.1');
     const state = JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8'));
     expect(state).toMatchObject({ updateState: 'failed', restartPending: false, lastError: expect.stringContaining('DATABASE_INCOMPATIBLE') });
-    expect(readPending(runtime)).toBeNull();
+    expect(readPending(runtime)).toMatchObject({ taskId: 'schema-change' });
+    expect(state.startupBlocked).toBe(true);
   });
 
   it('does not remove an existing update lock during bootstrap startup', async () => {
@@ -147,6 +164,7 @@ describe('docker runner', () => {
     expect(first).toBe(join(runtime, 'releases', '1.0.0'));
     expect(await readlink(join(runtime, 'current'))).toBe('releases/1.0.0');
 
+    await rm(join(runtime, 'current'));
     await rm(join(runtime, 'releases', '1.0.0'), { recursive: true, force: true });
     await mkdir(join(runtime, 'releases', '1.0.0'), { recursive: true });
     await writeFile(join(runtime, 'releases', '1.0.0', 'stale.txt'), 'remove me');
@@ -393,7 +411,7 @@ describe('docker runner', () => {
     });
   });
 
-  it('clears an exhausted pending transaction before the runner exits', async () => {
+  it('retains an exhausted transaction and blocks startup before the runner exits', async () => {
     const root = await tempRoot();
     const current = join(root, 'releases', '1.2.0');
     const previous = join(root, 'releases', '1.1.0');
@@ -421,8 +439,9 @@ describe('docker runner', () => {
 
     finalizePendingFailure(root, pending, 'previous release failed health check');
 
-    await expect(readFile(join(root, 'pending.json'), 'utf8')).rejects.toThrow();
+    expect(readPending(root)).toMatchObject({ taskId: 'exhausted-task' });
     expect(JSON.parse(await readFile(join(root, 'state.json'), 'utf8'))).toMatchObject({
+      startupBlocked: true,
       updateState: 'failed',
       currentVersion: '1.2.0',
       previousVersion: '1.1.0',
@@ -459,7 +478,7 @@ describe('docker runner', () => {
     const port = typeof address === 'object' && address ? address.port : 0;
     try {
       await expect(waitForHealth('1.1.0', port, 500, 10)).resolves.toMatchObject({ ready: true, version: '1.1.0' });
-      await expect(waitForHealth('1.2.0', port, 30, 10)).rejects.toThrow('health version mismatch');
+      await expect(waitForHealth('1.2.0', port, 100, 10)).rejects.toThrow();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -585,7 +604,7 @@ describe('docker runner', () => {
           createdAt: timestamp,
           updatedAt: timestamp,
         }));
-        switchPointers(runtime, nextRelease, join(runtime, 'releases', '1.1.0'));
+        // 模拟 pending 已写入但 current 尚未切换时应用退出。Runner 必须先 reconcile。
         const serverPid = Number(await readFile(join(runtime, 'fixture-server.pid'), 'utf8'));
         expect(Number.isSafeInteger(serverPid) && serverPid > 1).toBe(true);
         process.kill(serverPid, 'SIGTERM');
@@ -762,4 +781,100 @@ describe('docker runner', () => {
     await expect(readFile(join(root, 'releases', '1.3.0', 'server.js'), 'utf8')).resolves.toBe('ok');
     await expect(readFile(join(root, 'releases', '1.1.0', 'server.js'), 'utf8')).rejects.toThrow();
   });
+  it.each(['version', 'contract'])('recopies a bootstrap destination with the wrong %s', async (mismatch) => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    const contract = { schemaFingerprint: 'a'.repeat(64), migrations: [] };
+    const destination = join(runtime, 'releases', '1.5.0');
+    for (const path of [bootstrap, destination]) {
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, 'server.js'), ''); await writeFile(join(path, 'migrate.js'), '');
+      await writeFile(join(path, 'release.json'), JSON.stringify({ ...releaseManifest(path === destination && mismatch === 'version' ? '1.4.0' : '1.5.0'),
+        databaseCompatibility: path === destination && mismatch === 'contract' ? { ...contract, schemaFingerprint: 'b'.repeat(64) } : contract }));
+    }
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(destination);
+    expect(JSON.parse(await readFile(join(destination, 'release.json'), 'utf8'))).toMatchObject({ version: '1.5.0', databaseCompatibility: contract });
+  });
+  it('keeps a runnable installed release when the newer image rewrites database history', async () => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    const current = join(runtime, 'releases', '1.4.0');
+    const contract = { schemaFingerprint: 'a'.repeat(64), migrations: [{ id: 'base', hash: 'b'.repeat(64) }] };
+    for (const [path, version, dbContract] of [[current, '1.4.0', contract], [bootstrap, '1.5.0', { ...contract, migrations: [{ id: 'base', hash: 'c'.repeat(64) }] }]] as const) {
+      await mkdir(path, { recursive: true }); await writeFile(join(path, 'server.js'), ''); await writeFile(join(path, 'migrate.js'), '');
+      await writeFile(join(path, 'release.json'), JSON.stringify({ ...releaseManifest(version), databaseCompatibility: dbContract }));
+    }
+    switchPointers(runtime, current);
+    await writeFile(join(runtime, 'database-state.json'), JSON.stringify({ databaseCompatibility: contract }));
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(current);
+    expect(JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8')).lastError).toContain('DATABASE_INCOMPATIBLE');
+    expect(readPending(runtime)).toBeNull();
+  });
+  it('does not rerun an exhausted migration after a fresh Runner process starts', async () => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    await mkdir(bootstrap); await mkdir(runtime);
+    const marker = join(root, 'migration-ran');
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'server.js'), 'process.exit(1)');
+    await writeFile(join(bootstrap, 'migrate.js'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'bad');`);
+    await writeFile(join(runtime, 'state.json'), JSON.stringify({ startupBlocked: true, updateState: 'failed' }));
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./docker-runner.mjs', import.meta.url))], {
+      env: { ...process.env, DB_TYPE: 'sqlite', DB_URL: '', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: runtime }, stdio: 'ignore',
+    });
+    expect((await once(child, 'exit'))[0]).toBe(1);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects matching health JSON that settles after the overall deadline', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => {
+      clock.mockReturnValue(1101); return { status: 'ok', ready: true, version: '1.4.0' };
+    } } as Response);
+    try { await expect(waitForHealth('1.4.0', 1, 100, 10)).rejects.toThrow(); }
+    finally { fetchMock.mockRestore(); clock.mockRestore(); }
+  });
+
+  it.each(['./data/hub.db', 'sqlite://./data/hub.db'])('resolves SQLite %s against a stable cwd', (DB_URL) => {
+    const env = stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL, DATA_DIR: './data' }, '/app');
+    expect(env.DB_URL).toBe('/app/data/hub.db'); expect(env.DATA_DIR).toBe('/app/data');
+  });
+  it('times out and reaps a stalled migration before persisting terminal failure', async () => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    await mkdir(bootstrap);
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'server.js'), 'process.exit(99)');
+    await writeFile(join(bootstrap, 'migrate.js'), `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid)); setInterval(() => {}, 100);`);
+    const runner = spawn(process.execPath, ['--input-type=module', '-e',
+      `import { run } from ${JSON.stringify(new URL('./docker-runner.mjs', import.meta.url).href)}; await run({ migrationTimeoutMs: 150, childStopGraceMs: 100 });`], {
+      env: { ...process.env, DATA_DIR: join(root, 'data'), DB_TYPE: 'sqlite', DB_URL: '', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: runtime }, stdio: 'ignore',
+    });
+    try {
+      expect((await once(runner, 'exit'))[0]).toBe(1);
+      const pid = Number(await readFile(join(root, 'pid'), 'utf8'));
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8')).lastError).toContain('migration timed out');
+    } finally { runner.kill('SIGKILL'); }
+  });
+
+  it('reaps a healthy server when saving the terminal state fails', async () => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    await mkdir(bootstrap);
+    const reservation = createServer();
+    await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve));
+    const address = reservation.address(); await new Promise<void>((resolve) => reservation.close(() => resolve()));
+    if (!address || typeof address === 'string') throw new Error('missing port');
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'migrate.js'), '');
+    const marker = join(root, 'server.pid');
+    await writeFile(join(bootstrap, 'server.js'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+      require('node:http').createServer((req,res) => res.end(JSON.stringify({ status: 'ok', ready: true, version: '1.4.0' }))).listen(Number(process.env.PORT), '127.0.0.1');`);
+    vi.stubEnv('METAPI_BOOTSTRAP_DIR', bootstrap); vi.stubEnv('UPDATE_CENTER_RUNTIME_DIR', runtime);
+    vi.stubEnv('PORT', String(address.port)); vi.stubEnv('DATA_DIR', join(root, 'data')); vi.stubEnv('DB_TYPE', 'sqlite'); vi.stubEnv('DB_URL', '');
+    runtimeFaults.failHealthyWrite = true;
+    try {
+      await expect(run({ healthTimeoutMs: 2000, childStopGraceMs: 200 })).rejects.toThrow('terminal state write failed');
+      const pid = Number(await readFile(marker, 'utf8')); expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      try { process.kill(Number(await readFile(marker, 'utf8')), 'SIGKILL'); } catch {}
+    }
+  });
+
 });

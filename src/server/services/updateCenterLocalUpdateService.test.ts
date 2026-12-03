@@ -14,10 +14,43 @@ import {
   listInstalledUpdateCenterVersions,
   rollbackPendingUpdateCenter,
   rollbackUpdateCenter,
+  pruneUpdateCenterVersions,
   UpdateCenterLocalUpdateError,
   validateUpdateCenterBundle,
 } from './updateCenterLocalUpdateService.js';
 import { clearUpdateCenterPendingState, loadUpdateCenterPendingState, loadUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
+
+const faults = vi.hoisted(() => ({ shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0 }));
+vi.mock('node:fs', async () => {
+  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+  return { ...actual,
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      if (faults.ownerWrite && String(args[0]).includes('.update.lock.tmp-')) throw Object.assign(new Error('owner write failed'), { code: 'ENOSPC' });
+      return actual.writeFileSync(...args);
+    },
+    renameSync: (from: string, to: string) => {
+      if (faults.stateWrite && to.endsWith('/state.json') && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'restarting') throw new Error('state write failed');
+      return actual.renameSync(from, to);
+    },
+  };
+});
+vi.mock('node:fs/promises', async () => {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual,
+    rename: async (from: string, to: string) => {
+      if (faults.restorePointer && to.endsWith('/current') && ++faults.pointerWrites > 1) throw new Error('restore failed');
+      return actual.rename(from, to);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (faults.shortWrite) {
+        const write = handle.write.bind(handle);
+        handle.write = ((buffer: Buffer, offset: number, length: number) => write(buffer, offset, Math.min(length, 2))) as typeof handle.write;
+      }
+      return handle;
+    },
+  };
+});
 
 const temporaryRoots: string[] = [];
 const compatibleDatabase = { schemaFingerprint: 'a'.repeat(64), migrations: [{ id: '0000_base', hash: 'b'.repeat(64) }] };
@@ -53,6 +86,7 @@ async function makeArchive(root: string, version: string, nodeMajor = runtimeNod
 }
 
 afterEach(async () => {
+  Object.assign(faults, { shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0 });
   while (temporaryRoots.length) {
     await rm(temporaryRoots.pop()!, { recursive: true, force: true });
   }
@@ -93,7 +127,7 @@ describe('updateCenterLocalUpdateService', () => {
     const runtime = join(root, 'runtime');
     const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
     const nextDatabase = { schemaFingerprint: 'c'.repeat(64), migrations: [...compatibleDatabase.migrations, { id: '0001_next', hash: 'd'.repeat(64) }] };
-    for (const [version, contract] of [['1.4.0', compatibleDatabase], ['1.5.0-dev.1', nextDatabase]] as const) {
+    for (const [version, contract] of [['1.4.0', compatibleDatabase], ['1.5.0-dev.1', compatibleDatabase]] as const) {
       const archive = await makeArchive(root, version, runtimeNodeMajor, contract);
       await installUpdateCenterRelease({ ...options, channel: 'development', archivePath: archive, targetVersion: version });
       await clearUpdateCenterPendingState(runtime);
@@ -591,4 +625,81 @@ describe('updateCenterLocalUpdateService', () => {
     await expect(rollbackUpdateCenter({ ...options, targetVersion: '1.2.3' })).rejects.toMatchObject({ code: 'RESTART_PENDING' });
     await expect(loadUpdateCenterPendingState(runtime)).resolves.toMatchObject({ taskId: pending?.taskId, targetVersion: '1.3.0' });
   });
+  it('writes every byte when the filesystem accepts only part of each chunk', async () => {
+    const root = await makeTempRoot(); const destination = join(root, 'download'); faults.shortWrite = true;
+    const payload = 'short writes need a loop';
+    await expect(downloadUpdateCenterAsset({ url: 'https://github.com/release', destination, fetchImpl: vi.fn().mockResolvedValue(new Response(payload)) })).resolves.toMatchObject({ size: payload.length });
+    expect(await readFile(destination, 'utf8')).toBe(payload);
+  });
+  it.each(['existing', 'large', 'http'])('cancels the body and preserves existing files on early %s rejection', async (failure) => {
+    const root = await makeTempRoot(); const destination = join(root, 'download');
+    await writeFile(destination, 'keep'); const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status: failure === 'http' ? 500 : 200, headers: failure === 'large' ? { 'content-length': '100' } : {} });
+    await expect(downloadUpdateCenterAsset({ url: 'https://github.com/release', destination, maxBytes: 10, fetchImpl: vi.fn().mockResolvedValue(response) })).rejects.toThrow();
+    expect(cancel).toHaveBeenCalledTimes(1); expect(await readFile(destination, 'utf8')).toBe('keep');
+  });
+  it('removes its incomplete owner file when lock initialization fails', async () => {
+    const root = await makeTempRoot(); faults.ownerWrite = true;
+    await expect(acquireUpdateCenterLock(root, 'failed')).rejects.toMatchObject({ code: 'LOCK_FAILED' });
+    await expect(readFile(join(root, '.update.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    faults.ownerWrite = false; const release = await acquireUpdateCenterLock(root, 'retry'); await release();
+  });
+  it('does not clean the staging directory owned by an install with the same task ID', async () => {
+    const root = await makeTempRoot(); const taskId = 'same-task';
+    const staging = join(root, 'staging', taskId); await mkdir(staging, { recursive: true }); await writeFile(join(staging, 'keep'), 'first-owner');
+    const release = await acquireUpdateCenterLock(root, taskId);
+    try {
+      await expect(installUpdateCenterRelease({ taskId, runtimeDir: root, platform: 'linux', architecture: 'amd64', enforcePersistent: false, targetVersion: '1.2.0' })).rejects.toMatchObject({ code: 'UPDATE_IN_PROGRESS' });
+      expect(await readFile(join(staging, 'keep'), 'utf8')).toBe('first-owner');
+    } finally { await release(); }
+  });
+  it('retains the selected candidate and pending record if compensation cannot restore current', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
+    await installUpdateCenterRelease({ ...options, archivePath: await makeArchive(root, '1.2.0'), targetVersion: '1.2.0' });
+    await clearUpdateCenterPendingState(runtime);
+    faults.stateWrite = true; faults.restorePointer = true;
+    await expect(installUpdateCenterRelease({ ...options, archivePath: await makeArchive(root, '1.3.0'), targetVersion: '1.3.0' })).rejects.toThrow('state write failed');
+    expect(await readlink(join(runtime, 'current'))).toBe('releases/1.3.0');
+    expect(JSON.parse(await readFile(join(runtime, 'releases', '1.3.0', 'release.json'), 'utf8')).version).toBe('1.3.0');
+    expect(await loadUpdateCenterPendingState(runtime)).toMatchObject({ targetVersion: '1.3.0' });
+    expect(await loadUpdateCenterRuntimeState(runtime)).toMatchObject({ restartPending: true, updateState: 'failed' });
+  });
+
+  it('reuses a staged forward release without applying the manual rollback database gate', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
+    await installUpdateCenterRelease({ ...options, archivePath: await makeArchive(root, '1.4.0', runtimeNodeMajor, compatibleDatabase), targetVersion: '1.4.0' });
+    await clearUpdateCenterPendingState(runtime);
+    await writeFile(join(runtime, 'database-state.json'), JSON.stringify({ databaseCompatibility: compatibleDatabase }));
+    const next = { schemaFingerprint: 'c'.repeat(64), migrations: [...compatibleDatabase.migrations, { id: 'next', hash: 'd'.repeat(64) }] };
+    const archive = await makeArchive(root, '1.5.0', runtimeNodeMajor, next);
+    await extractUpdateCenterArchive(archive, join(runtime, 'releases', '1.5.0'));
+    await expect(rollbackUpdateCenter({ ...options, targetVersion: '1.5.0' })).rejects.toMatchObject({ code: 'DATABASE_INCOMPATIBLE' });
+    await expect(installUpdateCenterRelease({ ...options, targetVersion: '1.5.0' })).resolves.toMatchObject({ targetVersion: '1.5.0', restartRequired: true });
+    expect(await loadUpdateCenterPendingState(runtime)).toMatchObject({ reason: 'install', rollbackBudget: 1 });
+  });
+  it('serializes pruning with the same lock used by pointer switching', async () => {
+    const root = await makeTempRoot(); const release = await acquireUpdateCenterLock(root, 'switch');
+    try { await expect(pruneUpdateCenterVersions(root)).rejects.toMatchObject({ code: 'UPDATE_IN_PROGRESS' }); }
+    finally { await release(); }
+    await expect(pruneUpdateCenterVersions(root)).resolves.toEqual([]);
+  });
+  it('validates a correct payload digest independently from the finalized archive digest', async () => {
+    const root = await makeTempRoot(); const archive = await makeArchive(root, '1.2.3'); const source = join(root, 'source-1.2.3');
+    const payloadHash = createHash('sha256');
+    for (const path of ['dist/server/index.js', 'dist/server/migrate.js']) {
+      payloadHash.update(path); payloadHash.update('\0'); payloadHash.update(await readFile(join(source, path))); payloadHash.update('\0');
+    }
+    const manifest = JSON.parse(await readFile(join(source, 'release.json'), 'utf8'));
+    manifest.artifactSha256 = payloadHash.digest('hex');
+    await writeFile(join(source, 'release.json'), JSON.stringify(manifest));
+    await tar.c({ cwd: source, file: archive, gzip: true, portable: true }, ['.']);
+    const expectedSha256 = createHash('sha256').update(await readFile(archive)).digest('hex');
+    expect(expectedSha256).not.toBe(manifest.artifactSha256);
+    await expect(installUpdateCenterRelease({ runtimeDir: join(root, 'runtime'), archivePath: archive, targetVersion: '1.2.3',
+      platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false, expectedSha256,
+    })).resolves.toMatchObject({ targetVersion: '1.2.3', archiveSha256: expectedSha256 });
+  });
+
 });

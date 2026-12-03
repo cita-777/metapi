@@ -45,7 +45,7 @@ RUN node_modules/.bin/esbuild dist/server/index.js \
 RUN mkdir -p /tmp/metapi-bootstrap \
   && cp -a dist drizzle package.json /tmp/metapi-bootstrap/ \
   && mkdir -p /tmp/metapi-bootstrap/scripts/runtime \
-  && cp scripts/runtime/update-contract.mjs /tmp/metapi-bootstrap/scripts/runtime/ \
+  && cp scripts/runtime/*.mjs /tmp/metapi-bootstrap/scripts/runtime/ \
   && npm prune --omit=dev --no-audit --no-fund \
   && npm rebuild better-sqlite3 --no-audit --no-fund \
   && rm -rf node_modules/@resvg/resvg-js-linux-*-musl \
@@ -70,7 +70,7 @@ ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
 COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
-COPY scripts/runtime/docker-runner.mjs scripts/runtime/update-contract.mjs ./
+COPY scripts/runtime/*.mjs ./
 
 RUN mkdir -p /app/data /app/runtime \
   && chown -R 1000:1000 /app/data /app/runtime

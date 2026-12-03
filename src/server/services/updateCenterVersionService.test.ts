@@ -104,4 +104,18 @@ describe('updateCenterVersionService', () => {
     await expect(fetchGitHubRelease('1.4.1-dev.1', 'stable')).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it('defers discovery and pinned requests until the shared GitHub quota resets', async () => {
+    const now = Date.now(); const reset = Math.ceil(now / 1000) + 3600;
+    fetchMock.mockResolvedValueOnce(new Response('limited', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) } }));
+    await expect(fetchLatestGitHubRelease()).rejects.toMatchObject({ retryAt: reset * 1000 });
+    await expect(fetchGitHubRelease('1.4.0')).rejects.toMatchObject({ retryAt: reset * 1000 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(reset * 1000 + 1);
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([{ tag_name: 'v1.4.1' }])));
+      await expect(fetchLatestGitHubRelease()).resolves.toMatchObject({ normalizedVersion: '1.4.1' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
+  });
+
 });

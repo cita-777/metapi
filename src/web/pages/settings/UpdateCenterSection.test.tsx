@@ -258,6 +258,7 @@ describe('UpdateCenterSection', () => {
     apiMock.checkUpdateCenter.mockImplementation(() => new Promise((resolve) => { resolveCheck = resolve; }));
     apiMock.streamUpdateCenterTaskLogs.mockRejectedValue(new Error('stream disconnected'));
     apiMock.getTask.mockResolvedValue({ task: { status: 'running', logs: [] } });
+    apiMock.getUpdateCenterStatus.mockResolvedValueOnce(baseStatus).mockResolvedValue({ ...baseStatus, updateState: 'restarting', restartPending: true });
     let root!: ReactTestRenderer;
     try {
       await act(async () => {
@@ -271,6 +272,9 @@ describe('UpdateCenterSection', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      const beforeRealTick = apiMock.getUpdateCenterStatus.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(apiMock.getUpdateCenterStatus.mock.calls.length).toBeGreaterThan(beforeRealTick);
       const statusCallsBeforeCheck = apiMock.getUpdateCenterStatus.mock.calls.length;
       const checkButton = root.root.findAllByType('button').find((button) => collectText(button) === '检查更新');
       await act(async () => {
@@ -338,13 +342,13 @@ describe('UpdateCenterSection', () => {
     vi.useFakeTimers();
     apiMock.streamUpdateCenterTaskLogs.mockRejectedValue(new Error('stream disconnected'));
     apiMock.getTask.mockResolvedValue({ task: { status: 'running', logs: [] } });
+    apiMock.getUpdateCenterStatus.mockResolvedValueOnce(baseStatus).mockResolvedValue({ ...baseStatus, updateState: 'restarting', restartPending: true });
     let root!: ReactTestRenderer;
     try {
       await act(async () => {
         root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>);
       });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-      const initialStatusCalls = apiMock.getUpdateCenterStatus.mock.calls.length;
       const updateButton = root.root.findAllByType('button').find((button) => collectText(button) === '一键升级');
       await act(async () => {
         updateButton?.props.onClick();
@@ -352,12 +356,13 @@ describe('UpdateCenterSection', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      const callsBeforeTick = apiMock.getUpdateCenterStatus.mock.calls.length;
       await act(async () => {
         vi.advanceTimersByTime(2_000);
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(apiMock.getUpdateCenterStatus.mock.calls.length).toBeGreaterThan(initialStatusCalls);
+      expect(apiMock.getUpdateCenterStatus.mock.calls.length).toBeGreaterThan(callsBeforeTick);
     } finally {
       root?.unmount();
       vi.useRealTimers();
@@ -429,4 +434,52 @@ describe('UpdateCenterSection', () => {
       vi.useRealTimers();
     }
   });
+  it('keeps a channel draft edited while a manual check is in flight', async () => {
+    let resolveCheck!: (value: typeof baseStatus) => void;
+    apiMock.checkUpdateCenter.mockImplementation(() => new Promise((resolve) => { resolveCheck = resolve; }));
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      await act(async () => { root.root.findAllByType('button').find((b) => collectText(b) === '检查更新')!.props.onClick(); });
+      await act(async () => { root.root.findByType(ModernSelect).props.onChange('development'); });
+      await act(async () => { resolveCheck(baseStatus); });
+      expect(root.root.findByType(ModernSelect).props.value).toBe('development');
+    } finally { root?.unmount(); }
+  });
+
+  it('locks checkbox drafts during save and releases a superseded manual check', async () => {
+    let resolveOld!: (value: typeof baseStatus) => void;
+    let resolveSave!: (value: { config: typeof baseStatus.config }) => void;
+    apiMock.checkUpdateCenter.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; })).mockResolvedValue(baseStatus);
+    apiMock.saveUpdateCenterConfig.mockImplementation(() => new Promise((resolve) => { resolveSave = resolve; }));
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      await act(async () => { root.root.findAllByType('button').find((b) => collectText(b) === '检查更新')!.props.onClick(); });
+      await act(async () => { root.root.findAllByType('button').find((b) => collectText(b) === '保存设置')!.props.onClick(); });
+      expect(root.root.findAllByType('input').filter((n) => n.props.type === 'checkbox').every((n) => n.props.disabled)).toBe(true);
+      await act(async () => { resolveSave({ config: baseStatus.config }); });
+      await act(async () => { await root.root.findAllByType('button').find((b) => collectText(b) === '检查更新')!.props.onClick(); });
+      expect(apiMock.checkUpdateCenter).toHaveBeenCalledTimes(2);
+      await act(async () => { resolveOld(baseStatus); });
+    } finally { root?.unmount(); }
+  });
+
+  it('stops bounded restart monitoring with an explicit refresh action', async () => {
+    vi.useFakeTimers();
+    apiMock.getUpdateCenterStatus.mockResolvedValue({ ...baseStatus, updateState: 'restarting', restartPending: true });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(70_000); });
+      expect(collectText(root.root)).toContain('重启状态监测已超时');
+      const calls = apiMock.getUpdateCenterStatus.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+      expect(apiMock.getUpdateCenterStatus.mock.calls.length).toBe(calls);
+      apiMock.getUpdateCenterStatus.mockResolvedValue(baseStatus);
+      await act(async () => { await root.root.findAllByType('button').find((b) => collectText(b) === '刷新状态')!.props.onClick(); });
+      expect(collectText(root.root)).not.toContain('重启状态监测已超时');
+    } finally { root?.unmount(); vi.useRealTimers(); }
+  });
+
 });

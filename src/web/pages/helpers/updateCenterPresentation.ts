@@ -101,7 +101,7 @@ export function describeUpdateState(input: {
     kind: 'available',
     badgeClassName: 'badge badge-info',
     badgeLabel: '可安装',
-    reason: '该 Release 已可安装。',
+    reason: '该 Release 已发布。',
     canDeploy: true,
     highlight: false,
   };
@@ -133,7 +133,7 @@ export function buildUpdateReminder(input: {
     return {
       label: '发现新版本',
       badgeClassName: 'badge badge-success',
-      detail: `官方${parseReleaseVersion(candidate.displayVersion)?.channel === 'development' ? '开发版' : '正式版'} ${candidate.displayVersion} 已可安装。`,
+      detail: `官方${parseReleaseVersion(candidate.displayVersion)?.channel === 'development' ? '开发版' : '正式版'} ${candidate.displayVersion} 已发布。`,
       highlight: true,
     };
   }

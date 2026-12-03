@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 
@@ -23,7 +24,7 @@ describe('server release bundle builder', () => {
     expect(parseArgs(['--version', '1.2.3', '--arch', 'arm64', '--out-dir', '/tmp/metapi-release', '--allow-cross-arch'])).toMatchObject({
       version: '1.2.3',
       arch: 'arm64',
-      outDir: '/tmp/metapi-release',
+      outDir: resolve('/tmp/metapi-release'),
       allowCrossArch: true,
     });
   });

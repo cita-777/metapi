@@ -69,7 +69,8 @@ async function readSetting(key: string): Promise<unknown | null> {
   const row = await db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();
   if (!row?.value) return null;
   try {
-    return JSON.parse(row.value);
+    const value: unknown = JSON.parse(row.value);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
     return null;
   }
