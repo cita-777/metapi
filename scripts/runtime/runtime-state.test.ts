@@ -42,21 +42,22 @@ describe('shared runtime state', () => {
     const runtime = await root();
     const moduleUrl = new URL('./runtime-state.mjs', import.meta.url).href;
     const children = Array.from({ length: 3 }, (_, index) => spawn(process.execPath, ['--input-type=module', '-e', `
-      import { withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState } from ${JSON.stringify(moduleUrl)};
       import { join } from 'node:path';
+      const [moduleUrl, runtime, index] = process.argv.slice(1);
+      const { withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState } = await import(moduleUrl);
       process.send('ready');
       process.once('message', () => {
         for (let i=0; i<12; i++) {
-          withRuntimeFileLock(${JSON.stringify(runtime)}, 'state', () => {
-            const path = join(${JSON.stringify(runtime)}, 'state.json');
+          withRuntimeFileLock(runtime, 'state', () => {
+            const path = join(runtime, 'state.json');
             const state = readRuntimeJson(path) || {};
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
             writeJsonAtomic(path, { ...state, count: (state.count || 0) + 1 });
           });
-          patchRuntimeState(${JSON.stringify(runtime)}, { field${index}: true });
+          patchRuntimeState(runtime, { ['field' + index]: true });
         }
         process.disconnect();
-      });`], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }));
+      });`, moduleUrl, runtime, String(index)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }));
     const exits = children.map((child) => once(child, 'exit'));
     let stderr = ''; children.forEach((child) => child.stderr!.on('data', (chunk) => { stderr += chunk; }));
     try {
@@ -69,10 +70,12 @@ describe('shared runtime state', () => {
   it('does not delete a valid pending replacement queued during corrupt-record cleanup', async () => {
     const runtime = await root(); await writeFile(join(runtime, 'pending.json'), '{}');
     const child = spawn(process.execPath, ['--input-type=module', '-e', `
-      import { withRuntimeFileLock, readRuntimeJson } from ${JSON.stringify(new URL('./runtime-state.mjs', import.meta.url).href)};
-      withRuntimeFileLock(${JSON.stringify(runtime)}, 'pending', () => readRuntimeJson(${JSON.stringify(join(runtime, 'pending.json'))}, () => {
+      import { join } from 'node:path';
+      const [moduleUrl, runtime] = process.argv.slice(1);
+      const { withRuntimeFileLock, readRuntimeJson } = await import(moduleUrl);
+      withRuntimeFileLock(runtime, 'pending', () => readRuntimeJson(join(runtime, 'pending.json'), () => {
         process.send('read'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); return null;
-      })); process.disconnect();`], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+      })); process.disconnect();`, new URL('./runtime-state.mjs', import.meta.url).href, runtime], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     const finished = once(child, 'exit');
     try {
       await once(child, 'message');
