@@ -199,11 +199,11 @@ jobs:
       - name: Fetch main
         run: git fetch origin main --no-tags
 
+      - name: Install dependencies for syntax and workflow parsers
+        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+
       - name: Check auth boundary against main
         run: node test/scripts/ci/auth-boundary-guard.mjs --base origin/main
-
-      - name: Install dependencies for the workflow YAML parser
-        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
       - name: Check workflow action uses
         env:
