@@ -1,0 +1,112 @@
+{
+  "note": "The original Windows 50-case list is not in this repository (main 63894b7, docs, scripts, or other branches). This catalog is the box-staging runner input. Add cases with tags here, or pass another file to the runner. It is not a replacement 50-case list.",
+  "cases": [
+    {
+      "id": "home-ok",
+      "title": "GET / returns 200",
+      "tags": ["smoke"],
+      "method": "GET",
+      "path": "/",
+      "auth": "none",
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "auth-sites-no-token",
+      "title": "GET /api/sites without a token returns 401",
+      "tags": ["auth", "smoke"],
+      "method": "GET",
+      "path": "/api/sites",
+      "auth": "none",
+      "expect": { "status": 401 }
+    },
+    {
+      "id": "auth-sites-ok",
+      "title": "GET /api/sites with the admin token returns 200",
+      "tags": ["auth", "smoke"],
+      "method": "GET",
+      "path": "/api/sites",
+      "auth": "admin",
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "database-runtime-read",
+      "title": "GET /api/settings/database/runtime returns 200",
+      "tags": ["migration", "smoke"],
+      "method": "GET",
+      "path": "/api/settings/database/runtime",
+      "auth": "admin",
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "backup-config-read",
+      "title": "GET /api/settings/backup/webdav returns 200",
+      "tags": ["backup", "smoke"],
+      "method": "GET",
+      "path": "/api/settings/backup/webdav",
+      "auth": "admin",
+      "expect": { "status": 200 }
+    },
+    {
+      "id": "proxy-chat",
+      "title": "POST /v1/chat/completions returns 200 and usage",
+      "tags": ["proxy", "billing"],
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "auth": "proxy",
+      "body": {
+        "model": "mock-chat",
+        "messages": [{ "role": "user", "content": "ping" }]
+      },
+      "expect": { "status": 200, "chatUsage": { "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 } }
+    },
+    {
+      "id": "proxy-stream",
+      "title": "Streaming chat returns SSE chunks with text and a completion marker",
+      "tags": ["proxy", "stream"],
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "auth": "proxy",
+      "body": {
+        "model": "mock-chat",
+        "stream": true,
+        "messages": [{ "role": "user", "content": "ping" }]
+      },
+      "expect": { "status": 200, "chatStream": { "content": "ok" } }
+    },
+    {
+      "id": "proxy-billing-log",
+      "title": "A forwarded chat records its own token usage and estimated cost",
+      "tags": ["billing", "proxy"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "auth": "proxy",
+          "body": {
+            "model": "mock-chat",
+            "messages": [{ "role": "user", "content": "ping" }]
+          },
+          "expect": { "status": 200, "chatUsage": { "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 } }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "mock-chat",
+              "status": "success",
+              "httpStatus": 200,
+              "isStream": false,
+              "promptTokens": 3,
+              "completionTokens": 1,
+              "totalTokens": 4,
+              "usageSource": "upstream"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
