@@ -1,3 +1,4 @@
+import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
@@ -88,17 +89,7 @@ const VERIFIED_SCHEMA_MARKERS: SchemaMarker[] = [
 
 
 function resolveSqliteDbPath(): string {
-  const raw = (config.dbUrl || '').trim();
-  if (!raw) return resolve(`${config.dataDir}/hub.db`);
-  if (raw === ':memory:') return raw;
-  if (raw.startsWith('file://')) {
-    const parsed = new URL(raw);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (raw.startsWith('sqlite://')) {
-    return resolve(raw.slice('sqlite://'.length).trim());
-  }
-  return resolve(raw);
+  return resolveRuntimeSqlitePath(config.dbUrl || '', config.dataDir);
 }
 
 function resolveMigrationsFolder(env: NodeJS.ProcessEnv = process.env): string {

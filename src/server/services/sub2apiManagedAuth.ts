@@ -1,5 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { and, eq } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
@@ -181,8 +182,8 @@ export async function refreshSub2ApiManagedSession(params: {
       extraConfig: nextExtraConfig,
       status: current.status === 'expired' ? 'active' : current.status,
       updatedAt: new Date().toISOString(),
-    }).where(and(eq(schema.accounts.id, current.id), eq(schema.accounts.accessToken, current.accessToken),
-      eq(schema.accounts.status, current.status), current.extraConfig == null ? isNull(schema.accounts.extraConfig) : eq(schema.accounts.extraConfig, current.extraConfig))).run();
+    }).where(and(eq(schema.accounts.id, current.id), exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
+      eq(schema.accounts.status, current.status), exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect))).run();
     if (result.changes === 1) return { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig };
   }
   throw new Error('sub2api account changed during refresh');

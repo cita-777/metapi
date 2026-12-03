@@ -1,3 +1,4 @@
+import { prepareUpdateCenterDatabaseAttempt } from './services/updateCenterDatabaseCompatibility.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSqliteMigrations } from './db/migrate.js';
 import {
@@ -5,6 +6,8 @@ import {
   ensureRuntimeDatabaseReady,
   runSqliteRuntimeMigrations,
 } from './runtimeDatabaseBootstrap.js';
+
+vi.mock('./services/updateCenterDatabaseCompatibility.js', () => ({ prepareUpdateCenterDatabaseAttempt: vi.fn(async () => {}) }));
 
 vi.mock('./db/migrate.js', () => ({
   runSqliteMigrations: vi.fn(),
@@ -34,6 +37,13 @@ describe('runtimeDatabaseBootstrap', () => {
 
     expect(runSqliteRuntimeMigrations).toHaveBeenCalledTimes(1);
     expect(ensureExternalRuntimeSchema).not.toHaveBeenCalled();
+  });
+
+  it.each(['sqlite', 'postgres', 'mysql'] as const)('rejects an incompatible %s target before any DDL', async (dialect) => {
+    vi.mocked(prepareUpdateCenterDatabaseAttempt).mockRejectedValueOnce(new Error('DATABASE_INCOMPATIBLE'));
+    const ddl = vi.fn(async () => {});
+    await expect(ensureRuntimeDatabaseReady({ dialect, connectionString: 'fixture', runSqliteRuntimeMigrations: ddl, ensureExternalRuntimeSchema: ddl })).rejects.toThrow('DATABASE_INCOMPATIBLE');
+    expect(ddl).not.toHaveBeenCalled();
   });
 
   it.each(['postgres', 'mysql'] as const)('bootstraps external schema when dialect is %s', async (dialect) => {

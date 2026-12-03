@@ -1,5 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { and, eq } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js';
 import { getAdapter } from './platforms/index.js';
@@ -192,8 +193,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         extraConfig,
         updatedAt: new Date().toISOString(),
       })
-      .where(and(eq(schema.accounts.id, existing.id), eq(schema.accounts.accessToken, existing.accessToken),
-        eq(schema.accounts.status, existing.status), existing.extraConfig == null ? isNull(schema.accounts.extraConfig) : eq(schema.accounts.extraConfig, existing.extraConfig)))
+      .where(and(eq(schema.accounts.id, existing.id), exactTextMatch(schema.accounts.accessToken, existing.accessToken, runtimeDbDialect),
+        eq(schema.accounts.status, existing.status), exactTextMatch(schema.accounts.extraConfig, existing.extraConfig, runtimeDbDialect)))
       .run();
     if (updated.changes !== 1) throw new AccountLoginError(409, '登录期间账号已变更，请重试');
   } else {

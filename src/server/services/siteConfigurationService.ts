@@ -1,3 +1,4 @@
+import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
@@ -360,22 +361,15 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
   return { success: true, data: { ...site, ...(initializationPresetId ? { initializationPresetId } : {}) } };
 }
 
-function matchesSiteSnapshot(column: typeof schema.sites.url | typeof schema.sites.platform | typeof schema.sites.checkinPreset, value: string) {
-  // MySQL text may have a case-insensitive collation, but URL paths are case-sensitive.
-  return runtimeDbDialect === 'mysql'
-    ? sql`cast(${column} as binary) = cast(${value} as binary)`
-    : eq(column, value);
-}
-
 export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' | 'platform' | 'status' | 'checkinDetection'>, detection: CheckinDetection, account?: typeof schema.accounts.$inferSelect) {
   // Do not publish an obsolete decision, or accidentally join another SQLite write.
   return writeSite(async (tx) => {
     const result = await tx.update(schema.sites).set({ checkinDetection: JSON.stringify(detection) })
-      .where(and(eq(schema.sites.id, site.id), matchesSiteSnapshot(schema.sites.url, site.url),
+      .where(and(eq(schema.sites.id, site.id), exactTextMatch(schema.sites.url, site.url, runtimeDbDialect),
         eq(schema.sites.platform, site.platform), eq(schema.sites.status, site.status),
-        site.checkinDetection == null ? isNull(schema.sites.checkinDetection) : eq(schema.sites.checkinDetection, site.checkinDetection),
-        account ? exists(tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, account.siteId), eq(schema.accounts.accessToken, account.accessToken),
-          account.status == null ? isNull(schema.accounts.status) : eq(schema.accounts.status, account.status), account.extraConfig == null ? isNull(schema.accounts.extraConfig) : eq(schema.accounts.extraConfig, account.extraConfig)))) : undefined))
+        exactTextMatch(schema.sites.checkinDetection, site.checkinDetection, runtimeDbDialect),
+        account ? exists(tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, account.siteId), exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
+          account.status == null ? isNull(schema.accounts.status) : eq(schema.accounts.status, account.status), exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect)))) : undefined))
       .run();
     return result.changes > 0;
   });
@@ -417,9 +411,9 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),
-        matchesSiteSnapshot(schema.sites.platform, existing.platform),
-        matchesSiteSnapshot(schema.sites.checkinPreset, existing.checkinPreset),
-        matchesSiteSnapshot(schema.sites.url, existing.url),
+        exactTextMatch(schema.sites.platform, existing.platform, runtimeDbDialect),
+        exactTextMatch(schema.sites.checkinPreset, existing.checkinPreset, runtimeDbDialect),
+        exactTextMatch(schema.sites.url, existing.url, runtimeDbDialect),
       )).run();
       if (result.changes !== 1) return false;
       if (apiEndpoints !== undefined) {

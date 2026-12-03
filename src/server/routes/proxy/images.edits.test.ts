@@ -1,3 +1,4 @@
+import { config } from '../../config.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -363,6 +364,24 @@ describe('/v1/images/edits route', () => {
     });
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(recordFailureMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['generations', 'edits'])('sanitizes %s body-read failures and preserves channel fallback', async (kind) => {
+    const request = () => app.inject({ method: 'POST', url: `/v1/images/${kind}`, payload: { model: 'gpt-image-1', prompt: 'fixture', image: 'fixture' } });
+    const failure = () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw new Error('internal socket fixture details'); } });
+    const attempts = config.proxyMaxChannelAttempts;
+    try {
+      config.proxyMaxChannelAttempts = 1;
+      fetchMock.mockResolvedValue(failure());
+      const rejected = await request();
+      expect(rejected.statusCode).toBe(502);
+      expect(rejected.json()).toEqual({ error: { message: 'Upstream transport error', type: 'upstream_error' } });
+      config.proxyMaxChannelAttempts = 2;
+      selectNextChannelMock.mockReturnValue({ ...selectChannelMock(), channel: { id: 12, routeId: 22 } });
+      fetchMock.mockReset().mockResolvedValueOnce(failure()).mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: 'fixture' }] }), { status: 200 }));
+      expect((await request()).statusCode).toBe(200);
+      expect(selectNextChannelMock).toHaveBeenCalled();
+    } finally { config.proxyMaxChannelAttempts = attempts; }
   });
 
   it('returns explicit not-supported error for /v1/images/variations', async () => {

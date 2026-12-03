@@ -5,7 +5,7 @@ export type PendingState = {
   reason: 'install' | 'manual-rollback' | 'bootstrap'; rollbackApplied?: boolean;
 };
 export function writeJsonAtomic(path: string, value: unknown): void;
-export function withRuntimeFileLock<T>(runtime: string, name: string, callback: () => T, timeoutMs?: number): T;
+export function withRuntimeFileLock<T>(runtime: string, name: string, callback: () => T & (T extends PromiseLike<unknown> ? never : unknown), timeoutMs?: number): T;
 export function readRuntimeJson(path: string, normalize?: (value: unknown) => unknown): unknown;
 export function normalizePending(value: unknown): PendingState | null;
 export function readPending(runtime: string): PendingState | null;

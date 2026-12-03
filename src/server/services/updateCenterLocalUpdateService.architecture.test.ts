@@ -34,6 +34,10 @@ describe('local update center architecture boundaries', () => {
     expect(runner).toContain("from './runtime-state.mjs'");
     expect(state).toContain("from '../../../scripts/runtime/runtime-state.mjs'");
     expect(runner).not.toMatch(/function normalizePending\(/);
+    expect(state).toContain("from '../../../scripts/runtime/runtime-state-async.mjs'");
+    expect(source('../../../scripts/runtime/runtime-state-async.mjs')).not.toContain('Atomics.wait');
+    expect(source('../../../scripts/runtime/runtime-state-async.mjs')).not.toContain('execFileSync');
+    expect(source('./updateCenterLocalUpdateService.ts')).toContain('await acquireRuntimeUpdateLockAsync');
     expect(state).not.toContain('const current = await loadUpdateCenterRuntimeState');
     expect(source('./updateCenterDatabaseCompatibility.ts')).toContain("from '../../../scripts/runtime/database-state.mjs'");
   });

@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { isUpdateTaskId, parseReleaseVersion } from './update-contract.mjs';
 
 export function processIdentity(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('invalid process id');
   try {
     if (process.platform === 'linux') {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
       return `${readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()}:${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]}`;
     }
     if (process.platform === 'win32') {
-      return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id ([int]$env:METAPI_LOCK_PID) -ErrorAction Stop).StartTime.ToUniversalTime().Ticks'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, METAPI_LOCK_PID: String(pid) } }).trim();
     }
     return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch (error) {
@@ -34,6 +35,7 @@ export function writeJsonAtomic(path, value) {
 
 // 每个竞争者只修改自己的文件。Bakery 的 choosing/ticket 顺序避免 stale owner
 // 被替换后遭另一个回收者误删；退出的进程不会阻塞后来的请求。
+// callback 必须同步完成；异步调用方使用 withRuntimeFileLockAsync。
 export function withRuntimeFileLock(runtime, name, callback, timeoutMs = 10_000) {
   mkdirSync(runtime, { recursive: true });
   const runtimeDetails = lstatSync(runtime);
@@ -77,7 +79,10 @@ export function withRuntimeFileLock(runtime, name, callback, timeoutMs = 10_000)
       if (Date.now() >= deadline) throw new Error('runtime state lock timed out');
       Atomics.wait(pause, 0, 0, 5);
     }
-    return callback();
+    if (callback.constructor?.name === 'AsyncFunction') throw new TypeError('runtime lock callback must be synchronous');
+    const result = callback();
+    if (result && typeof result.then === 'function') throw new TypeError('runtime lock callback must be synchronous');
+    return result;
   } finally {
     rmSync(path, { force: true });
   }

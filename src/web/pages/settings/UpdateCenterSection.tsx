@@ -232,6 +232,7 @@ export default function UpdateCenterSection() {
 
   const runTask = async (kind: 'update' | 'rollback', targetVersion: string) => {
     if (!targetVersion || working || !mountedRef.current) return;
+    statusRequestSequenceRef.current += 1;
     monitoringTimedOutRef.current = false;
     setWorking(true);
     setLogs([]);

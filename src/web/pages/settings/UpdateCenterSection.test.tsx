@@ -447,6 +447,27 @@ describe('UpdateCenterSection', () => {
     } finally { root?.unmount(); }
   });
 
+  it('ignores a pre-task check while keeping current task stream updates', async () => {
+    let resolveCheck!: (value: typeof baseStatus) => void;
+    let finishStream!: () => void;
+    let streamOptions: { onDone: (value: { status: string }) => void };
+    apiMock.checkUpdateCenter.mockImplementation(() => new Promise((resolve) => { resolveCheck = resolve; }));
+    apiMock.streamUpdateCenterTaskLogs.mockImplementation((_id, options) => {
+      streamOptions = options;
+      return new Promise<void>((resolve) => { finishStream = resolve; });
+    });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      await act(async () => { root.root.findAllByType('button').find((b) => collectText(b) === '检查更新')!.props.onClick(); });
+      await act(async () => { root.root.findAllByType('button').find((b) => collectText(b) === '一键升级')!.props.onClick(); });
+      await act(async () => { resolveCheck(baseStatus); });
+      expect(collectText(root.root)).toContain('任务日志执行中');
+      await act(async () => { streamOptions.onDone({ status: 'success' }); finishStream(); });
+      expect(collectText(root.root)).toContain('任务日志已完成');
+    } finally { root?.unmount(); }
+  });
+
   it('locks checkbox drafts during save and releases a superseded manual check', async () => {
     let resolveOld!: (value: typeof baseStatus) => void;
     let resolveSave!: (value: { config: typeof baseStatus.config }) => void;

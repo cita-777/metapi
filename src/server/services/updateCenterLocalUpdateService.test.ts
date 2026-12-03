@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as tar from 'tar';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import {
@@ -10,35 +10,34 @@ import {
   downloadUpdateCenterAsset,
   extractUpdateCenterArchive,
   getUpdateCenterRuntimeCapability,
+  getUpdateCenterLocalStatus,
   installUpdateCenterRelease,
   listInstalledUpdateCenterVersions,
   rollbackPendingUpdateCenter,
   rollbackUpdateCenter,
   pruneUpdateCenterVersions,
+  markUpdateCenterHealthy,
   UpdateCenterLocalUpdateError,
   validateUpdateCenterBundle,
 } from './updateCenterLocalUpdateService.js';
 import { clearUpdateCenterPendingState, loadUpdateCenterPendingState, loadUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
 
-const faults = vi.hoisted(() => ({ shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0 }));
-vi.mock('node:fs', async () => {
-  const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
-  return { ...actual,
-    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
-      if (faults.ownerWrite && String(args[0]).includes('.update.lock.tmp-')) throw Object.assign(new Error('owner write failed'), { code: 'ENOSPC' });
-      return actual.writeFileSync(...args);
-    },
-    renameSync: (from: string, to: string) => {
-      if (faults.stateWrite && to.endsWith('/state.json') && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'restarting') throw new Error('state write failed');
-      return actual.renameSync(from, to);
-    },
-  };
-});
+const faults = vi.hoisted(() => ({ shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0, failedSwitch: false, previousWrites: 0, readonlyRoot: '' }));
 vi.mock('node:fs/promises', async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
   return { ...actual,
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      if (faults.readonlyRoot && String(args[0]).startsWith(faults.readonlyRoot)) throw Object.assign(new Error('read-only runtime'), { code: 'EROFS' });
+      return actual.mkdir(...args);
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      if (faults.ownerWrite && String(args[0]).includes('.update.lock.tmp-')) throw Object.assign(new Error('owner write failed'), { code: 'ENOSPC' });
+      return actual.writeFile(...args);
+    },
     rename: async (from: string, to: string) => {
-      if (faults.restorePointer && to.endsWith('/current') && ++faults.pointerWrites > 1) throw new Error('restore failed');
+      if (faults.stateWrite && basename(to) === 'state.json' && JSON.parse(await actual.readFile(from, 'utf8')).updateState === 'restarting') throw new Error('state write failed');
+      if (faults.failedSwitch && ((basename(to) === 'previous' && ++faults.previousWrites > 1) || basename(to) === 'current')) throw new Error('pointer failure');
+      if (faults.restorePointer && basename(to) === 'current' && ++faults.pointerWrites > 1) throw new Error('restore failed');
       return actual.rename(from, to);
     },
     open: async (...args: Parameters<typeof actual.open>) => {
@@ -86,7 +85,7 @@ async function makeArchive(root: string, version: string, nodeMajor = runtimeNod
 }
 
 afterEach(async () => {
-  Object.assign(faults, { shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0 });
+  Object.assign(faults, { shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0, failedSwitch: false, previousWrites: 0, readonlyRoot: '' });
   while (temporaryRoots.length) {
     await rm(temporaryRoots.pop()!, { recursive: true, force: true });
   }
@@ -633,10 +632,13 @@ describe('updateCenterLocalUpdateService', () => {
   });
   it.each(['existing', 'large', 'http'])('cancels the body and preserves existing files on early %s rejection', async (failure) => {
     const root = await makeTempRoot(); const destination = join(root, 'download');
-    await writeFile(destination, 'keep'); const cancel = vi.fn();
+    if (failure === 'existing') await writeFile(destination, 'keep');
+    const cancel = vi.fn();
     const response = new Response(new ReadableStream({ cancel }), { status: failure === 'http' ? 500 : 200, headers: failure === 'large' ? { 'content-length': '100' } : {} });
-    await expect(downloadUpdateCenterAsset({ url: 'https://github.com/release', destination, maxBytes: 10, fetchImpl: vi.fn().mockResolvedValue(response) })).rejects.toThrow();
-    expect(cancel).toHaveBeenCalledTimes(1); expect(await readFile(destination, 'utf8')).toBe('keep');
+    await expect(downloadUpdateCenterAsset({ url: 'https://github.com/release', destination, maxBytes: 10, fetchImpl: vi.fn().mockResolvedValue(response) })).rejects.toMatchObject({ code: failure === 'existing' ? 'DOWNLOAD_WRITE_FAILED' : failure === 'large' ? 'DOWNLOAD_TOO_LARGE' : 'DOWNLOAD_FAILED' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    if (failure === 'existing') expect(await readFile(destination, 'utf8')).toBe('keep');
+    else await expect(readFile(destination)).rejects.toMatchObject({ code: 'ENOENT' });
   });
   it('removes its incomplete owner file when lock initialization fails', async () => {
     const root = await makeTempRoot(); faults.ownerWrite = true;
@@ -666,6 +668,34 @@ describe('updateCenterLocalUpdateService', () => {
     expect(await loadUpdateCenterRuntimeState(runtime)).toMatchObject({ restartPending: true, updateState: 'failed' });
   });
 
+  it('retains pending when the failed first switch changed previous and its restore also fails', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
+    for (const version of ['1.2.0', '1.3.0', '1.4.0']) {
+      await installUpdateCenterRelease({ ...options, archivePath: await makeArchive(root, version), targetVersion: version });
+      await clearUpdateCenterPendingState(runtime);
+    }
+    faults.failedSwitch = true;
+    await expect(rollbackUpdateCenter({ ...options, targetVersion: '1.2.0' })).rejects.toMatchObject({ code: 'POINTER_SWITCH_FAILED' });
+    expect(await readlink(join(runtime, 'current'))).toBe('releases/1.4.0');
+    expect(await readlink(join(runtime, 'previous'))).toBe('releases/1.4.0');
+    expect(await loadUpdateCenterPendingState(runtime)).toMatchObject({ targetVersion: '1.2.0' });
+    expect(await loadUpdateCenterRuntimeState(runtime)).toMatchObject({ restartPending: true, updateState: 'failed' });
+  });
+
+  it('returns the pruned installed version list when health is committed', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
+    for (const version of ['1.2.0', '1.3.0', '1.4.0']) {
+      await installUpdateCenterRelease({ ...options, archivePath: await makeArchive(root, version), targetVersion: version });
+      await clearUpdateCenterPendingState(runtime);
+    }
+    const state = await markUpdateCenterHealthy(runtime);
+    expect(state.installedVersions).toEqual(['1.4.0', '1.3.0']);
+    expect(state).toEqual(await loadUpdateCenterRuntimeState(runtime));
+    await expect(readFile(join(runtime, 'releases', '1.2.0', 'release.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('reuses a staged forward release without applying the manual rollback database gate', async () => {
     const root = await makeTempRoot(); const runtime = join(root, 'runtime');
     const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
@@ -679,6 +709,16 @@ describe('updateCenterLocalUpdateService', () => {
     await expect(installUpdateCenterRelease({ ...options, targetVersion: '1.5.0' })).resolves.toMatchObject({ targetVersion: '1.5.0', restartRequired: true });
     expect(await loadUpdateCenterPendingState(runtime)).toMatchObject({ reason: 'install', rollbackBudget: 1 });
   });
+  it('installs an already-staged forward contract when current is absent', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    const options = { runtimeDir: runtime, platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false } as const;
+    await mkdir(runtime);
+    await writeFile(join(runtime, 'database-state.json'), JSON.stringify({ databaseCompatibility: compatibleDatabase }));
+    const next = { schemaFingerprint: 'c'.repeat(64), migrations: [...compatibleDatabase.migrations, { id: 'next', hash: 'd'.repeat(64) }] };
+    await extractUpdateCenterArchive(await makeArchive(root, '1.5.0', runtimeNodeMajor, next), join(runtime, 'releases', '1.5.0'));
+    await expect(installUpdateCenterRelease({ ...options, targetVersion: '1.5.0' })).resolves.toMatchObject({ targetVersion: '1.5.0', restartRequired: true });
+  });
+
   it('serializes pruning with the same lock used by pointer switching', async () => {
     const root = await makeTempRoot(); const release = await acquireUpdateCenterLock(root, 'switch');
     try { await expect(pruneUpdateCenterVersions(root)).rejects.toMatchObject({ code: 'UPDATE_IN_PROGRESS' }); }
@@ -700,6 +740,18 @@ describe('updateCenterLocalUpdateService', () => {
     await expect(installUpdateCenterRelease({ runtimeDir: join(root, 'runtime'), archivePath: archive, targetVersion: '1.2.3',
       platform: 'linux', architecture: 'amd64', enforcePersistent: false, validateNativeModules: false, expectedSha256,
     })).resolves.toMatchObject({ targetVersion: '1.2.3', archiveSha256: expectedSha256 });
+  });
+
+  it('reports readable runtime snapshots when the runtime rejects all lock writes', async () => {
+    const root = await makeTempRoot(); const runtime = join(root, 'runtime');
+    await mkdir(runtime);
+    await writeFile(join(runtime, 'state.json'), JSON.stringify({ updateState: 'failed', currentVersion: '1.4.0', lastError: 'visible failure' }));
+    await writeFile(join(runtime, 'pending.json'), JSON.stringify({ schemaVersion: 1, taskId: 'read-only', targetVersion: '1.5.0', previousVersion: '1.4.0', phase: 'switching', rollbackBudget: 1, reason: 'install', createdAt: '2026-01-01', updatedAt: '2026-01-01' }));
+    faults.readonlyRoot = runtime;
+    const status = await getUpdateCenterLocalStatus(runtime);
+    expect(status.capability).toMatchObject({ supported: false, writable: false });
+    expect(status.state).toMatchObject({ currentVersion: '1.4.0', lastError: 'visible failure' });
+    expect(status.pending).toMatchObject({ taskId: 'read-only' });
   });
 
 });

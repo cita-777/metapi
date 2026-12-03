@@ -18,6 +18,10 @@ export async function verifyOfficialReleaseChecksums(
   version: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const deadline = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; deadline.abort(); }, 45_000);
+  timer.unref?.();
   try {
     await execute(UPDATE_CENTER_COSIGN, [
     'verify-blob',
@@ -25,17 +29,17 @@ export async function verifyOfficialReleaseChecksums(
     '--certificate-identity', `${OFFICIAL_RELEASE_WORKFLOW}@refs/tags/v${version}`,
     '--certificate-oidc-issuer', GITHUB_OIDC_ISSUER,
     checksumPath,
-  ], { signal, timeout: 45_000, maxBuffer: 128 * 1024 });
+  ], { signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal, maxBuffer: 128 * 1024 });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string; stderr?: string };
     const stderr = failure.stderr || '';
     const invalid = typeof failure.code === 'number' && /(?:no matching signatures|invalid signature|signature verification failed|certificate identity|certificate.*issuer|failed to verify.*signature)/i.test(stderr);
-    const code = signal?.aborted || failure.name === 'AbortError' ? 'DOWNLOAD_ABORTED'
+    const code = signal?.aborted ? 'DOWNLOAD_ABORTED'
+      : timedOut ? 'VERIFIER_TIMEOUT'
       : failure.code === 'ENOENT' || failure.code === 'EACCES' ? 'VERIFIER_UNAVAILABLE'
-        : failure.killed || failure.signal ? 'VERIFIER_TIMEOUT'
-          : invalid ? 'SIGNATURE_INVALID' : 'VERIFIER_FAILED';
+        : invalid ? 'SIGNATURE_INVALID' : 'VERIFIER_FAILED';
     throw new ReleaseSignatureVerificationError(code, code === 'SIGNATURE_INVALID'
       ? 'release checksum manifest failed signature verification'
       : `release signature verifier failed (${code})`, error);
-  }
+  } finally { clearTimeout(timer); }
 }

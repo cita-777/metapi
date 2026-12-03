@@ -2490,6 +2490,7 @@ export default function Accounts() {
                   {isRebindSub2Api && (
                     <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
                       <button
+                        disabled={rebindSaving}
                         onClick={() => setRebindMode("password")}
                         className={
                           rebindMode === "password"
@@ -2505,6 +2506,7 @@ export default function Accounts() {
                         邮箱密码
                       </button>
                       <button
+                        disabled={rebindSaving}
                         onClick={() => setRebindMode("token")}
                         className={
                           rebindMode === "token"

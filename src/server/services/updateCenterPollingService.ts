@@ -1,7 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
-import { sendNotification } from './notifyService.js';
+import { upsertSetting } from '../db/upsertSetting.js';
+import { config as serverConfig } from '../config.js';
+import { sendNotification, type NotificationChannel } from './notifyService.js';
 import { loadUpdateCenterConfig } from './updateCenterConfigService.js';
 import { refreshUpdateCenterStatusCache } from './updateCenterStatusService.js';
 import { patchUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
@@ -12,6 +14,26 @@ const DEFAULT_UPDATE_CENTER_INTERVAL_MS = 15 * 60 * 1000;
 
 let pollingTimer: ReturnType<typeof setInterval> | null = null;
 let syncRunning = false;
+const DELIVERY_KEY = 'update_center_notification_delivery_v1';
+type DeliveryRecord = { candidateKey: string; failedChannels: NotificationChannel[]; checkedAt: string };
+let cachedDelivery: { scope: string; record: DeliveryRecord } | null = null;
+
+async function loadDelivery(candidateKey: string): Promise<DeliveryRecord | null> {
+  const scope = JSON.stringify([serverConfig.dbType, serverConfig.dbUrl, serverConfig.dataDir]);
+  if (cachedDelivery?.scope === scope && cachedDelivery.record.candidateKey === candidateKey) return cachedDelivery.record;
+  const row = await db.select().from(schema.settings).where(eq(schema.settings.key, DELIVERY_KEY)).get();
+  if (!row?.value) return null;
+  const value = JSON.parse(row.value) as DeliveryRecord;
+  if (value.candidateKey !== candidateKey || typeof value.checkedAt !== 'string' || !Array.isArray(value.failedChannels)
+    || !value.failedChannels.every((channel) => ['webhook', 'telegram', 'smtp', 'bark', 'serverchan'].includes(channel))) return null;
+  cachedDelivery = { scope, record: value };
+  return value;
+}
+async function saveDelivery(record: DeliveryRecord): Promise<void> {
+  // 发送结果先留在进程中；数据库或runtime确认写入失败时，下一轮只重试确认。
+  cachedDelivery = { scope: JSON.stringify([serverConfig.dbType, serverConfig.dbUrl, serverConfig.dataDir]), record };
+  await upsertSetting(DELIVERY_KEY, record);
+}
 
 function summarizeError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -49,12 +71,17 @@ async function runSyncOnce(): Promise<void> {
           relatedType: 'update_center',
           createdAt: checkedAt,
         }).run();
+        const recorded = await loadDelivery(candidate.candidateKey);
         const retry = previousRuntime.pendingNotification;
-        const channels = retry?.candidateKey === candidate.candidateKey ? retry.failedChannels : undefined;
-        const delivery = await sendNotification(event.title, event.message, 'info', { bypassThrottle: true, ...(channels ? { channels } : {}) });
-        if (delivery?.failed) {
-          await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: delivery.failedChannels } });
-          throw new Error(`update notification delivery failed: ${delivery.failedChannels.join(', ')}`);
+        const channels = recorded?.failedChannels
+          ?? (retry?.candidateKey === candidate.candidateKey ? retry.failedChannels : undefined);
+        const delivery = channels?.length === 0 ? null
+          : await sendNotification(event.title, event.message, 'info', { bypassThrottle: true, ...(channels ? { channels } : {}) });
+        const result: DeliveryRecord = { candidateKey: candidate.candidateKey, failedChannels: delivery?.failedChannels || [], checkedAt };
+        await saveDelivery(result);
+        if (result.failedChannels.length) {
+          await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: result.failedChannels } });
+          throw new Error(`update notification delivery failed: ${result.failedChannels.join(', ')}`);
         }
         await patchUpdateCenterRuntimeState({
           pendingNotification: null,
@@ -100,3 +127,5 @@ export function stopUpdateCenterPolling() {
 }
 
 export const __runUpdateCenterSyncForTests = runSyncOnce;
+
+export const __resetUpdateCenterDeliveryCacheForTests = () => { cachedDelivery = null; };

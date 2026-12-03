@@ -80,11 +80,17 @@ describe('modelPricingService anyrouter pricing', () => {
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain(`acw_sc__v2=${ANYROUTER_CHALLENGE_ACW}`);
   });
   it('continues pricing lookup after a cookie candidate hits an ESA challenge', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403, headers: { 'content-type': 'text/html' } }))
-      .mockResolvedValue(new Response(JSON.stringify({ data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }], group_ratio: { default: 1 } }), { headers: { 'content-type': 'application/json' } }));
+    fetchMock.mockImplementation(async (_url: string, init: { headers?: Record<string, string> }) => {
+      const headers = init?.headers || {};
+      if (headers.Cookie === 'token=session=fixture' && !headers.Authorization) {
+        return new Response(JSON.stringify({ data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }], group_ratio: { default: 1 } }), { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403, headers: { 'content-type': 'text/html' } });
+    });
     const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'anyrouter' }, account: { id: 1, accessToken: 'session=fixture' }, modelName: 'fixture-model' });
     expect(result).not.toBeNull();
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.headers?.Cookie === 'token=session=fixture')).toBe(true);
+    expect(fetchMock.mock.calls.every(([, init]) => !!init?.headers?.Cookie && !init?.headers?.Authorization)).toBe(true);
   });
 
 });

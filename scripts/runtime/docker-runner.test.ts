@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -26,7 +26,7 @@ const runtimeFaults = vi.hoisted(() => ({ failHealthyWrite: false }));
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
   return { ...actual, renameSync: (from: string, to: string) => {
-    if (runtimeFaults.failHealthyWrite && to.endsWith('/state.json') && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'healthy') {
+    if (runtimeFaults.failHealthyWrite && basename(to) === 'state.json' && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'healthy') {
       throw new Error('terminal state write failed');
     }
     return actual.renameSync(from, to);
@@ -843,7 +843,7 @@ describe('docker runner', () => {
     await writeFile(join(bootstrap, 'server.js'), 'process.exit(99)');
     await writeFile(join(bootstrap, 'migrate.js'), `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid)); setInterval(() => {}, 100);`);
     const runner = spawn(process.execPath, ['--input-type=module', '-e',
-      `import { run } from ${JSON.stringify(new URL('./docker-runner.mjs', import.meta.url).href)}; await run({ migrationTimeoutMs: 150, childStopGraceMs: 100 });`], {
+      `import { run } from ${JSON.stringify(new URL('./docker-runner.mjs', import.meta.url).href)}; await run({ migrationTimeoutMs: 1_500, childStopGraceMs: 100 });`], {
       env: { ...process.env, DATA_DIR: join(root, 'data'), DB_TYPE: 'sqlite', DB_URL: '', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: runtime }, stdio: 'ignore',
     });
     try {
@@ -853,6 +853,27 @@ describe('docker runner', () => {
       expect(JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8')).lastError).toContain('migration timed out');
     } finally { runner.kill('SIGKILL'); }
   });
+
+  it('does not start a server after shutdown arrives during a migration that exits successfully', async () => {
+    const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
+    await mkdir(bootstrap); await mkdir(join(root, 'data'));
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'server.js'), "require('node:fs').writeFileSync(require('node:path').join(process.env.DATA_DIR, 'unexpected-server'), 'started'); setInterval(() => {}, 100);");
+    await writeFile(join(bootstrap, 'migrate.js'), "process.on('SIGTERM', () => process.exit(0)); require('node:fs').writeFileSync(require('node:path').join(process.env.DATA_DIR, 'migration.pid'), String(process.pid)); setInterval(() => {}, 100);");
+    const runner = spawn(process.execPath, ['--input-type=module', '-e',
+      "const { run } = await import(process.argv[1]); await run({ childStopGraceMs: 100 });", new URL('./docker-runner.mjs', import.meta.url).href], {
+      env: { ...process.env, DATA_DIR: join(root, 'data'), DB_TYPE: 'sqlite', DB_URL: '', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: runtime }, stdio: 'ignore',
+    });
+    const exited = once(runner, 'exit');
+    try {
+      await vi.waitFor(async () => expect(Number(await readFile(join(root, 'data', 'migration.pid'), 'utf8'))).toBeGreaterThan(0), { timeout: 5000 });
+      runner.kill('SIGTERM');
+      expect((await exited)[0]).toBe(0);
+      await expect(readFile(join(root, 'data', 'unexpected-server'))).rejects.toMatchObject({ code: 'ENOENT' });
+      const state = JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8'));
+      expect(state.updateState).not.toBe('healthy');
+    } finally { runner.kill('SIGKILL'); }
+  }, 10000);
 
   it('reaps a healthy server when saving the terminal state fails', async () => {
     const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');

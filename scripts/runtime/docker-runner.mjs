@@ -600,6 +600,7 @@ async function launchVersion(runtime, root, pending, startupError, options) {
     throw new Error('migration timed out');
   }
   const migration = await migrationPromise;
+  if (shuttingDown) return migration;
   if (migration.code !== 0 || migration.signal) throw new Error(`migration exited with ${migration.code || migration.signal}`);
 
   recordDatabaseAttempt(runtime, manifest, 'ready', stableDatabaseEnv(process.env));

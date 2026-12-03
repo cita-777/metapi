@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -69,20 +69,41 @@ describe('shared runtime state', () => {
   }, 30_000);
   it('does not delete a valid pending replacement queued during corrupt-record cleanup', async () => {
     const runtime = await root(); await writeFile(join(runtime, 'pending.json'), '{}');
-    const child = spawn(process.execPath, ['--input-type=module', '-e', `
-      import { join } from 'node:path';
+    const moduleUrl = new URL('./runtime-state.mjs', import.meta.url).href;
+    const cleaner = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { join } from 'node:path'; import { existsSync } from 'node:fs';
       const [moduleUrl, runtime] = process.argv.slice(1);
       const { withRuntimeFileLock, readRuntimeJson } = await import(moduleUrl);
       withRuntimeFileLock(runtime, 'pending', () => readRuntimeJson(join(runtime, 'pending.json'), () => {
-        process.send('read'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); return null;
-      })); process.disconnect();`, new URL('./runtime-state.mjs', import.meta.url).href, runtime], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-    const finished = once(child, 'exit');
+        process.send('read'); const deadline = Date.now() + 10000;
+        while (!existsSync(join(runtime, 'release-cleaner'))) {
+          if (Date.now() > deadline) throw new Error('test barrier timed out');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+        return null;
+      })); process.disconnect();`, moduleUrl, runtime], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const cleaned = once(cleaner, 'exit');
+    let writer: ReturnType<typeof spawn> | undefined;
     try {
-      await once(child, 'message');
-      writePending(runtime, pending as never);
-      expect((await finished)[0]).toBe(0);
+      await once(cleaner, 'message');
+      writer = spawn(process.execPath, ['--input-type=module', '-e', `
+        const [moduleUrl, runtime, pending] = process.argv.slice(1);
+        const { writePending } = await import(moduleUrl);
+        writePending(runtime, JSON.parse(pending));`, moduleUrl, runtime, JSON.stringify(pending)], { stdio: 'ignore' });
+      const written = once(writer, 'exit');
+      // 两个真实进程的owner均存在，证明writer确实已进入争用，而不是依赖调度延迟。
+      await vi.waitFor(async () => expect((await readdir(join(runtime, '.locks-pending'))).filter((entry) => entry.endsWith('.json'))).toHaveLength(2), { timeout: 5000 });
+      await writeFile(join(runtime, 'release-cleaner'), 'go');
+      expect((await cleaned)[0]).toBe(0); expect((await written)[0]).toBe(0);
       expect(readPending(runtime)).toMatchObject({ taskId: 'task' });
-    } finally { child.kill('SIGKILL'); }
+    } finally { cleaner.kill('SIGKILL'); writer?.kill('SIGKILL'); }
+  });
+  it('rejects async callbacks before invoking them in the synchronous lock API', async () => {
+    const runtime = await root(); const invoked = vi.fn();
+    const callback = async () => { invoked(); return 'unsafe'; };
+    // @ts-expect-error synchronous lock must reject Promise-returning callbacks
+    expect(() => withRuntimeFileLock(runtime, 'state', callback)).toThrow('synchronous');
+    expect(invoked).not.toHaveBeenCalled();
   });
   it('recovers incomplete owners and reused process IDs without breaking live ownership', async () => {
     const runtime = await root(); const path = join(runtime, '.update.lock');

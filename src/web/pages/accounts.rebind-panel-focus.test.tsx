@@ -117,10 +117,12 @@ describe('Accounts rebind modal', () => {
       expect(submit).toBeDefined();
       await act(async () => { submit!.props.onClick(); });
       expect(apiMock.loginAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: 1 }));
+      expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => node.props.disabled)).toBe(true);
       await act(async () => { root.root.findAllByType(CenteredModal).find((node) => node.props.open && node.props.onClose)!.props.onClose(); });
       await act(async () => { rebindButtons()[1].props.onClick(); });
       await act(async () => { finish({ success: true, account: { id: 1 } }); });
       expect(root.root.findByProps({ placeholder: '站点登录邮箱' }).props.value).toBe('user2@example.test');
+      expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => !node.props.disabled)).toBe(true);
     } finally { root?.unmount(); }
   });
 

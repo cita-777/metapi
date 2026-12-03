@@ -1,3 +1,6 @@
+import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
+import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
+import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
@@ -88,17 +91,9 @@ function resolveSqlitePath(): string {
     if (isolatedVitestPath) {
       return isolatedVitestPath;
     }
-    return resolve(`${config.dataDir}/hub.db`);
+    return resolveRuntimeSqlitePath(raw, config.dataDir);
   }
-  if (raw === ':memory:') return raw;
-  if (raw.startsWith('file://')) {
-    const parsed = new URL(raw);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (raw.startsWith('sqlite://')) {
-    return resolve(raw.slice('sqlite://'.length).trim());
-  }
-  return resolve(raw);
+  return resolveRuntimeSqlitePath(raw, config.dataDir);
 }
 
 function isVitestRuntime(): boolean {
@@ -1390,12 +1385,7 @@ function initSqliteDb() {
 
   // 所有事务外查询与顶层事务共用队列，防止其他请求读到未提交数据或被一起回滚。
   const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
-  let queryTail: Promise<unknown> = Promise.resolve();
-  const enqueue = <R>(operation: () => Promise<R> | R): Promise<R> => {
-    const pending = queryTail.then(operation);
-    queryTail = pending.catch(() => {});
-    return pending;
-  };
+  const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
       const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
@@ -1514,6 +1504,7 @@ export async function closeDbConnections(): Promise<void> {
 }
 
 export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {
+  await prepareUpdateCenterDatabaseAttempt({ dialect: nextDialect, connectionString: nextDbUrl, dataDir: config.dataDir });
   const previousDialect = runtimeDbDialect;
   const previousDbUrl = config.dbUrl;
   const previousConfigDialect = config.dbType;

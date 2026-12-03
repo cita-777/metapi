@@ -387,4 +387,20 @@ describe('notifyService', () => {
     expect(sendMailMock).toHaveBeenCalledOnce(); expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('keeps unavailable restricted retry channels failed while available channels succeed', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.webhookEnabled = true; config.webhookUrl = 'https://example.test/webhook';
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    const { sendNotification } = await import('./notifyService.js');
+    expect(await sendNotification('retry', 'message', 'info', { bypassThrottle: true, channels: ['smtp', 'webhook'] }))
+      .toMatchObject({ attempted: 1, succeeded: 1, failed: 1, failedChannels: ['smtp'] });
+    expect(await sendNotification('retry', 'message', 'info', { bypassThrottle: true, channels: ['smtp'] }))
+      .toMatchObject({ attempted: 0, succeeded: 0, failed: 1, failedChannels: ['smtp'] });
+    config.smtpEnabled = true;
+    sendMailMock.mockResolvedValue({});
+    expect(await sendNotification('retry', 'message', 'info', { bypassThrottle: true, channels: ['smtp'] }))
+      .toMatchObject({ succeeded: 1, failed: 0, failedChannels: [] });
+  });
+
 });

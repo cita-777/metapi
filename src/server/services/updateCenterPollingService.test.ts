@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => {
     sendNotification: vi.fn(),
     patchRuntime: vi.fn(),
     eventGet: vi.fn(),
+    deliveryGet: vi.fn(),
+    saveDelivery: vi.fn(),
     db: {
       select: vi.fn(),
       insert: vi.fn(() => ({
@@ -35,10 +37,11 @@ const mocks = vi.hoisted(() => {
         })),
       })),
     },
-    schema: { events: {} },
+    schema: { events: {}, settings: {} },
   };
 });
 
+vi.mock('../db/upsertSetting.js', () => ({ upsertSetting: (...args: unknown[]) => mocks.saveDelivery(...args) }));
 vi.mock('../db/index.js', () => ({ db: mocks.db, schema: mocks.schema }));
 vi.mock('./updateCenterConfigService.js', () => ({
   loadUpdateCenterConfig: (...args: unknown[]) => mocks.loadConfig(...args),
@@ -55,6 +58,7 @@ vi.mock('./updateCenterRuntimeStateService.js', () => ({
 
 import {
   __runUpdateCenterSyncForTests,
+  __resetUpdateCenterDeliveryCacheForTests,
   startUpdateCenterPolling,
   stopUpdateCenterPolling,
 } from './updateCenterPollingService.js';
@@ -83,8 +87,11 @@ describe('updateCenterPollingService', () => {
   beforeEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    __resetUpdateCenterDeliveryCacheForTests();
+    mocks.deliveryGet.mockResolvedValue(undefined);
+    mocks.saveDelivery.mockImplementation(async (_key, value) => { mocks.deliveryGet.mockResolvedValue({ value: JSON.stringify(value) }); });
     mocks.eventGet.mockResolvedValue(undefined);
-    mocks.db.select.mockReturnValue({ from: () => ({ where: () => ({ get: mocks.eventGet }) }) });
+    mocks.db.select.mockReturnValue({ from: (table: unknown) => ({ where: () => ({ get: table === mocks.schema.settings ? mocks.deliveryGet : mocks.eventGet }) }) });
     mocks.loadConfig.mockResolvedValue({ enabled: false, channel: 'stable', autoCheck: false });
     mocks.patchRuntime.mockImplementation(async (patch: Record<string, unknown>) => ({ ...mocks.runtime, ...patch }));
     mocks.refreshStatus.mockResolvedValue(statusResult());
@@ -200,14 +207,36 @@ describe('updateCenterPollingService', () => {
   it.each([[2_147_483_648, 2_147_483_647], [NaN, 900_000], [Infinity, 900_000]])('bounds timer %s', (input, expected) => {
     expect(startUpdateCenterPolling(input).intervalMs).toBe(expected);
   });
-  it('does not repeat an event after the runtime marker write failed', async () => {
+  it('does not repeat an event or notification after the runtime marker write failed', async () => {
     mocks.loadConfig.mockResolvedValue({ enabled: true, channel: 'stable', autoCheck: true });
     mocks.patchRuntime.mockRejectedValueOnce(new Error('write failed'));
     mocks.eventGet.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: 1 });
     await __runUpdateCenterSyncForTests();
     await __runUpdateCenterSyncForTests();
     expect(mocks.db.insert).toHaveBeenCalledTimes(1);
-    expect(mocks.sendNotification).toHaveBeenCalledTimes(2);
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses durable delivery confirmation after a restart even when the runtime marker was not saved', async () => {
+    mocks.loadConfig.mockResolvedValue({ enabled: true, channel: 'stable', autoCheck: true });
+    mocks.patchRuntime.mockRejectedValueOnce(new Error('runtime write failed'));
+    await __runUpdateCenterSyncForTests();
+    __resetUpdateCenterDeliveryCacheForTests();
+    mocks.eventGet.mockResolvedValue({ id: 1 });
+    await __runUpdateCenterSyncForTests();
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.patchRuntime).toHaveBeenLastCalledWith(expect.objectContaining({ lastNotifiedCandidateKey: candidate.candidateKey }));
+  });
+
+  it('retries confirmation without resending when both confirmation stores initially fail', async () => {
+    mocks.loadConfig.mockResolvedValue({ enabled: true, channel: 'stable', autoCheck: true });
+    mocks.saveDelivery.mockRejectedValueOnce(new Error('database write failed'));
+    mocks.patchRuntime.mockRejectedValueOnce(new Error('runtime write failed'));
+    await __runUpdateCenterSyncForTests();
+    mocks.eventGet.mockResolvedValue({ id: 1 });
+    await __runUpdateCenterSyncForTests();
+    expect(mocks.sendNotification).toHaveBeenCalledTimes(1);
+    expect(mocks.saveDelivery).toHaveBeenCalledTimes(2);
   });
 
   it('persists external delivery failures and retries only failed channels without another event', async () => {

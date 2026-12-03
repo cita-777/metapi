@@ -8,7 +8,14 @@ import { type AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 
 // Coordinate concurrent requests without replacing the real SQLite transaction.
-const { beforeSiteWrite, afterSiteWrite } = vi.hoisted(() => ({ beforeSiteWrite: vi.fn(), afterSiteWrite: vi.fn() }));
+const { beforeSiteWrite, afterSiteWrite, queued } = vi.hoisted(() => ({ beforeSiteWrite: vi.fn(), afterSiteWrite: vi.fn(), queued: vi.fn() }));
+vi.mock('../../db/sqliteQueryQueue.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../db/sqliteQueryQueue.js')>();
+  return { createSqliteQueryQueue: () => {
+    const enqueue = actual.createSqliteQueryQueue();
+    return (operation: () => unknown) => { const result = enqueue(operation); queued(); return result; };
+  } };
+});
 vi.mock('../../db/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../db/index.js')>();
   return {
@@ -31,7 +38,6 @@ vi.mock('../../db/index.js', async (importOriginal) => {
 
 describe('site check-in preset routes', () => {
   let app: FastifyInstance;
-  const arrived = vi.fn();
   let closeDbConnections: (() => Promise<void>) | undefined;
   let dataDir: string;
 
@@ -44,7 +50,6 @@ describe('site check-in preset routes', () => {
     ({ closeDbConnections } = await import('../../db/index.js'));
     const { sitesRoutes } = await import('./sites.js');
     app = Fastify();
-    app.addHook('preHandler', async () => { arrived(); });
     await app.register(sitesRoutes);
   });
 
@@ -238,13 +243,13 @@ describe('site check-in preset routes', () => {
     const batch = (id: number, action: string) => app.inject({
       method: 'POST', url: '/api/sites/batch', payload: { ids: [id], action },
     });
-    const requestsBefore = arrived.mock.calls.length;
+    const queuedBefore = queued.mock.calls.length;
     const concurrent = Promise.all([
       app.inject({ method: 'DELETE', url: `/api/sites/${removed}` }),
       batch(batchRemoved, 'delete'),
       batch(proxied, 'enableSystemProxy'),
     ]);
-    try { await vi.waitFor(() => expect(arrived.mock.calls.length).toBe(requestsBefore + 3)); }
+    try { await vi.waitFor(() => expect(queued.mock.calls.length).toBe(queuedBefore + 3)); }
     finally { releaseWrite(); }
     const [deleted, batchDeleted, batchUpdated] = await concurrent;
     expect((await edit).statusCode).toBe(500);
@@ -271,9 +276,9 @@ describe('site check-in preset routes', () => {
     const disable = app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [site.id], action: 'disable' } });
     await disableInProgress;
     const url = `/api/sites/${site.id}`;
-    const requestsBefore = arrived.mock.calls.length;
+    const queuedBefore = queued.mock.calls.length;
     const enable = Promise.resolve(app.inject({ method: 'PUT', url, payload: { status: 'active' } }));
-    try { await vi.waitFor(() => expect(arrived.mock.calls.length).toBe(requestsBefore + 1)); }
+    try { await vi.waitFor(() => expect(queued.mock.calls.length).toBe(queuedBefore + 1)); }
     finally { releaseDisable(); }
     expect((await disable).json()).toMatchObject({ successIds: [site.id] });
     expect((await enable).statusCode).toBe(200);

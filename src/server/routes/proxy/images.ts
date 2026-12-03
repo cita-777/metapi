@@ -231,7 +231,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         });
         return reply.code(status || 502).send({
           error: {
-            message: status > 0 ? errorText : `Upstream error: ${errorText}`,
+            message: status > 0 ? errorText : 'Upstream transport error',
             type: 'upstream_error',
           },
         });
@@ -451,7 +451,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         });
         return reply.code(status || 502).send({
           error: {
-            message: status > 0 ? errorText : `Upstream error: ${errorText}`,
+            message: status > 0 ? errorText : 'Upstream transport error',
             type: 'upstream_error',
           },
         });

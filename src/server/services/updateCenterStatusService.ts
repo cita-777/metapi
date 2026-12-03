@@ -242,5 +242,8 @@ export async function getUpdateCenterStatus(): Promise<UpdateCenterStatusResult>
   const cached = await buildCachedUpdateCenterStatus();
   if ((cached.runtime.statusSnapshot?.channel ?? 'stable') === cached.config.channel
     && (cached.latestRelease || cached.runtime.lastCheckedAt)) return cached;
-  return (await refreshUpdateCenterStatusCache()).status;
+  try { return (await refreshUpdateCenterStatusCache()).status; } catch (error) {
+    if (['EROFS', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code || '')) return cached;
+    throw error;
+  }
 }

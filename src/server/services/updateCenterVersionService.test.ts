@@ -118,4 +118,23 @@ describe('updateCenterVersionService', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('never shortens a backoff when concurrent responses arrive out of order', async () => {
+    const now = Date.now() + 24 * 3600_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let finishFirst!: (response: Response) => void; let finishSecond!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve; }));
+    try {
+      const first = expect(fetchLatestGitHubRelease()).rejects.toMatchObject({ retryAt: now + 3600_000 });
+      const second = expect(fetchGitHubRelease('1.4.0')).rejects.toMatchObject({ retryAt: now + 3600_000 });
+      finishFirst(new Response('limited', { status: 429, headers: { 'retry-after': '3600' } }));
+      await first;
+      finishSecond(new Response('limited', { status: 429, headers: { 'retry-after': '60' } }));
+      await second;
+      clock.mockReturnValue(now + 120_000);
+      await expect(fetchLatestGitHubRelease()).rejects.toMatchObject({ retryAt: now + 3600_000 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
+  });
+
 });

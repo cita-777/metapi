@@ -324,7 +324,8 @@ export async function sendNotification(
   }
 
   const selectedTasks = options.channels ? tasks.filter((task) => options.channels!.includes(task.channel)) : tasks;
-  if (selectedTasks.length === 0) {
+  const unavailable = [...new Set(options.channels || [])].filter((channel) => !selectedTasks.some((task) => task.channel === channel));
+  if (selectedTasks.length === 0 && unavailable.length === 0) {
     if (requireChannel || throwOnFailure) {
       throw new Error('未启用任何通知渠道，请先开启并保存至少一种通知方式');
     }
@@ -350,8 +351,8 @@ export async function sendNotification(
     }
   }));
 
-  const failedResults = results.filter((item) => !item.ok);
-  const succeeded = results.length - failedResults.length;
+  const succeeded = results.filter((item) => item.ok).length;
+  const failedResults = [...results.filter((item) => !item.ok), ...unavailable.map((channel) => ({ channel, error: '通知渠道未配置或已停用' }))];
   const failedChannels = failedResults.map((item) => item.channel);
 
   if (throwOnFailure && succeeded === 0 && failedResults.length > 0) {

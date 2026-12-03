@@ -42,6 +42,7 @@ vi.mock('../db/index.js', () => {
   };
 
   return {
+    runtimeDbDialect: 'sqlite',
     db: {
       select: () => selectChain,
       update: () => ({

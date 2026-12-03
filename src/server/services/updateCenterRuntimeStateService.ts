@@ -1,4 +1,5 @@
-import { withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from '../../../scripts/runtime/runtime-state.mjs';
+import { normalizePending } from '../../../scripts/runtime/runtime-state.mjs';
+import { withRuntimeFileLockAsync, readRuntimeJsonAsync, writeJsonAtomicAsync, patchRuntimeStateAsync, readPendingAsync, writePendingAsync, removePendingAsync } from '../../../scripts/runtime/runtime-state-async.mjs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -307,33 +308,33 @@ export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterR
   };
 }
 
-/** 所有读、写和损坏清理都通过 Runner 共用的文件临界区。 */
+/** 只读观察使用原子快照；写入、损坏清理和读改写事务通过与 Runner 互通的异步文件锁。 */
 export async function writeUpdateCenterJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  withRuntimeFileLock(dirname(path), path.endsWith('pending.json') ? 'pending' : 'state', () => writeJsonAtomic(path, value));
+  await withRuntimeFileLockAsync(dirname(path), path.endsWith('pending.json') ? 'pending' : 'state', () => writeJsonAtomicAsync(path, value));
 }
 export async function loadUpdateCenterRuntimeState(runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  return withRuntimeFileLock(root, 'state', () => normalizeUpdateCenterRuntimeState(readRuntimeJson(getUpdateCenterRuntimeStatePath(root))));
+  return normalizeUpdateCenterRuntimeState(await readRuntimeJsonAsync(getUpdateCenterRuntimeStatePath(root)));
 }
 export async function saveUpdateCenterRuntimeState(input: unknown, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
   const next = normalizeUpdateCenterRuntimeState(input);
-  withRuntimeFileLock(root, 'state', () => writeJsonAtomic(getUpdateCenterRuntimeStatePath(root), next));
+  await withRuntimeFileLockAsync(root, 'state', () => writeJsonAtomicAsync(getUpdateCenterRuntimeStatePath(root), next));
   return next;
 }
 export async function patchUpdateCenterRuntimeState(patch: Partial<UpdateCenterRuntimeState>, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
-  return normalizeUpdateCenterRuntimeState(patchRuntimeState(resolveUpdateCenterRuntimeDir(runtimeDir), patch));
+  return normalizeUpdateCenterRuntimeState(await patchRuntimeStateAsync(resolveUpdateCenterRuntimeDir(runtimeDir), patch));
 }
 export function normalizeUpdateCenterPendingState(input: unknown): UpdateCenterPendingState | null { return normalizePending(input); }
 export async function loadUpdateCenterPendingState(runtimeDir?: string): Promise<UpdateCenterPendingState | null> {
-  return readPending(resolveUpdateCenterRuntimeDir(runtimeDir));
+  return readPendingAsync(resolveUpdateCenterRuntimeDir(runtimeDir));
 }
 export async function saveUpdateCenterPendingState(input: UpdateCenterPendingState, runtimeDir?: string): Promise<UpdateCenterPendingState> {
-  return writePending(resolveUpdateCenterRuntimeDir(runtimeDir), input);
+  return writePendingAsync(resolveUpdateCenterRuntimeDir(runtimeDir), input);
 }
 export async function clearUpdateCenterPendingState(runtimeDir?: string): Promise<void> {
-  removePending(resolveUpdateCenterRuntimeDir(runtimeDir));
+  await removePendingAsync(resolveUpdateCenterRuntimeDir(runtimeDir));
 }
 
 function readReleaseManifestVersion(releasePath: string): string | null {
@@ -415,4 +416,9 @@ export function isPathInside(parent: string, child: string): boolean {
 
 function requirePathSeparator(): string {
   return process.platform === 'win32' ? '\\' : '/';
+}
+
+/** 状态展示不创建锁文件，也不清理损坏记录。 */
+export async function observeUpdateCenterPendingState(runtimeDir?: string): Promise<UpdateCenterPendingState | null> {
+  return normalizePending(await readRuntimeJsonAsync(getUpdateCenterPendingStatePath(resolveUpdateCenterRuntimeDir(runtimeDir))));
 }

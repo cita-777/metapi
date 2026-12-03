@@ -1,4 +1,4 @@
-import { acquireRuntimeUpdateLock } from '../../../scripts/runtime/runtime-state.mjs';
+import { acquireRuntimeUpdateLockAsync } from '../../../scripts/runtime/runtime-state-async.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { constants as fsConstants, createReadStream, existsSync, realpathSync } from 'node:fs';
@@ -27,6 +27,7 @@ import {
   isPathInside,
   isUpdateCenterRuntimePersistent,
   loadUpdateCenterPendingState,
+  observeUpdateCenterPendingState,
   loadUpdateCenterRuntimeState,
   patchUpdateCenterRuntimeState,
   readUpdateCenterPointer,
@@ -241,7 +242,7 @@ export function validateUpdateCenterDownloadUrl(input: string | URL): URL {
 
 export async function acquireUpdateCenterLock(runtimeDir: string, taskId: string): Promise<() => Promise<void>> {
   try {
-    const release = acquireRuntimeUpdateLock(resolveUpdateCenterRuntimeDir(runtimeDir), taskId);
+    const release = await acquireRuntimeUpdateLockAsync(resolveUpdateCenterRuntimeDir(runtimeDir), taskId);
     return async () => release();
   } catch (error) {
     const failure = error as { code?: string; owner?: Record<string, unknown> };
@@ -926,8 +927,7 @@ async function switchCurrentPointer(root: string, targetPath: string): Promise<{
     // Reconcile the two-link update if the second rename fails. This keeps a
     // failed install from leaving `previous` pointing at a candidate that was
     // never made current.
-    await restorePointer(root, 'current', currentPath);
-    await restorePointer(root, 'previous', previousPath);
+    await Promise.allSettled([restorePointer(root, 'current', currentPath), restorePointer(root, 'previous', previousPath)]);
     throw error;
   }
 }
@@ -1086,7 +1086,7 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
   let releasePath = '';
   const stagingPath = join(ready.root, 'staging', taskId);
   let switched = false;
-  let pointersSwitched = false;
+  let pointerSwitchAttempted = false;
   let currentPointerBeforeSwitch: string | null = null;
   let previousPointerBeforeSwitch: string | null = null;
   let lockAcquired = false;
@@ -1186,8 +1186,8 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
     pendingWritten = true;
     currentPointerBeforeSwitch = readUpdateCenterPointer(ready.root, 'current');
     previousPointerBeforeSwitch = readUpdateCenterPointer(ready.root, 'previous');
+    pointerSwitchAttempted = true;
     await switchCurrentPointer(ready.root, releasePath);
-    pointersSwitched = true;
     await saveUpdateCenterPendingState({ ...pending, phase: 'restarting', updatedAt: new Date().toISOString() }, ready.root);
     const state = await refreshState(ready.root, {
       updateState: 'restarting',
@@ -1211,15 +1211,14 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
   } catch (error) {
     if (!switched && lockAcquired && attemptStarted) {
       let recovered = true;
-      try {
-        if (pointersSwitched) {
-          await restorePointer(ready.root, 'current', currentPointerBeforeSwitch);
-          await restorePointer(ready.root, 'previous', previousPointerBeforeSwitch);
-        }
-        // switchCurrentPointer 也可能在自己的补偿阶段失败。
-        if (readUpdateCenterPointer(ready.root, 'current') === releasePath
-          || readUpdateCenterPointer(ready.root, 'previous') === releasePath) recovered = false;
-      } catch { recovered = false; }
+      if (pointerSwitchAttempted) {
+        await Promise.allSettled([
+          restorePointer(ready.root, 'current', currentPointerBeforeSwitch),
+          restorePointer(ready.root, 'previous', previousPointerBeforeSwitch),
+        ]);
+        recovered = readUpdateCenterPointer(ready.root, 'current') === currentPointerBeforeSwitch
+          && readUpdateCenterPointer(ready.root, 'previous') === previousPointerBeforeSwitch;
+      }
       if (recovered) {
         if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
         if (releaseCreated) await rm(releasePath, { recursive: true, force: true }).catch(() => undefined);
@@ -1281,7 +1280,7 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
         validateNativeModules: input.validateNativeModules,
       });
 
-      const databaseBlockReason = await updateCenterDatabaseBlockReason(ready.root, target.manifest.databaseCompatibility, install && compareReleaseVersions(target.version, pointerVersion(ready.root, 'current')) === 1);
+      const databaseBlockReason = await updateCenterDatabaseBlockReason(ready.root, target.manifest.databaseCompatibility, install && (!currentPath || compareReleaseVersions(target.version, pointerVersion(ready.root, 'current')) === 1));
       if (databaseBlockReason) throw new UpdateCenterLocalUpdateError('DATABASE_INCOMPATIBLE', databaseBlockReason);
       const currentVersion = pointerVersion(ready.root, 'current');
       const pending = buildPending({
@@ -1294,12 +1293,10 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
       });
       let pendingWritten = false;
       let switched = false;
-      let pointersSwitched = false;
       try {
         await saveUpdateCenterPendingState(pending, ready.root);
         pendingWritten = true;
         await switchCurrentPointer(ready.root, target.path);
-        pointersSwitched = true;
         await saveUpdateCenterPendingState({ ...pending, phase: 'restarting', updatedAt: new Date().toISOString() }, ready.root);
         const state = await refreshState(ready.root, {
           updateState: 'restarting',
@@ -1320,11 +1317,18 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
         };
       } catch (error) {
         if (!switched) {
-          if (pointersSwitched) {
-            await restorePointer(ready.root, 'current', currentPath);
-            await restorePointer(ready.root, 'previous', previousPath);
+          if (pendingWritten) {
+            await Promise.allSettled([
+              restorePointer(ready.root, 'current', currentPath), restorePointer(ready.root, 'previous', previousPath),
+            ]);
+            const recovered = readUpdateCenterPointer(ready.root, 'current') === currentPath
+              && readUpdateCenterPointer(ready.root, 'previous') === previousPath;
+            if (recovered) await clearUpdateCenterPendingState(ready.root);
+            await refreshState(ready.root, {
+              updateState: 'failed', taskId: recovered ? null : taskId,
+              restartPending: !recovered, lastError: formatError(error),
+            }).catch(() => undefined);
           }
-          if (pendingWritten) await clearUpdateCenterPendingState(ready.root);
         }
         throw error;
       }
@@ -1341,14 +1345,14 @@ export async function markUpdateCenterHealthy(runtimeDir?: string): Promise<Upda
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
   return withUpdateCenterLock(root, 'mark-healthy', async () => {
     const pending = await loadUpdateCenterPendingState(root);
-    const state = await refreshState(root, {
+    await refreshState(root, {
       updateState: 'healthy', taskId: pending?.taskId || null,
       currentVersion: pointerVersion(root, 'current'), previousVersion: pointerVersion(root, 'previous'),
       restartPending: false, lastError: null,
     });
     await clearUpdateCenterPendingState(root);
     await pruneVersionsUnderLock(root, 2).catch(() => undefined);
-    return state;
+    return loadUpdateCenterRuntimeState(root);
   });
 }
 
@@ -1462,7 +1466,7 @@ export async function getUpdateCenterLocalStatus(runtimeDir?: string): Promise<{
   const [capability, state, pending, installedVersions] = await Promise.all([
     getUpdateCenterRuntimeCapability({ runtimeDir: root }),
     loadUpdateCenterRuntimeState(root),
-    loadUpdateCenterPendingState(root),
+    observeUpdateCenterPendingState(root),
     listInstalledUpdateCenterVersions(root),
   ]);
   await Promise.all(installedVersions.map(async (entry) => {

@@ -157,7 +157,7 @@ async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label:
       if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter))) {
         const retryMs = retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter || '');
         const resetMs = Number(response.headers?.get('x-ratelimit-reset')) * 1000;
-        githubRetryAt = Math.max(Date.now() + 60_000, Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(resetMs) ? resetMs : 0);
+        githubRetryAt = Math.max(githubRetryAt, Date.now() + 60_000, Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(resetMs) ? resetMs : 0);
         await response.body?.cancel().catch(() => undefined);
         throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
       }

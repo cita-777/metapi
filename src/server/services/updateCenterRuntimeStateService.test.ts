@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -7,6 +7,7 @@ import {
   clearUpdateCenterPendingState,
   getDefaultUpdateCenterRuntimeState,
   loadUpdateCenterPendingState,
+  observeUpdateCenterPendingState,
   loadUpdateCenterRuntimeState,
   normalizeUpdateCenterPendingState,
   patchUpdateCenterRuntimeState,
@@ -15,6 +16,14 @@ import {
   saveUpdateCenterRuntimeState,
 } from './updateCenterRuntimeStateService.js';
 
+const readonly = vi.hoisted(() => ({ root: '' }));
+vi.mock('node:fs/promises', async () => {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, mkdir: (...args: Parameters<typeof actual.mkdir>) => {
+    if (readonly.root && String(args[0]).startsWith(readonly.root)) throw Object.assign(new Error('read-only filesystem'), { code: 'EROFS' });
+    return actual.mkdir(...args);
+  } };
+});
 const roots: string[] = [];
 
 async function tempRoot(): Promise<string> {
@@ -25,6 +34,7 @@ async function tempRoot(): Promise<string> {
 }
 
 afterEach(async () => {
+  readonly.root = '';
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
 });
 
@@ -177,10 +187,23 @@ describe('updateCenterRuntimeStateService', () => {
     await expect(readFile(join(root, 'pending.json', 'stale'), 'utf8')).rejects.toThrow();
   });
 
-  it('removes a corrupted state file before returning defaults', async () => {
+  it('preserves a corrupted state file during observation and repairs it on mutation', async () => {
     const root = await tempRoot();
     await writeFile(join(root, 'state.json'), '{broken');
     await expect(loadUpdateCenterRuntimeState(root)).resolves.toEqual(getDefaultUpdateCenterRuntimeState());
-    await expect(readFile(join(root, 'state.json'), 'utf8')).rejects.toThrow();
+    expect(await readFile(join(root, 'state.json'), 'utf8')).toBe('{broken');
+    await patchUpdateCenterRuntimeState({ updateState: 'healthy' }, root);
+    expect(JSON.parse(await readFile(join(root, 'state.json'), 'utf8')).updateState).toBe('healthy');
   });
+  it('reads state and pending without locks or cleanup on a read-only runtime', async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, 'state.json'), JSON.stringify({ updateState: 'healthy', currentVersion: '1.4.0' }));
+    await writeFile(join(root, 'pending.json'), JSON.stringify({ schemaVersion: 1, taskId: 'read-only', targetVersion: '1.5.0', previousVersion: '1.4.0', phase: 'switching', rollbackBudget: 1, reason: 'install', createdAt: '2026-01-01', updatedAt: '2026-01-01' }));
+    readonly.root = root;
+    expect(await loadUpdateCenterRuntimeState(root)).toMatchObject({ currentVersion: '1.4.0' });
+    expect(await observeUpdateCenterPendingState(root)).toMatchObject({ taskId: 'read-only' });
+    expect((await readdir(root)).sort()).toEqual(['pending.json', 'state.json']);
+    await expect(loadUpdateCenterPendingState(root)).rejects.toMatchObject({ code: 'EROFS' });
+  });
+
 });
