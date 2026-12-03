@@ -6,7 +6,7 @@ describe('App topbar tooltips', () => {
   it('removes topbar hover tooltips while preserving sidebar collapsed tooltips', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/web/App.tsx'), 'utf8');
     const topbarStart = source.indexOf('<div className="topbar-right">');
-    const topbarEnd = source.indexOf('</header>');
+    const topbarEnd = source.indexOf('</header>', topbarStart);
 
     expect(topbarStart).toBeGreaterThanOrEqual(0);
     expect(topbarEnd).toBeGreaterThan(topbarStart);
