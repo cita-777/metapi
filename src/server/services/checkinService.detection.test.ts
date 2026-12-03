@@ -149,16 +149,17 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it('warns only after persisting a state transition and shares overlapping route/account probes', async () => {
     const { site, account } = await seed();
-    notify.mockImplementation(async () => { expect(await stored(site.id)).toMatchObject({ state: 'unknown' }); });
+    const statesAtWarning: string[] = [];
+    notify.mockImplementation(async () => { statesAtWarning.push((await stored(site.id))?.state); });
     await Promise.all([detect(site.id), detect(site.id), checkinAccount(account.id)]);
     expectProbes();
     expect(notify).toHaveBeenCalledTimes(1);
     await detect(site.id);
     expect(notify).toHaveBeenCalledTimes(1);
-    notify.mockImplementation(async () => { expect(await stored(site.id)).toMatchObject({ state: 'needs_login' }); });
     reply = (res) => json(res, {}, 401);
     await detect(site.id);
     expect(notify).toHaveBeenCalledTimes(2);
+    expect(statesAtWarning).toEqual(['unknown', 'needs_login']);
   });
   it('disambiguates the shared user/checkin route by its DomenLee payload', async () => {
     reply = (res, path) => path === '/panel/api/v1/user/checkin'
@@ -230,6 +231,13 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
     expect(await stored(site.id)).toMatchObject({ state: 'needs_login' });
   });
+  it('does not save unknown when a probe needs login beside a non-matching JSON reply', async () => {
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, { code: 401 }, 401) : json(res, { code: 0, data: {} });
+    const { site } = await seed();
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'needs_login' });
+    expect(await stored(site.id)).toMatchObject({ state: 'needs_login' });
+    expectProbes();
+  });
   it.each([401, 403, 503])('one exact match wins despite unrelated HTTP %i refusals', async (status) => {
     reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : json(res, { message: 'Cloudflare challenge' }, status);
     const { site } = await seed();
@@ -243,6 +251,12 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     await checkinAccount(account.id);
     expectProbes();
     expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
+  });
+  it.each([404, 405])('recognizes an explicit challenge even on HTTP %i', async (status) => {
+    reply = (res) => res.writeHead(status, { 'cf-mitigated': 'challenge' }).end();
+    const { site } = await seed();
+    expect((await detect(site.id)).json()).toMatchObject({ state: 'blocked' });
+    expectProbes();
   });
   it.each(['html', 'header'])('recognizes a precise WAF %s marker', async (kind) => {
     reply = (res) => res.writeHead(200, { 'content-type': 'text/html', ...(kind === 'header' ? { 'cf-mitigated': 'challenge' } : {}) })
@@ -302,6 +316,44 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       expect(await stored(site.id)).toMatchObject({ state: 'matched' });
     }
   });
+  it('reruns once when fresh detection confirms the same preset', async () => {
+    const { site, account } = await seed();
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
+    await detect(site.id);
+    requests.length = 0;
+    let statuses = 0;
+    reply = (res, path) => {
+      if (path.endsWith(paths[2])) return json(res, ++statuses === 1 ? { code: 0, data: {} }
+        : statuses === 2 ? proStatus : { code: 0, data: { ...proStatus.data, checked_in_today: true } });
+      res.writeHead(404).end();
+    };
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success' });
+    expect(statuses).toBe(3);
+    expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+  });
+
+  it.each(['auto', proId])('does not claim with %s after the site is opted out during status', async (setting) => {
+    const { site, account } = await seed(setting);
+    reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
+    if (setting === 'auto') await detect(site.id);
+    requests.length = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reply = (res, path) => {
+        if (path.endsWith(paths[2])) { release = () => json(res, proStatus); resolve(); }
+        else res.writeHead(404).end();
+      };
+    });
+    const run = checkinAccount(account.id);
+    await waiting;
+    try {
+      const edited = await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { checkinPreset: 'none' } });
+      expect(edited.statusCode).toBe(200);
+    } finally { release(); }
+    expect(await run).toMatchObject({ status: 'skipped' });
+    expect(requests.every(({ method }) => method === 'GET')).toBe(true);
+  });
+
   it('replaces a stale automatic preset and claims only through the new match', async () => {
     const { site, account } = await seed();
     await database.db.update(database.schema.sites).set({ checkinDetection: JSON.stringify({
@@ -340,11 +392,11 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it('retains a configured prefix for automatic detection through create and update routes', async () => {
     const origin = new URL(baseUrl).origin;
-    const created = await app.inject({ method: 'POST', url: '/api/sites', payload: { name: '自动检测前缀', url: `${origin}/v1/`, platform: 'sub2api' } });
+    const created = await app.inject({ method: 'POST', url: '/api/sites', payload: { name: '自动检测前缀', url: `${origin}/panel/`, platform: 'sub2api' } });
     expect(created.statusCode).toBe(200);
-    expect(created.json().url).toBe(`${origin}/v1`);
-    const updated = await app.inject({ method: 'PUT', url: `/api/sites/${created.json().id}`, payload: { url: `${origin}/v1beta/` } });
-    expect(updated.json().url).toBe(`${origin}/v1beta`);
+    expect(created.json().url).toBe(`${origin}/panel`);
+    const updated = await app.inject({ method: 'PUT', url: `/api/sites/${created.json().id}`, payload: { url: `${origin}/portal/` } });
+    expect(updated.json().url).toBe(`${origin}/portal`);
   });
 
   it('keeps management account selection deterministic while another account is probing', async () => {
@@ -380,11 +432,12 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
   });
 
-  it('recovers auto detection from an expired session via one managed refresh and claims', async () => {
+  it.each(['active', 'expired'])('recovers auto detection for a %s account via one managed refresh and claims', async (accountStatus) => {
     const expiredAt = Date.now() - 60_000;
     const { site, account } = await seed('auto', JSON.stringify({
       sub2apiAuth: { refreshToken: 'refresh-1', tokenExpiresAt: expiredAt },
     }));
+    await database.db.update(database.schema.accounts).set({ status: accountStatus }).where(eq(database.schema.accounts.id, account.id)).run();
     let refreshes = 0;
     let balance = 10;
     reply = (res, path, method, auth) => {

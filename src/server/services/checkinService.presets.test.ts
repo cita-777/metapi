@@ -185,6 +185,19 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(checkinRequests().map(({ method }) => method)).toEqual(['GET', 'POST', 'GET']);
   });
 
+  it('checks status after a JSON 503 and never resubmits a committed claim', async () => {
+    let claimed = false;
+    statusReply = (response) => json(response, { ...baseStatus, checked_in_today: claimed });
+    claimReply = (response) => {
+      claimed = true;
+      envelope(response, 503, { code: 503, message: 'upstream unavailable' });
+    };
+    const { result, log } = await runCheckin();
+    expect(result.status).toBe('success');
+    expect(log.reward).toBeNull();
+    expect(checkinRequests().map(({ method }) => method)).toEqual(['GET', 'POST', 'GET']);
+  });
+
   it('flags a positive reward when the fresh balance did not rise', async () => {
     freshBalance = 10;
     const { result, log } = await runCheckin();
@@ -357,7 +370,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       claimReply = (response) => envelope(response, httpStatus, body);
       const { result, log, updated } = await runCheckin(fixture.id);
       expect(checkinRequests().map(({ method, path }) => [method, path])).toEqual([
-        ['GET', statusPath], ['POST', claimPath], ...(httpStatus === 200 ? [['GET', statusPath]] : []),
+        ['GET', statusPath], ['POST', claimPath], ...(httpStatus === 200 || httpStatus >= 500 ? [['GET', statusPath]] : []),
       ]);
       expect(result).toMatchObject({ success: false, status: 'failed' });
       expect(log).toMatchObject({ status: 'failed', reward: null });

@@ -365,8 +365,8 @@ export default function Sites() {
     [selectedInitializationPresetId],
   );
   const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url, {
-    preservePath: (form.checkinPreset !== 'none' && form.platform.trim().toLowerCase() === 'sub2api') || isNamedCheckinPreset(form.checkinPreset),
-  }), [form.url, form.checkinPreset, form.platform]);
+    preservePath: isNamedCheckinPreset(form.checkinPreset),
+  }), [form.url, form.checkinPreset]);
   const latestPrimarySiteUrlRef = useRef(form.url);
   const latestPlatformRef = useRef(form.platform);
   const latestInitializationPresetIdRef = useRef(selectedInitializationPresetId);
@@ -1030,7 +1030,7 @@ export default function Sites() {
       return;
     }
     const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl, {
-      preservePath: (form.checkinPreset !== 'none' && form.platform.trim().toLowerCase() === 'sub2api') || isNamedCheckinPreset(form.checkinPreset),
+      preservePath: isNamedCheckinPreset(form.checkinPreset),
     });
     setDetecting(true);
     try {
@@ -1044,16 +1044,13 @@ export default function Sites() {
       }
       if (result?.platform) {
         const detectedPreset = getSiteInitializationPreset(result?.initializationPresetId);
-        const preserveDetectedPath = form.checkinPreset !== 'none' && (result.supportsCheckinPresets === true
-          || checkinCatalogue.status === 'ready' && checkinCatalogue.presets.some((preset) => preset.platform === result.platform));
+        const normalizeDetectedUrl = !isNamedCheckinPreset(form.checkinPreset)
+          && (requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix' || result.supportsCheckinPresets === true)
+          && typeof result.url === 'string' && result.url.trim() && result.url.trim() !== requestedUrl;
         setForm((prev) => ({
           ...prev,
           platform: result.platform,
-          url: !preserveDetectedPath && requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
-            && typeof result?.url === 'string'
-            && result.url.trim()
-            ? result.url.trim()
-            : prev.url,
+          url: normalizeDetectedUrl ? result.url.trim() : prev.url,
         }));
         setSelectedInitializationPresetId((current) => {
           if (detectedPreset) return detectedPreset.id;
@@ -1061,11 +1058,7 @@ export default function Sites() {
           if (activePreset && activePreset.platform !== result.platform) return null;
           return current;
         });
-        if (
-          !preserveDetectedPath && requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
-          && typeof result?.url === 'string'
-          && result.url.trim()
-        ) {
+        if (normalizeDetectedUrl) {
           toast.info(`已自动规范化主站点 URL 为 ${result.url.trim()}`);
         }
         toast.success(

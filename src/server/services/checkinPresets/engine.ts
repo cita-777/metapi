@@ -4,10 +4,11 @@ import { normalizeSessionToken, parseSiteUrl, requestPreset, type PresetRequestI
 export type RunPresetCheckinInput = PresetRequestInput & {
   presetId: string;
   platform: string;
-  refreshSession?: () => Promise<string | null>;
+  refreshSession?: (rejectedToken: string) => Promise<string | null>;
+  canSubmitClaim: () => Promise<boolean>;
 };
 export type VerificationState = 'verified' | 'unverified' | 'not_applicable';
-export type PresetExecution = CheckinRunResult & {
+export type PresetExecution = (CheckinRunResult | { kind: 'preset_pending'; message: string }) & {
   rewardKind?: CheckinPresetSummary['rewardKind'];
   verificationState?: VerificationState;
   refreshedBalance?: number;
@@ -32,7 +33,7 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
   const refresh = async () => {
     if (preset.automationMode === 'recognize_only' || refreshed || !input.refreshSession) return false;
     refreshed = true;
-    const updated = normalizeSessionToken(await input.refreshSession());
+    const updated = normalizeSessionToken(await input.refreshSession(token!));
     if (!updated) return false;
     token = updated;
     return true;
@@ -72,11 +73,14 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
       return { ...metadata, kind: 'manual_verification_required', message: checkinMessages.manual_verification_required };
     }
     const baseline = preset.rewardKind === 'balance' ? status.balance ?? await readCurrentBalance() : undefined;
+    if (!await input.canSubmitClaim()) {
+      return { ...metadata, kind: 'preset_pending', message: '签到期间站点或账号设置已变更，请重试' };
+    }
     // A submitted claim consumes the only POST even if its response is lost or rejected.
     const claim = await requestPreset(input, siteUrl, token!, 'POST', preset.claimPath).catch(() => null);
     if (claim?.refusal === 'blocked') return { ...metadata, kind: 'failed', message: '签到请求被防护拦截' };
     const outcome = claim && !claim.refusal ? preset.interpretClaim(claim) : undefined;
-    if (!claim || claim.refusal === 'auth' || (claim.body === null && claim.refusal === 'temporary_failure')
+    if (!claim || claim.refusal === 'auth' || (claim.refusal === 'temporary_failure' && (claim.body === null || claim.status >= 500))
       || (claim.status >= 200 && claim.status < 300 && outcome?.kind !== 'claimed'
         && outcome?.kind !== 'already_claimed' && outcome?.kind !== 'manual_verification_required')) {
       if (claim?.refusal === 'auth') await refresh();

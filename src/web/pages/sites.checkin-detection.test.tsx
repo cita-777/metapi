@@ -16,6 +16,7 @@ const site = { id: 7, name: '测试站点', url: 'http://localhost/panel', platf
 let root: ReactTestRenderer;
 beforeEach(() => {
   vi.clearAllMocks();
+  api.detectSiteCheckin.mockReset();
   api.getSites.mockResolvedValue([site]);
   api.getSiteCheckinPresets.mockResolvedValue([{ id: presetId, label: '每日签到', platform: 'sub2api', automationMode: 'automatic' }]);
 });
@@ -46,4 +47,31 @@ it('keeps temporary errors retryable and disables detection for unsaved identity
   expect(root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.disabled).toBe(false);
   await act(async () => { root.root.findByProps({ 'data-testid': 'site-primary-url-input' }).props.onChange({ target: { value: 'http://localhost/changed' } }); });
   expect(root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.disabled).toBe(true);
+});
+
+it('shows the API rejection reason and clears it on a successful retry', async () => {
+  api.detectSiteCheckin
+    .mockRejectedValueOnce(new Error('签到检测期间站点设置已变更，请重试'))
+    .mockResolvedValueOnce({ state: 'matched', presetId, accountId: 1, detectedAt: '2026-12-03T02:00:00Z' });
+  await openEditor();
+  const detect = () => root.root.find((node) => node.type === 'button' && node.props.children === '重新检测');
+
+  await act(async () => { await detect().props.onClick(); });
+  expect(root.root.findByProps({ role: 'alert' }).props.children).toBe('签到检测期间站点设置已变更，请重试');
+  expect(detect().props.disabled).toBe(false);
+  expect(root.root.findByType('time').props.dateTime).toBe(site.checkinDetection.detectedAt);
+
+  await act(async () => { await detect().props.onClick(); });
+  expect(root.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  expect(JSON.stringify(root.toJSON())).toContain('已匹配签到预设');
+});
+
+it.each([new Error('  '), undefined])('uses the retry message if the rejection has no useful text (%s)', async (error) => {
+  api.detectSiteCheckin.mockRejectedValueOnce(error);
+  await openEditor();
+
+  await act(async () => {
+    await root.root.find((node) => node.type === 'button' && node.props.children === '重新检测').props.onClick();
+  });
+  expect(root.root.findByProps({ role: 'alert' }).props.children).toBe('签到检测请求失败，请稍后重试');
 });

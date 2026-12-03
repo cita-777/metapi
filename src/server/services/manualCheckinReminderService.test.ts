@@ -103,6 +103,66 @@ describe('daily Manual check-in reminder', () => {
     expect(message).not.toContain('excluded-');
   });
 
+  it('reserves room for site links before account names and reports the omitted totals', async () => {
+    const busy = await addSite('busy', { externalCheckinUrl: 'https://busy.example.invalid/human' });
+    const later = await addSite('later');
+    for (let index = 0; index < 30; index++) {
+      await log((await addAccount(busy.id, `账户-${index}-${'名'.repeat(100)}`)).id);
+    }
+    await log((await addAccount(later.id, 'later-account')).id);
+
+    await sendReminder(today);
+
+    expect(notify).toHaveBeenCalledTimes(1);
+    const message: string = notify.mock.calls[0][1];
+    expect(Buffer.byteLength(message, 'utf8')).toBeLessThanOrEqual(1700);
+    expect(message.split('\n')).toContain('https://busy.example.invalid/human');
+    expect(message.split('\n')).toContain('https://later.example.invalid/');
+    const shownAccounts = (message.match(/账户-\d+-/g)?.length ?? 0) + Number(message.includes('later-account'));
+    expect(shownAccounts).toBeGreaterThan(0);
+    expect(shownAccounts).toBeLessThan(31);
+    expect(message).toContain(`已省略 0 个站点、${31 - shownAccounts} 个账号`);
+  });
+
+  it('keeps whole URLs, skips sites they cannot fit for, and counts their accounts', async () => {
+    const tooLong = await addSite('too-long', { externalCheckinUrl: `https://too-long.example.invalid/${'x'.repeat(2000)}` });
+    const fits = await addSite('fits');
+    await log((await addAccount(tooLong.id, 'omitted-account')).id);
+    await log((await addAccount(fits.id, 'visible-account')).id);
+
+    await sendReminder(today);
+
+    const message: string = notify.mock.calls[0][1];
+    expect(message.split('\n')).toContain('https://fits.example.invalid/');
+    expect(message).toContain('visible-account');
+    expect(message).not.toContain('too-long.example.invalid');
+    expect(message).not.toContain('omitted-account');
+    expect(message).toContain('已省略 1 个站点、1 个账号');
+  });
+
+  it.each([
+    ['a 23-hour day', 'America/New_York', '2026-03-09T03:59:59Z', '2026-03-09T04:00:00Z'],
+    ['a 25-hour day', 'America/New_York', '2026-11-02T04:59:59Z', '2026-11-02T05:00:00Z'],
+    ['a day with no local midnight', 'America/Sao_Paulo', '2018-11-05T01:59:59Z', '2018-11-05T02:00:00Z'],
+  ])('uses the next calendar midnight after %s', async (_description, tz, beforeMidnight, midnight) => {
+    const previousTz = process.env.TZ;
+    vi.stubEnv('TZ', tz);
+    try {
+      const site = await addSite('manual');
+      const account = await addAccount(site.id, 'waiting');
+      const now = new Date(beforeMidnight);
+      await log(account.id, manualReason, 'skipped', now);
+      await log(account.id, '今日已签到', 'success', new Date(midnight));
+
+      await sendReminder(now);
+
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0][1]).toContain('waiting');
+    } finally {
+      vi.stubEnv('TZ', previousTz);
+    }
+  });
+
   it('has one database winner across concurrent runs and retains the date after reopening the database', async () => {
     const site = await addSite('manual');
     const account = await addAccount(site.id, 'waiting');

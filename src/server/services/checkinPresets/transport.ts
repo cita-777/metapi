@@ -59,13 +59,13 @@ function classifyReply(status: number, text: string, body: unknown, challenge: b
 /** Bound every response, including diagnostic HTML. Raw text never leaves the transport. */
 async function readReply(response: Dispatcher.ResponseData): Promise<TransportReply> {
   const { statusCode: status, body: stream, headers } = response;
+  const challenge = headers['cf-mitigated'] === 'challenge';
   // These routes cannot match; a redirect is never followed, even on the same origin.
   if (status === 404 || status === 405 || (status >= 300 && status < 400)) {
     stream.on('error', () => {});
     stream.destroy();
-    return { status, body: null };
+    return { status, body: null, ...(challenge ? { refusal: 'blocked' } : {}) };
   }
-  const challenge = headers['cf-mitigated'] === 'challenge';
   const mediaType = String(headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
   const isJson = mediaType === 'application/json' || mediaType.endsWith('+json');
   const decoder = new TextDecoder('utf-8', { fatal: true });

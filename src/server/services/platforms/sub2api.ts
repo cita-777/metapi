@@ -10,6 +10,7 @@ import {
   UserInfo,
 } from './base.js';
 import { stripTrailingSlashes } from '../urlNormalization.js';
+import { normalizeSub2ApiPrimaryUrl } from '../sub2apiPrimaryUrl.js';
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
@@ -556,7 +557,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const normalized = (url || '').toLowerCase();
     if (normalized.includes('sub2api')) return true;
 
-    const base = normalizeBaseUrl(url);
+    const base = normalizeSub2ApiPrimaryUrl(url);
     const { fetch } = await import('undici');
     const probeEndpoint = async (path: string) => {
       try {

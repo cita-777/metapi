@@ -14,23 +14,21 @@ export async function detectCheckinPreset(input: PresetRequestInput & {
   if (!siteUrl) return { ...metadata, state: 'temporary_failure' };
   const presets = checkinPresets.filter((preset) => preset.platform === normalizePlatformAlias(input.platform));
   const matches = new Set<string>();
-  let auth = 0;
-  let relevant = 0;
+  let needsLogin = false;
   let blocked = false;
   let temporary = false;
   for (const path of new Set(presets.map((preset) => preset.statusPath))) {
     try {
       const reply = await requestPreset(input, siteUrl, token, 'GET', path);
-      if (reply.status === 404 || reply.status === 405 || (!reply.refusal && reply.body === null)) continue;
-      relevant++;
       if (reply.refusal === 'blocked') blocked = true;
       else if (reply.refusal === 'temporary_failure') temporary = true;
-      else if (reply.refusal === 'auth') auth++;
-      else for (const preset of presets.filter((item) => item.statusPath === path)) {
-        if (preset.matchStatus(reply)) matches.add(preset.id);
+      else if (reply.refusal === 'auth') needsLogin = true;
+      else if (reply.status !== 404 && reply.status !== 405 && reply.body !== null) {
+        for (const preset of presets.filter((item) => item.statusPath === path)) {
+          if (preset.matchStatus(reply)) matches.add(preset.id);
+        }
       }
     } catch {
-      relevant++;
       temporary = true;
     }
   }
@@ -38,8 +36,8 @@ export async function detectCheckinPreset(input: PresetRequestInput & {
   if (candidates.length === 1) return { ...metadata, state: 'matched', presetId: candidates[0] };
   if (candidates.length > 1) return { ...metadata, state: 'ambiguous', candidates };
   if (blocked) return { ...metadata, state: 'blocked' };
+  if (needsLogin) return { ...metadata, state: 'needs_login' };
   if (temporary) return { ...metadata, state: 'temporary_failure' };
-  if (relevant > 0 && auth === relevant) return { ...metadata, state: 'needs_login' };
   return { ...metadata, state: 'unknown' };
 }
 

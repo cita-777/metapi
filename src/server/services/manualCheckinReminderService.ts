@@ -1,13 +1,16 @@
 import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
-import { getLocalDayRangeUtc, formatLocalDate, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
+import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
 import { getAdapter } from './platforms/index.js';
 
 const reminderSettingKey = 'manual_checkin_last_reminder_date';
 const manualReasonPrefix = '人工签到：';
 const legacyManualMessages = new Set(['站点开启了 Turnstile 校验，需要人工签到', '签到需要人工验证']);
+// Leave headroom for the title and timestamps on shorter text channels such as WeCom.
+const reminderBodyMaxBytes = 1700;
+const siteNameMaxBytes = 120;
 
 type CheckinCandidate = {
   accountId: number;
@@ -51,9 +54,8 @@ function singleLine(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }
 
-async function collectWaitingAccounts(now: Date): Promise<CheckinCandidate[]> {
+async function collectWaitingAccounts({ localDay, startUtc, endUtc }: ReturnType<typeof getLocalDayRangeUtc>): Promise<CheckinCandidate[]> {
   const { accounts, sites, checkinLogs } = schema;
-  const { startUtc, endUtc } = getLocalDayRangeUtc(now);
   const latestLogId = db.select({ id: checkinLogs.id })
     .from(checkinLogs)
     .where(and(eq(checkinLogs.accountId, accounts.id), gte(checkinLogs.createdAt, startUtc), lt(checkinLogs.createdAt, endUtc)))
@@ -78,7 +80,7 @@ async function collectWaitingAccounts(now: Date): Promise<CheckinCandidate[]> {
     .where(and(eq(accounts.checkinEnabled, true), eq(accounts.status, 'active'), ne(sites.status, 'disabled')))
     .orderBy(asc(sites.id), asc(accounts.id))
     .all();
-  return rows.filter((row) => isWaiting(row, formatLocalDate(now)));
+  return rows.filter((row) => isWaiting(row, localDay));
 }
 
 async function claimDailyReminder(day: string): Promise<boolean> {
@@ -98,20 +100,17 @@ async function claimDailyReminder(day: string): Promise<boolean> {
   return result.changes > 0;
 }
 
-/** Send at most one scheduled reminder per local calendar day, across runs and restarts. */
-export async function sendDailyManualCheckinReminder(now = new Date()): Promise<void> {
-  const waiting = await collectWaitingAccounts(now);
-  if (waiting.length === 0) return;
+type ReminderSite = { heading: string; url: string | null; accounts: string[] };
 
-  const day = formatLocalDate(now);
-  if (!await claimDailyReminder(day)) return;
-
-  const bySite = new Map<number, { name: string; url: string | null; accounts: string[] }>();
+function buildReminderBody(waiting: CheckinCandidate[]): string {
+  const bySite = new Map<number, ReminderSite>();
   for (const row of waiting) {
     let site = bySite.get(row.siteId);
     if (!site) {
+      const name = singleLine(row.siteName);
+      const label = name && Buffer.byteLength(name) <= siteNameMaxBytes ? name : `站点 ID:${row.siteId}`;
       site = {
-        name: singleLine(row.siteName),
+        heading: `- ${label}`,
         url: notificationUrl(row.externalCheckinUrl) ?? notificationUrl(row.siteUrl),
         accounts: [],
       };
@@ -120,13 +119,50 @@ export async function sendDailyManualCheckinReminder(now = new Date()): Promise<
     site.accounts.push(singleLine(row.username ?? '') || `ID:${row.accountId}`);
   }
 
-  // Plain HTTP(S) links work with text-only notification channels such as Telegram.
-  const lines = [...bySite.values()].flatMap(({ name, accounts, url }) => [
-    `- ${name}：${accounts.join('、')}`,
-    ...(url ? [url] : []),
+  const heading = '以下账号需要人工签到：';
+  const omitted = (sites: number, accounts: number) => `已省略 ${sites} 个站点、${accounts} 个账号`;
+  let remaining = reminderBodyMaxBytes - Buffer.byteLength(`${heading}\n${omitted(bySite.size, waiting.length)}`);
+  const included: Array<{ site: ReminderSite; accounts: string[] }> = [];
+  let omittedAccounts = waiting.length;
+
+  // Reserve complete site headings and plain, clickable URLs before including any account names.
+  const sites = [...bySite.values()].sort((a, b) => Number(!!b.url) - Number(!!a.url));
+  for (const site of sites) {
+    const bytes = Buffer.byteLength(`\n${site.heading}${site.url ? `\n${site.url}` : ''}`);
+    if (bytes > remaining) continue;
+    remaining -= bytes;
+    included.push({ site, accounts: [] });
+  }
+  for (const { site, accounts } of included) {
+    for (const account of site.accounts) {
+      const bytes = Buffer.byteLength(`${accounts.length ? '、' : '：'}${account}`);
+      if (bytes > remaining) continue;
+      remaining -= bytes;
+      accounts.push(account);
+      omittedAccounts--;
+    }
+  }
+
+  const lines = included.flatMap(({ site, accounts }) => [
+    `${site.heading}${accounts.length ? `：${accounts.join('、')}` : ''}`,
+    ...(site.url ? [site.url] : []),
   ]);
+  const omittedSites = bySite.size - included.length;
+  if (omittedSites || omittedAccounts) lines.push(omitted(omittedSites, omittedAccounts));
+  return [heading, ...lines].join('\n');
+}
+
+/** Send at most one scheduled reminder per local calendar day, across runs and restarts. */
+export async function sendDailyManualCheckinReminder(now = new Date()): Promise<void> {
+  const range = getLocalDayRangeUtc(now);
+  const waiting = await collectWaitingAccounts(range);
+  if (waiting.length === 0) return;
+
+  const day = range.localDay;
+  if (!await claimDailyReminder(day)) return;
+
   // Keep the claim on uncertain delivery; release it only if no channel delivered.
-  const delivery = await sendNotification(`人工签到提醒（${day}）`, ['以下账号需要人工签到：', ...lines].join('\n'), 'info', { bypassThrottle: true });
+  const delivery = await sendNotification(`人工签到提醒（${day}）`, buildReminderBody(waiting), 'info', { bypassThrottle: true });
   if (delivery.succeeded === 0) {
     await db.update(schema.settings).set({ value: null }).where(and(
       eq(schema.settings.key, reminderSettingKey), eq(schema.settings.value, JSON.stringify(day)),

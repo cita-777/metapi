@@ -1,7 +1,7 @@
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
-import { runPresetCheckin, type PresetExecution } from './checkinPresets/index.js';
+import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
 import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
@@ -285,18 +285,32 @@ async function resolvePresetOutcome(
   if (!hasCheckinSession(account)) {
     execution = { kind: 'not_eligible', message: '签到检测需要登录：签到需要会话凭据' };
   } else {
-    let accessToken = account.accessToken;
+    let currentAccount = account;
     let refreshAttempted = false;
-    const refreshSession = async () => {
-      if (refreshAttempted || !getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken) return null;
+    const refreshSession = async (rejectedToken: string) => {
+      if (refreshAttempted) return null;
       refreshAttempted = true;
+      const latest = await readCurrentAccount();
+      if (!latest) return null;
+      // A background refresh may already have rotated this account's session.
+      if (latest.accessToken.trim().replace(/^bearer\s+/i, '') !== rejectedToken.trim().replace(/^bearer\s+/i, '')) {
+        currentAccount = latest;
+        return latest.accessToken;
+      }
+      if (!getSub2ApiAuthFromExtraConfig(latest.extraConfig)?.refreshToken) return null;
       try {
         const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-          account, site, currentAccessToken: accessToken, currentExtraConfig: account.extraConfig,
+          account: latest, site, currentAccessToken: latest.accessToken, currentExtraConfig: latest.extraConfig,
         });
-        accessToken = refreshed.accessToken;
-        return accessToken;
+        currentAccount = { ...latest, ...refreshed };
+        return refreshed.accessToken;
       } catch { return null; }
+    };
+    const readCurrentAccount = async (): Promise<CheckinAccountRecord | undefined> => {
+      const latest = await db.select().from(schema.accounts).where(and(
+        eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, site.id),
+      )).get();
+      return latest && latest.status !== 'disabled' && hasCheckinSession(latest) ? latest : undefined;
     };
     let pending: typeof execution | undefined;
     if (setting === 'auto') {
@@ -317,11 +331,34 @@ async function resolvePresetOutcome(
       }
     }
     attemptedPreset = !pending;
-    const run = () => runPresetCheckin({
-      presetId: setting, platform, site, accessToken,
-      accountProxyUrl: resolveProxyUrlFromExtraConfig(account.extraConfig),
-      refreshSession,
-    });
+    const run = async (): Promise<PresetExecution> => {
+      const latestAccount = await readCurrentAccount();
+      if (!latestAccount) return { kind: 'preset_pending', message: '签到账号设置已变更，请重试' };
+      currentAccount = latestAccount;
+      const accountProxyUrl = resolveProxyUrlFromExtraConfig(currentAccount.extraConfig);
+      return runPresetCheckin({
+        presetId: setting, platform, site, accessToken: currentAccount.accessToken, accountProxyUrl,
+        refreshSession,
+        async canSubmitClaim() {
+          const authorized = await db.select().from(schema.accounts)
+            .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+            .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
+          const latest: CheckinSiteRecord | undefined = authorized?.sites;
+          const credential: CheckinAccountRecord | undefined = authorized?.accounts;
+          if (!latest || latest.status === 'disabled' || latest.url !== site.url || latest.platform !== site.platform
+            || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
+            || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
+            || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
+            || !credential || credential.status === 'disabled' || !hasCheckinSession(credential)
+            || credential.accessToken !== currentAccount.accessToken
+            || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
+            || (account.checkinEnabled && !credential.checkinEnabled)) return false;
+          if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
+          const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
+          return detection?.state === 'matched' && detection.presetId === setting;
+        },
+      });
+    };
     execution = pending ?? await run();
     // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
     if ('failureCode' in execution && execution.failureCode === 'preset_mismatch' && site.checkinPreset === 'auto') {
@@ -329,10 +366,10 @@ async function resolvePresetOutcome(
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (latest && latest.url === site.url && latest.platform === site.platform
         && latest.checkinPreset === 'auto' && latest.status !== 'disabled' && redetected.success) {
-        if (redetected.detection.state === 'matched' && redetected.detection.presetId !== setting) {
+        if (redetected.detection.state === 'matched') {
           setting = redetected.detection.presetId;
           execution = await run();
-        } else if (redetected.detection.state !== 'matched') {
+        } else {
           const state = redetected.detection.state;
           detectionBlocked = state === 'blocked';
           attemptedPreset = false;

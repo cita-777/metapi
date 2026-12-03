@@ -2,18 +2,30 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { checkinDetectionLabels, type CheckinDetection } from '../../shared/checkinDetection.js';
 import { detectCheckinPreset, parseCheckinDetection } from './checkinPresets/index.js';
-import { getCredentialModeFromExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getCredentialModeFromExtraConfig, getSub2ApiAuthFromExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 
 type DetectionResult = { success: true; detection: CheckinDetection }
   | { success: false; statusCode: number; error: string };
-const inFlight = new Map<string, Promise<DetectionResult>>();
+type RefreshSession = (rejectedToken: string) => Promise<string | null>;
+type DetectionTask = {
+  promise: Promise<DetectionResult>;
+  force: boolean;
+  refreshSession?: RefreshSession;
+};
+const inFlight = new Map<string, DetectionTask>();
 const siteQueue = new Map<number, Promise<DetectionResult>>();
 
 /** A preset requires a session credential, not a proxy API key. */
 export function hasCheckinSession(account: { accessToken: string; extraConfig: string | null }): boolean {
   return getCredentialModeFromExtraConfig(account.extraConfig) !== 'apikey' && !!account.accessToken.trim();
+}
+
+/** Expired accounts are only eligible for their own managed check-in, never for management. */
+function canProbe(account: typeof schema.accounts.$inferSelect, allowExpired: boolean): boolean {
+  return hasCheckinSession(account) && (account.status === 'active'
+    || (allowExpired && account.status === 'expired' && !!getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken));
 }
 
 function isReusableDetection(detection: CheckinDetection | null): detection is CheckinDetection {
@@ -23,7 +35,7 @@ function isReusableDetection(detection: CheckinDetection | null): detection is C
 /** Share probes and state transitions across automatic and management callers. */
 export async function detectSiteCheckin(
   siteId: number,
-  options: { accountId?: number; force?: boolean; refreshSession?: () => Promise<string | null> } = {},
+  options: { accountId?: number; force?: boolean; refreshSession?: RefreshSession } = {},
 ): Promise<DetectionResult> {
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
   if (!site) return { success: false, statusCode: 404, error: '站点不存在' };
@@ -33,33 +45,46 @@ export async function detectSiteCheckin(
   }
   const previous = parseCheckinDetection(site.checkinDetection, site.platform);
   if (!options.force && isReusableDetection(previous)) return { success: true, detection: previous };
-  const accounts = await db.select().from(schema.accounts)
-    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'),
-      options.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
+  const allowExpired = options.accountId !== undefined && !!options.refreshSession;
+  const accounts: (typeof schema.accounts.$inferSelect)[] = await db.select().from(schema.accounts)
+    .where(and(eq(schema.accounts.siteId, siteId),
+      options.accountId === undefined ? eq(schema.accounts.status, 'active') : eq(schema.accounts.id, options.accountId)))
     .orderBy(asc(schema.accounts.id)).all();
-  const account = accounts.find(hasCheckinSession);
+  const account = accounts.find((row) => canProbe(row, allowExpired));
   // Management always selects its first eligible account, including when a different
   // account is already probing. Identical site/account probes share one request sequence.
-  const key = JSON.stringify([site.id, site.url, site.platform, account?.id ?? null]);
+  const key = JSON.stringify([site.id, site.url, site.platform, site.status, account?.id ?? null]);
   const pending = inFlight.get(key);
-  if (pending) return pending;
+  if (pending) {
+    // A force caller upgrades queued work before it can take the cached-result exit.
+    pending.force ||= !!options.force;
+    pending.refreshSession ??= options.refreshSession;
+    return pending.promise;
+  }
   const queued = siteQueue.get(siteId);
-  const task = (async (): Promise<DetectionResult> => {
-    await queued?.catch(() => {});
-    const current = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
-    if (!current || current.url !== site.url || current.platform !== site.platform || current.status !== site.status) {
-      return { success: false, statusCode: 409, error: '签到检测期间站点设置已变更，请重试' };
-    }
-    const latest = parseCheckinDetection(current.checkinDetection, current.platform);
-    if (!options.force && isReusableDetection(latest)) return { success: true, detection: latest };
-    return detectAndSave(current, account, latest, options.refreshSession);
-  })().finally(() => {
-    if (siteQueue.get(siteId) === task) siteQueue.delete(siteId);
-    if (inFlight.get(key) === task) inFlight.delete(key);
-  });
-  siteQueue.set(siteId, task);
+  const task: DetectionTask = { force: !!options.force, refreshSession: options.refreshSession, promise: run() };
+  siteQueue.set(siteId, task.promise);
   inFlight.set(key, task);
-  return task;
+  return task.promise;
+
+  /** Wait for preceding site work before reading the current configuration and credentials. */
+  async function run(): Promise<DetectionResult> {
+    try {
+      await queued?.catch(() => {});
+      const current = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
+      if (!current || current.url !== site.url || current.platform !== site.platform || current.status !== site.status) {
+        return { success: false, statusCode: 409, error: '签到检测期间站点设置已变更，请重试' };
+      }
+      const latest = parseCheckinDetection(current.checkinDetection, current.platform);
+      if (!task.force && isReusableDetection(latest)) return { success: true, detection: latest };
+      const selected = account && await db.select().from(schema.accounts)
+        .where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, siteId))).get();
+      return await detectAndSave(current, selected && canProbe(selected, allowExpired) ? selected : undefined, latest, task);
+    } finally {
+      if (siteQueue.get(siteId) === task.promise) siteQueue.delete(siteId);
+      if (inFlight.get(key) === task) inFlight.delete(key);
+    }
+  }
 }
 
 /** Save the canonical result before emitting a transition-only warning. */
@@ -67,7 +92,7 @@ async function detectAndSave(
   site: typeof schema.sites.$inferSelect,
   account: typeof schema.accounts.$inferSelect | undefined,
   previous: CheckinDetection | null,
-  refreshSession?: () => Promise<string | null>,
+  task: DetectionTask,
 ): Promise<DetectionResult> {
   const siteId = site.id;
   const accountProxyUrl = account ? resolveProxyUrlFromExtraConfig(account.extraConfig) : undefined;
@@ -77,8 +102,8 @@ async function detectAndSave(
     accessToken,
     accountProxyUrl,
   });
-  if (detection.state === 'needs_login' && account && refreshSession) {
-    const refreshedToken = await refreshSession();
+  if (detection.state === 'needs_login' && account && task.refreshSession) {
+    const refreshedToken = await task.refreshSession(account.accessToken);
     if (refreshedToken) {
       accessToken = refreshedToken;
       detection = await detectCheckinPreset({
