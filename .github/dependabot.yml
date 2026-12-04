@@ -8,6 +8,12 @@ updates:
       time: "03:00"
       timezone: Asia/Shanghai
     open-pull-requests-limit: 6
+    # 常规维护只接收兼容版本；此 allow 规则不限制安全更新。
+    allow:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     ignore:
       - dependency-name: "vite"
         update-types:
@@ -42,6 +48,9 @@ updates:
         applies-to: version-updates
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: /
@@ -58,6 +67,11 @@ updates:
 
   - package-ecosystem: docker
     directory: /docker
+    # Node 主版本必须与发布清单、Runner、更新中心和 CI 一起迁移。
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
     schedule:
       interval: weekly
       day: monday
