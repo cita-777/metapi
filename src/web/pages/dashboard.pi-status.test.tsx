@@ -1,0 +1,59 @@
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '../components/Toast.js';
+import Dashboard from './Dashboard.js';
+
+const { apiMock } = vi.hoisted(() => ({
+  apiMock: {
+    getDashboardSnapshot: vi.fn(),
+    getDashboardInsights: vi.fn(),
+    getSiteSnapshot: vi.fn(),
+  },
+}));
+vi.mock('../api.js', () => ({ api: apiMock }));
+
+describe('Dashboard snapshot status', () => {
+  let root: ReactTestRenderer | undefined;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-04T00:00:00Z'));
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      getElementById: vi.fn(() => null),
+    });
+    apiMock.getDashboardInsights.mockResolvedValue({});
+    apiMock.getSiteSnapshot.mockResolvedValue({ distribution: [], trend: [], sites: [] });
+    apiMock.getDashboardSnapshot.mockImplementation(async () => ({
+      generatedAt: new Date().toISOString(),
+      totalBalance: 0, totalUsed: 0, todaySpend: 0, todayReward: 0,
+      activeAccounts: 0, totalAccounts: 0,
+      todayCheckin: { success: 0, failed: 0, total: 0 },
+      proxy24h: { success: 1, failed: 0, total: 1, totalTokens: 10 },
+      performance: { windowSeconds: 60, requestsPerMinute: 1, tokensPerMinute: 10 },
+    }));
+  });
+  afterEach(() => {
+    act(() => root?.unmount());
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.resetAllMocks();
+  });
+
+  it('shows unknown immediately on a failed poll and recovers after a fresh response', async () => {
+    await act(async () => {
+      root = create(<ToastProvider><Dashboard /></ToastProvider>);
+    });
+    const status = () => root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state'];
+    expect(status()).toBe('idle');
+
+    apiMock.getDashboardSnapshot.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(status()).toBe('unknown');
+    expect(JSON.stringify(root!.toJSON())).toContain('读取仪表盘失败');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(status()).toBe('idle');
+  });
+});

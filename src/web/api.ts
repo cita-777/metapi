@@ -452,6 +452,19 @@ export type UpdateCenterInstalledVersion = {
   previous: boolean;
 };
 
+export type DashboardSummary = {
+  generatedAt: string;
+  totalBalance: number;
+  totalUsed: number;
+  todaySpend: number;
+  todayReward: number;
+  activeAccounts: number;
+  totalAccounts: number;
+  todayCheckin: { success: number; failed: number; total: number };
+  proxy24h: { success: number; failed: number; total: number; totalTokens: number };
+  performance: { windowSeconds: number; requestsPerMinute: number; tokensPerMinute: number };
+};
+
 export type UpdateCenterStatus = {
   currentChannel?: 'stable' | 'development' | null;
   updateAction?: 'upgrade' | 'switch' | null;
@@ -1097,7 +1110,7 @@ export const api = {
   // Stats
   getDashboard: () => request("/api/stats/dashboard"),
   getDashboardSnapshot: (options?: { refresh?: boolean }) =>
-    request(
+    request<DashboardSummary>(
       `/api/stats/dashboard${buildQueryString({
         view: "summary",
         ...(options?.refresh ? { refresh: 1 } : {}),

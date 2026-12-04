@@ -1,3 +1,6 @@
+import { PiStatus } from "../components/PiMascot.js";
+import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
+import { dashboardPiStatus } from "./helpers/piStatus.js";
 import { Suspense, lazy, useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api.js";
@@ -228,6 +231,7 @@ export default function Dashboard({
   const [loading, setLoading] = useState(true);
   const [insightsLoading, setInsightsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [snapshotReadError, setSnapshotReadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
   const [siteTrend, setSiteTrend] = useState<any[]>([]);
@@ -240,6 +244,10 @@ export default function Dashboard({
   const [showInactiveSites, setShowInactiveSites] = useState(false);
   const toast = useToast();
   const normalizedAdminName = (adminName || "").trim() || "\u7ba1\u7406\u5458";
+
+  const snapshotGeneratedAt = data?.generatedAt;
+  const snapshotFresh = useSnapshotFreshness(snapshotGeneratedAt);
+  const piStatus = dashboardPiStatus(data, snapshotFresh, snapshotReadError);
 
   const getSiteSpeedKey = (site: any, idx: number) => String(site?.id ?? idx);
 
@@ -258,9 +266,11 @@ export default function Dashboard({
           silent ? { refresh: true } : undefined,
         );
         setData(result);
+        setSnapshotReadError(false);
       } catch (err: any) {
         const message = err?.message || "加载仪表盘失败";
         setError(message);
+        setSnapshotReadError(true);
         if (silent) toast.error(message);
       } finally {
         setLoading(false);
@@ -330,9 +340,12 @@ export default function Dashboard({
         return;
       try {
         const next = await api.getDashboardSnapshot();
-        if (!disposed) setData(next);
+        if (!disposed) {
+          setData(next);
+          setSnapshotReadError(false);
+        }
       } catch {
-        // ignore polling errors
+        if (!disposed) setSnapshotReadError(true);
       }
     };
 
@@ -390,6 +403,7 @@ export default function Dashboard({
             borderRadius: "var(--radius-sm)",
           }}
         />
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="dashboard-stat-grid">
           {[...Array(5)].map((_, i) => (
             <div
@@ -449,6 +463,7 @@ export default function Dashboard({
         <h2 className="greeting" style={{ marginBottom: 24 }}>
           {getGreeting() + "\uFF0C" + normalizedAdminName}
         </h2>
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
           <div
             style={{
@@ -621,6 +636,7 @@ export default function Dashboard({
         </div>
       </div>
 
+      <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
       <div className="dashboard-stat-grid">
         <div className="stat-card animate-slide-up stagger-1">
           <div className="stat-card-header">

@@ -1,3 +1,5 @@
+import { PiStatus } from '../components/PiMascot.js';
+import { useRequestPi, REQUEST_PI_WORKING, REQUEST_PI_SUCCESS, REQUEST_PI_STOPPED, REQUEST_PI_INCOMPLETE } from './model-tester/useRequestPi.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { clearAuthSession, getAuthToken } from '../authSession.js';
@@ -672,6 +674,7 @@ export default function ModelTester() {
   const [forcedChannelHydrationReady, setForcedChannelHydrationReady] = useState(false);
 
   const [sending, setSending] = useState(false);
+  const { presentation: requestPi, begin: beginPi, reset: resetPi } = useRequestPi();
   const [loadingModels, setLoadingModels] = useState(true);
   const [error, setError] = useState('');
   const [pendingPayload, setPendingPayload] = useState<TestChatPayload | null>(null);
@@ -1421,6 +1424,7 @@ export default function ModelTester() {
   useEffect(() => {
     if (!pendingJobId) return;
 
+    const reportPi = beginPi();
     let active = true;
     setSending(true);
 
@@ -1431,17 +1435,20 @@ export default function ModelTester() {
           if (!active) return;
 
           if (status.status === 'pending') {
+            reportPi(REQUEST_PI_WORKING);
             await wait(POLL_INTERVAL_MS);
             continue;
           }
 
           if (status.status === 'succeeded') {
+            reportPi(REQUEST_PI_SUCCESS);
             setMessages((prev) => applyAssistantSuccess(prev, status.result));
             setError('');
             setDebugResponse(formatJson(status.result));
             setActiveDebugTab(DEBUG_TABS.RESPONSE);
             pushDebug('info', `任务 ${pendingJobId} 已成功。`);
           } else if (status.status === 'cancelled') {
+            reportPi(REQUEST_PI_STOPPED);
             setMessages((prev) => applyAssistantStopped(prev));
             setError('生成已取消。');
             setDebugResponse(formatJson(status.error));
@@ -1449,6 +1456,7 @@ export default function ModelTester() {
             pushDebug('warn', `任务 ${pendingJobId} 已取消。`);
           } else {
             const message = extractErrorMessage(status.error);
+            reportPi({ state: 'error', label: '请求失败', detail: message });
             setMessages((prev) => applyAssistantError(prev, message));
             setError(message);
             setDebugResponse(formatJson(status.error));
@@ -1463,6 +1471,7 @@ export default function ModelTester() {
           return;
         } catch (pollError) {
           const message = (pollError as any)?.message || '未知轮询错误';
+          reportPi({ state: 'unknown', label: '任务状态暂时未知', detail: '暂时无法读取任务进度，正在重新连接。' });
           pushDebug('warn', `轮询 ${pendingJobId} 失败一次：${message}`);
           await wait(POLL_INTERVAL_MS);
         }
@@ -1473,7 +1482,7 @@ export default function ModelTester() {
     return () => {
       active = false;
     };
-  }, [finalizeJob, pendingJobId, pushDebug]);
+  }, [beginPi, finalizeJob, pendingJobId, pushDebug]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1514,6 +1523,7 @@ export default function ModelTester() {
   }, [assetPrompt, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, embeddingInputText, imageSourceFile, input, inputs.mode, inputs.model, pendingJobId, searchQueryValue, sending, videoInspectId]);
 
   const startChatJob = useCallback(async (payload: TestChatPayload) => {
+    const reportPi = beginPi();
     try {
       setError('');
       setPendingPayload(payload);
@@ -1523,6 +1533,7 @@ export default function ModelTester() {
       pushDebug('info', `已创建任务 ${created.jobId}。`);
     } catch (e: any) {
       const message = e?.message || '请求失败';
+      reportPi({ state: 'error', label: '请求失败', detail: message });
       setMessages((prev) => applyAssistantError(prev, message));
       setError(message);
       setSending(false);
@@ -1530,9 +1541,10 @@ export default function ModelTester() {
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       pushDebug('error', `创建任务失败：${message}`);
     }
-  }, [pushDebug]);
+  }, [beginPi, pushDebug]);
 
   const startStream = useCallback(async (payload: TestChatPayload) => {
+    const reportPi = beginPi();
     const controller = new AbortController();
     streamAbortRef.current = controller;
     streamStopRequestedRef.current = false;
@@ -1647,9 +1659,11 @@ export default function ModelTester() {
       if (emptyOutput) {
         const message = '上游返回空内容';
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', '流式传输完成但内容为空。');
       } else {
         setError('');
+        reportPi(doneReceived ? REQUEST_PI_SUCCESS : REQUEST_PI_INCOMPLETE);
         pushDebug(doneReceived ? 'info' : 'warn', doneReceived
           ? '流式传输已成功完成。'
           : '流式传输未收到 [DONE] 信号，已在本地完成。');
@@ -1664,17 +1678,20 @@ export default function ModelTester() {
       if (abortedByUser) {
         setMessages((prev) => applyAssistantStopped(prev));
         setError('生成已停止。');
+        reportPi(REQUEST_PI_STOPPED);
         pushDebug('warn', '流式传输被用户中止。');
       } else if (abortedUnexpectedly) {
         const message = '流式连接中断，请重试。';
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', `流式传输异常中断：${streamError?.message || 'AbortError'}`);
       } else {
         const rawMsg = streamError?.message || '流式请求失败';
         const message = rawMsg === 'This operation was aborted' ? '操作已中止' : rawMsg;
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', `流式传输失败：${message}`);
       }
     } finally {
@@ -1682,12 +1699,13 @@ export default function ModelTester() {
       streamStopRequestedRef.current = false;
       setSending(false);
     }
-  }, [pushDebug]);
+  }, [beginPi, pushDebug]);
 
   const startProxyStream = useCallback(async (
     envelope: ProxyTestEnvelope,
     nextMessages: ChatMessage[],
   ) => {
+    const reportPi = beginPi();
     const controller = new AbortController();
     streamAbortRef.current = controller;
     streamStopRequestedRef.current = false;
@@ -1795,9 +1813,11 @@ export default function ModelTester() {
       if (emptyOutput) {
         const message = '上游返回空内容';
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', '代理流式传输完成但内容为空。');
       } else {
         setError('');
+        reportPi(doneReceived ? REQUEST_PI_SUCCESS : REQUEST_PI_INCOMPLETE);
         pushDebug(doneReceived ? 'info' : 'warn', doneReceived
           ? '代理流式传输已成功完成。'
           : '代理流式传输未收到 [DONE] 信号，已在本地完成。');
@@ -1812,20 +1832,23 @@ export default function ModelTester() {
       if (abortedByUser) {
         setMessages((prev) => applyAssistantStopped(prev));
         setError('生成已停止。');
+        reportPi(REQUEST_PI_STOPPED);
       } else if (abortedUnexpectedly) {
         setMessages((prev) => applyAssistantError(prev, '流式连接中断，请重试。'));
         setError('流式连接中断，请重试。');
+        reportPi({ state: 'error', label: '请求失败', detail: '流式连接中断，请重试。' });
       } else {
         const message = streamError?.message || '流式请求失败';
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
       }
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
       streamStopRequestedRef.current = false;
       setSending(false);
     }
-  }, [pushDebug]);
+  }, [beginPi, pushDebug]);
 
   const dispatchPayload = useCallback(async (
     nextMessages: ChatMessage[],
@@ -1866,6 +1889,7 @@ export default function ModelTester() {
       return;
     }
 
+    const reportPi = beginPi();
     setSending(true);
     try {
       const result = await api.proxyTest(effectiveEnvelope);
@@ -1878,9 +1902,11 @@ export default function ModelTester() {
       }
 
       setError('');
+      reportPi(REQUEST_PI_SUCCESS);
       pushDebug('info', `代理请求成功：${effectiveEnvelope.path}`);
     } catch (requestError: any) {
       const message = requestError?.message || '请求失败';
+      reportPi({ state: 'error', label: '请求失败', detail: message });
       if (nextMessages) {
         setMessages((prev) => applyAssistantError(nextMessages, message));
       }
@@ -1891,7 +1917,7 @@ export default function ModelTester() {
     } finally {
       setSending(false);
     }
-  }, [attachEnvelopeForcedChannel, pushDebug, startProxyStream]);
+  }, [attachEnvelopeForcedChannel, beginPi, pushDebug, startProxyStream]);
 
   const buildPayloadWithMessages = useCallback((nextMessages: ChatMessage[]): {
     payload: TestChatPayload | null;
@@ -2080,13 +2106,15 @@ export default function ModelTester() {
     }
 
     if (!hadWork) return;
+    resetPi(REQUEST_PI_STOPPED);
     setSending(false);
     setMessages((prev) => applyAssistantStopped(prev));
     setError('生成已停止。');
     pushDebug('warn', '生成已被用户停止。');
-  }, [pendingJobId, pushDebug]);
+  }, [pendingJobId, pushDebug, resetPi]);
 
   const clearChat = useCallback(() => {
+    resetPi();
     if (pendingJobId) {
       void api.deleteProxyTestJob(pendingJobId).catch(() => { });
     }
@@ -2127,7 +2155,7 @@ export default function ModelTester() {
     setConversationFiles([]);
     localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
     pushDebug('info', '对话已清除。');
-  }, [pendingJobId, pushDebug]);
+  }, [pendingJobId, pushDebug, resetPi]);
 
   const toggleReasoning = useCallback((messageId: string) => {
     setMessages((prev) => prev.map((message) => {
@@ -2345,6 +2373,7 @@ export default function ModelTester() {
           </button>
         </div>
       </div>
+      <PiStatus {...requestPi} />
 
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, 1fr)', gap: 12, marginBottom: 16 }} className="animate-slide-up stagger-1">
         <div className="stat-summary-card stat-summary-purple">

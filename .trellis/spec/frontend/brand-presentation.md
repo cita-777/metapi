@@ -1,0 +1,79 @@
+# Pi Brand Presentation and Website
+
+## Scope and ownership
+
+This contract applies to the website theme, pi artwork, generated icons, and status mascots. The website uses `docs/.vitepress/theme/` with the existing VitePress documentation. React pages own management UI orchestration. The shared browser presentation layer, `src/brand/`, must not import server modules or business APIs.
+
+## Public entry points
+
+- `src/brand/pi.ts`: `PI_DEFINITION`, `PI_STATES`, `PiState`, `renderPiSvg(state?, size?)`, `renderPiIcon(size?)`, `getPiStateMark(state)`, and `renderPiStateMark(state)`.
+- `src/brand/piDom.ts`: `mountPi(host, options)` returns `update(options)` and `destroy()`. Framework wrappers load it on demand and own cleanup.
+- `npm run brand:assets`: synchronizes documentation logos, favicons, web logos, and desktop icons.
+- `PiStatus({ state, label, detail, observedAt? })`: always provides a textual explanation; the mascot is supplementary.
+
+## Visual contract
+
+`PiState` is `idle/working/success/warning/error/unknown`. States must remain distinguishable at 64px and with reduced motion. Working uses focused eyes and an ellipsis; warning tilts left with an exclamation mark; error uses lowered horizontal eyes and a cross; unknown tilts right with a question mark. Success retains curved eyes.
+
+Teal, amber, coral, and purple symbols use the same fluffy material and volumetric lighting as pi, without a circular background or outer ring. `getPiStateMark()` owns their models and colors. `mountPi()` creates a separate still renderer, reuses it for the same state, and destroys it on replacement or unmount. `renderPiStateMark()` provides the transparent vector fallback. Symbols never replace the body; text remains the accessible status source.
+
+Pin `open-bot-avatar` to `0.5.2`. Its custom pose API is experimental and requires verification before upgrades. Preserve the approved outline and fluffy material: the desktop hero is 260px and small-screen sizes are 140/165px. Small icons use the clean vector rendering from `renderPiIcon()`. Layout changes must not silently redraw icons, add noise textures, or shrink the hero. Compare clarity at the same viewport, rendered size, and device pixel ratio.
+
+Static SVG and animated characters derive from `PI_DEFINITION`. Regenerate assets after changing it. The black tray template must preserve source alpha; a grayscale PNG is not itself an alpha mask.
+
+## Architecture illustration and fonts
+
+`GatewayArchitecture.vue` owns the homepage diagram. Nodes and connections share IDs; links use `withBase()` and anchors must exist in the built documentation. It explains clients connecting through Metapi to three upstream categories without implying live traffic. At widths up to 780px it becomes a vertical layout instead of shrinking labels. Hover and keyboard focus highlight connections. Light and dark themes share existing tokens.
+
+Headings use `--font-display` with locally bundled Source Serif 4 and Noto Serif SC. Body text and diagram labels use `--font`. Font files and SIL OFL licenses live under the theme's `fonts/` directory. After adding heading characters, run `node scripts/brand/generate-heading-fonts.mjs`. Production builds do not require a font CDN.
+
+Browser verification must inspect actual font resource responses and loaded FontFace status. A font-family declaration alone does not prove loading. Check overflow against `documentElement.clientWidth`, including visible wordmark and mascot bounds; `innerWidth` can hide overflow beneath the scrollbar.
+
+## Page motion
+
+`landingMotion.ts` exclusively owns homepage reveals, scroll progress, and cleanup. Content with `data-reveal` is visible by default and becomes pending only after successful mounting. Preserve native scrolling; do not intercept wheel or touch events. Faster scrolling shortens reveal duration and staggering. Animate translation and opacity without blurring characters or screenshots.
+
+Stop decorative motion offscreen, pause while the document is hidden, and remove observers, listeners, and animation frames on unmount. Switching reduced motion on at runtime immediately reveals all content. Keyboard focus-visible may finish a reveal; mouse focus must not move a target between pointerdown and pointerup. Pending elements ignore pointer hits but remain keyboard reachable. Verify the first click after scrolling across sections.
+
+`usePreviewImage.ts` waits for decoding before crossfading. Keep the previous image until the replacement is ready; generation checks prevent stale updates during rapid selection, failure, and unmount. `FaqAccordion.vue` retains native details behavior with progressive animation enhancement. Documentation pages do not inherit homepage motion.
+
+## Status and failure matrix
+
+| Input | Presentation |
+| --- | --- |
+| Current request or task is active | working with the actual operation |
+| Current request explicitly completes | success for about two seconds, then idle |
+| Stream contains output without a completion signal | warning explaining the missing signal |
+| User stops generation | idle with a stopped label |
+| Explicit request failure | error with the reason |
+| Dashboard failures in the past 24 hours | warning describing that historical window |
+| No calls, missing snapshot, failed read, or snapshot older than 60 seconds | unknown without inferring gateway health |
+| Update failure, rollback, or unreadable status | error, warning, or unknown |
+| Persisted healthy update result | idle without replaying success |
+| No WebGL or renderer initialization failure | simplified material or static SVG, with status text |
+
+Pages supply existing data; renderers never fetch it. Dashboard polling and manual refresh both update the snapshot read-error flag. Clear it only after a successful response. A missing update task is represented by a null task status.
+
+A new request supersedes old success feedback. Timers and late callbacks are constrained by the current request generation. Homepage states are explicitly labeled as demonstrations disconnected from a real instance. Do not interpret disconnection as sleep or RPM as in-flight requests. Background refresh must not hide an unknown or explicit failure.
+
+## Verification
+
+- `src/brand/pi.test.ts`: outline preservation, all state bodies, and dependency boundaries.
+- `piDom.test.ts`: exactly-once cleanup, same-state reuse, replacement, and initialization fallback.
+- `landingMotion.test.ts`: one-time reveals, keyboard access, first mouse click, offscreen/background handling, reduced motion, and cleanup.
+- `usePreviewImage.test.ts`: decoding, selection races, failure recovery, and unmount.
+- `useRequestPi.test.tsx`: explicit success, cancellation, retry races, and timers.
+- `piStatus.test.ts`: historical windows, missing/stale data, and update phases.
+- `dashboard.pi-status.test.tsx`: polling failure and fresh-response recovery.
+- `scripts/desktop/generate-icons.test.ts`: transparent openings and black tray assets.
+- Browser checks: desktop and 375px, light/dark themes, reduced motion, keyboard, search, and existing documentation routes. Inspect screenshots at the approved mascot size.
+
+VitePress 1.6 does not forward `markdown.container` translations to GFM alerts. The config transforms default uppercase titles after `github-alerts`, preserving custom titles; `config.test.ts` checks rendered Markdown.
+
+Restart `vitepress preview` after rebuilding because it caches the static resource index at startup. Verify the served HTML and actual piDom bundle before accepting a visual result.
+
+The publication workflow watches `docs/**`, `src/brand/**`, and `scripts/brand/**`. The output remains `docs/.vitepress/dist`.
+
+## Patterns to avoid
+
+Do not infer success from `sending=false` or historical messages, replace the approved icon with a noise renderer, or enlarge a small canvas using CSS. Report outcomes in terminal request branches, preserve request identity, share the rendering definition, and size canvases for their display dimensions and device pixel ratio.
