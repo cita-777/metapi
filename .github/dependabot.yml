@@ -58,6 +58,11 @@ updates:
 
   - package-ecosystem: docker
     directory: /docker
+    # Node 主版本必须与发布清单、Runner、更新中心和 CI 一起迁移。
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
     schedule:
       interval: weekly
       day: monday

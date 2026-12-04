@@ -5,6 +5,8 @@
 
 Dependabot 的 npm 更新分为 `npm-security` 和 `npm-updates` 两组，分别处理安全更新与常规版本更新。已有主版本忽略策略继续约束常规升级；不要关闭安全更新来减少 PR 数量。
 
+Docker 的 Node 主版本不由 Dependabot 单独升级。当前发布清单和更新中心要求 Node 25；主版本迁移必须同步 Dockerfile、CI、包引擎要求、构建 target、发布清单、Runner 和更新中心校验，并验证原生依赖。仅替换镜像标签的 PR 不满足此契约。同主版本更新仍允许自动维护。
+
 ## 定向 overrides
 
 以下兼容约束在 Node 25 下验证。使用根依赖引用可让 npm 与 pnpm 复用同一版本范围。
