@@ -58,7 +58,7 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
     const frontmatter = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0];
     if (frontmatter) protectedText.push('frontmatter:' + frontmatter);
     for (const expression of text.matchAll(/\{\{[\s\S]*?\}\}/g)) protectedText.push('expression:' + expression[0]);
-    const headings: Array<{ level: string; id: string; line: number }> = [];
+    const headings: Array<{ level: string; id: string; line: number; markup: string }> = [];
     const structure: string[] = [];
     const prose: string[] = [];
     const walk = (items: typeof tokens) => {
@@ -85,7 +85,7 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
         if (['fence', 'code_block', 'code_inline', 'html_block', 'html_inline'].includes(token.type)) protectedText.push(token.type + ':' + token.info + ':' + token.content);
         if (token.type === 'link_open' && token.attrGet('class') !== 'header-anchor') protectedText.push('href:' + token.attrGet('href'));
         if (token.type === 'image') protectedText.push('src:' + token.attrGet('src'));
-        if (token.type === 'heading_open') headings.push({ level: token.tag, id: token.attrGet('id') || '', line: token.map![0] });
+        if (token.type === 'heading_open') headings.push({ level: token.tag, id: token.attrGet('id') || '', line: token.map![0], markup: token.markup });
         if (token.type === 'text') prose.push(token.content);
         if (token.children) walk(token.children);
       }
@@ -104,7 +104,7 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
   result.headings.forEach((heading, index) => {
     const id = original.headings[index].id;
     if (!id) return;
-    if (!/^#{1,6}\s/.test(lines[heading.line])) throw new Error('Translation must use ATX headings to preserve anchors');
+    if (!/^#{1,6}$/.test(heading.markup)) throw new Error('Translation must use ATX headings to preserve anchors');
     const explicit = lines[heading.line].match(/\s*\{#[^}]+\}\s*$/);
     const text = explicit ? lines[heading.line].slice(0, explicit.index) : lines[heading.line];
     lines[heading.line] = `${text} {#${id}}`;

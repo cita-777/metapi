@@ -92,6 +92,16 @@ describe('Translation output contracts', () => {
   it('rejects setext output that would drop the original anchor', () => {
     expect(() => validateMarkdown(md, '## 部署', 'Deploy\n------')).toThrow('ATX');
   });
+  it.each(['> ', '  ', '- '])('preserves nested and indented ATX headings with prefix %j', (prefix) => {
+    expect(validateMarkdown(md, `${prefix}## 部署`, `${prefix}## Deploy`)).toBe(`${prefix}## Deploy {#部署}`);
+    expect(validateMarkdown(md, `${prefix}## API {#api}`, `${prefix}## API {#api}`)).toBe(`${prefix}## API {#api}`);
+  });
+  it('keeps an untranslated long URL intact across empty section separators', async () => {
+    const source = 'https://example.com/' + 'a'.repeat(4000);
+    const translate = vi.fn();
+    expect(await translateMarkdown(md, source, translate)).toBe(source + '\n');
+    expect(translate).not.toHaveBeenCalled();
+  });
   it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
     const section = '这里是说明。'.repeat(600);
     const source = '# 开始\n\n' + section + '\n\n## 重复\n\n一。\n\n## 重复\n\n二。';
