@@ -18,7 +18,7 @@ Key 只通过运行时环境传入 API 请求，不写入代码、翻译结果�
 
 需要在 PR 合并前运行时，由维护者给同仓库 PR 添加 `translate-docs` 标签。工作流使用该 PR 的分支翻译，生成 `chore/docs-translations-pr-<编号>` 分支，并向原 PR 分支创建译文 PR。移除再添加标签可重新运行；外部 fork 的 PR 不使用仓库翻译密钥。
 
-工作流合并到默认分支后，在 **Actions → Translate Documentation → Run workflow** 中操作：
+工作流合并到默认分支后，在 **Actions → Translate Documentation → Run workflow** 中选择 `main` 操作。其他分支使用 PR 标签触发，避免覆盖主线的译文分支：
 
 1. 先勾选 `probe_only`，测试两条短文案的 JSON 翻译，不修改文件。
 2. 测试成功后取消勾选，选择 `missing` 补齐尚无英文版的文档。

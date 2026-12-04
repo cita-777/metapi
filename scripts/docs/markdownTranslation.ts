@@ -22,11 +22,11 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     for (let i = start + 1; i < end; i += 1) masked[i] = '';
   }
   // Some examples contain Chinese inside code spans; they are still immutable code.
-  const withInlineMarkers = masked.join('\n').replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (literal) => {
+  const withInlineMarkers = masked.join('\n').split(/(\n\s*\n)/).map(block => block.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (literal) => {
     const marker = '`' + `${prefix}${literals.size}__` + '`';
     literals.set(marker, literal);
     return marker;
-  });
+  })).join('');
   const chunks: string[] = [];
   const separators: string[] = [];
   let chunk = '';
@@ -79,7 +79,7 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const reference = previous?.chunks.length === chunks.length
-          ? previous.restore(previous.chunks[index], previous.chunks[index]) : '';
+          ? previous.chunks[index] : '';
         const result = restore(await translate(chunk, reference), chunk);
         validateMarkdown(md, original, result);
         return result.trimEnd();
@@ -94,5 +94,5 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
     translated.push(...await Promise.all(chunks.slice(index, index + 2).map((chunk, offset) => translateChunk(chunk, index + offset))));
   }
   // Validate globally so duplicate headings keep their original, unique anchor IDs.
-  return validateMarkdown(md, source, translated.map((text, index) => text + (separators[index] || '')).join('') + '\n');
+  return validateMarkdown(md, source, translated.map((text, index) => text + (index < translated.length - 1 ? separators[index] || ' ' : '')).join('') + '\n');
 }

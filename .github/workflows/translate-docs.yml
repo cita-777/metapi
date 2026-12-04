@@ -37,8 +37,9 @@ concurrency:
 jobs:
   translate:
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.label.name == 'translate-docs' &&
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'translate-docs' &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -81,7 +82,7 @@ jobs:
 
       - name: Check translation contracts
         if: steps.config.outputs.ready == 'true'
-        run: npx vitest run --root . scripts/docs/translation.test.ts docs/.vitepress/localization.test.ts
+        run: npx vitest run --root . scripts/docs/translation.test.ts
 
       - name: Translate or probe API
         id: translation
@@ -110,6 +111,10 @@ jobs:
             docs/en/**
             docs/.vitepress/theme/locales/en.json
             docs/.vitepress/translation-state.json
+
+      - name: Check generated locale parity
+        if: steps.config.outputs.ready == 'true' && !inputs.probe_only
+        run: npx vitest run --root . docs/.vitepress/localization.test.ts
 
       - name: Build translated docs
         if: steps.config.outputs.ready == 'true' && !inputs.probe_only

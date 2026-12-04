@@ -413,7 +413,7 @@ export default function Dashboard({
     };
   }, []);
 
-  if (loading && !data) {
+  if (!data && (loading || !error)) {
     return (
       <div className="animate-fade-in">
         <div
