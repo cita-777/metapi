@@ -74,4 +74,17 @@ describe('Dashboard snapshot status', () => {
     expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
     expect(JSON.stringify(root!.toJSON())).not.toContain('old error');
   });
+  it('shows the load-error view when the initial poll fails before the superseded load', async () => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    let finishLoad!: (value: unknown) => void;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(() => new Promise(resolve => { finishLoad = resolve; }))
+      .mockRejectedValueOnce(new Error('initial poll offline'));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    await act(async () => { finishLoad(await read()); });
+    expect(JSON.stringify(root!.toJSON())).toContain('加载失败');
+    expect(JSON.stringify(root!.toJSON())).toContain('initial poll offline');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
+    expect(JSON.stringify(root!.toJSON())).not.toContain('initial poll offline');
+  });
 });

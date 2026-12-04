@@ -361,8 +361,11 @@ export default function Dashboard({
           setSnapshotReadError(false);
           setError(null);
         }
-      } catch {
-        if (!disposed && requestSequence === snapshotRequestSequence.current) setSnapshotReadError(true);
+      } catch (error) {
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
+          setSnapshotReadError(true);
+          setError(error instanceof Error ? error.message : '加载仪表盘失败');
+        }
       }
     };
 

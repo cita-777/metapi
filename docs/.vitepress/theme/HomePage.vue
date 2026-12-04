@@ -19,10 +19,16 @@ const shots = [
   { id: "models", src: models },
   { id: "playground", src: playground },
 ] as const;
-const { selected: shot, displayed: displayedShot, error: shotError, select: selectShot } = usePreviewImage<(typeof shots)[number]>(shots[0]);
+const { selected: shot, displayed: displayedShot, error: shotError, revision: shotRevision, failed: shotFailed, select: selectShot } = usePreviewImage<(typeof shots)[number]>(shots[0]);
 const home = ref<HTMLElement>();
+const previewImage = ref<HTMLImageElement>();
 let stopMotion: (() => void) | undefined;
-onMounted(() => { if (home.value) stopMotion = mountLandingMotion(home.value); });
+onMounted(() => {
+  if (home.value) stopMotion = mountLandingMotion(home.value);
+  if (previewImage.value?.complete && !previewImage.value.naturalWidth) {
+    shotFailed(previewImage.value.getAttribute('src') || '');
+  }
+});
 onBeforeUnmount(() => stopMotion?.());
 const stateIds: PiState[] = ["idle", "working", "success", "warning", "error", "unknown"];
 const states = computed(() => stateIds.map(id => ({ id, label: t(`state.${id}`), heading: t(`stateHeading.${id}`) })));
@@ -59,7 +65,7 @@ const currentState = computed(() => states.value.find(item => item.id === state.
         </div>
         <div class="shot-viewport">
           <Transition name="shot-swap">
-            <img :key="displayedShot.id" :src="displayedShot.src" :alt="`Metapi ${t(displayedShot.id)} ${t('screenshotSuffix')}`" width="1440" height="900" loading="lazy" />
+            <img ref="previewImage" :key="`${displayedShot.id}-${shotRevision}`" :src="displayedShot.src" :alt="`Metapi ${t(displayedShot.id)} ${t('screenshotSuffix')}`" width="1440" height="900" loading="lazy" @error="shotFailed(($event.currentTarget as HTMLImageElement).getAttribute('src') || '')" />
           </Transition>
         </div>
       </div>

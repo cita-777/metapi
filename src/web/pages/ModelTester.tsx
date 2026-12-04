@@ -465,6 +465,10 @@ const parseAnyStreamDelta = (eventPayload: any): {
 } => {
   if (!eventPayload || typeof eventPayload !== 'object') return {};
 
+  if (eventPayload.type === 'response.failed' || eventPayload.response?.status === 'failed') {
+    throw new Error(extractErrorMessage(eventPayload.response || eventPayload));
+  }
+
   if (Array.isArray(eventPayload.choices)) {
     const choice = eventPayload.choices[0];
     const delta = choice?.delta || {};
@@ -534,7 +538,7 @@ const parseAnyStreamDelta = (eventPayload: any): {
 
     if (eventPayload.type === 'response.output_text.done') return {};
 
-    if (eventPayload.type === 'response.completed' || eventPayload.type === 'response.failed') {
+    if (eventPayload.type === 'response.completed') {
       return { done: true };
     }
 
@@ -1024,11 +1028,12 @@ export default function ModelTester() {
     setConversationFiles((prev) => prev.filter((item) => item.localId !== localId));
   }, [sending]);
 
-  const uploadConversationFiles = useCallback(async (): Promise<ConversationUploadedFile[]> => {
+  const uploadConversationFiles = useCallback(async (isCurrent: () => boolean): Promise<ConversationUploadedFile[]> => {
     if (conversationFiles.length <= 0) return [];
 
     const uploaded: ConversationUploadedFile[] = [];
     for (const item of conversationFiles) {
+      if (!isCurrent()) return [];
       if (item.fileId) {
         uploaded.push({
           fileId: item.fileId,
@@ -1051,6 +1056,7 @@ export default function ModelTester() {
           mimeType: item.mimeType,
           dataUrl: item.dataUrl,
         })) as { id?: unknown; filename?: unknown; mime_type?: unknown };
+        if (!isCurrent()) return [];
         const fileId = typeof result?.id === 'string' ? result.id.trim() : '';
         if (!fileId) {
           throw new Error('上传成功但未返回 file_id');
@@ -1070,6 +1076,7 @@ export default function ModelTester() {
         uploaded.push({ fileId, filename, mimeType });
         pushDebug('info', `附件上传完成：${filename} -> ${fileId}`);
       } catch (uploadError: any) {
+        if (!isCurrent()) return [];
         const message = uploadError?.message || '附件上传失败';
         setConversationFiles((prev) => prev.map((entry) => (
           entry.localId === item.localId
@@ -1980,17 +1987,25 @@ export default function ModelTester() {
     prompt: string,
     baseMessages: ChatMessage[],
     files: ConversationUploadedFile[] = [],
+    preparation = beginPi(),
   ) => {
+    setSending(true);
     let resolvedFiles = files;
     try {
       resolvedFiles = await resolveConversationReplayFiles(files, inputs.protocol, loadLocalConversationFile);
+      if (!preparation.isCurrent()) return;
     } catch (resolveError: any) {
+      if (!preparation.isCurrent()) return;
       const message = resolveError?.message || '读取会话附件失败';
+      preparation({ state: 'error', label: '请求失败', detail: message });
+      setSending(false);
       setError(message);
       pushDebug('error', message);
       return;
     }
     if (!ensureSupportedConversationFiles(resolvedFiles)) {
+      preparation({ state: 'error', label: '请求失败', detail: '当前协议不支持这些会话附件。' });
+      setSending(false);
       return;
     }
     const userMessage = createConversationUserMessage(prompt, resolvedFiles);
@@ -2005,13 +2020,15 @@ export default function ModelTester() {
     const { payload, syncedCustomBody } = buildPayloadWithMessages(nextMessages);
 
     if (!payload) {
+      preparation({ state: 'error', label: '请求失败', detail: '自定义请求体无效或不包含消息。' });
+      setSending(false);
       setError('自定义请求体无效或不包含消息。');
       pushDebug('error', '从自定义请求体构建请求失败。');
       return;
     }
 
     await dispatchPayload(nextMessages, payload, { syncedCustomBody });
-  }, [buildConversationProxyEnvelope, buildPayloadWithMessages, createConversationUserMessage, customRequestMode, dispatchPayload, dispatchProxyEnvelope, ensureSupportedConversationFiles, inputs.protocol, loadLocalConversationFile, pushDebug]);
+  }, [beginPi, buildConversationProxyEnvelope, buildPayloadWithMessages, createConversationUserMessage, customRequestMode, dispatchPayload, dispatchProxyEnvelope, ensureSupportedConversationFiles, inputs.protocol, loadLocalConversationFile, pushDebug]);
 
   const sendModeRequest = useCallback(async () => {
     const envelope = buildModeProxyEnvelope();
@@ -2046,21 +2063,26 @@ export default function ModelTester() {
     }
 
     if (!customRequestMode && conversationFileSupported && conversationFiles.length > 0) {
+      const preparation = beginPi();
       setSending(true);
       try {
         const draftFiles = inlineConversationFiles();
         if (!ensureSupportedConversationFiles(draftFiles)) {
+          preparation({ state: 'error', label: '请求失败', detail: '当前协议不支持这些会话附件。' });
           setSending(false);
           return;
         }
         const uploadedFiles = conversationFileCapability.documentMode === 'inline_only'
           ? draftFiles
-          : await uploadConversationFiles();
+          : await uploadConversationFiles(preparation.isCurrent);
+        if (!preparation.isCurrent()) return;
         setInput('');
         setConversationFiles([]);
-        await sendWithPrompt(trimmed, messages, uploadedFiles);
+        await sendWithPrompt(trimmed, messages, uploadedFiles, preparation);
       } catch (uploadError: any) {
+        if (!preparation.isCurrent()) return;
         const message = uploadError?.message || '附件上传失败';
+        preparation({ state: 'error', label: '请求失败', detail: message });
         setError(message);
         pushDebug('error', message);
         setSending(false);
@@ -2093,7 +2115,7 @@ export default function ModelTester() {
         { stream: inputs.stream, jobMode: !inputs.stream },
       ),
     );
-  }, [canSend, conversationFileCapability, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, dispatchPayload, ensureSupportedConversationFiles, inlineConversationFiles, input, inputs.mode, messages, pushDebug, sendModeRequest, sendWithPrompt, uploadConversationFiles]);
+  }, [beginPi, canSend, conversationFileCapability, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, dispatchPayload, ensureSupportedConversationFiles, inlineConversationFiles, input, inputs.mode, messages, pushDebug, sendModeRequest, sendWithPrompt, uploadConversationFiles]);
 
   const retryPending = useCallback(async () => {
     if (sending || pendingJobId || !pendingPayload) return;

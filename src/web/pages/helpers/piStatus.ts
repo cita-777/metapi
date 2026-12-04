@@ -69,13 +69,20 @@ export function updatePiStatus(
       label: "正在读取更新状态",
       detail: "等待本地运行时返回状态。",
     };
+  const phases: Partial<Record<UpdateCenterStatus["updateState"], string>> = {
+    checking: "正在检查更新",
+    downloading: "正在下载更新",
+    staging: "正在准备新版本",
+    switching: "正在切换版本",
+    restarting: "正在等待重启",
+  };
   if (
     (options.working && options.taskStatus === "running") ||
     (status.runningTask && ["pending", "running"].includes(status.runningTask.status))
   )
     return {
       state: "working",
-      label: "正在执行更新任务",
+      label: status.restartPending ? "正在等待重启" : phases[status.updateState] || "正在执行更新任务",
       detail: "进度与具体步骤见下方任务日志。",
     };
   if (options.taskStatus === "failed" || status.updateState === "failed") {
@@ -91,13 +98,6 @@ export function updatePiStatus(
       label: "已回滚版本",
       detail: "请核对当前版本，并查看下方任务日志。",
     };
-  const phases: Partial<Record<UpdateCenterStatus["updateState"], string>> = {
-    checking: "正在检查更新",
-    downloading: "正在下载更新",
-    staging: "正在准备新版本",
-    switching: "正在切换版本",
-    restarting: "正在等待重启",
-  };
   if (status.restartPending)
     return {
       state: "working",

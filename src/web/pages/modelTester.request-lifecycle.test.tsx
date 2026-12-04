@@ -7,6 +7,7 @@ import { DEFAULT_INPUTS, DEFAULT_MODE_STATE, DEFAULT_PARAMETER_ENABLED, DEBUG_TA
 const { apiMock } = vi.hoisted(() => ({ apiMock: {
   getModelsMarketplace: vi.fn(), getRoutes: vi.fn(), getRouteDecision: vi.fn(),
   startProxyTestJob: vi.fn(), getProxyTestJob: vi.fn(), deleteProxyTestJob: vi.fn(),
+  proxyTestStream: vi.fn(), proxyTest: vi.fn(), getProxyFileContentDataUrl: vi.fn(),
 } }));
 vi.mock('../api.js', () => ({ api: apiMock }));
 vi.mock('./model-tester/ConversationComposer.js', () => ({ default: () => null }));
@@ -54,6 +55,63 @@ describe('ModelTester request ownership', () => {
     await act(async () => { composer().props.onInputChange('hello again'); });
     await act(async () => { void composer().props.onSend(); });
   };
+
+  it.each([false, true])('reports failed Responses streams after partial output (raw proxy: %s)', async (customRequestMode) => {
+    const session = JSON.parse(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)!);
+    session.inputs.stream = true;
+    session.customRequestMode = customRequestMode;
+    session.customRequestBody = JSON.stringify({ model: 'gpt-4o-mini', stream: true, messages: [{ role: 'user', content: 'hello' }] });
+    localStorage.setItem(MODEL_TESTER_STORAGE_KEY, JSON.stringify(session));
+    apiMock.proxyTestStream.mockResolvedValue(new Response([
+      { type: 'response.output_text.delta', delta: 'partial output' },
+      { type: 'response.failed', response: { status: 'failed', error: { message: 'upstream overloaded' } } },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } }));
+    await mount(); await send();
+    expect(apiMock.proxyTestStream).toHaveBeenCalledOnce();
+    expect(state()).toBe('error');
+    expect(JSON.stringify(root!.toJSON())).toContain('upstream overloaded');
+  });
+
+  it.each(['stop', 'clear', 'continue'])('keeps ownership while an attachment upload is pending: %s', async (action) => {
+    const session = JSON.parse(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)!);
+    session.conversationFiles = [{ localId: 'draft', name: 'notes.txt', mimeType: 'text/plain', dataUrl: 'data:text/plain;base64,aGVsbG8=', status: 'pending' }];
+    localStorage.setItem(MODEL_TESTER_STORAGE_KEY, JSON.stringify(session));
+    const upload = deferred<{ id: string }>();
+    apiMock.proxyTest.mockReturnValue(upload.promise);
+    apiMock.startProxyTestJob.mockResolvedValue({ jobId: 'uploaded-request' });
+    await mount(); await send();
+    expect(apiMock.proxyTest).toHaveBeenCalledOnce();
+    expect(state()).toBe('working');
+    await act(async () => {
+      if (action === 'stop') await composer().props.onStop();
+      else if (action === 'clear') clear();
+    });
+    await act(async () => { upload.resolve({ id: 'file_metapi_123' }); });
+    if (action === 'continue') {
+      expect(apiMock.startProxyTestJob).toHaveBeenCalledOnce();
+      expect(state()).toBe('working');
+    } else {
+      expect(apiMock.startProxyTestJob).not.toHaveBeenCalled();
+      expect(state()).toBe('idle');
+    }
+  });
+
+  it('does not dispatch a stopped replay after its local attachment resolves', async () => {
+    const session = JSON.parse(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)!);
+    session.inputs.protocol = 'gemini';
+    session.messages = [{ id: 'replay', role: 'user', content: 'read attachment', status: 'complete', createAt: Date.now(), parts: [{ type: 'input_file', fileId: 'file-metapi-123', filename: 'notes.txt', mimeType: 'text/plain' }] }];
+    localStorage.setItem(MODEL_TESTER_STORAGE_KEY, JSON.stringify(session));
+    const file = deferred<{ data: string }>();
+    apiMock.getProxyFileContentDataUrl.mockReturnValue(file.promise);
+    await mount();
+    await act(async () => { root!.root.findAllByType('button').find(button => text(button) === '重试' && !button.props.disabled)!.props.onClick(); });
+    expect(apiMock.getProxyFileContentDataUrl).toHaveBeenCalledWith('file-metapi-123');
+    await act(async () => { await composer().props.onStop(); });
+    await act(async () => { file.resolve({ data: 'data:text/plain;base64,aGVsbG8=' }); });
+    expect(apiMock.proxyTest).not.toHaveBeenCalled();
+    expect(apiMock.proxyTestStream).not.toHaveBeenCalled();
+    expect(state()).toBe('idle');
+  });
 
   it.each(['clear', 'stop', 'unmount'])('discards and deletes a late job after %s', async (action) => {
     const pending = deferred<{ jobId: string }>();

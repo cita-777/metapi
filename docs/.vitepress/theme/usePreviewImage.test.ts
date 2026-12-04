@@ -7,6 +7,21 @@ const second = { src: "second.png" };
 const third = { src: "third.png" };
 
 describe("官网截图切换", () => {
+  it("首次截图失败后可重新选择同一项并重建图像，旧截图错误不污染新图", async () => {
+    const decode = vi.fn().mockResolvedValue(undefined);
+    const scope = effectScope();
+    const preview = scope.run(() => usePreviewImage(first, decode))!;
+    preview.failed(first.src);
+    expect(preview.error.value).toBe(true);
+    await preview.select(first);
+    expect(decode).toHaveBeenCalledWith(first.src);
+    expect(preview.revision.value).toBe(1);
+    expect(preview.error.value).toBe(false);
+    await preview.select(second);
+    preview.failed(first.src);
+    expect(preview.error.value).toBe(false);
+    scope.stop();
+  });
   it("保留当前截图直到新图解码完成，忽略快速切换后的旧结果", async () => {
     const ready = new Map<string, () => void>();
     const decode = (src: string) => new Promise<void>(resolve => ready.set(src, resolve));

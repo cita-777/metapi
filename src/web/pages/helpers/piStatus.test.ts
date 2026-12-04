@@ -52,4 +52,10 @@ describe('π 的实际状态含义', () => {
     expect(result.state).toBe('working');
     expect(result.detail).not.toContain('old failure');
   });
+  it('keeps phase and restart labels while a task is active', () => {
+    const running = { ...status, runningTask: { id: 'active', status: 'running' } };
+    expect(updatePiStatus({ ...running, updateState: 'downloading' }, options).label).toBe('正在下载更新');
+    expect(updatePiStatus({ ...running, updateState: 'staging' }, options).label).toBe('正在准备新版本');
+    expect(updatePiStatus({ ...running, restartPending: true }, options).label).toBe('正在等待重启');
+  });
 });
