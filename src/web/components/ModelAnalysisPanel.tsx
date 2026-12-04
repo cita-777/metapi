@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { VChart } from '@visactor/react-vchart';
 import { InlineBrandIcon } from './BrandIcon.js';
 import { formatCompactTokenMetric } from '../numberFormat.js';
 import { useThemeLabelColor } from './useThemeLabelColor.js';
+import { tr } from '../i18n.js';
 
 type TabKey = 'spend' | 'trend' | 'calls' | 'rank';
+const RANKING_PAGE_SIZE = 10;
 
 interface SpendDistributionItem { model: string; spend: number; calls: number; }
 interface SpendTrendItem { day: string; spend: number; }
@@ -12,6 +14,7 @@ interface CallsDistributionItem { model: string; calls: number; share: number; }
 interface CallRankingItem { model: string; calls: number; successRate: number; avgLatencyMs: number; spend: number; tokens: number; }
 
 interface ModelAnalysisData {
+  window?: { start: string; end: string; days: number };
   totals?: { spend?: number; calls?: number; tokens?: number };
   spendDistribution?: SpendDistributionItem[];
   spendTrend?: SpendTrendItem[];
@@ -57,6 +60,7 @@ function EmptyBlock() {
 
 export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('spend');
+  const [rankingPage, setRankingPage] = useState(1);
   const labelColor = useThemeLabelColor();
 
   const totals = {
@@ -68,7 +72,12 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   const spendDistribution = (data?.spendDistribution || []).slice(0, 10);
   const spendTrend = data?.spendTrend || [];
   const callsDistribution = (data?.callsDistribution || []).slice(0, 10);
-  const callRanking = (data?.callRanking || []).slice(0, 10);
+  const callRanking = data?.callRanking || [];
+  const totalRankingPages = Math.max(1, Math.ceil(callRanking.length / RANKING_PAGE_SIZE));
+  const currentRankingPage = Math.min(rankingPage, totalRankingPages);
+  const rankingOffset = (currentRankingPage - 1) * RANKING_PAGE_SIZE;
+  const pagedRanking = callRanking.slice(rankingOffset, rankingOffset + RANKING_PAGE_SIZE);
+  useEffect(() => { setRankingPage(1); }, [data?.window?.start, data?.window?.end]);
 
   const hasData = totals.calls > 0
     || spendDistribution.length > 0
@@ -113,6 +122,11 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   return (
     <div className="model-analysis-panel">
+      {data?.window && (
+        <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--color-text-muted)' }}>
+          {tr('统计范围')}：{data.window.start} — {data.window.end}
+        </div>
+      )}
       {/* Summary Cards */}
       <div className="model-analysis-summary">
         <div className="stat-summary-card stat-summary-purple">
@@ -190,20 +204,26 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
       )}
 
       {activeTab === 'rank' && (
+        <div>
         <div className="model-analysis-ranking" style={{ overflowX: 'auto', border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-md)' }}>
           <table className="data-table" style={{ width: '100%' }}>
+            <caption style={{ padding: 8, textAlign: 'left', fontSize: 12, color: 'var(--color-text-muted)' }}>
+              {tr('全部模型按调用次数排序，每页 10 项')}
+            </caption>
             <thead>
               <tr>
                 <th style={{ width: 36, textAlign: 'center' }}>#</th>
                 <th>模型</th>
                 <th style={{ textAlign: 'center' }}>调用</th>
+                <th style={{ textAlign: 'right' }}>Tokens</th>
                 <th style={{ textAlign: 'center' }}>成功率</th>
                 <th style={{ textAlign: 'center' }}>平均延迟</th>
                 <th style={{ textAlign: 'right' }}>消耗</th>
               </tr>
             </thead>
             <tbody>
-              {callRanking.map((item, index) => {
+              {pagedRanking.map((item, pageIndex) => {
+                const index = rankingOffset + pageIndex;
                 const latMs = item.avgLatencyMs;
                 const latSec = latMs / 1000;
                 // ≤15s green, 15-60s gradient green→yellow→red, >60s or failed → red
@@ -256,6 +276,9 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
                     <td style={{ textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums', fontSize: 13 }}>
                       {Math.round(item.calls).toLocaleString()}
                     </td>
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13 }} title={Math.round(toSafeNumber(item.tokens)).toLocaleString()}>
+                      {formatCompactTokenMetric(toSafeNumber(item.tokens))}
+                    </td>
                     <td style={{ textAlign: 'center' }}>
                       <span style={{
                         padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600,
@@ -281,6 +304,30 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
               })}
             </tbody>
           </table>
+        </div>
+        {totalRankingPages > 1 && (
+          <nav className="pagination" aria-label={tr('模型用量分页')}>
+            <button
+              type="button"
+              className="pagination-btn"
+              aria-label={tr('上一页')}
+              disabled={currentRankingPage <= 1}
+              onClick={() => setRankingPage(currentRankingPage - 1)}
+            >
+              ‹
+            </button>
+            <span aria-live="polite">{currentRankingPage} / {totalRankingPages}</span>
+            <button
+              type="button"
+              className="pagination-btn"
+              aria-label={tr('下一页')}
+              disabled={currentRankingPage >= totalRankingPages}
+              onClick={() => setRankingPage(currentRankingPage + 1)}
+            >
+              ›
+            </button>
+          </nav>
+        )}
         </div>
       )}
     </div>

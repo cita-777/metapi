@@ -3,7 +3,7 @@ import type { BrandInfo } from '../../components/BrandIcon.js';
 import type { RouteDecision, RouteDecisionCandidate, RouteMode } from '../../../shared/tokenRouteContract.js';
 export type { RouteDecision, RouteDecisionCandidate, RouteMode } from '../../../shared/tokenRouteContract.js';
 
-export type RouteSortBy = 'modelPattern' | 'channelCount';
+export type RouteSortBy = 'modelPattern' | 'channelCount' | 'requestCount';
 export type RouteSortDir = 'asc' | 'desc';
 export type GroupFilter = null | '__all__' | number;
 export type RouteRoutingStrategy = 'weighted' | 'round_robin' | 'stable_first';
@@ -91,6 +91,7 @@ export type RouteSummaryRow = {
   enabled: boolean;
   channelCount: number;
   enabledChannelCount: number;
+  requestCount?: number;
   siteNames: string[];
   decisionSnapshot: RouteDecision | null;
   decisionRefreshedAt: string | null;

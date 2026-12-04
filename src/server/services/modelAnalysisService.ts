@@ -151,7 +151,6 @@ function finalizeModelAnalysis(
 
   const callRanking = [...stats]
     .sort((a, b) => b.calls - a.calls)
-    .slice(0, maxModels)
     .map((item) => ({
       model: item.model,
       calls: item.calls,
