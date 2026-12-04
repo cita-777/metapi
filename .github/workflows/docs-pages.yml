@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'src/brand/**'
+      - 'scripts/brand/**'
       - '.github/workflows/docs-pages.yml'
       - 'package.json'
       - 'package-lock.json'

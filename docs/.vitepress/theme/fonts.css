@@ -1,0 +1,15 @@
+/* OFL 字体随站点打包；中文仅包含官网标题字符。 */
+@font-face {
+  font-family: "Metapi Source Serif";
+  src: url("./fonts/source-serif-4.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Metapi Noto Serif";
+  src: url("./fonts/noto-serif-sc-headings.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
