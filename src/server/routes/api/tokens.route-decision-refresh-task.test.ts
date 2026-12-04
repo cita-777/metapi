@@ -37,7 +37,7 @@ describe('POST /api/routes/decision/refresh', () => {
     tokenRouter = tokenRouterModule.tokenRouter;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
-    vi.spyOn(tokenRouter, 'refreshPricingReferenceCosts').mockResolvedValue(undefined);
+    vi.spyOn(tokenRouter, 'refreshPricingReferenceCostsForRoute').mockResolvedValue(undefined);
     vi.spyOn(tokenRouter, 'refreshRouteWidePricingReferenceCosts').mockResolvedValue(undefined);
 
     app = Fastify();
@@ -166,6 +166,7 @@ describe('POST /api/routes/decision/refresh', () => {
 
     const task = await waitForBackgroundTaskToReachTerminalState(getBackgroundTask, body.jobId);
     expect(task).toMatchObject({ status: 'succeeded' });
+    expect(tokenRouter.refreshPricingReferenceCostsForRoute).toHaveBeenCalledTimes(2);
 
     const routesResponse = await app.inject({
       method: 'GET',

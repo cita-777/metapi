@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import english from './theme/locales/en.json';
 import chinese from './theme/locales/zh-CN.json';
-import { resolveDocLink } from './localeLinks';
+import { hasLocaleCounterpart, resolveDocLink } from './localeLinks';
 import { sourceDocuments, localizedDocument } from './docsCatalog';
 import config from './config';
 
@@ -27,6 +27,14 @@ describe('Website localization', () => {
     expect(resolveDocLink('/getting-started', 'zh', ['/getting-started'])).toBe('/zh/getting-started');
     expect(resolveDocLink('/deployment#应用内一键升级', 'en', ['/deployment'])).toBe('/deployment#应用内一键升级');
     expect(resolveDocLink('/deployment#应用内一键升级', 'en', [])).toBe('/zh/deployment#应用内一键升级');
+  });
+  it('uses the English homepage when the language menu has no translated counterpart', () => {
+    expect(hasLocaleCounterpart('zh/faq.md', [])).toBe(false);
+    expect(hasLocaleCounterpart('zh/community/guide.md', ['/faq'])).toBe(false);
+    expect(hasLocaleCounterpart('zh/faq.md', ['/faq'])).toBe(true);
+    expect(hasLocaleCounterpart('zh/community/guide.md', ['/community/guide'])).toBe(true);
+    expect(hasLocaleCounterpart('zh/index.md', [])).toBe(true);
+    expect(hasLocaleCounterpart('faq.md', ['/faq'])).toBe(true);
   });
   it('publishes original docs under Chinese routes without collecting local plans or translations', () => {
     directory = mkdtempSync(join(tmpdir(), 'metapi-docs-locale-'));

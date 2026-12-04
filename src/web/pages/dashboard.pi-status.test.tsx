@@ -131,4 +131,17 @@ describe('Dashboard snapshot status', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(3);
   });
+  it('releases the poll after a body timeout and recovers on the next interval', async () => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(read)
+      .mockImplementationOnce(() => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('请求超时（30s）')), 30_000);
+      }));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(3);
+    expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(4);
+  });
 });
