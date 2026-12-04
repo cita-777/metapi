@@ -31,7 +31,7 @@ export function localeTheme(locale: 'en' | 'zh'): DefaultTheme.Config & { englis
   const home = locale === 'zh' ? '/zh/' : '/';
   const doc = (path: string) => documentLink(path, locale);
   return {
-    siteTitle: 'Metapi', logo: '/logos/pi.svg', i18nRouting: false,
+    siteTitle: 'Metapi', logo: '/logos/pi.svg', i18nRouting: true,
     englishPages: englishDocuments().map(path => '/' + path.slice(0, -3)),
     nav: [
       { text: l.product, link: home + '#features' }, { text: l.companion, link: home + '#companion' },
