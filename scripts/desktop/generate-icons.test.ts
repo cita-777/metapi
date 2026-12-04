@@ -21,6 +21,19 @@ afterEach(async () => {
 });
 
 describe('generateDesktopIconAssets', () => {
+  it('preserves the transparent opening of a silhouette in the monochrome tray template', async () => {
+    const { generateDesktopIconAssets } = await import('./generate-icons.mjs');
+    const dir = await makeTempDir();
+    const sourcePath = join(dir, 'pi.png');
+    await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path d="M10 10H90V30H70V90H55V30H30V90H10Z" fill="blue"/></svg>')).png().toFile(sourcePath);
+    const trayTemplateOutputPath = join(dir, 'tray.png');
+    await generateDesktopIconAssets({ sourcePath, buildOutputPath: join(dir, 'build.png'), webOutputPath: join(dir, 'web.png'), trayTemplateOutputPath });
+    const { data, info } = await sharp(trayTemplateOutputPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect(alphaAt(data, info.width, 245, 260)).toBe(0);
+    expect(alphaAt(data, info.width, 195, 260)).toBe(255);
+    expect(data[(260 * info.width + 195) * 4]).toBe(0);
+  });
+
   it('writes rounded desktop icon outputs and a tray template asset', async () => {
     const { generateDesktopIconAssets } = await import('./generate-icons.mjs');
 

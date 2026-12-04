@@ -57,7 +57,6 @@ async function renderTrayTemplateIconBuffer({
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
     .ensureAlpha()
-    .extractChannel('alpha')
     .png()
     .toBuffer();
 
