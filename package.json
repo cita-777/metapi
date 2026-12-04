@@ -110,7 +110,7 @@
     "cross-env": "^7.0.3",
     "drizzle-kit": "^0.31.10",
     "electron": "^43.8.1",
-    "electron-builder": "^26.0.12",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "js-yaml": "^4.3.2",
     "jsdom": "^29.1.1",
