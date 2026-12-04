@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      version: ${{ steps.release.outputs.version }}
       channel: ${{ steps.release.outputs.channel }}
       prerelease: ${{ steps.release.outputs.prerelease }}
 
@@ -68,7 +69,8 @@ jobs:
             runner: ubuntu-latest
             artifactLabel: linux-x64
           - platform: windows
-            runner: windows-latest
+            # 当前锁定的 node-gyp 支持 VS 2022。windows-latest 已切换到 VS 2026。
+            runner: windows-2022
             artifactLabel: windows-x64
           - platform: mac-arm64
             runner: macos-15
@@ -271,7 +273,47 @@ jobs:
             release/latest*.json
             release/dev*.yml
             release/dev*.json
-            release/builder-debug.yml
+          if-no-files-found: error
+
+  prepare-desktop-assets:
+    name: Prepare Desktop Release Assets
+    needs: [verify, build-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 25
+          cache: npm
+
+      - name: Install dependencies for asset validation
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Download separate desktop artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: metapi-desktop-${{ github.run_id }}-*
+          path: desktop-artifacts
+
+      - name: Assemble desktop assets and verify macOS update metadata
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.verify.outputs.channel }}
+        run: node scripts/desktop/assembleReleaseAssets.mjs desktop-artifacts release-assets "$GITHUB_RUN_ID" "$RELEASE_VERSION" "$RELEASE_CHANNEL"
+
+      - name: Upload assembled desktop assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: metapi-release-desktop-${{ github.run_id }}
+          path: release-assets
+          compression-level: 0
           if-no-files-found: error
 
   build-server-bundle:
@@ -441,7 +483,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [verify, build-packages, build-server-bundle]
+    needs: [verify, prepare-desktop-assets, build-server-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/')
@@ -453,12 +495,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Download package artifacts
+      - name: Download assembled desktop assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: metapi-desktop-*
+          name: metapi-release-desktop-${{ github.run_id }}
           path: release-assets
-          merge-multiple: true
 
       - name: Download server bundle artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

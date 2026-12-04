@@ -505,7 +505,8 @@ describe('docker runner', () => {
         }).listen(Number(process.env.PORT), '127.0.0.1');
         setTimeout(() => process.exit(8), 8_000);
       `,
-      error: 'health HTTP 503',
+      // 最后一次探测可能在收到 503 前耗尽剩余的健康检查预算。
+      error: expect.stringMatching(/^(health HTTP 503|The operation was aborted due to timeout)$/),
     },
   ])('rolls back each failed update when $failure', async ({ migration, server, error }) => {
     const root = await tempRoot();
@@ -561,7 +562,7 @@ describe('docker runner', () => {
       runner.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
       const readState = async () => JSON.parse(await readFile(join(runtime, 'state.json'), 'utf8'));
 
-      async function expectRolledBack(previousVersion: string, taskId: string | RegExp, lastError: string) {
+      async function expectRolledBack(previousVersion: string, taskId: string | RegExp, lastError: unknown) {
         await expect(waitForHealth('1.1.0', address.port, 5_000, 25)).resolves.toMatchObject({ version: '1.1.0' });
         await expect.poll(async () => {
           if (runner.exitCode !== null) throw new Error(stderr || 'runner exited before rollback');
