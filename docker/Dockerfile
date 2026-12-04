@@ -1,4 +1,4 @@
-FROM node:25-bookworm-slim AS builder
+FROM node:26-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -55,7 +55,7 @@ RUN mkdir -p /tmp/metapi-bootstrap \
   && case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
   && TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
 
-FROM node:25-bookworm-slim
+FROM node:26-bookworm-slim
 
 WORKDIR /app
 
