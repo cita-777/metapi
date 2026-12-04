@@ -119,7 +119,7 @@
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.15.0",
     "react-test-renderer": "^18.3.1",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.5",
     "tailwindcss": "^4.0.0",
     "tsx": "^4.19.2",
     "typescript": "^6.0.3",
