@@ -1,0 +1,4 @@
+overrides:
+  minimist: '^1.2.8'
+  '@electron/rebuild>node-abi': '^4.43.0'
+  'mermaid>katex': '^0.18.10'
