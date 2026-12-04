@@ -13,6 +13,8 @@ on:
       - 'docs/.vitepress/theme/locales/zh-CN.json'
       - 'scripts/docs/**'
       - '.github/workflows/translate-docs.yml'
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       mode:
@@ -29,11 +31,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-translations
+  group: docs-translations-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   translate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'translate-docs' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -59,6 +65,8 @@ jobs:
       - name: Checkout
         if: steps.config.outputs.ready == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
 
       - name: Setup Node.js
         if: steps.config.outputs.ready == 'true'
@@ -99,7 +107,8 @@ jobs:
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          branch: chore/docs-translations
+          base: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          branch: chore/docs-translations${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
           delete-branch: true
           add-paths: |
             docs/en/**
