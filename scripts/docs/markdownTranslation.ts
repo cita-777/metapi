@@ -21,9 +21,15 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     masked[start] = marker;
     for (let i = start + 1; i < end; i += 1) masked[i] = '';
   }
+  // Some examples contain Chinese inside code spans; they are still immutable code.
+  const withInlineMarkers = masked.join('\n').replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (literal) => {
+    const marker = '`' + `${prefix}${literals.size}__` + '`';
+    literals.set(marker, literal);
+    return marker;
+  });
   const chunks: string[] = [];
   let chunk = '';
-  for (const block of masked.join('\n').split(/\n\s*\n/)) {
+  for (const block of withInlineMarkers.split(/\n\s*\n/)) {
     if (!block.trim()) continue;
     if (chunk && chunk.length + block.length > limit) { chunks.push(chunk); chunk = ''; }
     chunk += (chunk ? '\n\n' : '') + block;
@@ -45,25 +51,25 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
   const { chunks, restore } = prepareMarkdown(md, source);
   const previous = existing ? prepareMarkdown(md, existing) : undefined;
   const translated: string[] = [];
-  for (const [index, chunk] of chunks.entries()) {
+  const translateChunk = async (chunk: string, index: number): Promise<string> => {
     const original = restore(chunk, chunk);
-    if (!/\p{Script=Han}/u.test(chunk)) { translated.push(original); continue; }
-    let accepted = false;
+    if (!/\p{Script=Han}/u.test(chunk)) return original;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const reference = previous?.chunks.length === chunks.length
           ? previous.restore(previous.chunks[index], previous.chunks[index]) : '';
         const result = restore(await translate(chunk, reference), chunk);
         validateMarkdown(md, original, result);
-        translated.push(result.trimEnd());
-        accepted = true;
-        break;
+        return result.trimEnd();
       } catch (error) {
         if (attempt === 1) throw new Error(`Markdown section ${index + 1}/${chunks.length}: ${error instanceof Error ? error.message : 'translation failed'}`);
         console.log(`Retrying Markdown section ${index + 1}/${chunks.length}`);
       }
     }
-    if (!accepted) throw new Error('Markdown section was not translated');
+    throw new Error('Markdown section was not translated');
+  };
+  for (let index = 0; index < chunks.length; index += 2) {
+    translated.push(...await Promise.all(chunks.slice(index, index + 2).map((chunk, offset) => translateChunk(chunk, index + offset))));
   }
   // Validate globally so duplicate headings keep their original, unique anchor IDs.
   return validateMarkdown(md, source, translated.join('\n\n') + '\n');

@@ -84,6 +84,7 @@ jobs:
         run: npx vitest run --root . scripts/docs/translation.test.ts docs/.vitepress/localization.test.ts
 
       - name: Translate or probe API
+        id: translation
         if: steps.config.outputs.ready == 'true'
         env:
           DOCS_TRANSLATION_API_KEY: ${{ secrets.DOCS_TRANSLATION_API_KEY }}
@@ -97,6 +98,18 @@ jobs:
           else
             npm run docs:translate -- --mode "$TRANSLATION_MODE"
           fi
+
+      - name: Save validated translation progress
+        if: always() && steps.translation.outcome != 'skipped' && steps.config.outputs.ready == 'true' && !inputs.probe_only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docs-translations-${{ github.run_id }}
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            docs/en/**
+            docs/.vitepress/theme/locales/en.json
+            docs/.vitepress/translation-state.json
 
       - name: Build translated docs
         if: steps.config.outputs.ready == 'true' && !inputs.probe_only

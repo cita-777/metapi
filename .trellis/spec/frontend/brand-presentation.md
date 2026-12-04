@@ -89,7 +89,7 @@ Do not infer success from `sending=false` or historical messages, replace the ap
 - Canonical Chinese documents stay in `docs/`. `docs:prepare` materializes ignored `docs/zh/` files before dev/build so VitePress 1.6 can index them. Do not use virtual dynamic routes for searchable docs: that version reads physical files when building the local search index. Re-run preparation after editing source docs during development.
 - `docs/en/` 的英文文档发布到根路径，未翻译的旧路径保留查询参数和锚点并跳转中文。英文源文件保留原始链接，由 Markdown 构建阶段按实际译文集合选择目标，避免翻译顺序影响链接。页面路由重写后用 `env.realPath` 确定源语言，本地搜索使用 `env.relativePath`。已有英文页面保留原始标题锚点，即使片段包含中文也优先链接英文。
 - The font generator reads heading strings from the Chinese locale dictionary. Do not strip HTML with regular expressions to discover font characters.
-- `scripts/docs/translate.ts` 负责增量哈希、变化的 JSON 键、手工译文保护和 API 探测。目标 JSON 缺失时必须翻译全部键。`markdownTranslation.ts` 分段请求并用占位标记保护代码块、HTML 块和 frontmatter，最多重试一次。校验保留代码、链接、模板表达式和结构；同段行内代码允许英文语序换序。提示块标题、Markdown 属性、列表步骤和表格行都必须纳入校验。禁止把 API 密钥或原始服务商错误体写入仓库和日志。
+- `scripts/docs/translate.ts` 负责增量哈希、变化的 JSON 键、手工译文保护和 API 探测。目标 JSON 缺失时必须翻译全部键。`markdownTranslation.ts` 分段请求并用占位标记保护代码块、行内代码、HTML 块和 frontmatter，最多并行两个分段，每段最多重试一次。校验保留代码、链接、模板表达式和结构；同段行内代码允许英文语序换序。提示块标题、Markdown 属性、列表步骤和表格行都必须纳入校验。工作流在失败时也保存已通过校验的译文与哈希清单，保留 7 天。禁止把 API 密钥或原始服务商错误体写入仓库和日志。
 - `translate-docs.yml` 使用 Secret `DOCS_TRANSLATION_API_KEY` 与 Variables `DOCS_TRANSLATION_BASE_URL` / `DOCS_TRANSLATION_MODEL`，支持主线推送、手动运行和同仓库 PR 的 `translate-docs` 标签。PR 翻译分支及目标随 PR 编号隔离；不使用 `pull_request_target` 运行分支代码。翻译校验与构建成功后创建独立 PR，不自动合并；配置缺失明确跳过，失败不能发布译文 PR。
 
 ## Review regression contracts

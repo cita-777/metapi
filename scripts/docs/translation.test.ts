@@ -60,6 +60,15 @@ describe('Translation output contracts', () => {
     const { chunks, restore } = prepareMarkdown(md, source);
     expect(() => restore(chunks[0].replace(/METAPI_LITERAL_\w+/, ''), chunks[0])).toThrow('marker');
   });
+  it('protects inline Chinese examples and backtick-containing code spans', async () => {
+    const source = '# 配置\n\n名称为 `我的 New API`，保留 ``echo `value` ``。';
+    const translate = vi.fn(async (chunk: string) => chunk.replace('配置', 'Configuration').replace('名称为', 'Name:').replace('，保留', ', preserve').replace('。', '.'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain('`我的 New API`');
+    expect(output).toContain('``echo `value` ``');
+    expect(translate.mock.calls[0][0]).not.toContain('我的 New API');
+    expect(translate.mock.calls[0][0]).not.toContain('echo');
+  });
   it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
     const section = '这里是说明。'.repeat(600);
     const source = '# 开始\n\n' + section + '\n\n## 重复\n\n一。\n\n## 重复\n\n二。';
@@ -71,7 +80,7 @@ describe('Translation output contracts', () => {
     const output = await translateMarkdown(md, source, translate);
     expect(output).toContain('## Repeated {#重复}');
     expect(output).toContain('## Repeated {#重复-1}');
-    expect(translate.mock.calls[0][0]).toBe(translate.mock.calls[1][0]);
+    expect(translate.mock.calls.filter(([chunk]) => chunk === translate.mock.calls[0][0])).toHaveLength(2);
   });
   it('sends the selected model, refuses redirects and does not expose provider errors', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"title":"Start"}' } }] })));
