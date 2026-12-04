@@ -13,7 +13,7 @@ Prepare the corresponding environment according to your use case:
 | Scenario | Recommended Method | Requirements |
 |------|----------|----------|
 | Long-term operation on cloud server / NAS / home host | Docker / Docker Compose | Docker and Docker Compose |
-| Free cloud deployment (24h online) | Render + TiDB + UptimeRobot | Register free Render / TiDB Cloud / UptimeRobot accounts; see [Render deployment guide](./deployment.md#render-一键部署-免费-24h-运行) for details |
+| Free cloud deployment (24h online) | Render + TiDB + UptimeRobot | Register free Render / TiDB Cloud / UptimeRobot accounts; see [Render deployment guide](./deployment.md#render-deployment) for details |
 | Local use on a personal computer | Desktop installer | Download the desktop installer for your system from [Releases](https://github.com/cita-777/metapi/releases) |
 | Secondary development / debugging | Local development | Node.js 25+ and npm |
 

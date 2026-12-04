@@ -144,8 +144,8 @@
     "targetHash": "b19ef8bed0467d3d51e91e6180860ad3e42e0f8d86db426c5b88b79b05f6264e"
   },
   "docs/deployment.md": {
-    "sourceHash": "cc305d6502288fb655c0d7df4fa13f74b09ea6e36270df2067c2ba7505ccfc83",
-    "targetHash": "2c8672d3487b753dbe8b58b0fdf07925a13d4afb06311e393f3b8c02e3f71034"
+    "sourceHash": "24adc71f6b8b82e2a1ee73829c67b2b910370abd6aed1557e3f99e07aa413d20",
+    "targetHash": "27497e2fcf5eefefac217a1b1a2e81bf0a02a90fd5dfc422e86856768773de79"
   },
   "docs/engineering/harness-engineering.md": {
     "sourceHash": "69bedc81cae54d888623139dc249a804b42f84a63cc20e6478d6b350161d99bd",
@@ -156,8 +156,8 @@
     "targetHash": "c41a1fcaf0dc1e98e3d02a47ff044b476cb0256611b0717e18c66d8c2a25a5a7"
   },
   "docs/getting-started.md": {
-    "sourceHash": "96f704daafae8debfb6a642dc2672117de8798f2a2f19f50dab7eed622b23d09",
-    "targetHash": "f9e5954f711669801b69e339a28f3a408c0ec991dd9d417c13a75a8131a22ee4"
+    "sourceHash": "3c2d86a3ec7f5ef55f2c61335f97d9680ed2befd22cf0095f14984af381c3891",
+    "targetHash": "9d870f27a67d559196a456a82a6cdbd44c1b2f0a7a0dea8fa04c0401d9e234b3"
   },
   "docs/management-api.md": {
     "sourceHash": "5d65441b60cadc0cd0de0918d3bd3d535b3a6cd8817b560e935f7671449e3c74",
@@ -176,8 +176,8 @@
     "targetHash": "f7ca0f76fd74709f7b5c30afa294a727e162517d9bcbb72063530b085f1e0bf3"
   },
   "docs/translation.md": {
-    "sourceHash": "1c53ef36e459ffd4fd18a2e4762fcffd59f1f231e90454b6fddfd1de5cce4fba",
-    "targetHash": "06c389ff40e51f04e945c9a128ef55745193656559c0e0e70bee7a42cc2919cb"
+    "sourceHash": "78060a75c2b5a36ed52fdcf44ca5eecdbe5f863e11caeec46bc6d0d314913eac",
+    "targetHash": "abd14ed229f58f235d973184aad8a320b221e0195dd279570e5178d1cf669d4e"
   },
   "docs/upstream-integration.md": {
     "sourceHash": "a3708bd30c649af5ce7a951a575bde67c247675e9e1d0146095a08b4438ec823",

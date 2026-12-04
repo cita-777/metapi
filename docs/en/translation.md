@@ -18,7 +18,7 @@ The key is passed to API requests only through the runtime environment; it is ne
 
 To run before a PR is merged, a maintainer adds the `translate-docs` label to a PR from the same repository. The workflow uses that PR's branch for translation, creates the `chore/docs-translations-pr-<编号>` branch, and opens a translation PR against the original PR branch. Removing and re-adding the label reruns it; PRs from external forks do not use the repository translation key.
 
-After the workflow is merged into the default branch, go to **Actions → Translate Documentation → Run workflow**:
+After the workflow is merged into the default branch, go to **Actions → Translate Documentation → Run workflow** and select `main`. Use the PR label for other branches to avoid overwriting the main branch's translation branch:
 
 1. First check `probe_only` to test JSON translation of two short strings without modifying files.
 2. After the test succeeds, uncheck it and select `missing` to fill in documents that do not yet have an English version.
