@@ -34,6 +34,39 @@ describe('alertRules', () => {
     })).toBe(false);
   });
 
+  it.each([
+    [400, "Error code: 400 - {'error': {'code': 'invalid_argument', 'message': 'input token limit is 202752', 'type': 'invalid_request_error'}}"],
+    [401, 'Model minimax-m3-free is not supported for format openai'],
+    [401, 'No payment method. Add a payment method here: https://example.com/billing'],
+    [401, 'Model example is not supported'],
+    [401, 'context_length_exceeded: maximum context length exceeded'],
+    [400, 'invalid input token count'],
+    [400, 'invalid token count'],
+    [400, 'token budget is invalid'],
+    [401, '无权进行此操作，未登录且未提供 access token'],
+    [403, 'insufficient_quota'],
+    [401, 'Unauthorized, not logged in and no access token provided'],
+    [401, 'HTTP 401: 无权进行此操作，New-Api-User 与登录用户不匹配'],
+    [401, '{"error":{"type":"authentication_error","message":"No payment method. Add a payment method."}}'],
+    [401, '{"error":{"type":"authentication_error","message":"Model example is not supported for format openai"}}'],
+  ])('keeps non-auth failure %s %s from expiring an account', (status, message) => {
+    expect(isTokenExpiredError({ status, message })).toBe(false);
+  });
+
+  it.each([
+    'invalid access token (invalid_request_error)',
+    'API key is invalid. Visit https://example.com/billing',
+    'refresh token has expired',
+    '访问令牌已过期',
+    '无效的令牌',
+    '{"error":{"message":"Incorrect API key provided: fixture","type":"invalid_request_error","code":"invalid_api_key"}}',
+    '{"error":{"message":"Authentication failed","type":"invalid_request_error","code":"invalid_token"}}',
+    'Incorrect API key provided (invalid_request_error)',
+    '{"error":{"type":"authentication_error","message":"Unable to authenticate"}}',
+  ])('still recognizes explicit credential failure: %s', (message) => {
+    expect(isTokenExpiredError({ status: 400, message })).toBe(true);
+  });
+
   it('appends rebind hint for invalid access token messages', () => {
     expect(appendSessionTokenRebindHint('无权进行此操作，access token 无效'))
       .toContain('请在中转站重新生成系统访问令牌后重新绑定账号');

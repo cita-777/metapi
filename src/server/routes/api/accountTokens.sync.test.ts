@@ -31,6 +31,7 @@ describe('account tokens sync routes with site status', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let maskToken: AccountTokenServiceModule['maskToken'];
+  let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
   let dataDir = '';
   let previousDataDir: string | undefined;
   let seedId = 0;
@@ -75,6 +76,7 @@ describe('account tokens sync routes with site status', () => {
     db = dbModule.db;
     schema = dbModule.schema;
     maskToken = accountTokenServiceModule.maskToken;
+    ensureDefaultTokenForAccount = accountTokenServiceModule.ensureDefaultTokenForAccount;
 
     app = Fastify();
     await app.register(routesModule.accountTokensRoutes);
@@ -106,6 +108,42 @@ describe('account tokens sync routes with site status', () => {
       process.env.DATA_DIR = previousDataDir;
     }
     rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { masked: false, localEnabled: false, upstreamEnabled: true },
+    { masked: true, localEnabled: false, upstreamEnabled: true },
+    { masked: false, localEnabled: true, upstreamEnabled: false },
+    { masked: true, localEnabled: true, upstreamEnabled: false },
+  ])('preserves local state when sync returns $upstreamEnabled with masking $masked', async ({ masked, localEnabled, upstreamEnabled }) => {
+    const { account } = await seedAccount({});
+    const value = 'sk-locally-disabled-1234';
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'paid-key', token: value,
+      tokenGroup: 'paid', enabled: localEnabled, isDefault: true,
+    }).run();
+    getApiTokensMock.mockResolvedValue([{ name: 'paid-key', key: masked ? maskToken(value) : value, tokenGroup: 'paid', enabled: upstreamEnabled }]);
+    getApiTokenMock.mockResolvedValue(null);
+
+    const response = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+
+    expect(response.statusCode).toBe(200);
+    const token = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).get();
+    expect(token).toMatchObject({ name: 'paid-key', token: value, tokenGroup: 'paid', enabled: localEnabled });
+  });
+
+  it('keeps an existing default token name, group and local state during account refresh', async () => {
+    const { account } = await seedAccount({});
+    const value = 'sk-preferred-token-1234';
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'upstream-key', token: value,
+      tokenGroup: 'paid', enabled: false, isDefault: true,
+    }).run();
+
+    await ensureDefaultTokenForAccount(account.id, value, { name: 'default', source: 'sync' });
+
+    const token = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).get();
+    expect(token).toMatchObject({ name: 'upstream-key', tokenGroup: 'paid', enabled: false, isDefault: true });
   });
 
   it('returns skipped for single-account sync when site is disabled', async () => {
