@@ -1,8 +1,8 @@
 ---
 layout: home
 pageClass: metapi-landing
-title: Metapi · 中转站的中转站
+title: Metapi · One gateway for your gateways
 titleTemplate: false
-description: 把分散的 AI 中转站、账号和模型汇聚成一个入口。开源、自托管的 AI 聚合网关。
+description: Bring your AI gateways, accounts, and models together. One open-source, self-hosted endpoint for the tools you already use.
 markdownStyles: false
 ---

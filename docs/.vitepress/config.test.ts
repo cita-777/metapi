@@ -57,10 +57,12 @@ const getExpectedEntry = (hoistedRelativePath: string, pnpmPattern: string) => {
 describe('docs vitepress config', () => {
   it('translates default alert titles while preserving authored titles', async () => {
     const md = await createMarkdownRenderer(repoRoot, config.markdown);
-    const html = md.render('> [!NOTE]\n> 正文\n\n> [!TIP] 自定义提示\n> 正文');
+    const html = md.render('> [!NOTE]\n> 正文\n\n> [!TIP] 自定义提示\n> 正文', { relativePath: 'zh/faq.md' });
     expect(html).toContain('custom-block-title">说明</p>');
     expect(html).toContain('custom-block-title">自定义提示</p>');
     expect(html).not.toContain('>NOTE</p>');
+    const english = md.render('> [!NOTE]\n> Content', { relativePath: 'faq.md' });
+    expect(english).toContain('>NOTE</p>');
   });
 
   it('ships copied main-app favicon assets for docs', () => {

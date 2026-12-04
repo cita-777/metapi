@@ -1,8 +1,13 @@
 import { existsSync, globSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
+import { sourceDocuments, englishDocuments } from './docsCatalog';
+import { localeTheme, chineseSearch } from './locales';
+import english from './theme/locales/en.json';
+import chinese from './theme/locales/zh-CN.json';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const alertLabels: Record<string, string> = {
@@ -47,9 +52,25 @@ if (!sanitizeUrlSourceEntry) {
 
 export default withMermaid(
   defineConfig({
-    lang: 'zh-CN',
+    lang: 'en',
     title: 'Metapi',
-    description: '中转站的中转站。开源、自托管的 AI 聚合网关与使用文档。',
+    description: 'One gateway for your gateways. Open-source, self-hosted AI aggregation.',
+    locales: {
+      root: { label: 'English', lang: 'en', themeConfig: localeTheme('en') },
+      zh: { label: '简体中文', lang: 'zh-CN', description: '中转站的中转站。开源、自托管的 AI 聚合网关与使用文档。', themeConfig: localeTheme('zh') },
+    },
+    srcExclude: [...sourceDocuments(), 'plans/**', 'plan/**'],
+    rewrites: { 'en/:path*': ':path*' },
+    async buildEnd(site) {
+      const translated = new Set(englishDocuments());
+      for (const source of sourceDocuments()) {
+        if (translated.has(source)) continue;
+        const target = site.site.base + 'zh/' + source.slice(0, -3);
+        const output = resolve(site.outDir, source.slice(0, -3) + '.html');
+        await mkdir(dirname(output), { recursive: true });
+        await writeFile(output, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;url=${target}"><link rel="canonical" href="${target}"><title>Metapi documentation</title></head><body><a href="${target}">Continue to documentation</a><script>location.replace(${JSON.stringify(target)}+location.search+location.hash)</script></body></html>`);
+      }
+    },
     head: [
       ['link', { rel: 'icon', type: 'image/png', sizes: '32x32', href: '/favicon.png' }],
       ['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: '/favicon-64.png' }],
@@ -59,16 +80,22 @@ export default withMermaid(
     lastUpdated: true,
     ignoreDeadLinks: true,
     markdown: {
-      codeCopyButtonTitle: '复制代码',
-      container: {
-        infoLabel: '说明', noteLabel: '说明', tipLabel: '提示',
-        warningLabel: '注意', dangerLabel: '危险', cautionLabel: '小心',
-        importantLabel: '重要', detailsLabel: '详细说明',
-      },
+      codeCopyButtonTitle: 'Copy code',
       config(md) {
-        // VitePress 1.6 的 GFM alerts 未转发 container 翻译选项。
+        // VitePress 1.6 uses one renderer; resolve page language from its render context.
+        const fence = md.renderer.rules.fence!;
+        md.renderer.rules.fence = (...args) => {
+          const html = fence(...args);
+          return args[3]?.relativePath?.startsWith('zh/') ? html.replaceAll('title="Copy code"', 'title="复制代码"') : html;
+        };
         md.core.ruler.after('github-alerts', 'metapi-alert-labels', (state) => {
+          if (!state.env.relativePath?.startsWith('zh/')) return;
           for (const token of state.tokens) {
+            if (token.type.startsWith('container_') && token.type.endsWith('_open')) {
+              const type = token.info.trim();
+              const label = type === 'details' ? '详细说明' : alertLabels[type];
+              if (label) token.info += ' ' + label;
+            }
             if (token.type !== 'github_alert_open') continue;
             const type = String(token.meta?.type || '');
             if (token.meta?.title === type.toUpperCase() && alertLabels[type]) {
@@ -87,87 +114,23 @@ export default withMermaid(
       },
     },
     themeConfig: {
-      siteTitle: 'Metapi',
-      logo: '/logos/pi.svg',
-      nav: [
-        { text: '产品', link: '/#features' },
-        { text: '认识 π', link: '/#companion' },
-        { text: '使用文档', link: '/getting-started', activeMatch: '^/(?!$).*' },
-        { text: '下载', link: 'https://github.com/cita-777/metapi/releases' },
-      ],
-      sidebar: [
-        {
-          text: '开始',
-          items: [
-            { text: '官网首页', link: '/' },
-            { text: '快速上手', link: '/getting-started' },
-            { text: '部署指南', link: '/deployment' },
-          ],
+      search: { provider: 'local', options: {
+        locales: { zh: { translations: chineseSearch } },
+        _render(source, env, md) {
+          if (env.relativePath === 'index.md' || env.relativePath === 'zh/index.md') {
+            const copy = env.relativePath.startsWith('zh/') ? chinese : english;
+            const sections = [
+              `# Metapi\n${copy.heroTitle} ${copy.heroAccent}`,
+              `## ${copy.featuresTitle} {#features}\n${copy.routingDescription} ${copy.localDescription}`,
+              `## ${copy.companionTitle} {#companion}\n${copy.demoNote}`,
+              `## ${copy.setupTitle} {#start}\n${copy.stepDeployDescription} ${copy.stepConnectDescription}`,
+              `## ${copy.downloadTitle} {#download}\n${copy.serverDescription} ${copy.desktopTitle}`,
+            ];
+            return md.render(sections.join('\n\n'), env);
+          }
+          return md.render(source, env);
         },
-        {
-          text: '使用与运维',
-          items: [
-            { text: '上游接入', link: '/upstream-integration' },
-            { text: 'OAuth 管理', link: '/oauth' },
-            { text: '配置说明', link: '/configuration' },
-            { text: '更新中心', link: '/deployment#应用内一键升级' },
-            { text: '客户端接入', link: '/client-integration' },
-            { text: '管理 API', link: '/management-api' },
-            { text: '运维手册', link: '/operations' },
-            { text: '常见问题', link: '/faq' },
-          ],
-        },
-        {
-          text: '文档维护',
-          items: [
-            { text: '文档维护与贡献', link: '/README' },
-            { text: '目录规范', link: '/project-structure' },
-            { text: '问答与教程贡献规范', link: '/community/faq-tutorial-guidelines' },
-          ],
-        },
-      ],
-      socialLinks: [
-        { icon: 'github', link: 'https://github.com/cita-777/metapi', ariaLabel: '查看源代码' },
-      ],
-      outline: {
-        label: '本页目录',
-        level: [2, 3],
-      },
-      footer: {
-        message: '采用 MIT 许可 · 开源与自托管',
-        copyright: '© 2026 Metapi 贡献者',
-      },
-      darkModeSwitchLabel: '外观',
-      lightModeSwitchTitle: '切换浅色外观',
-      darkModeSwitchTitle: '切换深色外观',
-      sidebarMenuLabel: '文档目录',
-      returnToTopLabel: '返回顶部',
-      langMenuLabel: '切换语言',
-      skipToContentLabel: '跳至正文',
-      docFooter: { prev: '上一篇', next: '下一篇' },
-      lastUpdated: { text: '最后更新', formatOptions: { dateStyle: 'medium', timeStyle: 'short' } },
-      notFound: {
-        title: '没有找到这个页面',
-        quote: '链接可能已经变动。回到首页，继续找到你需要的内容。',
-        linkLabel: '返回首页', linkText: '返回首页',
-      },
-      search: {
-        provider: 'local',
-        options: {
-          translations: {
-            button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
-            modal: {
-              displayDetails: '显示详细内容', resetButtonTitle: '清空搜索',
-              backButtonTitle: '关闭搜索', noResultsText: '没有找到相关结果',
-              footer: {
-                selectText: '选择', selectKeyAriaLabel: '回车键',
-                navigateText: '切换', navigateUpKeyAriaLabel: '向上键', navigateDownKeyAriaLabel: '向下键',
-                closeText: '关闭', closeKeyAriaLabel: '退出键',
-              },
-            },
-          },
-        },
-      },
+      } },
     },
   }),
 );

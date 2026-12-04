@@ -1,176 +1,94 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { withBase } from "vitepress";
 import type { PiState } from "../../../src/brand/pi";
 import PiAvatar from "./PiAvatar.vue";
 import GatewayArchitecture from "./GatewayArchitecture.vue";
 import FaqAccordion from "./FaqAccordion.vue";
 import { mountLandingMotion } from "./landingMotion";
 import { usePreviewImage } from "./usePreviewImage";
+import { useSiteLocale } from "./useSiteLocale";
 import dashboard from "../../screenshots/dashboard.png";
 import routes from "../../screenshots/routes.png";
 import models from "../../screenshots/model-marketplace.png";
 import playground from "../../screenshots/playground.png";
 
+const { locale, t, docLink } = useSiteLocale();
 const shots = [
-  { name: "仪表盘", src: dashboard },
-  { name: "智能路由", src: routes },
-  { name: "模型广场", src: models },
-  { name: "模型操练场", src: playground },
-];
-const { selected: shot, displayed: displayedShot, error: shotError, select: selectShot } = usePreviewImage(shots[0]);
+  { id: "dashboard", src: dashboard },
+  { id: "routes", src: routes },
+  { id: "models", src: models },
+  { id: "playground", src: playground },
+] as const;
+const { selected: shot, displayed: displayedShot, error: shotError, select: selectShot } = usePreviewImage<(typeof shots)[number]>(shots[0]);
 const home = ref<HTMLElement>();
 let stopMotion: (() => void) | undefined;
 onMounted(() => { if (home.value) stopMotion = mountLandingMotion(home.value); });
 onBeforeUnmount(() => stopMotion?.());
-const states: Array<{
-  id: PiState;
-  label: string;
-  heading: string;
-}> = [
-  {
-    id: "idle",
-    label: "待命",
-    heading: "准备好，等你的下一次请求。",
-  },
-  {
-    id: "working",
-    label: "处理中",
-    heading: "这次请求，正在认真处理。",
-  },
-  {
-    id: "success",
-    label: "已完成",
-    heading: "收到了，这次请求已完成。",
-  },
-  {
-    id: "warning",
-    label: "需留意",
-    heading: "有些记录，值得你留意。",
-  },
-  {
-    id: "error",
-    label: "请求失败",
-    heading: "这次没有完成，一起看看原因。",
-  },
-  {
-    id: "unknown",
-    label: "状态未知",
-    heading: "暂时看不到最新状态。",
-  },
-];
+const stateIds: PiState[] = ["idle", "working", "success", "warning", "error", "unknown"];
+const states = computed(() => stateIds.map(id => ({ id, label: t(`state.${id}`), heading: t(`stateHeading.${id}`) })));
 const state = ref<PiState>("idle");
-const currentState = computed(
-  () => states.find((item) => item.id === state.value)!,
-);
+const currentState = computed(() => states.value.find(item => item.id === state.value)!);
 </script>
 
 <template>
-  <div ref="home" class="metapi-home">
+  <div ref="home" class="metapi-home" :lang="locale">
     <div class="page-scroll-progress" aria-hidden="true" />
     <section class="hero" aria-labelledby="brand-title">
       <div class="hero-brand" data-reveal>
         <h1 id="brand-title">Metapi</h1>
-        <PiAvatar
-          class="mascot-main"
-          follow-pointer
-          label="蓝色毛绒 π 吉祥物"
-        />
+        <PiAvatar class="mascot-main" follow-pointer :label="t('mascotLabel')" />
       </div>
-      <h2 data-reveal data-reveal-order="1">中转站的中转站，<span>让连接简单一点。</span></h2>
+      <h2 data-reveal data-reveal-order="1">{{ t('heroTitle') }}<span>{{ t('heroAccent') }}</span></h2>
       <div data-reveal data-reveal-order="2">
-        <p class="lede">
-          汇聚多个 AI 中转站、账号与模型。<br />一个入口，连接你熟悉的工具。
-        </p>
+        <p class="lede">{{ t('heroDescription') }}<br />{{ t('heroDescriptionEnd') }}</p>
         <div class="actions">
-          <a class="button primary" :href="withBase('/getting-started')"
-            >开始使用</a
-          >
-          <a class="button" href="https://github.com/cita-777/metapi/releases"
-            >下载桌面版</a
-          >
+          <a class="button primary" :href="docLink('/getting-started')">{{ t('getStarted') }}</a>
+          <a class="button" href="https://github.com/cita-777/metapi/releases">{{ t('downloadDesktop') }}</a>
         </div>
       </div>
       <div class="protocols" data-reveal data-reveal-order="3">
-        <span>连接你正在使用的工具</span>
-        <span>Claude Code</span>
-        <span>Codex</span>
-        <span>Cursor</span>
-        <span>Open WebUI</span>
+        <span>{{ t('toolsLabel') }}</span><span>Claude Code</span><span>Codex</span><span>Cursor</span><span>Open WebUI</span>
       </div>
     </section>
     <section class="wrap product-section" id="product">
       <div class="preview-frame" data-reveal :aria-busy="shot !== displayedShot">
         <div class="frame-bar">
-          <span class="frame-dots" aria-hidden="true">
-            <i> </i>
-            <i> </i>
-            <i> </i>
-          </span>
-          <b>Metapi · {{ displayedShot.name }}</b>
-          <span :role="shotError ? 'status' : undefined">{{ shotError || '产品界面预览' }}</span>
+          <span class="frame-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <b>Metapi · {{ t(displayedShot.id) }}</b>
+          <span :role="shotError ? 'status' : undefined">{{ shotError ? t('imageError') : t('productPreview') }}</span>
         </div>
         <div class="shot-viewport">
           <Transition name="shot-swap">
-            <img :key="displayedShot.name" :src="displayedShot.src" :alt="`Metapi ${displayedShot.name}界面`" width="1440" height="900" loading="lazy" />
+            <img :key="displayedShot.id" :src="displayedShot.src" :alt="`Metapi ${t(displayedShot.id)} ${t('screenshotSuffix')}`" width="1440" height="900" loading="lazy" />
           </Transition>
         </div>
       </div>
-      <div class="pill-tabs" aria-label="产品界面" data-reveal data-reveal-order="1">
-        <button
-          v-for="item in shots"
-          :key="item.name"
-          type="button"
-          :aria-pressed="shot === item"
-          @click="selectShot(item)"
-        >
-          {{ item.name }}
-        </button>
+      <div class="pill-tabs" :aria-label="t('productTabs')" data-reveal data-reveal-order="1">
+        <button v-for="item in shots" :key="item.id" type="button" :aria-pressed="shot === item" @click="selectShot(item)">{{ t(item.id) }}</button>
       </div>
     </section>
-    <section
-      class="wrap capabilities"
-      id="features"
-      aria-labelledby="capabilities-title"
-    >
+    <section class="wrap capabilities" id="features" aria-labelledby="capabilities-title">
       <div class="section-head" data-reveal>
-        <div>
-          <span class="kicker">Metapi 能做什么</span>
-          <h2 id="capabilities-title">分散的能力，<br />在这里连接。</h2>
-        </div>
-        <p>一个入口，管理多个上游。<br />把时间留给真正想做的事。</p>
+        <div><span class="kicker">{{ t('featuresKicker') }}</span><h2 id="capabilities-title">{{ t('featuresTitle') }}<br />{{ t('featuresTitleEnd') }}</h2></div>
+        <p>{{ t('featuresDescription') }}<br />{{ t('featuresDescriptionEnd') }}</p>
       </div>
       <GatewayArchitecture />
       <div class="capability-grid">
         <article class="capability routing" data-reveal>
           <div class="route-visual" aria-hidden="true">
-            <div><span>模型请求</span><b>智能路由</b></div>
-            <div class="route-options">
-              <span>成本</span><span>余额</span><span>使用情况</span>
-            </div>
+            <div><span>{{ t('request') }}</span><b>{{ t('smartRouting') }}</b></div>
+            <div class="route-options"><span>{{ t('cost') }}</span><span>{{ t('balance') }}</span><span>{{ t('usage') }}</span></div>
           </div>
           <div class="capability-copy">
-            <h3>把合适的路，交给 Metapi。</h3>
-            <p>
-              按策略选择通道，在请求失败时尝试可用通道。调用记录与用量汇总，让每一步都有据可查。
-            </p>
-            <a :href="withBase('/configuration')"
-              >查看路由配置 <span aria-hidden="true">↗</span></a
-            >
+            <h3>{{ t('routingTitle') }}</h3><p>{{ t('routingDescription') }}</p>
+            <a :href="docLink('/configuration')">{{ t('routingLink') }} <span aria-hidden="true">↗</span></a>
           </div>
         </article>
         <article class="capability local" data-reveal data-reveal-order="1">
           <div class="local-symbol" aria-hidden="true">⌘</div>
           <div class="capability-copy">
-            <span class="kicker">运行在你自己的环境</span>
-            <h3>你的网关，你来掌控。</h3>
-            <p>
-              MIT
-              开源。支持桌面与服务器部署，按自己的需要管理账号、配置与调用记录。
-            </p>
-            <a :href="withBase('/deployment')"
-              >选择部署方式 <span aria-hidden="true">↗</span></a
-            >
+            <span class="kicker">{{ t('localKicker') }}</span><h3>{{ t('localTitle') }}</h3><p>{{ t('localDescription') }}</p>
+            <a :href="docLink('/deployment')">{{ t('deploymentLink') }} <span aria-hidden="true">↗</span></a>
           </div>
         </article>
       </div>
@@ -178,142 +96,56 @@ const currentState = computed(
     <section class="wrap states" id="companion">
       <div class="states-layout">
         <div class="state-stage" data-reveal data-reveal-order="1">
-          <PiAvatar
-            class="state-mascot"
-            :state="state"
-            :label="`π 当前演示：${currentState.label}`"
-          />
-          <div class="state-label">
-            <i aria-hidden="true"> </i>
-            <span>{{ currentState.label }}</span>
-          </div>
-          <div class="state-meta">状态演示 · 未连接真实实例</div>
+          <PiAvatar class="state-mascot" :state="state" :label="t('stateDemoLabel') + currentState.label" />
+          <div class="state-label"><i aria-hidden="true"></i><span>{{ currentState.label }}</span></div>
+          <div class="state-meta">{{ t('stateDemoMeta') }}</div>
         </div>
         <div class="state-content" data-reveal>
-          <h2>这只 π，<br />有状态，也有表情。</h2>
-          <div
-            class="state-options"
-            role="group"
-            aria-label="切换 π 的演示状态"
-          >
-            <button
-              v-for="item in states"
-              :key="item.id"
-              type="button"
-              :aria-pressed="state === item.id"
-              @click="state = item.id"
-            >
-              {{ item.label }}
-            </button>
+          <h2>{{ t('companionTitle') }}<br />{{ t('companionTitleEnd') }}</h2>
+          <div class="state-options" role="group" :aria-label="t('stateOptions')">
+            <button v-for="item in states" :key="item.id" type="button" :aria-pressed="state === item.id" @click="state = item.id">{{ item.label }}</button>
           </div>
-          <div class="state-explanation" aria-live="polite">
-            <Transition name="state-copy" mode="out-in">
-              <strong :key="state">{{ currentState.heading }}</strong>
-            </Transition>
-          </div>
-          <p class="demo-note">
-            选择一种状态，看看 π
-            如何回应。具体原因与处理入口，会在管理端与表情一同展示。
-          </p>
+          <div class="state-explanation" aria-live="polite"><Transition name="state-copy" mode="out-in"><strong :key="state">{{ currentState.heading }}</strong></Transition></div>
+          <p class="demo-note">{{ t('demoNote') }}</p>
         </div>
       </div>
     </section>
     <section class="setup" id="start">
       <div class="wrap">
         <div class="section-head" data-reveal>
-          <div>
-            <span class="kicker">从这里，开始连接</span>
-            <h2>三步，把 π 接回家。</h2>
-          </div>
-          <p>从第一次启动，到第一条请求。<br />每一步都有文档相伴。</p>
+          <div><span class="kicker">{{ t('setupKicker') }}</span><h2>{{ t('setupTitle') }}</h2></div>
+          <p>{{ t('setupDescription') }}<br />{{ t('setupDescriptionEnd') }}</p>
         </div>
         <div class="steps">
-          <div class="step" data-reveal>
-            <small>部署</small>
-            <h3>选你习惯的方式</h3>
-            <p>使用 Docker 自托管，或下载适合你系统的桌面客户端。</p>
-            <a :href="withBase('/deployment')">查看部署指南</a>
-          </div>
-          <div class="step" data-reveal data-reveal-order="1">
-            <small>连接</small>
-            <h3>带上你的上游</h3>
-            <p>添加中转站、兼容接口或 OAuth 账号，发现可用模型。</p>
-            <a :href="withBase('/upstream-integration')">了解上游接入</a>
-          </div>
-          <div class="step" data-reveal data-reveal-order="2">
-            <small>开始</small>
-            <h3>给工具一个新入口</h3>
-            <p>配置接口地址与下游密钥，发出你的第一条请求。</p>
-            <a :href="withBase('/client-integration')">连接你的客户端</a>
-          </div>
+          <div class="step" data-reveal><small>{{ t('stepDeploy') }}</small><h3>{{ t('stepDeployTitle') }}</h3><p>{{ t('stepDeployDescription') }}</p><a :href="docLink('/deployment')">{{ t('deploymentGuide') }}</a></div>
+          <div class="step" data-reveal data-reveal-order="1"><small>{{ t('stepConnect') }}</small><h3>{{ t('stepConnectTitle') }}</h3><p>{{ t('stepConnectDescription') }}</p><a :href="docLink('/upstream-integration')">{{ t('upstreamGuide') }}</a></div>
+          <div class="step" data-reveal data-reveal-order="2"><small>{{ t('stepStart') }}</small><h3>{{ t('stepStartTitle') }}</h3><p>{{ t('stepStartDescription') }}</p><a :href="docLink('/client-integration')">{{ t('clientGuide') }}</a></div>
         </div>
       </div>
     </section>
     <section class="wrap faq">
-      <div class="faq-heading" data-reveal>
-        <span class="kicker">常见问题</span>
-        <h2>还有疑问？<br />从这里了解。</h2>
-        <p>关于部署、费用与状态的简短回答。</p>
-        <a :href="withBase('/faq')">查看完整常见问题 ↗</a>
-      </div>
+      <div class="faq-heading" data-reveal><span class="kicker">{{ t('faqKicker') }}</span><h2>{{ t('faqTitle') }}<br />{{ t('faqTitleEnd') }}</h2><p>{{ t('faqDescription') }}</p><a :href="docLink('/faq')">{{ t('faqLink') }} ↗</a></div>
       <FaqAccordion />
     </section>
     <section class="wrap downloads" id="download">
       <div class="section-head" data-reveal>
-        <div>
-          <span class="kicker">开始使用</span>
-          <h2>选你习惯的方式，<br />把 π 接回家。</h2>
-        </div>
-        <p>本地桌面，或自己的服务器。<br />同一个 Metapi，一样顺手。</p>
+        <div><span class="kicker">{{ t('getStarted') }}</span><h2>{{ t('downloadTitle') }}<br />{{ t('downloadTitleEnd') }}</h2></div>
+        <p>{{ t('downloadDescription') }}<br />{{ t('downloadDescriptionEnd') }}</p>
       </div>
       <div class="download-options">
-        <a href="https://github.com/cita-777/metapi/releases" data-reveal
-          ><span class="download-symbol" aria-hidden="true">↓</span>
-          <h3>桌面客户端</h3>
-          <p>macOS · Windows · Linux</p>
-          <strong>查看最新发布版本 ↗</strong></a
-        >
-        <a :href="withBase('/deployment')" data-reveal data-reveal-order="1"
-          ><span class="download-symbol" aria-hidden="true">⌁</span>
-          <h3>服务器部署</h3>
-          <p>Docker 与自托管部署</p>
-          <strong>阅读部署指南 ↗</strong></a
-        >
+        <a href="https://github.com/cita-777/metapi/releases" data-reveal><span class="download-symbol" aria-hidden="true">↓</span><h3>{{ t('desktopTitle') }}</h3><p>macOS · Windows · Linux</p><strong>{{ t('latestRelease') }} ↗</strong></a>
+        <a :href="docLink('/deployment')" data-reveal data-reveal-order="1"><span class="download-symbol" aria-hidden="true">⌁</span><h3>{{ t('serverTitle') }}</h3><p>{{ t('serverDescription') }}</p><strong>{{ t('readDeployment') }} ↗</strong></a>
       </div>
     </section>
     <section class="closing">
-      <h2 data-reveal>下一次连接，从这里开始。</h2>
-      <p data-reveal data-reveal-order="1">让工具回归顺手，让 AI 回归创造。</p>
-      <div class="actions" data-reveal data-reveal-order="2">
-        <a class="button primary" :href="withBase('/getting-started')"
-          >开始使用 Metapi</a
-        >
-        <a class="button" href="https://github.com/cita-777/metapi"
-          >参与开源贡献</a
-        >
-      </div>
+      <h2 data-reveal>{{ t('closingTitle') }}</h2><p data-reveal data-reveal-order="1">{{ t('closingDescription') }}</p>
+      <div class="actions" data-reveal data-reveal-order="2"><a class="button primary" :href="docLink('/getting-started')">{{ t('startMetapi') }}</a><a class="button" href="https://github.com/cita-777/metapi">{{ t('contribute') }}</a></div>
     </section>
-
     <div class="resource-footer wrap" data-reveal>
-      <div>
-        <strong>Metapi</strong>
-        <p>中转站的中转站。<br />开源、开放，让连接简单一点。</p>
-      </div>
-      <div>
-        <b>开始</b><a :href="withBase('/getting-started')">快速上手</a
-        ><a :href="withBase('/deployment')">部署指南</a
-        ><a href="https://github.com/cita-777/metapi/releases">发布版本</a>
-      </div>
-      <div>
-        <b>使用文档</b><a :href="withBase('/upstream-integration')">上游接入</a
-        ><a :href="withBase('/client-integration')">客户端接入</a
-        ><a :href="withBase('/configuration')">配置说明</a>
-      </div>
-      <div>
-        <b>开源与帮助</b><a href="https://github.com/cita-777/metapi">源代码</a
-        ><a :href="withBase('/faq')">常见问题</a
-        ><a :href="withBase('/README')">参与文档维护</a>
-      </div>
+      <div><strong>Metapi</strong><p>{{ t('footerTagline') }}<br />{{ t('footerDescription') }}</p></div>
+      <div><b>{{ t('footerStart') }}</b><a :href="docLink('/getting-started')">{{ t('quickStart') }}</a><a :href="docLink('/deployment')">{{ t('deployment') }}</a><a href="https://github.com/cita-777/metapi/releases">{{ t('releases') }}</a></div>
+      <div><b>{{ t('docs') }}</b><a :href="docLink('/upstream-integration')">{{ t('upstreams') }}</a><a :href="docLink('/client-integration')">{{ t('clients') }}</a><a :href="docLink('/configuration')">{{ t('configuration') }}</a></div>
+      <div><b>{{ t('footerHelp') }}</b><a href="https://github.com/cita-777/metapi">{{ t('source') }}</a><a :href="docLink('/faq')">{{ t('faq') }}</a><a :href="docLink('/README')">{{ t('editDocs') }}</a></div>
     </div>
   </div>
 </template>
@@ -356,6 +188,7 @@ summary:focus-visible {
 .hero h2 span {
   color: var(--blue);
 }
+.metapi-home:lang(en) .hero h2 span { display: block; }
 .actions {
   display: flex;
   justify-content: center;

@@ -31,3 +31,8 @@ docker/.env
 docs/plan/
 docs/plans/
 .ace-tool/
+
+# Generated Chinese documentation routes; canonical sources stay under docs/.
+docs/zh/**
+!docs/zh/index.md
+docs/.vitepress/generated-zh-pages.json

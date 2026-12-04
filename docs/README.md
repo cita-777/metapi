@@ -24,7 +24,9 @@ npm run docs:build
 
 ## 首页与品牌资源
 
-官网首页与文档继续共用此 VitePress 站点和原域名。`docs/index.md` 声明首页布局，`docs/.vitepress/theme/HomePage.vue` 拥有首页内容；文档页保留默认主题的侧栏、搜索与分页。新增可见文案使用简体中文，产品名、协议和命令保留规范原文。
+官网首页与文档继续共用此 VitePress 站点和原域名。`docs/index.md` 为默认英文首页，`docs/zh/index.md` 为中文首页；两者复用 `docs/.vitepress/theme/HomePage.vue` 和中英文语言资源。文档页保留默认主题的侧栏、搜索与分页，具体语言及自动翻译配置见[官网语言与文档翻译](./translation.md)。
+
+中文文档源文件继续在 `docs/` 维护。`npm run docs:prepare` 在构建前生成忽略提交的 `docs/zh/` 页面，供 VitePress 本地搜索使用；不要直接编辑生成文件。修改源文档后重新运行准备命令。英文译文位于 `docs/en/`，构建后使用根路径，尚无译文的旧地址跳转到中文原文。
 
 毛绒 π 的轮廓和表情由 `src/brand/pi.ts` 统一定义。修改后运行 `npm run brand:assets`，同步官网、管理端、桌面和 README 图标，再运行相关测试与构建。`piDom.ts` 只处理展示和生命周期，不请求业务数据；官网中的状态切换是明确标注的演示。
 

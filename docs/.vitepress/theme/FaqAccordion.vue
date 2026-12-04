@@ -1,18 +1,12 @@
 <script setup lang="ts">
-const items = [
-  {
-    question: "Metapi 本身提供模型额度吗？",
-    answer: "Metapi 是聚合网关。你需要自行接入上游站点、接口密钥或受支持的 OAuth 账号；额度和调用费用由对应上游决定。",
-  },
-  {
-    question: "可以在自己的设备上运行吗？",
-    answer: "可以。支持 Docker / Compose 自托管，也提供桌面客户端。部署方式和系统支持范围见部署文档与最新发布版本。",
-  },
-  {
-    question: "毛绒 π 的表情能代替监控告警吗？",
-    answer: "它用于快速识别当前操作或检查结果。具体原因、检查时间与处理入口会同时保留；未知或过期数据不会显示为正常。",
-  },
-];
+import { computed } from "vue";
+import { useSiteLocale } from "./useSiteLocale";
+const { t } = useSiteLocale();
+const items = computed(() => [
+  { question: t("faqQuestion1"), answer: t("faqAnswer1") },
+  { question: t("faqQuestion2"), answer: t("faqAnswer2") },
+  { question: t("faqQuestion3"), answer: t("faqAnswer3") },
+]);
 </script>
 
 <template>

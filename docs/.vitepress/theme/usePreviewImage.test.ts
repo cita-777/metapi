@@ -33,9 +33,9 @@ describe("官网截图切换", () => {
     await preview.select(second);
     expect(preview.displayed.value).toBe(first);
     expect(preview.selected.value).toBe(first);
-    expect(preview.error.value).toContain("重试");
+    expect(preview.error.value).toBe(true);
     const retry = preview.select(second);
-    expect(preview.error.value).toBe("");
+    expect(preview.error.value).toBe(false);
     scope.stop();
     ready!();
     await retry;

@@ -77,3 +77,17 @@ The publication workflow watches `docs/**`, `src/brand/**`, and `scripts/brand/*
 ## Patterns to avoid
 
 Do not infer success from `sending=false` or historical messages, replace the approved icon with a noise renderer, or enlarge a small canvas using CSS. Report outcomes in terminal request branches, preserve request identity, share the rendering definition, and size canvases for their display dimensions and device pixel ratio.
+
+
+## Bilingual website and translation pipeline
+
+- English is the default homepage (`docs/index.md`); Chinese lives at `/zh/`. All homepage, architecture, FAQ, status-demo and error labels are keyed in `theme/locales/en.json` and `zh-CN.json`, with equal key sets. A shared template selects the locale; strings never contain rendered HTML.
+- Canonical Chinese documents stay in `docs/`. `docs:prepare` materializes ignored `docs/zh/` files before dev/build so VitePress 1.6 can index them. Do not use virtual dynamic routes for searchable docs: that version reads physical files when building the local search index. Re-run preparation after editing source docs during development.
+- English Markdown in `docs/en/` is rewritten to root routes. Old root routes without translations get static redirects preserving query and hash. `resolveDocLink()` owns locale selection and missing-translation fallback; links with historical Chinese fragments resolve to the Chinese document.
+- The font generator reads heading strings from the Chinese locale dictionary. Do not strip HTML with regular expressions to discover font characters.
+- `scripts/docs/translate.ts` owns incremental source/target hashes, changed JSON keys, manual-edit protection and explicit API probing. Translation output must preserve code, links, HTML, template expressions, frontmatter and heading levels. Generated Markdown receives original heading anchors. No API credentials or raw provider error bodies belong in artifacts or logs.
+- `translate-docs.yml` requires a repository secret `DOCS_TRANSLATION_API_KEY` and variables `DOCS_TRANSLATION_BASE_URL` / `DOCS_TRANSLATION_MODEL`. It runs only on main pushes or manual dispatch, validates translations and builds docs before creating a separate translation PR. Missing configuration skips explicitly; failed requests or invalid translations must not publish a PR.
+
+## Review regression contracts
+
+Dashboard manual reads and polling share a request sequence. Only the current response may replace data or its read-error flag; superseded requests still clear their loading state. ModelTester reporters expose current-request identity so late creation results are deleted after clear/stop/unmount, and stale stream/synchronous completions cannot write into a newer request. Stop presentation updates occur before awaiting remote job deletion. A newly queued/running update task takes precedence over persisted failure from an older task. Failed post-save status reads become unknown, while rejected configuration saves alone do not imply a status-read failure.

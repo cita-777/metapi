@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 
 const root = new URL("../../", import.meta.url);
 const output = new URL("docs/.vitepress/theme/fonts/", root);
-const files = ["HomePage.vue", "GatewayArchitecture.vue"];
-const sources = await Promise.all(files.map(name => readFile(new URL(`docs/.vitepress/theme/${name}`, root), "utf8")));
-const headings = sources.flatMap(source => [...source.matchAll(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/g)].map(match => match[1].replace(/<[^>]*>/g, ""))).join("");
+const messages = JSON.parse(await readFile(new URL("docs/.vitepress/theme/locales/zh-CN.json", root), "utf8"));
+const headings = Object.entries(messages)
+  .filter(([key]) => key.includes("Title") || key.endsWith("Heading") || key === "heroAccent")
+  .map(([, value]) => value).join("");
 const chinese = [...new Set(headings.match(/[\p{Script=Han}\u3000-\u303f\uff00-\uffefπ]/gu))].sort().join("");
 const latin = Array.from({ length: 95 }, (_, index) => String.fromCodePoint(index + 32)).join("");
 const fonts = [

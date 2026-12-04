@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { withBase } from "vitepress";
+import { computed, ref } from "vue";
+import { useSiteLocale } from "./useSiteLocale";
+const { t, docLink } = useSiteLocale();
 import PiAvatar from "./PiAvatar.vue";
 
 const active = ref<string | null>(null);
@@ -10,11 +11,11 @@ const clients = [
   { id: "cursor", name: "Cursor", icon: "cursor", href: "/client-integration#cursor" },
   { id: "webui", name: "Open WebUI", icon: "chat", href: "/client-integration#open-webui" },
 ];
-const upstreams = [
-  { id: "relay", name: "中转聚合平台", detail: "New API · One API · OneHub", icon: "layers", href: "/upstream-integration#📦-中转聚合平台接入" },
-  { id: "api", name: "官方与兼容接口", detail: "OpenAI · Claude · Gemini", icon: "globe", href: "/upstream-integration" },
-  { id: "oauth", name: "OAuth 账号", detail: "授权已有账号，接入模型", icon: "key", href: "/oauth" },
-];
+const upstreams = computed(() => [
+  { id: "relay", name: t("relayName"), detail: "New API · One API · OneHub", icon: "layers", href: "/upstream-integration#📦-中转聚合平台接入" },
+  { id: "api", name: t("apiName"), detail: "OpenAI · Claude · Gemini", icon: "globe", href: "/upstream-integration" },
+  { id: "oauth", name: t("oauthName"), detail: t("oauthDetail"), icon: "key", href: "/oauth" },
+]);
 const icons: Record<string, string> = {
   terminal: "M5 5h14v14H5z M8 9l3 3-3 3 M13 15h3",
   code: "M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16",
@@ -29,7 +30,7 @@ const branches = [
     id: node.id,
     path: `M230 ${106 + index * 80} C310 ${106 + index * 80} 300 226 380 226`,
   })),
-  ...upstreams.map((node, index) => ({
+  ...upstreams.value.map((node, index) => ({
     id: node.id,
     path: `M620 226 C700 226 690 ${134 + index * 106} 770 ${134 + index * 106}`,
   })),
@@ -37,7 +38,7 @@ const branches = [
 </script>
 
 <template>
-  <figure class="architecture" aria-label="Metapi 接入架构">
+  <figure class="architecture" :aria-label="t('architectureLabel')">
     <div class="architecture-stage">
       <svg class="architecture-wires" viewBox="0 0 1000 420" preserveAspectRatio="none" aria-hidden="true" data-reveal data-reveal-order="2">
         <g v-for="branch in branches" :key="branch.id" :class="{ 'wire-active': active === branch.id }">
@@ -51,11 +52,11 @@ const branches = [
       </svg>
 
       <div class="architecture-side architecture-clients" data-reveal>
-        <h3><span>01</span>你熟悉的工具</h3>
+        <h3><span>01</span>{{ t('clientsHeading') }}</h3>
         <div class="architecture-node-list">
           <a
             v-for="node in clients" :key="node.id" class="architecture-node client-node"
-            :href="withBase(node.href)"
+            :href="docLink(node.href)"
             @mouseenter="active = node.id" @mouseleave="active = null"
             @focus="active = node.id" @blur="active = null"
           >
@@ -67,22 +68,22 @@ const branches = [
       </div>
 
       <div class="architecture-center" data-reveal data-reveal-order="1">
-        <h3><span>02</span>一个统一入口</h3>
+        <h3><span>02</span>{{ t('gatewayHeading') }}</h3>
         <div class="architecture-core">
-          <PiAvatar class="architecture-pi" label="Metapi 毛绒 π" />
+          <PiAvatar class="architecture-pi" :label="t('piLabel')" />
           <strong>Metapi</strong>
-          <span class="core-subtitle">中转站的中转站</span>
-          <div class="core-functions"><span>协议适配</span><span>智能路由</span></div>
+          <span class="core-subtitle">{{ t('coreTagline') }}</span>
+          <div class="core-functions"><span>{{ t('protocols') }}</span><span>{{ t('smartRouting') }}</span></div>
         </div>
-        <span class="architecture-support">账号、模型与调用记录，一处管理</span>
+        <span class="architecture-support">{{ t('architectureSupport') }}</span>
       </div>
 
       <div class="architecture-side architecture-upstreams" data-reveal data-reveal-order="2">
-        <h3><span>03</span>你自己的上游</h3>
+        <h3><span>03</span>{{ t('upstreamsHeading') }}</h3>
         <div class="architecture-node-list">
           <a
             v-for="node in upstreams" :key="node.id" class="architecture-node upstream-node"
-            :href="withBase(node.href)"
+            :href="docLink(node.href)"
             @mouseenter="active = node.id" @mouseleave="active = null"
             @focus="active = node.id" @blur="active = null"
           >
@@ -94,8 +95,8 @@ const branches = [
       </div>
     </div>
     <figcaption data-reveal>
-      <span>一个接口地址，一把下游密钥。</span>
-      <a :href="withBase('/client-integration')">连接你的客户端 <span aria-hidden="true">↗</span></a>
+      <span>{{ t('architectureCaption') }}</span>
+      <a :href="docLink('/client-integration')">{{ t('clientGuide') }} <span aria-hidden="true">↗</span></a>
     </figcaption>
   </figure>
 </template>

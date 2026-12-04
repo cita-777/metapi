@@ -10,7 +10,7 @@ const decodeImage = async (source: string) => {
 export function usePreviewImage<T extends { src: string }>(initial: T, decode = decodeImage) {
   const selected = shallowRef(initial);
   const displayed = shallowRef(initial);
-  const error = ref("");
+  const error = ref(false);
   let generation = 0;
   let disposed = false;
   onScopeDispose(() => { disposed = true; generation += 1; });
@@ -19,7 +19,7 @@ export function usePreviewImage<T extends { src: string }>(initial: T, decode = 
     if (disposed || image === selected.value) return;
     const request = ++generation;
     selected.value = image;
-    error.value = "";
+    error.value = false;
     if (image === displayed.value) return;
     try {
       await decode(image.src);
@@ -27,7 +27,7 @@ export function usePreviewImage<T extends { src: string }>(initial: T, decode = 
     } catch {
       if (disposed || request !== generation) return;
       selected.value = displayed.value;
-      error.value = "截图暂时未加载，请重试";
+      error.value = true;
     }
   }
   return { selected, displayed, error, select };
