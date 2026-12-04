@@ -126,7 +126,7 @@
     "vite": "^6.4.2",
     "vitepress": "^1.6.4",
     "vitepress-plugin-mermaid": "^2.0.17",
-    "vitest": "^2.1.8",
+    "vitest": "^5.1.2",
     "wait-on": "^9.0.10"
   },
   "overrides": {
