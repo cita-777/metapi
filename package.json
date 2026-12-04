@@ -92,7 +92,7 @@
     "tar": "8.1.0",
     "undici": "^6.29.1",
     "ws": "^8.23.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@electron/notarize": "^3.1.0",
