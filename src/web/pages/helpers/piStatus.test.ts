@@ -43,4 +43,13 @@ describe('π 的实际状态含义', () => {
     expect(updatePiStatus(status, { ...options, checking: true }).label).toBe('正在检查更新');
     expect(updatePiStatus(status, { ...options, readError: true }).state).toBe('unknown');
   });
+
+  it.each(['pending', 'running'])('prioritizes a %s task over a previous failure after reopening', (taskStatus) => {
+    const result = updatePiStatus({
+      ...status, updateState: 'failed', lastError: 'old failure',
+      runningTask: { id: 'new-task', status: taskStatus },
+    }, options);
+    expect(result.state).toBe('working');
+    expect(result.detail).not.toContain('old failure');
+  });
 });

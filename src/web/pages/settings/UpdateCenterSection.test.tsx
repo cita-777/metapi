@@ -101,6 +101,25 @@ describe('UpdateCenterSection', () => {
     } finally { root?.unmount(); }
   });
 
+  it.each(['save', 'read'])('marks unknown only when the post-save status read fails: %s', async (failure) => {
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<ToastProvider><UpdateCenterSection /></ToastProvider>); });
+      if (failure === 'save') apiMock.saveUpdateCenterConfig.mockRejectedValueOnce(new Error('save failed'));
+      else apiMock.getUpdateCenterStatus.mockRejectedValueOnce(new Error('read failed'));
+      await act(async () => {
+        await root.root.findAllByType('button').find((button) => collectText(button) === '保存设置')!.props.onClick();
+      });
+      const piState = () => root.root.findByProps({ className: 'pi-status' }).props['data-pi-state'];
+      expect(piState()).toBe(failure === 'read' ? 'unknown' : 'idle');
+      expect(apiMock.getUpdateCenterStatus).toHaveBeenCalledTimes(failure === 'read' ? 2 : 1);
+      await act(async () => {
+        await root.root.findAllByType('button').find((button) => collectText(button) === '检查更新')!.props.onClick();
+      });
+      expect(piState()).toBe('idle');
+    } finally { act(() => root?.unmount()); }
+  });
+
   it('retains completion for a real update task even when the stream has no log entries', async () => {
     let root!: ReactTestRenderer;
     try {

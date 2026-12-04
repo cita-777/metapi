@@ -56,4 +56,22 @@ describe('Dashboard snapshot status', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(status()).toBe('idle');
   });
+
+  it.each(['failure', 'success'])('ignores an older initial %s after a newer polling response', async (outcome) => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    let resolveOld!: (value: unknown) => void;
+    let rejectOld!: (error: Error) => void;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolveOld = resolve;
+      rejectOld = reject;
+    }));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      if (outcome === 'failure') rejectOld(new Error('old error'));
+      else resolveOld({ ...await read(), generatedAt: '2025-01-01T00:00:00Z' });
+    });
+    expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
+    expect(JSON.stringify(root!.toJSON())).not.toContain('old error');
+  });
 });

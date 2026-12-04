@@ -1,7 +1,7 @@
 import { PiStatus } from "../components/PiMascot.js";
 import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
 import { dashboardPiStatus } from "./helpers/piStatus.js";
-import { Suspense, lazy, useEffect, useState, useCallback } from "react";
+import { Suspense, lazy, useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api.js";
 import { useToast } from "../components/Toast.js";
@@ -232,6 +232,8 @@ export default function Dashboard({
   const [insightsLoading, setInsightsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [snapshotReadError, setSnapshotReadError] = useState(false);
+  const snapshotRequestSequence = useRef(0);
+  const mounted = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
   const [siteTrend, setSiteTrend] = useState<any[]>([]);
@@ -257,6 +259,7 @@ export default function Dashboard({
 
   const load = useCallback(
     async (silent = false) => {
+      const requestSequence = ++snapshotRequestSequence.current;
       if (!silent) setLoading(true);
       else setRefreshing(true);
       setError(null);
@@ -265,16 +268,20 @@ export default function Dashboard({
         const result = await api.getDashboardSnapshot(
           silent ? { refresh: true } : undefined,
         );
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         setData(result);
         setSnapshotReadError(false);
       } catch (err: any) {
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         const message = err?.message || "加载仪表盘失败";
         setError(message);
         setSnapshotReadError(true);
         if (silent) toast.error(message);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (mounted.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [toast],
@@ -317,6 +324,14 @@ export default function Dashboard({
   );
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      snapshotRequestSequence.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     load();
   }, [load]);
 
@@ -338,14 +353,16 @@ export default function Dashboard({
         document.visibilityState !== "visible"
       )
         return;
+      const requestSequence = ++snapshotRequestSequence.current;
       try {
         const next = await api.getDashboardSnapshot();
-        if (!disposed) {
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
           setData(next);
           setSnapshotReadError(false);
+          setError(null);
         }
       } catch {
-        if (!disposed) setSnapshotReadError(true);
+        if (!disposed && requestSequence === snapshotRequestSequence.current) setSnapshotReadError(true);
       }
     };
 

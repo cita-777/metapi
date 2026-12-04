@@ -208,7 +208,16 @@ export default function UpdateCenterSection() {
       setConfig(nextConfig);
       // A selected channel changes discovery only; refresh the authoritative cache.
       setStatus((previous) => previous ? { ...previous, config: nextConfig, latestRelease: null, canUpdate: false } : previous);
-      const next = await api.getUpdateCenterStatus();
+      let next: UpdateCenterStatus;
+      try {
+        next = await api.getUpdateCenterStatus();
+      } catch (error) {
+        if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
+          setStatusReadError(true);
+          toast.error(errorMessage(error));
+        }
+        return;
+      }
       if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
         applyStatus(next);
         toast.success('更新中心配置已保存');

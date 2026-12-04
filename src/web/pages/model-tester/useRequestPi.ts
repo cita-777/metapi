@@ -55,19 +55,21 @@ export function useRequestPi() {
   );
   const begin = useCallback(() => {
     const current = ++generation.current;
+    const isCurrent = () => mounted.current && current === generation.current;
     clearTimer();
     if (mounted.current) setPresentation(REQUEST_PI_WORKING);
-    return (next: PiPresentation) => {
-      if (!mounted.current || current !== generation.current) return;
+    const report = (next: PiPresentation) => {
+      if (!isCurrent()) return;
       clearTimer();
       setPresentation(next);
       if (next.state === "success") {
         timer.current = setTimeout(() => {
-          if (mounted.current && current === generation.current)
+          if (isCurrent())
             setPresentation(IDLE);
         }, 2_000);
       }
     };
+    return Object.assign(report, { isCurrent });
   }, [clearTimer]);
   return { presentation, begin, reset };
 }

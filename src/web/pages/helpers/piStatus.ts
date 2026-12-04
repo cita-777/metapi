@@ -69,7 +69,10 @@ export function updatePiStatus(
       label: "正在读取更新状态",
       detail: "等待本地运行时返回状态。",
     };
-  if (options.working && options.taskStatus === "running")
+  if (
+    (options.working && options.taskStatus === "running") ||
+    (status.runningTask && ["pending", "running"].includes(status.runningTask.status))
+  )
     return {
       state: "working",
       label: "正在执行更新任务",

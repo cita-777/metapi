@@ -711,6 +711,7 @@ export default function ModelTester() {
   const restoredSessionRef = useRef<ReturnType<typeof parseModelTesterSession>>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamStopRequestedRef = useRef(false);
+  useEffect(() => () => streamAbortRef.current?.abort(), []);
   const conversationFileCapability = useMemo(
     () => resolveConversationFileCapability(inputs.protocol),
     [inputs.protocol],
@@ -1432,7 +1433,7 @@ export default function ModelTester() {
       while (active) {
         try {
           const status = await api.getProxyTestJob(pendingJobId) as ChatJobResponse;
-          if (!active) return;
+          if (!active || !reportPi.isCurrent()) return;
 
           if (status.status === 'pending') {
             reportPi(REQUEST_PI_WORKING);
@@ -1470,6 +1471,7 @@ export default function ModelTester() {
           finalizeJob(pendingJobId);
           return;
         } catch (pollError) {
+          if (!active || !reportPi.isCurrent()) return;
           const message = (pollError as any)?.message || '未知轮询错误';
           reportPi({ state: 'unknown', label: '任务状态暂时未知', detail: '暂时无法读取任务进度，正在重新连接。' });
           pushDebug('warn', `轮询 ${pendingJobId} 失败一次：${message}`);
@@ -1524,14 +1526,20 @@ export default function ModelTester() {
 
   const startChatJob = useCallback(async (payload: TestChatPayload) => {
     const reportPi = beginPi();
+    setSending(true);
     try {
       setError('');
       setPendingPayload(payload);
       const created = await api.startProxyTestJob(payload) as { jobId: string };
+      if (!reportPi.isCurrent()) {
+        finalizeJob(created.jobId);
+        return;
+      }
       setPendingJobId(created.jobId);
       setSending(true);
       pushDebug('info', `已创建任务 ${created.jobId}。`);
     } catch (e: any) {
+      if (!reportPi.isCurrent()) return;
       const message = e?.message || '请求失败';
       reportPi({ state: 'error', label: '请求失败', detail: message });
       setMessages((prev) => applyAssistantError(prev, message));
@@ -1541,7 +1549,7 @@ export default function ModelTester() {
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       pushDebug('error', `创建任务失败：${message}`);
     }
-  }, [beginPi, pushDebug]);
+  }, [beginPi, finalizeJob, pushDebug]);
 
   const startStream = useCallback(async (payload: TestChatPayload) => {
     const reportPi = beginPi();
@@ -1566,6 +1574,10 @@ export default function ModelTester() {
 
     try {
       const response = await api.proxyTestStream(payload, controller.signal);
+      if (!reportPi.isCurrent()) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
       if (response.status === 401 || response.status === 403) {
         const hadToken = Boolean(getAuthToken(localStorage));
         clearAuthSession(localStorage);
@@ -1587,6 +1599,10 @@ export default function ModelTester() {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!reportPi.isCurrent()) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
         if (!value) continue;
 
@@ -1669,6 +1685,7 @@ export default function ModelTester() {
           : '流式传输未收到 [DONE] 信号，已在本地完成。');
       }
     } catch (streamError: any) {
+      if (!reportPi.isCurrent()) return;
       const abortedByUser = controller.signal.aborted && streamStopRequestedRef.current;
       const abortedUnexpectedly = controller.signal.aborted
         || streamError?.name === 'AbortError'
@@ -1696,8 +1713,10 @@ export default function ModelTester() {
       }
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
-      streamStopRequestedRef.current = false;
-      setSending(false);
+      if (reportPi.isCurrent()) {
+        streamStopRequestedRef.current = false;
+        setSending(false);
+      }
     }
   }, [beginPi, pushDebug]);
 
@@ -1730,6 +1749,10 @@ export default function ModelTester() {
 
     try {
       const response = await api.proxyTestStream(envelope, controller.signal);
+      if (!reportPi.isCurrent()) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
       if (!response.ok) {
         throw new Error(await parseStreamErrorText(response));
       }
@@ -1744,6 +1767,10 @@ export default function ModelTester() {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!reportPi.isCurrent()) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
         if (!value) continue;
 
@@ -1823,6 +1850,7 @@ export default function ModelTester() {
           : '代理流式传输未收到 [DONE] 信号，已在本地完成。');
       }
     } catch (streamError: any) {
+      if (!reportPi.isCurrent()) return;
       const abortedByUser = controller.signal.aborted && streamStopRequestedRef.current;
       const abortedUnexpectedly = controller.signal.aborted
         || streamError?.name === 'AbortError'
@@ -1845,8 +1873,10 @@ export default function ModelTester() {
       }
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
-      streamStopRequestedRef.current = false;
-      setSending(false);
+      if (reportPi.isCurrent()) {
+        streamStopRequestedRef.current = false;
+        setSending(false);
+      }
     }
   }, [beginPi, pushDebug]);
 
@@ -1893,6 +1923,7 @@ export default function ModelTester() {
     setSending(true);
     try {
       const result = await api.proxyTest(effectiveEnvelope);
+      if (!reportPi.isCurrent()) return;
       setDebugResponse(formatJson(result));
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       setNonConversationResult(result);
@@ -1905,6 +1936,7 @@ export default function ModelTester() {
       reportPi(REQUEST_PI_SUCCESS);
       pushDebug('info', `代理请求成功：${effectiveEnvelope.path}`);
     } catch (requestError: any) {
+      if (!reportPi.isCurrent()) return;
       const message = requestError?.message || '请求失败';
       reportPi({ state: 'error', label: '请求失败', detail: message });
       if (nextMessages) {
@@ -1915,7 +1947,7 @@ export default function ModelTester() {
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       pushDebug('error', `代理请求失败：${message}`);
     } finally {
-      setSending(false);
+      if (reportPi.isCurrent()) setSending(false);
     }
   }, [attachEnvelopeForcedChannel, beginPi, pushDebug, startProxyStream]);
 
@@ -2081,10 +2113,14 @@ export default function ModelTester() {
   }, [dispatchPayload, messages, pendingJobId, pendingPayload, pushDebug, sending]);
 
   const stopGenerating = useCallback(async () => {
-    let hadWork = false;
+    if (!streamAbortRef.current && !pendingJobId && !sending) return;
+    resetPi(REQUEST_PI_STOPPED);
+    setSending(false);
+    setMessages((prev) => applyAssistantStopped(prev));
+    setError('生成已停止。');
+    pushDebug('warn', '生成已被用户停止。');
 
     if (streamAbortRef.current) {
-      hadWork = true;
       streamStopRequestedRef.current = true;
       try {
         streamAbortRef.current.abort();
@@ -2095,7 +2131,6 @@ export default function ModelTester() {
     }
 
     if (pendingJobId) {
-      hadWork = true;
       const jobId = pendingJobId;
       setPendingJobId(null);
       try {
@@ -2105,13 +2140,7 @@ export default function ModelTester() {
       }
     }
 
-    if (!hadWork) return;
-    resetPi(REQUEST_PI_STOPPED);
-    setSending(false);
-    setMessages((prev) => applyAssistantStopped(prev));
-    setError('生成已停止。');
-    pushDebug('warn', '生成已被用户停止。');
-  }, [pendingJobId, pushDebug, resetPi]);
+  }, [pendingJobId, pushDebug, resetPi, sending]);
 
   const clearChat = useCallback(() => {
     resetPi();
@@ -2359,7 +2388,7 @@ export default function ModelTester() {
             onClick={() => { void stopGenerating(); }}
             className="btn btn-ghost"
             style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-            disabled={!pendingJobId && !streamAbortRef.current}
+            disabled={!sending && !pendingJobId && !streamAbortRef.current}
           >
             停止
           </button>
