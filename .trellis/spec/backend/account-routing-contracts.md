@@ -1,0 +1,70 @@
+# 账户与路由维护契约
+
+## 1. 范围与触发条件
+
+修改账户创建、登录、验证、默认令牌维护、上游鉴权错误判断、路由摘要或粘性路由时遵守本契约。桌面后端版本传递和 Codex 默认客户端身份也属于跨层运行时契约。
+
+## 2. 签名
+
+- `POST /api/accounts`、`POST /api/accounts/login`、`POST /api/accounts/verify-token` 接受可选 `proxyUrl: string | null`。
+- `TokenVerifyResult.platformUserId?: number` 表示已认证上游返回的用户 ID。
+- `resolveVerifiedPlatformUserId(reportedPlatformUserId, requestedPlatformUserId, username)` 按已验证值、显式输入、用户名推断的顺序解析身份。
+- `GET /api/routes/summary` 返回 `requestCount: number`，为实际渠道的 `successCount + failCount` 汇总。
+- `buildDesktopServerEnv({ ..., appVersion: string })` 将版本写入 `METAPI_RELEASE_VERSION`。
+- `proxyChannelCoordinator.bindStickyChannel(key, channelId)` 不依赖账户的上游凭据种类。
+
+## 3. 请求、存储和运行契约
+
+账户代理复用 `parseSiteProxyUrlInput` 校验与规范化。空值继承站点/系统代理；非空值通过 `withAccountProxyOverride` 作用于验证、登录、初始 Token 发现与后台初始化，再保存至账户 `extraConfig.proxyUrl`。诊断请求显式使用同一代理。无效代理在发送凭据前返回 400。
+
+新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
+
+已有 ready 令牌的 `enabled` 是本地选择，同步不得用上游开关覆盖。新令牌按上游状态初始化；masked_pending 在取得完整凭据时按现有解析契约恢复。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。
+
+站点无法自动检测时，创建和检测端点返回 400 与 `{ error }`。前端添加成功须收到有效正整数站点 ID；检测过期响应不得覆盖新表单状态。
+
+显式群组的调用次数沿用当前有效来源渠道集合，不能把群组历史快照与来源渠道重复累加。计数是渠道累计尝试次数，包含失败和重试，不等同于独立下游请求数。
+
+粘性绑定按下游 Key、客户端、请求路径、模型和会话隔离，适用于 Session、OAuth 和 API Key 渠道；仍须通过路由资格与健康检查，失败/失效释放绑定。该改动不把 Session 专属并发锁扩展到 API Key。
+
+Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的默认版本和 User-Agent。升级时核对官方稳定 Release，保留显式下游版本；HTTP、重试及多轮请求均必须保留 `store=false`。
+
+桌面主进程使用 `app.getVersion()`，不能从打包后的 Resources 工作目录推断版本。
+
+## 4. 校验与错误矩阵
+
+| 输入或场景 | 结果 |
+| --- | --- |
+| 平台检测失败 | HTTP 400，站点未入库，无成功提示 |
+| 无效 proxyUrl | HTTP 400，未发送上游验证或登录请求 |
+| HTTP 401 模型不支持、计费错误 | 不认定整个账户令牌过期 |
+| HTTP 400 invalid_argument/input token limit | 不认定令牌过期 |
+| 明确 invalid access token 或 token expired | 认定凭据失效，即使外层类型是 invalid_request_error |
+| New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
+| 本地禁用 Key、上游启用 | 同步后保持本地禁用 |
+| 无下游会话 ID | 不建立粘性绑定 |
+
+## 5. 正常、基本与异常案例
+
+- 正常：连接填写代理后，验证与创建共用该代理；验证响应返回 ID 5566，用户名 alice_999 不改变保存结果。
+- 基本：省略 proxyUrl，沿用原有站点代理；新建令牌可以使用默认名称。
+- 异常：请求中的 token limit 与 invalid_argument 不能被单词拼接规则误认成失效凭据。
+- 桌面：Resources 没有 package.json，后端仍显示 Electron 传入的 1.4.0。
+
+## 6. 必需测试
+
+- `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
+- `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
+- `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。
+- `alertRules.test.ts`：已知非鉴权错误反例与明确凭据错误正例。
+- `sites.detection-failure.test.ts`：400、无入库、显式指定平台后成功。
+- `tokens.route-update-rebuild.test.ts`：普通路由与来源群组的调用次数。
+- `proxyChannelCoordinator.test.ts`、`sharedSurface.test.ts`：粘性 TTL、下游隔离、失效释放与正常路由资格检查。
+- `headerUtils.test.ts`、`responses.codex-oauth.test.ts`：默认版本匹配 User-Agent，显式版本保留，第二轮仍为 store=false。
+- `runtime.test.ts`、`updateCenterVersionService.test.ts`：打包工作目录下版本传递。
+
+## 7. 错误与正确方式
+
+错误：`status === 401` 立即永久禁用账户；同步直接写入上游 enabled；每次维护默认令牌写 name=default。
+
+正确：先识别明确凭据和已知非鉴权错误；保留已有本地状态；默认字段只在新建记录时使用。
