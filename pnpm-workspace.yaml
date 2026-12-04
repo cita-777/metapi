@@ -1,4 +1,8 @@
 overrides:
   minimist: '^1.2.8'
   '@electron/rebuild>node-abi': '^4.43.0'
+  'minimatch@>=7.0.0 <11.0.8': '$minimatch'
+  '@esbuild-kit/core-utils>esbuild': '$esbuild'
+  'app-builder-lib>tar': '$tar'
   'mermaid>katex': '^0.18.10'
+  'vitepress>vite': '$vite'

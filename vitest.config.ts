@@ -1,10 +1,29 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  resolve: {
+    mainFields: ['module', 'main'],
+  },
+  environments: {
+    ssr: {
+      resolve: {
+        mainFields: ['module', 'main'],
+      },
+    },
+  },
   test: {
+    // 图表库的 ESM 内部导入省略扩展名，交给 Vite 解析以保持与 Web 构建一致。
+    server: {
+      deps: {
+        inline: ['@visactor/react-vchart', '@visactor/vchart-extension', '@visactor/vchart'],
+      },
+    },
     exclude: [
       ...configDefaults.exclude,
       '.worktrees/**',
+      'dist/**',
+      'release/**',
+      'release-server/**',
     ],
     // Many of our web tests rely on React's test utilities (act, etc.).
     // If NODE_ENV is accidentally set to "production" in the environment,
