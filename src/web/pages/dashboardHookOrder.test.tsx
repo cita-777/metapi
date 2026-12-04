@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { act, create } from 'react-test-renderer';
 import { ToastProvider } from '../components/Toast.js';
 import Dashboard from './Dashboard.js';
@@ -26,7 +26,7 @@ vi.mock('../api.js', () => ({
 }));
 
 describe('Dashboard hook order', () => {
-  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+  let consoleErrorSpy: MockInstance<typeof console.error>;
 
   beforeEach(() => {
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
