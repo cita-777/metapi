@@ -28,10 +28,32 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     return marker;
   });
   const chunks: string[] = [];
+  const separators: string[] = [];
   let chunk = '';
   for (const block of withInlineMarkers.split(/\n\s*\n/)) {
     if (!block.trim()) continue;
-    if (chunk && chunk.length + block.length > limit) { chunks.push(chunk); chunk = ''; }
+    if (chunk && chunk.length + 2 + block.length > limit) { chunks.push(chunk); separators.push('\n\n'); chunk = ''; }
+    if (block.length > limit) {
+      let rest = block;
+      while (rest.length > limit) {
+        const protectedRanges = [...rest.matchAll(/`[^`]*`|!?\[[^\]]*\]\([^)]*\)|<[^>]+>/g)].map(match => [match.index!, match.index! + match[0].length]);
+        const safe = (position: number) => !protectedRanges.some(([start, end]) => start < position && position < end);
+        let cut = limit;
+        const boundaries = [...rest.slice(0, limit).matchAll(/\n|[。！？；.!?;]\s*|\s+/g)].map(match => match.index! + match[0].length);
+        const boundary = boundaries.reverse().find(position => position > limit / 2 && safe(position));
+        if (boundary) cut = boundary;
+        else while (cut > 0 && !safe(cut)) cut -= 1;
+        if (!cut) throw new Error('A protected Markdown span exceeds the translation section limit');
+        // Preserve original whitespace so splitting does not create extra paragraphs or list items.
+        const part = rest.slice(0, cut);
+        const separator = part.match(/\s*$/)![0];
+        chunks.push(part.slice(0, part.length - separator.length));
+        separators.push(separator);
+        rest = rest.slice(cut);
+      }
+      chunk = rest;
+      continue;
+    }
     chunk += (chunk ? '\n\n' : '') + block;
   }
   if (chunk) chunks.push(chunk);
@@ -44,11 +66,11 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     }
     return result;
   };
-  return { chunks, restore };
+  return { chunks, separators, restore };
 }
 
 export async function translateMarkdown(md: MarkdownRenderer, source: string, translate: Translate, existing = ''): Promise<string> {
-  const { chunks, restore } = prepareMarkdown(md, source);
+  const { chunks, separators, restore } = prepareMarkdown(md, source);
   const previous = existing ? prepareMarkdown(md, existing) : undefined;
   const translated: string[] = [];
   const translateChunk = async (chunk: string, index: number): Promise<string> => {
@@ -72,5 +94,5 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
     translated.push(...await Promise.all(chunks.slice(index, index + 2).map((chunk, offset) => translateChunk(chunk, index + offset))));
   }
   // Validate globally so duplicate headings keep their original, unique anchor IDs.
-  return validateMarkdown(md, source, translated.join('\n\n') + '\n');
+  return validateMarkdown(md, source, translated.map((text, index) => text + (separators[index] || '')).join('') + '\n');
 }

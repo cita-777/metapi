@@ -69,6 +69,15 @@ describe('Translation output contracts', () => {
     expect(translate.mock.calls[0][0]).not.toContain('我的 New API');
     expect(translate.mock.calls[0][0]).not.toContain('echo');
   });
+  it('bounds a long paragraph without introducing extra paragraphs', async () => {
+    const source = '# 说明\n\n' + '这是一段很长的操作说明。'.repeat(1000);
+    const { chunks, separators, restore } = prepareMarkdown(md, source);
+    expect(chunks.every(chunk => chunk.length <= 3500)).toBe(true);
+    const restored = chunks.map((chunk, index) => restore(chunk, chunk) + (separators[index] || '')).join('');
+    expect(md.render(restored)).toBe(md.render(source));
+    const output = await translateMarkdown(md, source, async chunk => chunk.replaceAll('这是一段很长的操作说明。', 'These are long instructions.').replace('说明', 'Instructions'));
+    expect(md.parse(output, {}).filter(token => token.type === 'paragraph_open')).toHaveLength(1);
+  });
   it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
     const section = '这里是说明。'.repeat(600);
     const source = '# 开始\n\n' + section + '\n\n## 重复\n\n一。\n\n## 重复\n\n二。';
