@@ -86,6 +86,7 @@ describe('ModelTester request ownership', () => {
       if (action === 'stop') await composer().props.onStop();
       else if (action === 'clear') clear();
     });
+    if (action === 'stop') expect(composer().props.conversationFiles[0].status).toBe('pending');
     await act(async () => { upload.resolve({ id: 'file_metapi_123' }); });
     if (action === 'continue') {
       expect(apiMock.startProxyTestJob).toHaveBeenCalledOnce();
@@ -93,6 +94,7 @@ describe('ModelTester request ownership', () => {
     } else {
       expect(apiMock.startProxyTestJob).not.toHaveBeenCalled();
       expect(state()).toBe('idle');
+      if (action === 'stop') expect(composer().props.conversationFiles[0].status).toBe('pending');
     }
   });
 

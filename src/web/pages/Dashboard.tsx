@@ -233,6 +233,7 @@ export default function Dashboard({
   const [error, setError] = useState<string | null>(null);
   const [snapshotReadError, setSnapshotReadError] = useState(false);
   const snapshotRequestSequence = useRef(0);
+  const foregroundRequestSequence = useRef(0);
   const mounted = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
@@ -260,6 +261,7 @@ export default function Dashboard({
   const load = useCallback(
     async (silent = false) => {
       const requestSequence = ++snapshotRequestSequence.current;
+      const foregroundSequence = ++foregroundRequestSequence.current;
       if (!silent) setLoading(true);
       else setRefreshing(true);
       setError(null);
@@ -278,7 +280,7 @@ export default function Dashboard({
         setSnapshotReadError(true);
         if (silent) toast.error(message);
       } finally {
-        if (mounted.current) {
+        if (mounted.current && foregroundSequence === foregroundRequestSequence.current) {
           setLoading(false);
           setRefreshing(false);
         }
