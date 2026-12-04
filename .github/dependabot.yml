@@ -34,74 +34,14 @@ updates:
         update-types:
           - "version-update:semver-major"
     groups:
-      drizzle-risk:
-        patterns:
-          - "drizzle-orm"
-          - "drizzle-kit"
-        update-types:
-          - minor
-          - patch
-      build-tooling:
-        patterns:
-          - "vite"
-          - "@vitejs/plugin-react"
-          - "vitest"
-          - "tsx"
-          - "typescript"
-        update-types:
-          - minor
-          - patch
-      routing:
-        patterns:
-          - "react-router-dom"
-        update-types:
-          - minor
-          - patch
-      runtime-http:
-        patterns:
-          - "undici"
-        update-types:
-          - minor
-          - patch
-      node-runtime-sensitive:
-        patterns:
-          - "cross-env"
-        update-types:
-          - minor
-          - patch
-      minor-and-patch:
+      npm-security:
+        applies-to: security-updates
         patterns:
           - "*"
-        exclude-patterns:
-          - "drizzle-orm"
-          - "drizzle-kit"
-          - "vite"
-          - "@vitejs/plugin-react"
-          - "vitest"
-          - "tsx"
-          - "typescript"
-          - "react-router-dom"
-          - "undici"
-          - "cross-env"
-        update-types:
-          - minor
-          - patch
-      dev-dependencies:
-        dependency-type: development
+      npm-updates:
+        applies-to: version-updates
         patterns:
           - "*"
-        update-types:
-          - minor
-          - patch
-        exclude-patterns:
-          - "drizzle-kit"
-          - "vite"
-          - "@vitejs/plugin-react"
-          - "vitest"
-          - "tsx"
-          - "typescript"
-          - "react-router-dom"
-          - "cross-env"
 
   - package-ecosystem: github-actions
     directory: /
