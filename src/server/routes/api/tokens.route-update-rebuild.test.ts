@@ -206,6 +206,8 @@ describe('PUT /api/routes/:id route rebuild', () => {
         sourceModel: 'claude-opus-4-5',
         priority: 0,
         weight: 10,
+        successCount: 12,
+        failCount: 3,
         enabled: true,
         manualOverride: false,
       },
@@ -216,6 +218,8 @@ describe('PUT /api/routes/:id route rebuild', () => {
         sourceModel: 'claude-sonnet-4-5',
         priority: 1,
         weight: 8,
+        successCount: 7,
+        failCount: 2,
         enabled: true,
         manualOverride: false,
       },
@@ -257,8 +261,11 @@ describe('PUT /api/routes/:id route rebuild', () => {
       sourceRouteIds: [exactRouteA.id, exactRouteB.id],
       channelCount: 2,
       enabledChannelCount: 2,
+      requestCount: 24,
       siteNames: expect.arrayContaining([sourceA.site.name, sourceB.site.name]),
     }));
+    expect(summaryResponse.json()).toContainEqual(expect.objectContaining({ id: exactRouteA.id, requestCount: 15 }));
+    expect(summaryResponse.json()).toContainEqual(expect.objectContaining({ id: exactRouteB.id, requestCount: 9 }));
 
     const channelsResponse = await app.inject({
       method: 'GET',

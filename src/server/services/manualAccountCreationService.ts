@@ -4,13 +4,14 @@ import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
 import { getAdapter } from './platforms/index.js';
 import {
-  guessPlatformUserIdFromUsername,
+  resolveVerifiedPlatformUserId,
   mergeAccountExtraConfig,
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
+import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 
 const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
@@ -151,14 +152,20 @@ function buildQueuedAccountInitializationMessage(
   return '已添加为 API Key 账号，后台正在同步模型和路由信息。';
 }
 
-export async function createManualAccount({
+export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
+  const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
+  if (!parsedProxy.valid) throw new Error('Invalid proxyUrl');
+  return withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
+}
+
+async function createManualAccountWithProxy({
   body,
   site,
   adapter,
   credentialMode,
   rawAccessToken,
   usernameOverride,
-}: CreateManualAccountParams): Promise<CreateManualAccountResult> {
+}: CreateManualAccountParams, proxyUrl: string | null): Promise<CreateManualAccountResult> {
   let username = typeof usernameOverride === 'string'
     ? usernameOverride.trim()
     : (body.username || '').trim();
@@ -166,6 +173,7 @@ export async function createManualAccount({
   let apiToken = (body.apiToken || '').trim();
   let tokenType: 'session' | 'apikey' | 'unknown' = 'unknown';
   let verifiedModels: string[] = [];
+  let verifiedPlatformUserId: number | undefined;
 
   if (credentialMode === 'apikey') {
     if (body.skipModelFetch === true) {
@@ -199,6 +207,7 @@ export async function createManualAccount({
       buildAccountVerifyTimeoutMessage(),
     );
     tokenType = verifyResult.tokenType;
+    verifiedPlatformUserId = verifyResult.platformUserId;
     if (tokenType === 'unknown') {
       const error = new Error('Token 验证失败，请先点击“验证 Token”，验证成功后再绑定账号');
       (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
@@ -221,10 +230,9 @@ export async function createManualAccount({
     }
   }
 
-  const resolvedPlatformUserId =
-    body.platformUserId || guessPlatformUserIdFromUsername(username) || undefined;
+  const resolvedPlatformUserId = resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
   const resolvedCredentialMode: AccountCredentialMode = tokenType === 'apikey' ? 'apikey' : 'session';
-  const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode };
+  const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode, proxyUrl: proxyUrl ?? undefined };
   if (resolvedPlatformUserId) {
     extraConfigPatch.platformUserId = resolvedPlatformUserId;
   }
@@ -272,7 +280,7 @@ export async function createManualAccount({
         successMessage: () => `${taskTitle}已完成`,
         failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || 'unknown error'}`,
       },
-      async () => initializeAccountInBackground({
+      async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
         accountId: result.id,
         site,
         adapter,
@@ -281,7 +289,7 @@ export async function createManualAccount({
         apiToken,
         platformUserId: resolvedPlatformUserId,
         skipModelFetch: body.skipModelFetch,
-      }),
+      })),
     );
     queuedTaskId = task.id;
     queuedMessage = buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);

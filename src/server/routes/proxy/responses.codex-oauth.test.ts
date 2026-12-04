@@ -292,7 +292,7 @@ describe('responses proxy codex oauth refresh', () => {
     expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
     expect(secondOptions.headers.Originator || secondOptions.headers.originator).toBe('codex_cli_rs');
     expect(secondOptions.headers['Chatgpt-Account-Id'] || secondOptions.headers['chatgpt-account-id']).toBe('chatgpt-account-123');
-    expect(secondOptions.headers.Version || secondOptions.headers.version).toBe('0.101.0');
+    expect(secondOptions.headers.Version || secondOptions.headers.version).toBe('0.174.0');
     expect(String(secondOptions.headers.Session_id || secondOptions.headers.session_id || '')).toMatch(/^[0-9a-f-]{36}$/i);
     expect(secondOptions.headers.Conversation_id || secondOptions.headers.conversation_id).toBeUndefined();
     expect(secondOptions.headers['User-Agent'] || secondOptions.headers['user-agent']).toBe('CodexClient/1.0');
@@ -649,6 +649,7 @@ describe('responses proxy codex oauth refresh', () => {
       payload: {
         model: 'gpt-5.2-codex',
         input: 'start codex tool flow',
+        store: true,
       },
     });
     expect(firstResponse.statusCode).toBe(200);
@@ -659,6 +660,7 @@ describe('responses proxy codex oauth refresh', () => {
       headers,
       payload: {
         model: 'gpt-5.2-codex',
+        store: true,
         input: [
           {
             id: 'tool_out_1',
@@ -676,6 +678,8 @@ describe('responses proxy codex oauth refresh', () => {
     const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
     const secondBody = JSON.parse(secondOptions.body);
     expect(secondBody.previous_response_id).toBe('resp_codex_prev_1');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).store).toBe(false);
+    expect(secondBody.store).toBe(false);
     expect(secondBody.input).toEqual([
       {
         id: 'tool_out_1',

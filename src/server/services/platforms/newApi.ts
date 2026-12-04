@@ -974,7 +974,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const balance = this.parseBalance(directRes.data);
         let apiToken: string | null = null;
         try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-        return { tokenType: 'session', userInfo, balance, apiToken };
+        return { tokenType: 'session', platformUserId: this.extractLoginUserId(directRes), userInfo, balance, apiToken };
       }
 
       if (directRes?.message?.includes('New-Api-User')) {
@@ -988,7 +988,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             const balance = this.parseBalance(res.data);
             let apiToken: string | null = null;
             try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-            return { tokenType: 'session', userInfo, balance, apiToken };
+            return { tokenType: 'session', platformUserId: this.extractLoginUserId(res), userInfo, balance, apiToken };
           }
           if (
             platformUserId &&
@@ -1008,7 +1008,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const balance = this.parseBalance(cookieRes.data);
       let apiToken: string | null = null;
       try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-      return { tokenType: 'session', userInfo, balance, apiToken };
+      return { tokenType: 'session', platformUserId: this.extractLoginUserId(cookieRes), userInfo, balance, apiToken };
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, platformUserId);
@@ -1019,7 +1019,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const balance = this.parseBalance(cookieRetry.data);
         let apiToken: string | null = null;
         try { apiToken = await this.getApiTokenWithUser(baseUrl, token, cookieUserId); } catch {}
-        return { tokenType: 'session', userInfo, balance, apiToken };
+        return { tokenType: 'session', platformUserId: this.extractLoginUserId(cookieRetry), userInfo, balance, apiToken };
       }
     }
 

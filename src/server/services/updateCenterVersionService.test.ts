@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildDesktopServerEnv } from '../../desktop/runtime.js';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 
@@ -19,10 +20,27 @@ import {
   selectLatestGitHubRelease,
   fetchLatestGitHubRelease,
   fetchGitHubRelease,
+  getCurrentRuntimeVersion,
 } from './updateCenterVersionService.js';
 
 describe('updateCenterVersionService', () => {
   beforeEach(() => fetchMock.mockReset());
+
+  it('uses the desktop application version even when the packaged cwd has no package.json', () => {
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue('/missing/Metapi.app/Contents/Resources');
+    const env = buildDesktopServerEnv({
+      inheritedEnv: { METAPI_RELEASE_VERSION: '0.0.0' },
+      userDataDir: '/tmp/metapi-version-data', logsDir: '/tmp/metapi-version-logs',
+      port: 4000, appVersion: '1.4.0',
+    });
+    vi.stubEnv('METAPI_RELEASE_VERSION', env.METAPI_RELEASE_VERSION);
+    try {
+      expect(getCurrentRuntimeVersion()).toBe('1.4.0');
+    } finally {
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('normalizes and compares stable semantic versions numerically', () => {
     const first = parseStableSemVer('v1.2.3');

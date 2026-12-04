@@ -95,6 +95,8 @@ describe('Settings factory reset', () => {
       theme: 'dark',
       user_profile: JSON.stringify({ name: '管理员', avatarSeed: 'seed', avatarStyle: 'bottts' }),
       metapi_first_use_docs_reminder_seen_v1: '1',
+      'metapi:sites:enabled-only': 'true',
+      'metapi:accounts:enabled-only': 'true',
     });
 
     Object.defineProperty(globalThis, 'localStorage', {

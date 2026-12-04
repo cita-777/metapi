@@ -186,6 +186,8 @@ runtime 目录不可写、未标记为持久化、平台不是 Linux 或架构�
 | 变量名 | 说明 | 默认值 |
 |--------|------|--------|
 | `TOKEN_ROUTER_CACHE_TTL_MS` | Token 路由缓存 TTL（毫秒） | `1500` |
+| `PROXY_STICKY_SESSION_ENABLED` | 同一下游会话优先复用已成功使用的渠道 | `true` |
+| `PROXY_STICKY_SESSION_TTL_MS` | 会话粘性有效期（毫秒） | `1800000` |
 | `PROXY_LOG_RETENTION_DAYS` | 代理日志保留天数 | `30` |
 | `PROXY_LOG_RETENTION_PRUNE_INTERVAL_MINUTES` | 代理日志清理任务执行间隔（分钟） | `30` |
 | `MODEL_AVAILABILITY_PROBE_INTERVAL_MS` | 批量测活间隔（毫秒） | `1800000` |
@@ -196,6 +198,8 @@ runtime 目录不可写、未标记为持久化、平台不是 Linux 或架构�
 
 - **批量测活开关本身**已经在 UI 里有了
 - 这里只剩下间隔、超时、并发这些更高级的细项还没有 UI
+
+会话粘性适用于 Session、OAuth 和 API Key 上游连接，需要下游请求携带可识别的会话 ID。同一模型、请求路径和下游密钥的会话会优先复用渠道；渠道失效或不再符合路由条件时会重新选择。普通 API Key 连接不会因此启用 Session 专属的并发队列。若希望每次请求重新参与路由选择，可将 `PROXY_STICKY_SESSION_ENABLED` 设为 `false` 后重启。
 
 ---
 

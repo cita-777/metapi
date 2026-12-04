@@ -187,6 +187,19 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(latest?.status).toBe('active');
   });
 
+  it('persists the verified upstream user id instead of stale stored or guessed ids', async () => {
+    verifyTokenMock.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 5566, userInfo: { username: 'alice_999' } });
+    const site = await db.insert(schema.sites).values({ name: 'Identity Site', url: 'https://identity.example.com', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice_999', accessToken: 'old', status: 'expired',
+      extraConfig: JSON.stringify({ platformUserId: 123 }),
+    }).returning().get();
+    const response = await app.inject({ method: 'POST', url: `/api/accounts/${account.id}/rebind-session`, payload: { accessToken: 'new' } });
+    expect(response.statusCode).toBe(200);
+    const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(JSON.parse(stored.extraConfig).platformUserId).toBe(5566);
+  });
+
   it('stores managed sub2api refresh token fields when provided during rebind', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',

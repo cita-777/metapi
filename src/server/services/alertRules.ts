@@ -24,24 +24,35 @@ export function isTokenExpiredError(input: { status?: number; message?: string |
   const rawMessage = input.message || '';
   const text = (input.message || '').toLowerCase();
   if (isEndpointDispatchDeniedMessage(rawMessage)) return false;
-  if (input.status === 401 || containsHttpStatus(rawMessage, 401)) return true;
-  if (!text) return false;
 
   // NewAPI-like sites may return this when session context is missing for an action,
   // which does not always mean the account token is expired.
-  if (text.includes('未登录且未提供 access token')) return false;
+  if (text.includes('未登录且未提供 access token') || text.includes('not logged in and no access token provided')) return false;
+  if (text.includes('new-api-user') && /(?:不匹配|无效|missing|mismatch|invalid)/.test(text)) return false;
 
-  const tokenPhrase = text.includes('token') || text.includes('令牌') || text.includes('访问令牌');
-  const hasInvalid = text.includes('invalid') || text.includes('无效');
-  const hasExpired = text.includes('expired') || text.includes('过期');
+  // 明确的凭据失效优先于上游复用的 invalid_request_error 等通用错误类型。
+  const credential = '(?:(?:access|refresh|auth|session|bearer)\\s+)?token(?!\\s+(?:count|limit|length|budget)\\b)|api[ _-]?key|jwt';
+  if (
+    /\b(?:invalid_api_key|incorrect_api_key|invalid_token|token_expired|expired_token)\b/.test(text)
+    || /\bincorrect\s+api[ _-]?key(?:\s+provided)?\b/.test(text)
+    || new RegExp(`\\b(?:invalid|expired|revoked)\\s+(?:${credential})\\b`, 'i').test(text)
+    || new RegExp(`\\b(?:${credential})\\s+(?:(?:is|has(?:\\s+been)?)\\s+)?(?:invalid|expired|revoked)\\b`, 'i').test(text)
+    || /(?:token|令牌|密钥)\s*(?:已|已经)?(?:无效|过期|失效)/i.test(text)
+    || /(?:无效|过期|失效)的?\s*(?:访问令牌|令牌|密钥)/.test(text)
+  ) return true;
 
-  return (
-    text.includes('jwt expired') ||
-    text.includes('token expired') ||
-    (tokenPhrase && (hasInvalid || hasExpired)) ||
-    /invalid\s+access\s+token/.test(text) ||
-    /access\s+token\s+is\s+invalid/.test(text)
-  );
+  // 部分上游把参数、模型或计费错误也返回为 401，不能据此使整个账户过期。
+  if (
+    /\b(?:invalid_argument|invalid_request_error|context_length_exceeded)\b/.test(text)
+    || /\b(?:input|output|total|maximum|context)[ _-]+(?:tokens?|length)\b/.test(text)
+    || /\bmodel\b[^\n]{0,160}\b(?:not supported|not found|does not exist)\b/.test(text)
+    || text.includes('not supported for format')
+    || /\b(?:billing|payment|insufficient_quota|quota_exceeded)\b/.test(text)
+    || /(?:余额不足|额度不足|模型不支持|不支持的模型|上下文.{0,12}(?:超出|超过))/.test(text)
+  ) return false;
+
+  if (input.status === 401 || containsHttpStatus(rawMessage, 401) || /\bauthentication_error\b/.test(text)) return true;
+  return false;
 }
 
 export function appendSessionTokenRebindHint(message?: string | null): string {

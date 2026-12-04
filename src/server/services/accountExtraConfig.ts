@@ -359,6 +359,16 @@ export function resolvePlatformUserIdFromLogin(
   return normalizeUserId(reportedPlatformUserId) || guessPlatformUserIdFromUsername(username);
 }
 
+export function resolveVerifiedPlatformUserId(
+  reportedPlatformUserId: number | undefined,
+  requestedPlatformUserId: number | undefined,
+  username?: string | null,
+): number | undefined {
+  return normalizeUserId(reportedPlatformUserId)
+    || normalizeUserId(requestedPlatformUserId)
+    || guessPlatformUserIdFromUsername(username);
+}
+
 export function mergeAccountExtraConfig(
   extraConfig: ExtraConfigInput,
   patch: Record<string, unknown>,

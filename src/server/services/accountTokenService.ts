@@ -224,8 +224,8 @@ export async function ensureDefaultTokenForAccount(
   } else {
     await db.update(schema.accountTokens)
       .set({
-        name: options?.name ? normalizeTokenName(options.name) : target.name,
-        tokenGroup,
+        // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
+        tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: options?.source || target.source || 'manual',
         enabled: options?.enabled ?? target.enabled,
@@ -321,13 +321,14 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
     ));
     if (byToken) {
+      const nextEnabled = byToken.enabled ?? enabled;
       await db.update(schema.accountTokens)
         .set({
           name: tokenName,
           tokenGroup,
           valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
           source: 'sync',
-          enabled,
+          enabled: nextEnabled,
           updatedAt: now,
         })
         .where(eq(schema.accountTokens.id, byToken.id))
@@ -335,7 +336,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       byToken.name = tokenName;
       byToken.tokenGroup = tokenGroup;
       byToken.valueStatus = ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      byToken.enabled = enabled;
+      byToken.enabled = nextEnabled;
       byToken.source = 'sync';
       byToken.updatedAt = now;
       updated++;
@@ -354,6 +355,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       ? matchingReadyByMaskedValue[0]
       : null;
     if (readyMaskedMatch) {
+      const nextEnabled = readyMaskedMatch.enabled ?? enabled;
       const staleMaskedPlaceholders = existing.filter((row) => (
         row.id !== readyMaskedMatch.id
         && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
@@ -368,7 +370,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
           tokenGroup,
           valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
           source: 'sync',
-          enabled,
+          enabled: nextEnabled,
           updatedAt: now,
         })
         .where(eq(schema.accountTokens.id, readyMaskedMatch.id))
@@ -376,7 +378,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       readyMaskedMatch.name = tokenName;
       readyMaskedMatch.tokenGroup = tokenGroup;
       readyMaskedMatch.valueStatus = ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      readyMaskedMatch.enabled = enabled;
+      readyMaskedMatch.enabled = nextEnabled;
       readyMaskedMatch.source = 'sync';
       readyMaskedMatch.updatedAt = now;
 

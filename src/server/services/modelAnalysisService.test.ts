@@ -1,10 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { buildModelAnalysis } from './modelAnalysisService.js';
+import { buildModelAnalysis, buildModelAnalysisFromDailyUsage } from './modelAnalysisService.js';
 import { formatLocalDate } from './localTimeService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 describe('buildModelAnalysis', () => {
+  it('keeps every model in the paginated ranking while limiting chart series', () => {
+    const now = new Date('2026-02-24T12:00:00Z');
+    const logs = Array.from({ length: 12 }, (_, i) => ({
+      createdAt: now.toISOString(), modelActual: `model-${i}`, modelRequested: null,
+      status: 'success', latencyMs: 10, totalTokens: (i + 1) * 100, estimatedCost: 0.1,
+    }));
+    const daily = logs.map((log) => ({
+      localDay: formatLocalDate(now), model: log.modelActual,
+      totalCalls: 1, successCalls: 1, totalLatencyMs: 10, totalTokens: log.totalTokens, totalSpend: 0.1,
+    }));
+    const results = [
+      buildModelAnalysis(logs, { now, days: 1 }),
+      buildModelAnalysisFromDailyUsage(daily, { now, days: 1 }),
+    ];
+    for (const result of results) {
+      expect(result.callRanking).toHaveLength(12);
+      expect(result.callRanking.find((row) => row.model === 'model-11')?.tokens).toBe(1200);
+      expect(result.callRanking.reduce((sum, row) => sum + row.tokens, 0)).toBe(result.totals.tokens);
+      expect(result.spendDistribution).toHaveLength(10);
+      expect(result.callsDistribution).toHaveLength(10);
+    }
+  });
+
   it('aggregates spend/calls data in a rolling day window', () => {
     const logs = [
       {

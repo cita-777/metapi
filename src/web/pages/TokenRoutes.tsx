@@ -798,8 +798,8 @@ export default function TokenRoutes() {
 
   const sortedRoutes = useMemo(() => (
     [...listVisibleRoutes].sort((a, b) => {
-      if (sortBy === 'channelCount') {
-        const countCmp = a.channelCount - b.channelCount;
+      if (sortBy === 'channelCount' || sortBy === 'requestCount') {
+        const countCmp = (a[sortBy] || 0) - (b[sortBy] || 0);
         if (countCmp !== 0) return sortDir === 'asc' ? countCmp : -countCmp;
       }
 
@@ -1545,6 +1545,7 @@ export default function TokenRoutes() {
               options={[
                 { value: 'modelPattern', label: tr('模型名称') },
                 { value: 'channelCount', label: tr('通道数量') },
+                { value: 'requestCount', label: tr('使用次数') },
               ]}
               placeholder={tr('排序字段')}
             />
