@@ -114,7 +114,7 @@
     "esbuild": "^0.25.0",
     "js-yaml": "^4.3.2",
     "jsdom": "^29.1.1",
-    "mermaid": "^11.15.0",
+    "mermaid": "^12.4.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.15.0",
