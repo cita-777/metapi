@@ -85,6 +85,7 @@ Do not infer success from `sending=false` or historical messages, replace the ap
 
 ## Bilingual website and translation pipeline
 
+- 官网与管理端首次访问均默认 English。管理端只读取已保存且有效的 `app_language`（`en` / `zh`）作为用户偏好，缺失或无效时回退英文，不再跟随浏览器语言；手动切换后继续保存偏好。管理端静态 HTML 的 `lang` 为 `en`，挂载后由 `I18nProvider` 与实际选择同步。
 - English is the default homepage (`docs/index.md`); Chinese lives at `/zh/`. All homepage, architecture, FAQ, status-demo and error labels are keyed in `theme/locales/en.json` and `zh-CN.json`, with equal key sets. A shared template selects the locale; strings never contain rendered HTML.
 - Canonical Chinese documents stay in `docs/`. `docs:prepare` materializes ignored `docs/zh/` files before dev/build so VitePress 1.6 can index them. Do not use virtual dynamic routes for searchable docs: that version reads physical files when building the local search index. Re-run preparation after editing source docs during development.
 - `docs/en/` 的英文文档发布到根路径，未翻译的旧路径保留查询参数和锚点并跳转中文。英文源文件保留原始链接，由 Markdown 构建阶段按实际译文集合选择目标，避免翻译顺序影响链接。页面路由重写后用 `env.realPath` 确定源语言，本地搜索使用 `env.relativePath`。已有英文页面保留原始标题锚点，即使片段包含中文也优先链接英文。
