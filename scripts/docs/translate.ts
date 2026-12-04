@@ -4,8 +4,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createMarkdownRenderer } from 'vitepress';
-import { docsRoot, localizedDocument, sourceDocuments } from '../../docs/.vitepress/docsCatalog.js';
-import { contentHash, parseMessages, translateText, validateMarkdown, validateMessages } from './translation.js';
+import { docsRoot, sourceDocuments } from '../../docs/.vitepress/docsCatalog.js';
+import { contentHash, messagesToTranslate, parseMessages, translateText, validateMessages } from './translation.js';
+import { translateMarkdown } from './markdownTranslation.js';
 
 type Entry = { sourceHash: string; targetHash: string; messages?: Record<string, string> };
 type Manifest = Record<string, Entry>;
@@ -78,7 +79,7 @@ async function run() {
     requireConfig();
     let translated: string;
     if (messages) {
-      const changed = Object.fromEntries(Object.entries(messages).filter(([key, text]) => values.mode === 'all' || entry?.messages?.[key] !== text));
+      const changed = messagesToTranslate(messages, entry?.messages, Boolean(previous), values.mode === 'all');
       const delta = Object.keys(changed).length ? parseMessages(await translateText(config, JSON.stringify(changed))) : {};
       validateMessages(changed, delta);
       const merged = { ...(previous ? JSON.parse(previous) : {}), ...delta };
@@ -86,8 +87,8 @@ async function run() {
       validateMessages(messages, result);
       translated = JSON.stringify(result, null, 2) + '\n';
     } else {
-      const result = await translateText(config, content, previous);
-      translated = localizedDocument(validateMarkdown(md, content, result), source.slice('docs/'.length), 'en');
+      const result = await translateMarkdown(md, content, (source, existing) => translateText(config, source, existing), previous);
+      translated = result;
     }
     await write(target, translated);
     manifest[source] = { sourceHash: contentHash(content), targetHash: contentHash(translated), ...(messages && { messages }) };

@@ -25,7 +25,8 @@ describe('Website localization', () => {
     expect(resolveDocLink('/getting-started', 'en', ['/getting-started'])).toBe('/getting-started');
     expect(resolveDocLink('/getting-started', 'en', [])).toBe('/zh/getting-started');
     expect(resolveDocLink('/getting-started', 'zh', ['/getting-started'])).toBe('/zh/getting-started');
-    expect(resolveDocLink('/deployment#应用内一键升级', 'en', ['/deployment'])).toBe('/zh/deployment#应用内一键升级');
+    expect(resolveDocLink('/deployment#应用内一键升级', 'en', ['/deployment'])).toBe('/deployment#应用内一键升级');
+    expect(resolveDocLink('/deployment#应用内一键升级', 'en', [])).toBe('/zh/deployment#应用内一键升级');
   });
   it('publishes original docs under Chinese routes without collecting local plans or translations', () => {
     directory = mkdtempSync(join(tmpdir(), 'metapi-docs-locale-'));
@@ -34,5 +35,10 @@ describe('Website localization', () => {
     expect(sourceDocuments(directory)).toEqual(['community/guide.md', 'faq.md']);
     const source = '[FAQ](../faq.md#问题)\n![Preview](../screenshots/dashboard.png)\n```md\n[Keep](../faq.md)\n```';
     expect(localizedDocument(source, 'community/guide.md', 'zh', directory)).toBe('[FAQ](/zh/faq#问题)\n![Preview](/screenshots/dashboard.png)\n```md\n[Keep](../faq.md)\n```');
+    expect(localizedDocument('[FAQ](../faq.md#问题)', 'community/guide.md', 'en', directory)).toBe('[FAQ](/faq#问题)');
+    rmSync(join(directory, 'en/faq.md'));
+    expect(localizedDocument('[FAQ](../faq.md#问题)', 'community/guide.md', 'en', directory)).toBe('[FAQ](/zh/faq#问题)');
+    writeFileSync(join(directory, 'en/faq.md'), '# FAQ {#问题}');
+    expect(localizedDocument('[FAQ](../faq.md#问题)', 'community/guide.md', 'en', directory)).toBe('[FAQ](/faq#问题)');
   });
 });

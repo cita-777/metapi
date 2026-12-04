@@ -1,10 +1,10 @@
 import { existsSync, globSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
-import { sourceDocuments, englishDocuments } from './docsCatalog';
+import { sourceDocuments, englishDocuments, localizedDocument } from './docsCatalog';
 import { localeTheme, chineseSearch } from './locales';
 import english from './theme/locales/en.json';
 import chinese from './theme/locales/zh-CN.json';
@@ -82,6 +82,15 @@ export default withMermaid(
     markdown: {
       codeCopyButtonTitle: 'Copy code',
       config(md) {
+        // Resolve English links against the finished batch, not translation order.
+        md.core.ruler.before('block', 'metapi-english-links', (state) => {
+          const source = typeof state.env.realPath === 'string'
+            ? relative(resolve(repoRoot, 'docs'), state.env.realPath).replaceAll('\\', '/')
+            : state.env.relativePath;
+          if (typeof source === 'string' && source.startsWith('en/')) {
+            state.src = localizedDocument(state.src, source.slice(3), 'en');
+          }
+        });
         // VitePress 1.6 uses one renderer; resolve page language from its render context.
         const fence = md.renderer.rules.fence!;
         md.renderer.rules.fence = (...args) => {

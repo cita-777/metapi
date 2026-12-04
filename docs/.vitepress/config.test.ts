@@ -55,6 +55,15 @@ const getExpectedEntry = (hoistedRelativePath: string, pnpmPattern: string) => {
 };
 
 describe('docs vitepress config', () => {
+  it('resolves English links after VitePress rewrites the page route', async () => {
+    const md = await createMarkdownRenderer(repoRoot, config.markdown);
+    const html = md.render('[Deploy](./deployment.md#应用内一键升级)\n\n![Preview](./screenshots/dashboard.png)', {
+      relativePath: 'deployment.md', realPath: resolve(repoRoot, 'docs/en/deployment.md'),
+    });
+    expect(html).toContain('href="/deployment.html#');
+    expect(html).not.toContain('/zh/deployment');
+    expect(html).toContain('src="/screenshots/dashboard.png"');
+  });
   it('translates default alert titles while preserving authored titles', async () => {
     const md = await createMarkdownRenderer(repoRoot, config.markdown);
     const html = md.render('> [!NOTE]\n> 正文\n\n> [!TIP] 自定义提示\n> 正文', { relativePath: 'zh/faq.md' });

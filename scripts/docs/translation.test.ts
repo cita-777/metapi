@@ -1,10 +1,17 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createMarkdownRenderer, type MarkdownRenderer } from 'vitepress';
-import { translateText, validateMarkdown, validateMessages } from './translation.js';
+import { messagesToTranslate, translateText, validateMarkdown, validateMessages } from './translation.js';
+import { prepareMarkdown, translateMarkdown } from './markdownTranslation.js';
 
 let md: MarkdownRenderer;
 beforeAll(async () => { md = await createMarkdownRenderer(process.cwd()); });
 describe('Translation output contracts', () => {
+  it('recreates a missing target even when source message hashes are unchanged', () => {
+    const source = { title: '开始', hint: '你好' };
+    expect(messagesToTranslate(source, source, false)).toEqual(source);
+    expect(messagesToTranslate(source, source, true)).toEqual({});
+    expect(messagesToTranslate({ ...source, hint: '欢迎' }, source, true)).toEqual({ hint: '欢迎' });
+  });
   it('requires the same keys, nonempty translations and no untranslated prose', () => {
     const source = { title: '开始', hint: '你好' };
     expect(() => validateMessages(source, { title: 'Start', hint: 'Hello' })).not.toThrow();
@@ -25,6 +32,46 @@ describe('Translation output contracts', () => {
     for (const target of ['# Hello\n<script>alert(1)</script>', '# Hello\n{{danger()}}', '---\nlayout: evil\n---\n# Hello', '# 未翻译']) {
       expect(() => validateMarkdown(md, '# 你好', target)).toThrow();
     }
+  });
+  it('allows English inline order but rejects edits, duplicates and moves across paragraphs', () => {
+    const source = '在 `config.ts` 中修改 `nav` 和 [说明](./guide.md)。\n\n使用 `npm run build`。';
+    const target = 'Update `nav` and the [guide](./guide.md) in `config.ts`.\n\nUse `npm run build`.';
+    expect(() => validateMarkdown(md, source, target)).not.toThrow();
+    expect(() => validateMarkdown(md, source, target.replace('`nav`', '`other`'))).toThrow('code');
+    expect(() => validateMarkdown(md, source, target.replace('`nav`', '`nav` `nav`'))).toThrow('code');
+    expect(() => validateMarkdown(md, source, target.replace('`config.ts`', '`npm run build`').replace('Use `npm run build`', 'Use `config.ts`'))).toThrow('code');
+  });
+  it('validates alert titles, Markdown attributes, list steps and table rows', () => {
+    const alert = '> [!TIP]\n> 内容\n';
+    expect(() => validateMarkdown(md, alert, '> [!TIP] <span onclick="alert(1)">Tip</span>\n> Content')).toThrow();
+    expect(() => validateMarkdown(md, alert, '> [!TIP] 未翻译\n> Content')).toThrow('Chinese');
+    expect(() => validateMarkdown(md, '# 标题\n\n内容', '# Title\n\nContent {onclick=alert(1)}')).toThrow();
+    expect(() => validateMarkdown(md, '# 标题\n\n1. 第一步\n2. 第二步', '# Title\n\n1. First step')).toThrow('structure');
+    expect(() => validateMarkdown(md, '| 标题 |\n| --- |\n| 一 |\n| 二 |', '| Title |\n| --- |\n| One |')).toThrow('structure');
+  });
+  it('keeps large code blocks outside API input and restores their exact bytes', async () => {
+    const code = '```bash\n# 中文注释\n' + 'echo unchanged\n'.repeat(500) + '```';
+    const source = '# 开始\n\n' + code + '\n\n## 部署\n\n阅读说明。\n';
+    const translate = vi.fn(async (chunk: string) => chunk.replace('开始', 'Start').replace('部署', 'Deploy').replace('阅读说明。', 'Read the guide.'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain(code);
+    expect(output).toContain('## Deploy {#部署}');
+    expect(translate.mock.calls[0][0]).not.toContain('echo unchanged');
+    const { chunks, restore } = prepareMarkdown(md, source);
+    expect(() => restore(chunks[0].replace(/METAPI_LITERAL_\w+/, ''), chunks[0])).toThrow('marker');
+  });
+  it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
+    const section = '这里是说明。'.repeat(600);
+    const source = '# 开始\n\n' + section + '\n\n## 重复\n\n一。\n\n## 重复\n\n二。';
+    let failed = false;
+    const translate = vi.fn(async (chunk: string) => {
+      if (!failed) { failed = true; return chunk; }
+      return chunk.replaceAll('这里是说明。', 'Instructions.').replaceAll('开始', 'Start').replaceAll('重复', 'Repeated').replaceAll('一。', 'One.').replaceAll('二。', 'Two.');
+    });
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain('## Repeated {#重复}');
+    expect(output).toContain('## Repeated {#重复-1}');
+    expect(translate.mock.calls[0][0]).toBe(translate.mock.calls[1][0]);
   });
   it('sends the selected model, refuses redirects and does not expose provider errors', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"title":"Start"}' } }] })));
