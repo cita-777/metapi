@@ -143,7 +143,6 @@ export function bindSurfaceStickyChannel(input: {
   proxyChannelCoordinator.bindStickyChannel(
     input.stickySessionKey,
     input.selected.channel.id,
-    input.selected.account || undefined,
   );
 }
 

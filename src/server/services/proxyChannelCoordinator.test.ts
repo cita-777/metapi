@@ -44,14 +44,14 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, JSON.stringify({ credentialMode: 'session' }));
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
 
     await vi.advanceTimersByTimeAsync(31_100);
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
   });
 
-  it('does not store sticky bindings for apikey-only channels', () => {
+  it('stores sticky bindings for API key channels without requiring account session credentials', () => {
     const key = proxyChannelCoordinator.buildStickySessionKey({
       clientKind: 'codex',
       sessionId: 'turn-456',
@@ -60,11 +60,11 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, JSON.stringify({ credentialMode: 'apikey' }));
-    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
   });
 
-  it('treats structured oauth providers as session-scoped even when extraConfig omits oauth.provider', () => {
+  it('isolates session bindings by downstream key and clears failed channels', () => {
     const key = proxyChannelCoordinator.buildStickySessionKey({
       clientKind: 'codex',
       sessionId: 'turn-oauth-structured',
@@ -73,11 +73,24 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, {
-      oauthProvider: 'codex',
-      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
+    const otherKey = proxyChannelCoordinator.buildStickySessionKey({
+      clientKind: 'codex', sessionId: 'turn-oauth-structured', requestedModel: 'gpt-5.2',
+      downstreamPath: '/v1/responses', downstreamApiKeyId: 10,
     });
+    expect(proxyChannelCoordinator.getStickyChannelId(otherKey)).toBeNull();
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
+    proxyChannelCoordinator.clearStickyChannel(key, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
+  });
+
+  it('requires a downstream session and honors disabled sticky routing', () => {
+    expect(proxyChannelCoordinator.buildStickySessionKey({ requestedModel: 'gpt-5.2', downstreamPath: '/v1/responses' })).toBeNull();
+    proxyChannelCoordinator.bindStickyChannel(null, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(null)).toBeNull();
+    config.proxyStickySessionEnabled = false;
+    proxyChannelCoordinator.bindStickyChannel('disabled-sticky', 42);
+    expect(proxyChannelCoordinator.getStickyChannelId('disabled-sticky')).toBeNull();
   });
 
   it('queues requests behind the active lease and grants the next waiter after release', async () => {
