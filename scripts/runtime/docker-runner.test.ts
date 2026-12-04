@@ -576,7 +576,8 @@ describe('docker runner', () => {
           lastError,
         });
         await expect(readlink(join(runtime, 'current'))).resolves.toBe('releases/1.1.0');
-        expect(readPending(runtime)).toBeNull();
+        // Runner 先落盘最终状态，再清理 pending；等待跨进程清理完成。
+        await expect.poll(() => readPending(runtime), { timeout: 2_500 }).toBeNull();
       }
 
       try {
