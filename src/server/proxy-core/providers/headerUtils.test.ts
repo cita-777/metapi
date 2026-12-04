@@ -72,6 +72,14 @@ describe('provider header utils', () => {
     expect(headers.Session_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(headers.Conversation_id).toBe(headers.Session_id);
     expect(headers.Accept).toBe('application/json');
+    expect(headers.Version).toBe('0.101.0');
+  });
+
+  it('uses a current matching Codex version and user agent for clients without Codex headers', async () => {
+    const { buildCodexRuntimeHeaders } = await import('./headerUtils.js');
+    const headers = buildCodexRuntimeHeaders({ baseHeaders: { authorization: 'Bearer fixture' } });
+    expect(headers.Version).toBe('0.174.0');
+    expect(headers['User-Agent']).toContain(`codex_cli_rs/${headers.Version}`);
   });
 
   it('builds claude runtime headers with merged betas and oauth bearer auth', async () => {
