@@ -102,6 +102,13 @@ describe('Translation output contracts', () => {
     expect(await translateMarkdown(md, source, translate)).toBe(source + '\n');
     expect(translate).not.toHaveBeenCalled();
   });
+  it.each(['https://example.com/', 'http://example.com/'])('protects a long %s URL alongside translated prose before splitting', async (base) => {
+    const url = base + 'a'.repeat(4000);
+    const source = `说明 ${url} 后续说明。`;
+    const translate = vi.fn(async (chunk: string) => chunk.replace('后续说明。', 'More instructions.').replace('说明', 'Instructions:'));
+    expect(await translateMarkdown(md, source, translate)).toBe(`Instructions: ${url} More instructions.\n`);
+    expect(translate.mock.calls.every(([chunk]) => chunk.length <= 3500 && !chunk.includes(url))).toBe(true);
+  });
   it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
     const section = '这里是说明。'.repeat(600);
     const source = '# 开始\n\n' + section + '\n\n## 重复\n\n一。\n\n## 重复\n\n二。';

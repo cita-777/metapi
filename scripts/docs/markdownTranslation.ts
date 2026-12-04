@@ -22,11 +22,25 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     for (let i = start + 1; i < end; i += 1) masked[i] = '';
   }
   // Some examples contain Chinese inside code spans; they are still immutable code.
-  const withInlineMarkers = masked.join('\n').split(/(\n\s*\n)/).map(block => block.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (literal) => {
+  const protectInline = (literal: string) => {
     const marker = '`' + `${prefix}${literals.size}__` + '`';
     literals.set(marker, literal);
     return marker;
-  })).join('');
+  };
+  const withInlineMarkers = masked.join('\n').split(/(\n\s*\n)/).map(block => {
+    const inline = block.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, protectInline);
+    // 与渲染器使用同一 URL 识别规则，超长链接在分段前整体保护。
+    const matches = md.linkify.match(inline) ?? [];
+    let result = '';
+    let cursor = 0;
+    for (const match of matches) {
+      const marker = `${prefix}${literals.size}__`;
+      literals.set(marker, match.raw);
+      result += inline.slice(cursor, match.index) + marker;
+      cursor = match.lastIndex;
+    }
+    return result + inline.slice(cursor);
+  }).join('');
   const chunks: string[] = [];
   const separators: string[] = [];
   let chunk = '';

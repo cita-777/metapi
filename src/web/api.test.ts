@@ -32,6 +32,17 @@ function installPendingFetch() {
   return fetchMock;
 }
 
+function installPendingBody(status = 200) {
+  let bodyController: ReadableStreamDefaultController<Uint8Array>;
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = new ReadableStream<Uint8Array>({ start(controller) { bodyController = controller; } });
+    init?.signal?.addEventListener('abort', () => bodyController.error(new DOMException('Aborted', 'AbortError')), { once: true });
+    return new Response(body, { status });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, close: (text: string) => { bodyController.enqueue(new TextEncoder().encode(text)); bodyController.close(); } };
+}
+
 describe('api proxy test timeout handling', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -96,6 +107,49 @@ describe('api proxy test timeout handling', () => {
 
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(promise).resolves.toMatchObject({ message: '请求超时（30s）' });
+  });
+
+  it.each([200, 500])('bounds the entire %s dashboard response body and allows the next request', async (status) => {
+    const { fetchMock } = installPendingBody(status);
+    const result = api.getDashboardSnapshot().catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(result).resolves.toMatchObject({ message: '请求超时（30s）' });
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    fetchMock.mockResolvedValueOnce(Response.json({ generatedAt: 'fresh' }));
+    await expect(api.getDashboardSnapshot()).resolves.toMatchObject({ generatedAt: 'fresh' });
+  });
+
+  it('keeps caller cancellation connected while reading a JSON body', async () => {
+    installPendingBody();
+    const controller = new AbortController();
+    const result = api.getSiteCheckinPresets(controller.signal).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears the deadline after a successful body read', async () => {
+    const { fetchMock, close } = installPendingBody();
+    const result = api.getDashboardSnapshot();
+    await vi.advanceTimersByTimeAsync(1);
+    close('{"generatedAt":"fresh"}');
+    await expect(result).resolves.toMatchObject({ generatedAt: 'fresh' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps SSE bodies alive beyond the response-header deadline', async () => {
+    const { fetchMock, close } = installPendingBody();
+    const onLog = vi.fn();
+    const result = api.streamUpdateCenterTaskLogs('task-1', { onLog });
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    close('event: log\ndata: {"message":"still running"}\n\n');
+    await result;
+    expect(onLog).toHaveBeenCalledWith({ message: 'still running' });
   });
 
   it('keeps all-model site probes alive past the default 30 second timeout', async () => {

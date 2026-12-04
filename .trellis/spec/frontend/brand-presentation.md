@@ -86,11 +86,13 @@ Do not infer success from `sending=false` or historical messages, replace the ap
 ## Bilingual website and translation pipeline
 
 - 官网与管理端首次访问均默认 English。管理端只读取已保存且有效的 `app_language`（`en` / `zh`）作为用户偏好，缺失或无效时回退英文，不再跟随浏览器语言；手动切换后继续保存偏好。管理端静态 HTML 的 `lang` 为 `en`，挂载后由 `I18nProvider` 与实际选择同步。
+- 语言菜单根据当前页面与 `englishPages` 判断对应英文页是否存在：已有译文保留对应文档，缺失译文则进入英文首页。Layout 通过 VitePress 的 `dataSymbol` 提供派生的主题配置，复用桌面与移动端原生语言菜单，不修改全局站点配置。构建后的静态 HTML 跳转不能代替客户端路由的有效目标。
 - English is the default homepage (`docs/index.md`); Chinese lives at `/zh/`. All homepage, architecture, FAQ, status-demo and error labels are keyed in `theme/locales/en.json` and `zh-CN.json`, with equal key sets. A shared template selects the locale; strings never contain rendered HTML.
 - Canonical Chinese documents stay in `docs/`. `docs:prepare` materializes ignored `docs/zh/` files before dev/build so VitePress 1.6 can index them. Do not use virtual dynamic routes for searchable docs: that version reads physical files when building the local search index. Re-run preparation after editing source docs during development.
 - `docs/en/` 的英文文档发布到根路径，未翻译的旧路径保留查询参数和锚点并跳转中文。英文源文件保留原始链接，由 Markdown 构建阶段按实际译文集合选择目标，避免翻译顺序影响链接。页面路由重写后用 `env.realPath` 确定源语言，本地搜索使用 `env.relativePath`。已有英文页面保留原始标题锚点，即使片段包含中文也优先链接英文。
 - The font generator reads heading strings from the Chinese locale dictionary. Do not strip HTML with regular expressions to discover font characters.
 - `scripts/docs/translate.ts` 负责增量哈希、变化的 JSON 键、手工译文保护和 API 探测。目标 JSON 缺失时必须翻译全部键。`markdownTranslation.ts` 分段请求并用占位标记保护代码块、行内代码、HTML 块和 frontmatter，最多并行两个分段，每段最多重试一次。校验保留代码、链接、模板表达式和结构；同段行内代码允许英文语序换序。提示块标题、Markdown 属性、列表步骤和表格行都必须纳入校验。工作流在失败时也保存已通过校验的译文与哈希清单，保留 7 天。禁止把 API 密钥或原始服务商错误体写入仓库和日志。
+- 使用渲染器同一 `linkify` 规则，在分段前整体保护 URL；中英文混合段落中的超长链接不能被硬切分或插入句间空格。分段后的保护标记还原必须与原文渲染一致。
 - `translate-docs.yml` 使用 Secret `DOCS_TRANSLATION_API_KEY` 与 Variables `DOCS_TRANSLATION_BASE_URL` / `DOCS_TRANSLATION_MODEL`，支持主线推送、手动运行和同仓库 PR 的 `translate-docs` 标签。PR 翻译分支及目标随 PR 编号隔离；不使用 `pull_request_target` 运行分支代码。翻译校验与构建成功后创建独立 PR，不自动合并；配置缺失明确跳过，失败不能发布译文 PR。
 
 ## Review regression contracts
@@ -98,3 +100,5 @@ Do not infer success from `sending=false` or historical messages, replace the ap
 Dashboard manual reads and polling share a request sequence. Only the current response may replace data or its read-error flag; superseded requests still clear their loading state. ModelTester reporters expose current-request identity so late creation results are deleted after clear/stop/unmount, and stale stream/synchronous completions cannot write into a newer request. Stop presentation updates occur before awaiting remote job deletion. A newly queued/running update task takes precedence over persisted failure from an older task. Failed post-save status reads become unknown, while rejected configuration saves alone do not imply a status-read failure.
 
 首个轮询失败时也写入加载错误，避免初始请求被取代后显示全零统计。活动更新任务保留下载、准备、切换和重启等具体阶段。请求所有权在上传和附件重放前建立，停止、清除与卸载可阻止迟到准备结果继续发送；两条流式路径都把 `response.failed` 作为失败。首张产品截图的加载错误可通过重新选择当前标签重试，重建图像节点；过时图像的错误不得覆盖当前截图状态。
+
+管理端普通 JSON 请求的 timeout 与外部 AbortSignal 覆盖响应头、JSON 正文和错误正文读取；成功、失败、认证失败与取消后统一释放 timer/listener。`fetchAuthenticatedResponse` 为 SSE 和原始 Response 调用方保留仅等待响应头的契约，长连接正文仍归调用方管理。仪表盘保留单个轮询在途的限制，正文超时后释放轮询状态并允许下个周期恢复。
