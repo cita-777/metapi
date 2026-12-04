@@ -3,6 +3,7 @@ type DesktopServerEnvInput = {
   userDataDir: string;
   logsDir: string;
   port: number;
+  appVersion: string;
 };
 
 type WaitForServerReadyInput = {
@@ -41,6 +42,7 @@ export function buildDesktopServerEnv(input: DesktopServerEnvInput): NodeJS.Proc
     DATA_DIR: input.userDataDir,
     METAPI_DESKTOP: '1',
     METAPI_LOG_DIR: input.logsDir,
+    METAPI_RELEASE_VERSION: input.appVersion,
   };
 }
 

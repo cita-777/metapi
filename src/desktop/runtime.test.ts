@@ -14,10 +14,12 @@ describe('desktop runtime helpers', () => {
       inheritedEnv: {
         AUTH_TOKEN: 'admin-token',
         PROXY_TOKEN: 'proxy-token',
+        METAPI_RELEASE_VERSION: '0.0.0',
       },
       userDataDir: '/tmp/metapi-data',
       logsDir: '/tmp/metapi-logs',
       port: 4312,
+      appVersion: '1.4.0',
     });
 
     expect(env.HOST).toBe('0.0.0.0');
@@ -26,6 +28,7 @@ describe('desktop runtime helpers', () => {
     expect(env.METAPI_LOG_DIR).toBe('/tmp/metapi-logs');
     expect(env.AUTH_TOKEN).toBe('admin-token');
     expect(env.PROXY_TOKEN).toBe('proxy-token');
+    expect(env.METAPI_RELEASE_VERSION).toBe('1.4.0');
   });
 
   it('creates the browser URL from the local desktop port', () => {
