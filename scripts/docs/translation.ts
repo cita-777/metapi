@@ -103,7 +103,8 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
   const lines = translated.split('\n');
   result.headings.forEach((heading, index) => {
     const id = original.headings[index].id;
-    if (!id || !/^#{1,6}\s/.test(lines[heading.line])) return;
+    if (!id) return;
+    if (!/^#{1,6}\s/.test(lines[heading.line])) throw new Error('Translation must use ATX headings to preserve anchors');
     const explicit = lines[heading.line].match(/\s*\{#[^}]+\}\s*$/);
     const text = explicit ? lines[heading.line].slice(0, explicit.index) : lines[heading.line];
     lines[heading.line] = `${text} {#${id}}`;

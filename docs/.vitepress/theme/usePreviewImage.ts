@@ -26,6 +26,7 @@ export function usePreviewImage<T extends { src: string }>(initial: T, decode = 
     try {
       await decode(image.src);
       if (!disposed && request === generation) {
+        error.value = false;
         displayed.value = image;
         revision.value += 1;
       }

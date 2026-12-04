@@ -75,8 +75,22 @@ describe('Translation output contracts', () => {
     expect(chunks.every(chunk => chunk.length <= 3500)).toBe(true);
     const restored = chunks.map((chunk, index) => restore(chunk, chunk) + (separators[index] || '')).join('');
     expect(md.render(restored)).toBe(md.render(source));
-    const output = await translateMarkdown(md, source, async chunk => chunk.replaceAll('这是一段很长的操作说明。', 'These are long instructions.').replace('说明', 'Instructions'));
+    const output = await translateMarkdown(md, source, async chunk => chunk.replaceAll('这是一段很长的操作说明。', 'These are long instructions. ').replace('说明', 'Instructions'));
     expect(md.parse(output, {}).filter(token => token.type === 'paragraph_open')).toHaveLength(1);
+    expect(output).not.toContain('instructions.These');
+  });
+  it('does not hide unmatched backticks across paragraphs or restore huge reference blocks', async () => {
+    const source = '输入一个 `\n\n另一个段落有 `。';
+    const { chunks } = prepareMarkdown(md, source);
+    expect(chunks.join('')).not.toContain('METAPI_LITERAL_');
+    const code = '```sh\n' + 'echo reference\n'.repeat(1000) + '```';
+    const translate = vi.fn(async (text: string, _existing?: string) => text.replace('开始', 'Start'));
+    await translateMarkdown(md, '# 开始\n\n' + code, translate, '# Start\n\n' + code);
+    expect(translate.mock.calls[0][1]).not.toContain('echo reference');
+    expect(translate.mock.calls[0][1]!.length).toBeLessThan(3500);
+  });
+  it('rejects setext output that would drop the original anchor', () => {
+    expect(() => validateMarkdown(md, '## 部署', 'Deploy\n------')).toThrow('ATX');
   });
   it('retries only an invalid section and computes duplicate anchors across the whole document', async () => {
     const section = '这里是说明。'.repeat(600);

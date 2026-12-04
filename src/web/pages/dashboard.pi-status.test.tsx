@@ -87,4 +87,30 @@ describe('Dashboard snapshot status', () => {
     expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
     expect(JSON.stringify(root!.toJSON())).not.toContain('initial poll offline');
   });
+  it('keeps a newer manual refresh busy when an older initial load finishes', async () => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    let finishInitial!: (value: unknown) => void;
+    let finishRefresh!: (value: unknown) => void;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(() => new Promise(resolve => { finishInitial = resolve; }));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    apiMock.getDashboardSnapshot.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+    const refresh = () => root!.root.findByProps({ 'aria-label': '刷新' });
+    await act(async () => { refresh().props.onClick(); });
+    expect(refresh().props.disabled).toBe(true);
+    await act(async () => { finishInitial(await read()); });
+    expect(refresh().props.disabled).toBe(true);
+    await act(async () => { finishRefresh(await read()); });
+    expect(refresh().props.disabled).toBe(false);
+  });
+  it('keeps the skeleton when the initial load is superseded by an unfinished poll', async () => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    let finishPoll!: (value: unknown) => void;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(read)
+      .mockImplementationOnce(() => new Promise(resolve => { finishPoll = resolve; }));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    expect(root!.root.findAllByProps({ className: 'skeleton' }).length).toBeGreaterThan(0);
+    expect(root!.root.findAllByProps({ 'aria-label': '刷新' })).toHaveLength(0);
+    await act(async () => { finishPoll(await read()); });
+    expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
+  });
 });

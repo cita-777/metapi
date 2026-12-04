@@ -707,6 +707,7 @@ export default function ModelTester() {
   const [imageSourceFile, setImageSourceFile] = useState<UploadState | null>(null);
   const [imageMaskFile, setImageMaskFile] = useState<UploadState | null>(null);
   const [conversationFiles, setConversationFiles] = useState<ConversationFileState[]>([]);
+  const uploadingDraft = useRef<ConversationFileState | null>(null);
 
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -1043,6 +1044,7 @@ export default function ModelTester() {
         continue;
       }
 
+      uploadingDraft.current = item;
       setConversationFiles((prev) => prev.map((entry) => (
         entry.localId === item.localId
           ? { ...entry, status: 'uploading', errorMessage: null }
@@ -1057,6 +1059,7 @@ export default function ModelTester() {
           dataUrl: item.dataUrl,
         })) as { id?: unknown; filename?: unknown; mime_type?: unknown };
         if (!isCurrent()) return [];
+        uploadingDraft.current = null;
         const fileId = typeof result?.id === 'string' ? result.id.trim() : '';
         if (!fileId) {
           throw new Error('上传成功但未返回 file_id');
@@ -1077,6 +1080,7 @@ export default function ModelTester() {
         pushDebug('info', `附件上传完成：${filename} -> ${fileId}`);
       } catch (uploadError: any) {
         if (!isCurrent()) return [];
+        uploadingDraft.current = null;
         const message = uploadError?.message || '附件上传失败';
         setConversationFiles((prev) => prev.map((entry) => (
           entry.localId === item.localId
@@ -2137,6 +2141,9 @@ export default function ModelTester() {
   const stopGenerating = useCallback(async () => {
     if (!streamAbortRef.current && !pendingJobId && !sending) return;
     resetPi(REQUEST_PI_STOPPED);
+    const draft = uploadingDraft.current;
+    uploadingDraft.current = null;
+    if (draft) setConversationFiles(previous => previous.map(file => file.localId === draft.localId && file.status === 'uploading' ? draft : file));
     setSending(false);
     setMessages((prev) => applyAssistantStopped(prev));
     setError('生成已停止。');
@@ -2166,6 +2173,7 @@ export default function ModelTester() {
 
   const clearChat = useCallback(() => {
     resetPi();
+    uploadingDraft.current = null;
     if (pendingJobId) {
       void api.deleteProxyTestJob(pendingJobId).catch(() => { });
     }

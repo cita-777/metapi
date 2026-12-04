@@ -22,6 +22,19 @@ describe("官网截图切换", () => {
     expect(preview.error.value).toBe(false);
     scope.stop();
   });
+  it("新截图解码完成时清除旧截图在等待期间产生的错误", async () => {
+    let ready!: () => void;
+    const scope = effectScope();
+    const preview = scope.run(() => usePreviewImage(first, () => new Promise<void>(resolve => { ready = resolve; })))!;
+    const pending = preview.select(second);
+    preview.failed(first.src);
+    expect(preview.error.value).toBe(true);
+    ready();
+    await pending;
+    expect(preview.displayed.value).toBe(second);
+    expect(preview.error.value).toBe(false);
+    scope.stop();
+  });
   it("保留当前截图直到新图解码完成，忽略快速切换后的旧结果", async () => {
     const ready = new Map<string, () => void>();
     const decode = (src: string) => new Promise<void>(resolve => ready.set(src, resolve));
