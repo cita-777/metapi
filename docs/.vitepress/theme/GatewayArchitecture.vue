@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useSiteLocale } from "./useSiteLocale";
-const { t, docLink } = useSiteLocale();
 import PiAvatar from "./PiAvatar.vue";
+import claudeCodeIcon from "./icons/claude-code.svg";
+import codexIcon from "./icons/codex.svg";
+import cursorIcon from "./icons/cursor.svg";
+import openWebUiIcon from "./icons/open-webui.svg";
+
+const { t, docLink } = useSiteLocale();
 
 const active = ref<string | null>(null);
 const clients = [
-  { id: "claude", name: "Claude Code", icon: "terminal", href: "/client-integration#claude-code" },
-  { id: "codex", name: "Codex", icon: "code", href: "/client-integration#codex-cli" },
-  { id: "cursor", name: "Cursor", icon: "cursor", href: "/client-integration#cursor" },
-  { id: "webui", name: "Open WebUI", icon: "chat", href: "/client-integration#open-webui" },
+  { id: "claude", name: "Claude Code", icon: claudeCodeIcon, href: "/client-integration#claude-code" },
+  { id: "codex", name: "Codex", icon: codexIcon, href: "/client-integration#codex-cli" },
+  { id: "cursor", name: "Cursor", icon: cursorIcon, href: "/client-integration#cursor" },
+  { id: "webui", name: "Open WebUI", icon: openWebUiIcon, href: "/client-integration#open-webui" },
 ];
 const upstreams = computed(() => [
   { id: "relay", name: t("relayName"), detail: "New API · One API · OneHub", icon: "layers", href: "/upstream-integration#📦-中转聚合平台接入" },
@@ -17,10 +22,6 @@ const upstreams = computed(() => [
   { id: "oauth", name: t("oauthName"), detail: t("oauthDetail"), icon: "key", href: "/oauth" },
 ]);
 const icons: Record<string, string> = {
-  terminal: "M5 5h14v14H5z M8 9l3 3-3 3 M13 15h3",
-  code: "M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16",
-  cursor: "M5 3l14 10-7 1-3 7z",
-  chat: "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2z M7 9h10 M7 13h6",
   layers: "M3 7l9-4 9 4-9 4z M3 12l9 4 9-4 M3 17l9 4 9-4",
   globe: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M3 12h18 M12 3c-5 5-5 13 0 18 5-5 5-13 0-18z",
   key: "M14 14a6 6 0 1 0-4-4L3 17v4h4v-3h3z M16 7h.01",
@@ -60,7 +61,10 @@ const branches = [
             @mouseenter="active = node.id" @mouseleave="active = null"
             @focus="active = node.id" @blur="active = null"
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="icons[node.icon]" /></svg>
+            <img
+              class="client-logo" :class="{ 'client-logo--monochrome': node.id !== 'claude' }"
+              :src="node.icon" width="24" height="24" alt="" aria-hidden="true" draggable="false"
+            />
             <span>{{ node.name }}</span>
             <span class="node-arrow" aria-hidden="true">↗</span>
           </a>
@@ -152,6 +156,8 @@ const branches = [
   transition: transform 180ms ease-out, box-shadow 180ms ease-out;
 }
 .client-node { height: 64px; font-size: 15px; font-weight: 500; }
+.client-logo { width: 24px; height: 24px; flex: none; object-fit: contain; }
+.dark .client-logo--monochrome { filter: invert(1); }
 .upstream-node { height: 84px; }
 .architecture-node > svg {
   width: 24px;
@@ -229,12 +235,12 @@ figcaption {
   color: var(--muted);
 }
 figcaption a { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; color: var(--blue); text-decoration: none; }
-:global(.dark) .architecture-node { box-shadow: 0 0 0 1px var(--line); }
-:global(.dark) .architecture-core { background: color-mix(in srgb, var(--surface) 90%, var(--blue)); }
+.dark .architecture-node { box-shadow: 0 0 0 1px var(--line); }
+.dark .architecture-core { background: color-mix(in srgb, var(--surface) 90%, var(--blue)); }
 @media (min-width: 781px) and (max-width: 1050px) {
   .architecture-node { padding: 0 12px; gap: 8px; }
   .client-node { font-size: 13px; }
-  .architecture-node > svg { width: 20px; height: 20px; }
+  .architecture-node > svg, .client-logo { width: 20px; height: 20px; }
   .upstream-copy b { font-size: 12px; }
   .upstream-copy small { font-size: 10px; }
   .node-arrow { display: none; }
@@ -248,7 +254,7 @@ figcaption a { display: inline-flex; align-items: center; gap: 10px; min-height:
   .architecture-stage h3 { justify-content: center; }
   .architecture-clients .architecture-node-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
   .client-node { height: 58px; padding: 0 13px; gap: 9px; font-size: 13px; }
-  .client-node > svg { width: 20px; height: 20px; }
+  .client-logo { width: 20px; height: 20px; }
   .client-node .node-arrow { display: none; }
   .architecture-center { margin-top: 53px; max-width: 258px; }
   .architecture-center::before, .architecture-upstreams::before { content: ""; position: absolute; width: 1px; height: 30px; background: var(--blue); top: -42px; left: 50%; opacity: 0.5; }

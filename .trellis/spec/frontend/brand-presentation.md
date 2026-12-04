@@ -23,6 +23,10 @@ Static SVG and animated characters derive from `PI_DEFINITION`. Regenerate asset
 
 ## Architecture illustration and fonts
 
+架构图中的具体客户端使用 `docs/.vitepress/theme/icons/` 下的品牌 SVG；来源提交、文件映射和许可证集中记录在该目录。图标由 Vite 本地打包，保留原始轮廓与颜色；仅单色标志随深色主题反转。图标使用空 `alt`，相邻应用名称提供可访问名称。上游类别节点继续使用类别图形。
+
+Vue scoped 样式以 `.dark .组件类名` 选择深色组件，编译后作用域标记落在组件类名上。不要用 `:global(.dark) .组件类名`，该写法会丢失后面的选择器，让滤镜或背景意外作用于整个页面；检查实际构建 CSS 和明暗截图。
+
 `GatewayArchitecture.vue` owns the homepage diagram. Nodes and connections share IDs; links use `withBase()` and anchors must exist in the built documentation. It explains clients connecting through Metapi to three upstream categories without implying live traffic. At widths up to 780px it becomes a vertical layout instead of shrinking labels. Hover and keyboard focus highlight connections. Light and dark themes share existing tokens.
 
 Headings use `--font-display` with locally bundled Source Serif 4 and Noto Serif SC. Body text and diagram labels use `--font`. Font files and SIL OFL licenses live under the theme's `fonts/` directory. After adding heading characters, run `node scripts/brand/generate-heading-fonts.mjs`. Production builds do not require a font CDN.

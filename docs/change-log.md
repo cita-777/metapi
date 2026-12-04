@@ -117,7 +117,7 @@
 - **类型**：文档与交付物
 - **需求来源**：本会话中提供的四个 GitHub Issue
 - **实现范围**：
-  - 需求说明：[docs/plans/github-issues-591-590-586-585.md](plans/github-issues-591-590-586-585.md)
+  - 本地需求记录：`docs/plans/github-issues-591-590-586-585.md`（不随文档站发布）
   - 网页演示 PDF：`output/pdf/metapi-issues-demo-2026-08-03.pdf`
   - PDF 包含当前 run 页面截图、站点独立并发、路由 P0、Rerank 请求示例、Coding Plan v3 和渠道失败隔离说明。
 - **验证**：
