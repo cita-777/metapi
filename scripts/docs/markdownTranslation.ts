@@ -72,17 +72,17 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
 export async function translateMarkdown(md: MarkdownRenderer, source: string, translate: Translate, existing = ''): Promise<string> {
   const { chunks, separators, restore } = prepareMarkdown(md, source);
   const previous = existing ? prepareMarkdown(md, existing) : undefined;
-  const translated: string[] = [];
-  const translateChunk = async (chunk: string, index: number): Promise<string> => {
+  const translated: Array<{ text: string; changed: boolean }> = [];
+  const translateChunk = async (chunk: string, index: number) => {
     const original = restore(chunk, chunk);
-    if (!/\p{Script=Han}/u.test(chunk)) return original;
+    if (!/\p{Script=Han}/u.test(chunk)) return { text: original, changed: false };
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const reference = previous?.chunks.length === chunks.length
           ? previous.chunks[index] : '';
         const result = restore(await translate(chunk, reference), chunk);
         validateMarkdown(md, original, result);
-        return result.trimEnd();
+        return { text: result.trimEnd(), changed: true };
       } catch (error) {
         if (attempt === 1) throw new Error(`Markdown section ${index + 1}/${chunks.length}: ${error instanceof Error ? error.message : 'translation failed'}`);
         console.log(`Retrying Markdown section ${index + 1}/${chunks.length}`);
@@ -94,5 +94,13 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
     translated.push(...await Promise.all(chunks.slice(index, index + 2).map((chunk, offset) => translateChunk(chunk, index + offset))));
   }
   // Validate globally so duplicate headings keep their original, unique anchor IDs.
-  return validateMarkdown(md, source, translated.map((text, index) => text + (index < translated.length - 1 ? separators[index] || ' ' : '')).join('') + '\n');
+  const joined = translated.map((section, index) => {
+    const next = translated[index + 1];
+    if (!next) return section.text;
+    const separator = separators[index] ?? '';
+    const needsSpace = !separator && (section.changed || next.changed)
+      && !/\s$/.test(section.text) && !/^\s/.test(next.text);
+    return section.text + (needsSpace ? ' ' : separator);
+  }).join('');
+  return validateMarkdown(md, source, joined + '\n');
 }

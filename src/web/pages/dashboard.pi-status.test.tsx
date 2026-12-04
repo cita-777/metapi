@@ -113,4 +113,22 @@ describe('Dashboard snapshot status', () => {
     await act(async () => { finishPoll(await read()); });
     expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
   });
+  it('lets a slow poll finish without interval or visibility changes superseding it', async () => {
+    const read = apiMock.getDashboardSnapshot.getMockImplementation()!;
+    let finishPoll!: (value: unknown) => void;
+    apiMock.getDashboardSnapshot.mockImplementationOnce(read)
+      .mockImplementationOnce(() => new Promise(resolve => { finishPoll = resolve; }));
+    await act(async () => { root = create(<ToastProvider><Dashboard /></ToastProvider>); });
+    const visibilityChange = vi.mocked(document.addEventListener).mock.calls
+      .find(([event]) => event === 'visibilitychange')![1] as () => void;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+      visibilityChange();
+    });
+    expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(2);
+    await act(async () => { finishPoll(await read()); });
+    expect(root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state']).toBe('idle');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(apiMock.getDashboardSnapshot).toHaveBeenCalledTimes(3);
+  });
 });

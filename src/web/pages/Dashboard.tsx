@@ -348,13 +348,16 @@ export default function Dashboard({
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+    let polling = false;
 
     const pollDashboard = async () => {
+      if (disposed || polling) return;
       if (
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
       )
         return;
+      polling = true;
       const requestSequence = ++snapshotRequestSequence.current;
       try {
         const next = await api.getDashboardSnapshot();
@@ -368,6 +371,8 @@ export default function Dashboard({
           setSnapshotReadError(true);
           setError(error instanceof Error ? error.message : '加载仪表盘失败');
         }
+      } finally {
+        polling = false;
       }
     };
 
