@@ -46,6 +46,7 @@ export function buildCustomReorderUpdates<T extends SortableBase>(
   items: T[],
   targetId: number,
   direction: 'up' | 'down',
+  visibleIds?: number[],
 ): Array<{ id: number; sortOrder: number }> {
   const sorted = sortItemsForDisplay(items, 'custom', () => 0);
   const target = sorted.find((item) => item.id === targetId);
@@ -53,11 +54,14 @@ export function buildCustomReorderUpdates<T extends SortableBase>(
 
   const targetPinned = !!target.isPinned;
   const group = sorted.filter((item) => !!item.isPinned === targetPinned);
-  const index = group.findIndex((item) => item.id === targetId);
-  if (index < 0) return [];
+  const visibleGroup = visibleIds ? group.filter((item) => visibleIds.includes(item.id)) : group;
+  const visibleIndex = visibleGroup.findIndex((item) => item.id === targetId);
+  if (visibleIndex < 0) return [];
 
-  const swapIndex = direction === 'up' ? index - 1 : index + 1;
-  if (swapIndex < 0 || swapIndex >= group.length) return [];
+  const swapVisibleIndex = direction === 'up' ? visibleIndex - 1 : visibleIndex + 1;
+  if (swapVisibleIndex < 0 || swapVisibleIndex >= visibleGroup.length) return [];
+  const index = group.findIndex((item) => item.id === targetId);
+  const swapIndex = group.findIndex((item) => item.id === visibleGroup[swapVisibleIndex].id);
 
   const next = [...group];
   const temp = next[index];

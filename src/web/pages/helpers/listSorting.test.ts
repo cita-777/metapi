@@ -58,4 +58,13 @@ describe('buildCustomReorderUpdates', () => {
       { id: 20, sortOrder: 1 },
     ]);
   });
+
+  it('moves across the next visible item while preserving hidden item positions', () => {
+    const updates = buildCustomReorderUpdates([
+      { id: 1, sortOrder: 0 },
+      { id: 2, sortOrder: 1 },
+      { id: 3, sortOrder: 2 },
+    ], 1, 'down', [1, 3]);
+    expect(updates).toEqual([{ id: 3, sortOrder: 0 }, { id: 1, sortOrder: 2 }]);
+  });
 });

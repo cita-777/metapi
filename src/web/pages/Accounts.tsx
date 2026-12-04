@@ -4,6 +4,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 import CenteredModal from "../components/CenteredModal.js";
 import ResponsiveFilterPanel from "../components/ResponsiveFilterPanel.js";
+import EnabledOnlyToggle from "../components/EnabledOnlyToggle.js";
+import { useStoredBoolean } from "../components/useStoredBoolean.js";
+import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
 import ResponsiveFormGrid from "../components/ResponsiveFormGrid.js";
 import ResponsiveBatchActionBar from "../components/ResponsiveBatchActionBar.js";
 import { useToast } from "../components/Toast.js";
@@ -13,6 +16,7 @@ import { useIsMobile } from "../components/useIsMobile.js";
 import DeleteConfirmModal from "../components/DeleteConfirmModal.js";
 import SiteBadgeLink from "../components/SiteBadgeLink.js";
 import AccountModelsModal from "./accounts/AccountModelsModal.js";
+import AccountProxyField from "./accounts/AccountProxyField.js";
 import {
   buildAddAccountPrereqHint,
   buildVerifyFailureHint,
@@ -74,7 +78,7 @@ const ACCOUNT_SEGMENTS: Array<{
 const SITE_SELECT_SEARCH_PLACEHOLDER = "筛选站点（名称 / 平台 / URL）";
 
 function createLoginForm() {
-  return { siteId: 0, username: "", password: "" };
+  return { siteId: 0, username: "", password: "", proxyUrl: "" };
 }
 
 function createTokenForm(credentialMode: "session" | "apikey" = "session") {
@@ -85,6 +89,7 @@ function createTokenForm(credentialMode: "session" | "apikey" = "session") {
     platformUserId: "",
     refreshToken: "",
     tokenExpiresAt: "",
+    proxyUrl: "",
     credentialMode,
     skipModelFetch: false,
   };
@@ -116,6 +121,7 @@ export default function Accounts() {
   const [sites, setSites] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("custom");
+  const [enabledOnly, setEnabledOnly] = useStoredBoolean(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
     null,
   );
@@ -203,6 +209,7 @@ export default function Accounts() {
   const lastRebindTargetRef = useRef<any | null>(null);
   const modelModalRequestSeqRef = useRef(0);
   const rebindOperationRef = useRef(0);
+  const tokenVerificationRequestRef = useRef(0);
   const toast = useToast();
   if (rebindTarget) lastRebindTargetRef.current = rebindTarget;
   const activeRebindTarget = rebindTarget || lastRebindTargetRef.current;
@@ -234,6 +241,13 @@ export default function Accounts() {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    tokenVerificationRequestRef.current += 1;
+    setVerifyResult(null);
+    setVerifying(false);
+    return () => { tokenVerificationRequestRef.current += 1; };
+  }, [tokenForm.siteId, tokenForm.accessToken, tokenForm.platformUserId, tokenForm.proxyUrl, activeSegment, addMode, showAdd]);
 
   const selectedTokenSite = useMemo(
     () => sites.find((item) => item.id === tokenForm.siteId) || null,
@@ -308,9 +322,15 @@ export default function Accounts() {
   const visibleAccounts = useMemo(() => {
     if (activeSegment === "tokens") return [];
     return sortedAccounts.filter(
-      (account) => resolveAccountCredentialMode(account) === activeSegment,
+      (account) => resolveAccountCredentialMode(account) === activeSegment
+        && (!enabledOnly || (account.status !== "disabled" && account.site?.status !== "disabled")),
     );
-  }, [activeSegment, sortedAccounts]);
+  }, [activeSegment, sortedAccounts, enabledOnly]);
+  useEffect(() => {
+    if (!enabledOnly) return;
+    setSelectedAccountIds((current) => current.filter((id) => accounts.some((account) => account.id === id
+      && account.status !== "disabled" && account.site?.status !== "disabled")));
+  }, [accounts, enabledOnly]);
   const allVisibleAccountsSelected =
     visibleAccounts.length > 0 &&
     visibleAccounts.every((account) => selectedAccountIds.includes(account.id));
@@ -396,7 +416,7 @@ export default function Accounts() {
     if (!loginForm.siteId || !loginForm.username || !loginForm.password) return;
     setSaving(true);
     try {
-      const result = await api.loginAccount(loginForm);
+      const result = await api.loginAccount({ ...loginForm, proxyUrl: loginForm.proxyUrl.trim() || undefined });
       if (result.success) {
         closeAddPanel();
         const msg = result.apiTokenFound
@@ -423,6 +443,7 @@ export default function Accounts() {
       return;
     }
     const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
+    const requestId = ++tokenVerificationRequestRef.current;
     setVerifying(true);
     setVerifyResult(null);
     try {
@@ -433,7 +454,9 @@ export default function Accounts() {
           ? parseInt(tokenForm.platformUserId)
           : undefined,
         credentialMode,
+        proxyUrl: tokenForm.proxyUrl.trim() || undefined,
       });
+      if (tokenVerificationRequestRef.current !== requestId) return;
       setVerifyResult(result);
       if (result.success) {
         if (result.tokenType === "apikey") {
@@ -451,10 +474,11 @@ export default function Accounts() {
         );
       }
     } catch (e: any) {
+      if (tokenVerificationRequestRef.current !== requestId) return;
       toast.error(normalizeVerifyFailureMessage(e?.message));
       setVerifyResult({ success: false, message: e?.message });
     } finally {
-      setVerifying(false);
+      if (tokenVerificationRequestRef.current === requestId) setVerifying(false);
     }
   };
 
@@ -490,6 +514,7 @@ export default function Accounts() {
             : undefined,
         credentialMode,
         skipModelFetch: tokenForm.skipModelFetch,
+        proxyUrl: tokenForm.proxyUrl.trim() || undefined,
       });
       if (result?.batch) {
         closeAddPanel();
@@ -904,7 +929,7 @@ export default function Accounts() {
     direction: "up" | "down",
   ) => {
     const key = `reorder-${account.id}`;
-    const updates = buildCustomReorderUpdates(accounts, account.id, direction);
+    const updates = buildCustomReorderUpdates(accounts, account.id, direction, visibleAccounts.map((item) => item.id));
     if (updates.length === 0) return;
 
     setActionLoading((s) => ({ ...s, [key]: true }));
@@ -1316,6 +1341,7 @@ export default function Accounts() {
         <h2 className="page-title">{tr("连接管理")}</h2>
         {activeSegment !== "tokens" && (
           <div className="page-actions accounts-page-actions">
+            {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}
             {isMobile ? (
               <>
                 <button
@@ -1422,6 +1448,7 @@ export default function Accounts() {
         mobileTitle="连接排序与操作"
         mobileContent={
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
                 排序方式
@@ -1763,6 +1790,10 @@ export default function Accounts() {
                       searchable
                       searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
                     />
+                    <AccountProxyField
+                      value={tokenForm.proxyUrl}
+                      onChange={(proxyUrl) => setTokenForm((current) => ({ ...current, proxyUrl }))}
+                    />
                     <input
                       placeholder="连接名称（可选）"
                       value={tokenForm.username}
@@ -2075,6 +2106,10 @@ export default function Accounts() {
                       searchable
                       searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
                     />
+                    <AccountProxyField
+                      value={loginForm.proxyUrl}
+                      onChange={(proxyUrl) => setLoginForm((current) => ({ ...current, proxyUrl }))}
+                    />
                     <input
                       placeholder={isSub2ApiLoginSelected ? "邮箱" : "用户名"}
                       value={loginForm.username}
@@ -2219,6 +2254,10 @@ export default function Accounts() {
                   placeholder="选择站点"
                   searchable
                   searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
+                />
+                <AccountProxyField
+                  value={tokenForm.proxyUrl}
+                  onChange={(proxyUrl) => setTokenForm((current) => ({ ...current, proxyUrl }))}
                 />
                 <input
                   placeholder="连接名称（可选）"
@@ -3638,12 +3677,12 @@ export default function Accounts() {
                   />
                 </svg>
                 <div className="empty-state-title">
-                  {activeSegment === "apikey"
+                  {enabledOnly ? tr("暂无启用的连接") : activeSegment === "apikey"
                     ? "暂无 API Key 连接"
                     : "暂无 Session 连接"}
                 </div>
                 <div className="empty-state-desc">
-                  {activeSegment === "apikey"
+                  {enabledOnly ? tr('关闭“隐藏已禁用”可查看已禁用项。') : activeSegment === "apikey"
                     ? sites.length > 0
                       ? "请为现有站点补充 API Key 连接"
                       : "请先添加站点，然后为站点补充 API Key 连接"

@@ -16,6 +16,7 @@ import {
   normalizeCredentialMode as normalizeCredentialModeInput,
   getPlatformUserIdFromExtraConfig,
   resolvePlatformUserId,
+  resolveVerifiedPlatformUserId,
   type AccountCredentialMode,
 } from "../../services/accountExtraConfig.js";
 import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
@@ -452,6 +453,8 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       const { siteId, platformUserId } = parsedBody.data;
+      const parsedProxy = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
+      if (!parsedProxy.valid) return reply.code(400).send({ success: false, message: "Invalid proxyUrl" });
       const accessToken = (parsedBody.data.accessToken || "").trim();
       const credentialMode = resolveRequestedCredentialMode(
         parsedBody.data.credentialMode,
@@ -507,7 +510,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, {
             headers,
             signal,
-          }),
+          }, parsedProxy.proxyUrl),
         });
         return diagnostic.reason;
       };
@@ -558,12 +561,12 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       if (credentialMode === "apikey") {
         try {
-          const models = await getModelsWithSiteApiEndpointPool(
+          const models = await withAccountProxyOverride(parsedProxy.proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
             adapter,
             accessToken,
             parsedPlatformUserId,
-          );
+          ));
           const availableModels = Array.isArray(models)
             ? models.filter(
                 (item) => typeof item === "string" && item.trim().length > 0,
@@ -601,7 +604,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         result = await withTimeout(
           () =>
-            adapter.verifyToken(site.url, accessToken, parsedPlatformUserId),
+            withAccountProxyOverride(parsedProxy.proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
           ACCOUNT_VERIFY_TIMEOUT_MS,
           `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`,
         );
@@ -624,6 +627,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         return {
           success: true,
           tokenType: "session",
+          platformUserId: result.platformUserId,
           userInfo: result.userInfo,
           balance: result.balance,
           apiToken: result.apiToken,
@@ -752,10 +756,11 @@ export async function accountsRoutes(app: FastifyInstance) {
         account.extraConfig,
         nextUsername,
       );
-      const resolvedPlatformUserId =
-        Number.isFinite(bodyPlatformUserId) && bodyPlatformUserId > 0
-          ? bodyPlatformUserId
-          : inferredPlatformUserId;
+      const resolvedPlatformUserId = resolveVerifiedPlatformUserId(
+        verifyResult.platformUserId,
+        Number.isFinite(bodyPlatformUserId) && bodyPlatformUserId > 0 ? bodyPlatformUserId : inferredPlatformUserId,
+        nextUsername,
+      );
       const nextApiToken =
         typeof verifyResult?.apiToken === "string" &&
         verifyResult.apiToken.trim().length > 0

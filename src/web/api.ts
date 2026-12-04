@@ -880,6 +880,7 @@ export const api = {
     siteId: number;
     username: string;
     password: string;
+    proxyUrl?: string | null;
   }) =>
     request("/api/accounts/login", {
       method: "POST",
@@ -890,6 +891,7 @@ export const api = {
     accessToken: string;
     platformUserId?: number;
     credentialMode?: "auto" | "session" | "apikey";
+    proxyUrl?: string | null;
   }) =>
     request("/api/accounts/verify-token", {
       method: "POST",

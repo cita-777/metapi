@@ -69,6 +69,8 @@ export interface UserInfo {
 
 export interface TokenVerifyResult {
   tokenType: 'session' | 'apikey' | 'unknown';
+  /** 认证成功后上游返回的用户 ID，持久化时优先于用户名推断。 */
+  platformUserId?: number;
   userInfo?: UserInfo | null;
   balance?: BalanceInfo | null;
   apiToken?: string | null;

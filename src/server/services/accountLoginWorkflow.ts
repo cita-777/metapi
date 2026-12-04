@@ -5,8 +5,9 @@ import { insertAndGetById } from '../db/insertHelpers.js';
 import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js';
 import { getAdapter } from './platforms/index.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
-import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin } from './accountExtraConfig.js';
+import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin } from './accountExtraConfig.js';
 import { encryptAccountPassword } from './accountCredentialService.js';
+import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 
 export class AccountLoginError extends Error {
   constructor(public statusCode: number, message: string) { super(message); }
@@ -57,6 +58,8 @@ function normalizeLoginFailure(
 
 export async function loginAndPersistAccount(input: AccountLoginPayload) {
   const { siteId, username, password, accountId: targetAccountId } = input;
+  const parsedProxy = parseSiteProxyUrlInput(input.proxyUrl);
+  if (!parsedProxy.valid) throw new AccountLoginError(400, 'Invalid proxyUrl');
 
   // Get site info
   const site = await db
@@ -70,13 +73,15 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     .where(and(eq(schema.accounts.id, targetAccountId), eq(schema.accounts.siteId, siteId))).get();
   if (targetAccountId !== undefined && !target) throw new AccountLoginError(404, '重绑目标账号不存在或不属于所选站点');
 
+  const proxyUrl = parsedProxy.present ? parsedProxy.proxyUrl : getProxyUrlFromExtraConfig(target?.extraConfig);
+
   // Get platform adapter
   const adapter = getAdapter(site.platform);
   if (!adapter)
     return { success: false, message: `不支持的平台: ${site.platform}` };
 
   // Login to the target site
-  const loginResult = await adapter.login(site.url, username, password);
+  const loginResult = await withAccountProxyOverride(proxyUrl, () => adapter.login(site.url, username, password));
   if (!loginResult.success || !loginResult.accessToken) {
     const normalizedFailure = normalizeLoginFailure(loginResult.message);
     return {
@@ -102,18 +107,18 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     enabled?: boolean | null;
   }> = [];
   try {
-    apiToken = await adapter.getApiToken(
+    apiToken = await withAccountProxyOverride(proxyUrl, () => adapter.getApiToken(
       site.url,
-      loginResult.accessToken,
+      loginResult.accessToken!,
       guessedPlatformUserId,
-    );
+    ));
   } catch {}
   try {
-    apiTokens = await adapter.getApiTokens(
+    apiTokens = await withAccountProxyOverride(proxyUrl, () => adapter.getApiTokens(
       site.url,
-      loginResult.accessToken,
+      loginResult.accessToken!,
       guessedPlatformUserId,
-    );
+    ));
   } catch {}
 
   const preferredApiToken =
@@ -158,6 +163,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
       updatedAt: new Date().toISOString(),
     },
   };
+  if (parsedProxy.present) extraConfigPatch.proxyUrl = parsedProxy.proxyUrl ?? undefined;
   if (guessedPlatformUserId) {
     extraConfigPatch.platformUserId = guessedPlatformUserId;
   }

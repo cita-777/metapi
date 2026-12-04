@@ -13,6 +13,9 @@ import { getAuthToken } from '../authSession.js';
 import { getBrand } from '../components/BrandIcon.js';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
+import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
+import { useStoredBoolean } from '../components/useStoredBoolean.js';
+import { SITES_ENABLED_ONLY_STORAGE_KEY } from '../appLocalState.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -292,6 +295,7 @@ export default function Sites() {
   const [sites, setSites] = useState<SiteRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('custom');
+  const [enabledOnly, setEnabledOnly] = useStoredBoolean(SITES_ENABLED_ONLY_STORAGE_KEY);
   const [highlightSiteId, setHighlightSiteId] = useState<number | null>(null);
   const [editor, setEditor] = useState<SiteEditorState | null>(null);
   const apiEndpointDraftIdRef = useRef(0);
@@ -480,9 +484,12 @@ export default function Sites() {
   }, [editor]);
 
   const sortedSites = useMemo(
-    () => sortItemsForDisplay(sites, sortMode, (site) => site.totalBalance || 0),
-    [sites, sortMode],
+    () => sortItemsForDisplay(sites.filter((site) => !enabledOnly || site.status !== 'disabled'), sortMode, (site) => site.totalBalance || 0),
+    [sites, sortMode, enabledOnly],
   );
+  useEffect(() => {
+    setSelectedSiteIds((current) => current.filter((id) => sortedSites.some((site) => site.id === id)));
+  }, [sortedSites]);
   const allVisibleSitesSelected = sortedSites.length > 0 && sortedSites.every((site) => selectedSiteIds.includes(site.id));
 
   const platformOptions = useMemo(() => {
@@ -862,6 +869,9 @@ export default function Sites() {
       const action = buildSiteSaveAction(editor, payload);
       if (action.kind === 'add') {
         const created = await api.addSite(action.payload);
+        if (created?.error || !Number.isSafeInteger(created?.id) || created.id <= 0) {
+          throw new Error(typeof created?.error === 'string' ? created.error : '创建站点失败，服务端未返回有效站点');
+        }
         toast.success(`站点 "${payload.name}" 已添加`);
         if (typeof created?.url === 'string' && created.url.trim() && created.url !== payload.url) {
           toast.info(`已自动规范化主站点 URL 为 ${created.url.trim()}`);
@@ -1021,6 +1031,9 @@ export default function Sites() {
     const requestedPlatform = form.platform.trim();
     const requestedCheckinPreset = form.checkinPreset;
     const requestedInitializationPresetId = selectedInitializationPresetId;
+    const isCurrentDetection = () => latestPrimarySiteUrlRef.current.trim() === requestedUrl
+      && latestPlatformRef.current.trim() === requestedPlatform
+      && latestInitializationPresetIdRef.current === requestedInitializationPresetId;
     if (!requestedUrl) {
       toast.error('请先输入 URL');
       return;
@@ -1031,13 +1044,7 @@ export default function Sites() {
     setDetecting(true);
     try {
       const result = await api.detectSite(requestedUrl);
-      if (
-        latestPrimarySiteUrlRef.current.trim() !== requestedUrl
-        || latestPlatformRef.current.trim() !== requestedPlatform
-        || latestInitializationPresetIdRef.current !== requestedInitializationPresetId
-      ) {
-        return;
-      }
+      if (!isCurrentDetection()) return;
       if (result?.platform) {
         const detectedPreset = getSiteInitializationPreset(result?.initializationPresetId);
         const normalizeDetectedUrl = latestCheckinPresetRef.current === requestedCheckinPreset
@@ -1067,6 +1074,7 @@ export default function Sites() {
         toast.error(result?.error || '无法识别平台类型');
       }
     } catch (e: any) {
+      if (!isCurrentDetection()) return;
       toast.error(e.message || '自动检测失败');
     } finally {
       setDetecting(false);
@@ -1118,7 +1126,7 @@ export default function Sites() {
   };
 
   const handleMoveCustomOrder = async (site: SiteRow, direction: 'up' | 'down') => {
-    const updates = buildCustomReorderUpdates(sites, site.id, direction);
+    const updates = buildCustomReorderUpdates(sites, site.id, direction, sortedSites.map((item) => item.id));
     if (updates.length === 0) return;
 
     setOrderingSiteId(site.id);
@@ -1218,6 +1226,7 @@ export default function Sites() {
       <div className="page-header">
         <h2 className="page-title">{tr('站点管理')}</h2>
         <div className="page-actions sites-page-actions">
+          {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}
           {isMobile ? (
             <>
               <button
@@ -1266,6 +1275,7 @@ export default function Sites() {
         mobileTitle="站点排序与操作"
         mobileContent={(
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>排序方式</div>
               <ModernSelect
@@ -2105,7 +2115,7 @@ export default function Sites() {
       )}
 
       <div className="card" style={{ overflowX: 'auto' }}>
-        {sites.length > 0 ? (
+        {sortedSites.length > 0 ? (
           isMobile ? (
             <div className="mobile-card-list">
               {sortedSites.map((site) => {
@@ -2528,8 +2538,8 @@ export default function Sites() {
                 d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"
               />
             </svg>
-            <div className="empty-state-title">暂无站点</div>
-            <div className="empty-state-desc">点击“+ 添加站点”开始使用。</div>
+            <div className="empty-state-title">{enabledOnly ? tr('暂无启用的站点') : '暂无站点'}</div>
+            <div className="empty-state-desc">{enabledOnly ? tr('关闭“隐藏已禁用”可查看已禁用项。') : '点击“+ 添加站点”开始使用。'}</div>
           </div>
         )}
       </div>
