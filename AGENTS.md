@@ -66,6 +66,8 @@ make small, consistent changes without re-learning the codebase each time.
 
 ## Guardrails
 
+- 项目根目录的 `README.md` 默认使用英文，`README_CN.md` 提供中文版。
+- 开发文档和维护说明默认使用简体中文；命令、路径、代码符号、配置字段和第三方名称保留规范原文。
 - Run `npm run repo:drift-check` before finishing changes that touch shared
   architecture boundaries.
 - If you add a new boundary-heavy module, add or extend an architecture test in

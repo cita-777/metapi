@@ -122,5 +122,65 @@
       "oauthDetail": "授权已有账号，接入模型",
       "architectureCaption": "一个接口地址，一把下游密钥。"
     }
+  },
+  "docs/README.md": {
+    "sourceHash": "c119f3552e4f845048d7f9e9236972171bab72c159570f96c859b482af670a34",
+    "targetHash": "e286232265127ffba49d44f778b40a05305ee6a0bd3a08ef48c40b579f596663"
+  },
+  "docs/change-log.md": {
+    "sourceHash": "3fbd050d889b06355f534d74b549134b8edc00740a35f2c679b07295dbd6251e",
+    "targetHash": "839089be3c979ce9419105ced0aea92c2f70e5d67511a9ebab318c66f415afb9"
+  },
+  "docs/client-integration.md": {
+    "sourceHash": "db6fe1f8c963e40f035206fdd94e8391fed4e80384044385bb8541ea02c1c530",
+    "targetHash": "7598c91a661fc85cc4ad1f6732cb1e1c1e1c7fd88d01d4ba9f52a8684f21e57b"
+  },
+  "docs/community/faq-tutorial-guidelines.md": {
+    "sourceHash": "7adcf7523f05ff0911589a0569e2d51d800506f7c62da087e2d0e8cb8a714767",
+    "targetHash": "5d45d78373dcf73224979fd83472ef9099fac9a737a492d716ae5dfddd097ad4"
+  },
+  "docs/configuration.md": {
+    "sourceHash": "e48ec5ae27057d7c811c62d261de54566752bae1abae78df4532a6af04df1f5b",
+    "targetHash": "865eb9062dca3c6ddd19a3594aa9769bee057311c79591fe4869459a28371330"
+  },
+  "docs/deployment.md": {
+    "sourceHash": "24adc71f6b8b82e2a1ee73829c67b2b910370abd6aed1557e3f99e07aa413d20",
+    "targetHash": "27497e2fcf5eefefac217a1b1a2e81bf0a02a90fd5dfc422e86856768773de79"
+  },
+  "docs/engineering/harness-engineering.md": {
+    "sourceHash": "69bedc81cae54d888623139dc249a804b42f84a63cc20e6478d6b350161d99bd",
+    "targetHash": "6f5c0e7ec7230df01280ece0e01bd648e07adc3fd7442a82d0d8475cf2b7af7e"
+  },
+  "docs/faq.md": {
+    "sourceHash": "c8344850ce84482e472af72f83bb91cb6a2934f610f07466b27cddd055414e35",
+    "targetHash": "c5f0c8324e80628fe24a9d048771f6c17395772655b7829f424218de0ecf544c"
+  },
+  "docs/getting-started.md": {
+    "sourceHash": "3c2d86a3ec7f5ef55f2c61335f97d9680ed2befd22cf0095f14984af381c3891",
+    "targetHash": "33fd2d3a10689d5b22cc68348f0697aaecc4527fb69f4de782f895e5f08ff4e6"
+  },
+  "docs/management-api.md": {
+    "sourceHash": "5d65441b60cadc0cd0de0918d3bd3d535b3a6cd8817b560e935f7671449e3c74",
+    "targetHash": "6ec11ebbb15b99c9ff172d5717c9826b5852e23795ec9595de496483ea1f564e"
+  },
+  "docs/oauth.md": {
+    "sourceHash": "9230903a57eb5c53a35c8aa735e98564b8c190a915d80f33689fcfb8a5074aac",
+    "targetHash": "6fa4da35ffc3d1ddf4e9a583d74895f71eab1ad1668f3d7c7541f00246abac7e"
+  },
+  "docs/operations.md": {
+    "sourceHash": "a5d7a4017201ee5bd77c842703f758cf3ab91bba710c0063926d7101f679fc35",
+    "targetHash": "0f96253d0111a6f1bf09ba79e72efc8e465a52b920425418d0c6112b052513e5"
+  },
+  "docs/project-structure.md": {
+    "sourceHash": "eb72e8f6da50cc0861e129576acd86b7ae26fa12e034f05b0aebdadd35e2db3f",
+    "targetHash": "f7ca0f76fd74709f7b5c30afa294a727e162517d9bcbb72063530b085f1e0bf3"
+  },
+  "docs/translation.md": {
+    "sourceHash": "96bf951fe2edcd3086804e9153e10f819d32b9845a2f5ad5766d663f7a25b8fc",
+    "targetHash": "2edc0ddeb3afe079d7ea852affce08a993cb0ebc8a57b7666869ce783e3dce15"
+  },
+  "docs/upstream-integration.md": {
+    "sourceHash": "a3708bd30c649af5ce7a951a575bde67c247675e9e1d0146095a08b4438ec823",
+    "targetHash": "c5b3425278a0ee0e44825309426ab436181a790ad9e2d1177eab14ed0baf1dee"
   }
 }

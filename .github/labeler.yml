@@ -29,7 +29,7 @@
       - any-glob-to-any-file:
           - "docs/**"
           - "README.md"
-          - "README_EN.md"
+          - "README_CN.md"
 
 "area: scripts":
   - changed-files:
