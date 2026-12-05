@@ -488,6 +488,7 @@ describe('notifyService', () => {
     'scx-123456789012345678901-abc',
     'sctpabc',
     'sctp12345',
+    'sctp12345t',
   ])('rejects invalid ServerChan key %s without falling back or leaking the key', async (invalidKey) => {
     const { config } = await import('../config.js');
     config.smtpEnabled = false;
@@ -507,6 +508,16 @@ describe('notifyService', () => {
     expect(caughtError?.message || '').not.toContain(invalidKey);
     expect(caughtError?.message || '').not.toContain('sctapi.ftqq.com');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('percent-encodes URI reserved characters in ServerChan SendKey path segments', async () => {
+    const { resolveServerChanUrl } = await import('./notifyService.js');
+    expect(resolveServerChanUrl('scx-12345-a/b?c#d')).toBe(
+      `https://12345.max.ft07.com/${encodeURIComponent('scx-12345-a/b?c#d')}.send`,
+    );
+    expect(resolveServerChanUrl('sctp12345ta/b?c#d')).toBe(
+      `https://12345.push.ft07.com/send/${encodeURIComponent('sctp12345ta/b?c#d')}.send`,
+    );
   });
 
   it('throws on empty ServerChan SendKey in resolveServerChanUrl', async () => {

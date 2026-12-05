@@ -130,28 +130,29 @@ function buildFeishuText(
 }
 
 const SERVERCHAN_MAX_KEY_PATTERN = /^scx-([1-9][0-9]{0,19})-(.+)$/;
-const SERVERCHAN_SC3_KEY_PATTERN = /^sctp(\d+)t/;
+const SERVERCHAN_SC3_KEY_PATTERN = /^sctp(\d+)t(.+)$/;
 
 export function resolveServerChanUrl(rawKey: string): string {
   const sendKey = String(rawKey || '').trim();
   if (!sendKey) {
     throw new Error('Server酱 SendKey 不能为空');
   }
+  const encodedKey = encodeURIComponent(sendKey);
   if (sendKey.startsWith('scx-')) {
     const match = SERVERCHAN_MAX_KEY_PATTERN.exec(sendKey);
     if (!match) {
       throw new Error('Server酱 Max SendKey 格式无效，应为 scx-<uid>-<secret>');
     }
-    return `https://${match[1]}.max.ft07.com/${sendKey}.send`;
+    return `https://${match[1]}.max.ft07.com/${encodedKey}.send`;
   }
   if (sendKey.startsWith('sctp')) {
     const match = SERVERCHAN_SC3_KEY_PATTERN.exec(sendKey);
     if (!match) {
       throw new Error('Server酱³ SendKey 格式无效，应为 sctp<uid>t<secret>');
     }
-    return `https://${match[1]}.push.ft07.com/send/${sendKey}.send`;
+    return `https://${match[1]}.push.ft07.com/send/${encodedKey}.send`;
   }
-  return `https://sctapi.ftqq.com/${sendKey}.send`;
+  return `https://sctapi.ftqq.com/${encodedKey}.send`;
 }
 
 export async function sendNotification(
