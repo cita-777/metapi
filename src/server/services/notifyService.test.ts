@@ -403,4 +403,127 @@ describe('notifyService', () => {
       .toMatchObject({ succeeded: 1, failed: 0, failedChannels: [] });
   });
 
+  it('routes ServerChan Max SendKey to max.ft07.com preserving case and trimming whitespace', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = '  scx-12345-AbCdEfGhIjKlMnOpQrStUvWx  ';
+
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+
+    const { resolveServerChanUrl, sendNotification } = await import('./notifyService.js');
+    expect(resolveServerChanUrl('scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'))
+      .toBe('https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send');
+
+    await sendNotification('测试通知', 'max-body', 'warning', { bypassThrottle: true, throwOnFailure: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      }),
+    );
+
+    const requestInit = fetchMock.mock.calls[0]?.[1] as { body?: string };
+    const params = new URLSearchParams(requestInit?.body || '');
+    expect(params.get('title')).toBe('测试通知');
+    expect(params.get('desp') || '').toContain('max-body');
+    expect(params.get('desp') || '').toContain('Level: warning');
+  });
+
+  it('routes ServerChan 3 SendKey to push.ft07.com', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = 'sctp12345tAbCdEf';
+
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+
+    const { sendNotification } = await import('./notifyService.js');
+    await sendNotification('测试通知', 'sc3-body', 'info', { bypassThrottle: true, throwOnFailure: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://12345.push.ft07.com/send/sctp12345tAbCdEf.send',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      }),
+    );
+
+    const requestInit = fetchMock.mock.calls[0]?.[1] as { body?: string };
+    const params = new URLSearchParams(requestInit?.body || '');
+    expect(params.get('title')).toBe('测试通知');
+    expect(params.get('desp') || '').toContain('sc3-body');
+  });
+
+  it('routes ServerChan Turbo SendKey to sctapi.ftqq.com', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = 'SCT12345TAbCdEf';
+
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+
+    const { sendNotification } = await import('./notifyService.js');
+    await sendNotification('测试通知', 'turbo-body', 'info', { bypassThrottle: true, throwOnFailure: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://sctapi.ftqq.com/SCT12345TAbCdEf.send',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      }),
+    );
+  });
+
+  it.each([
+    'scx-0-abc',
+    'scx-abc-def',
+    'scx-1-',
+    'scx-1',
+    'scx-123456789012345678901-abc',
+    'sctpabc',
+    'sctp12345',
+    'sctp12345t',
+  ])('rejects invalid ServerChan key %s without falling back or leaking the key', async (invalidKey) => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = invalidKey;
+
+    const { sendNotification } = await import('./notifyService.js');
+
+    let caughtError: Error | null = null;
+    try {
+      await sendNotification('测试通知', 'body', 'error', { bypassThrottle: true, throwOnFailure: true });
+    } catch (error) {
+      caughtError = error as Error;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect(caughtError?.message || '').not.toContain(invalidKey);
+    expect(caughtError?.message || '').not.toContain('sctapi.ftqq.com');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('percent-encodes URI reserved characters in ServerChan SendKey path segments', async () => {
+    const { resolveServerChanUrl } = await import('./notifyService.js');
+    expect(resolveServerChanUrl('scx-12345-a/b?c#d')).toBe(
+      `https://12345.max.ft07.com/${encodeURIComponent('scx-12345-a/b?c#d')}.send`,
+    );
+    expect(resolveServerChanUrl('sctp12345ta/b?c#d')).toBe(
+      `https://12345.push.ft07.com/send/${encodeURIComponent('sctp12345ta/b?c#d')}.send`,
+    );
+  });
+
+  it('throws on empty ServerChan SendKey in resolveServerChanUrl', async () => {
+    const { resolveServerChanUrl } = await import('./notifyService.js');
+    expect(() => resolveServerChanUrl('')).toThrow();
+    expect(() => resolveServerChanUrl('   ')).toThrow();
+  });
+
 });
