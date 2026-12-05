@@ -129,6 +129,31 @@ function buildFeishuText(
   return `${raw.slice(0, maxLength)}\n...(truncated)`;
 }
 
+const SERVERCHAN_MAX_KEY_PATTERN = /^scx-([1-9][0-9]{0,19})-(.+)$/;
+const SERVERCHAN_SC3_KEY_PATTERN = /^sctp(\d+)t/;
+
+export function resolveServerChanUrl(rawKey: string): string {
+  const sendKey = String(rawKey || '').trim();
+  if (!sendKey) {
+    throw new Error('Server酱 SendKey 不能为空');
+  }
+  if (sendKey.startsWith('scx-')) {
+    const match = SERVERCHAN_MAX_KEY_PATTERN.exec(sendKey);
+    if (!match) {
+      throw new Error('Server酱 Max SendKey 格式无效，应为 scx-<uid>-<secret>');
+    }
+    return `https://${match[1]}.max.ft07.com/${sendKey}.send`;
+  }
+  if (sendKey.startsWith('sctp')) {
+    const match = SERVERCHAN_SC3_KEY_PATTERN.exec(sendKey);
+    if (!match) {
+      throw new Error('Server酱³ SendKey 格式无效，应为 sctp<uid>t<secret>');
+    }
+    return `https://${match[1]}.push.ft07.com/send/${sendKey}.send`;
+  }
+  return `https://sctapi.ftqq.com/${sendKey}.send`;
+}
+
 export async function sendNotification(
   title: string,
   message: string,
@@ -242,7 +267,8 @@ export async function sendNotification(
     });
   }
 
-  if (config.serverChanEnabled && config.serverChanKey) {
+  const serverChanKey = String(config.serverChanKey || '').trim();
+  if (config.serverChanEnabled && serverChanKey) {
     const form = new URLSearchParams({
       title,
       desp: `${resolvedMessage}\n\nLevel: ${level}\n${timeFootnote}`,
@@ -251,7 +277,8 @@ export async function sendNotification(
       {
         channel: 'serverchan',
         run: async () => {
-          const response = await fetch(`https://sctapi.ftqq.com/${config.serverChanKey}.send`, {
+          const url = resolveServerChanUrl(serverChanKey);
+          const response = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: form.toString(),
