@@ -42,7 +42,7 @@ jobs:
               { label: 'area: server', include: ['src/server/'], exclude: ['src/server/db/'] },
               { label: 'area: web', include: ['src/web/'] },
               { label: 'area: desktop', include: ['src/desktop/', 'electron-builder.yml', 'tsconfig.desktop.json'] },
-              { label: 'area: docs', include: ['docs/', 'README.md', 'README_EN.md'] },
+              { label: 'area: docs', include: ['docs/', 'README.md', 'README_CN.md'] },
               { label: 'area: scripts', include: ['scripts/'] },
               { label: 'area: ci', include: ['.github/', 'docker/', 'render.yaml', 'zeabur-template.yaml'] },
             ];

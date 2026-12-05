@@ -6,7 +6,7 @@ on:
     paths-ignore:
       - 'docs/**'
       - 'README.md'
-      - 'README_EN.md'
+      - 'README_CN.md'
       - 'CONTRIBUTING.md'
       - 'SECURITY.md'
       - 'CODE_OF_CONDUCT.md'
@@ -44,7 +44,7 @@ jobs:
             docs:
               - 'docs/**'
               - 'README.md'
-              - 'README_EN.md'
+              - 'README_CN.md'
               - 'CONTRIBUTING.md'
               - 'SECURITY.md'
               - 'CODE_OF_CONDUCT.md'

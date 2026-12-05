@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'cita-777/metapi';
-const README_FILES = ['README.md', 'README_EN.md'] as const;
+const README_FILES = ['README.md', 'README_CN.md'] as const;
 const START_MARKER = '<!-- metapi-contributors:start -->';
 const END_MARKER = '<!-- metapi-contributors:end -->';
 const PER_LINE = 10;
