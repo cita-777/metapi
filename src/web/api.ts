@@ -88,10 +88,11 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-async function fetchAuthenticatedResponse(
+async function withAuthenticatedResponse<T>(
   url: string,
-  options: RequestOptions = {},
-): Promise<Response> {
+  options: RequestOptions,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
   const {
     timeoutMs = 30_000,
     signal: externalSignal,
@@ -114,14 +115,13 @@ async function fetchAuthenticatedResponse(
     }
   }
 
-  const token = requireAuthToken();
-  const headers = new Headers(fetchOptions.headers ?? {});
-  headers.set("Authorization", `Bearer ${token}`);
-  if (fetchOptions.body && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
   try {
+    const token = requireAuthToken();
+    const headers = new Headers(fetchOptions.headers ?? {});
+    headers.set("Authorization", `Bearer ${token}`);
+    if (fetchOptions.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
     const res = await fetch(url, {
       ...fetchOptions,
       signal: controller.signal,
@@ -139,9 +139,9 @@ async function fetchAuthenticatedResponse(
       }
       throw new Error("Session expired");
     }
-    return res;
+    return await consume(res);
   } catch (error: any) {
-    if (error?.name === "AbortError") {
+    if (controller.signal.aborted || error?.name === "AbortError") {
       if (externalSignal?.aborted) throw error;
       throw new Error(
         `请求超时（${Math.max(1, Math.round(timeoutMs / 1000))}s）`,
@@ -157,15 +157,21 @@ async function fetchAuthenticatedResponse(
   }
 }
 
+// 流式调用方拥有正文生命周期；这里只约束响应头等待时间。
+function fetchAuthenticatedResponse(url: string, options: RequestOptions = {}): Promise<Response> {
+  return withAuthenticatedResponse(url, options, async (response) => response);
+}
+
 async function request<T = any>(
   url: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const res = await fetchAuthenticatedResponse(url, options);
-  if (!res.ok) {
-    throw new Error(await extractResponseErrorMessage(res));
-  }
-  return res.json() as Promise<T>;
+  return withAuthenticatedResponse(url, options, async (res) => {
+    if (!res.ok) {
+      throw new Error(await extractResponseErrorMessage(res));
+    }
+    return res.json() as Promise<T>;
+  });
 }
 
 async function streamSse(
@@ -450,6 +456,19 @@ export type UpdateCenterInstalledVersion = {
   version: string;
   current: boolean;
   previous: boolean;
+};
+
+export type DashboardSummary = {
+  generatedAt: string;
+  totalBalance: number;
+  totalUsed: number;
+  todaySpend: number;
+  todayReward: number;
+  activeAccounts: number;
+  totalAccounts: number;
+  todayCheckin: { success: number; failed: number; total: number };
+  proxy24h: { success: number; failed: number; total: number; totalTokens: number };
+  performance: { windowSeconds: number; requestsPerMinute: number; tokensPerMinute: number };
 };
 
 export type UpdateCenterStatus = {
@@ -1099,7 +1118,7 @@ export const api = {
   // Stats
   getDashboard: () => request("/api/stats/dashboard"),
   getDashboardSnapshot: (options?: { refresh?: boolean }) =>
-    request(
+    request<DashboardSummary>(
       `/api/stats/dashboard${buildQueryString({
         view: "summary",
         ...(options?.refresh ? { refresh: 1 } : {}),

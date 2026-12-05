@@ -13,7 +13,7 @@ Metapi 暴露标准 OpenAI / Claude 兼容接口，下游客户端通常只需�
 | 配置项 | 值 |
 |--------|-----|
 | **Base URL** | 按客户端字段行为填写：会自动补 `/v1` 的字段填 `https://your-domain.com`；要求完整 API URL 的字段填 `https://your-domain.com/v1` |
-| **API Key** | 你设置的 `PROXY_TOKEN` 值，或创建的[下游 API Key](./configuration.md#下游-api-key-策略) |
+| **API Key** | 你设置的 `PROXY_TOKEN` 值，或创建的[下游 API Key](./configuration.md#_3-管理后台「下游密钥」) |
 
 模型列表自动从 `GET /v1/models` 获取，无需手动配置。
 
@@ -157,7 +157,7 @@ base_url = "https://your-domain.com/v1"
 
 除了全局 `PROXY_TOKEN`，你还可以创建多个项目级下游 Key，每个 Key 可独立配置过期时间、费用/请求上限、模型白名单、路由白名单和站点倍率，适用于多团队/多项目共用一个 Metapi 实例的场景。
 
-详细字段说明见 [配置说明 → 下游 API Key 策略](./configuration.md#下游-api-key-策略)。
+详细字段说明见 [配置说明 → 下游 API Key 策略](./configuration.md#_3-管理后台「下游密钥」)。
 
 ---
 

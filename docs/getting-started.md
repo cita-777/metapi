@@ -13,7 +13,7 @@
 | 场景 | 推荐方式 | 需要准备 |
 |------|----------|----------|
 | 云服务器 / NAS / 家用主机长期运行 | Docker / Docker Compose | Docker 与 Docker Compose |
-| 免费云部署（24h 在线） | Render + TiDB + UptimeRobot | 注册 Render / TiDB Cloud / UptimeRobot 免费账号，详见 [Render 部署指南](./deployment.md#render-一键部署免费-24h-运行) |
+| 免费云部署（24h 在线） | Render + TiDB + UptimeRobot | 注册 Render / TiDB Cloud / UptimeRobot 免费账号，详见 [Render 部署指南](./deployment.md#render-deployment) |
 | 个人电脑本地使用 | 桌面版安装包 | 从 [Releases](https://github.com/cita-777/metapi/releases) 下载对应系统的桌面安装包 |
 | 二次开发 / 调试 | 本地开发 | Node.js 25+ 与 npm |
 
@@ -236,7 +236,7 @@ npm run dev
 - 系统会自动发现模型并生成路由规则
 - 点击右上角的刷新选中概率可以显示并将概率载入缓存中
 - 可以手动调整通道的优先级和权重
-- 关于路由权重参数调优，参考 [配置说明 → 智能路由](/configuration#智能路由)
+- 关于路由策略的配置入口，参考 [配置说明 → 常见配置与入口对照](/configuration#常见配置与入口对照)
 - 左侧可以进行品牌、站点、接口等的筛选，如下图所示：
 
 ![路由筛选](./screenshots/routes-filter.png)

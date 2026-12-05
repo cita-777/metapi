@@ -1,4 +1,7 @@
-import { Suspense, lazy, useEffect, useState, useCallback } from "react";
+import { PiStatus } from "../components/PiMascot.js";
+import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
+import { dashboardPiStatus } from "./helpers/piStatus.js";
+import { Suspense, lazy, useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api.js";
 import { useToast } from "../components/Toast.js";
@@ -228,6 +231,10 @@ export default function Dashboard({
   const [loading, setLoading] = useState(true);
   const [insightsLoading, setInsightsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [snapshotReadError, setSnapshotReadError] = useState(false);
+  const snapshotRequestSequence = useRef(0);
+  const foregroundRequestSequence = useRef(0);
+  const mounted = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
   const [siteTrend, setSiteTrend] = useState<any[]>([]);
@@ -241,6 +248,10 @@ export default function Dashboard({
   const toast = useToast();
   const normalizedAdminName = (adminName || "").trim() || "\u7ba1\u7406\u5458";
 
+  const snapshotGeneratedAt = data?.generatedAt;
+  const snapshotFresh = useSnapshotFreshness(snapshotGeneratedAt);
+  const piStatus = dashboardPiStatus(data, snapshotFresh, snapshotReadError);
+
   const getSiteSpeedKey = (site: any, idx: number) => String(site?.id ?? idx);
 
   const setSiteSpeedState = (siteKey: string, nextState: SiteSpeedState) => {
@@ -249,6 +260,8 @@ export default function Dashboard({
 
   const load = useCallback(
     async (silent = false) => {
+      const requestSequence = ++snapshotRequestSequence.current;
+      const foregroundSequence = ++foregroundRequestSequence.current;
       if (!silent) setLoading(true);
       else setRefreshing(true);
       setError(null);
@@ -257,14 +270,20 @@ export default function Dashboard({
         const result = await api.getDashboardSnapshot(
           silent ? { refresh: true } : undefined,
         );
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         setData(result);
+        setSnapshotReadError(false);
       } catch (err: any) {
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         const message = err?.message || "加载仪表盘失败";
         setError(message);
+        setSnapshotReadError(true);
         if (silent) toast.error(message);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (mounted.current && foregroundSequence === foregroundRequestSequence.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [toast],
@@ -307,6 +326,14 @@ export default function Dashboard({
   );
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      snapshotRequestSequence.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     load();
   }, [load]);
 
@@ -321,18 +348,31 @@ export default function Dashboard({
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+    let polling = false;
 
     const pollDashboard = async () => {
+      if (disposed || polling) return;
       if (
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
       )
         return;
+      polling = true;
+      const requestSequence = ++snapshotRequestSequence.current;
       try {
         const next = await api.getDashboardSnapshot();
-        if (!disposed) setData(next);
-      } catch {
-        // ignore polling errors
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
+          setData(next);
+          setSnapshotReadError(false);
+          setError(null);
+        }
+      } catch (error) {
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
+          setSnapshotReadError(true);
+          setError(error instanceof Error ? error.message : '加载仪表盘失败');
+        }
+      } finally {
+        polling = false;
       }
     };
 
@@ -378,7 +418,7 @@ export default function Dashboard({
     };
   }, []);
 
-  if (loading && !data) {
+  if (!data && (loading || !error)) {
     return (
       <div className="animate-fade-in">
         <div
@@ -390,6 +430,7 @@ export default function Dashboard({
             borderRadius: "var(--radius-sm)",
           }}
         />
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="dashboard-stat-grid">
           {[...Array(5)].map((_, i) => (
             <div
@@ -449,6 +490,7 @@ export default function Dashboard({
         <h2 className="greeting" style={{ marginBottom: 24 }}>
           {getGreeting() + "\uFF0C" + normalizedAdminName}
         </h2>
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
           <div
             style={{
@@ -621,6 +663,7 @@ export default function Dashboard({
         </div>
       </div>
 
+      <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
       <div className="dashboard-stat-grid">
         <div className="stat-card animate-slide-up stagger-1">
           <div className="stat-card-header">

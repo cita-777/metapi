@@ -1,0 +1,142 @@
+name: Translate Documentation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**/*.md'
+      - '!docs/en/**'
+      - '!docs/zh/**'
+      - '!docs/plans/**'
+      - '!docs/plan/**'
+      - '!docs/.vitepress/**'
+      - 'docs/.vitepress/theme/locales/zh-CN.json'
+      - 'scripts/docs/**'
+      - '.github/workflows/translate-docs.yml'
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Translation scope
+        type: choice
+        default: changed
+        options: [changed, missing, all]
+      probe_only:
+        description: Test the configured API without changing files
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-translations-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'translate-docs' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - name: Check translation configuration
+        id: config
+        env:
+          API_KEY: ${{ secrets.DOCS_TRANSLATION_API_KEY }}
+          BASE_URL: ${{ vars.DOCS_TRANSLATION_BASE_URL }}
+          MODEL: ${{ vars.DOCS_TRANSLATION_MODEL }}
+        run: |
+          if [ -n "$API_KEY" ] && [ -n "$BASE_URL" ] && [ -n "$MODEL" ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            echo 'Translation skipped: configure DOCS_TRANSLATION_API_KEY (secret), DOCS_TRANSLATION_BASE_URL and DOCS_TRANSLATION_MODEL (variables).' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Checkout
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+
+      - name: Setup Node.js
+        if: steps.config.outputs.ready == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 25
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.config.outputs.ready == 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Check translation contracts
+        if: steps.config.outputs.ready == 'true'
+        run: npx vitest run --root . scripts/docs/translation.test.ts
+
+      - name: Translate or probe API
+        id: translation
+        if: steps.config.outputs.ready == 'true'
+        env:
+          DOCS_TRANSLATION_API_KEY: ${{ secrets.DOCS_TRANSLATION_API_KEY }}
+          DOCS_TRANSLATION_BASE_URL: ${{ vars.DOCS_TRANSLATION_BASE_URL }}
+          DOCS_TRANSLATION_MODEL: ${{ vars.DOCS_TRANSLATION_MODEL }}
+          TRANSLATION_MODE: ${{ inputs.mode || 'changed' }}
+          PROBE_ONLY: ${{ inputs.probe_only || false }}
+        run: |
+          if [ "$PROBE_ONLY" = 'true' ]; then
+            npm run docs:translate -- --probe
+          else
+            npm run docs:translate -- --mode "$TRANSLATION_MODE"
+          fi
+
+      - name: Save validated translation progress
+        if: always() && steps.translation.outcome != 'skipped' && steps.config.outputs.ready == 'true' && !inputs.probe_only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docs-translations-${{ github.run_id }}
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            docs/en/**
+            docs/.vitepress/theme/locales/en.json
+            docs/.vitepress/translation-state.json
+
+      - name: Check generated locale parity
+        if: steps.config.outputs.ready == 'true' && !inputs.probe_only
+        run: npx vitest run --root . docs/.vitepress/localization.test.ts
+
+      - name: Build translated docs
+        if: steps.config.outputs.ready == 'true' && !inputs.probe_only
+        run: npm run docs:build
+
+      - name: Open translation PR
+        if: steps.config.outputs.ready == 'true' && !inputs.probe_only
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          branch: chore/docs-translations${{ github.event.pull_request.number && format('-pr-{0}', github.event.pull_request.number) || '' }}
+          delete-branch: true
+          add-paths: |
+            docs/en/**
+            docs/.vitepress/theme/locales/en.json
+            docs/.vitepress/translation-state.json
+          commit-message: 'docs: 同步英文文档与官网翻译'
+          title: '[docs] 同步英文文档与官网翻译'
+          body: |
+            根据中文源文档及官网语言资源增量更新英文翻译。
+
+            翻译前后已校验代码、链接、标题层级与资源键，官网生产构建通过。手工调整过的译文保留，请审阅英文表达及术语后合并。
+
+            由 Translate Documentation 工作流生成。

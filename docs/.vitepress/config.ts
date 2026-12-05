@@ -1,10 +1,19 @@
 import { existsSync, globSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
+import { sourceDocuments, englishDocuments, localizedDocument } from './docsCatalog';
+import { localeTheme, chineseSearch } from './locales';
+import english from './theme/locales/en.json';
+import chinese from './theme/locales/zh-CN.json';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+const alertLabels: Record<string, string> = {
+  info: '说明', note: '说明', tip: '提示', warning: '注意',
+  danger: '危险', caution: '小心', important: '重要',
+};
 
 function resolveDependencyEntry(hoistedRelativePath: string, pnpmPattern: string) {
   let currentRoot = repoRoot;
@@ -43,9 +52,25 @@ if (!sanitizeUrlSourceEntry) {
 
 export default withMermaid(
   defineConfig({
-    lang: 'zh-CN',
-    title: 'Metapi 文档',
-    description: 'Metapi 使用文档、FAQ 与维护协作指南',
+    lang: 'en',
+    title: 'Metapi',
+    description: 'One gateway for your gateways. Open-source, self-hosted AI aggregation.',
+    locales: {
+      root: { label: 'English', lang: 'en', themeConfig: localeTheme('en') },
+      zh: { label: '简体中文', lang: 'zh-CN', description: '中转站的中转站。开源、自托管的 AI 聚合网关与使用文档。', themeConfig: localeTheme('zh') },
+    },
+    srcExclude: [...sourceDocuments(), 'plans/**', 'plan/**'],
+    rewrites: { 'en/:path*': ':path*' },
+    async buildEnd(site) {
+      const translated = new Set(englishDocuments());
+      for (const source of sourceDocuments()) {
+        if (translated.has(source)) continue;
+        const target = site.site.base + 'zh/' + source.slice(0, -3);
+        const output = resolve(site.outDir, source.slice(0, -3) + '.html');
+        await mkdir(dirname(output), { recursive: true });
+        await writeFile(output, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;url=${target}"><link rel="canonical" href="${target}"><title>Metapi documentation</title></head><body><a href="${target}">Continue to documentation</a><script>location.replace(${JSON.stringify(target)}+location.search+location.hash)</script></body></html>`);
+      }
+    },
     head: [
       ['link', { rel: 'icon', type: 'image/png', sizes: '32x32', href: '/favicon.png' }],
       ['link', { rel: 'icon', type: 'image/png', sizes: '64x64', href: '/favicon-64.png' }],
@@ -54,6 +79,41 @@ export default withMermaid(
     cleanUrls: true,
     lastUpdated: true,
     ignoreDeadLinks: true,
+    markdown: {
+      codeCopyButtonTitle: 'Copy code',
+      config(md) {
+        // Resolve English links against the finished batch, not translation order.
+        md.core.ruler.before('block', 'metapi-english-links', (state) => {
+          const source = typeof state.env.realPath === 'string'
+            ? relative(resolve(repoRoot, 'docs'), state.env.realPath).replaceAll('\\', '/')
+            : state.env.relativePath;
+          if (typeof source === 'string' && source.startsWith('en/')) {
+            state.src = localizedDocument(state.src, source.slice(3), 'en');
+          }
+        });
+        // VitePress 1.6 uses one renderer; resolve page language from its render context.
+        const fence = md.renderer.rules.fence!;
+        md.renderer.rules.fence = (...args) => {
+          const html = fence(...args);
+          return args[3]?.relativePath?.startsWith('zh/') ? html.replaceAll('title="Copy code"', 'title="复制代码"') : html;
+        };
+        md.core.ruler.after('github-alerts', 'metapi-alert-labels', (state) => {
+          if (!state.env.relativePath?.startsWith('zh/')) return;
+          for (const token of state.tokens) {
+            if (token.type.startsWith('container_') && token.type.endsWith('_open')) {
+              const type = token.info.trim();
+              const label = type === 'details' ? '详细说明' : alertLabels[type];
+              if (label) token.info += ' ' + label;
+            }
+            if (token.type !== 'github_alert_open') continue;
+            const type = String(token.meta?.type || '');
+            if (token.meta?.title === type.toUpperCase() && alertLabels[type]) {
+              token.meta.title = alertLabels[type];
+            }
+          }
+        });
+      },
+    },
     vite: {
       resolve: {
         alias: [
@@ -63,61 +123,23 @@ export default withMermaid(
       },
     },
     themeConfig: {
-      siteTitle: 'Metapi Docs',
-      logo: '/logos/logo-icon-512.png',
-      nav: [
-        { text: '首页', link: '/' },
-        { text: '快速上手', link: '/getting-started' },
-        { text: '上游接入', link: '/upstream-integration' },
-        { text: 'OAuth 管理', link: '/oauth' },
-        { text: 'FAQ', link: '/faq' },
-        { text: '文档维护', link: '/README' },
-        { text: '项目主页', link: 'https://github.com/cita-777/metapi' },
-      ],
-      sidebar: [
-        {
-          text: '开始',
-          items: [
-            { text: '文档首页', link: '/' },
-            { text: '快速上手', link: '/getting-started' },
-            { text: '部署指南', link: '/deployment' },
-          ],
+      search: { provider: 'local', options: {
+        locales: { zh: { translations: chineseSearch } },
+        _render(source, env, md) {
+          if (env.relativePath === 'index.md' || env.relativePath === 'zh/index.md') {
+            const copy = env.relativePath.startsWith('zh/') ? chinese : english;
+            const sections = [
+              `# Metapi\n${copy.heroTitle} ${copy.heroAccent}`,
+              `## ${copy.featuresTitle} {#features}\n${copy.routingDescription} ${copy.localDescription}`,
+              `## ${copy.companionTitle} {#companion}\n${copy.demoNote}`,
+              `## ${copy.setupTitle} {#start}\n${copy.stepDeployDescription} ${copy.stepConnectDescription}`,
+              `## ${copy.downloadTitle} {#download}\n${copy.serverDescription} ${copy.desktopTitle}`,
+            ];
+            return md.render(sections.join('\n\n'), env);
+          }
+          return md.render(source, env);
         },
-        {
-          text: '使用与运维',
-          items: [
-            { text: '上游接入', link: '/upstream-integration' },
-            { text: 'OAuth 管理', link: '/oauth' },
-            { text: '配置说明', link: '/configuration' },
-            { text: '更新中心', link: '/deployment#应用内一键升级' },
-            { text: '客户端接入', link: '/client-integration' },
-            { text: '管理 API', link: '/management-api' },
-            { text: '运维手册', link: '/operations' },
-            { text: '常见问题 FAQ', link: '/faq' },
-          ],
-        },
-        {
-          text: '文档维护',
-          items: [
-            { text: '文档维护与贡献', link: '/README' },
-            { text: '目录规范', link: '/project-structure' },
-            { text: 'FAQ/教程贡献规范', link: '/community/faq-tutorial-guidelines' },
-          ],
-        },
-      ],
-      socialLinks: [
-        { icon: 'github', link: 'https://github.com/cita-777/metapi' },
-      ],
-      outline: {
-        level: [2, 3],
-      },
-      footer: {
-        message: 'MIT Licensed',
-        copyright: 'Copyright (c) 2026 Metapi Contributors',
-      },
-      search: {
-        provider: 'local',
-      },
+      } },
     },
   }),
 );

@@ -2,6 +2,7 @@ import { existsSync, globSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createMarkdownRenderer } from 'vitepress';
 import config from './config';
 
 const getAliasEntry = (aliasConfig: unknown, specifier: string) => {
@@ -54,6 +55,25 @@ const getExpectedEntry = (hoistedRelativePath: string, pnpmPattern: string) => {
 };
 
 describe('docs vitepress config', () => {
+  it('resolves English links after VitePress rewrites the page route', async () => {
+    const md = await createMarkdownRenderer(repoRoot, config.markdown);
+    const html = md.render('[Deploy](./deployment.md#应用内一键升级)\n\n![Preview](./screenshots/dashboard.png)', {
+      relativePath: 'deployment.md', realPath: resolve(repoRoot, 'docs/en/deployment.md'),
+    });
+    expect(html).toContain('href="/deployment.html#');
+    expect(html).not.toContain('/zh/deployment');
+    expect(html).toContain('src="/screenshots/dashboard.png"');
+  });
+  it('translates default alert titles while preserving authored titles', async () => {
+    const md = await createMarkdownRenderer(repoRoot, config.markdown);
+    const html = md.render('> [!NOTE]\n> 正文\n\n> [!TIP] 自定义提示\n> 正文', { relativePath: 'zh/faq.md' });
+    expect(html).toContain('custom-block-title">说明</p>');
+    expect(html).toContain('custom-block-title">自定义提示</p>');
+    expect(html).not.toContain('>NOTE</p>');
+    const english = md.render('> [!NOTE]\n> Content', { relativePath: 'faq.md' });
+    expect(english).toContain('>NOTE</p>');
+  });
+
   it('ships copied main-app favicon assets for docs', () => {
     expect(existsSync(resolve(repoRoot, 'docs/public/favicon.png'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'docs/public/favicon-64.png'))).toBe(true);

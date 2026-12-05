@@ -1,3 +1,5 @@
+import { PiStatus } from '../../components/PiMascot.js';
+import { updatePiStatus } from '../helpers/piStatus.js';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { parseReleaseVersion } from '../../../shared/stableVersion.js';
@@ -72,6 +74,7 @@ export default function UpdateCenterSection() {
     settingsModernActionsStyle: actionsStyle,
   } = getSettingsSurfaceStyles(isMobile);
   const [loading, setLoading] = useState(true);
+  const [statusReadError, setStatusReadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [working, setWorking] = useState(false);
@@ -103,6 +106,7 @@ export default function UpdateCenterSection() {
     if (!mountedRef.current) return;
     if (next.runningTask || next.lastFinishedTask || next.runtime?.taskId || next.restartPending) observedTaskRef.current = true;
     setStatus(next);
+    setStatusReadError(false);
     const savedBefore = savedConfigRef.current;
     const savedNext = next.config || DEFAULT_CONFIG;
     setConfig((draft) => !savedBefore || sameConfig(draft, savedBefore) ? savedNext : draft);
@@ -139,8 +143,9 @@ export default function UpdateCenterSection() {
       if (!mountedRef.current || requestSequence !== statusRequestSequenceRef.current) return;
       applyStatus(next);
     } catch (error) {
-      if (mountedRef.current && requestSequence === statusRequestSequenceRef.current && showError) {
-        toast.error(errorMessage(error));
+      if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
+        setStatusReadError(true);
+        if (showError) toast.error(errorMessage(error));
       }
     } finally {
       if (statusRequestRef.current === request) statusRequestRef.current = null;
@@ -174,7 +179,10 @@ export default function UpdateCenterSection() {
       applyStatus(next);
       toast.success('已刷新官方 Release 信息');
     } catch (error) {
-      if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) toast.error(errorMessage(error));
+      if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
+        setStatusReadError(true);
+        toast.error(errorMessage(error));
+      }
     } finally {
       if (checkRequestRef.current === request) checkRequestRef.current = null;
       if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
@@ -200,7 +208,16 @@ export default function UpdateCenterSection() {
       setConfig(nextConfig);
       // A selected channel changes discovery only; refresh the authoritative cache.
       setStatus((previous) => previous ? { ...previous, config: nextConfig, latestRelease: null, canUpdate: false } : previous);
-      const next = await api.getUpdateCenterStatus();
+      let next: UpdateCenterStatus;
+      try {
+        next = await api.getUpdateCenterStatus();
+      } catch (error) {
+        if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
+          setStatusReadError(true);
+          toast.error(errorMessage(error));
+        }
+        return;
+      }
       if (mountedRef.current && requestSequence === statusRequestSequenceRef.current) {
         applyStatus(next);
         toast.success('更新中心配置已保存');
@@ -302,6 +319,7 @@ export default function UpdateCenterSection() {
   const configDirty = config.channel !== status?.config.channel;
   const canUpdate = !working && !saving && !configDirty && !!status?.canUpdate && updateState.canDeploy;
   const canRollback = !working && !!status?.canRollback;
+  const piStatus = updatePiStatus(status, { readError: statusReadError, checking, working, taskStatus: visibleTaskStatus });
 
   if (loading) {
     return (
@@ -321,6 +339,7 @@ export default function UpdateCenterSection() {
         </div>
         <span className={`${reminder.badgeClassName} ${reminder.highlight ? 'stat-value-glow' : ''}`.trim()}>{reminder.label}</span>
       </div>
+      <PiStatus {...piStatus} />
 
       {monitoringTimedOut && <div role="status" className="info-tip">
         重启状态监测已超时，请刷新状态确认最终结果。

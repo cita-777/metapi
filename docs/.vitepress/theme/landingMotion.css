@@ -1,0 +1,83 @@
+.metapi-home {
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-fast: 160ms;
+  --motion-normal: 320ms;
+}
+.metapi-home [data-reveal-state="pending"] {
+  opacity: 0;
+  translate: 0 26px;
+  pointer-events: none;
+}
+.metapi-home .page-scroll-progress {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 100;
+  height: 2px;
+  pointer-events: none;
+  background: var(--blue);
+  transform-origin: left;
+  transform: scaleX(var(--scroll-progress, 0));
+}
+.metapi-home :is(.button, .pill-tabs button, .state-options button, .faq-trigger, .download-options > a, .architecture-node) {
+  transition: transform var(--motion-normal) var(--motion-ease),
+    scale var(--motion-fast) var(--motion-ease),
+    background-color 240ms ease, border-color 240ms ease, color 240ms ease,
+    box-shadow 240ms ease;
+}
+.metapi-home :is(.button, .pill-tabs button, .state-options button, .download-options > a, .architecture-node):active {
+  scale: 0.97;
+  transition-duration: 100ms;
+}
+.metapi-home .faq-trigger:active { scale: 0.99; }
+.metapi-home .download-symbol,
+.metapi-home .node-arrow,
+.metapi-home .capability-copy a span,
+.metapi-home .architecture figcaption a span {
+  display: inline-block;
+  transition: transform var(--motion-normal) var(--motion-ease), opacity var(--motion-normal) ease;
+}
+@media (hover: hover) {
+  .metapi-home :is(.pill-tabs, .state-options) button:hover { background-color: var(--soft); }
+  .metapi-home .state-options button[aria-pressed="true"]:hover { background-color: var(--ink); }
+  .metapi-home .download-options > a:hover { transform: translateY(-4px); }
+  .metapi-home .download-options > a:hover .download-symbol { transform: translateY(3px); }
+  .metapi-home .architecture-node:hover .node-arrow,
+  .metapi-home .capability-copy a:hover span,
+  .metapi-home .architecture figcaption a:hover span { transform: translate(2px, -2px); opacity: 1; }
+}
+.metapi-home .shot-viewport {
+  display: grid;
+  aspect-ratio: 3540 / 2004;
+  overflow: hidden;
+  background: var(--paper);
+}
+.metapi-home .shot-viewport img {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  object-position: top;
+}
+.metapi-home .shot-swap-enter-active { transition: opacity 440ms ease, transform 560ms var(--motion-ease); }
+.metapi-home .shot-swap-leave-active { transition: opacity 240ms ease; }
+.metapi-home .shot-swap-enter-from { opacity: 0; transform: translateY(10px); }
+.metapi-home .shot-swap-leave-to { opacity: 0; }
+.metapi-home .state-copy-enter-active { transition: opacity 260ms ease, transform 360ms var(--motion-ease); }
+.metapi-home .state-copy-leave-active { transition: opacity 120ms ease; }
+.metapi-home .state-copy-enter-from { opacity: 0; transform: translateY(7px); }
+.metapi-home .state-copy-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .metapi-home [data-reveal-state] { opacity: 1; translate: none; }
+  .metapi-home .page-scroll-progress { display: none; }
+  .metapi-home *, .metapi-home *::before, .metapi-home *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .metapi-home :is(a, button):active { scale: 1; }
+  .metapi-home :is(.shot-swap-enter-from, .state-copy-enter-from) { transform: none; }
+}
+@media print {
+  .metapi-home [data-reveal-state] { opacity: 1; translate: none; }
+  .metapi-home .page-scroll-progress { display: none; }
+}

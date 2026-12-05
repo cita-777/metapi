@@ -1,0 +1,20 @@
+[
+  {
+    "family": "Source Serif 4",
+    "file": "source-serif-4.woff2",
+    "characters": " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
+    "source": "https://fonts.gstatic.com/l/font?kit=vEFF2_tTDB4M7-auWDN0ahZJW3IX2ih5nk3AucvUHf6UD2iiaVma7j0GrPgBpzZWJ8kpiQTtbEMGxvoSeYHV9AD3c8voP4hHt41snPZ4p2BQiIntxRIUSTUUJwXAibzFLFXhO0ZGgmU-pXqFxsfaBYIObjpPhYTs8-YvIXGH7b5FzXg&skey=8bcb392be1d494a6&v=v15",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/sourceserif4/OFL.txt",
+    "sha256": "b3e4b8de687456716c3a132e8f2ba9ac44410ffc4858b5746ee2966e6dbd6821",
+    "bytes": 35160
+  },
+  {
+    "family": "Noto Serif SC",
+    "file": "noto-serif-sc-headings.woff2",
+    "characters": "π。一三上下个中也习了交从你入关具分力务单口只合器回在始客家工己带开式态悉情惯户把掌接控散新方有服来桌次步游点熟状疑的站端简给统网署能自表解让路转还这连适选部里问面，？",
+    "source": "https://fonts.gstatic.com/l/font?kit=H4chBXePl9DZ0Xe7gG9cyOj7oqOEkDGkljqQ4VDyaOEXUG5R_8k7yqJyKr9zeAM9_FHQArbzy4qoTTux9eXO3iS6FfZVsU0NbAfqbBbvx7XaLtxoIJslsFMU98L1jkprUcuKqbIrklnjlpi6vDmXp_FzwMa3fIo3SQm2dDZJSJ523Q0WMh0peBEzrdK74KIhzDnWZUgmrhHjWA6J0Gh2YrpH7BWHz7JDlmfJSMRVJMvJouz9nZbOrQgaMpK7uD_j9WlYfQr5HAQcjeJOjg18k3wW6uttEeJ-dJy9ErbrWfw8ZgdBYh1aAgqR7eWIK0m_yAkE0UYYs84uts7Y0KpAaeGbVGeDVV9XVuxbTBOeUUwqTg&skey=37fe335b8fd815cc&v=v36",
+    "license": "https://raw.githubusercontent.com/google/fonts/main/ofl/notoserifsc/OFL.txt",
+    "sha256": "a0e5b35c9ebdb1112d6a2f8044b6ed97d5d33def9790e9ba535ec3903a6e740b",
+    "bytes": 33864
+  }
+]
