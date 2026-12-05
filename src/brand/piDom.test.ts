@@ -43,9 +43,10 @@ describe("π DOM 生命周期", () => {
     avatar.update({ state: "working" });
     expect(mount).toHaveBeenLastCalledWith(expect.any(HTMLElement), expect.objectContaining({
       state: getPiStateMark("working")?.pose,
-      still: true,
+      reducedMotion: "system",
       followPointer: false,
     }));
+    expect(mount.mock.calls.at(-1)?.[1].still).not.toBe(true);
     avatar.update({ state: "working", followPointer: true });
     expect(mount).toHaveBeenCalledTimes(2);
     expect(destroyWorking).not.toHaveBeenCalled();
