@@ -517,8 +517,10 @@ export async function probeSiteModels(
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, modelsToProbe.length) }, worker));
 
-  // Restore original model order for the final details list
-  const details = modelsToProbe.map((m) => detailsMap.get(m)!);
+  // 按原顺序汇总已完成的探测，中止时尚未开始的模型没有结果。
+  const details = modelsToProbe
+    .map((modelName) => detailsMap.get(modelName))
+    .filter((detail) => detail !== undefined);
 
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
