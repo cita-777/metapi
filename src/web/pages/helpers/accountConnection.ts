@@ -18,8 +18,4 @@ export function parsePositiveInt(input: string | null): number {
   return value;
 }
 
-export function isTruthyFlag(input: string | null): boolean {
-  if (!input) return false;
-  const normalized = input.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes';
-}
+export { isTruthyFlag } from '../../domain/navigationFocus.js';

@@ -515,11 +515,13 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     setSavingEdit(true);
     try {
       await api.updateAccountToken(editingToken.id, {
+        accountId: editingToken.accountId,
+        expectedRevision: editingToken.revision,
         name: editForm.name.trim() || editingToken.name,
         token: editForm.token.trim() || undefined,
         group: editForm.group || 'default',
         enabled: editForm.enabled,
-        isDefault: editForm.isDefault,
+        isDefault: editForm.enabled && editForm.isDefault,
       });
       toast.success('令牌已更新');
       closeEditPanel();
@@ -980,7 +982,8 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                 <label style={toggleCardStyle}>
                   <input
                     type="checkbox"
-                    checked={editForm.isDefault}
+                    checked={editForm.enabled && editForm.isDefault}
+                    disabled={!editForm.enabled}
                     onChange={(e) => setEditForm((prev) => ({ ...prev, isDefault: e.target.checked }))}
                     style={{ marginTop: 2 }}
                   />
@@ -1230,11 +1233,11 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                           {!isPending && !token.isDefault && (
                             <button
                               onClick={() => withRowLoading(`${loadingPrefix}-default`, async () => {
-                                await api.setDefaultAccountToken(token.id);
+                                await api.updateAccountToken(token.id, { isDefault: true, accountId: token.accountId, expectedRevision: token.revision });
                                 toast.success('默认令牌已更新');
                                 await load();
                               })}
-                              disabled={!!rowLoading[`${loadingPrefix}-default`]}
+                              disabled={!token.enabled || !!rowLoading[`${loadingPrefix}-default`]}
                               className="btn btn-link btn-link-info"
                             >
                               {rowLoading[`${loadingPrefix}-default`] ? <span className="spinner spinner-sm" /> : '设默认'}
@@ -1243,7 +1246,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                           {!isPending ? (
                             <button
                               onClick={() => withRowLoading(`${loadingPrefix}-toggle`, async () => {
-                                await api.updateAccountToken(token.id, { enabled: !token.enabled });
+                                await api.updateAccountToken(token.id, { enabled: !token.enabled, expectedRevision: token.revision });
                                 toast.success(token.enabled ? '令牌已禁用' : '令牌已启用');
                                 await load();
                               })}
@@ -1352,11 +1355,11 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                         {!isPending && !token.isDefault && (
                           <button
                             onClick={() => withRowLoading(`${loadingPrefix}-default`, async () => {
-                              await api.setDefaultAccountToken(token.id);
+                              await api.updateAccountToken(token.id, { isDefault: true, accountId: token.accountId, expectedRevision: token.revision });
                               toast.success('默认令牌已更新');
                               await load();
                             })}
-                            disabled={!!rowLoading[`${loadingPrefix}-default`]}
+                            disabled={!token.enabled || !!rowLoading[`${loadingPrefix}-default`]}
                             className="btn btn-link btn-link-info token-table-action-btn"
                           >
                             {rowLoading[`${loadingPrefix}-default`] ? <span className="spinner spinner-sm" /> : '设默认'}
@@ -1381,7 +1384,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                         {!isPending ? (
                           <button
                             onClick={() => withRowLoading(`${loadingPrefix}-toggle`, async () => {
-                              await api.updateAccountToken(token.id, { enabled: !token.enabled });
+                              await api.updateAccountToken(token.id, { enabled: !token.enabled, expectedRevision: token.revision });
                               toast.success(token.enabled ? '令牌已禁用' : '令牌已启用');
                               await load();
                             })}

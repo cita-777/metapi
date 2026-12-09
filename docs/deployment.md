@@ -63,6 +63,8 @@ HTTPS、域名、大小、SHA-256、归档、架构和 Node 主版本校验。
 后续开发版和正式版都使用独立、固定的 tag 和签名制品。GitHub Latest 与 Docker `latest`
 仅指向已发布的最高正式版；开发版不会覆盖它们。
 
+从源码构建时，`npm run build:web` 按根 `package.json` 的主版本选择管理界面。v1.x 包使用原版管理界面，v2.x 包使用 V2g，两者各自从 `/` 访问，并采用同一份服务端源码和数据库迁移。Docker、独立服务包和桌面包都使用该发行版本的前端构建结果。需要指定版本时，使用对应的完整发布标签。
+
 Docker 镜像默认使用匿名卷。通过 Compose 或 Docker 命令挂载可在容器重建时复用的
 runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化。
 如果 runtime 目录没有持久化标记、不可写、平台不是 Linux，或架构不在支持

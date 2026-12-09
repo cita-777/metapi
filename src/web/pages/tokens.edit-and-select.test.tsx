@@ -95,6 +95,7 @@ describe('Tokens edit modal and row selection', () => {
     apiMock.getAccountTokens.mockResolvedValue([
       {
         id: 22,
+        revision: 4,
         name: 'focus-token',
         tokenMasked: 'sk-focus****',
         valueStatus: 'ready',
@@ -172,7 +173,7 @@ describe('Tokens edit modal and row selection', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.updateAccountToken).toHaveBeenCalledWith(22, expect.objectContaining({ group: 'default' }));
+      expect(apiMock.updateAccountToken).toHaveBeenCalledWith(22, expect.objectContaining({ group: 'default', accountId: 1, expectedRevision: 4 }));
     } finally {
       root?.unmount();
     }

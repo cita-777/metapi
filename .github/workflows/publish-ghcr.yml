@@ -23,11 +23,15 @@ jobs:
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
     steps:
+      - name: 检出仓库
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: 校验 Docker 标签格式
         id: validate
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_SOURCE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           if [[ ! "$INPUT_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
@@ -40,6 +44,7 @@ jobs:
               exit 1
               ;;
           esac
+          RELEASE_IMAGE_TAG="$INPUT_TAG" node scripts/release/validate-release.mjs
           printf 'tag=%s\n' "$INPUT_TAG" >> "$GITHUB_OUTPUT"
 
   publish-ghcr-arch:

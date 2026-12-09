@@ -32,7 +32,7 @@ export function useRequestPi() {
   const [presentation, setPresentation] = useState<PiPresentation>(IDLE);
   const generation = useRef(0);
   const mounted = useRef(true);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clearTimer = useCallback(() => {
     clearTimeout(timer.current);
     timer.current = undefined;

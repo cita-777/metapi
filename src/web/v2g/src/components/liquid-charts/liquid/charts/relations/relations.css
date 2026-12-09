@@ -1,0 +1,209 @@
+/*
+Liquid Charts by Ojieame · https://liquid.ojieame.design · nathan@ojieame.design
+
+Liquid Charts
+Copyright (c) 2026 NATEPAY, LLC. This file is source-available under the Liquid Charts
+Source-Available Licence 1.0, not under MIT: https://liquid.ojieame.design/docs/licence
+
+Free to use and change in anything you make, commercial products and client work included, as
+long as the Liquid credit stays visible where the charts show it and this notice stays. You may
+not redistribute or sell it as a chart library, component library, UI kit, template, registry
+or other developer tool.
+
+The notices below, and any later in this file, are kept word for word. The work each one
+names keeps its own licence: the MIT notices below apply only to portions derived from the
+projects they name, and a font keeps its font licence.
+
+Liquid Charts adaptation. Original foundation: Evil Charts by Gurbinder.
+Upstream: ecbd6a5db7b25f9a7e070c02b2ef728c378eeb5c
+MIT License
+
+Copyright (c) 2026 Gurbinder
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Includes shadcn-derived primitives:
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+/* The relations family: chord, alluvial and arc diagram. Colours come from the frame's chart
+ * tokens (core.module.css), set per theme by `data-scheme`. Labels are plain text: only the
+ * tooltip and real controls have a surface. */
+
+.lc-relations-chart {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.lc-relations-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.lc-relations-box {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-relations-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* ——— Labels ——— */
+.lc-relations-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--chart-ink);
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+}
+.lc-relations-label[data-shown="false"] {
+  opacity: 0;
+}
+.lc-relations-label[data-dim="true"] {
+  opacity: 0.38;
+}
+.lc-relations-label[data-shown="false"][data-dim="true"] {
+  opacity: 0;
+}
+.lc-relations-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.lc-relations-name {
+  color: var(--chart-ink-2);
+}
+.lc-relations-label[data-active="true"] .lc-relations-name {
+  color: var(--chart-ink);
+}
+.lc-relations-label[data-align="right"] > span {
+  transform-origin: 100% 50%;
+}
+.lc-relations-label[data-align="left"] > span {
+  transform-origin: 0 50%;
+}
+.lc-relations-label[data-align="center"] > span {
+  transform-origin: 50% 0;
+}
+/* Over liquid (an alluvial's middle stages): no surface, a halo in the card's colour that knocks
+   out the ribbons crossing behind the figure. */
+.lc-relations-over {
+  text-shadow:
+    0 0 2px rgb(11 11 11 / 0.95),
+    0 0 5px rgb(11 11 11 / 0.9),
+    0 0 9px rgb(11 11 11 / 0.8);
+}
+[data-scheme="light"] .lc-relations-over {
+  text-shadow:
+    0 0 2px rgb(255 255 255 / 0.95),
+    0 0 5px rgb(255 255 255 / 0.95),
+    0 0 9px rgb(255 255 255 / 0.85);
+}
+
+/* Stage names over an alluvial's columns. */
+.lc-relations-stage {
+  position: absolute;
+  top: 0;
+  color: var(--chart-ink-3);
+  white-space: nowrap;
+  translate: -50% 0;
+  pointer-events: none;
+  transition: color 180ms ease-out;
+}
+.lc-relations-stage[data-edge="first"] {
+  translate: 0 0;
+}
+.lc-relations-stage[data-edge="last"] {
+  translate: -100% 0;
+}
+.lc-relations-stage[data-active="true"] {
+  color: var(--chart-ink);
+}
+
+/* The arc diagram's line: a quiet axis the beads sit on. */
+.lc-relations-baseline {
+  stroke: var(--chart-hair);
+  stroke-width: 1;
+}
+[data-scheme="light"] .lc-relations-baseline {
+  stroke: rgb(21 21 21 / 0.12);
+}
+
+/* ——— Flat twins, for no WebGL or `material="flat"` ——— */
+.lc-relations-flatRibbon {
+  fill: color-mix(in srgb, var(--flow) 42%, transparent);
+  stroke: color-mix(in srgb, var(--flow) 80%, transparent);
+  stroke-width: 0.75;
+  transition:
+    fill 200ms ease-out,
+    stroke 200ms ease-out;
+}
+.lc-relations-flatRibbon[data-lit="false"] {
+  fill: color-mix(in srgb, var(--chart-ink-3) 14%, transparent);
+  stroke: color-mix(in srgb, var(--chart-ink-3) 24%, transparent);
+}
+.lc-relations-flatRibbon[data-focus="true"] {
+  fill: color-mix(in srgb, var(--flow) 62%, transparent);
+  stroke: var(--flow);
+}
+
+.lc-relations-tipStrong {
+  color: var(--chart-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-relations-label,
+  .lc-relations-stage,
+  .lc-relations-flatRibbon {
+    transition: none;
+  }
+}

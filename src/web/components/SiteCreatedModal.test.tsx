@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, create } from 'react-test-renderer';
-import { collectText } from '../test-utils/renderer.js';
+import { act } from 'react-test-renderer';
+import { collectText, renderWithAct } from '../test-utils/renderer.js';
 import SiteCreatedModal from './SiteCreatedModal.js';
 
 describe('SiteCreatedModal', () => {
   it('uses the shared centered modal shell and close button instead of a native dialog skin', async () => {
     const onChoice = vi.fn();
     const onClose = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <SiteCreatedModal
         siteName="Demo Site"
         onChoice={onChoice}
@@ -44,7 +44,7 @@ describe('SiteCreatedModal', () => {
   it('keeps both next-step actions visible while promoting API key flow for api-key-first presets', async () => {
     const onChoice = vi.fn();
     const onClose = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <SiteCreatedModal
         siteName="CodingPlan"
         initializationPresetId="codingplan-openai"
@@ -78,7 +78,7 @@ describe('SiteCreatedModal', () => {
   });
 
   it('uses the supplied session label for OAuth-style session actions', () => {
-    const root = create(
+    const root = renderWithAct(
       <SiteCreatedModal
         siteName="Codex Site"
         initialSegment="session"

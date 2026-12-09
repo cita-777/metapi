@@ -1,0 +1,195 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { api, ApiError, type AuthInfo } from '../../../api';
+import {
+  clearAuthSession,
+  getAuthSession,
+  isCurrentAuthSession,
+  persistAuthSession,
+  subscribeAuthSession,
+} from '../../../authSession';
+import { isAbortError } from '../../../components/useAsyncResource';
+import { resolveLoginErrorMessage } from '../../../loginError';
+
+export function authFailureMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    const known = resolveLoginErrorMessage(error.status, error.message);
+    return error.status === 403 && known === '登录失败，请检查服务状态'
+      ? error.message
+      : known;
+  }
+  if (error instanceof Error && error.name === 'TimeoutError')
+    return error.message;
+  return '无法连接到服务器';
+}
+
+export function useAdminSession() {
+  const session = useSyncExternalStore(
+    subscribeAuthSession,
+    getAuthSession,
+    getAuthSession,
+  );
+  const [validated, setValidated] = useState<{
+    generation: number;
+    info: AuthInfo;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(!!session.token);
+  const [submitting, setSubmitting] = useState(false);
+  const [retryId, setRetryId] = useState(0);
+  const approvedGeneration = useRef<number | null>(null);
+  const loginAttempt = useRef(0);
+  const loginController = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+
+  const cancelLogin = useCallback(() => {
+    loginAttempt.current += 1;
+    loginController.current?.abort();
+    loginController.current = null;
+    setSubmitting(false);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loginAttempt.current += 1;
+      loginController.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session.token) {
+      setValidated(null);
+      setChecking(false);
+      return;
+    }
+    if (approvedGeneration.current === session.generation) return;
+    const controller = new AbortController();
+    let active = true;
+    setChecking(true);
+    setError(null);
+    queueMicrotask(() => {
+      if (!active) return;
+      void api
+        .getAuthInfo({ signal: controller.signal })
+        .then((info) => {
+          if (!active || !isCurrentAuthSession(session)) return;
+          approvedGeneration.current = session.generation;
+          setValidated({ generation: session.generation, info });
+        })
+        .catch((cause: unknown) => {
+          if (active && !isAbortError(cause))
+            setError(authFailureMessage(cause));
+        })
+        .finally(() => {
+          if (active) setChecking(false);
+        });
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [session, retryId]);
+
+  useEffect(() => {
+    if (!session.token || session.expiresAt === null) return;
+    const checkExpiry = () => {
+      getAuthSession();
+    };
+    const timer = setTimeout(
+      checkExpiry,
+      Math.max(0, session.expiresAt - Date.now()),
+    );
+    if (typeof window !== 'undefined')
+      window.addEventListener('focus', checkExpiry);
+    return () => {
+      clearTimeout(timer);
+      if (typeof window !== 'undefined')
+        window.removeEventListener('focus', checkExpiry);
+    };
+  }, [session]);
+
+  const login = useCallback(
+    async (input: string) => {
+      cancelLogin();
+      const token = input.trim();
+      if (!token) {
+        setError('请输入管理员令牌');
+        return false;
+      }
+      const before = getAuthSession();
+      const id = loginAttempt.current;
+      const controller = new AbortController();
+      loginController.current = controller;
+      setSubmitting(true);
+      try {
+        const info = await api.validateAuthToken(token, {
+          signal: controller.signal,
+        });
+        if (
+          !mounted.current ||
+          controller.signal.aborted ||
+          id !== loginAttempt.current ||
+          !isCurrentAuthSession(before)
+        )
+          return false;
+        persistAuthSession(undefined, token);
+        const next = getAuthSession();
+        approvedGeneration.current = next.generation;
+        setValidated({ generation: next.generation, info });
+        setChecking(false);
+        return true;
+      } catch (cause) {
+        if (
+          mounted.current &&
+          id === loginAttempt.current &&
+          !isAbortError(cause)
+        )
+          setError(authFailureMessage(cause));
+        return false;
+      } finally {
+        if (mounted.current && id === loginAttempt.current) {
+          setSubmitting(false);
+          loginController.current = null;
+        }
+      }
+    },
+    [cancelLogin],
+  );
+
+  const logout = useCallback(() => {
+    cancelLogin();
+    approvedGeneration.current = null;
+    setValidated(null);
+    clearAuthSession();
+  }, [cancelLogin]);
+
+  return {
+    session,
+    authInfo:
+      validated?.generation === session.generation ? validated.info : null,
+    status: !session.token
+      ? ('login' as const)
+      : validated?.generation === session.generation
+        ? ('authenticated' as const)
+        : checking
+          ? ('checking' as const)
+          : ('error' as const),
+    submitting,
+    error,
+    login,
+    logout,
+    cancelLogin,
+    retry: () => {
+      setChecking(true);
+      setRetryId((value) => value + 1);
+    },
+  };
+}

@@ -12,6 +12,25 @@ vi.mock("open-bot-avatar/dom", () => ({ mountAvatar: mount }));
 vi.mock("open-bot-avatar/materials/fluffy", () => ({ fluffy: {} }));
 
 describe("π DOM 生命周期", () => {
+  it("preserves the material while switching between a still frame and interaction", () => {
+    vi.resetAllMocks();
+    mount.mockReturnValue({ update, destroy });
+    const avatar = mountPi(document.createElement("div"), { still: true });
+    expect(mount).toHaveBeenCalledWith(
+      expect.any(HTMLElement),
+      expect.objectContaining({ still: true, depth: 6 }),
+    );
+    avatar.update({ still: false, followPointer: true });
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ still: false, followPointer: true }),
+    );
+    avatar.update({ still: true, followPointer: false });
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ still: true, followPointer: false }),
+    );
+    avatar.destroy();
+  });
+
   it("releases the body and symbol renderers exactly once and ignores late updates", () => {
     vi.resetAllMocks();
     const destroySymbol = vi.fn();
@@ -35,9 +54,10 @@ describe("π DOM 生命周期", () => {
   it("reuses unchanged symbols and releases them when changing or clearing the state", () => {
     vi.resetAllMocks();
     const destroyWorking = vi.fn();
+    const updateWorking = vi.fn();
     const destroyError = vi.fn();
     mount.mockReturnValueOnce({ update, destroy });
-    mount.mockReturnValueOnce({ update: vi.fn(), destroy: destroyWorking });
+    mount.mockReturnValueOnce({ update: updateWorking, destroy: destroyWorking });
     mount.mockReturnValueOnce({ update: vi.fn(), destroy: destroyError });
     const avatar = mountPi(document.createElement("div"));
     avatar.update({ state: "working" });
@@ -45,11 +65,14 @@ describe("π DOM 生命周期", () => {
       state: getPiStateMark("working")?.pose,
       reducedMotion: "system",
       followPointer: false,
+      still: false,
     }));
     expect(mount.mock.calls.at(-1)?.[1].still).not.toBe(true);
     avatar.update({ state: "working", followPointer: true });
     expect(mount).toHaveBeenCalledTimes(2);
     expect(destroyWorking).not.toHaveBeenCalled();
+    avatar.update({ state: "working", still: true });
+    expect(updateWorking).toHaveBeenLastCalledWith({ still: true });
     avatar.update({ state: "error" });
     expect(destroyWorking).toHaveBeenCalledTimes(1);
     avatar.update({ state: "success" });

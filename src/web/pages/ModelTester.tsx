@@ -1,9 +1,9 @@
+import { parseSseBlock } from '../domain/sse.js';
 import { parseNumberInput } from '../numberFormat.js';
 import { PiStatus } from '../components/PiMascot.js';
 import { useRequestPi, REQUEST_PI_WORKING, REQUEST_PI_SUCCESS, REQUEST_PI_STOPPED, REQUEST_PI_INCOMPLETE } from './model-tester/useRequestPi.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { clearAuthSession, getAuthToken } from '../authSession.js';
 import {
   DEBUG_TABS,
   DEFAULT_INPUTS,
@@ -421,27 +421,6 @@ const parseStreamErrorText = async (response: Response): Promise<string> => {
   } catch {
     return `HTTP ${response.status}`;
   }
-};
-
-const parseSseBlock = (block: string): { event: string; data: string | null } => {
-  const lines = block.split(/\r?\n/);
-  let event = 'message';
-  const dataLines: string[] = [];
-
-  for (const line of lines) {
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim();
-      continue;
-    }
-    if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart());
-    }
-  }
-
-  return {
-    event,
-    data: dataLines.length > 0 ? dataLines.join('\n') : null,
-  };
 };
 
 const parseAnyStreamDelta = (eventPayload: any): {
@@ -1556,12 +1535,6 @@ export default function ModelTester() {
       if (!reportPi.isCurrent()) {
         await response.body?.cancel().catch(() => {});
         return;
-      }
-      if (response.status === 401 || response.status === 403) {
-        const hadToken = Boolean(getAuthToken(localStorage));
-        clearAuthSession(localStorage);
-        if (hadToken) window.location.reload();
-        throw new Error('会话已过期');
       }
       if (!response.ok) {
         throw new Error(await parseStreamErrorText(response));

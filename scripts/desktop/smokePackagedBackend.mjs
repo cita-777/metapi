@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyServedWebRelease } from '../release/smoke-web-release.mjs';
 
 export function findPackagedBackends(root) {
   const result = [];
@@ -36,12 +37,16 @@ async function freePort() {
 export async function smokePackagedBackend(target) {
   const entry = join(target.resources, 'app', 'dist', 'server', 'index.js');
   if (!existsSync(entry)) throw new Error('Packaged backend entry is missing');
+  const webDir = join(target.resources, 'app', 'dist', 'web');
+  const expectedVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  const packagedVersion = JSON.parse(readFileSync(join(target.resources, 'app', 'package.json'), 'utf8')).version;
+  if (packagedVersion !== expectedVersion) throw new Error(`Packaged version ${packagedVersion} does not match release ${expectedVersion}`);
   const port = await freePort();
   const data = mkdtempSync(join(tmpdir(), 'metapi-package-smoke-'));
   let output = '';
   const child = spawn(target.executable, [entry], {
     cwd: target.resources, windowsHide: true,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: 'production', METAPI_DESKTOP: '1',
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_ENV: 'production', METAPI_DESKTOP: '1', METAPI_RELEASE_VERSION: expectedVersion,
       HOST: '127.0.0.1', PORT: String(port), DATA_DIR: data, DB_TYPE: 'sqlite', DB_URL: '',
       AUTH_TOKEN: 'local-package-smoke', PROXY_TOKEN: 'local-package-proxy',
       CHECKIN_CRON: '0 0 1 1 *', BALANCE_REFRESH_CRON: '0 0 1 1 *', UPDATE_CENTER_RUNTIME_DIR: join(data, 'runtime') },
@@ -57,14 +62,15 @@ export async function smokePackagedBackend(target) {
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
       if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Packaged backend exited before health: ${output}`);
-      try {
-        const health = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000) });
-        if (health.ok && (await health.json()).ready) {
-          const response = await fetch(`http://127.0.0.1:${port}/api/sites`, { headers: { Authorization: 'Bearer local-package-smoke' }, signal: AbortSignal.timeout(1000) });
-          if (!response.ok || !Array.isArray(await response.json())) throw new Error('Packaged database API failed');
-          return;
-        }
-      } catch { /* 启动过程中短暂不可达，截止时间内继续检查。 */ }
+      const health = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+      const healthStatus = health?.ok ? await health.json() : null;
+      if (healthStatus?.ready) {
+        if (healthStatus.version !== expectedVersion) throw new Error('Packaged runtime version does not match package.json');
+        const response = await fetch(`http://127.0.0.1:${port}/api/sites`, { headers: { Authorization: 'Bearer local-package-smoke' }, signal: AbortSignal.timeout(1000) });
+        if (!response.ok || !Array.isArray(await response.json())) throw new Error('Packaged database API failed');
+        await verifyServedWebRelease(`http://127.0.0.1:${port}`, webDir, expectedVersion);
+        return;
+      }
       await new Promise((done) => setTimeout(done, 150));
     }
     throw new Error(`Packaged backend health timed out: ${output}`);
@@ -83,6 +89,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!targets.length) throw new Error('No unpacked desktop application found');
   for (const target of targets) {
     await smokePackagedBackend(target);
-    console.log('Packaged backend startup, SQLite API and shutdown passed.');
+    console.log('Packaged backend version, SQLite API, frontend deep link, module asset and shutdown passed.');
   }
 }

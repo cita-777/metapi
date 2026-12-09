@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { assertBuiltWebVersion } from './web-release.mjs';
 
 import {
   assertNativeBuildTarget,
@@ -27,6 +29,22 @@ describe('server release bundle builder', () => {
       outDir: resolve('/tmp/metapi-release'),
       allowCrossArch: true,
     });
+  });
+
+  it('rejects a mismatched bundle version before staging', () => {
+    const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+    const otherVersion = version.startsWith('1.') ? '2.0.0' : '1.4.0';
+    const result = spawnSync(process.execPath, ['scripts/release/build-server-bundle.mjs', '--version', otherVersion], { encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`--version ${otherVersion} does not match package.json version ${version}`);
+  });
+
+  it('rejects missing and stale prebuilt web entries', () => {
+    const html = '<head><meta name="metapi-release-version" content="2.0.0-dev.1"></head>';
+    expect(() => assertBuiltWebVersion(html, '2.0.0-dev.1')).not.toThrow();
+    expect(() => assertBuiltWebVersion(html, '2.0.0')).toThrow(/build:web/);
+    expect(() => assertBuiltWebVersion(html, '1.4.0')).toThrow(/build:web/);
+    expect(() => assertBuiltWebVersion('<head></head>', '1.4.0')).toThrow(/build:web/);
   });
 
   it('requires native Linux builds unless inspection mode is explicit', () => {

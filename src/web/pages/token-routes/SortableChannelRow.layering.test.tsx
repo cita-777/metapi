@@ -1,5 +1,5 @@
+import { renderWithAct } from '../../test-utils/renderer.js';
 import { describe, expect, it, vi } from 'vitest';
-import { create } from 'react-test-renderer';
 import { DndContext } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { SortableChannelRow } from './SortableChannelRow.js';
@@ -38,7 +38,7 @@ function buildChannel(overrides: Partial<RouteChannel> = {}): RouteChannel {
 describe('SortableChannelRow layering', () => {
   it('does not force a base z-index on desktop rows when they are not being dragged', () => {
     const channel = buildChannel();
-    const root = create(
+    const root = renderWithAct(
       <DndContext>
         <SortableContext items={[channel.id]} strategy={verticalListSortingStrategy}>
           <SortableChannelRow
@@ -77,7 +77,7 @@ describe('SortableChannelRow layering', () => {
 
   it('disables row tooltips while a drag interaction is in progress', () => {
     const channel = buildChannel();
-    const root = create(
+    const root = renderWithAct(
       <DndContext>
         <SortableContext items={[channel.id]} strategy={verticalListSortingStrategy}>
           <SortableChannelRow
@@ -112,7 +112,7 @@ describe('SortableChannelRow layering', () => {
 
   it('treats channel-management-disabled rows as non-interactive for the drag handle', () => {
     const channel = buildChannel();
-    const root = create(
+    const root = renderWithAct(
       <DndContext>
         <SortableContext items={[channel.id]} strategy={verticalListSortingStrategy}>
           <SortableChannelRow

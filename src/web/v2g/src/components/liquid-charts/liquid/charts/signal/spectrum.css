@@ -1,0 +1,168 @@
+/*
+Liquid Charts by Ojieame · https://liquid.ojieame.design · nathan@ojieame.design
+
+Liquid Charts
+Copyright (c) 2026 NATEPAY, LLC. This file is source-available under the Liquid Charts
+Source-Available Licence 1.0, not under MIT: https://liquid.ojieame.design/docs/licence
+
+Free to use and change in anything you make, commercial products and client work included, as
+long as the Liquid credit stays visible where the charts show it and this notice stays. You may
+not redistribute or sell it as a chart library, component library, UI kit, template, registry
+or other developer tool.
+
+The notices below, and any later in this file, are kept word for word. The work each one
+names keeps its own licence: the MIT notices below apply only to portions derived from the
+projects they name, and a font keeps its font licence.
+
+Liquid Charts adaptation. Original foundation: Evil Charts by Gurbinder.
+Upstream: ecbd6a5db7b25f9a7e070c02b2ef728c378eeb5c
+MIT License
+
+Copyright (c) 2026 Gurbinder
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Includes shadcn-derived primitives:
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+/* The request spectrum sits on a fine dot grid, like an instrument. */
+.lc-spectrum-frame {
+  --spectrum-dot: rgb(255 255 255 / 0.07);
+}
+.lc-spectrum-frame[data-scheme="light"] {
+  --spectrum-dot: rgb(20 20 20 / 0.09);
+}
+.lc-spectrum-frame > div[role="group"] {
+  background-image: radial-gradient(circle, var(--spectrum-dot) 1px, transparent 1.3px);
+  background-size: 16px 16px;
+  background-position: 8px 6px;
+}
+.lc-spectrum-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.lc-spectrum-gridline {
+  position: absolute;
+  left: var(--plot-left);
+  right: var(--plot-right);
+  border-top: 1px dashed var(--chart-hair);
+  pointer-events: none;
+}
+.lc-spectrum-tick {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 0;
+  translate: 0 -50%;
+  color: var(--chart-ink-3);
+  white-space: nowrap;
+}
+.lc-spectrum-target {
+  position: absolute;
+  left: var(--plot-left);
+  right: var(--plot-right);
+  border-top: 1px dashed color-mix(in srgb, #ff5aa8 45%, transparent);
+  pointer-events: none;
+}
+.lc-spectrum-targetLabel {
+  position: absolute;
+  right: 0;
+  bottom: 4px;
+  color: color-mix(in srgb, #ff5aa8 80%, var(--chart-ink));
+  white-space: nowrap;
+}
+.lc-spectrum-event {
+  position: absolute;
+  top: var(--plot-top);
+  bottom: var(--plot-bottom);
+  border-left: 1px solid color-mix(in srgb, var(--chart-ink) 22%, transparent);
+  pointer-events: none;
+}
+.lc-spectrum-event[data-tone="good"] {
+  border-left-color: color-mix(in srgb, var(--chart-gain) 55%, transparent);
+}
+.lc-spectrum-event[data-tone="bad"] {
+  border-left-color: color-mix(in srgb, var(--chart-loss) 55%, transparent);
+}
+.lc-spectrum-eventLabel {
+  position: absolute;
+  top: -18px;
+  left: 0;
+  translate: -50% 0;
+  color: var(--chart-ink-2);
+  white-space: nowrap;
+}
+.lc-spectrum-times {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-spectrum-time {
+  position: absolute;
+  bottom: 4px;
+  translate: -50% 0;
+  color: var(--chart-ink-3);
+  white-space: nowrap;
+}
+/* The focused time: plain text, a halo in the card's glass knocking the needles out behind it. */
+.lc-spectrum-time[data-active="true"] {
+  z-index: 1;
+  color: var(--chart-ink);
+  text-shadow:
+    0 0 2px var(--chart-glass),
+    0 0 5px var(--chart-glass),
+    0 0 9px var(--chart-glass);
+}
+.lc-spectrum-live {
+  position: absolute;
+  top: 0;
+  right: var(--plot-right);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chart-ink-2);
+}
+.lc-spectrum-liveMark {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  flex: none;
+}

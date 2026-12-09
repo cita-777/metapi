@@ -1,9 +1,15 @@
 import { act as domAct, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { act, type ReactTestInstance } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 import { onTestFinished, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast.js';
+
+export function renderWithAct(...args: Parameters<typeof create>): ReactTestRenderer {
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(...args); });
+  return renderer;
+}
 
 export function collectText(node: ReactTestInstance | null | undefined): string {
   return node?.children.map((child) =>

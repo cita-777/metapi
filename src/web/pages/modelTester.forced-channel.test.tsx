@@ -27,11 +27,6 @@ vi.mock('../api.js', () => ({
   api: apiMock,
 }));
 
-vi.mock('../authSession.js', () => ({
-  clearAuthSession: vi.fn(),
-  getAuthToken: vi.fn(() => null),
-}));
-
 vi.mock('./model-tester/ConversationComposer.js', () => ({
   default: () => null,
 }));
