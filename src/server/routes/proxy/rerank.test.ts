@@ -1,14 +1,11 @@
+import '../../test-fixtures/isolatedDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const insertProxyLogMock = vi.fn();
 
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return { ...actual, fetch: (...args: unknown[]) => fetchMock(...args) };
-});
 vi.mock('../../proxy-core/firstByteTimeout.js', () => ({
   fetchWithObservedFirstByte: async (runner: (signal?: AbortSignal) => Promise<Response>) => runner(),
   getObservedResponseMeta: () => ({ firstByteLatencyMs: 3 }),
@@ -47,12 +44,16 @@ vi.mock('../../services/alertService.js', () => ({
   reportProxyAllFailed: vi.fn(),
   reportTokenExpired: vi.fn(),
 }));
+vi.mock('../../services/oauth/quota.js', () => ({
+  recordOauthQuotaHeadersSnapshot: async () => null,
+  recordOauthQuotaResetHint: async () => null,
+}));
 vi.mock('../../services/proxyLogStore.js', () => ({ insertProxyLog: (...args: unknown[]) => insertProxyLogMock(...args) }));
 vi.mock('../../services/proxyUsageFallbackService.js', () => ({
   resolveProxyUsageWithSelfLogFallback: async (input: { usage: unknown }) => ({ ...(input.usage as object), usageSource: 'upstream' }),
 }));
-vi.mock('./proxyBilling.js', () => ({ resolveProxyLogBilling: async () => ({ estimatedCost: 0, billingDetails: null }) }));
-vi.mock('./downstreamPolicy.js', () => ({
+vi.mock('../../services/proxyBilling.js', () => ({ resolveProxyLogBilling: async () => ({ estimatedCost: 0, billingDetails: null }) }));
+vi.mock('../../services/downstreamPolicyService.js', () => ({
   ensureModelAllowedForDownstreamKey: async () => true,
   getDownstreamRoutingPolicy: () => ({}),
   recordDownstreamCostUsage: vi.fn(),

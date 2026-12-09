@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { create, type ReactTestInstance } from 'react-test-renderer';
+import { create } from 'react-test-renderer';
+import { collectText } from '../../test-utils/renderer.js';
 
 vi.mock('@dnd-kit/sortable', async () => {
   const actual = await vi.importActual<typeof import('@dnd-kit/sortable')>('@dnd-kit/sortable');
@@ -19,13 +20,6 @@ vi.mock('@dnd-kit/sortable', async () => {
 
 import RouteCard from './RouteCard.js';
 import type { RouteChannel, RouteSummaryRow } from './types.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 function buildRoute(overrides: Partial<RouteSummaryRow> = {}): RouteSummaryRow {
   return {

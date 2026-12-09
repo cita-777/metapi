@@ -8,7 +8,3 @@ export function normalizeRouteRoutingStrategy(value: unknown): RouteRoutingStrat
   if (normalized === 'stable_first') return 'stable_first';
   return DEFAULT_ROUTE_ROUTING_STRATEGY;
 }
-
-export function isRoundRobinRouteRoutingStrategy(value: unknown): boolean {
-  return normalizeRouteRoutingStrategy(value) === 'round_robin';
-}

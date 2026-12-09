@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import CenteredModal from './CenteredModal.js';
 
 describe('CenteredModal component', () => {
@@ -45,15 +43,6 @@ describe('CenteredModal component', () => {
     } finally {
       root?.unmount();
     }
-  });
-
-  it('uses the shared centered modal shell pattern', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/web/components/CenteredModal.tsx'), 'utf8');
-
-    expect(source).toContain('modal-backdrop');
-    expect(source).toContain('modal-content');
-    expect(source).toContain('useAnimatedVisibility');
-    expect(source).toContain('createPortal');
   });
 
   it('renders safely without touching document.body or listeners when no usable body exists', async () => {

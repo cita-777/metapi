@@ -1,3 +1,6 @@
+import { asTrimmedString } from '../../shared/values.js';
+import { headerValueToString } from '../../shared/headers.js';
+import { isClaudeFamilyModel } from '../../shared/modelBrand.js';
 import type { DownstreamFormat } from './normalized.js';
 
 export type CompatibilityEndpoint = 'chat' | 'messages' | 'responses';
@@ -20,35 +23,8 @@ type PreferResponsesAfterLegacyChatErrorInput = {
   currentEndpoint?: CompatibilityEndpoint | null;
 };
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function normalizePlatformName(platform: unknown): string {
   return asTrimmedString(platform).toLowerCase();
-}
-
-function isClaudeFamilyModel(modelName: string): boolean {
-  const normalized = asTrimmedString(modelName).toLowerCase();
-  if (!normalized) return false;
-  return normalized === 'claude' || normalized.startsWith('claude-') || normalized.includes('claude');
-}
-
-function headerValueToString(value: unknown): string | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed || null;
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (typeof item !== 'string') continue;
-      const trimmed = item.trim();
-      if (trimmed) return trimmed;
-    }
-  }
-
-  return null;
 }
 
 function normalizeHeaderMap(headers: Record<string, string>): Record<string, string> {

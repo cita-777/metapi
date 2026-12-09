@@ -1,3 +1,4 @@
+import { isolateTestTmpdir } from '../test-fixtures/tempDir.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,7 @@ const postgresParity = process.env.DB_PARITY_POSTGRES_URL ? it : it.skip;
 // Keep external database DDL budgets separate from the default unit-test timeout.
 describe('live schema parity', { timeout: 120_000 }, () => {
   sqliteParity('matches the contract for sqlite', async () => {
+    isolateTestTmpdir();
     const sqliteUrl = await materializeFreshSchema('sqlite');
     const live = await introspectLiveSchema({ dialect: 'sqlite', connectionString: sqliteUrl });
     expect(live).toEqual(contract);

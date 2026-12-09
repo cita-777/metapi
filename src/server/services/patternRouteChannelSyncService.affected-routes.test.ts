@@ -1,7 +1,5 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -13,7 +11,6 @@ describe('syncPatternRouteChannelsAfterAffectedRouteChanges', () => {
   let syncPatternRouteChannelsAfterAffectedRouteChanges: PatternRouteChannelSyncServiceModule['syncPatternRouteChannelsAfterAffectedRouteChanges'];
   let TokenRouter: typeof import('./tokenRouter.js')['TokenRouter'];
   let invalidateTokenRouterCache: typeof import('./tokenRouter.js')['invalidateTokenRouterCache'];
-  let dataDir = '';
   let seedId = 0;
 
   const nextId = () => {
@@ -55,16 +52,10 @@ describe('syncPatternRouteChannelsAfterAffectedRouteChanges', () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-pattern-sync-affected-routes-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const serviceModule = await import('./patternRouteChannelSyncService.js');
     const tokenRouterModule = await import('./tokenRouter.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     syncPatternRouteChannelsAfterAffectedRouteChanges = serviceModule.syncPatternRouteChannelsAfterAffectedRouteChanges;
     TokenRouter = tokenRouterModule.TokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
@@ -85,7 +76,6 @@ describe('syncPatternRouteChannelsAfterAffectedRouteChanges', () => {
 
   afterAll(() => {
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('does not rebuild pattern routes for wildcard or explicit-group affected routes', async () => {
@@ -389,8 +379,8 @@ describe('syncPatternRouteChannelsAfterAffectedRouteChanges', () => {
   });
 
   it('serializes concurrent deleted-model exclusion updates', async () => {
-    const first = await seedAccountWithToken('gpt-5-first');
-    const second = await seedAccountWithToken('gpt-5-second');
+    await seedAccountWithToken('gpt-5-first');
+    await seedAccountWithToken('gpt-5-second');
     const firstRoute = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5-first',
       enabled: true,

@@ -1,3 +1,4 @@
+import { errorMessage } from '../../shared/errors.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
@@ -5,7 +6,7 @@ import { listOAuthProviderDefinitions, type OAuthProviderDefinition } from './pr
 
 function isUniqueConstraintError(error: unknown): boolean {
   if (!error) return false;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = errorMessage(error);
   const normalized = message.toLowerCase();
   return normalized.includes('unique')
     || normalized.includes('duplicate')

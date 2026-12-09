@@ -1,29 +1,15 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { DailySummaryMetrics } from './dailySummaryService.js';
 import { formatUtcSqlDateTime, getLocalDayRangeUtc } from './localTimeService.js';
 
 describe('dailySummaryService', () => {
-  let dataDir: string;
   let database: typeof import('../db/index.js');
   let summaries: typeof import('./dailySummaryService.js');
 
   beforeAll(async () => {
-    dataDir = await mkdtemp(join(tmpdir(), 'metapi-daily-summary-'));
-    vi.stubEnv('DATA_DIR', dataDir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../db/migrate.js');
-    database = await import('../db/index.js');
+    database = await migrateTestDb();
     summaries = await import('./dailySummaryService.js');
-  });
-
-  afterAll(async () => {
-    await database?.closeDbConnections();
-    vi.unstubAllEnvs();
-    if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
   it('builds readable daily summary notification text', () => {

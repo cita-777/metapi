@@ -23,17 +23,18 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
   const siteUrl = parseSiteUrl(input.site.url);
   if (!siteUrl) return { kind: 'failed', message: '签到站点地址无效' };
 
-  let token = normalizeSessionToken(input.accessToken);
-  if (!token) {
+  const initialToken = normalizeSessionToken(input.accessToken);
+  if (!initialToken) {
     return { kind: 'failed', message: '缺少有效的签到访问令牌' };
   }
 
+  let token = initialToken;
   const metadata = { rewardKind: preset.rewardKind };
   let refreshed = false;
   const refresh = async () => {
     if (preset.automationMode === 'recognize_only' || refreshed || !input.refreshSession) return false;
     refreshed = true;
-    const updated = normalizeSessionToken(await input.refreshSession(token!));
+    const updated = normalizeSessionToken(await input.refreshSession(token));
     if (!updated) return false;
     token = updated;
     return true;
@@ -41,7 +42,7 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
   /** Read the current balance, using the same one-refresh budget as status. */
   const readCurrentBalance = async () => {
     try {
-      const read = () => requestPreset(input, siteUrl, token!, 'GET', '/api/v1/auth/me');
+      const read = () => requestPreset(input, siteUrl, token, 'GET', '/api/v1/auth/me');
       let reply = await read();
       if (reply.refusal === 'auth' && await refresh()) reply = await read();
       if (reply.refusal || reply.status !== 200) return undefined;
@@ -49,11 +50,12 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
       const amount = body?.data?.balance;
       const numeric = typeof amount === 'string' && amount.trim() ? Number(amount) : amount;
       return body?.code === 0 && typeof numeric === 'number' && Number.isFinite(numeric) ? numeric : undefined;
-    } catch {
+    } catch (error) {
+      console.warn(`[checkin] 预设 ${preset.id} 的余额核验请求失败`, error instanceof Error ? error.name : typeof error);
       return undefined;
     }
   };
-  const readStatus = () => requestPreset(input, siteUrl, token!, 'GET', preset.statusPath);
+  const readStatus = () => requestPreset(input, siteUrl, token, 'GET', preset.statusPath);
   try {
     let reply = await readStatus();
     if (reply.refusal === 'auth' && await refresh()) reply = await readStatus();
@@ -77,7 +79,7 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
       return { ...metadata, kind: 'preset_pending', message: '签到期间站点或账号设置已变更，请重试' };
     }
     // A submitted claim consumes the only POST even if its response is lost or rejected.
-    const claim = await requestPreset(input, siteUrl, token!, 'POST', preset.claimPath, status.claimBody).catch(() => null);
+    const claim = await requestPreset(input, siteUrl, token, 'POST', preset.claimPath, status.claimBody).catch(() => null);
     if (claim?.refusal === 'blocked') return { ...metadata, kind: 'failed', message: '签到请求被防护拦截' };
     const outcome = claim && !claim.refusal ? preset.interpretClaim(claim) : undefined;
     if (!claim || claim.refusal === 'auth' || (claim.refusal === 'temporary_failure' && (claim.body === null || claim.status >= 500))
@@ -99,7 +101,8 @@ export async function runPresetCheckin(input: RunPresetCheckinInput): Promise<Pr
     const verificationState = baseline !== undefined && refreshedBalance !== undefined && refreshedBalance > baseline
       ? 'verified' : outcome.reward > 0 ? 'unverified' : 'not_applicable';
     return { ...outcome, rewardKind: preset.rewardKind, verificationState, refreshedBalance };
-  } catch {
+  } catch (error) {
+    console.warn(`[checkin] 预设 ${preset.id} 的签到请求失败`, error instanceof Error ? error.name : typeof error);
     return { kind: 'failed', message: '签到请求失败' };
   }
 }

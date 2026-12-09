@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -18,13 +19,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 async function renderAccounts(
   initialEntry: string,

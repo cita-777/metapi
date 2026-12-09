@@ -2,10 +2,8 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import {
   buildAccountModelContextLengthScope,
   buildEndpointModelContextLengthScope,
-  setModelContextLength,
   setModelContextLengths,
   getModelContextLength,
-  hasModelContextLength,
   clearModelContextLengthCache,
   extractContextLengthsFromPayload,
   getAllModelContextLengths,
@@ -20,49 +18,25 @@ describe('modelContextLengthCache', () => {
     clearModelContextLengthCache();
   });
 
-  describe('setModelContextLength / getModelContextLength', () => {
-    it('stores and retrieves context length for a model', () => {
-      setModelContextLength('gpt-4o', 128000, primaryAccountScope);
-      expect(getModelContextLength('gpt-4o', primaryAccountScope)).toBe(128000);
-    });
-
+  describe('getModelContextLength', () => {
     it('returns default 1_000_000 when model is not in cache', () => {
       expect(getModelContextLength('unknown-model', primaryAccountScope)).toBe(1_000_000);
     });
 
     it('normalizes model name case-insensitively', () => {
-      setModelContextLength('GPT-4o', 128000, primaryAccountScope);
+      setModelContextLengths(new Map([['GPT-4o', 128000]]), primaryAccountScope);
       expect(getModelContextLength('gpt-4o', primaryAccountScope)).toBe(128000);
       expect(getModelContextLength('GPT-4O', primaryAccountScope)).toBe(128000);
     });
 
-    it('ignores invalid values', () => {
-      setModelContextLength('', 128000, primaryAccountScope);
-      expect(hasModelContextLength('', primaryAccountScope)).toBe(false);
-
-      setModelContextLength('model-a', NaN, primaryAccountScope);
-      expect(hasModelContextLength('model-a', primaryAccountScope)).toBe(false);
-
-      setModelContextLength('model-b', -100, primaryAccountScope);
-      expect(hasModelContextLength('model-b', primaryAccountScope)).toBe(false);
-
-      setModelContextLength('model-c', 0, primaryAccountScope);
-      expect(hasModelContextLength('model-c', primaryAccountScope)).toBe(false);
-    });
-
-    it('rejects whitespace-only model names after normalization', () => {
-      setModelContextLength('   ', 128000, primaryAccountScope);
-      expect(hasModelContextLength('   ', primaryAccountScope)).toBe(false);
-    });
-
     it('rounds fractional values', () => {
-      setModelContextLength('model', 128000.7, primaryAccountScope);
+      setModelContextLengths(new Map([['model', 128000.7]]), primaryAccountScope);
       expect(getModelContextLength('model', primaryAccountScope)).toBe(128001);
     });
 
     it('scopes entries per account to avoid cross-account overwrites', () => {
-      setModelContextLength('gpt-4o', 128000, primaryAccountScope);
-      setModelContextLength('gpt-4o', 200000, secondaryAccountScope);
+      setModelContextLengths(new Map([['gpt-4o', 128000]]), primaryAccountScope);
+      setModelContextLengths(new Map([['gpt-4o', 200000]]), secondaryAccountScope);
 
       expect(getModelContextLength('gpt-4o', primaryAccountScope)).toBe(128000);
       expect(getModelContextLength('gpt-4o', secondaryAccountScope)).toBe(200000);
@@ -88,14 +62,14 @@ describe('modelContextLengthCache', () => {
         ['valid-model', 128000],
         ['', 200000],
         ['nan-model', NaN],
+        ['negative-model', -100],
+        ['zero-model', 0],
         ['   ', 180000],
       ]);
       setModelContextLengths(entries, primaryAccountScope);
 
       expect(getModelContextLength('valid-model', primaryAccountScope)).toBe(128000);
-      expect(hasModelContextLength('', primaryAccountScope)).toBe(false);
-      expect(hasModelContextLength('nan-model', primaryAccountScope)).toBe(false);
-      expect(hasModelContextLength('   ', primaryAccountScope)).toBe(false);
+      expect([...getAllModelContextLengths(primaryAccountScope)]).toEqual([['valid-model', 128000]]);
     });
 
     it('replaces previous values for the same source scope to clear stale metadata', () => {
@@ -135,30 +109,22 @@ describe('modelContextLengthCache', () => {
     });
   });
 
-  describe('hasModelContextLength', () => {
-    it('returns true only for cached models', () => {
-      expect(hasModelContextLength('gpt-4o', primaryAccountScope)).toBe(false);
-      setModelContextLength('gpt-4o', 128000, primaryAccountScope);
-      expect(hasModelContextLength('gpt-4o', primaryAccountScope)).toBe(true);
-    });
-  });
-
   describe('clearModelContextLengthCache', () => {
     it('clears all entries', () => {
-      setModelContextLength('model-a', 128000, primaryAccountScope);
-      setModelContextLength('model-b', 200000, secondaryAccountScope);
+      setModelContextLengths(new Map([['model-a', 128000]]), primaryAccountScope);
+      setModelContextLengths(new Map([['model-b', 200000]]), secondaryAccountScope);
       clearModelContextLengthCache();
-      expect(hasModelContextLength('model-a', primaryAccountScope)).toBe(false);
-      expect(hasModelContextLength('model-b', secondaryAccountScope)).toBe(false);
+      expect(getAllModelContextLengths(primaryAccountScope).has('model-a')).toBe(false);
+      expect(getAllModelContextLengths(secondaryAccountScope).has('model-b')).toBe(false);
     });
 
     it('can clear a single source scope without affecting others', () => {
-      setModelContextLength('model-a', 128000, primaryAccountScope);
-      setModelContextLength('model-a', 256000, secondaryAccountScope);
+      setModelContextLengths(new Map([['model-a', 128000]]), primaryAccountScope);
+      setModelContextLengths(new Map([['model-a', 256000]]), secondaryAccountScope);
 
       clearModelContextLengthCache(primaryAccountScope);
 
-      expect(hasModelContextLength('model-a', primaryAccountScope)).toBe(false);
+      expect(getAllModelContextLengths(primaryAccountScope).has('model-a')).toBe(false);
       expect(getModelContextLength('model-a', secondaryAccountScope)).toBe(256000);
     });
   });
@@ -261,8 +227,7 @@ describe('modelContextLengthCache', () => {
 
   describe('getAllModelContextLengths', () => {
     it('returns all cached entries', () => {
-      setModelContextLength('a', 100, primaryAccountScope);
-      setModelContextLength('b', 200, primaryAccountScope);
+      setModelContextLengths(new Map([['a', 100], ['b', 200]]), primaryAccountScope);
       const all = getAllModelContextLengths(primaryAccountScope);
       expect(all.size).toBe(2);
       expect(all.get('a')).toBe(100);

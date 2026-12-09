@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import NotificationSettings from './NotificationSettings.js';
@@ -15,20 +16,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('NotificationSettings', () => {
   beforeEach(() => {

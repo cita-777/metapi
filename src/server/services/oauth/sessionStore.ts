@@ -1,3 +1,4 @@
+import { nowIso } from '../../shared/dateTime.js';
 import { randomBytes, webcrypto } from 'node:crypto';
 
 export type OAuthSessionStatus = 'pending' | 'success' | 'error';
@@ -35,10 +36,6 @@ export interface OAuthSessionStore {
 }
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
 
 function toBase64Url(input: Buffer): string {
   return input.toString('base64url');
@@ -130,10 +127,6 @@ class MemoryOAuthSessionStore implements OAuthSessionStore {
 }
 
 let oauthSessionStore: OAuthSessionStore = new MemoryOAuthSessionStore();
-
-export function setOauthSessionStore(store: OAuthSessionStore) {
-  oauthSessionStore = store;
-}
 
 export function createOauthSession(input: {
   provider: string;

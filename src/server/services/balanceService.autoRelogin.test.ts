@@ -1,3 +1,4 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const adapterMock = {
@@ -14,7 +15,6 @@ const sendNotificationMock = vi.fn();
 const decryptPasswordMock = vi.fn();
 const setAccountRuntimeHealthMock = vi.fn();
 const extractRuntimeHealthMock = vi.fn();
-const undiciFetchMock = vi.fn();
 
 vi.mock('../db/index.js', () => {
   const selectChain = {
@@ -82,11 +82,6 @@ vi.mock('./accountHealthService.js', () => ({
   extractRuntimeHealth: (...args: unknown[]) => extractRuntimeHealthMock(...args),
 }));
 
-vi.mock('undici', async (importOriginal) => ({
-  ...await importOriginal<typeof import('undici')>(),
-  fetch: (...args: unknown[]) => undiciFetchMock(...args),
-}));
-
 describe('balanceService auto relogin', () => {
   beforeEach(() => {
     adapterMock.getBalance.mockReset();
@@ -101,10 +96,10 @@ describe('balanceService auto relogin', () => {
     decryptPasswordMock.mockReset();
     setAccountRuntimeHealthMock.mockReset();
     extractRuntimeHealthMock.mockReset();
-    undiciFetchMock.mockReset();
+    fetchMock.mockReset();
 
     extractRuntimeHealthMock.mockReturnValue(null);
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       ok: false,
       json: async () => ({}),
     });
@@ -387,19 +382,15 @@ describe('balanceService auto relogin', () => {
       },
     ]);
 
-    undiciFetchMock.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        code: 0,
-        message: 'success',
-        data: {
-          access_token: 'new-access-token',
-          refresh_token: 'refresh-token-2',
-          expires_in: 3600,
-        },
-      }),
-    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      code: 0,
+      message: 'success',
+      data: {
+        access_token: 'new-access-token',
+        refresh_token: 'refresh-token-2',
+        expires_in: 3600,
+      },
+    }));
     adapterMock.getBalance.mockResolvedValueOnce({ balance: 20, used: 1, quota: 21 });
 
     const { refreshBalance } = await import('./balanceService.js');
@@ -447,19 +438,15 @@ describe('balanceService auto relogin', () => {
       .mockRejectedValueOnce(new Error('HTTP 401: unauthorized'))
       .mockResolvedValueOnce({ balance: 8, used: 1, quota: 9 });
     adapterMock.login.mockResolvedValue({ success: false });
-    undiciFetchMock.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        code: 0,
-        message: 'success',
-        data: {
-          access_token: 'retried-access-token',
-          refresh_token: 'refresh-token-4',
-          expires_in: 3600,
-        },
-      }),
-    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      code: 0,
+      message: 'success',
+      data: {
+        access_token: 'retried-access-token',
+        refresh_token: 'refresh-token-4',
+        expires_in: 3600,
+      },
+    }));
 
     const { refreshBalance } = await import('./balanceService.js');
     const result = await refreshBalance(6);
@@ -496,7 +483,7 @@ describe('balanceService auto relogin', () => {
     ]);
 
     adapterMock.getBalance.mockRejectedValueOnce(new Error('HTTP 401: unauthorized'));
-    undiciFetchMock.mockResolvedValueOnce({
+    fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 401,
       text: async () => JSON.stringify({
@@ -626,7 +613,7 @@ describe('balanceService auto relogin', () => {
     ]);
 
     adapterMock.getBalance.mockResolvedValueOnce({ balance: 12, used: 1, quota: 13 });
-    undiciFetchMock
+    fetchMock
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ data: { items: [], total: 0 } }),

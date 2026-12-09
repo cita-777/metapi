@@ -22,11 +22,13 @@ Build the static site:
 npm run docs:build
 ```
 
+To enable the site, select **GitHub Actions** under **Settings → Pages → Build and deployment → Source**. The Docs Pages workflow builds and publishes site changes merged into `main`.
+
 ## Homepage and brand assets {#首页与品牌资源}
 
-The official homepage and documentation continue to share this VitePress site and the original domain. `docs/index.md` is the default English homepage, and `docs/zh/index.md` is the Chinese homepage; both reuse `docs/.vitepress/theme/HomePage.vue` and the Chinese and English language resources. Documentation pages retain the default theme's sidebar, search, and pagination. For specific language and automatic translation configuration, see [Site Language and Documentation Translation](./translation.md).
+`docs/index.md` and `docs/zh/index.md` share the homepage component `docs/.vitepress/theme/HomePage.vue`. Documentation pages use the default theme’s sidebar, search, and pagination.
 
-Chinese documentation source files continue to be maintained in `docs/`. `npm run docs:prepare` generates git-ignored `docs/zh/` pages before the build for VitePress local search; do not edit generated files directly. After modifying source documentation, rerun the preparation command. English translations are located in `docs/en/`; they use the root path after build, and old URLs without translations redirect to the original Chinese text.
+For source locations, page generation, and translation submissions, see [Site Language and Documentation Translation](./translation.md).
 
 The outline and expressions of Plush π are uniformly defined by `src/brand/pi.ts`. After changes, run `npm run brand:assets` to sync the icons for the official site, admin console, desktop, and README, then run the relevant tests and builds. `piDom.ts` only handles display and lifecycle and does not request business data; the status toggle on the official site is a clearly labeled demo.
 
@@ -46,7 +48,7 @@ The outline and expressions of Plush π are uniformly defined by `src/brand/pi.t
 | Operations troubleshooting and routine maintenance | [Operations Manual](./operations.md) / [FAQ](./faq.md) | When new troubleshooting cases, backup and restore, health checks, or typical errors change |
 | FAQ / tutorial collaboration and knowledge capture | [FAQ/Tutorial Contribution Guidelines](./community/faq-tutorial-guidelines.md) | When adding tutorials, FAQ templates, or content submission workflows |
 | Repository directory and organization conventions | [Directory Conventions](./project-structure.md) | When directory structure, archiving policy, or naming conventions change |
-| Engineering principles and drift governance | [Harness Engineering](./engineering/harness-engineering.md) | When updating repository-level golden principles, automated inspection scope, or garbage collection processes |
+| Architecture drift checks | [Drift checks and tracked debt](./engineering/harness-engineering.md) | When the scope of automated checks or the handling of known debt changes |
 
 ## Maintenance conventions {#维护约定}
 
@@ -60,7 +62,7 @@ The outline and expressions of Plush π are uniformly defined by `src/brand/pi.t
 ## Pre-update checklist {#更新前自检}
 
 1. First confirm who the target audience is and which existing page the content belongs on.
-2. If the entry structure changes, update `nav` and `sidebar` in `docs/.vitepress/config.ts` accordingly.
+2. If navigation changes, update `nav` and `sidebar` in `docs/.vitepress/locales.ts`.
 3. Check whether newly added or modified internal links can still be naturally discovered within the site; do not hide key entry points only on a single page.
 4. Run `npm run docs:build` to confirm no build errors were introduced, and additionally spot-check key entry points and internal links.
 
@@ -69,5 +71,6 @@ The outline and expressions of Plush π are uniformly defined by `src/brand/pi.t
 - [FAQ/Tutorial Contribution Guidelines](./community/faq-tutorial-guidelines.md)
 - [Back to Documentation Home](/)
 - [Project Contribution Workflow](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)
+- [Release notes (GitHub Releases)](https://github.com/cita-777/metapi/releases)
 - [Security Policy](https://github.com/cita-777/metapi/blob/main/SECURITY.md)
 - [Code of Conduct](https://github.com/cita-777/metapi/blob/main/CODE_OF_CONDUCT.md)

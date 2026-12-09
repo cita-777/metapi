@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 vi.mock('../db/insertHelpers.js', async () => {
@@ -21,17 +19,10 @@ describe('siteApiKeyMigrationService insert boundary', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let migrateSiteApiKeysToAccounts: MigrationModule['migrateSiteApiKeysToAccounts'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-api-key-migration-boundary-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const migrationModule = await import('./siteApiKeyMigrationService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     migrateSiteApiKeysToAccounts = migrationModule.migrateSiteApiKeysToAccounts;
   });
 
@@ -39,13 +30,6 @@ describe('siteApiKeyMigrationService insert boundary', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    if (dataDir) {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
-    delete process.env.DATA_DIR;
   });
 
   it('does not clear the site apiKey when creating the replacement account cannot complete', async () => {

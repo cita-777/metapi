@@ -1,15 +1,17 @@
+import { escapeHtml } from '../valueHelpers.js';
+import { isExactTokenRouteModelPattern as isExactModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { api } from '../api.js';
-import { BrandGlyph, getBrand, InlineBrandIcon, type BrandInfo } from '../components/BrandIcon.js';
+import { BrandGlyph, getBrand, type BrandInfo } from '../components/BrandIcon.js';
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import { tr } from '../i18n.js';
-import { ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContract.js';
+import { normalizeTokenRouteMode, ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContract.js';
 import {
   buildRouteModelCandidatesIndex,
   type RouteCandidateView,
@@ -19,13 +21,13 @@ import { getInitialVisibleCount, getNextVisibleCount } from './helpers/progressi
 import {
   buildRouteMissingTokenIndex,
   normalizeMissingTokenModels,
+  type MissingTokenModelAccount,
   type MissingTokenModelsByName,
   type RouteMissingTokenHint,
 } from './helpers/routeMissingTokenHints.js';
-import { buildVisibleRouteList } from './helpers/routeListVisibility.js';
+import { buildVisibleRouteList, isExplicitGroupRoute } from './helpers/routeListVisibility.js';
 import { buildZeroChannelPlaceholderRoutes } from './helpers/zeroChannelRoutes.js';
 import {
-  getRouteRoutingStrategyDescription,
   getRouteRoutingStrategyLabel,
   normalizeRouteRoutingStrategyValue,
 } from './token-routes/routingStrategy.js';
@@ -45,17 +47,13 @@ import type {
 } from './token-routes/types.js';
 import {
   ROUTE_RENDER_CHUNK,
-  isExplicitGroupRoute,
-  isExactModelPattern,
   isRouteExactModel,
   matchesModelPattern,
-  normalizeRouteMode,
   resolveRouteTitle,
   resolveRouteBrand,
   resolveRouteIcon,
   toBrandIconValue,
   normalizeRouteDisplayIconValue,
-  inferEndpointTypesFromPlatform,
   getModelPatternError,
 } from './token-routes/utils.js';
 import { applyPriorityRailDrop, isPriorityRailNewLayerId } from './token-routes/priorityRail.js';
@@ -101,14 +99,20 @@ function prefersReducedMotion(): boolean {
     && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+function missingTokenSiteItem(account: MissingTokenModelAccount): MissingTokenRouteSiteActionItem {
+  const siteName = account.siteName.trim() || `site-${account.siteId || 'unknown'}`;
+  return {
+    key: `${account.siteId}::${siteName.toLowerCase()}`,
+    siteName,
+    accountId: account.accountId,
+    accountLabel: account.username || `account-${account.accountId}`,
+  };
+}
+
 function getRouteRoutingStrategySuccessMessage(value: RouteRoutingStrategy): string {
   if (value === 'round_robin') return '已切换为轮询策略';
   if (value === 'stable_first') return '已切换为稳定优先策略';
   return '已切换为权重随机策略';
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 export function DesktopDetailPanelPresence({
@@ -215,7 +219,6 @@ export default function TokenRoutes() {
 
   const [decisionByRoute, setDecisionByRoute] = useState<Record<number, RouteDecision | null>>({});
   const [loadingDecision, setLoadingDecision] = useState(false);
-  const [decisionAutoSkipped, setDecisionAutoSkipped] = useState(false);
   const [visibleRouteCount, setVisibleRouteCount] = useState(ROUTE_RENDER_CHUNK);
   const [expandedSourceGroupMap, setExpandedSourceGroupMap] = useState<Record<string, boolean>>({});
   const [expandedRouteIds, setExpandedRouteIds] = useState<number[]>([]);
@@ -283,9 +286,6 @@ export default function TokenRoutes() {
       decisionPlaceholder[route.id] = route.decisionSnapshot || null;
     }
     setDecisionByRoute(decisionPlaceholder);
-    setDecisionAutoSkipped(
-      summaries.some((route) => isRouteExactModel(route) && !route.decisionSnapshot),
-    );
 
     // Silently refresh candidates in the background if already loaded
     if (candidatesLoadedRef.current) {
@@ -300,7 +300,7 @@ export default function TokenRoutes() {
   toastRef.current = toast;
 
   const monitorRouteDecisionRefreshTask = useCallback((taskId: string) => {
-    const normalizedTaskId = String(taskId || '').trim();
+    const normalizedTaskId = taskId.trim();
     if (!normalizedTaskId) return;
 
     const taskFetcher = (api as { getTask?: (id: string) => Promise<unknown> }).getTask;
@@ -311,7 +311,6 @@ export default function TokenRoutes() {
 
     const watchSeq = ++decisionRefreshWatchSeqRef.current;
     setLoadingDecision(true);
-    setDecisionAutoSkipped(false);
 
     void (async () => {
       while (mountedRef.current && decisionRefreshWatchSeqRef.current === watchSeq) {
@@ -438,12 +437,6 @@ export default function TokenRoutes() {
     }
   };
 
-  const exactRouteCount = useMemo(
-    () => buildVisibleRouteList(routeSummaries, isExactModelPattern, matchesModelPattern)
-      .filter((route) => isRouteExactModel(route)).length,
-    [routeSummaries],
-  );
-
   const zeroChannelPlaceholderRoutes = useMemo(
     () => buildZeroChannelPlaceholderRoutes(routeSummaries, missingTokenModelsByName, missingTokenGroupModelsByName),
     [routeSummaries, missingTokenModelsByName, missingTokenGroupModelsByName],
@@ -465,7 +458,7 @@ export default function TokenRoutes() {
   const previewModelSamples = useMemo(() => {
     if (!showManual) return [];
     const names = new Set<string>();
-    for (const modelName of Object.keys(modelCandidates || {})) {
+    for (const modelName of Object.keys(modelCandidates)) {
       const normalized = modelName.trim();
       if (normalized) names.add(normalized);
     }
@@ -493,7 +486,7 @@ export default function TokenRoutes() {
     const trimmedDisplayName = form.displayName.trim() ? form.displayName.trim() : undefined;
     const trimmedDisplayIcon = form.displayIcon.trim() ? form.displayIcon.trim() : undefined;
     const trimmedModelPattern = form.modelPattern.trim();
-    const routeMode = normalizeRouteMode(form.routeMode);
+    const routeMode = normalizeTokenRouteMode(form.routeMode);
     if (routeMode === 'explicit_group') {
       if (!trimmedDisplayName) {
         toast.error('请填写对外模型名');
@@ -548,10 +541,10 @@ export default function TokenRoutes() {
   const handleEditRoute = (route: RouteSummaryRow) => {
     loadCandidates();
     setEditingRouteId(route.id);
-    const routeMode = normalizeRouteMode(route.routeMode);
+    const routeMode = normalizeTokenRouteMode(route.routeMode);
     setForm({
       routeMode,
-      modelPattern: route.modelPattern || '',
+      modelPattern: route.modelPattern,
       displayName: route.displayName || '',
       displayIcon: normalizeRouteDisplayIconValue(route.displayIcon),
       sourceRouteIds: routeMode === 'explicit_group' ? [...(route.sourceRouteIds || [])] : [],
@@ -677,7 +670,7 @@ export default function TokenRoutes() {
 
     for (const route of listVisibleRoutes) {
       const seenSites = new Set<string>();
-      for (const siteName of route.siteNames || []) {
+      for (const siteName of route.siteNames) {
         if (!siteName || seenSites.has(siteName)) continue;
         seenSites.add(siteName);
 
@@ -698,9 +691,9 @@ export default function TokenRoutes() {
 
   const routeEndpointTypesByRouteId = useMemo(() => {
     const index: Record<number, Set<string>> = {};
-    const entries = Object.entries(endpointTypesByModel || {});
+    const entries = Object.entries(endpointTypesByModel);
     for (const route of routePatterns) {
-      const pattern = (route.modelPattern || '').trim();
+      const pattern = route.modelPattern.trim();
       if (!pattern) {
         index[route.id] = new Set<string>();
         continue;
@@ -708,7 +701,7 @@ export default function TokenRoutes() {
       const endpointTypes = new Set<string>();
       for (const [modelName, rawTypes] of entries) {
         if (!matchesModelPattern(modelName, pattern)) continue;
-        for (const rawType of Array.isArray(rawTypes) ? rawTypes : []) {
+        for (const rawType of rawTypes) {
           const endpointType = String(rawType || '').trim();
           if (!endpointType) continue;
           endpointTypes.add(endpointType);
@@ -754,7 +747,7 @@ export default function TokenRoutes() {
       if (brand) byIcon.set(brand.icon, brand);
     }
 
-    for (const modelName of Object.keys(modelCandidates || {})) {
+    for (const modelName of Object.keys(modelCandidates)) {
       const brand = getBrand(modelName);
       if (brand) byIcon.set(brand.icon, brand);
     }
@@ -791,11 +784,6 @@ export default function TokenRoutes() {
       })
   ), [listVisibleRoutes, routeBrandById]);
 
-  const activeGroupRoute = useMemo(() => {
-    if (typeof activeGroupFilter !== 'number') return null;
-    return listVisibleRoutes.find((route) => route.id === activeGroupFilter) || null;
-  }, [activeGroupFilter, listVisibleRoutes]);
-
   const sortedRoutes = useMemo(() => (
     [...listVisibleRoutes].sort((a, b) => {
       if (sortBy === 'channelCount' || sortBy === 'requestCount') {
@@ -827,7 +815,7 @@ export default function TokenRoutes() {
     }
 
     if (activeSite) {
-      list = list.filter((route) => route.siteNames?.includes(activeSite));
+      list = list.filter((route) => route.siteNames.includes(activeSite));
     }
 
     if (activeEndpointType) {
@@ -978,18 +966,6 @@ export default function TokenRoutes() {
     missingTokenCacheRef.current = { key: missingTokenCacheKey, cache: new Map() };
   }
 
-  const getRouteMissingTokenHints = (routeId: number): RouteMissingTokenHint[] => {
-    const cache = missingTokenCacheRef.current.cache;
-    const cached = cache.get(routeId);
-    if (cached) return cached;
-    const route = routePatterns.find((r) => r.id === routeId);
-    if (!route) return [];
-    const index = buildRouteMissingTokenIndex([route], missingTokenModelsByName, matchesModelPattern);
-    const hints = index[routeId] || [];
-    cache.set(routeId, hints);
-    return hints;
-  };
-
   const missingTokenSiteItemsCacheRef = useRef<{ key: string; cache: Map<number, MissingTokenRouteSiteActionItem[]> }>({
     key: '',
     cache: new Map(),
@@ -1005,13 +981,15 @@ export default function TokenRoutes() {
     missingTokenGroupCacheRef.current = { key: missingTokenGroupCacheKey, cache: new Map() };
   }
 
-  const getRouteMissingTokenGroupHints = (routeId: number): RouteMissingTokenHint[] => {
-    const cache = missingTokenGroupCacheRef.current.cache;
+  const getRouteMissingTokenHints = (routeId: number, kind: 'tokens' | 'groups' = 'tokens'): RouteMissingTokenHint[] => {
+    const group = kind === 'groups';
+    const cache = group ? missingTokenGroupCacheRef.current.cache : missingTokenCacheRef.current.cache;
     const cached = cache.get(routeId);
     if (cached) return cached;
     const route = routePatterns.find((r) => r.id === routeId);
     if (!route) return [];
-    const index = buildRouteMissingTokenIndex([route], missingTokenGroupModelsByName, matchesModelPattern);
+    const missingByModel = group ? missingTokenGroupModelsByName : missingTokenModelsByName;
+    const index = buildRouteMissingTokenIndex([route], missingByModel, matchesModelPattern);
     const hints = index[routeId] || [];
     cache.set(routeId, hints);
     return hints;
@@ -1187,7 +1165,7 @@ export default function TokenRoutes() {
         })),
       );
 
-      if (route && isRouteExactModel(route)) {
+      if (isRouteExactModel(route)) {
         try {
           const res = await api.getRouteDecision(route.modelPattern);
           setDecisionByRoute((prev) => ({
@@ -1214,7 +1192,7 @@ export default function TokenRoutes() {
       return;
     }
     const route = routeSummaries.find((r) => r.id === routeId);
-    const modelName = channel.sourceModel || (route && isExactModelPattern(route.modelPattern) ? route.modelPattern : '') || '';
+    const modelName = channel.sourceModel || (route && isExactModelPattern(route.modelPattern) ? route.modelPattern : '');
     if (!modelName) {
       toast.error('该通道没有精确模型名，无法使用站点屏蔽（通配符路由请在站点编辑中手动禁用）');
       return;
@@ -1354,17 +1332,15 @@ export default function TokenRoutes() {
     for (const hint of missingTokenHints) {
       for (const account of hint.accounts) {
         if (!Number.isFinite(account.accountId) || account.accountId <= 0) continue;
-        const siteName = (account.siteName || '').trim() || `site-${account.siteId || 'unknown'}`;
-        const key = `${account.siteId || 0}::${siteName.toLowerCase()}`;
-        const accountLabel = account.username || `account-${account.accountId}`;
-        const existing = siteMap.get(key);
+        const item = missingTokenSiteItem(account);
+        const existing = siteMap.get(item.key);
         if (!existing) {
-          siteMap.set(key, { key, siteName, accountId: account.accountId, accountLabel });
+          siteMap.set(item.key, item);
           continue;
         }
         if (account.accountId < existing.accountId) {
           existing.accountId = account.accountId;
-          existing.accountLabel = accountLabel;
+          existing.accountLabel = item.accountLabel;
         }
       }
     }
@@ -1378,25 +1354,20 @@ export default function TokenRoutes() {
   const getMissingTokenGroupItems = (routeId: number): MissingTokenGroupRouteSiteActionItem[] => {
     const cached = missingTokenGroupItemsCacheRef.current.cache.get(routeId);
     if (cached) return cached;
-    const missingGroupHints = getRouteMissingTokenGroupHints(routeId);
+    const missingGroupHints = getRouteMissingTokenHints(routeId, 'groups');
     if (missingGroupHints.length === 0) return EMPTY_MISSING_GROUP_ITEMS;
     const siteMap = new Map<string, MissingTokenGroupRouteSiteActionItem>();
     for (const hint of missingGroupHints) {
       for (const account of hint.accounts) {
         if (!Number.isFinite(account.accountId) || account.accountId <= 0) continue;
-        const siteName = (account.siteName || '').trim() || `site-${account.siteId || 'unknown'}`;
-        const key = `${account.siteId || 0}::${siteName.toLowerCase()}`;
-        const accountLabel = account.username || `account-${account.accountId}`;
+        const item = missingTokenSiteItem(account);
         const missingGroups = Array.isArray(account.missingGroups) ? account.missingGroups : [];
         const requiredGroups = Array.isArray(account.requiredGroups) ? account.requiredGroups : [];
         const availableGroups = Array.isArray(account.availableGroups) ? account.availableGroups : [];
-        const existing = siteMap.get(key);
+        const existing = siteMap.get(item.key);
         if (!existing) {
-          siteMap.set(key, {
-            key,
-            siteName,
-            accountId: account.accountId,
-            accountLabel,
+          siteMap.set(item.key, {
+            ...item,
             missingGroups: [...missingGroups],
             requiredGroups: [...requiredGroups],
             availableGroups: [...availableGroups],
@@ -1406,7 +1377,7 @@ export default function TokenRoutes() {
         }
         if (account.accountId < existing.accountId) {
           existing.accountId = account.accountId;
-          existing.accountLabel = accountLabel;
+          existing.accountLabel = item.accountLabel;
         }
         existing.missingGroups = Array.from(new Set([...existing.missingGroups, ...missingGroups]))
           .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));

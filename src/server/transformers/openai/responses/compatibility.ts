@@ -1,3 +1,5 @@
+import { asTrimmedString, cloneJsonValue } from '../../../shared/values.js';
+import { asFiniteNumber } from '../../../shared/numbers.js';
 import {
   normalizeResponsesInputForCompatibility,
   normalizeResponsesMessageContent,
@@ -12,14 +14,6 @@ import {
   inferRequiredEndpointFromProtocolError,
 } from '../../shared/endpointCompatibility.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 export function buildResponsesCompatibilityBodies(
   body: Record<string, unknown>,
   options?: {
@@ -29,26 +23,24 @@ export function buildResponsesCompatibilityBodies(
   const candidates: Record<string, unknown>[] = [];
   const seen = new Set<string>();
   const useSemanticDedupe = asTrimmedString(options?.sitePlatform).toLowerCase() === 'sub2api';
-  try {
-    const originalKey = useSemanticDedupe
-      ? fingerprintCompatibilityValue(body)
-      : JSON.stringify(body);
-    if (originalKey) seen.add(originalKey);
-  } catch {
-    // ignore non-serializable bodies
-  }
+  const getKey = (candidate: Record<string, unknown>): string | null => {
+    if (!useSemanticDedupe) return JSON.stringify(candidate);
+    try {
+      return fingerprintCompatibilityValue(candidate);
+    } catch (error) {
+      // 深层 JSON 可能超出递归指纹的栈深度，其他兼容请求仍可重试。
+      console.warn('[responses] 无法计算兼容请求的语义指纹', error);
+      return null;
+    }
+  };
+
+  const originalKey = getKey(body);
+  if (originalKey !== null) seen.add(originalKey);
 
   const push = (next: Record<string, unknown> | null) => {
     if (!next) return;
-    let key = '';
-    try {
-      key = useSemanticDedupe
-        ? fingerprintCompatibilityValue(next)
-        : JSON.stringify(next);
-    } catch {
-      return;
-    }
-    if (!key || seen.has(key)) return;
+    const key = getKey(next);
+    if (key === null || seen.has(key)) return;
     seen.add(key);
     candidates.push(next);
   };
@@ -61,13 +53,13 @@ export function buildResponsesCompatibilityBodies(
       input: body.input,
       stream: body.stream === true,
     };
-    const maxOutputTokens = toFiniteNumber(body.max_output_tokens);
+    const maxOutputTokens = asFiniteNumber(body.max_output_tokens, null);
     if (maxOutputTokens !== null && maxOutputTokens > 0) {
       richCandidate.max_output_tokens = Math.trunc(maxOutputTokens);
     }
-    const temperature = toFiniteNumber(body.temperature);
+    const temperature = asFiniteNumber(body.temperature, null);
     if (temperature !== null) richCandidate.temperature = temperature;
-    const topP = toFiniteNumber(body.top_p);
+    const topP = asFiniteNumber(body.top_p, null);
     if (topP !== null) richCandidate.top_p = topP;
     const instructions = getExplicitResponsesInstructions(body);
     if (instructions !== null) richCandidate.instructions = instructions;
@@ -89,8 +81,7 @@ export function buildResponsesCompatibilityBodies(
       'background',
       'top_logprobs',
     ] as const;
-    const normalizedSitePlatform = asTrimmedString(options?.sitePlatform).toLowerCase();
-    if (normalizedSitePlatform === 'sub2api' && body.store !== undefined) {
+    if (useSemanticDedupe && body.store !== undefined) {
       richCandidate.store = cloneJsonValue(body.store);
     }
     for (const key of passthroughFields) {
@@ -116,11 +107,11 @@ export function buildResponsesCompatibilityHeaderCandidates(
   const seen = new Set<string>();
   const push = (next: Record<string, string>) => {
     const normalizedEntries = Object.entries(next)
-      .filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+      .filter(([, value]) => value.trim().length > 0)
       .map(([key, value]) => [key.toLowerCase(), value] as const)
       .sort(([a], [b]) => a.localeCompare(b));
     const key = JSON.stringify(normalizedEntries);
-    if (!key || seen.has(key)) return;
+    if (seen.has(key)) return;
     seen.add(key);
     candidates.push(Object.fromEntries(normalizedEntries));
   };
@@ -165,7 +156,7 @@ export function shouldRetryResponsesCompatibility(input: {
   const code = parsedError.code.trim().toLowerCase();
   const message = parsedError.message.trim().toLowerCase();
   const compact = `${type} ${code} ${message}`.trim();
-  const rawCompact = (input.rawErrText || '').toLowerCase();
+  const rawCompact = input.rawErrText.toLowerCase();
   const requiredEndpoint = inferRequiredEndpointFromProtocolError(input.rawErrText);
 
   if (
@@ -213,22 +204,6 @@ export function shouldDowngradeResponsesChatToMessages(
   if (!endpointPath.includes('/chat/completions')) return false;
   if (status < 400 || status >= 500) return false;
   return inferRequiredEndpointFromProtocolError(upstreamErrorText) === 'messages';
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
 }
 
 function fingerprintCompatibilityValue(value: unknown): string {

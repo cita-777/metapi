@@ -120,6 +120,17 @@ describe('api proxy test timeout handling', () => {
     await expect(api.getDashboardSnapshot()).resolves.toMatchObject({ generatedAt: 'fresh' });
   });
 
+  it('normalizes missing lists in persisted account snapshots', async () => {
+    const accounts = [{ id: 7 }];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ generatedAt: 'cached', accounts }))
+      .mockResolvedValueOnce(Response.json({ accounts: null, sites: [{ id: 3 }] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.getAccountsSnapshot()).resolves.toEqual({ generatedAt: 'cached', accounts, sites: [] });
+    await expect(api.getAccountsSnapshot()).resolves.toEqual({ accounts: [], sites: [{ id: 3 }] });
+  });
+
   it('keeps caller cancellation connected while reading a JSON body', async () => {
     installPendingBody();
     const controller = new AbortController();
@@ -226,10 +237,5 @@ describe('api proxy test timeout handling', () => {
       mimeType: 'application/pdf',
       data: 'data:application/pdf;base64,UERG',
     });
-  });
-
-  it('reuses the same proxy test implementations for legacy aliases', () => {
-    expect(api.proxyTest).toBe(api.testProxy);
-    expect(api.proxyTestStream).toBe(api.testProxyStream);
   });
 });

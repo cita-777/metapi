@@ -1,6 +1,6 @@
+import { createTempDir } from '../../../src/server/test-fixtures/tempDir.js';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -76,7 +76,7 @@ describe('latency bench', () => {
   it('does not print AUTH_TOKEN', async () => {
     const server = await listen();
     const token = 'bench-token-should-not-appear';
-    const out = join(mkdtempSync(join(tmpdir(), 'metapi-bench-')), 'out.json');
+    const out = join(createTempDir('metapi-bench-'), 'out.json');
     try {
       const result = await runBench([
         fileURLToPath(new URL('./bench.mjs', import.meta.url)),

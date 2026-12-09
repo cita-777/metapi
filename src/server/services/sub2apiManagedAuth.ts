@@ -1,3 +1,6 @@
+import { fetch, Headers } from 'undici';
+import { errorMessage } from '../shared/errors.js';
+import { isRecord } from '../shared/values.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -28,10 +31,6 @@ function normalizeErrorSnippet(value: string): string {
   return normalized.length > 200
     ? `${normalized.slice(0, 197)}...`
     : normalized;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function parseSub2ApiRefreshPayload(payload: unknown): Sub2ApiRefreshedCredentials | null {
@@ -131,7 +130,6 @@ export async function refreshSub2ApiManagedSession(params: {
   const siteUrl = parseSiteUrl(params.site.url);
   if (!siteUrl) throw new Error('Invalid Sub2API site URL');
   siteUrl.pathname = `${siteUrl.pathname.replace(/\/+$/, '')}/api/v1/auth/refresh`;
-  const { fetch, Headers } = await import('undici');
   let status = 0;
   let rawText = '';
   let payload: unknown = null;
@@ -147,15 +145,10 @@ export async function refreshSub2ApiManagedSession(params: {
     headers.set('content-type', 'application/json');
     const response = await fetch(siteUrl.toString(), { ...init, headers: Object.fromEntries(headers) });
     status = response.status;
-    if (typeof response.text === 'function') {
-      rawText = await response.text().catch(() => '');
-      payload = parseJsonPayload(rawText);
-    } else if (typeof response.json === 'function') {
-      payload = await response.json().catch(() => null);
-      rawText = payload == null ? '' : JSON.stringify(payload);
-    }
-  } catch (err: any) {
-    throw new Error(err?.message || 'sub2api token refresh request failed');
+    rawText = await response.text().catch(() => '');
+    payload = parseJsonPayload(rawText);
+  } catch (err) {
+    throw new Error(errorMessage(err, 'sub2api token refresh request failed'));
   }
 
   const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;

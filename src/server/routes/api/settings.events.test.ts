@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 
@@ -14,25 +13,16 @@ describe('settings and auth events', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let config: ConfigModule['config'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-events-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const configModule = await import('../../config.js');
     const settingsRoutesModule = await import('./settings.js');
     const authRoutesModule = await import('./auth.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     config = configModule.config;
 
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
-    await app.register(authRoutesModule.authRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes, authRoutesModule.authRoutes);
   });
 
   beforeEach(async () => {
@@ -40,54 +30,51 @@ describe('settings and auth events', () => {
     await db.delete(schema.events).run();
     await db.delete(schema.settings).run();
 
-    config.authToken = 'old-admin-token-123';
-    config.proxyToken = 'sk-old-proxy-token-123';
-    config.systemProxyUrl = '';
-    config.checkinCron = '0 8 * * *';
-    (config as any).checkinScheduleMode = 'cron';
-    (config as any).checkinIntervalHours = 6;
-    config.balanceRefreshCron = '0 * * * *';
-    config.logCleanupConfigured = false;
-    config.logCleanupCron = '0 6 * * *';
-    config.logCleanupUsageLogsEnabled = false;
-    config.logCleanupProgramLogsEnabled = false;
-    config.logCleanupRetentionDays = 30;
-    config.codexUpstreamWebsocketEnabled = false;
-    config.proxySessionChannelConcurrencyLimit = 2;
-    config.proxySessionChannelQueueWaitMs = 1500;
-    (config as any).proxyDebugTraceEnabled = false;
-    (config as any).proxyDebugCaptureHeaders = true;
-    (config as any).proxyDebugCaptureBodies = false;
-    (config as any).proxyDebugCaptureStreamChunks = false;
-    (config as any).proxyDebugTargetSessionId = '';
-    (config as any).proxyDebugTargetClientKind = '';
-    (config as any).proxyDebugTargetModel = '';
-    (config as any).proxyDebugRetentionHours = 24;
-    (config as any).proxyDebugMaxBodyBytes = 262144;
-    config.routingFallbackUnitCost = 1;
-    (config as any).proxyFirstByteTimeoutSec = 0;
-    (config as any).tokenRouterFailureCooldownMaxSec = 30 * 24 * 60 * 60;
-    (config as any).disableCrossProtocolFallback = false;
-    (config as any).payloadRules = {
-      default: [],
-      defaultRaw: [],
-      override: [],
-      overrideRaw: [],
-      filter: [],
-    };
-    (config as any).telegramEnabled = false;
-    (config as any).telegramApiBaseUrl = 'https://api.telegram.org';
-    (config as any).telegramBotToken = '';
-    (config as any).telegramChatId = '';
-    (config as any).telegramUseSystemProxy = false;
-    (config as any).telegramMessageThreadId = '';
-    config.globalBlockedBrands = [];
-    config.globalAllowedModels = [];
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
+    withConfig({
+      authToken: 'old-admin-token-123',
+      proxyToken: 'sk-old-proxy-token-123',
+      systemProxyUrl: '',
+      checkinCron: '0 8 * * *',
+      checkinScheduleMode: 'cron',
+      checkinIntervalHours: 6,
+      balanceRefreshCron: '0 * * * *',
+      logCleanupConfigured: false,
+      logCleanupCron: '0 6 * * *',
+      logCleanupUsageLogsEnabled: false,
+      logCleanupProgramLogsEnabled: false,
+      logCleanupRetentionDays: 30,
+      codexUpstreamWebsocketEnabled: false,
+      proxySessionChannelConcurrencyLimit: 2,
+      proxySessionChannelQueueWaitMs: 1500,
+      proxyDebugTraceEnabled: false,
+      proxyDebugCaptureHeaders: true,
+      proxyDebugCaptureBodies: false,
+      proxyDebugCaptureStreamChunks: false,
+      proxyDebugTargetSessionId: '',
+      proxyDebugTargetClientKind: '',
+      proxyDebugTargetModel: '',
+      proxyDebugRetentionHours: 24,
+      proxyDebugMaxBodyBytes: 262144,
+      routingFallbackUnitCost: 1,
+      proxyFirstByteTimeoutSec: 0,
+      tokenRouterFailureCooldownMaxSec: 30 * 24 * 60 * 60,
+      disableCrossProtocolFallback: false,
+      payloadRules: {
+        default: [],
+        defaultRaw: [],
+        override: [],
+        overrideRaw: [],
+        filter: [],
+      },
+      telegramEnabled: false,
+      telegramApiBaseUrl: 'https://api.telegram.org',
+      telegramBotToken: '',
+      telegramChatId: '',
+      telegramUseSystemProxy: false,
+      telegramMessageThreadId: '',
+      globalBlockedBrands: [],
+      globalAllowedModels: [],
+    });
   });
 
   it('appends event when runtime settings are updated', async () => {
@@ -324,7 +311,7 @@ describe('settings and auth events', () => {
   });
 
   it('ignores forwarded headers from untrusted peers when reporting admin IP', async () => {
-    (config as any).trustedProxies = [];
+    withConfig({ trustedProxies: [] });
     const response = await app.inject({
       method: 'GET',
       url: '/api/settings/runtime',
@@ -342,7 +329,7 @@ describe('settings and auth events', () => {
   });
 
   it('returns forwarded admin IP when the peer is a configured trusted proxy', async () => {
-    (config as any).trustedProxies = ['10.0.0.0/8'];
+    withConfig({ trustedProxies: ['10.0.0.0/8'] });
     try {
       const response = await app.inject({
         method: 'GET',
@@ -357,7 +344,7 @@ describe('settings and auth events', () => {
       const body = response.json() as { currentAdminIp?: string };
       expect(body.currentAdminIp).toBe('203.0.113.5');
     } finally {
-      (config as any).trustedProxies = [];
+      withConfig({ trustedProxies: [] });
     }
   });
 
@@ -406,7 +393,7 @@ describe('settings and auth events', () => {
   });
 
   it('rejects non-boolean webhookEnabled payloads instead of coercing them', async () => {
-    (config as any).webhookEnabled = false;
+    withConfig({ webhookEnabled: false });
     const response = await app.inject({
       method: 'PUT',
       url: '/api/settings/runtime',

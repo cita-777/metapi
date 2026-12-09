@@ -1,8 +1,9 @@
+import assert from 'node:assert/strict';
 import { BlockList, isIP } from 'node:net';
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
 import { authorizeDownstreamToken, consumeManagedKeyRequest } from '../services/downstreamApiKeyService.js';
-import { EMPTY_DOWNSTREAM_ROUTING_POLICY, type DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
+import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
 
 export interface ProxyAuthContext {
   token: string;
@@ -66,7 +67,7 @@ export function extractClientIp(
   trustedProxies: string[] = config.trustedProxies,
 ): string {
   const peerIp = normalizeIp(remoteIp);
-  if (!trustedProxies || trustedProxies.length === 0) return peerIp;
+  if (trustedProxies.length === 0) return peerIp;
   if (!peerIp || !isIpAllowed(peerIp, trustedProxies)) return peerIp;
 
   const forwardedChain = joinHeaderValues(xForwardedFor)
@@ -85,7 +86,7 @@ export function extractClientIp(
 }
 
 export function isIpAllowed(clientIp: string, allowlist: string[]): boolean {
-  if (!allowlist || allowlist.length === 0) return true;
+  if (allowlist.length === 0) return true;
   const address = normalizeIp(clientIp);
   const version = isIP(address);
   if (version === 0) return false;
@@ -108,7 +109,7 @@ export function isIpAllowed(clientIp: string, allowlist: string[]): boolean {
 }
 
 export function getRequestClientIp(request: FastifyRequest): string {
-  return extractClientIp(request.socket?.remoteAddress ?? request.ip, request.headers['x-forwarded-for']);
+  return extractClientIp(request.socket.remoteAddress ?? request.ip, request.headers['x-forwarded-for']);
 }
 
 export async function authMiddleware(request: FastifyRequest, reply: FastifyReply) {
@@ -162,7 +163,8 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
     return;
   }
 
-  if (authResult.source === 'managed' && authResult.key) {
+  if (authResult.source === 'managed') {
+    assert(authResult.key);
     await consumeManagedKeyRequest(authResult.key.id);
   }
 
@@ -171,7 +173,7 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
     source: authResult.source,
     keyId: authResult.key?.id ?? null,
     keyName: authResult.key?.name || 'global',
-    policy: authResult.policy || EMPTY_DOWNSTREAM_ROUTING_POLICY,
+    policy: authResult.policy,
   });
 }
 
@@ -184,9 +186,10 @@ export function getProxyResourceOwner(request: FastifyRequest): ProxyResourceOwn
   if (!auth) return null;
 
   if (auth.source === 'managed') {
+    assert(auth.keyId !== null);
     return {
       ownerType: 'managed_key',
-      ownerId: auth.keyId === null ? auth.token : String(auth.keyId),
+      ownerId: String(auth.keyId),
     };
   }
 

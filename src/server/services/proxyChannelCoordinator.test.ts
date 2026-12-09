@@ -1,3 +1,4 @@
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../config.js';
 import {
@@ -6,31 +7,20 @@ import {
 } from './proxyChannelCoordinator.js';
 
 describe('proxyChannelCoordinator', () => {
-  const originalStickyEnabled = config.proxyStickySessionEnabled;
-  const originalStickyTtlMs = config.proxyStickySessionTtlMs;
-  const originalConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
-  const originalQueueWaitMs = config.proxySessionChannelQueueWaitMs;
-  const originalLeaseTtlMs = config.proxySessionChannelLeaseTtlMs;
-  const originalLeaseKeepaliveMs = config.proxySessionChannelLeaseKeepaliveMs;
-
   beforeEach(() => {
     vi.useFakeTimers();
-    config.proxyStickySessionEnabled = true;
-    config.proxyStickySessionTtlMs = 31_000;
-    config.proxySessionChannelConcurrencyLimit = 1;
-    config.proxySessionChannelQueueWaitMs = 200;
-    config.proxySessionChannelLeaseTtlMs = 100;
-    config.proxySessionChannelLeaseKeepaliveMs = 30;
+    withConfig({
+      proxyStickySessionEnabled: true,
+      proxyStickySessionTtlMs: 31_000,
+      proxySessionChannelConcurrencyLimit: 1,
+      proxySessionChannelQueueWaitMs: 200,
+      proxySessionChannelLeaseTtlMs: 100,
+      proxySessionChannelLeaseKeepaliveMs: 30,
+    });
     resetProxyChannelCoordinatorState();
   });
 
   afterEach(() => {
-    config.proxyStickySessionEnabled = originalStickyEnabled;
-    config.proxyStickySessionTtlMs = originalStickyTtlMs;
-    config.proxySessionChannelConcurrencyLimit = originalConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalQueueWaitMs;
-    config.proxySessionChannelLeaseTtlMs = originalLeaseTtlMs;
-    config.proxySessionChannelLeaseKeepaliveMs = originalLeaseKeepaliveMs;
     resetProxyChannelCoordinatorState();
     vi.useRealTimers();
   });

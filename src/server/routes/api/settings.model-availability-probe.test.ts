@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const { startModelAvailabilityProbeSchedulerMock, stopModelAvailabilityProbeSchedulerMock } = vi.hoisted(() => ({
@@ -23,36 +22,22 @@ describe('settings model availability probe runtime setting', () => {
   let config: ConfigModule['config'];
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-model-probe-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const configModule = await import('../../config.js');
     const settingsRoutesModule = await import('./settings.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     config = configModule.config;
 
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.settings).run();
-    config.modelAvailabilityProbeEnabled = false;
+    withConfig({ modelAvailabilityProbeEnabled: false });
     startModelAvailabilityProbeSchedulerMock.mockReset();
     stopModelAvailabilityProbeSchedulerMock.mockReset();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    rmSync(dataDir, { recursive: true, force: true });
-    delete process.env.DATA_DIR;
   });
 
   it('persists enabling the model availability probe and starts the scheduler', async () => {

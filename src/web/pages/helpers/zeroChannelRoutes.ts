@@ -1,6 +1,6 @@
 import type { MissingTokenModelsByName } from './routeMissingTokenHints.js';
 import type { RouteSummaryRow } from '../token-routes/types.js';
-import { isExactModelPattern } from '../token-routes/utils.js';
+import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
 
 function buildStableVirtualRouteId(modelName: string): number {
   const normalized = modelName.trim().toLowerCase();
@@ -17,25 +17,25 @@ export function buildZeroChannelPlaceholderRoutes(
   modelsMissingTokenGroups: MissingTokenModelsByName,
 ): RouteSummaryRow[] {
   const exactRouteNames = new Set(
-    (routes || [])
-      .filter((route) => isExactModelPattern(route.modelPattern))
-      .map((route) => (route.modelPattern || '').trim().toLowerCase())
+    routes
+      .filter((route) => isExactTokenRouteModelPattern(route.modelPattern))
+      .map((route) => route.modelPattern.trim().toLowerCase())
       .filter(Boolean),
   );
 
   const placeholderByModel = new Map<string, RouteSummaryRow>();
   const mergeMissingHints = (missingByModel: MissingTokenModelsByName) => {
-    for (const [rawModelName, accounts] of Object.entries(missingByModel || {})) {
-      const modelName = String(rawModelName || '').trim();
+    for (const [rawModelName, accounts] of Object.entries(missingByModel)) {
+      const modelName = rawModelName.trim();
       if (!modelName) continue;
-      if (!isExactModelPattern(modelName)) continue;
+      if (!isExactTokenRouteModelPattern(modelName)) continue;
       if (exactRouteNames.has(modelName.toLowerCase())) continue;
 
       const routeKey = modelName.toLowerCase();
       const existing = placeholderByModel.get(routeKey);
       const siteNames = new Set<string>(existing?.siteNames || []);
-      for (const account of accounts || []) {
-        const siteName = String(account?.siteName || '').trim();
+      for (const account of accounts) {
+        const siteName = account.siteName.trim();
         if (siteName) siteNames.add(siteName);
       }
 

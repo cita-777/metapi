@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getModelsMock = vi.fn();
 
@@ -18,20 +16,12 @@ describe('accounts skipModelFetch behavior', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-skip-model-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
@@ -46,16 +36,6 @@ describe('accounts skipModelFetch behavior', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (dataDir) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch { }
-    }
-    delete process.env.DATA_DIR;
   });
 
   it('skips model fetching when skipModelFetch is true under apikey credentialMode', async () => {
@@ -85,7 +65,7 @@ describe('accounts skipModelFetch behavior', () => {
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(1);
     expect(accounts[0]?.apiToken).toBe('sk-test-skip-fetch');
-    
+
     // Model availability should be empty initially (background task might not have populated it yet or failed)
     const models = await db.select().from(schema.modelAvailability).all();
     expect(models).toHaveLength(0);

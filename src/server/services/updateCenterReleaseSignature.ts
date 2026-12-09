@@ -21,7 +21,7 @@ export async function verifyOfficialReleaseChecksums(
   const deadline = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; deadline.abort(); }, 45_000);
-  timer.unref?.();
+  timer.unref();
   try {
     await execute(UPDATE_CENTER_COSIGN, [
     'verify-blob',

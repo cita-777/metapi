@@ -1,3 +1,4 @@
+import '../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
 import { extractClientIp, isIpAllowed } from './auth.js';
 

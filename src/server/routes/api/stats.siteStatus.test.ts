@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { formatLocalDate, formatUtcSqlDateTime } from '../../services/localTimeService.js';
 
@@ -12,23 +11,16 @@ describe('stats dashboard filters disabled sites', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-stats-site-status-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./stats.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.statsRoutes);
   });
 
   beforeEach(async () => {
+    await resetSnapshots();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.routeChannels).run();
@@ -38,11 +30,6 @@ describe('stats dashboard filters disabled sites', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('excludes disabled-site balances from dashboard totals', async () => {

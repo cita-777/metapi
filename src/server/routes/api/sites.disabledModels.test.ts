@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,31 +9,18 @@ describe('sites disabled models API', () => {
     let app: FastifyInstance;
     let db: DbModule['db'];
     let schema: DbModule['schema'];
-    let dataDir = '';
 
     beforeAll(async () => {
-        dataDir = mkdtempSync(join(tmpdir(), 'metapi-sites-disabled-models-'));
-        process.env.DATA_DIR = dataDir;
-
-        await import('../../db/migrate.js');
-        const dbModule = await import('../../db/index.js');
+        ({ db, schema } = await migrateTestDb());
         const routesModule = await import('./sites.js');
-        db = dbModule.db;
-        schema = dbModule.schema;
 
-        app = Fastify();
-        await app.register(routesModule.sitesRoutes);
+        app = await createRouteApp(routesModule.sitesRoutes);
     });
 
     beforeEach(async () => {
         await db.delete(schema.siteDisabledModels).run();
         await db.delete(schema.accounts).run();
         await db.delete(schema.sites).run();
-    });
-
-    afterAll(async () => {
-        await app.close();
-        delete process.env.DATA_DIR;
     });
 
     it('returns empty list for a new site', async () => {

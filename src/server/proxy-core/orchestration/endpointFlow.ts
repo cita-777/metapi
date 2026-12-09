@@ -113,7 +113,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
   let finalRawErrText: string | undefined;
 
   for (let endpointIndex = 0; endpointIndex < endpointCount; endpointIndex += 1) {
-    const endpoint = input.endpointCandidates[endpointIndex] as UpstreamEndpoint;
+    const endpoint = input.endpointCandidates[endpointIndex];
     const request = input.buildRequest(endpoint, endpointIndex);
     const defaultTarget = buildUpstreamUrl(input.siteUrl, request.path);
     const targetUrl = input.proxyUrl
@@ -188,7 +188,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
         || baseContext.request !== request
         || baseContext.response !== response
         || baseContext.rawErrText !== rawErrText;
-      if (recovered?.upstream?.ok) {
+      if (recovered?.upstream.ok) {
         const recoveredRequest = recovered.request ?? baseContext.request;
         const recoveredTargetUrl = recovered.targetUrl ?? (
           input.proxyUrl

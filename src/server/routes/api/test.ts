@@ -1,3 +1,4 @@
+import { isRecord } from '../../shared/values.js';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { fetch, File as UndiciFile, FormData as UndiciFormData } from 'undici';
@@ -124,10 +125,6 @@ class UpstreamProxyError extends Error {
     this.statusCode = statusCode;
     this.responsePayload = responsePayload;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function normalizeErrorPayload(text: string): unknown {
@@ -768,7 +765,7 @@ async function sendStreamingEnvelope(
 
 export async function testRoutes(app: FastifyInstance) {
   const cleanupTimer = setInterval(cleanupExpiredJobs, JOB_CLEANUP_INTERVAL_MS);
-  cleanupTimer.unref?.();
+  cleanupTimer.unref();
 
   app.addHook('onClose', async () => {
     clearInterval(cleanupTimer);

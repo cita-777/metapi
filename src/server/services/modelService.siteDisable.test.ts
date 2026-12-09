@@ -1,8 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { and, eq } from 'drizzle-orm';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
 type ModelServiceModule = typeof import('./modelService.js');
@@ -11,18 +9,11 @@ describe('rebuildTokenRoutesFromAvailability with site disabled models', () => {
     let db: DbModule['db'];
     let schema: DbModule['schema'];
     let rebuildTokenRoutesFromAvailability: ModelServiceModule['rebuildTokenRoutesFromAvailability'];
-    let dataDir = '';
 
     beforeAll(async () => {
-        dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-disabled-models-'));
-        process.env.DATA_DIR = dataDir;
-
-        await import('../db/migrate.js');
-        const dbModule = await import('../db/index.js');
+        ({ db, schema } = await migrateTestDb());
         const modelService = await import('./modelService.js');
 
-        db = dbModule.db;
-        schema = dbModule.schema;
         rebuildTokenRoutesFromAvailability = modelService.rebuildTokenRoutesFromAvailability;
     });
 
@@ -36,10 +27,6 @@ describe('rebuildTokenRoutesFromAvailability with site disabled models', () => {
         await db.delete(schema.accountTokens).run();
         await db.delete(schema.accounts).run();
         await db.delete(schema.sites).run();
-    });
-
-    afterAll(() => {
-        delete process.env.DATA_DIR;
     });
 
     it('does not create route/channel for a model disabled on its site', async () => {

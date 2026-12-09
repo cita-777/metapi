@@ -1,6 +1,6 @@
+import { createTempDir } from '../../../src/server/test-fixtures/tempDir.js';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
@@ -50,7 +50,7 @@ describe('auth boundary guard', () => {
   });
 
   it('exits 0 for identical trees and 1 after an unapproved edit', () => {
-    const root = mkdtempSync(join(tmpdir(), 'metapi-auth-guard-'));
+    const root = createTempDir('metapi-auth-guard-');
     const base = join(root, 'base');
     const head = join(root, 'head');
     const body = 'export function isPublicApiRoute(url: string): boolean {\n  return false;\n}\n';

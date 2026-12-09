@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const resolveUpstreamEndpointCandidatesMock = vi.fn();
@@ -11,12 +9,15 @@ const resolveChannelProxyUrlMock = vi.fn();
 const withSiteRecordProxyRequestInitMock = vi.fn();
 const rebuildRoutesOnlyMock = vi.fn();
 
-vi.mock('./upstreamEndpointRuntime.js', () => ({
+vi.mock('./upstreamEndpointDerivation.js', () => ({
   resolveUpstreamEndpointCandidates: (...args: unknown[]) => resolveUpstreamEndpointCandidatesMock(...args),
+}));
+
+vi.mock('./upstreamRequestBuilder.js', () => ({
   buildUpstreamEndpointRequest: (...args: unknown[]) => buildUpstreamEndpointRequestMock(...args),
 }));
 
-vi.mock('./runtimeDispatch.js', () => ({
+vi.mock('../proxy-core/executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
 }));
 
@@ -37,20 +38,11 @@ describe('modelAvailabilityProbeService', () => {
   let schema: DbModule['schema'];
   let executeModelAvailabilityProbe: ProbeModule['executeModelAvailabilityProbe'];
   let resetProbeExecutionState: ProbeModule['__resetModelAvailabilityProbeExecutionStateForTests'];
-  let dataDir = '';
-  let originalDataDir: string | undefined;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-model-probe-'));
-    originalDataDir = process.env.DATA_DIR;
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const probeModule = await import('./modelAvailabilityProbeService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     executeModelAvailabilityProbe = probeModule.executeModelAvailabilityProbe;
     resetProbeExecutionState = probeModule.__resetModelAvailabilityProbeExecutionStateForTests;
   });
@@ -123,14 +115,6 @@ describe('modelAvailabilityProbeService', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(() => {
-    if (originalDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = originalDataDir;
-    }
   });
 
   it('marks supported rows true and unsupported rows false after probing', async () => {

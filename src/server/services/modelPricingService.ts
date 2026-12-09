@@ -1,4 +1,8 @@
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import assert from 'node:assert/strict';
+import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { normalizeRatio, roundCost } from './pricingMath.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from './siteProxy.js';
 import {
   NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
@@ -141,26 +145,12 @@ export interface ProxyBillingDetails {
 const pricingCache = new Map<string, PricingCacheEntry>();
 const routingReferenceCostCache = new Map<string, RoutingReferenceCostCacheEntry>();
 
-function toNumber(value: unknown, fallback = 0): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return n;
-}
-
-function toPositiveInt(value: unknown): number {
-  return Math.max(0, Math.round(toNumber(value, 0)));
-}
-
-function roundCost(value: number): number {
-  return Math.round(Math.max(0, value) * 1_000_000) / 1_000_000;
-}
-
 function normalizeModelPrice(value: unknown): number | { input: number; output: number } | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (!value || typeof value !== 'object') return null;
 
-  const input = toNumber((value as any).input, Number.NaN);
-  const output = toNumber((value as any).output, Number.NaN);
+  const input = coerceFiniteNumber((value as any).input, Number.NaN);
+  const output = coerceFiniteNumber((value as any).output, Number.NaN);
   if (Number.isNaN(input) && Number.isNaN(output)) return null;
 
   return {
@@ -173,7 +163,7 @@ function normalizeGroupRatio(raw: unknown): Record<string, number> {
   const result: Record<string, number> = {};
   if (raw && typeof raw === 'object') {
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      const ratio = toNumber(value, 1);
+      const ratio = coerceFiniteNumber(value, 1);
       if (ratio > 0) result[key] = ratio;
     }
   }
@@ -202,12 +192,6 @@ function normalizeStringArray(raw: unknown): string[] {
   return [];
 }
 
-function normalizeRatio(value: unknown, fallback: number): number {
-  const ratio = toNumber(value, Number.NaN);
-  if (Number.isFinite(ratio) && ratio >= 0) return ratio;
-  return fallback;
-}
-
 function normalizePricingModels(rawModels: unknown[]): Map<string, PricingModel> {
   const models = new Map<string, PricingModel>();
 
@@ -217,9 +201,9 @@ function normalizePricingModels(rawModels: unknown[]): Map<string, PricingModel>
     const modelName = String((raw as any).model_name || '').trim();
     if (!modelName) continue;
 
-    const quotaType = toPositiveInt((raw as any).quota_type);
-    const modelRatio = toNumber((raw as any).model_ratio, 1);
-    const completionRatio = toNumber((raw as any).completion_ratio, 1);
+    const quotaType = roundNonNegativeInteger((raw as any).quota_type);
+    const modelRatio = coerceFiniteNumber((raw as any).model_ratio, 1);
+    const completionRatio = coerceFiniteNumber((raw as any).completion_ratio, 1);
     const cacheRatio = normalizeRatio(
       (raw as any).cache_ratio ?? (raw as any).cacheRatio,
       1,
@@ -288,13 +272,13 @@ function normalizeOneHubPricingPayload(availablePayload: unknown, groupPayload: 
   for (const [modelName, rawValue] of Object.entries(available as Record<string, unknown>)) {
     const item = rawValue as any;
     const price = item?.price || {};
-    const input = toNumber(price.input, 0);
-    const output = toNumber(price.output, input);
-    const cacheRead = toNumber(
+    const input = coerceFiniteNumber(price.input, 0);
+    const output = coerceFiniteNumber(price.output, input);
+    const cacheRead = coerceFiniteNumber(
       price.input_cache_read ?? price.inputCacheRead ?? price.cache_read ?? price.cacheRead,
       Number.NaN,
     );
-    const cacheWrite = toNumber(
+    const cacheWrite = coerceFiniteNumber(
       price.input_cache_write ?? price.inputCacheWrite ?? price.cache_write ?? price.cacheWrite,
       Number.NaN,
     );
@@ -323,7 +307,7 @@ function normalizeOneHubPricingPayload(availablePayload: unknown, groupPayload: 
   const groupRatioSource: Record<string, number> = {};
   if (groupMap && typeof groupMap === 'object') {
     for (const [key, group] of Object.entries(groupMap as Record<string, any>)) {
-      groupRatioSource[key] = toNumber(group?.ratio, 1);
+      groupRatioSource[key] = coerceFiniteNumber(group?.ratio, 1);
     }
   }
 
@@ -332,9 +316,8 @@ function normalizeOneHubPricingPayload(availablePayload: unknown, groupPayload: 
 }
 
 async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
-  const { fetch } = await import('undici');
   const controller = new AbortController();
-  let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+  const timeoutHandle = setTimeout(() => {
     controller.abort();
   }, PRICING_FETCH_TIMEOUT_MS);
 
@@ -369,15 +352,8 @@ async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unkn
     }
     throw error;
   } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = null;
-    }
+    clearTimeout(timeoutHandle);
   }
-}
-
-function normalizeUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
 }
 
 function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
@@ -453,7 +429,7 @@ function syncRoutingReferenceCostCache(
 }
 
 async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
-  const baseUrl = normalizeUrl(input.site.url);
+  const baseUrl = stripTrailingSlashes(input.site.url);
   const tokenCandidates = buildTokenCandidates(input);
 
   const fetcher = input.site.platform === 'one-hub' || input.site.platform === 'done-hub'
@@ -463,15 +439,19 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
   for (const token of tokenCandidates) {
     try {
       const data = await fetcher(baseUrl, token);
-      if (data && data.models.size > 0) return data;
-    } catch {}
+      if (data) return data;
+    } catch (error) {
+      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`, error);
+    }
   }
 
   // Some sites expose pricing publicly.
   try {
     const data = await fetcher(baseUrl, undefined);
-    if (data && data.models.size > 0) return data;
-  } catch {}
+    if (data) return data;
+  } catch (error) {
+    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`, error);
+  }
 
   return null;
 }
@@ -525,12 +505,7 @@ export function getCachedModelRoutingReferenceCost(input: {
     return null;
   }
 
-  const cost = cached.costs.get(normalizeModelKey(input.modelName));
-  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) {
-    return null;
-  }
-
-  return cost;
+  return cached.costs.get(normalizeModelKey(input.modelName)) ?? null;
 }
 
 function resolveModel(modelName: string, data: PricingData): PricingModel | null {
@@ -566,9 +541,9 @@ function calculatePerCallCost(
     return modelPrice * multiplier;
   }
 
-  if (modelPrice && typeof modelPrice === 'object') {
+  if (modelPrice) {
     // done-hub/one-hub times pricing follows input ratio only.
-    return toNumber(modelPrice.input, 0) * multiplier * ONE_HUB_PER_CALL_RATIO;
+    return modelPrice.input * multiplier * ONE_HUB_PER_CALL_RATIO;
   }
 
   return 0;
@@ -583,9 +558,9 @@ function calculatePerCallPricing(
     return { total };
   }
 
-  if (modelPrice && typeof modelPrice === 'object') {
-    const input = roundCost(toNumber(modelPrice.input, 0) * multiplier * ONE_HUB_PER_CALL_RATIO);
-    const output = roundCost(toNumber(modelPrice.output, 0) * multiplier * ONE_HUB_PER_CALL_RATIO);
+  if (modelPrice) {
+    const input = roundCost(modelPrice.input * multiplier * ONE_HUB_PER_CALL_RATIO);
+    const output = roundCost(modelPrice.output * multiplier * ONE_HUB_PER_CALL_RATIO);
     return {
       input,
       output,
@@ -624,12 +599,12 @@ function normalizeUsageBreakdownInput(usage: {
   cacheCreationTokens?: number;
   promptTokensIncludeCache?: boolean | null;
 }) {
-  const promptTokens = toPositiveInt(usage.promptTokens);
-  const completionTokens = toPositiveInt(usage.completionTokens);
-  const totalTokensRaw = toPositiveInt(usage.totalTokens);
+  const promptTokens = roundNonNegativeInteger(usage.promptTokens);
+  const completionTokens = roundNonNegativeInteger(usage.completionTokens);
+  const totalTokensRaw = roundNonNegativeInteger(usage.totalTokens);
   const totalTokens = Math.max(totalTokensRaw, promptTokens + completionTokens);
-  const cacheReadTokens = toPositiveInt(usage.cacheReadTokens);
-  const cacheCreationTokens = toPositiveInt(usage.cacheCreationTokens);
+  const cacheReadTokens = roundNonNegativeInteger(usage.cacheReadTokens);
+  const cacheCreationTokens = roundNonNegativeInteger(usage.cacheCreationTokens);
   const promptTokensIncludeCache = usage.promptTokensIncludeCache ?? null;
   const hasSplit = promptTokens > 0 || completionTokens > 0;
   const effectivePromptTokens = hasSplit ? promptTokens : totalTokens;
@@ -720,21 +695,20 @@ export function calculateModelUsageCost(
     return roundCost(calculatePerCallCost(model.modelPrice, multiplier));
   }
 
-  return calculateModelUsageBreakdown(model, usage, groupRatio)?.breakdown.totalCost ?? 0;
+  const details = calculateModelUsageBreakdown(model, usage, groupRatio);
+  assert(details);
+  return details.breakdown.totalCost;
 }
 
 function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricingCatalog {
   const groups = Array.from(new Set([DEFAULT_GROUP, ...Object.keys(pricingData.groupRatio)]));
-  const defaultMultiplier = pricingData.groupRatio[DEFAULT_GROUP] || 1;
 
   const models: ModelPricingCatalogEntry[] = Array.from(pricingData.models.values())
     .map((model) => {
-      const allowedGroups = Array.from(new Set([...(model.enableGroups || []), DEFAULT_GROUP]));
+      const allowedGroups = Array.from(new Set([...model.enableGroups, DEFAULT_GROUP]));
       const modelGroups = groups.filter((group) => allowedGroups.includes(group));
-      const effectiveGroups = modelGroups.length > 0 ? modelGroups : [DEFAULT_GROUP];
-
-      const groupPricing = effectiveGroups.reduce<Record<string, ModelGroupPricing>>((acc, group) => {
-        const multiplier = pricingData.groupRatio[group] || defaultMultiplier;
+      const groupPricing = modelGroups.reduce<Record<string, ModelGroupPricing>>((acc, group) => {
+        const multiplier = pricingData.groupRatio[group];
         if (model.quotaType === 1) {
           const perCall = calculatePerCallPricing(model.modelPrice, multiplier);
           acc[group] = {
@@ -763,7 +737,7 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
         tags: model.tags || [],
         supportedEndpointTypes: model.supportedEndpointTypes || [],
         ownerBy: model.ownerBy || null,
-        enableGroups: model.enableGroups || [DEFAULT_GROUP],
+        enableGroups: model.enableGroups,
         groupPricing,
       };
     })
@@ -789,13 +763,13 @@ export async function refreshModelPricingCatalog(input: EstimateProxyCostInput):
 
 export function fallbackTokenCost(totalTokens: number, platform: string): number {
   const divisor = platform === 'veloera' ? 1_000_000 : 500_000;
-  return roundCost(toPositiveInt(totalTokens) / divisor);
+  return roundCost(roundNonNegativeInteger(totalTokens) / divisor);
 }
 
 export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<number> {
-  const promptTokens = toPositiveInt(input.promptTokens);
-  const completionTokens = toPositiveInt(input.completionTokens);
-  const totalTokens = toPositiveInt(input.totalTokens || (promptTokens + completionTokens));
+  const promptTokens = roundNonNegativeInteger(input.promptTokens);
+  const completionTokens = roundNonNegativeInteger(input.completionTokens);
+  const totalTokens = roundNonNegativeInteger(input.totalTokens || (promptTokens + completionTokens));
   const usage = {
     promptTokens,
     completionTokens,
@@ -822,7 +796,8 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
     }
 
     return calculateModelUsageCost(model, usage, pricingData.groupRatio);
-  } catch {
+  } catch (error) {
+    console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算', error);
     return fallbackTokenCost(totalTokens, input.site.platform);
   }
 }
@@ -841,9 +816,9 @@ async function fetchJsonViaNewApiShield(url: string, token: string): Promise<unk
 }
 
 export async function buildProxyBillingDetails(input: EstimateProxyCostInput): Promise<ProxyBillingDetails | null> {
-  const promptTokens = toPositiveInt(input.promptTokens);
-  const completionTokens = toPositiveInt(input.completionTokens);
-  const totalTokens = toPositiveInt(input.totalTokens || (promptTokens + completionTokens));
+  const promptTokens = roundNonNegativeInteger(input.promptTokens);
+  const completionTokens = roundNonNegativeInteger(input.completionTokens);
+  const totalTokens = roundNonNegativeInteger(input.totalTokens || (promptTokens + completionTokens));
   const usage = {
     promptTokens,
     completionTokens,
@@ -863,10 +838,11 @@ export async function buildProxyBillingDetails(input: EstimateProxyCostInput): P
     if (!pricingData) return null;
 
     const model = resolveModel(input.modelName, pricingData);
-    if (!model || model.quotaType === 1) return null;
+    if (!model) return null;
 
     return calculateModelUsageBreakdown(model, usage, pricingData.groupRatio);
-  } catch {
+  } catch (error) {
+    console.warn('[model-pricing] 代理计费明细生成失败', error);
     return null;
   }
 }

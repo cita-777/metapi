@@ -10,9 +10,7 @@ export async function runCodexHttpSessionTask<T>(
   }
 
   const previous = codexHttpSessionQueues.get(normalizedSessionId) || Promise.resolve();
-  const run = previous
-    .catch(() => undefined)
-    .then(() => task());
+  const run = previous.then(() => task());
   const tail = run.then(() => undefined, () => undefined);
   codexHttpSessionQueues.set(normalizedSessionId, tail);
 

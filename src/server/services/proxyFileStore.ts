@@ -30,14 +30,6 @@ export type SaveProxyFileInput = ProxyResourceOwner & {
   sha256?: string | null;
 };
 
-export type CreateProxyFileInput = {
-  owner: ProxyResourceOwner;
-  filename: string;
-  mimeType: string;
-  purpose?: string | null;
-  buffer: Buffer;
-};
-
 function buildPublicFileId(): string {
   const timePart = Date.now().toString(36);
   const randomPart = Math.random().toString(36).slice(2, 10);
@@ -106,35 +98,12 @@ export async function saveProxyFile(input: SaveProxyFileInput): Promise<ProxyFil
   return (await getProxyFileByPublicIdForOwner(publicId, input))!;
 }
 
-export async function createProxyFile(input: CreateProxyFileInput): Promise<ProxyFileRecord> {
-  return saveProxyFile({
-    ownerType: input.owner.ownerType,
-    ownerId: input.owner.ownerId,
-    filename: input.filename,
-    mimeType: input.mimeType,
-    purpose: input.purpose,
-    byteSize: input.buffer.byteLength,
-    sha256: createHash('sha256').update(input.buffer).digest('hex'),
-    contentBase64: input.buffer.toString('base64'),
-  });
-}
-
 export async function listProxyFilesByOwner(owner: ProxyResourceOwner): Promise<ProxyFileRecord[]> {
   const rows = await db.select().from(schema.proxyFiles)
     .where(and(ownerWhere(owner), isNull(schema.proxyFiles.deletedAt)))
     .orderBy(desc(schema.proxyFiles.createdAt))
     .all();
   return rows.map(rowToRecord);
-}
-
-export async function getProxyFileByPublicId(publicId: string): Promise<ProxyFileRecord | null> {
-  const row = await db.select().from(schema.proxyFiles)
-    .where(and(
-      eq(schema.proxyFiles.publicId, publicId),
-      isNull(schema.proxyFiles.deletedAt),
-    ))
-    .get();
-  return row ? rowToRecord(row) : null;
 }
 
 export async function getProxyFileByPublicIdForOwner(
@@ -177,28 +146,6 @@ export async function softDeleteProxyFileByPublicIdForOwner(
     .where(and(
       eq(schema.proxyFiles.publicId, publicId),
       ownerWhere(owner),
-      or(isNull(schema.proxyFiles.deletedAt), eq(schema.proxyFiles.deletedAt, '')),
-    ))
-    .run();
-  return Number(result?.changes || 0) > 0;
-}
-
-export async function softDeleteProxyFileByPublicId(
-  publicId: string,
-  owner: ProxyResourceOwner,
-): Promise<boolean> {
-  return softDeleteProxyFileByPublicIdForOwner(publicId, owner);
-}
-
-export async function softDeleteProxyFile(publicId: string): Promise<boolean> {
-  const now = formatUtcSqlDateTime(new Date());
-  const result = await db.update(schema.proxyFiles)
-    .set({
-      deletedAt: now,
-      updatedAt: now,
-    })
-    .where(and(
-      eq(schema.proxyFiles.publicId, publicId),
       or(isNull(schema.proxyFiles.deletedAt), eq(schema.proxyFiles.deletedAt, '')),
     ))
     .run();

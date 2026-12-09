@@ -140,16 +140,16 @@ export async function captureSurfaceProxyDebugSuccessResponseBody(
   if (!session?.options.captureBodies) return null;
 
   const contentType = (ctx.response.headers.get('content-type') || '').toLowerCase();
-  const requestBody = ctx.request.body as Record<string, unknown> | undefined;
   const isStream = ctx.request.runtime?.stream === true
-    || requestBody?.stream === true
+    || ctx.request.body.stream === true
     || contentType.includes('text/event-stream');
   if (isStream) return null;
 
   try {
-    const rawText = await readRuntimeResponseText(ctx.response.clone());
+    const rawText = await readRuntimeResponseText(ctx.response.clone(), { strict: true });
     return parseDebugTextPayload(rawText);
-  } catch {
+  } catch (error) {
+    console.warn('[proxy-debug] 读取响应正文副本失败', error);
     return null;
   }
 }
@@ -163,7 +163,7 @@ export function buildSurfaceProxyDebugResponseHeaders(
     | undefined,
 ): Record<string, unknown> | null {
   if (!response) return null;
-  if (typeof response === 'object' && 'headers' in response) {
+  if ('headers' in response) {
     const responseHeaders = (response as {
       headers?: Headers | Record<string, unknown> | null | undefined;
     }).headers;

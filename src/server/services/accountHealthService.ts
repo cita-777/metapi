@@ -1,3 +1,4 @@
+import { parseRecordOrEmpty } from '../shared/values.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import {
@@ -22,22 +23,6 @@ const VALID_RUNTIME_HEALTH_STATES = new Set<RuntimeHealthState>([
   'unknown',
   'disabled',
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseObject(value: string | Record<string, unknown> | null | undefined): Record<string, unknown> {
-  if (!value) return {};
-  if (isRecord(value)) return value;
-  if (typeof value !== 'string') return {};
-  try {
-    const parsed = JSON.parse(value);
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 function normalizeRuntimeHealthState(value: unknown): RuntimeHealthState | null {
   if (typeof value !== 'string') return null;
@@ -87,7 +72,7 @@ function defaultHealthReason(state: RuntimeHealthState): string {
 }
 
 export function extractRuntimeHealth(extraConfig?: string | Record<string, unknown> | null): RuntimeHealthInfo | null {
-  const parsed = parseObject(extraConfig);
+  const parsed = parseRecordOrEmpty(extraConfig);
   return normalizeRuntimeHealthRecord(parsed.runtimeHealth);
 }
 
@@ -97,7 +82,7 @@ function isProxyOnlyAuthFailure(
 ): boolean {
   if (!health || sessionCapable !== false) return false;
   if (health.state !== 'unhealthy') return false;
-  return (health.source || '').toLowerCase() === 'auth';
+  return health.source.toLowerCase() === 'auth';
 }
 
 export function buildRuntimeHealthForAccount(input: {
@@ -169,7 +154,7 @@ function buildRuntimeHealthPatch(input: {
   source?: string | null;
   checkedAt?: string | null;
 }): RuntimeHealthInfo {
-  const state = normalizeRuntimeHealthState(input.state) || 'unknown';
+  const state = input.state;
   const reason = (input.reason || '').trim().slice(0, 500) || defaultHealthReason(state);
   const source = (input.source || '').trim().slice(0, 64) || 'manual';
   const checkedAt = (input.checkedAt || '').trim() || new Date().toISOString();
@@ -198,8 +183,7 @@ export async function setAccountRuntimeHealth(
   },
 ): Promise<RuntimeHealthInfo | null> {
   try {
-    const query = db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)) as any;
-    const account = typeof query?.get === 'function' ? await query.get() : null;
+    const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
     if (!account) return null;
 
     const health = buildRuntimeHealthPatch(input);
@@ -214,7 +198,8 @@ export async function setAccountRuntimeHealth(
       .run();
 
     return health;
-  } catch {
+  } catch (error) {
+    console.warn(`[AccountHealth] 记录账号 #${accountId} 的运行状态失败`, error instanceof Error ? error.name : typeof error);
     return null;
   }
 }

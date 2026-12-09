@@ -1,12 +1,10 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 
 const verifyTokenMock = vi.fn();
-const undiciFetchMock = vi.fn();
 let adapterPlatformName = 'new-api';
 
 vi.mock('../../services/platforms/index.js', () => ({
@@ -16,35 +14,23 @@ vi.mock('../../services/platforms/index.js', () => ({
   }),
 }));
 
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => undiciFetchMock(...args),
-}));
-
 type DbModule = typeof import('../../db/index.js');
 
 describe('accounts verify-token shield detection', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-verify-shield-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
-    undiciFetchMock.mockReset();
+    fetchMock.mockReset();
     adapterPlatformName = 'new-api';
     resetRequestRateLimitStore();
 
@@ -57,11 +43,6 @@ describe('accounts verify-token shield detection', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('returns rebind hint when verify-token reports invalid access token', async () => {
@@ -130,7 +111,7 @@ describe('accounts verify-token shield detection', () => {
 
   it('avoids raw shieldBlocked misclassification for new-api when verifyToken returned tokenType unknown', async () => {
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => '<html><script>var arg1="ABC123";</script></html>',
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null),
@@ -157,13 +138,13 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       message: 'Token invalid: cannot use it as session cookie or API key',
     });
-    expect(undiciFetchMock).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it('uses adapter platformName to skip raw shield detection for newapi alias site platform', async () => {
     adapterPlatformName = 'new-api';
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => '<html><script>var arg1="ABC123";</script></html>',
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null),
@@ -193,13 +174,13 @@ describe('accounts verify-token shield detection', () => {
     expect(response.json()).not.toMatchObject({
       shieldBlocked: true,
     });
-    expect(undiciFetchMock).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it('still returns shieldBlocked for non-new-api platforms when challenge html is detected', async () => {
     adapterPlatformName = 'one-api';
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => '<html><script>var arg1="ABC123";</script></html>',
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/html; charset=utf-8' : null),
@@ -226,13 +207,13 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       shieldBlocked: true,
     });
-    expect(undiciFetchMock).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it('falls back to needsUserId diagnosis when verifyToken hangs', async () => {
     vi.useFakeTimers();
     verifyTokenMock.mockImplementationOnce(() => new Promise(() => {}));
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
@@ -262,7 +243,7 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       needsUserId: true,
     });
-    expect(undiciFetchMock).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
     vi.useRealTimers();
   });
 
@@ -273,7 +254,7 @@ describe('accounts verify-token shield detection', () => {
       balance: null,
       apiToken: null,
     });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
@@ -305,7 +286,7 @@ describe('accounts verify-token shield detection', () => {
 
   it('returns invalidUserId when the provided user id does not match the token', async () => {
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       text: async () => JSON.stringify({ success: false, message: 'user id mismatch' }),
       headers: {
         get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
@@ -336,6 +317,6 @@ describe('accounts verify-token shield detection', () => {
     expect(response.json()).not.toMatchObject({
       needsUserId: true,
     });
-    expect(undiciFetchMock).toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
   });
 });

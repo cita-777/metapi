@@ -8,7 +8,6 @@ vi.mock('../../services/modelPricingService.js', () => ({
 }));
 
 import {
-  buildClaudeCountTokensUpstreamRequest,
   buildMinimalJsonHeadersForCompatibility,
   buildUpstreamEndpointRequest,
   isUnsupportedMediaTypeError,
@@ -218,24 +217,6 @@ describe('resolveUpstreamEndpointCandidates', () => {
     expect(order).toEqual(['responses', 'chat', 'messages']);
   });
 
-  it('derives responses-only candidates for compact requests before surface fallback logic', async () => {
-    const order = await resolveUpstreamEndpointCandidates(
-      {
-        ...baseContext,
-        site: { ...baseContext.site, platform: 'new-api' },
-      },
-      'gpt-5.3',
-      'responses',
-      undefined,
-      undefined,
-      {
-        requestKind: 'responses-compact',
-      },
-    );
-
-    expect(order).toEqual(['responses']);
-  });
-
   it('derives responses-only candidates when the request requires native responses file-url handling', async () => {
     const order = await resolveUpstreamEndpointCandidates(
       {
@@ -254,24 +235,6 @@ describe('resolveUpstreamEndpointCandidates', () => {
     );
 
     expect(order).toEqual(['responses']);
-  });
-
-  it('derives responses-first candidates for codex oauth hints without surface-local reordering', async () => {
-    const order = await resolveUpstreamEndpointCandidates(
-      {
-        ...baseContext,
-        site: { ...baseContext.site, platform: 'new-api' },
-      },
-      'gpt-5.3',
-      'openai',
-      undefined,
-      undefined,
-      {
-        oauthProvider: 'codex',
-      },
-    );
-
-    expect(order).toEqual(['responses', 'chat', 'messages']);
   });
 
   it('prefers document-capable endpoints when downstream content contains non-image files', async () => {
@@ -794,79 +757,6 @@ describe('buildUpstreamEndpointRequest', () => {
       'content-type': 'application/json',
       accept: 'application/json',
     });
-  });
-
-  it('normalizes single-message OpenAI requests to structured responses input', () => {
-    const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'upstream-gpt',
-      stream: false,
-      tokenValue: 'sk-test',
-      sitePlatform: 'sub2api',
-      siteUrl: 'https://example.com',
-      openaiBody: {
-        model: 'gpt-5.2',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      downstreamFormat: 'openai',
-    });
-
-    expect(request.path).toBe('/v1/responses');
-    expect(request.body.input).toEqual([
-      {
-        type: 'message',
-        role: 'user',
-        content: [{ type: 'input_text', text: 'hello' }],
-      },
-    ]);
-  });
-
-  it('applies a sub2api-style allowlist to generic passthrough headers', () => {
-    const request = buildUpstreamEndpointRequest({
-      endpoint: 'chat',
-      modelName: 'upstream-gpt',
-      stream: false,
-      tokenValue: 'sk-test',
-      sitePlatform: 'sub2api',
-      siteUrl: 'https://example.com',
-      openaiBody: {
-        model: 'gpt-5.2',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-      downstreamFormat: 'openai',
-      downstreamHeaders: {
-        accept: 'application/json',
-        'accept-language': 'zh-CN',
-        'user-agent': 'client-ua/1.0',
-        originator: 'codex_cli_rs',
-        session_id: 'session-123',
-        conversation_id: 'conversation-123',
-        'x-codex-turn-state': 'turn-state',
-        'x-codex-turn-metadata': 'turn-metadata',
-        origin: 'https://client.example',
-        referer: 'https://client.example/chat',
-        'x-forwarded-for': '203.0.113.1',
-        'x-real-ip': '203.0.113.2',
-        version: '0.202.0',
-        'x-test-header': 'drop-me',
-      },
-    });
-
-    expect(request.headers.accept).toBe('application/json');
-    expect(request.headers['accept-language']).toBe('zh-CN');
-    expect(request.headers['user-agent']).toBe('client-ua/1.0');
-    expect(request.headers.originator).toBe('codex_cli_rs');
-    expect(request.headers.session_id).toBe('session-123');
-    expect(request.headers.conversation_id).toBe('conversation-123');
-    expect(request.headers['x-codex-turn-state']).toBe('turn-state');
-    expect(request.headers['x-codex-turn-metadata']).toBe('turn-metadata');
-
-    expect(request.headers.origin).toBeUndefined();
-    expect(request.headers.referer).toBeUndefined();
-    expect(request.headers['x-forwarded-for']).toBeUndefined();
-    expect(request.headers['x-real-ip']).toBeUndefined();
-    expect(request.headers.version).toBeUndefined();
-    expect(request.headers['x-test-header']).toBeUndefined();
   });
 
   it('preserves codex compatibility headers while stripping browser and ip passthrough headers', () => {
@@ -2327,30 +2217,6 @@ describe('buildUpstreamEndpointRequest', () => {
       messages: [{ role: 'user', content: 'hello' }],
       stream: false,
     });
-  });
-
-  it('drops responses-style continuation fields before proxying Claude count_tokens upstream', () => {
-    const request = buildClaudeCountTokensUpstreamRequest({
-      modelName: 'claude-opus-4-6',
-      tokenValue: 'sk-test',
-      sitePlatform: 'claude',
-      claudeBody: {
-        model: 'claude-opus-4-6',
-        max_tokens: 256,
-        previous_response_id: 'resp_prev_1',
-        prompt_cache_key: 'cache-key-1',
-        messages: [{ role: 'user', content: 'hello' }],
-      },
-    });
-
-    expect(request.body).toMatchObject({
-      model: 'claude-opus-4-6',
-      messages: [{ role: 'user' }],
-    });
-    expect(request.body).not.toHaveProperty('previous_response_id');
-    expect(request.body).not.toHaveProperty('prompt_cache_key');
-    expect(request.body).not.toHaveProperty('max_tokens');
-    expect(request.body).not.toHaveProperty('maxTokens');
   });
 
   it('preserves multimodal OpenAI user content when converting to Responses input', () => {

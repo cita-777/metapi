@@ -1,5 +1,7 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
   BasePlatformAdapter,
+  emptyBalance,
   type BalanceInfo,
   type CheckinResult,
   type UserInfo,
@@ -18,16 +20,10 @@ type FetchModelsOptions = {
   contextSourceScope?: string;
 };
 
-export function normalizePlatformBaseUrl(baseUrl: string): string {
-  let normalized = baseUrl || '';
-  while (normalized.endsWith('/')) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
-}
+export { stripTrailingSlashes as normalizePlatformBaseUrl };
 
 export function resolveVersionedModelsUrl(baseUrl: string): string {
-  const normalized = normalizePlatformBaseUrl(baseUrl);
+  const normalized = stripTrailingSlashes(baseUrl);
   if (/\/v\d+(?:\.\d+)?(?:beta)?$/i.test(normalized)) {
     return `${normalized}/models`;
   }
@@ -57,11 +53,11 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
   }
 
   override async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {
-    return { balance: 0, used: 0, quota: 0 };
+    return emptyBalance();
   }
 
   protected async fetchModelsFromStandardEndpoint(options: FetchModelsOptions): Promise<string[]> {
-    const normalizedBaseUrl = normalizePlatformBaseUrl(options.baseUrl);
+    const normalizedBaseUrl = stripTrailingSlashes(options.baseUrl);
     const url = options.resolveUrl
       ? options.resolveUrl(normalizedBaseUrl)
       : resolveVersionedModelsUrl(normalizedBaseUrl);

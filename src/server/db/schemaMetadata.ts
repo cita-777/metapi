@@ -133,9 +133,3 @@ export function normalizeLogicalColumnType(input: {
   if (isDateTimeLikeColumn(input.columnName, normalizedDefault)) return 'datetime';
   return 'text';
 }
-
-export const __schemaMetadataTestUtils = {
-  isBooleanLikeColumn,
-  isDateTimeLikeColumn,
-  isJsonLikeColumn,
-};

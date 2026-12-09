@@ -2,8 +2,6 @@
 
 This document explains in detail how to connect different types of AI relay stations, official compatible endpoints, and OAuth connections to Metapi.
 
-[Back to Documentation Center](./README.md)
-
 ---
 
 ## Overview {#概述}
@@ -12,13 +10,12 @@ Metapi currently supports three types of upstream integration:
 
 1. **Relay aggregation platforms** — New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API / CPA, etc.
 2. **Official API endpoints** — OpenAI / Claude (Anthropic) / Gemini (Google) direct connections
-3. **Official presets and OAuth connections** — official compatible endpoints such as Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope / Infinite Galaxy, as well as browser authorization login for Codex / Claude / Gemini CLI / Antigravity
+3. **Official presets and OAuth connections** — Compatible endpoints such as Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, and InfiniStar, plus provider account authorization
 
 Among these:
 
 - **Platform type** determines protocol adaptation and management capabilities
 - **Official presets** still run on platforms such as `openai` / `claude`, but automatically populate the official address and recommended models
-- **OAuth connections** are not created by manually entering an account and password in "Site Management"; instead, they are authorized separately in "OAuth Management"
 
 Each integration method is slightly different; this document explains them by type.
 
@@ -42,7 +39,7 @@ Each integration method is slightly different; this document explains them by ty
 | An aggregation site with an admin panel | Site Management | Add a site first, then add an account / Session |
 | A compatible endpoint with only Base URL + API Key | Site Management | Add a site first, then add an API Key |
 | An official Coding / API compatible endpoint | Site Management | Select an official preset directly |
-| A provider account for Codex / Claude / Gemini CLI / Antigravity | OAuth Management | Authorize directly in the browser |
+| Provider account | [OAuth management](./oauth.md) | Browser authorization |
 
 ---
 
@@ -197,9 +194,9 @@ Veloera is based on the New API architecture and supports the same credential ty
 
 #### Account Credentials {#账号凭证-4}
 
-Sub2API commonly uses a short-lived JWT session mechanism, which differs considerably from traditional NewAPI sites. Add it by following the steps below:
+If the site allows email/password sign-in, select password login in Account Management and enter the email address and password for that site. Metapi can renew the session when the upstream returns a `refresh_token`. If sign-in requires a TOTP code, bind an existing browser session.
 
-First, go to the relay site, press F12, and open the following interface:
+To use a session, first find the site's session fields in your browser's developer tools:
 
 ![Sub2API authentication field example](./screenshots/sub2api-auth-f12.png)
 
@@ -207,10 +204,9 @@ Then return to the Metapi account addition screen:
 
 ![Sub2API Session configuration](./screenshots/sub2api-session-config.png)
 
-1. In "Credential Mode", select Session mode, and paste the `auth_token`, `refresh_token`, and `token_expires_at` fields from the F12 interface respectively for verification. No user ID configuration is required.
-2. Do not use username/password login; Metapi does not support logging in on behalf of Sub2API.
-3. Sub2API is typically used on a subscription basis and does not support check-in; if you only care about proxy calls, you can also switch directly to API Key mode.
-4. If `GET /v1/models` is empty, first confirm that a usable user API Key already exists under this account; Metapi will then try to use it to discover models.
+Select Session mode, paste `auth_token`, and verify it. Optionally add `refresh_token` for automatic renewal and `token_expires_at` for the expiry timestamp in milliseconds. No user ID is required.
+
+Sub2API does not support check-in. For proxy access alone, use API Key mode. If `GET /v1/models` is empty, check that the account has a usable user API key. Metapi can use it for model discovery.
 
 ---
 
@@ -440,31 +436,7 @@ In addition to manually selecting the `openai` / `claude` platforms, the site ed
 
 ## 🔐 OAuth Connection Setup {#🔐-oauth-连接接入}
 
-Some providers are better authorized directly in **OAuth Management** in the left sidebar rather than by manually entering credentials in "Site Management → Account Management".
-
-### Providers Currently Recommended for OAuth {#当前推荐走-oauth-的-provider}
-
-| Provider | Corresponding Platform | Automatically Created Site Name | Notes |
-|------|------|------|------|
-| Codex | `codex` | `ChatGPT Codex OAuth` | Authorize a Codex account directly |
-| Claude | `claude` | `Anthropic Claude OAuth` | Authorize a Claude / Anthropic account directly |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | Supports browser authorization; Project ID is optional |
-| Antigravity | `antigravity` | `Google Antigravity OAuth` | Suitable for Antigravity provider login |
-
-#### When to Use OAuth {#什么时候应该走-oauth}
-
-- You are connecting to the provider's own account, not an ordinary panel site
-- You do not want to manually enter a Cookie / Session / API Key
-- You want subsequent refreshes and rebinding to continue through the provider's official authorization flow
-
-#### Usage Tips {#使用建议-1}
-
-1. Go to **OAuth Management** in the left sidebar
-2. Select the corresponding provider to start authorization
-3. For remote deployments, follow the page prompts to use an SSH tunnel or manually fill in the callback URL
-4. After authorization succeeds, Metapi automatically creates or reuses the corresponding site and connection
-
-For the complete flow, see [OAuth Management](./oauth.md).
+For supported providers, credential selection, and authorization steps, see [OAuth management](./oauth.md).
 
 ---
 
@@ -668,14 +640,9 @@ Behavior conventions:
 - Use API Key mode directly.
 - Do not troubleshoot using the "username/password login + automatic check-in" approach.
 
-### Problem: When should you stop using account management and go to OAuth management instead? {#问题-什么时候不该再用账号管理-而应该去-oauth-管理}
+### When should I use OAuth instead of Account Management? {#问题-什么时候不该再用账号管理-而应该去-oauth-管理}
 
-**Cause:** You are connecting not a regular panel site but the provider's own authorized account.
-
-**Solution:**
-
-- For connections such as Codex / Claude / Gemini CLI / Antigravity, go directly to **OAuth Management** on the left.
-- Do not repeatedly try Cookie / Session / API Key fallback in account management.
+Choose the entry point using the [credential and use-case comparison](./oauth.md#和普通站点-api-key-的区别).
 
 ### Problem: Check-in failed {#问题-签到失败}
 
@@ -702,61 +669,20 @@ Behavior conventions:
 
 ---
 
-## 📝 Best Practices {#📝-最佳实践}
-
-### 1. Credential selection recommendations {#_1-凭证选择建议}
+## Choosing credentials {#凭证选择建议}
 
 | Scenario | Recommended credential type | Reason |
 |------|-------------|------|
 | Personal site, needs full functionality | Username/password / Access Token | Supports automatic check-in and account token management |
 | Shared account, read-only permission | Access Token | Avoid password leakage |
 | Only for model calls | API Token | Principle of least privilege |
-| Provider native account | OAuth | Better suited for subsequent refresh, rebinding, and unified management |
-
-### 2. Site naming convention {#_2-站点命名规范}
-
-Use clear naming rules for easier management:
-
-```text
-[平台类型] - [站点特征] - [用途]
-```
-
-Examples:
-
-- `New API - 主站 - 生产环境`
-- `OneHub - 备用 - 测试`
-- `OpenAI - 官方 - 高优先级`
-- `CPA - 本地 - 调试`
-
-### 3. Proxy configuration strategy {#_3-代理配置策略}
-
-- **Accessing OpenAI / Claude / Gemini / some OAuth providers from mainland China:** A proxy is usually required.
-- **Domestic relay stations:** A proxy is usually not required.
-- **Overseas relay stations:** Choose based on network conditions.
-- **Remote OAuth deployment:** In addition to a proxy, also consider callback port connectivity.
-
-### 4. Regular maintenance {#_4-定期维护}
-
-- **Weekly checks:** Account health status and balance alerts.
-- **Monthly cleanup:** Disable sites and accounts that have been unavailable for a long time.
-- **Credential rotation:** Regularly update Access Tokens and API Keys.
-- **Official preset sites:** When adding models, remember to update recommended models and the API request address pool.
+| Native provider account | [OAuth](./oauth.md) | The provider authorizes and refreshes the connection |
 
 ---
 
 ## 🔗 Related Documentation {#🔗-相关文档}
 
 - [Configuration](./configuration.md) — Environment variables and route parameters
-- [OAuth Management](./oauth.md) — Codex / Claude / Gemini CLI / Antigravity authorization integration
+- [OAuth management](./oauth.md) — Account authorization and reauthorization
 - [Client Integration](./client-integration.md) — Downstream application configuration
 - [FAQ](./faq.md) — Troubleshooting and optimization suggestions
-
----
-
-## 💡 Tips {#💡-提示}
-
-- After adding a site, the system automatically discovers available models and generates a routing table; no manual configuration is required.
-- Supports connecting multiple sites of the same type at the same time (e.g., multiple New API instances).
-- After a site is disabled, all associated accounts and routing channels are automatically disabled.
-- Deleting a site cascades to all associated accounts, Tokens, and routing configurations; proceed with caution.
-- If you see the "Official Preset" prompt after a site is created successfully, follow its suggested next step; it is usually easier.

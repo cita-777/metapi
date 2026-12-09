@@ -1,9 +1,5 @@
 # 🚢 Deployment Guide {#🚢-部署指南}
 
-[Back to Documentation Center](./README.md)
-
----
-
 ## Supported Run Modes {#支持的运行方式}
 
 | Scenario | Recommended Method | External Access | Data Location |
@@ -19,8 +15,7 @@
 
 ## In-App One-Click Upgrade {#应用内一键升级}
 
-Docker Compose deployments can now complete upgrades and rollbacks directly in **Settings → Update Center**,
-without additional cluster components or host permissions.
+For Docker Compose deployments, use **Settings → Update Center** to upgrade or roll back without additional cluster components or host privileges.
 
 On first deployment, mount both directories:
 
@@ -79,7 +74,7 @@ range, the page explicitly displays "Unsupported" and does not download or switc
   <img alt="Deploy on Zeabur" src="https://zeabur.com/button.svg" height="28">
 </a>
 
-Click the button to deploy to [Zeabur](https://zeabur.com) with one click, with no need to manually configure Docker or a server.
+Use the button to deploy to [Zeabur](https://zeabur.com). The template source in this repository is [zeabur-template.yaml](https://github.com/cita-777/metapi/blob/main/zeabur-template.yaml).
 
 The template automatically:
 
@@ -137,7 +132,7 @@ With the **Render + TiDB + UptimeRobot** combination, you can achieve **complete
    > ⚠️ Note: `<HOST>`, `<USERNAME>`, and `<PASSWORD>` are obtained from the Connect panel. **The database name must be `test`, not the default `sys`**.
 
 > [!TIP]
-> TiDB is used here only as an example. You can also use other cloud database options that offer free quotas (such as Neon, Supabase, etc.); just set `DB_TYPE` to the corresponding `mysql` or `postgres` and fill in the correct connection string. What? Don't know how to use the others? Copy the steps to Gemini and ask it how to change them.
+> For other cloud databases such as Neon or Supabase, set `DB_TYPE` to `mysql` or `postgres` as appropriate and use the connection string supplied by the service.
 
 ### Step 2: Deploy to Render {#步骤-2-部署到-render}
 
@@ -244,8 +239,6 @@ docker run -d --name metapi \
 
 The desktop version is intended for local use on personal computers. For the basic installation and configuration process, see [Quick Start → Desktop Startup](./getting-started.md#方式二-桌面版启动-windows-macos-linux).
 
-The following are additional deployment notes.
-
 ### Desktop Version Features {#桌面版特性}
 
 - Built-in local Metapi service; no need to manually prepare a Node.js runtime environment
@@ -256,16 +249,13 @@ The following are additional deployment notes.
 > On the desktop version's first launch, if `AUTH_TOKEN` is not explicitly injected, the administrator login token defaults to `change-me-admin-token`.
 > This is only suitable for initial local debugging; change it immediately after the first login.
 
-> [!NOTE]
-> Server deployment no longer provides a bare Node.js Release archive; Docker / Docker Compose is uniformly recommended.
-
 ### Desktop Version Upgrades {#桌面版升级}
 
 1. Install the new version through the in-app update prompt, or download the latest installer from Releases and install it over the existing version
 2. The user data directory is preserved, and the original data continues to be used automatically after the upgrade
 3. To troubleshoot startup issues, check the latest logs under `app.getPath('userData')/logs` first
 
-Linux installer recommendations:
+### Choosing a Linux package {#linux-安装包选择}
 
 - Fedora / RHEL / CentOS / openSUSE: prefer `.rpm`
 - Debian / Ubuntu / Linux Mint: prefer `.deb`
@@ -274,9 +264,6 @@ Linux installer recommendations:
 ## Running Locally for Development (Source Code Debugging) {#本地开发运行-源码调试}
 
 For the complete workflow for development, debugging, or submitting a PR, see [Quick Start → Local Development Startup](./getting-started.md#方式三-本地开发启动) and [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md).
-
-> [!NOTE]
-> This path is a development workflow, not an alternative to downloading the `Release` package and then manually running Node.js.
 
 ---
 

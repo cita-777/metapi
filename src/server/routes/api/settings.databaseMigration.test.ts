@@ -1,8 +1,7 @@
-﻿import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+﻿import { createRouteApp, dataDir, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,21 +10,12 @@ describe('settings database migration api', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-db-migration-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const settingsRoutesModule = await import('./settings.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(async () => {
@@ -36,11 +26,6 @@ describe('settings database migration api', () => {
     await db.delete(schema.sites).run();
     await db.delete(schema.settings).run();
     await db.delete(schema.events).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('tests sqlite target connection from settings api', async () => {

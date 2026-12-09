@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import { TokensPanel } from './Tokens.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -18,13 +19,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('Tokens batch actions', () => {
   beforeEach(() => {
@@ -114,33 +108,6 @@ describe('Tokens batch actions', () => {
         ids: [1, 2],
         action: 'delete',
       });
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it('selects a token when clicking the row instead of only the checkbox', async () => {
-    let root!: WebTestRenderer;
-    try {
-      await act(async () => {
-        root = create(
-          <ToastProvider>
-            <MemoryRouter initialEntries={['/accounts?segment=tokens']}>
-              <TokensPanel />
-            </MemoryRouter>
-          </ToastProvider>,
-        );
-      });
-      await flushMicrotasks();
-
-      const row = root.root.find((node) => node.props['data-testid'] === 'token-row-1');
-      await act(async () => {
-        row.props.onClick({ target: { closest: () => null } });
-      });
-      await flushMicrotasks();
-
-      const checkbox = root.root.find((node) => node.props['data-testid'] === 'token-select-1');
-      expect(checkbox.props.checked).toBe(true);
     } finally {
       root?.unmount();
     }

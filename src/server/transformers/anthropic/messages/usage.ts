@@ -1,19 +1,11 @@
+import { isRecord } from '../../../shared/values.js';
+import { truncateNonNegativeInteger } from '../../../shared/numbers.js';
 import { createEmptyNormalizedUsage, mergeNormalizedUsage, type NormalizedUsage } from '../../shared/normalized.js';
 
 type AnthropicRecord = Record<string, unknown>;
 
-function isRecord(value: unknown): value is AnthropicRecord {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function hasOwn(record: AnthropicRecord, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key);
-}
-
-function toPositiveInt(value: unknown): number {
-  const numberValue = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(numberValue)) return 0;
-  return Math.max(0, Math.trunc(numberValue));
 }
 
 function resolveAnthropicUsageRecord(payload: unknown): AnthropicRecord | null {
@@ -31,16 +23,16 @@ function readEphemeralBreakdown(record: AnthropicRecord): {
 
   return {
     ephemeral5mInputTokens: Math.max(
-      toPositiveInt(snake?.ephemeral_5m_input_tokens),
-      toPositiveInt(camel?.ephemeral5mInputTokens),
-      toPositiveInt(record.ephemeral_5m_input_tokens),
-      toPositiveInt(record.ephemeral5mInputTokens),
+      truncateNonNegativeInteger(snake?.ephemeral_5m_input_tokens),
+      truncateNonNegativeInteger(camel?.ephemeral5mInputTokens),
+      truncateNonNegativeInteger(record.ephemeral_5m_input_tokens),
+      truncateNonNegativeInteger(record.ephemeral5mInputTokens),
     ),
     ephemeral1hInputTokens: Math.max(
-      toPositiveInt(snake?.ephemeral_1h_input_tokens),
-      toPositiveInt(camel?.ephemeral1hInputTokens),
-      toPositiveInt(record.ephemeral_1h_input_tokens),
-      toPositiveInt(record.ephemeral1hInputTokens),
+      truncateNonNegativeInteger(snake?.ephemeral_1h_input_tokens),
+      truncateNonNegativeInteger(camel?.ephemeral1hInputTokens),
+      truncateNonNegativeInteger(record.ephemeral_1h_input_tokens),
+      truncateNonNegativeInteger(record.ephemeral1hInputTokens),
     ),
   };
 }
@@ -57,26 +49,26 @@ function readServiceTier(record: AnthropicRecord): string | null {
 
 function readInputTokens(record: AnthropicRecord): number {
   return Math.max(
-    toPositiveInt(record.input_tokens),
-    toPositiveInt(record.inputTokens),
-    toPositiveInt(record.prompt_tokens),
-    toPositiveInt(record.promptTokens),
+    truncateNonNegativeInteger(record.input_tokens),
+    truncateNonNegativeInteger(record.inputTokens),
+    truncateNonNegativeInteger(record.prompt_tokens),
+    truncateNonNegativeInteger(record.promptTokens),
   );
 }
 
 function readCompletionTokens(record: AnthropicRecord): number {
   return Math.max(
-    toPositiveInt(record.output_tokens),
-    toPositiveInt(record.outputTokens),
-    toPositiveInt(record.completion_tokens),
-    toPositiveInt(record.completionTokens),
+    truncateNonNegativeInteger(record.output_tokens),
+    truncateNonNegativeInteger(record.outputTokens),
+    truncateNonNegativeInteger(record.completion_tokens),
+    truncateNonNegativeInteger(record.completionTokens),
   );
 }
 
 function readTotalTokens(record: AnthropicRecord): number {
   return Math.max(
-    toPositiveInt(record.total_tokens),
-    toPositiveInt(record.totalTokens),
+    truncateNonNegativeInteger(record.total_tokens),
+    truncateNonNegativeInteger(record.totalTokens),
   );
 }
 
@@ -87,13 +79,13 @@ function readCacheReadTokens(record: AnthropicRecord): {
   hasExplicitCacheReadField: boolean;
 } {
   const cachedTokens = Math.max(
-    toPositiveInt(record.cached_tokens),
-    toPositiveInt(record.cachedTokens),
+    truncateNonNegativeInteger(record.cached_tokens),
+    truncateNonNegativeInteger(record.cachedTokens),
   );
   const cacheReadInputTokens = Math.max(
-    toPositiveInt(record.cache_read_input_tokens),
-    toPositiveInt(record.cacheReadInputTokens),
-    toPositiveInt(record.cacheReadTokens),
+    truncateNonNegativeInteger(record.cache_read_input_tokens),
+    truncateNonNegativeInteger(record.cacheReadInputTokens),
+    truncateNonNegativeInteger(record.cacheReadTokens),
     cachedTokens,
   );
 
@@ -114,9 +106,9 @@ function readCacheCreationInputTokens(
   breakdown: { ephemeral5mInputTokens: number; ephemeral1hInputTokens: number },
 ): number {
   return Math.max(
-    toPositiveInt(record.cache_creation_input_tokens),
-    toPositiveInt(record.cacheCreationInputTokens),
-    toPositiveInt(record.cacheCreationTokens),
+    truncateNonNegativeInteger(record.cache_creation_input_tokens),
+    truncateNonNegativeInteger(record.cacheCreationInputTokens),
+    truncateNonNegativeInteger(record.cacheCreationTokens),
     breakdown.ephemeral5mInputTokens + breakdown.ephemeral1hInputTokens,
   );
 }
@@ -206,8 +198,8 @@ function summarizeAnthropicUsage(payload: unknown): AnthropicUsageSummary {
   const completionTokens = readCompletionTokens(record);
 
   const explicitPromptTokensIncludingCache = Math.max(
-    toPositiveInt(record.promptTokensIncludingCache),
-    toPositiveInt(record.prompt_tokens_including_cache),
+    truncateNonNegativeInteger(record.promptTokensIncludingCache),
+    truncateNonNegativeInteger(record.prompt_tokens_including_cache),
   );
 
   let promptTokensIncludingCache = explicitPromptTokensIncludingCache;
@@ -333,21 +325,21 @@ function mergeAnthropicUsage(
   const baseUsage = (base ?? {}) as AnthropicNormalizedUsage;
   const nextUsage = (next ?? {}) as AnthropicNormalizedUsage;
 
-  const basePromptTokensIncludingCache = toPositiveInt(baseUsage.promptTokensIncludingCache ?? baseUsage.promptTokens);
-  const nextPromptTokensIncludingCache = toPositiveInt(nextUsage.promptTokensIncludingCache ?? nextUsage.promptTokens);
+  const basePromptTokensIncludingCache = truncateNonNegativeInteger(baseUsage.promptTokensIncludingCache ?? baseUsage.promptTokens);
+  const nextPromptTokensIncludingCache = truncateNonNegativeInteger(nextUsage.promptTokensIncludingCache ?? nextUsage.promptTokens);
 
   return {
     ...mergedBase,
-    cacheReadInputTokens: toPositiveInt(baseUsage.cacheReadInputTokens) + toPositiveInt(nextUsage.cacheReadInputTokens),
-    cacheCreationInputTokens: toPositiveInt(baseUsage.cacheCreationInputTokens) + toPositiveInt(nextUsage.cacheCreationInputTokens),
-    ephemeral5mInputTokens: toPositiveInt(baseUsage.ephemeral5mInputTokens) + toPositiveInt(nextUsage.ephemeral5mInputTokens),
-    ephemeral1hInputTokens: toPositiveInt(baseUsage.ephemeral1hInputTokens) + toPositiveInt(nextUsage.ephemeral1hInputTokens),
+    cacheReadInputTokens: truncateNonNegativeInteger(baseUsage.cacheReadInputTokens) + truncateNonNegativeInteger(nextUsage.cacheReadInputTokens),
+    cacheCreationInputTokens: truncateNonNegativeInteger(baseUsage.cacheCreationInputTokens) + truncateNonNegativeInteger(nextUsage.cacheCreationInputTokens),
+    ephemeral5mInputTokens: truncateNonNegativeInteger(baseUsage.ephemeral5mInputTokens) + truncateNonNegativeInteger(nextUsage.ephemeral5mInputTokens),
+    ephemeral1hInputTokens: truncateNonNegativeInteger(baseUsage.ephemeral1hInputTokens) + truncateNonNegativeInteger(nextUsage.ephemeral1hInputTokens),
     promptTokensIncludingCache: basePromptTokensIncludingCache + nextPromptTokensIncludingCache,
     promptTokensIncludeCache: nextUsage.promptTokensIncludeCache ?? baseUsage.promptTokensIncludeCache ?? null,
     serviceTier: typeof nextUsage.serviceTier === 'string'
       ? nextUsage.serviceTier
       : (typeof baseUsage.serviceTier === 'string' ? baseUsage.serviceTier : null),
-    cachedTokens: toPositiveInt(baseUsage.cachedTokens) + toPositiveInt(nextUsage.cachedTokens),
+    cachedTokens: truncateNonNegativeInteger(baseUsage.cachedTokens) + truncateNonNegativeInteger(nextUsage.cachedTokens),
   };
 }
 

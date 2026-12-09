@@ -22,11 +22,13 @@ npm run docs:dev
 npm run docs:build
 ```
 
+首次启用官网时，在 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。官网文件合入 `main` 后由 Docs Pages 工作流构建并发布。
+
 ## 首页与品牌资源
 
-官网首页与文档继续共用此 VitePress 站点和原域名。`docs/index.md` 为默认英文首页，`docs/zh/index.md` 为中文首页；两者复用 `docs/.vitepress/theme/HomePage.vue` 和中英文语言资源。文档页保留默认主题的侧栏、搜索与分页，具体语言及自动翻译配置见[官网语言与文档翻译](./translation.md)。
+`docs/index.md` 和 `docs/zh/index.md` 共用首页组件 `docs/.vitepress/theme/HomePage.vue`。文档页使用默认主题的侧栏、搜索与分页。
 
-中文文档源文件继续在 `docs/` 维护。`npm run docs:prepare` 在构建前生成忽略提交的 `docs/zh/` 页面，供 VitePress 本地搜索使用；不要直接编辑生成文件。修改源文档后重新运行准备命令。英文译文位于 `docs/en/`，构建后使用根路径，尚无译文的旧地址跳转到中文原文。
+中英文源文件的位置、页面生成和译文提交流程见[官网语言与文档翻译](./translation.md)。
 
 毛绒 π 的轮廓和表情由 `src/brand/pi.ts` 统一定义。修改后运行 `npm run brand:assets`，同步官网、管理端、桌面和 README 图标，再运行相关测试与构建。`piDom.ts` 只处理展示和生命周期，不请求业务数据；官网中的状态切换是明确标注的演示。
 
@@ -46,7 +48,7 @@ npm run docs:build
 | 运维排障与日常维护 | [运维手册](./operations.md) / [常见问题](./faq.md) | 新排障案例、备份恢复、健康检查、典型报错变化时 |
 | FAQ / 教程协作沉淀 | [FAQ/教程贡献规范](./community/faq-tutorial-guidelines.md) | 需要新增教程、FAQ 模板、内容提交流程时 |
 | 仓库目录与组织约定 | [目录规范](./project-structure.md) | 目录结构、归档策略或命名约定变化时 |
-| 工程守则与漂移治理 | [Harness Engineering](./engineering/harness-engineering.md) | 需要更新仓库级黄金原则、自动巡检范围或垃圾回收流程时 |
+| 工程漂移检查 | [漂移检查与已知技术债](./engineering/harness-engineering.md) | 自动检查的范围或已知技术债的处理方式变化时 |
 
 ## 维护约定
 
@@ -60,7 +62,7 @@ npm run docs:build
 ## 更新前自检
 
 1. 先确认目标读者是谁，以及内容该落在哪个现有页面。
-2. 如果入口结构变了，同步更新 `docs/.vitepress/config.ts` 的 `nav` 和 `sidebar`。
+2. 如果入口结构变了，同步更新 `docs/.vitepress/locales.ts` 的 `nav` 和 `sidebar`。
 3. 检查新增或修改的内链是否还能在站内自然发现，不要把关键入口只藏在单个页面里。
 4. 运行 `npm run docs:build`，确认没有引入构建错误，并额外抽查关键入口与内链。
 
@@ -69,5 +71,6 @@ npm run docs:build
 - [FAQ/教程贡献规范](./community/faq-tutorial-guidelines.md)
 - [返回文档首页](/)
 - [项目贡献流程](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)
+- [版本说明（GitHub Releases）](https://github.com/cita-777/metapi/releases)
 - [安全策略](https://github.com/cita-777/metapi/blob/main/SECURITY.md)
 - [行为准则](https://github.com/cita-777/metapi/blob/main/CODE_OF_CONDUCT.md)

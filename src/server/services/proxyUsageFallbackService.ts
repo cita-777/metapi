@@ -1,3 +1,6 @@
+import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { normalizeRatio, roundCost } from './pricingMath.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { resolvePlatformUserId } from './accountExtraConfig.js';
 import {
@@ -5,7 +8,7 @@ import {
   buildNewApiCookieCandidates,
   fetchJsonWithShieldCookieRetry,
 } from './platforms/newApiShield.js';
-import { withExplicitProxyRequestInit, withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 
 const SELF_LOG_FETCH_TIMEOUT_MS = 8_000;
 const SELF_LOG_PAGE_SIZE = 20;
@@ -90,26 +93,6 @@ interface SelfLogMatchInput {
   localLatencyMs: number;
 }
 
-function toNumber(value: unknown, fallback = 0): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return n;
-}
-
-function toPositiveInt(value: unknown): number {
-  return Math.max(0, Math.round(toNumber(value, 0)));
-}
-
-function roundCost(value: number): number {
-  return Math.round(Math.max(0, value) * 1_000_000) / 1_000_000;
-}
-
-function normalizePositiveRatio(value: unknown, fallback: number): number {
-  const ratio = toNumber(value, Number.NaN);
-  if (Number.isFinite(ratio) && ratio >= 0) return ratio;
-  return fallback;
-}
-
 function toTimestampMs(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) {
     if (value > 1_000_000_000_000) return Math.round(value);
@@ -134,9 +117,9 @@ function toTimestampMs(value: unknown): number {
 }
 
 function normalizeUsage(usage: ProxyUsage): ProxyUsage {
-  const promptTokens = toPositiveInt(usage.promptTokens);
-  const completionTokens = toPositiveInt(usage.completionTokens);
-  const totalTokensRaw = toPositiveInt(usage.totalTokens);
+  const promptTokens = roundNonNegativeInteger(usage.promptTokens);
+  const completionTokens = roundNonNegativeInteger(usage.completionTokens);
+  const totalTokensRaw = roundNonNegativeInteger(usage.totalTokens);
   const totalTokens = totalTokensRaw > 0 ? totalTokensRaw : (promptTokens + completionTokens);
   return {
     promptTokens,
@@ -154,16 +137,12 @@ export function shouldLookupSelfLog(
   usage: ProxyUsage,
   upstreamUsagePresent?: boolean,
 ): boolean {
-  const normalizedPlatform = String(platform || '').toLowerCase();
+  const normalizedPlatform = platform.toLowerCase();
   if (!SUPPORTED_USAGE_FALLBACK_PLATFORMS.has(normalizedPlatform)) return false;
   if (ALWAYS_LOOKUP_SELF_LOG_PLATFORMS.has(normalizedPlatform)) return true;
   const normalizedUsage = normalizeUsage(usage);
   const hasUpstreamUsage = upstreamUsagePresent ?? !isUsageMissing(normalizedUsage);
   return !hasUpstreamUsage;
-}
-
-function normalizeUrl(url: string): string {
-  return url.replace(/\/+$/, '');
 }
 
 function getArrayNode(value: unknown): unknown[] | null {
@@ -190,7 +169,7 @@ function modelNameMatches(left: string, right: string): boolean {
 }
 
 function normalizeTokenMatchValue(value: string | null | undefined): string {
-  return String(value || '').trim();
+  return value?.trim() ?? '';
 }
 
 function getPayloadList(payload: unknown): unknown[] {
@@ -217,23 +196,23 @@ function mapSelfLogItem(raw: unknown): SelfLogItem | null {
   const modelName = String(row.model_name ?? row.modelName ?? row.model ?? '').trim();
   if (!modelName) return null;
 
-  const promptTokens = toPositiveInt(
+  const promptTokens = roundNonNegativeInteger(
     row.prompt_tokens
       ?? row.promptTokens
       ?? row.input_tokens
       ?? row.inputTokens,
   );
-  const completionTokens = toPositiveInt(
+  const completionTokens = roundNonNegativeInteger(
     row.completion_tokens
       ?? row.completionTokens
       ?? row.output_tokens
       ?? row.outputTokens,
   );
-  const totalTokensRaw = toPositiveInt(row.total_tokens ?? row.totalTokens);
+  const totalTokensRaw = roundNonNegativeInteger(row.total_tokens ?? row.totalTokens);
   const totalTokens = totalTokensRaw > 0 ? totalTokensRaw : (promptTokens + completionTokens);
   const createdAtMs = toTimestampMs(row.created_at ?? row.createdAt);
   if (createdAtMs <= 0) return null;
-  const recoveredCost = roundCost(toNumber(row.actual_cost ?? row.actualCost ?? row.total_cost ?? row.totalCost, 0));
+  const recoveredCost = roundCost(coerceFiniteNumber(row.actual_cost ?? row.actualCost ?? row.total_cost ?? row.totalCost, 0));
   const rawApiKey = row.api_key ?? row.apiKey;
   const apiKeyRecord = rawApiKey && typeof rawApiKey === 'object'
     ? rawApiKey as Record<string, unknown>
@@ -247,7 +226,7 @@ function mapSelfLogItem(raw: unknown): SelfLogItem | null {
   const tokenValue = normalizeTokenMatchValue(
     typeof apiKeyRecord?.key === 'string' ? apiKeyRecord.key : '',
   );
-  const requestTimeMs = toPositiveInt(
+  const requestTimeMs = roundNonNegativeInteger(
     row.request_time
       ?? row.requestTime
       ?? row.duration_ms
@@ -261,7 +240,7 @@ function mapSelfLogItem(raw: unknown): SelfLogItem | null {
     promptTokens,
     completionTokens,
     totalTokens,
-    quota: toPositiveInt(row.quota),
+    quota: roundNonNegativeInteger(row.quota),
     ...(recoveredCost > 0 ? { recoveredCost } : {}),
     createdAtMs,
     requestTimeMs,
@@ -284,27 +263,27 @@ function parseSelfLogBillingMeta(rawOther: unknown): SelfLogBillingMeta | null {
   if (!payload || typeof payload !== 'object') return null;
   const other = payload as Record<string, unknown>;
 
-  const modelRatio = normalizePositiveRatio(other.model_ratio ?? other.modelRatio, 1);
-  const completionRatio = normalizePositiveRatio(
+  const modelRatio = normalizeRatio(other.model_ratio ?? other.modelRatio, 1);
+  const completionRatio = normalizeRatio(
     other.completion_ratio ?? other.completionRatio,
     1,
   );
-  const cacheRatio = normalizePositiveRatio(
+  const cacheRatio = normalizeRatio(
     other.cache_ratio ?? other.cacheRatio,
     1,
   );
-  const cacheCreationRatio = normalizePositiveRatio(
+  const cacheCreationRatio = normalizeRatio(
     other.cache_creation_ratio
       ?? other.cacheCreationRatio
       ?? other.create_cache_ratio
       ?? other.createCacheRatio,
     1,
   );
-  const groupRatio = normalizePositiveRatio(other.group_ratio ?? other.groupRatio, 1);
-  const cacheReadTokens = toPositiveInt(
+  const groupRatio = normalizeRatio(other.group_ratio ?? other.groupRatio, 1);
+  const cacheReadTokens = roundNonNegativeInteger(
     other.cache_tokens ?? other.cacheTokens ?? other.cache_read_tokens ?? other.cacheReadTokens,
   );
-  const cacheCreationTokens = toPositiveInt(
+  const cacheCreationTokens = roundNonNegativeInteger(
     other.cache_creation_tokens
       ?? other.cacheCreationTokens
       ?? other.create_cache_tokens
@@ -346,19 +325,19 @@ function buildTokenCandidates(input: ProxyUsageFallbackInput): string[] {
 }
 
 function resolveSelfLogUserId(input: ProxyUsageFallbackInput): number | undefined {
-  const direct = toPositiveInt(input.account.platformUserId);
+  const direct = roundNonNegativeInteger(input.account.platformUserId);
   if (direct > 0) return direct;
   return resolvePlatformUserId(input.account.extraConfig, input.account.username);
 }
 
 async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyUsageFallbackInput): Promise<unknown> {
   const controller = new AbortController();
-  let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+  const timeoutHandle = setTimeout(() => {
     controller.abort();
   }, SELF_LOG_FETCH_TIMEOUT_MS);
 
   try {
-    const platform = String(input.site.platform || '').toLowerCase();
+    const platform = input.site.platform.toLowerCase();
     if (platform === 'sub2api') {
       const query = new URLSearchParams({
         page: '1',
@@ -387,7 +366,7 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
       }
     }
 
-    const pageSizeParam = String(input.site.platform || '').toLowerCase() === 'anyrouter'
+    const pageSizeParam = platform === 'anyrouter'
       ? 'page_size'
       : 'size';
     const query = `p=0&page=1&${pageSizeParam}=${SELF_LOG_PAGE_SIZE}&order=-created_at`;
@@ -437,22 +416,21 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
       return null;
     }
   } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = null;
-    }
+    clearTimeout(timeoutHandle);
   }
 }
 
 async function fetchRecentSelfLogItems(input: ProxyUsageFallbackInput): Promise<SelfLogItem[]> {
-  const baseUrl = normalizeUrl(input.site.url);
+  const baseUrl = stripTrailingSlashes(input.site.url);
   const tokens = buildTokenCandidates(input);
   for (const token of tokens) {
     try {
       const payload = await fetchSelfLogPayload(baseUrl, token, input);
       const items = extractSelfLogItems(payload);
       if (items.length > 0) return items;
-    } catch {}
+    } catch (error) {
+      console.warn('[proxy-usage] 上游用量日志查询失败', error);
+    }
   }
   return [];
 }
@@ -489,7 +467,7 @@ export function findBestSelfLogMatch(items: SelfLogItem[], input: SelfLogMatchIn
     }
   }
 
-  const tokenName = String(input.tokenName || '').trim().toLowerCase();
+  const tokenName = input.tokenName?.trim().toLowerCase();
   if (tokenName) {
     const tokenMatched = candidates.filter((item) => item.tokenName.trim().toLowerCase() === tokenName);
     if (tokenMatched.length > 0) {
@@ -527,7 +505,7 @@ export function findBestSelfLogMatch(items: SelfLogItem[], input: SelfLogMatchIn
 }
 
 function toQuotaCost(quota: number): number {
-  return roundCost(toPositiveInt(quota) / QUOTA_PER_UNIT);
+  return roundCost(roundNonNegativeInteger(quota) / QUOTA_PER_UNIT);
 }
 
 function toRecoveredCost(item: SelfLogItem): number {
@@ -549,7 +527,7 @@ export async function resolveProxyUsageWithSelfLogFallback(
     usageSource: fallbackUsageSource,
   };
 
-  const platform = String(input.site.platform || '').toLowerCase();
+  const platform = input.site.platform.toLowerCase();
   if (!shouldLookupSelfLog(platform, normalizedUsage, hasUpstreamUsage)) {
     return fallback;
   }
@@ -587,7 +565,8 @@ export async function resolveProxyUsageWithSelfLogFallback(
       selfLogBillingMeta: matched.billingMeta,
       usageSource: useMatchedTokens ? 'self-log' : fallbackUsageSource,
     };
-  } catch {
+  } catch (error) {
+    console.warn('[proxy-usage] 从上游日志恢复用量失败', error);
     return fallback;
   }
 }

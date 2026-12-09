@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildOauthIdentityBackfillPatch,
+  buildOauthInfo,
   buildOauthInfoFromAccount,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
-  isOauthProvider,
+  getOauthInfoFromExtraConfig,
 } from './oauthAccount.js';
 
 describe('oauth account identity helpers', () => {
@@ -183,32 +184,6 @@ describe('oauth account identity helpers', () => {
     });
   });
 
-  it('still recognizes oauth providers from account rows after persisted state strips identity fields', () => {
-    const account = {
-      oauthProvider: 'codex',
-      oauthAccountKey: 'structured-account',
-      oauthProjectId: 'structured-project',
-      extraConfig: JSON.stringify({
-        oauth: buildStoredOauthStateFromAccount({
-          oauthProvider: 'codex',
-          oauthAccountKey: 'structured-account',
-          oauthProjectId: 'structured-project',
-          extraConfig: JSON.stringify({
-            oauth: {
-              provider: 'codex',
-              accountId: 'legacy-account',
-              refreshToken: 'refresh-token',
-            },
-          }),
-        }),
-      }),
-    };
-
-    expect(isOauthProvider(account)).toBe(true);
-    expect(isOauthProvider(account, 'codex')).toBe(true);
-    expect(isOauthProvider(account, 'gemini-cli')).toBe(false);
-  });
-
   it('builds a structured identity backfill patch from legacy oauth metadata only for missing columns', () => {
     expect(buildOauthIdentityBackfillPatch({
       oauthProvider: null,
@@ -243,5 +218,39 @@ describe('oauth account identity helpers', () => {
     })).toEqual({
       oauthProjectId: 'legacy-project',
     });
+  });
+
+  it('reads codex oauth info from parsed extra config objects', () => {
+    const extraConfig = {
+      oauth: {
+        provider: 'codex',
+        accountKey: 'chatgpt-account-123',
+        refreshToken: 'refresh-token',
+      },
+    };
+
+    expect(getOauthInfoFromExtraConfig(extraConfig)).toEqual(expect.objectContaining({
+      provider: 'codex',
+      accountId: 'chatgpt-account-123',
+      accountKey: 'chatgpt-account-123',
+      refreshToken: 'refresh-token',
+    }));
+  });
+
+  it('builds codex oauth info from parsed extra config objects', () => {
+    const oauth = buildOauthInfo({
+      oauth: {
+        provider: 'codex',
+        accountKey: 'chatgpt-account-123',
+        refreshToken: 'refresh-token',
+      },
+    });
+
+    expect(oauth).toEqual(expect.objectContaining({
+      provider: 'codex',
+      accountId: 'chatgpt-account-123',
+      accountKey: 'chatgpt-account-123',
+      refreshToken: 'refresh-token',
+    }));
   });
 });

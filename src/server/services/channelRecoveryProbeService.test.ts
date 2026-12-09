@@ -1,7 +1,6 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 const probeRuntimeModelMock = vi.fn();
@@ -13,7 +12,6 @@ vi.mock('./runtimeModelProbe.js', () => ({
 type DbModule = typeof import('../db/index.js');
 type RecoveryModule = typeof import('./channelRecoveryProbeService.js');
 type CoordinatorModule = typeof import('./proxyChannelCoordinator.js');
-type ConfigModule = typeof import('../config.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
 
 describe('channelRecoveryProbeService', () => {
@@ -25,33 +23,19 @@ describe('channelRecoveryProbeService', () => {
   let resetProxyChannelCoordinatorState: CoordinatorModule['resetProxyChannelCoordinatorState'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let resetSiteRuntimeHealthState: TokenRouterModule['resetSiteRuntimeHealthState'];
-  let config: ConfigModule['config'];
-  let dataDir = '';
-  let originalDataDir: string | undefined;
-  let originalConcurrencyLimit = 0;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-channel-recovery-probe-'));
-    originalDataDir = process.env.DATA_DIR;
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const recoveryModule = await import('./channelRecoveryProbeService.js');
     const coordinatorModule = await import('./proxyChannelCoordinator.js');
-    const configModule = await import('../config.js');
     const tokenRouterModule = await import('./tokenRouter.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     runChannelRecoveryProbeSweep = recoveryModule.runChannelRecoveryProbeSweep;
     resetChannelRecoveryProbeState = recoveryModule.resetChannelRecoveryProbeState;
     proxyChannelCoordinator = coordinatorModule.proxyChannelCoordinator;
     resetProxyChannelCoordinatorState = coordinatorModule.resetProxyChannelCoordinatorState;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     resetSiteRuntimeHealthState = tokenRouterModule.resetSiteRuntimeHealthState;
-    config = configModule.config;
-    originalConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
   });
 
   beforeEach(async () => {
@@ -61,7 +45,7 @@ describe('channelRecoveryProbeService', () => {
       latencyMs: 320,
       reason: 'probe succeeded',
     });
-    config.proxySessionChannelConcurrencyLimit = 1;
+    withConfig({ proxySessionChannelConcurrencyLimit: 1 });
     resetChannelRecoveryProbeState();
     resetProxyChannelCoordinatorState();
     invalidateTokenRouterCache();
@@ -76,17 +60,10 @@ describe('channelRecoveryProbeService', () => {
   });
 
   afterAll(() => {
-    config.proxySessionChannelConcurrencyLimit = originalConcurrencyLimit;
     resetChannelRecoveryProbeState();
     resetProxyChannelCoordinatorState();
     invalidateTokenRouterCache();
     resetSiteRuntimeHealthState();
-    rmSync(dataDir, { recursive: true, force: true });
-    if (originalDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = originalDataDir;
-    }
   });
 
   it('clears cooldown markers when a background probe succeeds', async () => {

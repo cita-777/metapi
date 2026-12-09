@@ -1,5 +1,15 @@
+import { asNonEmptyString } from '../../shared/values.js';
+import { sleep } from '../../shared/async.js';
 import { fetch } from 'undici';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
+import {
+  extractCodeAssistDefaultTierId,
+  extractCodeAssistProjectId,
+  parseTokenExpiresAt,
+  type GoogleOAuthTokenPayload,
+  type LoadCodeAssistPayload,
+  type OnboardUserPayload,
+} from './providerPayload.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
 export const ANTIGRAVITY_OAUTH_PROVIDER = 'antigravity';
@@ -30,81 +40,12 @@ const ANTIGRAVITY_SCOPES = [
   'https://www.googleapis.com/auth/experimentsandconfigs',
 ];
 
-type AntigravityOAuthTokenPayload = {
-  access_token?: unknown;
-  refresh_token?: unknown;
-  token_type?: unknown;
-  expires_in?: unknown;
-  scope?: unknown;
-  expiry?: unknown;
-};
-
-type AntigravityLoadCodeAssistPayload = {
-  cloudaicompanionProject?: unknown;
-  allowedTiers?: unknown;
-};
-
-type AntigravityOnboardUserPayload = {
-  done?: unknown;
-  response?: unknown;
-};
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function parseExpiresAt(payload: AntigravityOAuthTokenPayload): number | undefined {
-  if (typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in) && payload.expires_in > 0) {
-    return Date.now() + Math.trunc(payload.expires_in) * 1000;
-  }
-  if (typeof payload.expires_in === 'string') {
-    const parsed = Number.parseInt(payload.expires_in.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Date.now() + parsed * 1000;
-    }
-  }
-  if (typeof payload.expiry === 'string') {
-    const parsed = Date.parse(payload.expiry);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 function buildAntigravityMetadata() {
   return {
     ideType: 'ANTIGRAVITY',
     platform: 'PLATFORM_UNSPECIFIED',
     pluginType: 'GEMINI',
   };
-}
-
-function extractAntigravityProjectId(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    return asTrimmedString(value);
-  }
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return asTrimmedString((value as { id?: unknown }).id);
-  }
-  return undefined;
-}
-
-function extractAntigravityDefaultTierId(payload: AntigravityLoadCodeAssistPayload): string {
-  const allowedTiers = Array.isArray(payload.allowedTiers) ? payload.allowedTiers : [];
-  for (const rawTier of allowedTiers) {
-    if (!rawTier || typeof rawTier !== 'object' || Array.isArray(rawTier)) continue;
-    const tier = rawTier as { id?: unknown; isDefault?: unknown };
-    if (tier.isDefault === true) {
-      const tierId = asTrimmedString(tier.id);
-      if (tierId) return tierId;
-    }
-  }
-  return 'legacy-tier';
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function callAntigravityInternalApi<T>(
@@ -148,18 +89,18 @@ async function postAntigravityToken(
     const text = await response.text().catch(() => '');
     throw new Error(text || `antigravity token exchange failed with status ${response.status}`);
   }
-  const payload = await response.json() as AntigravityOAuthTokenPayload;
-  const accessToken = asTrimmedString(payload.access_token);
+  const payload = await response.json() as GoogleOAuthTokenPayload;
+  const accessToken = asNonEmptyString(payload.access_token);
   if (!accessToken) {
     throw new Error('antigravity token exchange response missing access token');
   }
   return {
     accessToken,
-    refreshToken: asTrimmedString(payload.refresh_token),
-    tokenExpiresAt: parseExpiresAt(payload),
+    refreshToken: asNonEmptyString(payload.refresh_token),
+    tokenExpiresAt: parseTokenExpiresAt(payload.expires_in, payload.expiry),
     providerData: {
-      tokenType: asTrimmedString(payload.token_type),
-      scope: asTrimmedString(payload.scope),
+      tokenType: asNonEmptyString(payload.token_type),
+      scope: asNonEmptyString(payload.scope),
     },
   };
 }
@@ -176,7 +117,7 @@ async function fetchAntigravityUserEmail(
   }));
   if (!response.ok) return undefined;
   const payload = await response.json() as { email?: unknown };
-  return asTrimmedString(payload.email);
+  return asNonEmptyString(payload.email);
 }
 
 async function fetchAntigravityProjectId(
@@ -184,7 +125,7 @@ async function fetchAntigravityProjectId(
   proxyUrl?: string | null,
 ): Promise<string | undefined> {
   const metadata = buildAntigravityMetadata();
-  const payload = await callAntigravityInternalApi<AntigravityLoadCodeAssistPayload>(
+  const payload = await callAntigravityInternalApi<LoadCodeAssistPayload>(
     accessToken,
     'loadCodeAssist',
     { metadata },
@@ -192,14 +133,14 @@ async function fetchAntigravityProjectId(
   );
   if (!payload) return undefined;
 
-  const discoveredFromLoad = extractAntigravityProjectId(payload.cloudaicompanionProject);
+  const discoveredFromLoad = extractCodeAssistProjectId(payload);
   if (discoveredFromLoad) {
     return discoveredFromLoad;
   }
 
-  const tierId = extractAntigravityDefaultTierId(payload);
+  const tierId = extractCodeAssistDefaultTierId(payload);
   for (let attempt = 0; attempt < ANTIGRAVITY_ONBOARD_MAX_ATTEMPTS; attempt += 1) {
-    const onboardPayload = await callAntigravityInternalApi<AntigravityOnboardUserPayload>(
+    const onboardPayload = await callAntigravityInternalApi<OnboardUserPayload>(
       accessToken,
       'onboardUser',
       {
@@ -210,14 +151,7 @@ async function fetchAntigravityProjectId(
     );
     if (!onboardPayload) return undefined;
     if (onboardPayload.done === true) {
-      const response = (
-        onboardPayload.response
-        && typeof onboardPayload.response === 'object'
-        && !Array.isArray(onboardPayload.response)
-      )
-        ? onboardPayload.response as { cloudaicompanionProject?: unknown }
-        : undefined;
-      return extractAntigravityProjectId(response?.cloudaicompanionProject);
+      return extractCodeAssistProjectId(onboardPayload.response);
     }
     if ((attempt + 1) < ANTIGRAVITY_ONBOARD_MAX_ATTEMPTS) {
       await sleep(ANTIGRAVITY_ONBOARD_POLL_INTERVAL_MS);

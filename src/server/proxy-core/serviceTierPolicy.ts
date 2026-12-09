@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../shared/values.js';
 export type ServiceTierAction = 'pass' | 'filter' | 'block';
 
 export type ServiceTierRule = {
@@ -40,14 +41,6 @@ const KNOWN_OPENAI_SERVICE_TIERS = new Set([
   'priority',
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function normalizeMatchList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -78,7 +71,7 @@ function normalizeRules(value: unknown): ServiceTierRule[] {
 function candidateMatches(patterns: string[] | undefined, candidates: Array<string | null | undefined>): boolean {
   if (!patterns || patterns.length <= 0) return true;
   const normalizedCandidates = candidates
-    .map((item) => asTrimmedString(item).toLowerCase())
+    .map((item) => item?.trim().toLowerCase() ?? '')
     .filter((item) => item.length > 0);
   if (normalizedCandidates.length <= 0) return false;
 

@@ -1,17 +1,42 @@
-import { ApiTokenInfo, BasePlatformAdapter, CheckinResult, BalanceInfo, UserInfo, TokenVerifyResult, CreateApiTokenOptions, type SiteAnnouncement, type LoginResult } from './base.js';
+import { parseJsonSafe } from '../../shared/values.js';
+import { isUnsupportedCheckinMessage } from '../alertRules.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
-import { withSiteProxyRequestInit } from '../siteProxy.js';
+import {
+  BasePlatformAdapter,
+  selectApiTokenKey,
+  type ApiTokenInfo,
+  type BalanceInfo,
+  type CheckinResult,
+  type CreateApiTokenOptions,
+  type LoginResult,
+  type SiteAnnouncement,
+  type TokenVerifyResult,
+  type UserInfo,
+} from './base.js';
 import {
   fetchJsonWithShieldCookieRetry,
   isAliyunEsaBrowserChallenge,
   NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
-  solveNewApiAcwScV2,
+  hasUsableSessionCookie,
 } from './newApiShield.js';
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
   setModelContextLengths,
 } from '../modelContextLengthCache.js';
+
+import {
+  buildOneApiTokenPayload,
+  fetchOneApiNotice,
+  normalizeOneApiTokenKey,
+  normalizeOneApiTokens,
+  parseOneApiBalance,
+  readOneApiGroupMapKeys,
+  readOneApiTokenItems,
+  resolveGroupFetchErrorMessage,
+} from './oneApiProtocol.js';
+
+const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 
 export class NewApiAdapter extends BasePlatformAdapter {
   readonly platformName: string = 'new-api';
@@ -26,23 +51,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   override async getSiteAnnouncements(baseUrl: string, _accessToken: string): Promise<SiteAnnouncement[]> {
-    try {
-      const payload = await this.fetchJson<any>(`${baseUrl}/api/notice`);
-      const content = typeof payload?.data === 'string'
-        ? payload.data.trim()
-        : (typeof payload === 'string' ? payload.trim() : '');
-      if (!content) return [];
-      return [{
-        sourceKey: this.buildNoticeSourceKey(content),
-        title: 'Site notice',
-        content,
-        level: 'info',
-        sourceUrl: '/api/notice',
-        rawPayload: payload,
-      }];
-    } catch {
-      return [];
-    }
+    return fetchOneApiNotice(this.fetchJson.bind(this), baseUrl);
   }
 
   private tryDecodeUserId(token: string): number | null {
@@ -78,7 +87,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private buildCookieCandidates(token: string): string[] {
-    const trimmed = (token || '').trim();
+    const trimmed = token.trim();
     if (!trimmed) return [];
 
     const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
@@ -91,18 +100,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private isCookieHeaderCredential(token: string): boolean {
     return /(^|;\s*)(session|token|auth_token|access_token|jwt|jwt_token)=/i.test(token);
-  }
-
-  private decodeBase64Loose(value: string): string | null {
-    if (!value) return null;
-    try {
-      return Buffer.from(value, 'base64').toString('utf8');
-    } catch {}
-    try {
-      const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-      return Buffer.from(normalized, 'base64').toString('utf8');
-    } catch {}
-    return null;
   }
 
   private decodeBase64BufferLoose(value: string): Buffer | null {
@@ -184,7 +181,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (!ids.includes(n)) ids.push(n);
     };
 
-    const raw = (token || '').trim();
+    const raw = token.trim();
     if (!raw) return ids;
 
     const cookieCandidates = this.buildCookieCandidates(raw);
@@ -194,7 +191,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (match?.[1]) sessionValues.add(match[1].trim());
     }
 
-    if (raw && !raw.includes('=')) {
+    if (!raw.includes('=')) {
       sessionValues.add(raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw);
     }
 
@@ -252,34 +249,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return candidates;
   }
 
-  private parseTokenItems(payload: any): any[] {
-    if (Array.isArray(payload?.data)) return payload.data;
-    if (Array.isArray(payload?.data?.items)) return payload.data.items;
-    if (Array.isArray(payload?.data?.data)) return payload.data.data;
-    if (Array.isArray(payload?.items)) return payload.items;
-    if (Array.isArray(payload?.list)) return payload.list;
-    if (Array.isArray(payload?.data?.list)) return payload.data.list;
-    return [];
-  }
-
-  private isTokenListResponse(payload: any): boolean {
-    if (!payload || typeof payload !== 'object') return false;
-    if (payload?.success === true) return true;
-    return (
-      Array.isArray(payload?.data)
-      || Array.isArray(payload?.data?.items)
-      || Array.isArray(payload?.data?.data)
-      || Array.isArray(payload?.items)
-      || Array.isArray(payload?.list)
-      || Array.isArray(payload?.data?.list)
-    );
-  }
-
-  private normalizeTokenKeyForCompare(value?: string | null): string {
-    const trimmed = (value || '').trim();
-    return trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
-  }
-
   private parseGroupKeys(payload: any): string[] {
     if (payload && typeof payload === 'object' && payload?.success === false) {
       return [];
@@ -293,52 +262,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     if (source && typeof source === 'object') {
-      return Object.keys(source)
-        .map((key) => key.trim())
-        .filter((key) => !['success', 'message', 'code', 'data', 'error'].includes(key.toLowerCase()))
-        .filter(Boolean);
+      return readOneApiGroupMapKeys(source);
     }
 
     return [];
-  }
-
-  private resolveGroupFetchErrorMessage(payload: any): string {
-    const message = typeof payload?.message === 'string' ? payload.message.trim() : '';
-    const normalized = message.toLowerCase();
-    const indicatesExpired = normalized.includes('expired')
-      || normalized.includes('invalid token')
-      || normalized.includes('access token')
-      || normalized.includes('unauthorized')
-      || normalized.includes('forbidden')
-      || normalized.includes('未登录')
-      || normalized.includes('登录')
-      || normalized.includes('过期');
-    if (indicatesExpired) return '账号会话可能已过期，请重新登录后再拉取分组';
-    return message || '拉取分组失败';
-  }
-
-  private normalizeTokenItems(items: any[]): ApiTokenInfo[] {
-    const normalized: ApiTokenInfo[] = [];
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      const key = typeof item?.key === 'string' ? item.key.trim() : '';
-      if (!key) continue;
-      const rawName = typeof item?.name === 'string' ? item.name.trim() : '';
-      const rawGroup = typeof item?.group === 'string'
-        ? item.group.trim()
-        : (typeof item?.group_name === 'string'
-          ? item.group_name.trim()
-          : (typeof item?.token_group === 'string' ? item.token_group.trim() : ''));
-      const status = typeof item?.status === 'number' ? item.status : undefined;
-      const tokenInfo: ApiTokenInfo = {
-        name: rawName || (index === 0 ? 'default' : `token-${index + 1}`),
-        key,
-        enabled: status === undefined ? true : status === 1,
-      };
-      if (rawGroup) tokenInfo.tokenGroup = rawGroup;
-      normalized.push(tokenInfo);
-    }
-    return normalized;
   }
 
   private parseUserInfo(data: any): UserInfo {
@@ -348,15 +275,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
       email: data?.email,
       role: data?.role,
     };
-  }
-
-  private parseBalance(data: any): BalanceInfo {
-    const quota = (data?.quota || 0) / 500000;
-    const used = (data?.used_quota || 0) / 500000;
-    const total = quota + used;
-    const todayIncome = Number.isFinite(data?.today_income) ? (data.today_income / 500000) : undefined;
-    const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption) ? (data.today_quota_consumption / 500000) : undefined;
-    return { balance: quota, used, quota: total, todayIncome, todayQuotaConsumption };
   }
 
   private extractLoginAccessToken(payload: any): string | null {
@@ -377,72 +295,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return null;
   }
 
-  private buildDefaultTokenPayload(options?: CreateApiTokenOptions): Record<string, unknown> {
-    const normalizedName = (options?.name || '').trim() || 'metapi';
-    const unlimitedQuota = options?.unlimitedQuota ?? true;
-    const remainQuota = Number.isFinite(options?.remainQuota)
-      ? Math.max(0, Math.trunc(options?.remainQuota as number))
-      : 0;
-    const expiredTime = Number.isFinite(options?.expiredTime)
-      ? Math.trunc(options?.expiredTime as number)
-      : -1;
-    return {
-      name: normalizedName,
-      unlimited_quota: unlimitedQuota,
-      expired_time: expiredTime,
-      remain_quota: remainQuota,
-      allow_ips: (options?.allowIps || '').trim(),
-      model_limits_enabled: options?.modelLimitsEnabled ?? false,
-      model_limits: (options?.modelLimits || '').trim(),
-      group: (options?.group || '').trim(),
-    };
-  }
-
-  private solveAcwScV2(html: string): string | null {
-    // Shared pure parser: never executes upstream-supplied script.
-    return solveNewApiAcwScV2(html);
-  }
-
-  private upsertCookie(cookieHeader: string, name: string, value: string): string {
-    const parts = cookieHeader.split(';').map((part) => part.trim()).filter(Boolean);
-    let replaced = false;
-    const next = parts.map((part) => {
-      const eq = part.indexOf('=');
-      if (eq < 0) return part;
-      const key = part.slice(0, eq).trim();
-      if (key !== name) return part;
-      replaced = true;
-      return `${name}=${value}`;
-    });
-    if (!replaced) next.push(`${name}=${value}`);
-    return next.join('; ');
-  }
-
-  private mergeSetCookiePairs(cookieHeader: string, setCookieHeaders: string[]): string {
-    let merged = cookieHeader;
-    for (const raw of setCookieHeaders) {
-      if (!raw) continue;
-      const firstPair = raw.split(';')[0]?.trim();
-      if (!firstPair) continue;
-      const eq = firstPair.indexOf('=');
-      if (eq <= 0) continue;
-      const name = firstPair.slice(0, eq).trim();
-      const value = firstPair.slice(eq + 1);
-      merged = this.upsertCookie(merged, name, value);
-    }
-    return merged;
-  }
-
-  private parseJsonSafe<T>(text: string): T | null {
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      return null;
-    }
-  }
-
   private extractHtmlErrorSummary(payloadRaw: string): string | null {
-    const text = (payloadRaw || '').trim();
+    const text = payloadRaw.trim();
     if (!text || !/<html|<!doctype/i.test(text)) return null;
 
     const titleMatch = text.match(/<title>\s*([^<]+?)\s*<\/title>/i);
@@ -474,7 +328,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (!httpMatch) return raw;
 
     const [, prefix, payloadRaw] = httpMatch;
-    const payload = this.parseJsonSafe<any>(payloadRaw);
+    const payload = parseJsonSafe<any>(payloadRaw);
     const bodyMessage = this.extractResponseMessage(payload);
     if (bodyMessage) return `${prefix}: ${bodyMessage}`;
     const htmlSummary = this.extractHtmlErrorSummary(payloadRaw);
@@ -504,66 +358,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
     );
   }
 
-  private isShieldChallenge(contentType: string, text: string): boolean {
-    const ct = (contentType || '').toLowerCase();
-    if (ct.includes('text/html') && /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)) {
-      return true;
-    }
-    return /var\s+arg1\s*=/.test(text);
-  }
-
-  private normalizeHeaders(headers?: UndiciRequestInit['headers']): Record<string, string> {
-    const output: Record<string, string> = {};
-    if (!headers) return output;
-
-    if (Array.isArray(headers)) {
-      for (const [k, v] of headers) {
-        output[String(k)] = String(v);
-      }
-      return output;
-    }
-
-    const maybeIterable = headers as { forEach?: (fn: (v: string, k: string) => void) => void };
-    if (typeof maybeIterable.forEach === 'function') {
-      maybeIterable.forEach((v, k) => {
-        output[String(k)] = String(v);
-      });
-      return output;
-    }
-
-    for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
-      if (v === undefined || v === null) continue;
-      output[k] = String(v);
-    }
-    return output;
-  }
-
-  private hasUsableSessionCookie(cookieHeader: string): boolean {
-    if (!cookieHeader) return false;
-    const ignored = new Set(['acw_tc', 'acw_sc__v2', 'cdn_sec_tc']);
-    const pairs = cookieHeader.split(';').map((part) => part.trim()).filter(Boolean);
-    for (const pair of pairs) {
-      const eq = pair.indexOf('=');
-      if (eq <= 0) continue;
-      const name = pair.slice(0, eq).trim().toLowerCase();
-      if (!name || ignored.has(name)) continue;
-      if (
-        name === 'session'
-        || name === 'token'
-        || name === 'auth_token'
-        || name === 'access_token'
-        || name === 'jwt'
-        || name === 'jwt_token'
-        || name.includes('session')
-        || name.includes('token')
-        || name.includes('auth')
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private shouldFallbackToCookieCheckin(message?: string | null): boolean {
     if (!message) return true;
     const text = message.toLowerCase();
@@ -581,20 +375,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
       (text.includes('http 404') && text.includes('/api/user/checkin')) ||
       text.includes('未登录') ||
       text.includes('未提供')
-    );
-  }
-
-  private isMissingCheckinEndpointMessage(message?: string | null): boolean {
-    if (!message) return false;
-    const text = message.toLowerCase();
-    return (
-      text.includes('invalid url (post /api/user/checkin)') ||
-      (text.includes('http 404') && text.includes('/api/user/checkin')) ||
-      text.includes('checkin endpoint not found') ||
-      text.includes('check-in is not supported') ||
-      text.includes('checkin is not supported') ||
-      text.includes('does not support checkin') ||
-      text.includes('not support checkin')
     );
   }
 
@@ -631,7 +411,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     const currentLooksLikeMissingEndpoint =
-      this.isMissingCheckinEndpointMessage(currentMessage)
+      isUnsupportedCheckinMessage(currentMessage)
       || /^HTTP\s+404:/i.test(currentMessage);
     if (currentLooksLikeMissingEndpoint && this.isCookieSessionFailureMessage(next)) {
       return true;
@@ -672,60 +452,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return failureMessage;
   }
 
-  private async fetchJsonRawWithCookie<T>(
-    url: string,
-    options?: UndiciRequestInit,
-  ): Promise<{ data: T | null; cookieHeader: string }> {
-    const { fetch } = await import('undici');
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
-      ...this.normalizeHeaders(options?.headers),
-    };
-
-    let cookieHeader = headers['Cookie'] || headers['cookie'] || '';
-    if (cookieHeader) {
-      headers['Cookie'] = cookieHeader;
-      delete headers['cookie'];
-    }
-
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const requestOptions: UndiciRequestInit = {
-        ...options,
-        body: options?.body ?? undefined,
-        headers,
-      };
-      const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
-      const res = await fetch(url, proxiedRequestOptions);
-      const text = await res.text();
-      const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-      if (typeof getSetCookie === 'function') {
-        cookieHeader = this.mergeSetCookiePairs(cookieHeader, getSetCookie.call(res.headers) || []);
-      }
-      const parsed = this.parseJsonSafe<T>(text);
-      if (parsed) return { data: parsed, cookieHeader };
-
-      if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
-      if (!this.isShieldChallenge(res.headers.get('content-type') || '', text)) {
-        return { data: null, cookieHeader };
-      }
-      if (!cookieHeader) {
-        return { data: null, cookieHeader };
-      }
-
-      const acwScV2 = this.solveAcwScV2(text);
-      if (!acwScV2) {
-        return { data: null, cookieHeader };
-      }
-      cookieHeader = this.upsertCookie(cookieHeader, 'acw_sc__v2', acwScV2);
-      headers['Cookie'] = cookieHeader;
-    }
-
-    return { data: null, cookieHeader };
-  }
-
   private async fetchJsonRaw<T>(url: string, options?: UndiciRequestInit): Promise<T | null> {
-    const result = await this.fetchJsonRawWithCookie<T>(url, options);
+    const result = await fetchJsonWithShieldCookieRetry<T>(url, options);
     return result.data;
   }
 
@@ -783,7 +511,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, userId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
-        const normalized = this.normalizeTokenItems(this.parseTokenItems(res));
+        const normalized = normalizeOneApiTokens(readOneApiTokenItems(res) ?? [], TOKEN_GROUP_FIELDS);
         if (normalized.length > 0) return normalized;
       } catch {}
     }
@@ -869,10 +597,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (res?.success && res?.data?.id) return res.data.id;
     } catch {}
 
-    try {
-      const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken);
-      if (cookieRes?.success && cookieRes?.data?.id) return cookieRes.data.id;
-    } catch {}
+    const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken);
+    if (cookieRes?.success && cookieRes?.data?.id) return cookieRes.data.id;
 
     const cookieId = await this.probeUserIdByCookie(baseUrl, accessToken);
     if (cookieId) return cookieId;
@@ -890,22 +616,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     } catch {}
 
-    try {
-      const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken, platformUserId);
-      if (cookieRes?.success && cookieRes?.data) {
-        return this.parseUserInfo(cookieRes.data);
-      }
-    } catch {}
+    const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken, platformUserId);
+    if (cookieRes?.success && cookieRes?.data) {
+      return this.parseUserInfo(cookieRes.data);
+    }
 
-    try {
-      const fallbackUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, platformUserId);
-      if (fallbackUserId) {
-        const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, fallbackUserId);
-        if (cookieRetry?.success && cookieRetry?.data) {
-          return this.parseUserInfo(cookieRetry.data);
-        }
+    const fallbackUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, platformUserId);
+    if (fallbackUserId) {
+      const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, fallbackUserId);
+      if (cookieRetry?.success && cookieRetry?.data) {
+        return this.parseUserInfo(cookieRetry.data);
       }
-    } catch {}
+    }
 
     return null;
   }
@@ -916,7 +638,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     password: string,
   ): Promise<LoginResult> {
     try {
-      const { data: res, cookieHeader } = await this.fetchJsonRawWithCookie<any>(`${baseUrl}/api/user/login`, {
+      const { data: res, cookieHeader } = await fetchJsonWithShieldCookieRetry<any>(`${baseUrl}/api/user/login`, {
         method: 'POST',
         body: JSON.stringify({ username, password }),
         headers: {
@@ -937,7 +659,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           platformUserId,
         };
       }
-      if (res?.success && this.hasUsableSessionCookie(cookieHeader)) {
+      if (res?.success && hasUsableSessionCookie(cookieHeader)) {
         return {
           success: true,
           accessToken: cookieHeader,
@@ -958,6 +680,21 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
   }
 
+  private async buildVerifiedSession(
+    baseUrl: string,
+    token: string,
+    payload: any,
+    userId: number | null,
+  ): Promise<TokenVerifyResult> {
+    return {
+      tokenType: 'session',
+      platformUserId: this.extractLoginUserId(payload),
+      userInfo: this.parseUserInfo(payload.data),
+      balance: parseOneApiBalance(payload.data, 500_000, 'remaining'),
+      apiToken: await this.getApiTokenWithUser(baseUrl, token, userId),
+    };
+  }
+
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult> {
     const openAiModels = await this.getOpenAiModels(baseUrl, token);
     if (openAiModels.length > 0) {
@@ -969,12 +706,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (directRes?.success && directRes?.data) {
-        const userId = directRes.data.id;
-        const userInfo = this.parseUserInfo(directRes.data);
-        const balance = this.parseBalance(directRes.data);
-        let apiToken: string | null = null;
-        try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-        return { tokenType: 'session', platformUserId: this.extractLoginUserId(directRes), userInfo, balance, apiToken };
+        return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
       }
 
       if (directRes?.message?.includes('New-Api-User')) {
@@ -984,11 +716,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             headers: this.authHeaders(token, userId),
           });
           if (res?.success && res?.data) {
-            const userInfo = this.parseUserInfo(res.data);
-            const balance = this.parseBalance(res.data);
-            let apiToken: string | null = null;
-            try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-            return { tokenType: 'session', platformUserId: this.extractLoginUserId(res), userInfo, balance, apiToken };
+            return await this.buildVerifiedSession(baseUrl, token, res, userId);
           }
           if (
             platformUserId &&
@@ -1003,23 +731,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
     const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
     if (cookieRes?.success && cookieRes?.data) {
-      const userId = cookieRes.data.id;
-      const userInfo = this.parseUserInfo(cookieRes.data);
-      const balance = this.parseBalance(cookieRes.data);
-      let apiToken: string | null = null;
-      try { apiToken = await this.getApiTokenWithUser(baseUrl, token, userId); } catch {}
-      return { tokenType: 'session', platformUserId: this.extractLoginUserId(cookieRes), userInfo, balance, apiToken };
+      return this.buildVerifiedSession(baseUrl, token, cookieRes, cookieRes.data.id);
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, platformUserId);
     if (cookieUserId) {
       const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, token, cookieUserId);
       if (cookieRetry?.success && cookieRetry?.data) {
-        const userInfo = this.parseUserInfo(cookieRetry.data);
-        const balance = this.parseBalance(cookieRetry.data);
-        let apiToken: string | null = null;
-        try { apiToken = await this.getApiTokenWithUser(baseUrl, token, cookieUserId); } catch {}
-        return { tokenType: 'session', platformUserId: this.extractLoginUserId(cookieRetry), userInfo, balance, apiToken };
+        return this.buildVerifiedSession(baseUrl, token, cookieRetry, cookieUserId);
       }
     }
 
@@ -1061,9 +780,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     };
 
-    const rawCredential = (accessToken || '').trim().startsWith('Bearer ')
-      ? (accessToken || '').trim().slice(7).trim()
-      : (accessToken || '').trim();
+    const rawCredential = normalizeOneApiTokenKey(accessToken);
     if (!this.isCookieHeaderCredential(rawCredential)) {
       try {
         const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
@@ -1144,7 +861,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (retriedCookieResult) return retriedCookieResult;
     }
 
-    if (this.isMissingCheckinEndpointMessage(firstFailureMessage)) {
+    if (isUnsupportedCheckinMessage(firstFailureMessage)) {
       const cookieSessionFailureMessage = await this.detectCookieSessionFailureMessage(
         baseUrl,
         accessToken,
@@ -1178,7 +895,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
       if (res?.success && res?.data) {
-        return this.parseBalance(res.data);
+        return parseOneApiBalance(res.data, 500_000, 'remaining');
       }
       rememberFailure(typeof res?.message === 'string' ? res.message : null);
     } catch (err) {
@@ -1192,14 +909,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
       rememberFailure,
     );
     if (cookieRes?.success && cookieRes?.data) {
-      return this.parseBalance(cookieRes.data);
+      return parseOneApiBalance(cookieRes.data, 500_000, 'remaining');
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, resolvedUserId);
     if (cookieUserId) {
       const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, cookieUserId, rememberFailure);
       if (cookieRetry?.success && cookieRetry?.data) {
-        return this.parseBalance(cookieRetry.data);
+        return parseOneApiBalance(cookieRetry.data, 500_000, 'remaining');
       }
     }
 
@@ -1244,8 +961,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   async getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null> {
     const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-    const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId);
-    return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+    return this.getApiTokenWithUser(baseUrl, accessToken, userId);
   }
 
   async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]> {
@@ -1255,7 +971,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<string | null> {
     const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId);
-    return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+    return selectApiTokenKey(tokens);
   }
 
   async createApiToken(
@@ -1264,7 +980,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     platformUserId?: number,
     options?: CreateApiTokenOptions,
   ): Promise<boolean> {
-    const payload = JSON.stringify(this.buildDefaultTokenPayload(options));
+    const payload = JSON.stringify(buildOneApiTokenPayload(options));
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
 
     try {
@@ -1295,53 +1011,31 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   async getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]> {
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-    const dedupe = (groups: string[]) => Array.from(new Set(groups.map((item) => item.trim()).filter(Boolean)));
     let terminalError: string | null = null;
-
-    try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user/self/groups`, {
-        headers: this.authHeaders(accessToken, resolvedUserId || undefined),
-      });
-      if (res?.success === false) {
-        terminalError = this.resolveGroupFetchErrorMessage(res);
+    const fetchGroups = async (fetchPayload: (url: string) => Promise<any>): Promise<string[]> => {
+      for (const endpoint of ['/api/user/self/groups', '/api/user_group_map']) {
+        try {
+          const payload = await fetchPayload(baseUrl + endpoint);
+          if (payload?.success === false) terminalError = resolveGroupFetchErrorMessage(payload);
+          const groups = this.parseGroupKeys(payload);
+          if (groups.length > 0) return Array.from(new Set(groups));
+        } catch {
+          // 该部署可能只支持另一个分组端点。
+        }
       }
-      const parsed = dedupe(this.parseGroupKeys(res));
-      if (parsed.length > 0) return parsed;
-    } catch {}
+      return [];
+    };
 
-    try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user_group_map`, {
-        headers: this.authHeaders(accessToken, resolvedUserId || undefined),
-      });
-      if (res?.success === false) {
-        terminalError = this.resolveGroupFetchErrorMessage(res);
-      }
-      const parsed = dedupe(this.parseGroupKeys(res));
-      if (parsed.length > 0) return parsed;
-    } catch {}
+    const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
+    const groups = await fetchGroups((url) => this.fetchJson(url, { headers }));
+    if (groups.length > 0) return groups;
 
     const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
     for (const cookie of this.buildCookieCandidates(accessToken)) {
-      const headers: Record<string, string> = { Cookie: cookie };
-      this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
-
-      try {
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self/groups`, { headers });
-        if (res?.success === false) {
-          terminalError = this.resolveGroupFetchErrorMessage(res);
-        }
-        const parsed = dedupe(this.parseGroupKeys(res));
-        if (parsed.length > 0) return parsed;
-      } catch {}
-
-      try {
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user_group_map`, { headers });
-        if (res?.success === false) {
-          terminalError = this.resolveGroupFetchErrorMessage(res);
-        }
-        const parsed = dedupe(this.parseGroupKeys(res));
-        if (parsed.length > 0) return parsed;
-      } catch {}
+      const cookieHeaders: Record<string, string> = { Cookie: cookie };
+      this.appendUserIdCompatibilityHeaders(cookieHeaders, cookieUserId);
+      const cookieGroups = await fetchGroups((url) => this.fetchJsonRaw(url, { headers: cookieHeaders }));
+      if (cookieGroups.length > 0) return cookieGroups;
     }
 
     if (terminalError) {
@@ -1357,13 +1051,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
     tokenKey: string,
     platformUserId?: number,
   ): Promise<boolean> {
-    const targetKey = this.normalizeTokenKeyForCompare(tokenKey);
+    const targetKey = normalizeOneApiTokenKey(tokenKey);
     if (!targetKey) return false;
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
 
     const pickTokenId = (items: any[]): number | null => {
       for (const item of items) {
-        const key = this.normalizeTokenKeyForCompare(item?.key);
+        const key = normalizeOneApiTokenKey(item?.key);
         const id = Number.parseInt(String(item?.id), 10);
         if (key && key === targetKey && Number.isFinite(id) && id > 0) {
           return id;
@@ -1378,7 +1072,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const list = await this.fetchJson<any>(`${baseUrl}/api/token/?p=0&size=100`, {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
-      tokenId = pickTokenId(this.parseTokenItems(list));
+      tokenId = pickTokenId(readOneApiTokenItems(list) ?? []);
       if (tokenId) {
         const res = await this.fetchJson<any>(`${baseUrl}/api/token/${tokenId}`, {
           method: 'DELETE',
@@ -1396,7 +1090,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       try {
         if (!tokenId) {
           const list = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
-          tokenId = pickTokenId(this.parseTokenItems(list));
+          tokenId = pickTokenId(readOneApiTokenItems(list) ?? []);
         }
 
         if (!tokenId) continue;
@@ -1419,9 +1113,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const res = await this.fetchJson<any>(`${baseUrl}/api/token/?p=0&size=100`, {
         headers: this.authHeaders(accessToken, userId || undefined),
       });
-      const normalized = this.normalizeTokenItems(this.parseTokenItems(res));
-      if (normalized.length > 0) return normalized;
-      if (this.isTokenListResponse(res)) return [];
+      const items = readOneApiTokenItems(res);
+      if (items) return normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
+      if (res?.success === true) return [];
     } catch {}
 
     const cookieTokens = await this.getApiTokensByCookie(baseUrl, accessToken, userId);

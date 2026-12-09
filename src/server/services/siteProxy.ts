@@ -10,7 +10,7 @@ import type { Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
 import { Agent as UndiciAgent, ProxyAgent } from 'undici';
 import { mergeHeadersWithSiteCustomHeaders, type SiteCustomHeadersMergePriority } from './siteCustomHeaders.js';
 import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
-import { stripTrailingSlashes } from './urlNormalization.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 
 const SITE_PROXY_CACHE_TTL_MS = 3_000;
 const SUPPORTED_PROXY_PROTOCOLS = new Set([
@@ -105,7 +105,7 @@ type UndiciConnectOptions = {
 };
 
 export function normalizeSiteUrl(value: string): string {
-  const trimmed = (value || '').trim();
+  const trimmed = value.trim();
   if (!trimmed) return '';
 
   try {

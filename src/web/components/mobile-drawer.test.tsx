@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { act, create } from 'react-test-renderer';
 import MobileDrawer from './MobileDrawer.js';
 
@@ -61,14 +59,5 @@ describe('MobileDrawer', () => {
       expect(document.body.style.overflow).toBe('');
       vi.unstubAllGlobals();
     }
-  });
-
-  it('defines independent right-side drawer animations in shared css', () => {
-    const css = readFileSync(resolve(process.cwd(), 'src/web/index.css'), 'utf8').replace(/\r\n/g, '\n');
-
-    expect(css).toContain('@keyframes drawer-slide-in-right');
-    expect(css).toContain('@keyframes drawer-slide-out-right');
-    expect(css).toMatch(/\.mobile-drawer-panel-right\s*\{[\s\S]*animation:\s*drawer-slide-in-right/);
-    expect(css).toMatch(/\.mobile-drawer-root\.is-closing \.mobile-drawer-panel-right\s*\{[\s\S]*animation:\s*drawer-slide-out-right/);
   });
 });

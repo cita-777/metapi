@@ -39,3 +39,12 @@ export async function upsertSetting(key: string, value: unknown, txDb: typeof db
             .run();
     }
 }
+
+export function parseSettingValue(raw: string | null): unknown {
+  if (raw === null || raw === undefined) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}

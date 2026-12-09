@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { FilterChip, FilterRow } from './RouteFilterControls.js';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { BrandGlyph, InlineBrandIcon, hashColor, type BrandInfo } from '../../components/BrandIcon.js';
 import { tr } from '../../i18n.js';
 import type { GroupFilter, GroupRouteItem } from './types.js';
@@ -28,41 +29,6 @@ type RouteFilterBarProps = {
   collapsed: boolean;
   onToggle: () => void;
 };
-
-function FilterChip({
-  active,
-  label,
-  count,
-  icon,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  count?: number;
-  icon?: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`filter-chip ${active ? 'active' : ''}`}
-      onClick={onClick}
-    >
-      {icon && <span className="filter-chip-icon">{icon}</span>}
-      <span className="filter-chip-label">{label}</span>
-      {count !== undefined && <span className="filter-chip-count">{count}</span>}
-    </button>
-  );
-}
-
-function FilterRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="route-filter-row">
-      <span className="route-filter-row-label">{label}</span>
-      <div className="route-filter-row-chips">{children}</div>
-    </div>
-  );
-}
 
 function ActiveFilterSummary({
   activeBrand,

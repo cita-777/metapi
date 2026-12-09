@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asc, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -17,18 +15,11 @@ describe('backupService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let backupService: BackupServiceModule;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-backup-service-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const serviceModule = await import('./backupService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     backupService = serviceModule;
   });
 
@@ -50,10 +41,6 @@ describe('backupService', () => {
     await db.delete(schema.proxyVideoTasks).run();
     await db.delete(schema.events).run();
     await db.delete(schema.settings).run();
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
   });
 
   it('exports backup-owned config in v2.1 backups and still roundtrips core connection fields', async () => {

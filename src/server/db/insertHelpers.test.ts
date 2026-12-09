@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('./index.js');
 type InsertHelpersModule = typeof import('./insertHelpers.js');
@@ -10,13 +8,9 @@ describe('insert helpers', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let insertHelpers: InsertHelpersModule;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-insert-helpers-'));
-    process.env.DATA_DIR = dataDir;
-    await import('./migrate.js');
-    const dbModule = await import('./index.js');
+    const dbModule = await migrateTestDb();
     db = dbModule.db;
     schema = dbModule.schema;
     insertHelpers = await import('./insertHelpers.js');
@@ -24,13 +18,6 @@ describe('insert helpers', () => {
 
   beforeEach(async () => {
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
-    if (dataDir) {
-      rmSync(dataDir, { recursive: true, force: true });
-    }
   });
 
   it('extracts positive inserted ids from run results', () => {

@@ -1,4 +1,5 @@
-import { BasePlatformAdapter, type BalanceInfo, type CheckinResult, type UserInfo } from './base.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { BasePlatformAdapter, emptyBalance, type BalanceInfo, type CheckinResult, type UserInfo } from './base.js';
 import {
   ANTIGRAVITY_CLIENT_METADATA,
   ANTIGRAVITY_GOOGLE_API_CLIENT,
@@ -6,36 +7,32 @@ import {
   ANTIGRAVITY_USER_AGENT,
 } from '../oauth/antigravityProvider.js';
 
-function normalizeBaseUrl(baseUrl: string): string {
-  return (baseUrl || '').replace(/\/+$/, '');
-}
-
-function extractAntigravityModelNames(payload: unknown): string[] {
+export function extractAntigravityModelIds(payload: unknown): string[] {
   if (!payload || typeof payload !== 'object') return [];
   const record = payload as { models?: unknown };
   if (record.models && typeof record.models === 'object' && !Array.isArray(record.models)) {
     return Object.keys(record.models).map((name) => name.trim()).filter(Boolean);
   }
-  if (Array.isArray(record.models)) {
-    return record.models.flatMap((item) => {
-      if (typeof item === 'string') return item.trim() ? [item.trim()] : [];
-      if (!item || typeof item !== 'object') return [];
-      const id = typeof (item as { id?: unknown }).id === 'string'
-        ? (item as { id: string }).id.trim()
-        : (typeof (item as { name?: unknown }).name === 'string'
-          ? (item as { name: string }).name.trim()
-          : '');
-      return id ? [id] : [];
-    });
-  }
-  return [];
+  if (!Array.isArray(record.models)) return [];
+  return record.models.flatMap((item) => {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      return trimmed ? [trimmed] : [];
+    }
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+    const value = item as { id?: unknown; name?: unknown };
+    const id = typeof value.id === 'string'
+      ? value.id.trim()
+      : (typeof value.name === 'string' ? value.name.trim() : '');
+    return id ? [id] : [];
+  });
 }
 
 export class AntigravityAdapter extends BasePlatformAdapter {
   readonly platformName = 'antigravity';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
     return normalized.includes('antigravity');
   }
 
@@ -52,13 +49,13 @@ export class AntigravityAdapter extends BasePlatformAdapter {
   }
 
   async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {
-    return { balance: 0, used: 0, quota: 0 };
+    return emptyBalance();
   }
 
   async getModels(baseUrl: string, accessToken: string): Promise<string[]> {
     try {
       const payload = await this.fetchJson<{ models?: unknown }>(
-        `${normalizeBaseUrl(baseUrl || ANTIGRAVITY_UPSTREAM_BASE_URL)}/v1internal:fetchAvailableModels`,
+        `${stripTrailingSlashes(baseUrl || ANTIGRAVITY_UPSTREAM_BASE_URL)}/v1internal:fetchAvailableModels`,
         {
           method: 'POST',
           headers: {
@@ -71,7 +68,7 @@ export class AntigravityAdapter extends BasePlatformAdapter {
           body: JSON.stringify({}),
         },
       );
-      return extractAntigravityModelNames(payload);
+      return extractAntigravityModelIds(payload);
     } catch {
       return [];
     }

@@ -2,40 +2,13 @@
 
 This document describes the "OAuth Management" page in Metapi. It is intended for scenarios where you need to authorize provider accounts directly.
 
-[Back to Documentation Center](/)
-
----
-
-## What problem does this page solve? {#这页解决什么问题}
-
-Not all upstreams are suitable for manually entering an API Key, Access Token, or Cookie.
-
-For the following types of provider accounts, using OAuth directly is recommended:
-
-- Codex
-- Claude
-- Gemini CLI
-- Antigravity
-
-This type of connection has these characteristics:
-
-- Uses browser authorization instead of manually entering a username and password
-- After successful authorization, Metapi automatically creates or reuses the site for the corresponding provider
-- The account is saved as an OAuth connection, and subsequent refreshes and rebinding use the same flow
-
-If you are connecting ordinary sites or gateways such as New API, One API, Sub2API, CPA, OpenAI-compatible, or Claude-compatible, see [Upstream Integration](/upstream-integration).
+Authorize the provider account in your browser. Metapi saves the connection for refresh and reauthorization. For help choosing credentials, see [Differences from ordinary sites and API keys](#和普通站点-api-key-的区别).
 
 ---
 
 ## Where is the entry point? {#入口在哪里}
 
-The admin console's left-hand menu already has a separate entry:
-
-```text
-OAuth 管理
-```
-
-This is not a hidden option inside the site editor; it is a page alongside "Site Management" and "Account Management".
+In the admin panel, open **Console → OAuth Management**.
 
 ---
 
@@ -47,8 +20,6 @@ This is not a hidden option inside the site editor; it is a page alongside "Site
 | Claude | `claude` | `Anthropic Claude OAuth` | Authorize directly with a Claude / Anthropic account |
 | Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | Reuse Gemini CLI / Google Cloud account authorization, with optional Project ID input |
 | Antigravity | `antigravity` | `Google Antigravity OAuth` | Reuse Antigravity account authorization |
-
-After authorization is complete, these sites will appear in "Site Management", but **manually creating them is generally not recommended**.
 
 ---
 
@@ -71,14 +42,6 @@ If your Metapi runs on a remote server while the browser runs on your local comp
 
 1. **SSH tunnel**: Use the command shown on the page to forward the callback port to the remote host
 2. **Manually fill in the callback URL**: If the browser has completed authorization but the automatic callback cannot get through, you can paste the final callback address back into the admin page manually
-
-### 3. Understand the boundary between this and ordinary site integration {#_3-了解它和普通站点接入的边界}
-
-OAuth connections are better suited for "native provider account authorization", not for:
-
-- Panel site username/password login
-- New API / One API backend management
-- Ordinary API Key hosting for CPA / OpenAI-compatible
 
 ---
 
@@ -132,27 +95,13 @@ After success, you will usually see two results:
 | Ordinary site + API Key | Site Management / API Key Management | Only concerned with proxy calls and model lists | OpenAI-compatible, Claude-compatible, CPA |
 | OAuth connection | OAuth Management | Requires official provider authorization, refresh, and rebinding | Codex, Claude, Gemini CLI, Antigravity |
 
-Simple rule:
-
-- If what you have is a **site backend address**, see [Upstream Integration](/upstream-integration) first
-- If what you have is **provider login authorization**, see this page first
+For panel and compatible API setup, see [Upstream integration](/upstream-integration).
 
 ---
 
 ## What is the purpose of automatically generated sites? {#自动生成的站点有什么用}
 
-After OAuth succeeds, Metapi ensures that a site exists for the corresponding provider. This is done so that OAuth connections can also integrate with the existing:
-
-- Site list
-- Routing channels
-- Account ownership
-- Proxy and rebinding logic
-
-However, these sites are still different from ordinary panel sites:
-
-- They are generally not meant for manual login
-- Do not think of it as "another panel site I can check in to"
-- More precisely, it is the host site for the OAuth account in Metapi
+After authorization, Metapi creates or reuses a host site for the provider. The site associates the account with routes and proxy channels and supports refresh and reauthorization. Its record appears in Site Management. You do not need to create the site manually, sign in to a panel, or check in.
 
 ---
 
@@ -203,16 +152,6 @@ Prefer:
 
 1. The global `SYSTEM_PROXY_URL`
 2. A one-time proxy specified when starting or rebinding OAuth
-
-### Why do I still see a site row in Site Management after OAuth succeeds? {#oauth-成功后为什么还会在站点管理看到一行站点}
-
-This is expected behavior. Metapi needs an explicit site record to represent:
-
-- The platform the account belongs to
-- Routing and channel assignment
-- Subsequent rebind / refresh logic
-
-It does not mean that you have added another regular dashboard site.
 
 ---
 

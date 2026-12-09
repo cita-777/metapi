@@ -384,7 +384,7 @@ export default function ImportExport() {
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
+    const file = e.dataTransfer.files[0];
     if (file) readFile(file);
   };
 

@@ -1,6 +1,6 @@
 import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import { formInputStyle } from '../components/formStyles.js';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type RuntimeSettingsPayload } from '../api.js';
 import { useToast } from '../components/Toast.js';
 import { tr } from '../i18n.js';
@@ -122,7 +122,7 @@ export default function NotificationSettings() {
                 smtpUser: runtime.smtpUser,
                 smtpFrom: runtime.smtpFrom,
                 smtpTo: runtime.smtpTo,
-                notifyCooldownSec: Math.max(0, Math.trunc(Number(runtime.notifyCooldownSec) || 0)),
+                notifyCooldownSec: runtime.notifyCooldownSec,
             };
             if (serverChanKey.trim()) payload.serverChanKey = serverChanKey.trim();
             if (telegramBotToken.trim()) payload.telegramBotToken = telegramBotToken.trim();

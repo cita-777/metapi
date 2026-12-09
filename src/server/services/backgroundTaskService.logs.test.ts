@@ -1,14 +1,27 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import {
-  __resetBackgroundTasksForTests,
-  appendBackgroundTaskLog,
-  getBackgroundTask,
-  startBackgroundTask,
-  subscribeToBackgroundTaskLogs,
-} from './backgroundTaskService.js';
+type BackgroundTaskModule = typeof import('./backgroundTaskService.js');
 
 describe('background task log streaming', () => {
+  let __resetBackgroundTasksForTests: BackgroundTaskModule['__resetBackgroundTasksForTests'];
+  let appendBackgroundTaskLog: BackgroundTaskModule['appendBackgroundTaskLog'];
+  let getBackgroundTask: BackgroundTaskModule['getBackgroundTask'];
+  let startBackgroundTask: BackgroundTaskModule['startBackgroundTask'];
+  let subscribeToBackgroundTaskLogs: BackgroundTaskModule['subscribeToBackgroundTaskLogs'];
+
+  // 任务事件写入 events 表；先迁移临时库，再加载会打开连接的服务模块。
+  beforeAll(async () => {
+    await migrateTestDb();
+    ({
+      __resetBackgroundTasksForTests,
+      appendBackgroundTaskLog,
+      getBackgroundTask,
+      startBackgroundTask,
+      subscribeToBackgroundTaskLogs,
+    } = await import('./backgroundTaskService.js'));
+  });
+
   afterEach(() => {
     __resetBackgroundTasksForTests();
   });

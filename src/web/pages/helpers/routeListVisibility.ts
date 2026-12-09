@@ -12,17 +12,13 @@ export type RouteListVisibilityItem = {
   isVirtual?: boolean;
 };
 
-function normalizeRouteMode(routeMode: string | null | undefined): 'pattern' | 'explicit_group' {
-  return normalizeTokenRouteMode(routeMode);
-}
-
-function isExplicitGroupRoute(route: Pick<RouteListVisibilityItem, 'routeMode'>): boolean {
-  return normalizeRouteMode(route.routeMode) === 'explicit_group';
+export function isExplicitGroupRoute(route: Pick<RouteListVisibilityItem, 'routeMode'>): boolean {
+  return normalizeTokenRouteMode(route.routeMode) === 'explicit_group';
 }
 
 function hasCustomDisplayName(route: Pick<RouteListVisibilityItem, 'modelPattern' | 'displayName'>): boolean {
   const displayName = (route.displayName || '').trim();
-  const modelPattern = (route.modelPattern || '').trim();
+  const modelPattern = route.modelPattern.trim();
   return !!displayName && displayName !== modelPattern;
 }
 
@@ -38,7 +34,7 @@ export function buildVisibleRouteList<T extends RouteListVisibilityItem>(
         && isExactModelPattern(route.modelPattern)
         && !!(route.displayName || '').trim()
       ))
-      .map((route) => (route.modelPattern || '').trim().toLowerCase())
+      .map((route) => route.modelPattern.trim().toLowerCase())
       .filter(Boolean),
   );
   const coveringGroups = routes.filter((route) => (
@@ -57,7 +53,7 @@ export function buildVisibleRouteList<T extends RouteListVisibilityItem>(
     if (!route.enabled && route.kind !== 'zero_channel' && route.readOnly !== true && route.isVirtual !== true) return true;
     if (hasCustomDisplayName(route)) return true;
 
-    const exactModel = (route.modelPattern || '').trim();
+    const exactModel = route.modelPattern.trim();
     if (!exactModel) return true;
 
     return !coveringGroups.some((groupRoute) => {

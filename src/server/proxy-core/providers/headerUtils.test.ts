@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 describe('provider header utils', () => {
   it('coerces header values and performs case-insensitive lookups', async () => {
-    const { headerValueToString, getInputHeader } = await import('./headerUtils.js');
+    const { headerValueToString, getInputHeader } = await import('../../shared/headers.js');
 
     expect(headerValueToString('  value  ')).toBe('value');
     expect(headerValueToString(['', '  first  ', 'second'])).toBe('first');

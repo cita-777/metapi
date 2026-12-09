@@ -14,18 +14,13 @@
 
 Key 只通过运行时环境传入 API 请求，不写入代码、翻译结果、PR 或日志。地址和模型使用仓库变量，便于单独调整。未配置完整时，工作流明确跳过翻译并在运行摘要中说明缺少配置。
 
-## 测试与首次翻译
+## 触发翻译
 
-需要在 PR 合并前运行时，由维护者给同仓库 PR 添加 `translate-docs` 标签。工作流使用该 PR 的分支翻译，生成 `chore/docs-translations-pr-<编号>` 分支，并向原 PR 分支创建译文 PR。移除再添加标签可重新运行；外部 fork 的 PR 不使用仓库翻译密钥。
+- **主线更新**：中文文档或官网文案合入 `main` 后，工作流按内容哈希翻译有变化的文件。
+- **合并前审阅**：给同仓库 PR 添加 `translate-docs` 标签，译文 PR 会以该 PR 的分支为目标。外部 fork 无法使用翻译密钥。
+- **手动运行**：在 **Actions → Translate Documentation → Run workflow** 选择 `main`。`changed` 处理变化，`missing` 补齐缺失译文，`probe_only` 仅测试 API。
 
-工作流合并到默认分支后，在 **Actions → Translate Documentation → Run workflow** 中选择 `main` 操作。其他分支使用 PR 标签触发，避免覆盖主线的译文分支：
-
-1. 先勾选 `probe_only`，测试两条短文案的 JSON 翻译，不修改文件。
-2. 测试成功后取消勾选，选择 `missing` 补齐尚无英文版的文档。
-3. 后续中文文档或官网文案合入 `main` 时，`changed` 模式按内容哈希处理变化。
-4. 生成内容通过结构校验与官网构建后，机器人创建或更新 `chore/docs-translations` 分支上的翻译 PR，审阅后再合并。
-
-GitHub 需要允许 Actions 创建 PR；对应开关位于 **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests**。流程只创建 PR，不执行自动合并。
+在仓库 Actions 设置中允许创建 PR。译文通过校验和构建后由工作流提交 PR，维护者审阅后合并。
 
 `all` 会重新检查全部源文档，但仍保护手工修改的译文。文档按段落分批翻译，最多同时请求两个分段；代码块、行内代码（包括中文示例）、HTML 块和 frontmatter 使用占位标记保留原文，失败的分段最多重试一次。同段中的行内代码与链接可按英文语序换序，内容与数量必须一致。标题、列表步骤、段落与表格结构必须保持，新增 HTML 属性或提示块标题中的 HTML 会被拒绝；可翻译正文不能遗留中文；受保护的代码、HTML 块和 frontmatter 保留原文，可能包含中文。模型返回截断、不完整或改变这些内容时，脚本失败，工作流不会发布生成 PR。
 
@@ -35,11 +30,11 @@ GitHub 需要允许 Actions 创建 PR；对应开关位于 **Settings → Action
 
 ## 合并与发布
 
-译文 PR 的目标若是官网功能分支，必须先把译文 PR 合入该分支，再把官网功能分支合入 `main`。如果官网功能分支已经合入 `main`，需要补一个以 `main` 为目标的 PR，将译文及对应的哈希清单合入主线；仅把译文合入旧功能分支不会更新线上官网。
-
-发布前核对 `docs/en/` 与当前中文源文档是否同步，完成结构校验和 `npm run docs:build` 后，确认 `main` 上的 Docs Pages 工作流部署成功。GitHub Pages 官网与 `cita1` 上的 Metapi 管理端分别发布：官网部署不会更新管理端，管理端升级也不会发布官网文档。
+发布前核对 `docs/en/` 与中文源文档，运行结构校验和 `npm run docs:build`，并确认 `main` 上的 Docs Pages 工作流部署成功。GitHub Pages 官网与 Metapi 管理端独立发布。
 
 ## 本地维护
+
+本地预览期间修改中文源文档后，重新运行 `npm run docs:prepare` 刷新中文页面。
 
 本地命令读取同名环境变量。不要把密钥保存到仓库文件或 shell 历史中。
 
@@ -62,6 +57,6 @@ npm run docs:translate -- --record-existing --file docs/.vitepress/theme/locales
 
 官网文案位于 `docs/.vitepress/theme/locales/zh-CN.json` 与 `en.json`，键必须一致；界面错误和无障碍标签也由语言资源提供。JSON 翻译只提交变化的键。`translation-state.json` 保存源文与译文的哈希，检测到手工修改时默认保留；明确需要替换时可使用 `--force`。
 
-中文标题变化后运行 `node scripts/brand/generate-heading-fonts.mjs`，更新本地字体子集。该脚本从语言资源读取标题字符，不解析或剥离 HTML。验证两种语言的桌面与手机布局、搜索、语言切换和文档链接后再提交。
+修改中文首页或架构图的标题文案后，运行 `node scripts/brand/generate-heading-fonts.mjs` 更新本地字体子集。提交前检查两种语言的桌面与手机布局、搜索、语言切换和文档链接。
 
 自动化方式参考 [All API Hub 的翻译工作流](https://github.com/qixing-jk/all-api-hub/blob/main/.github/workflows/translate-docs.yml)，实现保持 Metapi 自身的 VitePress 和 Node.js 工具链。

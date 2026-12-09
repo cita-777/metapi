@@ -1,11 +1,9 @@
+import { asTrimmedString, isNonNullObject, parseJsonOrValue } from '../../../shared/values.js';
+import { asFiniteNumber, truncatePositiveNumberOrNull } from '../../../shared/numbers.js';
 import { normalizeInputFileBlock, toAnthropicDocumentBlock } from '../../shared/inputFile.js';
 import {
   decodeAnthropicReasoningSignature,
 } from '../../shared/reasoningTransport.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
 
 const VALID_ANTHROPIC_TOOL_CHOICE_TYPES = new Set(['auto', 'none', 'any', 'tool']);
 const VALID_ANTHROPIC_THINKING_TYPES = new Set(['enabled', 'disabled', 'adaptive']);
@@ -18,48 +16,8 @@ const ANTHROPIC_WEB_SEARCH_TOOL_TYPES = new Set([
   'google_search',
 ]);
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function safeJsonStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return '';
-  }
-}
-
-function cloneJsonValue<T>(value: T): T | undefined {
-  try {
-    return JSON.parse(JSON.stringify(value)) as T;
-  } catch {
-    return undefined;
-  }
-}
-
-function parseJsonString(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return {};
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return { value: raw };
-  }
-}
-
-function toPositiveInteger(value: unknown): number | null {
-  const numberValue = toFiniteNumber(value);
-  if (numberValue === null || numberValue <= 0) return null;
-  return Math.trunc(numberValue);
-}
-
 function sanitizeCacheControl(value: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!isNonNullObject(value)) return undefined;
   const type = asTrimmedString(value.type).toLowerCase();
   if (type !== 'ephemeral') return undefined;
   return { type };
@@ -69,7 +27,7 @@ function sanitizeAnthropicOutputConfig(
   value: unknown,
   options: { allowEffort?: boolean } = {},
 ): { value?: Record<string, unknown>; error?: string } {
-  if (!isRecord(value)) return {};
+  if (!isNonNullObject(value)) return {};
   const allowEffort = options.allowEffort === true;
 
   const next: Record<string, unknown> = {};
@@ -112,7 +70,7 @@ function sanitizeAnthropicToolChoiceValue(
     return { value: { type: normalized } };
   }
 
-  if (!isRecord(value)) {
+  if (!isNonNullObject(value)) {
     return { error: 'tool_choice must be an object or string' };
   }
 
@@ -123,7 +81,7 @@ function sanitizeAnthropicToolChoiceValue(
 
   const next: Record<string, unknown> = { ...value, type };
   if (type === 'tool') {
-    const name = asTrimmedString(value.name ?? (isRecord(value.tool) ? value.tool.name : undefined));
+    const name = asTrimmedString(value.name ?? (isNonNullObject(value.tool) ? value.tool.name : undefined));
     if (!name) {
       return { error: 'tool_choice.name is required when type is tool' };
     }
@@ -140,7 +98,7 @@ function sanitizeAnthropicToolChoiceValue(
 function sanitizeAnthropicThinkingConfig(
   value: unknown,
 ): { value?: Record<string, unknown>; error?: string } {
-  if (!isRecord(value)) return {};
+  if (!isNonNullObject(value)) return {};
 
   const type = asTrimmedString(value.type).toLowerCase();
   if (!type) return {};
@@ -149,7 +107,7 @@ function sanitizeAnthropicThinkingConfig(
   }
 
   if (type === 'enabled') {
-    const budgetTokens = toPositiveInteger(value.budget_tokens ?? value.budgetTokens);
+    const budgetTokens = truncatePositiveNumberOrNull(value.budget_tokens ?? value.budgetTokens);
     if (!budgetTokens) {
       return { error: 'budget_tokens is required and must be positive when thinking.type is enabled' };
     }
@@ -162,7 +120,7 @@ function sanitizeAnthropicThinkingConfig(
   }
 
   if (type === 'adaptive') {
-    const budgetTokens = toPositiveInteger(value.budget_tokens ?? value.budgetTokens);
+    const budgetTokens = truncatePositiveNumberOrNull(value.budget_tokens ?? value.budgetTokens);
     if (budgetTokens) {
       return {
         value: {
@@ -176,46 +134,28 @@ function sanitizeAnthropicThinkingConfig(
   return { value: { type } };
 }
 
-function normalizeOpenAiToolArguments(raw: unknown): string {
-  if (typeof raw === 'string') return raw;
-  if (raw === undefined || raw === null) return '';
-  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
-  if (Array.isArray(raw) || isRecord(raw)) {
-    return safeJsonStringify(raw);
-  }
-  return '';
-}
-
 function isAnthropicWebSearchTool(value: Record<string, unknown>): boolean {
   const type = asTrimmedString(value.type).toLowerCase();
   const name = asTrimmedString(value.name).toLowerCase();
   return ANTHROPIC_WEB_SEARCH_TOOL_TYPES.has(type) || name === 'web_search' || name === 'google_search';
 }
 
-function convertAnthropicWebSearchToolToOpenAi(value: Record<string, unknown>): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...value };
-  const type = asTrimmedString(value.type).toLowerCase();
-  next.type = type === 'google_search' ? 'web_search' : 'web_search';
-  next.name = 'web_search';
-  return next;
-}
-
 export function normalizeAnthropicToolInput(raw: unknown): unknown {
   if (raw === undefined || raw === null) return {};
-  if (isRecord(raw) || Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') return parseJsonString(raw);
+  if (isNonNullObject(raw)) return raw;
+  if (typeof raw === 'string') return parseJsonOrValue(raw);
   if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
   return {};
 }
 
 function normalizeTextCandidate(value: unknown): string {
   if (typeof value === 'string') return value;
-  if (!isRecord(value)) return '';
+  if (!isNonNullObject(value)) return '';
   return asTrimmedString(value.text ?? value.content ?? value.output_text);
 }
 
 function ensureAnthropicToolChoiceRecord(value: unknown): Record<string, unknown> | undefined {
-  if (isRecord(value)) return value;
+  if (isNonNullObject(value)) return value;
   if (typeof value === 'string') {
     const normalized = value.trim().toLowerCase();
     if (!normalized) return undefined;
@@ -246,7 +186,7 @@ function normalizeToolMessageContent(raw: unknown): string | Array<Record<string
     const structuredBlocks = raw
       .map((item) => {
         if (typeof item === 'string') return toAnthropicTextBlock(item);
-        if (!isRecord(item)) return null;
+        if (!isNonNullObject(item)) return null;
         const type = asTrimmedString(item.type).toLowerCase();
         if (type === 'tool_reference') return sanitizeToolReferenceBlock(item);
         if (type === 'text' || type === 'input_text' || type === 'output_text') {
@@ -267,15 +207,15 @@ function normalizeToolMessageContent(raw: unknown): string | Array<Record<string
     const textParts = raw
       .map((item) => {
         if (typeof item === 'string') return item;
-        if (!isRecord(item)) return '';
+        if (!isNonNullObject(item)) return '';
         return normalizeTextCandidate(item);
       })
       .filter((item) => item.length > 0);
     if (textParts.length > 0) return textParts.join('\n');
-    return safeJsonStringify(raw);
+    return JSON.stringify(raw);
   }
 
-  if (isRecord(raw)) {
+  if (isNonNullObject(raw)) {
     const type = asTrimmedString(raw.type).toLowerCase();
     if (type === 'image_url' || type === 'input_image') {
       const imageBlock = toAnthropicImageBlock(raw);
@@ -288,7 +228,7 @@ function normalizeToolMessageContent(raw: unknown): string | Array<Record<string
       return documentBlock ? [documentBlock] : '';
     }
     const text = normalizeTextCandidate(raw);
-    return text || safeJsonStringify(raw);
+    return text || JSON.stringify(raw);
   }
 
   return '';
@@ -321,7 +261,7 @@ function toAnthropicImageBlock(item: Record<string, unknown>): Record<string, un
     };
   }
 
-  if (isRecord(rawImageUrl)) {
+  if (isNonNullObject(rawImageUrl)) {
     const nestedUrl = asTrimmedString(rawImageUrl.url ?? rawImageUrl.image_url);
     if (!nestedUrl) return null;
     const parsed = maybeParseDataUrlImage(nestedUrl);
@@ -451,7 +391,7 @@ function sanitizeAnthropicMessage(message: Record<string, unknown>): Record<stri
   if (Array.isArray(rawContent)) {
     const content = rawContent
       .map((item) => {
-        if (isRecord(item)) return sanitizeAnthropicContentBlock(item);
+        if (isNonNullObject(item)) return sanitizeAnthropicContentBlock(item);
         if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
           return sanitizeAnthropicContentBlock(toAnthropicTextBlock(String(item)) ?? {});
         }
@@ -467,7 +407,7 @@ function sanitizeAnthropicMessage(message: Record<string, unknown>): Record<stri
     return null;
   }
 
-  if (isRecord(rawContent)) {
+  if (isNonNullObject(rawContent)) {
     const block = sanitizeAnthropicContentBlock(rawContent);
     if (!block) return null;
     next.content = [block];
@@ -493,7 +433,7 @@ function isCacheableAnthropicMessageBlock(item: Record<string, unknown>): boolea
 function clearAnthropicCacheControls(body: Record<string, unknown>) {
   if (Array.isArray(body.tools)) {
     body.tools = body.tools.map((tool) => {
-      if (!isRecord(tool)) return tool;
+      if (!isNonNullObject(tool)) return tool;
       const next = { ...tool };
       delete next.cache_control;
       return next;
@@ -502,7 +442,7 @@ function clearAnthropicCacheControls(body: Record<string, unknown>) {
 
   if (Array.isArray(body.system)) {
     body.system = body.system.map((entry) => {
-      if (!isRecord(entry)) return entry;
+      if (!isNonNullObject(entry)) return entry;
       const next = { ...entry };
       delete next.cache_control;
       return next;
@@ -511,11 +451,11 @@ function clearAnthropicCacheControls(body: Record<string, unknown>) {
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   body.messages = rawMessages.map((message) => {
-    if (!isRecord(message)) return message;
+    if (!isNonNullObject(message)) return message;
     const next = { ...message };
     if (Array.isArray(next.content)) {
       next.content = next.content.map((item) => {
-        if (!isRecord(item)) return item;
+        if (!isNonNullObject(item)) return item;
         const block = { ...item };
         delete block.cache_control;
         return block;
@@ -528,7 +468,7 @@ function clearAnthropicCacheControls(body: Record<string, unknown>) {
 function normalizeAnthropicMessageContents(body: Record<string, unknown>) {
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   body.messages = rawMessages.map((message) => {
-    if (!isRecord(message) || Array.isArray(message.content)) return message;
+    if (!isNonNullObject(message) || Array.isArray(message.content)) return message;
     if (typeof message.content !== 'string' || message.content.length === 0) return message;
     return {
       ...message,
@@ -559,7 +499,7 @@ function ensureStructuralAnthropicCacheControls(body: Record<string, unknown>): 
   if (Array.isArray(body.tools) && body.tools.length > 0) {
     const lastIndex = body.tools.length - 1;
     const lastTool = body.tools[lastIndex];
-    if (isRecord(lastTool)) {
+    if (isNonNullObject(lastTool)) {
       body.tools[lastIndex] = {
         ...lastTool,
         cache_control: { type: 'ephemeral' },
@@ -571,7 +511,7 @@ function ensureStructuralAnthropicCacheControls(body: Record<string, unknown>): 
   if (Array.isArray(body.system) && body.system.length > 0) {
     const lastIndex = body.system.length - 1;
     const lastPrompt = body.system[lastIndex];
-    if (isRecord(lastPrompt)) {
+    if (isNonNullObject(lastPrompt)) {
       body.system[lastIndex] = {
         ...lastPrompt,
         cache_control: { type: 'ephemeral' },
@@ -593,21 +533,21 @@ function collectAnthropicCacheableMessageRefs(body: Record<string, unknown>): An
   const messages = Array.isArray(body.messages) ? body.messages : [];
 
   messages.forEach((message, messageIndex) => {
-    if (!isRecord(message) || !Array.isArray(message.content)) return;
+    if (!isNonNullObject(message) || !Array.isArray(message.content)) return;
     message.content.forEach((item, contentIndex) => {
-      if (!isRecord(item) || !isCacheableAnthropicMessageBlock(item)) return;
+      if (!isNonNullObject(item) || !isCacheableAnthropicMessageBlock(item)) return;
       refs.push({
         get value() {
           const currentMessages = Array.isArray(body.messages) ? body.messages : [];
           const currentMessage = currentMessages[messageIndex];
-          if (!isRecord(currentMessage) || !Array.isArray(currentMessage.content)) return item;
+          if (!isNonNullObject(currentMessage) || !Array.isArray(currentMessage.content)) return item;
           const currentItem = currentMessage.content[contentIndex];
-          return isRecord(currentItem) ? currentItem : item;
+          return isNonNullObject(currentItem) ? currentItem : item;
         },
         set value(next: Record<string, unknown>) {
           const currentMessages = Array.isArray(body.messages) ? [...body.messages] : [];
           const currentMessage = currentMessages[messageIndex];
-          if (!isRecord(currentMessage) || !Array.isArray(currentMessage.content)) return;
+          if (!isNonNullObject(currentMessage) || !Array.isArray(currentMessage.content)) return;
           const nextContent = [...currentMessage.content];
           nextContent[contentIndex] = next;
           currentMessages[messageIndex] = {
@@ -633,11 +573,11 @@ function addEphemeralCacheControl(item: Record<string, unknown>): Record<string,
 function sanitizeUnsupportedAnthropicCacheControls(body: Record<string, unknown>) {
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   body.messages = rawMessages.map((message) => {
-    if (!isRecord(message) || !Array.isArray(message.content)) return message;
+    if (!isNonNullObject(message) || !Array.isArray(message.content)) return message;
     return {
       ...message,
       content: message.content.map((item) => {
-        if (!isRecord(item)) return item;
+        if (!isNonNullObject(item)) return item;
         if (isCacheableAnthropicMessageBlock(item)) return item;
         const next = { ...item };
         delete next.cache_control;
@@ -707,7 +647,7 @@ function convertOpenAiContentToAnthropicBlocks(content: unknown): Array<Record<s
   }
 
   if (!Array.isArray(content)) {
-    if (isRecord(content)) {
+    if (isNonNullObject(content)) {
       const single = sanitizeAnthropicContentBlock(content);
       return single ? [single] : [];
     }
@@ -717,7 +657,7 @@ function convertOpenAiContentToAnthropicBlocks(content: unknown): Array<Record<s
   return content
     .map((item) => {
       if (typeof item === 'string') return toAnthropicTextBlock(item);
-      if (!isRecord(item)) return null;
+      if (!isNonNullObject(item)) return null;
       return sanitizeAnthropicContentBlock(item);
     })
     .filter((item): item is Record<string, unknown> => !!item);
@@ -729,8 +669,8 @@ export function sanitizeAnthropicMessagesBody(
 ): Record<string, unknown> {
   const sanitized: Record<string, unknown> = { ...body };
   const autoOptimizeCacheControls = options.autoOptimizeCacheControls !== false;
-  const hasTemperature = toFiniteNumber(sanitized.temperature) !== null;
-  const hasTopP = toFiniteNumber(sanitized.top_p) !== null;
+  const hasTemperature = asFiniteNumber(sanitized.temperature, null) !== null;
+  const hasTopP = asFiniteNumber(sanitized.top_p, null) !== null;
   if (hasTemperature && hasTopP) {
     delete sanitized.top_p;
   }
@@ -742,7 +682,7 @@ export function sanitizeAnthropicMessagesBody(
     delete sanitized.thinking;
   }
 
-  const allowOutputConfigEffort = isRecord(sanitized.thinking)
+  const allowOutputConfigEffort = isNonNullObject(sanitized.thinking)
     && asTrimmedString(sanitized.thinking.type).toLowerCase() === 'adaptive';
   const outputConfigResult = sanitizeAnthropicOutputConfig(
     sanitized.output_config ?? sanitized.outputConfig,
@@ -766,7 +706,7 @@ export function sanitizeAnthropicMessagesBody(
   const rawMessages = Array.isArray(sanitized.messages) ? sanitized.messages : [];
   if (rawMessages.length > 0) {
     sanitized.messages = rawMessages.map((message) => {
-      if (!isRecord(message)) return null;
+      if (!isNonNullObject(message)) return null;
       return sanitizeAnthropicMessage(message);
     }).filter((message): message is Record<string, unknown> => message !== null);
   }
@@ -783,13 +723,13 @@ export function sanitizeAnthropicMessagesBody(
 function resolveOpenAiReasoningSettings(
   openaiBody: Record<string, unknown>,
 ): { thinking?: Record<string, unknown>; outputConfig?: Record<string, unknown> } {
-  const explicitReasoning = isRecord(openaiBody.reasoning) ? openaiBody.reasoning : null;
+  const explicitReasoning = isNonNullObject(openaiBody.reasoning) ? openaiBody.reasoning : null;
   const reasoningEffort = asTrimmedString(
     openaiBody.reasoning_effort
     ?? explicitReasoning?.effort
     ?? explicitReasoning?.reasoning_effort,
   ).toLowerCase();
-  const reasoningBudget = toPositiveInteger(
+  const reasoningBudget = truncatePositiveNumberOrNull(
     openaiBody.reasoning_budget
     ?? explicitReasoning?.budget_tokens
     ?? explicitReasoning?.max_tokens,
@@ -818,7 +758,7 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
 
   const converted = rawTools
     .map((item) => {
-      if (!isRecord(item)) return null;
+      if (!isNonNullObject(item)) return null;
 
       const type = asTrimmedString(item.type).toLowerCase();
       if (isAnthropicWebSearchTool(item)) {
@@ -829,7 +769,7 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
         };
       }
 
-      if (type === 'function' && isRecord(item.function)) {
+      if (type === 'function' && isNonNullObject(item.function)) {
         const fn = item.function;
         const name = asTrimmedString(fn.name);
         if (!name) return null;
@@ -853,16 +793,6 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
   return converted.length > 0 ? converted : rawTools;
 }
 
-export function convertAnthropicToolsToOpenAi(rawTools: unknown): unknown {
-  if (!Array.isArray(rawTools)) return rawTools;
-
-  return rawTools.map((item) => {
-    if (!isRecord(item)) return item;
-    if (isAnthropicWebSearchTool(item)) return convertAnthropicWebSearchToolToOpenAi(item);
-    return item;
-  });
-}
-
 export function convertOpenAiToolChoiceToAnthropic(rawToolChoice: unknown): unknown {
   if (rawToolChoice === undefined) return undefined;
 
@@ -876,9 +806,9 @@ export function convertOpenAiToolChoiceToAnthropic(rawToolChoice: unknown): unkn
     else mappedValue = rawToolChoice;
   }
 
-  if (isRecord(rawToolChoice)) {
+  if (isNonNullObject(rawToolChoice)) {
     const type = asTrimmedString(rawToolChoice.type).toLowerCase();
-    if (type === 'function' && isRecord(rawToolChoice.function)) {
+    if (type === 'function' && isNonNullObject(rawToolChoice.function)) {
       const name = asTrimmedString(rawToolChoice.function.name);
       mappedValue = name ? { type: 'tool', name } : undefined;
     } else {
@@ -921,8 +851,8 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
     const rawToolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
     for (let index = 0; index < rawToolCalls.length; index += 1) {
       const toolCall = rawToolCalls[index];
-      if (!isRecord(toolCall)) continue;
-      const functionPart = isRecord(toolCall.function) ? toolCall.function : {};
+      if (!isNonNullObject(toolCall)) continue;
+      const functionPart = isNonNullObject(toolCall.function) ? toolCall.function : {};
       const id = asTrimmedString(toolCall.id) || `toolu_${Date.now()}_${index}`;
       const name = (
         asTrimmedString(functionPart.name)
@@ -954,7 +884,7 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
 
   for (let messageIndex = 0; messageIndex < rawMessages.length; messageIndex += 1) {
     const item = rawMessages[messageIndex];
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     const role = asTrimmedString(item.role).toLowerCase() || 'user';
 
     if (role === 'system' || role === 'developer') {
@@ -973,7 +903,7 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
       let cursor = messageIndex;
       while (cursor < rawMessages.length) {
         const toolCandidate = rawMessages[cursor];
-        if (!isRecord(toolCandidate)) break;
+        if (!isNonNullObject(toolCandidate)) break;
         const toolRole = asTrimmedString(toolCandidate.role).toLowerCase();
         if (toolRole !== 'tool') break;
 
@@ -997,7 +927,7 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
 
       if (toolResultBlocks.length > 0 && cursor < rawMessages.length) {
         const nextItem = rawMessages[cursor];
-        if (isRecord(nextItem) && asTrimmedString(nextItem.role).toLowerCase() === 'user') {
+        if (isNonNullObject(nextItem) && asTrimmedString(nextItem.role).toLowerCase() === 'user') {
           const userBlocks = convertOpenAiContentToAnthropicBlocks(nextItem.content);
           toolResultBlocks.push(...userBlocks);
           cursor += 1;
@@ -1041,13 +971,13 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
     model: modelName,
     stream,
     messages,
-    max_tokens: toFiniteNumber(openaiBody.max_tokens) ?? 4096,
+    max_tokens: asFiniteNumber(openaiBody.max_tokens, null) ?? 4096,
   };
 
   const openAiMetadata = openaiBody.metadata;
-  if (isRecord(openAiMetadata)) {
-    const clonedMetadata = cloneJsonValue(openAiMetadata);
-    if (isRecord(clonedMetadata) && 'user_id' in clonedMetadata) {
+  if (isNonNullObject(openAiMetadata)) {
+    const clonedMetadata: unknown = JSON.parse(JSON.stringify(openAiMetadata));
+    if (isNonNullObject(clonedMetadata) && 'user_id' in clonedMetadata) {
       body.metadata = clonedMetadata;
     }
   }
@@ -1056,10 +986,10 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
     body.system = systemContents.join('\n\n');
   }
 
-  const temperature = toFiniteNumber(openaiBody.temperature);
+  const temperature = asFiniteNumber(openaiBody.temperature, null);
   if (temperature !== null) body.temperature = temperature;
 
-  const topP = toFiniteNumber(openaiBody.top_p);
+  const topP = asFiniteNumber(openaiBody.top_p, null);
   if (topP !== null) body.top_p = topP;
 
   if (Array.isArray(openaiBody.stop) && openaiBody.stop.length > 0) {

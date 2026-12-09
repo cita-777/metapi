@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
+import MobileBatchBar from '../components/MobileBatchBar.js';
 import DownstreamKeys from './DownstreamKeys.js';
 
 const { apiMock } = vi.hoisted(() => ({
@@ -111,27 +113,12 @@ function buildRawItem(id: number, overrides?: Partial<any>) {
   };
 }
 
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
 function findButtonByText(root: ReactTestInstance, text: string): ReactTestInstance {
   return root.find((node) => (
     node.type === 'button'
     && typeof node.props.onClick === 'function'
     && collectText(node) === text
   ));
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
 }
 
 describe('DownstreamKeys mobile layout', () => {
@@ -179,7 +166,10 @@ describe('DownstreamKeys mobile layout', () => {
     delete (globalThis as any).document;
   });
 
-  it('renders mobile cards and supports select-all-visible batch actions', async () => {
+  it.each([
+    { label: '启用', action: 'enable' },
+    { label: '禁用', action: 'disable' },
+  ])('applies $action to all visible mobile cards', async ({ label, action }) => {
     let root!: WebTestRenderer;
 
     try {
@@ -192,7 +182,7 @@ describe('DownstreamKeys mobile layout', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(collectText(root!.root)).toContain('筛选');
       expect(collectText(root!.root)).toContain('全选可见');
@@ -204,17 +194,20 @@ describe('DownstreamKeys mobile layout', () => {
       await act(async () => {
         selectAllButton.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
-      const batchEnableButton = findButtonByText(root!.root, '启用');
+      const batchBar = root.root.findByType(MobileBatchBar);
+      expect(collectText(batchBar)).toContain('已选 2 个密钥');
+      expect(collectText(selectAllButton)).toBe('取消全选');
+      const actionButton = findButtonByText(batchBar, label);
       await act(async () => {
-        batchEnableButton.props.onClick();
+        actionButton.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.batchDownstreamApiKeys).toHaveBeenCalledWith({
         ids: [1, 2],
-        action: 'enable',
+        action,
       });
     } finally {
       root?.unmount();

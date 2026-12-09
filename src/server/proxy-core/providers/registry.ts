@@ -12,6 +12,6 @@ const providerProfilesByPlatform: Record<string, ProviderProfile> = {
 };
 
 export function resolveProviderProfile(sitePlatform?: string | null): ProviderProfile | null {
-  const normalized = typeof sitePlatform === 'string' ? sitePlatform.trim().toLowerCase() : '';
+  const normalized = sitePlatform?.trim().toLowerCase() ?? '';
   return providerProfilesByPlatform[normalized] ?? null;
 }

@@ -2,7 +2,6 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { config } from '../config.js';
 import { databaseFloorPath, readDatabaseHighWaterAsync } from '../../../scripts/runtime/database-state.mjs';
 import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
 
@@ -28,7 +27,6 @@ describe('selected database startup contract', () => {
       await writeFile(join(release, 'release.json'), JSON.stringify({ version: '1.4.0', databaseCompatibility: previous }));
       await expect(prepareUpdateCenterDatabaseAttempt({ dialect: 'postgres', connectionString: 'postgres://fixture:rotated@localhost/override_test', dataDir }))
         .rejects.toThrow('DATABASE_INCOMPATIBLE');
-      expect(config.dbType).toBeDefined();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

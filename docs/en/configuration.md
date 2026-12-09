@@ -1,32 +1,16 @@
 # ⚙️ Configuration Guide {#⚙️-配置说明}
 
-This document explains Metapi's configuration entry points based on actual usage scenarios.
-
-For most users, day-to-day configuration should be done through the admin panel first; environment variables are mainly used for initial startup, deployment-level parameters, and advanced options that currently have no UI.
-
-[Back to Documentation Center](./README.md)
-
----
-
 ## Overview {#概述}
 
-Metapi currently has three main configuration entry points:
+Environment variables supply startup defaults and deployment parameters. Settings saved in the admin panel are stored in the active database and generally override those defaults. Changes to the database type, connection string, or SSL settings take effect after the backend restarts.
 
-1. **Admin panel "Settings"** — suited for day-to-day system settings and runtime adjustments
-2. **Admin panel "Notification Settings" and "Downstream Keys"** — suited for notification channels and project-level downstream Key management
-3. **Environment variables** — suited for initial startup, deployment-level parameters, and OAuth client overrides that currently have no UI
-
-The table below can help you decide quickly:
-
-| What you want to change | Where to go first | Notes |
-|----------|------------|------|
-| Day-to-day system settings | Admin panel "Settings" | Most runtime configuration is here, taking effect immediately after saving or after a restart as prompted |
-| Notification channels | Admin panel "Notification Settings" | Webhook / Bark / ServerChan / Telegram / SMTP all have UI |
-| Downstream project-level Keys | Admin panel "Downstream Keys" | No need to go back to cramming these into environment variables |
-| Initial startup token, port, data directory | `.env` / container environment variables | These are deployment-level initialization |
-| OAuth client ID / Secret | `.env` / container environment variables | Currently no UI |
-| Update runtime directory | `.env` / container environment variables | In-app upgrades require a persistent runtime volume |
-| A few advanced deployment-level parameters | `.env` / container environment variables | For example, log retention and certain fine-grained probe parameters |
+| What to change | Where to configure it |
+|----------|----------|
+| Admin token, global downstream token, schedules, system proxy, routing, batch probe toggle, IP allowlist, active database, and update center | System → Settings |
+| Notification channels and alert cooldown | System → Notification Settings |
+| Project-level downstream keys, quotas, and model permissions | Console → Downstream Keys |
+| Initial tokens, port, data directory, time zone, credential encryption key, and update runtime directory | `.env` or container environment variables |
+| OAuth client credentials, routing cache, log retention, probe intervals, and other advanced parameters | `.env` or container environment variables |
 
 ---
 
@@ -53,10 +37,6 @@ What can currently be configured directly here includes:
 | Database migration / runtime database | `DB_TYPE`, `DB_URL`, `DB_SSL` | Takes effect after the next backend restart following save |
 | Update center | Official Releases, local version, and upgrade strategy | Takes effect immediately after saving |
 | Session and security | `ADMIN_IP_ALLOWLIST` | Takes effect immediately after saving |
-
-> [!TIP]
-> `AUTH_TOKEN` and `PROXY_TOKEN` are not configurations that "can only be changed via environment variables."
-> Under normal circumstances, **provide a value on first startup, and afterwards you can change it in the UI**.
 
 ### 2. Admin panel "Notification Settings" {#_2-管理后台「通知设置」}
 
@@ -113,12 +93,6 @@ These capabilities can be handled directly on the page without depending on envi
 | `DATA_DIR` | Data directory (SQLite lands here by default) | `./data` |
 | `TZ` | Time zone | `Asia/Shanghai` |
 
-Notes:
-
-- `AUTH_TOKEN` is only required **before the first login**; after logging in, you can change it in "Settings."
-- `PROXY_TOKEN` likewise only suggests providing an initial value first; it can be changed later in "Settings."
-- `PORT`, `DATA_DIR`, `TZ` and the like are deployment-level parameters, and are better left in environment variables.
-
 ---
 
 ## Environment Variable Configuration {#环境变量配置}
@@ -157,7 +131,7 @@ Notes:
 
 ### 3. In-App Update Center {#_3-应用内更新中心}
 
-The Update Center keeps only three settings fields, all of which can be modified in **Settings → Update Center**:
+Configure these fields in **Settings → Update Center**:
 
 | Field | Description | Default value |
 |------|------|--------|
@@ -165,19 +139,7 @@ The Update Center keeps only three settings fields, all of which can be modified
 | `channel` | Update channel: `stable` stable release, `development` development builds and subsequent stable releases | `stable` |
 | `autoCheck` | Whether to periodically check and generate in-app reminders | `false` |
 
-Docker Compose requires additionally mounting the runtime directory and setting:
-
-```yaml
-environment:
-  UPDATE_CENTER_RUNTIME_DIR: /app/runtime
-  UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
-volumes:
-  - ./runtime:/app/runtime
-```
-
-When the runtime directory is not writable, is not marked as persistent, the platform is not Linux, or the architecture is not `amd64`/
-`arm64`, the Update Center remains read-only. The update source is fixed to the official GitHub Release;
-the UI does not accept arbitrary URLs.
+For supported platforms, runtime volume mounts, and permissions, see [Deployment → In-app upgrades](./deployment.md#应用内一键升级).
 
 ### 4. Advanced Deployment-Level Parameters That Currently Have No UI {#_4-当前没有-ui-的高级部署级参数}
 
@@ -203,53 +165,7 @@ Session stickiness applies to Session, OAuth, and API Key upstream connections a
 
 ---
 
-## Common Configuration and Entry Point Reference {#常见配置与入口对照}
-
-### Configurations That Usually Already Have a UI {#通常已经有-ui-的配置}
-
-- Admin token
-- Downstream access token
-- System proxy
-- Scheduled tasks
-- Routing policies
-- Batch health check switch
-- Security allowlist
-- Notification channels
-- Downstream keys
-- Database runtime configuration
-- Update Center main configuration
-
-### Configurations That Usually Still Require Environment Variables {#通常仍需看环境变量的配置}
-
-- Port
-- Data directory
-- Time zone
-- Account credential encryption key
-- OAuth client overrides
-- Update Center runtime volume (configured in Compose)
-- A few advanced deployment-level performance / cleanup parameters
-
----
-
-## Relationship Between the UI and Environment Variables {#ui-与环境变量的关系}
-
-The current configuration relationship in Metapi can be summarized as:
-
-1. **Environment variables handle startup defaults and deployment parameters**
-2. **The UI handles users' daily operations and runtime adjustments**
-3. **Values saved in the UI are persisted to the current runtime database**
-4. **Most UI settings override the original default values**
-
-There are mainly two types of exceptions:
-
-- **Pure deployment-level parameters**: for example, port and data directory
-- **Configurations that require a restart after saving**: for example, runtime database type / connection string / SSL
-
----
-
 ## Notification Channel Details {#通知渠道详细说明}
-
-Although I recommend going directly to the "Notification Settings" page, this quick-reference table is kept here for convenience when looking up fields.
 
 ### Webhook {#webhook}
 
@@ -314,12 +230,7 @@ Although I recommend going directly to the "Notification Settings" page, this qu
 
 ## Site announcements {#站点公告}
 
-A new "Site Announcements" page has been added to the admin panel to save and browse upstream announcement records that Metapi has synced locally.
-
-- When an upstream announcement is first discovered, it is written to in-app notifications and sent once through the existing notification channels.
-- Subsequent repeated syncs only update the local announcement record and do not resend the same announcement.
-- Currently supported upstream announcement sources include `new-api`, `done-hub`, and `sub2api`.
-- "Clear Announcements" only deletes announcement records saved locally by Metapi and does not modify upstream site data.
+For supported sources, sync notifications, and clearing announcements, see [Upstream integration → Site announcements](./upstream-integration.md#📰-站点公告).
 
 ## Update reminders {#更新提醒}
 

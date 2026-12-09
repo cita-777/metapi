@@ -1,3 +1,5 @@
+import { escapeHtml } from '../../shared/html.js';
+import { parseIntegerIdOrNull } from '../../shared/numbers.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
@@ -120,15 +122,6 @@ const limitOauthCallback = createRateLimitGuard({
   windowMs: 60_000,
 });
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
 function renderCallbackPage(message: string): string {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -141,13 +134,6 @@ function renderCallbackPage(message: string): string {
     ${escapeHtml(message)}
   </body>
 </html>`;
-}
-
-function parsePositiveInteger(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
-  if (typeof value !== 'string') return null;
-  const parsed = Number.parseInt(value.trim(), 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function parseOptionalProjectId(value: unknown): string | undefined | null {
@@ -185,7 +171,7 @@ export async function oauthRoutes(app: FastifyInstance) {
       const body = parsedBody.data;
       const rebindAccountId = body.accountId === undefined
         ? undefined
-        : parsePositiveInteger(body.accountId);
+        : parseIntegerIdOrNull(body.accountId);
       if (body.accountId !== undefined && rebindAccountId === null) {
         return reply.code(400).send({ message: 'invalid account id' });
       }
@@ -262,7 +248,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     '/api/oauth/connections',
     { preHandler: [limitOauthConnectionRead] },
     async (request, reply) => {
-      const limit = request.query.limit === undefined ? undefined : parsePositiveInteger(request.query.limit);
+      const limit = request.query.limit === undefined ? undefined : parseIntegerIdOrNull(request.query.limit);
       const offset = request.query.offset === undefined
         ? undefined
         : (() => {
@@ -292,7 +278,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         return reply.code(400).send({ message: parsedBody.error });
       }
 
-      const accountId = parsePositiveInteger(request.params.accountId);
+      const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
         return reply.code(400).send({ message: 'invalid account id' });
       }
@@ -330,7 +316,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         return reply.code(400).send({ message: parsedBody.error });
       }
 
-      const accountId = parsePositiveInteger(request.params.accountId);
+      const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
         return reply.code(400).send({ message: 'invalid account id' });
       }
@@ -359,7 +345,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     '/api/oauth/connections/:accountId',
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
-      const accountId = parsePositiveInteger(request.params.accountId);
+      const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
         return reply.code(400).send({ message: 'invalid account id' });
       }
@@ -375,7 +361,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     '/api/oauth/connections/:accountId/quota/refresh',
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
-      const accountId = parsePositiveInteger(request.params.accountId);
+      const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
         return reply.code(400).send({ message: 'invalid account id' });
       }
@@ -505,7 +491,7 @@ export async function oauthRoutes(app: FastifyInstance) {
       if (!parsedBody.success) {
         return reply.code(400).send({ message: parsedBody.error });
       }
-      const routeUnitId = parsePositiveInteger(request.params.routeUnitId);
+      const routeUnitId = parseIntegerIdOrNull(request.params.routeUnitId);
       if (routeUnitId === null) {
         return reply.code(400).send({ message: 'invalid route unit id' });
       }
@@ -539,7 +525,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
       }
-      const routeUnitId = parsePositiveInteger(request.params.routeUnitId);
+      const routeUnitId = parseIntegerIdOrNull(request.params.routeUnitId);
       if (routeUnitId === null) {
         return reply.code(400).send({ message: 'invalid route unit id' });
       }

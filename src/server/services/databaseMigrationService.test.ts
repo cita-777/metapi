@@ -1,3 +1,4 @@
+import '../test-fixtures/isolatedDb.js';
 import currentContractJson from '../db/generated/schemaContract.json' with { type: 'json' };
 import type { SchemaContract } from '../db/schemaContract.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -358,6 +359,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -459,6 +461,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -547,6 +550,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -636,6 +640,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -720,6 +725,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -808,6 +814,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [],
         siteAnnouncements: [],
         siteDisabledModels: [{
@@ -897,6 +904,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [],
         siteDisabledModels: [],
         accounts: [],
@@ -1029,6 +1037,7 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
+        siteApiEndpoints: [],
         sites: [],
         siteAnnouncements: [],
         siteDisabledModels: [],

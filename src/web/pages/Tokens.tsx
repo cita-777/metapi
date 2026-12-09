@@ -1,3 +1,5 @@
+import { useRowLoading } from '../components/useRowLoading.js';
+import { copyToClipboard } from '../browser.js';
 import { formInputStyle } from '../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -18,7 +20,7 @@ import { MobileCard, MobileField } from '../components/MobileCard.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
 import { clearFocusParams, readFocusTokenId } from './helpers/navigationFocus.js';
-import { shouldIgnoreRowSelectionClick } from './helpers/rowSelection.js';
+import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
 import { tr } from '../i18n.js';
 
 type SyncStatus = 'success' | 'skipped' | 'failed';
@@ -98,24 +100,6 @@ const resolveAccountLabel = (result: AccountTokenSyncResult | null | undefined) 
   return '未知账号';
 };
 
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  textarea.style.left = '-9999px';
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  document.execCommand('copy');
-  document.body.removeChild(textarea);
-}
-
 export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -145,7 +129,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const [createHintModelName, setCreateHintModelName] = useState('');
   const [highlightTokenId, setHighlightTokenId] = useState<number | null>(null);
   const [pendingAutoOpenTokenId, setPendingAutoOpenTokenId] = useState<number | null>(null);
-  const [rowLoading, setRowLoading] = useState<Record<string, boolean>>({});
+  const { rowLoading, withRowLoading } = useRowLoading();
   const [selectedTokenIds, setSelectedTokenIds] = useState<number[]>([]);
   const [expandedTokenIds, setExpandedTokenIds] = useState<number[]>([]);
   const [showMobileTools, setShowMobileTools] = useState(false);
@@ -183,9 +167,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       const nextTokens = tokenRows || [];
       setTokens(nextTokens);
       setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token: any) => token.id === id)));
-      const latestAccounts: SyncableAccount[] = Array.isArray(accountSnapshot?.accounts)
-        ? accountSnapshot.accounts
-        : [];
+      const latestAccounts: SyncableAccount[] = accountSnapshot.accounts;
       setAccounts(latestAccounts);
 
       const syncableAccounts = latestAccounts.filter(isAccountSyncable);
@@ -399,15 +381,6 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     }, 2200);
   }, []);
 
-  const withRowLoading = async (key: string, fn: () => Promise<void>) => {
-    setRowLoading((prev) => ({ ...prev, [key]: true }));
-    try {
-      await fn();
-    } finally {
-      setRowLoading((prev) => ({ ...prev, [key]: false }));
-    }
-  };
-
   const toggleTokenSelection = (tokenId: number, checked: boolean) => {
     setSelectedTokenIds((current) => (
       checked
@@ -416,12 +389,9 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     ));
   };
 
-  const toggleSelectAllTokens = (checked: boolean) => {
-    if (!checked) {
-      setSelectedTokenIds((current) => current.filter((id) => !accountClusteredTokens.some((token) => token.id === id)));
-      return;
-    }
-    setSelectedTokenIds((current) => Array.from(new Set([...current, ...accountClusteredTokens.map((token) => token.id)])));
+  const selectVisibleTokens = (checked: boolean) => {
+    const visibleIds = accountClusteredTokens.map((token) => token.id);
+    setSelectedTokenIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
   const toggleTokenDetails = (tokenId: number) => {
@@ -586,7 +556,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           return;
         }
 
-        await copyText(tokenValue);
+        await copyToClipboard(tokenValue);
         toast.success(`已复制令牌：${tokenName || `token-${tokenId}`}`);
       });
     } catch (error: any) {
@@ -643,7 +613,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         const pendingIds = Array.isArray(res.pendingTokenIds)
           ? res.pendingTokenIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
           : [];
-        const nextTokens = Array.isArray(loaded?.tokens) ? loaded.tokens : [];
+        const nextTokens = Array.isArray(loaded.tokens) ? loaded.tokens : [];
         if (pendingIds.length === 1) {
           const pendingToken = nextTokens.find((token: any) => token.id === pendingIds[0]);
           if (pendingToken) {
@@ -782,7 +752,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <button
             type="button"
             data-testid="tokens-mobile-select-all"
-            onClick={() => toggleSelectAllTokens(!allVisibleTokensSelected)}
+            onClick={() => selectVisibleTokens(!allVisibleTokensSelected)}
             className="btn btn-ghost"
             style={{ border: '1px solid var(--color-border)' }}
           >
@@ -794,7 +764,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <div style={{ minWidth: 220, position: 'relative', zIndex: 20 }}>
             <ModernSelect
               size="sm"
-              value={String(syncingAccountId || 0)}
+              value={String(syncingAccountId)}
               onChange={(nextValue) => setSyncingAccountId(Number.parseInt(nextValue, 10) || 0)}
               options={[
                 { value: '0', label: '选择账号后同步站点令牌' },
@@ -859,7 +829,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>同步账号</div>
               <ModernSelect
-                value={String(syncingAccountId || 0)}
+                value={String(syncingAccountId)}
                 onChange={(nextValue) => setSyncingAccountId(Number.parseInt(nextValue, 10) || 0)}
                 options={[
                   { value: '0', label: '选择账号后同步站点令牌' },
@@ -900,7 +870,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         onConfirm={confirmDelete}
         title="确认删除令牌"
         confirmText="确认删除"
-        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && !!rowLoading[`token-${deleteConfirm?.tokenId}-delete`])}
+        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && !!rowLoading[`token-${deleteConfirm.tokenId}-delete`])}
         description={deleteConfirm?.mode === 'single'
           ? <>确定要删除令牌 <strong>{deleteConfirm.tokenName || `#${deleteConfirm.tokenId}`}</strong> 吗？</>
           : <>确定要删除选中的 <strong>{deleteConfirm?.count || 0}</strong> 个令牌吗？</>}
@@ -1054,7 +1024,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <div style={{ gridColumn: '1 / -1' }}>
             <div className="field-label">所属账号</div>
             <ModernSelect
-              value={String(form.accountId || 0)}
+              value={String(form.accountId)}
               onChange={(nextValue) => {
                 setForm((prev) => ({
                   ...prev,
@@ -1098,7 +1068,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <div>
             <div className="field-label">分组</div>
             <ModernSelect
-              value={form.group || ''}
+              value={form.group}
               onChange={(nextValue) => setForm((prev) => ({ ...prev, group: nextValue }))}
               options={(groupOptions.length > 0 ? groupOptions : ['default']).map((group) => ({
                 value: group,
@@ -1305,7 +1275,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                   <input
                     type="checkbox"
                     checked={allVisibleTokensSelected}
-                    onChange={(e) => toggleSelectAllTokens(e.target.checked)}
+                    onChange={(e) => selectVisibleTokens(e.target.checked)}
                   />
                 </th>
                 <th>令牌名称</th>

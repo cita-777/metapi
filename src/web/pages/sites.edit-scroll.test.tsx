@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Sites from './Sites.js';
@@ -15,21 +16,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('Sites edit behavior', () => {
   beforeEach(() => {
@@ -71,6 +57,7 @@ describe('Sites edit behavior', () => {
       });
       await flushMicrotasks();
 
+      expect(collectText(root.root.findByType('table'))).toContain('API 地址: 跟随主站点 URL');
       const editButton = root.root.find((node) => (
         node.type === 'button'
         && typeof node.props.onClick === 'function'
@@ -82,6 +69,8 @@ describe('Sites edit behavior', () => {
       });
       await flushMicrotasks();
 
+      const modal = root.root.findByProps({ className: 'modal-content' });
+      expect(collectText(modal.findByProps({ className: 'modal-title' }))).toContain('编辑站点');
       expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
     } finally {
       root?.unmount();
@@ -117,7 +106,17 @@ describe('Sites edit behavior', () => {
       });
       await flushMicrotasks();
 
-      const closeModalButton = root.root.find((node) => (
+      const modal = root.root.findByProps({ className: 'modal-content' });
+      expect(modal.findByProps({ 'data-testid': 'site-primary-url-input' }).props.placeholder)
+        .toBe('准确主站点 URL（面板/登录/签到地址，如 https://nih.cc）');
+      expect(collectText(modal)).toContain('API 请求地址池');
+      const addEndpoint = modal.find((node) => node.type === 'button' && collectText(node) === '+ 添加 API 地址');
+      const endpointField = { placeholder: 'API 请求地址（如 https://api.nih.cc）' };
+      expect(modal.findAllByProps(endpointField)).toHaveLength(1);
+      await act(async () => { addEndpoint.props.onClick(); });
+      expect(modal.findAllByProps(endpointField)).toHaveLength(2);
+
+      const closeModalButton = modal.find((node) => (
         node.type === 'button'
         && typeof node.props.onClick === 'function'
         && typeof node.props.className === 'string'

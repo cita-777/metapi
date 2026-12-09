@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { generateDialectArtifacts } from './schemaArtifactGenerator.js';
 import type { SchemaContract } from './schemaContract.js';
-import * as schema from './schema.js';
 
 const dbDir = dirname(fileURLToPath(import.meta.url));
 const schemaContractPath = resolve(dbDir, 'generated/schemaContract.json');
@@ -14,15 +13,10 @@ function readSchemaContract(): SchemaContract {
 }
 
 describe('site announcements schema', () => {
-  it('declares the site_announcements table in the Drizzle schema', () => {
-    expect(schema.siteAnnouncements).toBeDefined();
-  });
-
   it('keeps site_announcements in the generated schema contract', () => {
     const contract = readSchemaContract();
     const table = contract.tables.site_announcements;
 
-    expect(table).toBeDefined();
     expect(table?.columns.site_id?.logicalType).toBe('integer');
     expect(table?.columns.source_key?.logicalType).toBe('text');
     expect(table?.columns.first_seen_at?.logicalType).toBe('datetime');

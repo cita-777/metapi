@@ -193,8 +193,8 @@ function accumulateTrendRows(
     bucket.totalRequests += 1;
     bucket.successRequests += isSuccess ? 1 : 0;
     bucket.failedRequests += isSuccess ? 0 : 1;
-    bucket.totalTokens += Number(row.totalTokens || 0);
-    bucket.totalCost += Number(row.totalCost || 0);
+    bucket.totalTokens += row.totalTokens || 0;
+    bucket.totalCost += row.totalCost || 0;
     accumulator.set(startUtc, bucket);
   }
 }
@@ -253,8 +253,8 @@ async function readAllRangeTrendBuckets(
 
     if (rows.length <= 0) break;
     accumulateTrendRows(accumulator, rows, bucketSeconds, timeZone);
-    const lastRow = rows.at(-1);
-    if (rows.length < ALL_RANGE_CHUNK_SIZE || !lastRow) break;
+    if (rows.length < ALL_RANGE_CHUNK_SIZE) break;
+    const lastRow = rows[rows.length - 1];
     cursor = {
       createdAt: lastRow.createdAt,
       id: lastRow.id,

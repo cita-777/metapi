@@ -1,6 +1,9 @@
+import { parseBatchIds } from "../../shared/numbers.js";
+import { withTimeout } from "../../shared/async.js";
+import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
 import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
@@ -10,11 +13,9 @@ import {
 import {
   getCredentialModeFromExtraConfig,
   getProxyUrlFromExtraConfig,
-  hasOauthProvider,
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
-  getPlatformUserIdFromExtraConfig,
   resolvePlatformUserId,
   resolveVerifiedPlatformUserId,
   type AccountCredentialMode,
@@ -22,9 +23,6 @@ import {
 import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
 import { applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
-import { parseCheckinRewardAmount } from "../../services/checkinRewardParser.js";
-import { estimateRewardWithTodayIncomeFallback } from "../../services/todayIncomeRewardService.js";
-import { getLocalDayRangeUtc } from "../../services/localTimeService.js";
 import {
   buildRuntimeHealthForAccount,
   setAccountRuntimeHealth,
@@ -37,7 +35,12 @@ import {
   withSiteRecordProxyRequestInit,
 } from "../../services/siteProxy.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
-import { getAccountsSnapshot } from "../../services/accountsOverviewService.js";
+import {
+  getAccountsSnapshot,
+  buildCapabilitiesForAccount,
+  buildCapabilitiesFromCredentialMode,
+  resolveStoredCredentialMode,
+} from "../../services/accountsOverviewService.js";
 import {
   type AccountCreatePayload,
   parseAccountBatchPayload,
@@ -51,7 +54,6 @@ import {
 } from "../../contracts/accountsRoutePayloads.js";
 import {
   requireSiteApiBaseUrl,
-  runWithSiteApiEndpointPool,
 } from "../../services/siteApiEndpointService.js";
 import {
   diagnoseAccountVerificationFailure,
@@ -60,8 +62,13 @@ import {
 import {
   buildBatchApiKeyConnectionName,
   parseBatchApiKeys,
-} from "../../services/apiKeyBatch.js";
-import { createManualAccount } from "../../services/manualAccountCreationService.js";
+} from "../../services/shared/apiKeyBatchCore.js";
+import {
+  ACCOUNT_VERIFY_TIMEOUT_MS,
+  buildAccountVerifyTimeoutMessage,
+  createManualAccount,
+  getModelsWithSiteApiEndpointPool,
+} from "../../services/manualAccountCreationService.js";
 import {
   AccountManualModelServiceError,
   removeManualModelsFromAccount,
@@ -81,12 +88,6 @@ type AccountHealthRefreshResult = {
   message: string;
 };
 
-type AccountCapabilities = {
-  canCheckin: boolean;
-  canRefreshBalance: boolean;
-  proxyOnly: boolean;
-};
-
 const limitAccountLogin = createRateLimitGuard({
   bucket: "accounts-login",
   max: 5,
@@ -99,75 +100,8 @@ const limitAccountVerifyToken = createRateLimitGuard({
   windowMs: 60_000,
 });
 
-function parseBooleanFlag(raw?: string): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
-}
-
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 function resolveRequestedCredentialMode(input: unknown): AccountCredentialMode {
   return normalizeCredentialModeInput(input) || "auto";
-}
-
-function resolveStoredCredentialMode(
-  account: typeof schema.accounts.$inferSelect,
-): AccountCredentialMode {
-  const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (fromConfig && fromConfig !== "auto") return fromConfig;
-  return hasSessionTokenValue(account.accessToken) ? "session" : "apikey";
-}
-
-function buildCapabilitiesFromCredentialMode(
-  credentialMode: AccountCredentialMode,
-  hasSessionToken: boolean,
-  oauthIdentity?:
-    | string
-    | null
-    | Pick<
-        typeof schema.accounts.$inferSelect,
-        "extraConfig" | "oauthProvider"
-      >,
-): AccountCapabilities {
-  if (hasOauthProvider(oauthIdentity)) {
-    return {
-      canCheckin: false,
-      canRefreshBalance: false,
-      proxyOnly: true,
-    };
-  }
-  const sessionCapable =
-    credentialMode === "session"
-      ? hasSessionToken
-      : credentialMode === "apikey"
-        ? false
-        : hasSessionToken;
-  return {
-    canCheckin: sessionCapable,
-    canRefreshBalance: sessionCapable,
-    proxyOnly: !sessionCapable,
-  };
-}
-
-function buildCapabilitiesForAccount(
-  account: typeof schema.accounts.$inferSelect,
-): AccountCapabilities {
-  const credentialMode = resolveStoredCredentialMode(account);
-  return buildCapabilitiesFromCredentialMode(
-    credentialMode,
-    hasSessionTokenValue(account.accessToken),
-    account,
-  );
-}
-
-function normalizeBatchIds(input: unknown): number[] {
-  if (!Array.isArray(input)) return [];
-  return input
-    .map((item) => Number.parseInt(String(item), 10))
-    .filter((id) => Number.isFinite(id) && id > 0);
 }
 
 function normalizePinnedFlag(input: unknown): boolean | null {
@@ -221,8 +155,6 @@ function normalizeManagedTokenExpiresAt(input: unknown): number | undefined {
 
 
 const ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS = 10_000;
-const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
-
 
 function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
   return {
@@ -236,24 +168,6 @@ function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
     failed: results.filter((item) => item.status === "failed").length,
     skipped: results.filter((item) => item.status === "skipped").length,
   };
-}
-
-async function withTimeout<T>(
-  fn: () => Promise<T>,
-  timeoutMs: number,
-  timeoutMessage: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function isVerificationTimeoutError(error: unknown): boolean {
@@ -271,31 +185,6 @@ function isVerificationTimeoutError(error: unknown): boolean {
     lowered.includes("timed out") ||
     lowered.includes("abort")
   );
-}
-
-function buildAccountVerifyTimeoutMessage(): string {
-  return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
-}
-
-async function getModelsWithSiteApiEndpointPool(
-  site: typeof schema.sites.$inferSelect,
-  adapter: NonNullable<ReturnType<typeof getAdapter>>,
-  accessToken: string,
-  platformUserId?: number,
-): Promise<string[]> {
-  const timeoutMessage = buildAccountVerifyTimeoutMessage();
-  const deadline = Date.now() + ACCOUNT_VERIFY_TIMEOUT_MS;
-  return runWithSiteApiEndpointPool(site, (target) => {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new Error(timeoutMessage);
-    }
-    return withTimeout(
-      () => adapter.getModels(target.baseUrl, accessToken, platformUserId),
-      remainingMs,
-      timeoutMessage,
-    );
-  });
 }
 
 async function refreshRuntimeHealthForRow(
@@ -408,7 +297,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     "/api/accounts",
     async (request, reply) => {
       const snapshot = await getAccountsSnapshot({
-        forceRefresh: parseBooleanFlag(request.query.refresh),
+        forceRefresh: parseQueryFlag(request.query.refresh),
       });
       reply.header("x-accounts-snapshot-cache", snapshot.cacheStatus);
       return {
@@ -606,7 +495,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           () =>
             withAccountProxyOverride(parsedProxy.proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
           ACCOUNT_VERIFY_TIMEOUT_MS,
-          `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`,
+          buildAccountVerifyTimeoutMessage(),
         );
       } catch (err: any) {
         if (isVerificationTimeoutError(err)) {
@@ -1117,7 +1006,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       const nextCredentialMode =
         explicitNextMode && explicitNextMode !== "auto"
           ? explicitNextMode
-          : hasSessionTokenValue(nextAccessToken)
+          : isNonEmptyString(nextAccessToken)
             ? "session"
             : "apikey";
       const nextStatus =
@@ -1171,7 +1060,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
+    const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || "").trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: "ids is required" });

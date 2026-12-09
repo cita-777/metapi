@@ -1,7 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const refreshSub2ApiManagedSessionSingleflightMock = vi.fn();
 
@@ -41,26 +39,15 @@ describe('sub2apiRefreshScheduler', () => {
   let schema: DbModule['schema'];
   let executeSub2ApiManagedRefreshPass: SchedulerModule['executeSub2ApiManagedRefreshPass'];
   let sub2ApiRefreshSchedulerConcurrency: number;
-  let startSub2ApiManagedRefreshScheduler: SchedulerModule['startSub2ApiManagedRefreshScheduler'];
   let stopSub2ApiManagedRefreshScheduler: SchedulerModule['stopSub2ApiManagedRefreshScheduler'];
   let resetSub2ApiManagedRefreshSchedulerForTests: SchedulerModule['__resetSub2ApiManagedRefreshSchedulerForTests'];
-  let dataDir = '';
-  let originalDataDir: string | undefined;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-sub2api-refresh-scheduler-'));
-    originalDataDir = process.env.DATA_DIR;
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const schedulerModule = await import('./sub2apiRefreshScheduler.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     executeSub2ApiManagedRefreshPass = schedulerModule.executeSub2ApiManagedRefreshPass;
     sub2ApiRefreshSchedulerConcurrency = schedulerModule.SUB2API_REFRESH_SCHEDULER_CONCURRENCY;
-    startSub2ApiManagedRefreshScheduler = schedulerModule.startSub2ApiManagedRefreshScheduler;
     stopSub2ApiManagedRefreshScheduler = schedulerModule.stopSub2ApiManagedRefreshScheduler;
     resetSub2ApiManagedRefreshSchedulerForTests = schedulerModule.__resetSub2ApiManagedRefreshSchedulerForTests;
   });
@@ -79,14 +66,6 @@ describe('sub2apiRefreshScheduler', () => {
     await stopSub2ApiManagedRefreshScheduler();
     await resetSub2ApiManagedRefreshSchedulerForTests();
     vi.useRealTimers();
-  });
-
-  afterAll(() => {
-    if (originalDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = originalDataDir;
-    }
   });
 
   it('refreshes only active sub2api session accounts whose managed token is within the refresh lead window', async () => {

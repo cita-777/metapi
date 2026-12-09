@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -12,7 +10,6 @@ describe('PUT /api/routes/:id route rebuild', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let resetTokenRouteReadLimitersForTests: (options?: { summaryPoints?: number; listPoints?: number }) => void;
-  let dataDir = '';
   let seedId = 0;
 
   const nextId = () => {
@@ -54,18 +51,11 @@ describe('PUT /api/routes/:id route rebuild', () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-route-update-rebuild-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./tokens.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     resetTokenRouteReadLimitersForTests = routesModule.resetTokenRouteReadLimitersForTests;
 
-    app = Fastify();
-    await app.register(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.tokensRoutes);
   });
 
   beforeEach(async () => {
@@ -81,11 +71,6 @@ describe('PUT /api/routes/:id route rebuild', () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
     seedId = 0;
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('rebuilds only automatic channels when modelPattern changes', async () => {

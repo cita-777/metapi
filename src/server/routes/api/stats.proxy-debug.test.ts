@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../../db/index.js');
 type StoreModule = typeof import('../../services/proxyDebugTraceStore.js');
@@ -12,35 +10,20 @@ describe('stats proxy debug api', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let store: StoreModule;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-stats-proxy-debug-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const storeModule = await import('../../services/proxyDebugTraceStore.js');
     const statsRoutesModule = await import('./stats.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     store = storeModule;
 
-    app = Fastify();
-    await app.register(statsRoutesModule.statsRoutes);
+    app = await createRouteApp(statsRoutesModule.statsRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.proxyDebugAttempts).run();
     await db.delete(schema.proxyDebugTraces).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    const dbModule = await import('../../db/index.js');
-    await dbModule.closeDbConnections();
-    delete process.env.DATA_DIR;
   });
 
   it('lists and returns proxy debug traces with attempt details', async () => {

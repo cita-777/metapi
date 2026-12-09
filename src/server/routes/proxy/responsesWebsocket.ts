@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { IncomingMessage } from 'node:http';
@@ -41,16 +42,8 @@ type NormalizedResponsesWebsocketRequest =
     message: string;
   };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function getServiceTierPolicyRules(): unknown {
   return (config as typeof config & { openAiServiceTierRules?: unknown }).openAiServiceTierRules;
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
 }
 
 function headerValueToTrimmedString(value: unknown): string {
@@ -147,17 +140,6 @@ function unwrapCodexWebsocketRuntimeError(error: unknown): CodexWebsocketRuntime
       ? error.message
       : 'upstream websocket request failed',
   );
-}
-
-function shouldReuseSelectedChannel(
-  selectedChannel: SelectedChannel | null,
-  requestModel: string,
-): boolean {
-  if (!selectedChannel) return false;
-  const selectedModel = asTrimmedString(selectedChannel.actualModel).toLowerCase();
-  const normalizedRequestModel = asTrimmedString(requestModel).toLowerCase();
-  if (!selectedModel || !normalizedRequestModel) return true;
-  return selectedModel === normalizedRequestModel;
 }
 
 function deriveCodexExplicitSessionId(body: Record<string, unknown>, sessionId: string): string {
@@ -647,7 +629,7 @@ async function handleResponsesWebsocketConnection(
             return;
           }
 
-          if (!shouldReuseSelectedChannel(selectedChannel, requestModel)) {
+          if (!selectedChannelModelMatches(selectedChannel, requestModel)) {
             selectedChannel = requestModel
               ? await tokenRouter.selectChannel(requestModel, authContext.policy)
               : null;

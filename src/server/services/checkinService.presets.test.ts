@@ -1,7 +1,5 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,7 +51,6 @@ const additionalPresets = [
 ];
 
 describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, () => {
-  let dataDir: string;
   let database: typeof import('../db/index.js');
   let checkinAccount: typeof import('./checkinService.js').checkinAccount;
   let baseUrl: string;
@@ -87,12 +84,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   beforeAll(async () => {
-    dataDir = await mkdtemp(join(tmpdir(), 'metapi-checkin-presets-'));
-    vi.stubEnv('DATA_DIR', dataDir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../db/migrate.js');
-    database = await import('../db/index.js');
+    database = await migrateTestDb();
     ({ checkinAccount } = await import('./checkinService.js'));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -116,13 +108,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   afterAll(async () => {
-    try {
-      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-      await database?.closeDbConnections();
-    } finally {
-      vi.unstubAllEnvs();
-      if (dataDir) await rm(dataDir, { recursive: true, force: true });
-    }
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
   /** Return the public result and the recorded log/account effects for one run. */

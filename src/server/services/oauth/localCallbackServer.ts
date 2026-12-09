@@ -1,3 +1,4 @@
+import { escapeHtml } from '../../shared/html.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
@@ -26,15 +27,6 @@ export type OAuthLoopbackCallbackServerState = {
 const servers = new Map<string, Server>();
 const states = new Map<string, OAuthLoopbackCallbackServerState>();
 const startPromises = new Map<string, Promise<OAuthLoopbackCallbackServerState>>();
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
 
 function renderCompletionPage(message: string): string {
   const safeMessage = escapeHtml(message);
@@ -127,10 +119,6 @@ async function handleCallbackRequest(
 
 export function getOAuthLoopbackCallbackServerState(provider: string): OAuthLoopbackCallbackServerState {
   return { ...(states.get(provider) || createDefaultState(provider)) };
-}
-
-export function getOAuthLoopbackCallbackServerStates(): OAuthLoopbackCallbackServerState[] {
-  return listOAuthProviderDefinitions().map((provider) => getOAuthLoopbackCallbackServerState(provider.metadata.provider));
 }
 
 export async function startOAuthLoopbackCallbackServer(
@@ -229,17 +217,9 @@ export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
   await Promise.all(activeServers.map(async ([provider, server]) => {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
-    }).catch(() => undefined);
+    }).catch((error) => {
+      console.warn(`[oauth] 关闭 ${provider} 本地回调服务器失败`, error);
+    });
     states.set(provider, createDefaultState(provider));
   }));
-}
-
-export async function startCodexLoopbackCallbackServer(
-  options: StartOAuthLoopbackCallbackServerOptions = {},
-): Promise<OAuthLoopbackCallbackServerState> {
-  return startOAuthLoopbackCallbackServer('codex', options);
-}
-
-export async function stopCodexLoopbackCallbackServer(): Promise<void> {
-  await stopOAuthLoopbackCallbackServers();
 }

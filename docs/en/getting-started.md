@@ -2,8 +2,6 @@
 
 This document helps you complete your first Metapi deployment within 10 minutes.
 
-[Back to Documentation Center](./README.md)
-
 ---
 
 ## Prerequisites {#前置条件}
@@ -16,10 +14,6 @@ Prepare the corresponding environment according to your use case:
 | Free cloud deployment (24h online) | Render + TiDB + UptimeRobot | Register free Render / TiDB Cloud / UptimeRobot accounts; see [Render deployment guide](./deployment.md#render-deployment) for details |
 | Local use on a personal computer | Desktop installer | Download the desktop installer for your system from [Releases](https://github.com/cita-777/metapi/releases) |
 | Secondary development / debugging | Local development | Node.js 25+ and npm |
-
-> [!NOTE]
-> - The `Release` archive + Node.js runtime is no longer used as a standalone deployment path.
-> - If you want to run the finished product directly, use Docker or the desktop version; if you want to modify the code, follow the local development workflow.
 
 ## Method 1: Docker Compose Deployment (Recommended) {#方式一-docker-compose-部署-推荐}
 
@@ -84,12 +78,6 @@ If you are using it locally on a personal computer, download the desktop install
 2. Install and start Metapi Desktop
 3. The desktop shell automatically starts the local service and saves data, so you do not need to manually set up a Node.js environment
 
-Linux package selection recommendations:
-
-- For Fedora / RHEL / CentOS / openSUSE, prefer downloading `.rpm`
-- For Debian / Ubuntu / Linux Mint, prefer downloading `.deb`
-- For other distributions, or if you want to run it directly without installation, download `.AppImage`
-
 | Item | Description |
 |------|------|
 | Management UI | After the app starts, it opens the desktop window directly; there is no need to assume a fixed `http://localhost:4000` |
@@ -97,22 +85,16 @@ Linux package selection recommendations:
 | Data directory | Stored in `app.getPath('userData')/data`, not the `./data` in the repository |
 | Log directory | Stored in `app.getPath('userData')/logs`; the tray menu provides `Open Logs Folder` |
 
-> [!IMPORTANT]
-> When the desktop version starts for the first time, if you have not additionally injected `AUTH_TOKEN`, the default admin token is `change-me-admin-token`.
-> After the first login, it is recommended to immediately go to "Settings" and change it to your own strong password token.
+For Linux package selection and the initial login token, see [Deployment → Desktop deployment](./deployment.md#桌面版部署-windows-macos-linux).
 
 > [!TIP]
 > - Common paths on Windows are `%APPDATA%\Metapi\data` and `%APPDATA%\Metapi\logs`.
 > - If the port is not additionally overridden, other local clients can connect directly to `http://127.0.0.1:4000`.
-> - Linux users are advised to prefer native packages: use `.rpm` for Fedora series and `.deb` for Debian/Ubuntu series.
 
 > [!WARNING]
 > **Port conflict troubleshooting:** The desktop version uses port `4000` by default; if that port is occupied by another application:
 > - Set the environment variable `METAPI_DESKTOP_SERVER_PORT=<指定端口>` to change to a free port
 > - Or close the application occupying `4000` and restart Metapi Desktop
-
-> [!NOTE]
-> For server deployment, Docker / Docker Compose is uniformly recommended; a bare Node.js Release archive is no longer provided.
 
 ## Method 3: Local Development Startup {#方式三-本地开发启动}
 
@@ -126,7 +108,6 @@ npm run dev
 
 - Frontend address: `http://localhost:5173` (Vite dev server)
 - Backend address: `http://localhost:4000`
-- This is a source code development workflow, not a Docker-free ready-made deployment package
 
 ## First-Time Use Workflow {#首次使用流程}
 
@@ -162,7 +143,7 @@ If you're not sure which platform or preset to choose, start with [Upstream Inte
 
 ### Step 2: Add a Connection (Account / API Key / OAuth) {#步骤-2-添加连接-账号-api-key-oauth}
 
-Don't just memorize "always add an account first for every site." The recommended approach now is to branch by scenario:
+Choose a connection method based on the credentials your upstream provides.
 
 #### 2A. Panel-based sites: add an account / Session {#_2a-面板型站点-添加账号-session}
 
@@ -208,14 +189,7 @@ Platforms suited to this branch:
 
 #### 2C. Provider-native authorization: use OAuth Management {#_2c-provider-原生授权-走-oauth-管理}
 
-If what you want to connect is:
-
-- Codex
-- A Claude provider account
-- Gemini CLI
-- Antigravity
-
-then don't manually enter an ordinary account here — instead, go to **OAuth Management** in the left-hand menu to complete authorization. See [OAuth Management](/oauth) for details.
+For supported providers, use cases, and authorization steps, see [OAuth management](./oauth.md).
 
 ### Step 3: Sync Account Tokens (optional, panel-based sites only) {#步骤-3-同步账号令牌-可选-仅面板型站点}
 
@@ -236,7 +210,7 @@ Go to **Route Management**:
 - The system automatically discovers models and generates routing rules
 - Click "Refresh Selected Probability" in the upper-right corner to display the probabilities and load them into the cache
 - You can manually adjust the priority and weight of channels
-- For where to configure routing policies, see [Configuration Guide → Common Configurations and Entry Points](/configuration#常见配置与入口对照)
+- Find the routing policy settings in the [configuration overview](/configuration#概述).
 - You can filter by brand, site, interface, and more on the left, as shown below:
 
 ![Route Filters](./screenshots/routes-filter.png)
@@ -249,8 +223,6 @@ Go to **Route Management**:
 
 ### Step 5: Verify the Proxy {#步骤-5-验证代理}
 
-**Metapi has many more features — look for them in Settings and explore freely. If you have suggestions, feel free to open an Issue to help improve it.**
-
 Choose the verification entry point based on how you're running it:
 
 | Run Mode | Admin Interface | Proxy API Base URL |
@@ -259,19 +231,7 @@ Choose the verification entry point based on how you're running it:
 | Local development | `http://localhost:5173` | `http://localhost:4000` |
 | Desktop version | Use the desktop window directly | Defaults to `http://127.0.0.1:4000`; if `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port from the logs. For other devices on the LAN, use the current machine's IP + the same port |
 
-### Docker / Local development: verify directly with curl {#docker-本地开发-直接用-curl-验证}
-
-```bash
-# 检查模型列表
-curl -sS http://localhost:4000/v1/models \
-  -H "Authorization: Bearer your-proxy-sk-token"
-
-# 测试对话
-curl -sS http://localhost:4000/v1/chat/completions \
-  -H "Authorization: Bearer your-proxy-sk-token" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
-```
+Follow the [client integration quick self-check](./client-integration.md#快速自检) using the proxy URL from the table and your downstream key to test model listing and chat.
 
 ### Desktop version: verify directly with 4000 by default {#桌面版-默认直接用-4000-验证}
 
@@ -282,16 +242,7 @@ Dashboard: http://127.0.0.1:4000
 Proxy API: http://127.0.0.1:4000/v1/chat/completions
 ```
 
-If you have not overridden the port, you can run:
-
-```bash
-curl -sS http://127.0.0.1:4000/v1/models \
-  -H "Authorization: Bearer your-proxy-sk-token"
-```
-
-If you explicitly set `METAPI_DESKTOP_SERVER_PORT`, replace `4000` above with the actual port from the logs. If it returns a normal response, the proxy chain is available.
-
-If you want to access the desktop version from other devices on the same LAN, replace `127.0.0.1` above with the actual LAN IP of this computer and confirm that the system firewall allows the corresponding port.
+If you set `METAPI_DESKTOP_SERVER_PORT`, use the port shown in the logs. When testing from another device on the LAN, replace `127.0.0.1` with the computer’s LAN IP and make sure its firewall allows that port.
 
 ## Next steps {#下一步}
 

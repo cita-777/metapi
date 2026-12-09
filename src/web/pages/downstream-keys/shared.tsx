@@ -1,3 +1,5 @@
+import { formatDateTimeInputValue } from '../../dateTime.js';
+import { type DownstreamExcludedCredentialRef } from './keyOptions.js';
 import React from 'react';
 
 export type Range = '24h' | '7d' | 'all';
@@ -19,10 +21,7 @@ export type SummaryItem = {
   allowedRouteIds: number[];
   siteWeightMultipliers: Record<number, number>;
   excludedSiteIds: number[];
-  excludedCredentialRefs: Array<
-    | { kind: 'account_token'; siteId: number; accountId: number; tokenId: number }
-    | { kind: 'default_api_key'; siteId: number; accountId: number }
-  >;
+  excludedCredentialRefs: DownstreamExcludedCredentialRef[];
   lastUsedAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
@@ -60,8 +59,7 @@ export function formatIso(value: string | null | undefined): string {
   if (!text) return '--';
   const date = new Date(text);
   if (Number.isNaN(date.getTime())) return text;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return formatDateTimeInputValue(date).replace('T', ' ');
 }
 
 export function formatMoney(value: number): string {
@@ -87,7 +85,7 @@ export function TagChips({
   accent?: boolean;
   maxVisible?: number;
 }) {
-  if (!Array.isArray(tags) || tags.length === 0) {
+  if (tags.length === 0) {
     return <span className="badge badge-muted" style={{ fontSize: 11 }}>无标签</span>;
   }
 

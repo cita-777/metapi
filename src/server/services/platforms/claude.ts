@@ -1,8 +1,9 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
 import { CLAUDE_DEFAULT_ANTHROPIC_VERSION } from '../oauth/claudeProvider.js';
 
 function resolveOpenAiCompatibleBaseUrl(baseUrl: string): string | null {
-  const normalized = (baseUrl || '').trim().replace(/\/+$/, '');
+  const normalized = stripTrailingSlashes(baseUrl.trim());
   const match = normalized.match(/^(.*)\/anthropic$/i);
   return match?.[1] || null;
 }
@@ -11,7 +12,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'claude';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
     return normalized.includes('api.anthropic.com') || normalized.includes('anthropic.com/v1');
   }
 

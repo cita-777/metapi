@@ -1,3 +1,4 @@
+import { isRecord, cloneJsonValue } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
   createGeminiGenerateContentAggregateState,
@@ -14,22 +15,6 @@ import {
 } from './urlResolver.js';
 
 type GeminiRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is GeminiRecord {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
 
 function isAggregateState(value: unknown): value is GeminiGenerateContentAggregateState {
   return isRecord(value) && Array.isArray(value.parts) && Array.isArray(value.groundingMetadata) && Array.isArray(value.citations);
@@ -276,12 +261,4 @@ export const geminiGenerateContentResponseBridge = {
   extractTransformerMetadata: extractGeminiGenerateContentTransformerMetadata,
   extractResponseMetadata: extractGeminiGenerateContentResponseMetadata,
   serializeAggregateResponse: serializeGeminiGenerateContentAggregateResponse,
-};
-
-export const geminiGenerateContentOutbound = geminiGenerateContentResponseBridge;
-
-export {
-  extractGeminiGenerateContentResponseMetadata as extractResponseMetadata,
-  extractGeminiGenerateContentTransformerMetadata as extractTransformerMetadata,
-  serializeGeminiGenerateContentAggregateResponse as serializeGeminiAggregateResponse,
 };

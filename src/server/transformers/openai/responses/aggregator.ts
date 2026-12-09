@@ -1,44 +1,18 @@
+import { serializeSse } from '../../shared/streamEvents.js';
+import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { ensureResponseId } from './responseId.js';
 import { type StreamTransformContext } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) return null;
   return { ...value };
 }
 
-function cloneJson<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJson(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJson(item)]),
-    ) as T;
-  }
-  return value;
-}
-
-function ensureResponseId(rawId: string): string {
-  const trimmed = rawId.trim() || `resp_${Date.now()}`;
-  return trimmed.startsWith('resp_') ? trimmed : `resp_${trimmed}`;
-}
-
 function ensureOutputItemId(rawId: string, prefix: string, index: number): string {
   const trimmed = rawId.trim();
   if (trimmed) return trimmed;
   return `${prefix}_${index}`;
-}
-
-function serializeSse(event: string, payload: unknown): string {
-  return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
 function serializeDone(): string {
@@ -116,7 +90,7 @@ function mergeUsageExtras(
   if (!isRecord(usagePayload)) return;
   for (const [key, value] of Object.entries(usagePayload)) {
     if (key === 'input_tokens' || key === 'output_tokens' || key === 'total_tokens') continue;
-    state.usageExtras[key] = cloneJson(value);
+    state.usageExtras[key] = cloneJsonValue(value);
   }
 }
 
@@ -147,7 +121,7 @@ function rememberOutputId(state: OpenAiResponsesAggregateState, index: number, i
 }
 
 function preserveTerminalMarkers(source: AggregateOutputItem | undefined, target: AggregateOutputItem): void {
-  if (!isRecord(source)) return;
+  if (!source) return;
 
   const itemMarkers = [
     outputItemDoneMarker,
@@ -194,10 +168,6 @@ function isTerminalStatus(value: unknown): boolean {
   return status === 'completed' || status === 'failed' || status === 'incomplete';
 }
 
-function isOutputItemType(item: unknown, expectedType: string): boolean {
-  return isRecord(item) && asTrimmedString(item.type).toLowerCase() === expectedType;
-}
-
 function resolveCompatibleOutputIndex(
   state: OpenAiResponsesAggregateState,
   expectedType: string,
@@ -206,12 +176,12 @@ function resolveCompatibleOutputIndex(
 ): number {
   const resolved = resolveOutputIndex(state, rawIndex, ...candidateIds);
   const existing = state.outputItems[resolved];
-  if (!existing || isOutputItemType(existing, expectedType)) return resolved;
+  if (!existing || asTrimmedString(existing.type).toLowerCase() === expectedType) return resolved;
   return state.outputItems.length;
 }
 
 function snapshotOutputItemForAdded(item: AggregateOutputItem): AggregateOutputItem {
-  const next = cloneJson(item);
+  const next = cloneJsonValue(item);
   const itemType = asTrimmedString(next.type).toLowerCase();
 
   if (itemType === 'message') {
@@ -240,7 +210,7 @@ function serializeOutputItemAdded(index: number, item: AggregateOutputItem): str
 }
 
 function snapshotPartForAdded(part: AggregateOutputItem): AggregateOutputItem {
-  const next = cloneJson(part);
+  const next = cloneJsonValue(part);
   const partType = asTrimmedString(next.type).toLowerCase();
   if (
     (partType === 'output_text' || partType === 'text' || partType === 'summary_text')
@@ -286,9 +256,9 @@ function setOutputItem(
   index: number,
   item: AggregateOutputItem,
 ): AggregateOutputItem {
-  const existing = isRecord(state.outputItems[index]) ? state.outputItems[index] as AggregateOutputItem : undefined;
-  const current = cloneRecord(state.outputItems[index]) || {};
-  const incoming = cloneJson(item);
+  const existing = state.outputItems[index];
+  const current = existing ?? {};
+  const incoming = cloneJsonValue(item);
   const next = {
     ...current,
     ...incoming,
@@ -342,7 +312,7 @@ function ensureMessageItem(
   state: OpenAiResponsesAggregateState,
   indexHint?: number,
   itemIdRaw?: unknown,
-): { index: number; item: AggregateOutputItem; created: boolean } {
+): { index: number; item: AggregateOutputItem; content: unknown[]; created: boolean } {
   const preferredIndex = state.messageIndex ?? indexHint ?? 0;
   const itemId = asTrimmedString(itemIdRaw);
   const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex);
@@ -358,9 +328,10 @@ function ensureMessageItem(
     item.id = ensureOutputItemId(itemId, 'msg', index);
     rememberOutputId(state, index, item);
   }
-  if (!Array.isArray(item.content)) item.content = [];
+  const content = Array.isArray(item.content) ? item.content : [];
+  item.content = content;
   state.messageIndex = index;
-  return { index, item, created };
+  return { index, item, content, created };
 }
 
 function ensureMessageOutputTextPart(
@@ -375,15 +346,11 @@ function ensureMessageOutputTextPart(
   itemCreated: boolean;
   partCreated: boolean;
 } {
-  const { index, item, created: itemCreated } = ensureMessageItem(state, indexHint, itemIdRaw);
-  const content = Array.isArray(item.content) ? item.content as AggregateOutputItem[] : [];
-  if (!Array.isArray(item.content)) item.content = content;
-  let part = content[0];
-  const partCreated = !isRecord(part) || asTrimmedString(part.type).toLowerCase() !== 'output_text';
-  if (partCreated) {
-    part = { type: 'output_text', text: '' };
-    content[0] = part;
-  }
+  const { index, item, content, created: itemCreated } = ensureMessageItem(state, indexHint, itemIdRaw);
+  const existing = content[0];
+  const partCreated = !isRecord(existing) || asTrimmedString(existing.type).toLowerCase() !== 'output_text';
+  const part = partCreated ? { type: 'output_text', text: '' } : existing;
+  if (partCreated) content[0] = part;
   return { index, item, part, created: itemCreated || partCreated, itemCreated, partCreated };
 }
 
@@ -391,7 +358,7 @@ function ensureReasoningItem(
   state: OpenAiResponsesAggregateState,
   itemIdRaw: unknown,
   indexHint?: unknown,
-): { index: number; item: AggregateOutputItem; created: boolean } {
+): { index: number; item: AggregateOutputItem; summaryParts: unknown[]; created: boolean } {
   const itemId = asTrimmedString(itemIdRaw);
   const existingIndex = itemId
     ? state.reasoningIndexById[itemId]
@@ -406,8 +373,9 @@ function ensureReasoningItem(
     status: 'in_progress',
     summary: [],
   }));
-  if (!Array.isArray(item.summary)) item.summary = [];
-  return { index, item, created };
+  const summaryParts = Array.isArray(item.summary) ? item.summary : [];
+  item.summary = summaryParts;
+  return { index, item, summaryParts, created };
 }
 
 function ensureReasoningSummaryPart(
@@ -418,6 +386,7 @@ function ensureReasoningSummaryPart(
 ): {
   item: AggregateOutputItem;
   summary: AggregateOutputItem;
+  summaryParts: unknown[];
   index: number;
   summaryIndex: number;
   created: boolean;
@@ -428,17 +397,15 @@ function ensureReasoningSummaryPart(
   const summaryIndex = typeof summaryIndexRaw === 'number' && Number.isFinite(summaryIndexRaw)
     ? Math.max(0, Math.trunc(summaryIndexRaw))
     : 0;
-  const summary = Array.isArray(reasoningState.item.summary) ? reasoningState.item.summary as AggregateOutputItem[] : [];
-  if (!Array.isArray(reasoningState.item.summary)) reasoningState.item.summary = summary;
-  let part = summary[summaryIndex];
-  const partCreated = !isRecord(part);
-  if (!isRecord(part)) {
-    part = { type: 'summary_text', text: '' };
-    summary[summaryIndex] = part;
-  }
+  const { summaryParts } = reasoningState;
+  const existing = summaryParts[summaryIndex];
+  const partCreated = !isRecord(existing);
+  const part = partCreated ? { type: 'summary_text', text: '' } : existing;
+  if (partCreated) summaryParts[summaryIndex] = part;
   return {
     item: reasoningState.item,
     summary: part,
+    summaryParts,
     index: reasoningState.index,
     summaryIndex,
     created: reasoningState.created || partCreated,
@@ -509,7 +476,7 @@ function ensureImageGenerationItem(
   state: OpenAiResponsesAggregateState,
   itemIdRaw: unknown,
   indexHint?: number,
-): { index: number; item: AggregateOutputItem; created: boolean } {
+): { index: number; item: AggregateOutputItem; partialImages: unknown[]; created: boolean } {
   const itemId = asTrimmedString(itemIdRaw);
   const existingIndex = itemId ? state.imageGenerationIndexById[itemId] : undefined;
   const index = existingIndex !== undefined
@@ -523,8 +490,9 @@ function ensureImageGenerationItem(
     result: null,
     partial_images: [],
   }));
-  if (!Array.isArray(item.partial_images)) item.partial_images = [];
-  return { index, item, created };
+  const partialImages = Array.isArray(item.partial_images) ? item.partial_images : [];
+  item.partial_images = partialImages;
+  return { index, item, partialImages, created };
 }
 
 function buildUsagePayload(usage: ResponsesUsageSummary): Record<string, unknown> {
@@ -545,7 +513,7 @@ function buildUsagePayload(usage: ResponsesUsageSummary): Record<string, unknown
 function collectOutputText(state: OpenAiResponsesAggregateState): string {
   const parts: string[] = [];
   for (const item of state.outputItems) {
-    if (!isRecord(item)) continue;
+    if (!item) continue;
     if (asTrimmedString(item.type).toLowerCase() !== 'message') continue;
     const content = Array.isArray(item.content) ? item.content : [];
     for (const part of content) {
@@ -563,7 +531,7 @@ function hydrateStateFromTerminalResponseOutput(
   state: OpenAiResponsesAggregateState,
   responsePayload: Record<string, unknown> | null | undefined,
 ): void {
-  if (!isRecord(responsePayload) || !Array.isArray(responsePayload.output)) return;
+  if (!Array.isArray(responsePayload?.output)) return;
 
   for (let index = 0; index < responsePayload.output.length; index += 1) {
     const item = responsePayload.output[index];
@@ -577,7 +545,7 @@ function hydrateStateFromTerminalResponseOutput(
       item.id,
       item.call_id,
     );
-    setOutputItem(state, resolvedIndex, cloneJson(item));
+    setOutputItem(state, resolvedIndex, cloneJsonValue(item));
   }
 }
 
@@ -588,7 +556,7 @@ function materializeResponse(
   responseTemplate?: Record<string, unknown> | null,
   statusOverride?: 'completed' | 'failed' | 'incomplete',
 ): Record<string, unknown> {
-  const base = cloneRecord(responseTemplate) || {};
+  const base = responseTemplate ?? {};
   const responseId = ensureResponseId(
     asTrimmedString(base.id)
     || state.responseId
@@ -601,7 +569,7 @@ function materializeResponse(
       : (typeof base.created === 'number' && Number.isFinite(base.created) ? base.created : null)
   ) ?? state.createdAt ?? Math.floor(Date.now() / 1000);
   const aggregatedOutput = state.outputItems
-    .filter((item): item is AggregateOutputItem => isRecord(item))
+    .filter((item): item is AggregateOutputItem => item !== undefined)
     .map((item) => {
       const status = asTrimmedString(item.status).toLowerCase();
       return {
@@ -613,7 +581,7 @@ function materializeResponse(
     });
   const output = aggregatedOutput.length > 0
     ? aggregatedOutput
-    : (Array.isArray(base.output) ? cloneJson(base.output) : []);
+    : (Array.isArray(base.output) ? cloneJsonValue(base.output) : []);
   const outputText = collectOutputText(state)
     || (typeof base.output_text === 'string' ? base.output_text : '');
 
@@ -626,8 +594,7 @@ function materializeResponse(
     model: asTrimmedString(base.model) || streamContext.model || state.modelName,
     output,
     output_text: outputText,
-    usage: buildUsagePayload(usage),
-    ...Object.keys(state.usageExtras).length > 0 ? { usage: { ...buildUsagePayload(usage), ...state.usageExtras } } : {},
+    usage: { ...buildUsagePayload(usage), ...state.usageExtras },
   };
 }
 
@@ -650,7 +617,7 @@ function mergeImageGenerationFields(
 
   for (const key of passthroughKeys) {
     if (payload[key] !== undefined) {
-      item[key] = cloneJson(payload[key]);
+      item[key] = cloneJsonValue(payload[key]);
     }
   }
 }
@@ -697,10 +664,8 @@ function applyOriginalResponsesPayload(
         const itemType = asTrimmedString(item.type).toLowerCase();
         if (itemType === 'reasoning') {
           const reasoningState = ensureReasoningItem(state, item.id, outputIndex);
-          const preservedSummary = (
-            (!Array.isArray(item.summary) || item.summary.length === 0) && Array.isArray(reasoningState.item.summary)
-          )
-            ? reasoningState.item.summary
+          const preservedSummary = !Array.isArray(item.summary) || item.summary.length === 0
+            ? reasoningState.summaryParts
             : null;
           const next = {
             ...reasoningState.item,
@@ -724,11 +689,11 @@ function applyOriginalResponsesPayload(
             ...serializeOriginalResponsesEvent(eventType, {
               ...payload,
               output_index: reasoningState.index,
-              item: state.outputItems[reasoningState.index] ?? payload.item,
+              item: stored,
             }),
           ];
         }
-        const existing = isRecord(state.outputItems[outputIndex]) ? cloneRecord(state.outputItems[outputIndex]) || {} : {};
+        const existing = state.outputItems[outputIndex] ?? {};
         const next = {
           ...existing,
           ...item,
@@ -764,7 +729,7 @@ function applyOriginalResponsesPayload(
       }
       const stored = state.outputItems[outputIndex];
       return [
-        ...(eventType === 'response.output_item.done' && isRecord(stored)
+        ...(eventType === 'response.output_item.done' && stored
           ? buildMissingSubordinateDoneEventsForItem(stored, outputIndex)
           : []),
         ...serializeOriginalResponsesEvent(eventType, {
@@ -785,20 +750,15 @@ function applyOriginalResponsesPayload(
       if (messageState.created) {
         lines.push(serializeOutputItemAdded(messageState.index, message));
       }
-      const content = Array.isArray(message.content) ? message.content as AggregateOutputItem[] : [];
-      if (!Array.isArray(message.content)) message.content = content;
-      const existingPart = isRecord(content[contentIndex]) ? content[contentIndex] as AggregateOutputItem : null;
+      const { content } = messageState;
+      const existing = content[contentIndex];
+      let part = isRecord(existing) ? existing : null;
       const incomingPart = cloneRecord(payload.part);
-      const partCreated = !existingPart && !!incomingPart;
+      const partCreated = !part && !!incomingPart;
       if (incomingPart) {
-        content[contentIndex] = existingPart
-          ? {
-            ...existingPart,
-            ...incomingPart,
-          }
-          : incomingPart;
+        part = part ? { ...part, ...incomingPart } : incomingPart;
+        content[contentIndex] = part;
       }
-      const part = isRecord(content[contentIndex]) ? content[contentIndex] as AggregateOutputItem : existingPart;
       if (eventType === 'response.content_part.done' && partCreated && part) {
         lines.push(serializeContentPartAdded(messageState.index, asTrimmedString(message.id), contentIndex, part));
       }
@@ -916,14 +876,10 @@ function applyOriginalResponsesPayload(
       }
       const part = cloneRecord(payload.part);
       if (part) {
-        const summary = Array.isArray(summaryState.item.summary) ? summaryState.item.summary as AggregateOutputItem[] : [];
-        summary[summaryState.summaryIndex] = {
-          ...summaryState.summary,
-          ...part,
-        };
-        summaryState.item.summary = summary;
+        const mergedPart = { ...summaryState.summary, ...part };
+        summaryState.summaryParts[summaryState.summaryIndex] = mergedPart;
         if (eventType === 'response.reasoning_summary_part.done') {
-          markTerminalMarker(summary[summaryState.summaryIndex] as AggregateOutputItem, reasoningSummaryPartDoneMarker);
+          markTerminalMarker(mergedPart, reasoningSummaryPartDoneMarker);
         }
       } else if (eventType === 'response.reasoning_summary_part.done') {
         markTerminalMarker(summaryState.summary, reasoningSummaryPartDoneMarker);
@@ -981,12 +937,10 @@ function applyOriginalResponsesPayload(
         lines.push(serializeOutputItemAdded(entry.index, entry.item));
       }
       if (eventType === 'response.image_generation_call.partial_image') {
-        const partialImages = Array.isArray(entry.item.partial_images) ? entry.item.partial_images as AggregateOutputItem[] : [];
-        partialImages.push({
+        entry.partialImages.push({
           partial_image_index: payload.partial_image_index,
           partial_image_b64: payload.partial_image_b64,
         });
-        entry.item.partial_images = partialImages;
       }
       mergeImageGenerationFields(entry.item, payload);
       if (payload.result !== undefined) {
@@ -1079,23 +1033,14 @@ function buildSyntheticReasoningEvents(
   reasoningSignature?: string,
 ): string[] {
   const lines: string[] = [];
-  const signature = asTrimmedString(reasoningSignature);
-  const reasoningState = (signature || delta)
-    ? ensureReasoningItem(state, '', state.outputItems.length)
-    : null;
-  let emittedOutputItemAdded = false;
-
-  const emitOutputItemAdded = (entry: { index: number; item: AggregateOutputItem; created: boolean } | null) => {
-    if (!entry?.created || emittedOutputItemAdded) return;
-    lines.push(serializeOutputItemAdded(entry.index, entry.item));
-    emittedOutputItemAdded = true;
-  };
-
-  if (reasoningState && signature) {
+  const signature = reasoningSignature?.trim();
+  if (!signature && !delta) return lines;
+  const reasoningState = ensureReasoningItem(state, '', state.outputItems.length);
+  if (signature) {
     reasoningState.item.encrypted_content = signature;
   }
 
-  emitOutputItemAdded(reasoningState);
+  if (reasoningState.created) lines.push(serializeOutputItemAdded(reasoningState.index, reasoningState.item));
 
   if (!delta) {
     return lines;
@@ -1103,14 +1048,16 @@ function buildSyntheticReasoningEvents(
 
   const summaryState = ensureReasoningSummaryPart(
     state,
-    reasoningState?.item.id ?? '',
+    reasoningState.item.id,
     0,
-    reasoningState?.index ?? state.outputItems.length,
+    reasoningState.index,
   );
   const itemId = asTrimmedString(summaryState.item.id);
   const currentText = typeof summaryState.summary.text === 'string' ? summaryState.summary.text : '';
   const novelDelta = computeNovelDelta(currentText, delta);
-  emitOutputItemAdded(summaryState);
+  if (!reasoningState.created && summaryState.created) {
+    lines.push(serializeOutputItemAdded(summaryState.index, summaryState.item));
+  }
   if (summaryState.partCreated) {
     lines.push(serializeReasoningSummaryPartAdded(summaryState.index, itemId, 0, summaryState.summary));
   }
@@ -1132,7 +1079,7 @@ function buildSyntheticToolEvents(
   event: OpenAiResponsesStreamEvent,
 ): string[] {
   const lines: string[] = [];
-  if (!Array.isArray(event.toolCallDeltas)) return lines;
+  if (!event.toolCallDeltas) return lines;
   for (const toolDelta of event.toolCallDeltas) {
     const entry = ensureFunctionCallItem(state, toolDelta.id, toolDelta.name, toolDelta.index);
     if (entry.created) {
@@ -1184,7 +1131,7 @@ function buildMissingSubordinateDoneEventsForItem(
           output_index: index,
           item_id: itemId,
           content_index: contentIndex,
-          part: cloneJson(part),
+          part: cloneJsonValue(part),
         }));
         markTerminalMarker(part, contentPartDoneMarker);
       }
@@ -1211,7 +1158,7 @@ function buildMissingSubordinateDoneEventsForItem(
           item_id: itemId,
           output_index: index,
           summary_index: summaryIndex,
-          part: cloneJson(part),
+          part: cloneJsonValue(part),
         }));
         markTerminalMarker(part, reasoningSummaryPartDoneMarker);
       }
@@ -1259,7 +1206,7 @@ function buildSyntheticTerminalItemDoneEvents(
 
   for (let index = 0; index < state.outputItems.length; index += 1) {
     const item = state.outputItems[index];
-    if (!isRecord(item)) continue;
+    if (!item) continue;
 
     const currentStatus = asTrimmedString(item.status).toLowerCase();
     const itemTerminal = isTerminalStatus(currentStatus);
@@ -1272,7 +1219,7 @@ function buildSyntheticTerminalItemDoneEvents(
       lines.push(serializeSse('response.output_item.done', {
         type: 'response.output_item.done',
         output_index: index,
-        item: cloneJson(item),
+        item: cloneJsonValue(item),
       }));
       markTerminalMarker(item, outputItemDoneMarker);
     }
@@ -1357,28 +1304,6 @@ export function failResponsesStream(
         message,
         type: 'upstream_error',
       },
-    }),
-    serializeDone(),
-  ];
-}
-
-export function incompleteResponsesStream(
-  state: OpenAiResponsesAggregateState,
-  streamContext: StreamTransformContext,
-  usage: ResponsesUsageSummary,
-  payload: unknown,
-): string[] {
-  if (state.failed || state.completed || state.incomplete) {
-    return [serializeDone()];
-  }
-  const lines = buildSyntheticTerminalItemDoneEvents(state, 'incomplete');
-  state.incomplete = true;
-  const incompletePayload = cloneRecord(payload);
-  return [
-    ...lines,
-    serializeSse('response.incomplete', {
-      ...incompletePayload,
-      response: materializeResponse(state, streamContext, usage, cloneRecord(incompletePayload?.response), 'incomplete'),
     }),
     serializeDone(),
   ];

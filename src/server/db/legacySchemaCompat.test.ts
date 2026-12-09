@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import { ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS } from './accountTokenSchemaCompatibility.js';
+import { PROXY_FILE_COLUMN_COMPATIBILITY_SPECS } from './proxyFileSchemaCompatibility.js';
+import { ROUTE_GROUPING_COLUMN_COMPATIBILITY_SPECS } from './routeGroupingSchemaCompatibility.js';
+import { SITE_COLUMN_COMPATIBILITY_SPECS, SITE_TABLE_COMPATIBILITY_SPECS } from './siteSchemaCompatibility.js';
 import { classifyLegacyCompatMutation } from './legacySchemaCompat.js';
 
 describe('legacy schema compat boundary', () => {
+  it('accepts mutations declared by the feature compatibility specs in every dialect', () => {
+    const columns = [
+      ...ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS,
+      ...PROXY_FILE_COLUMN_COMPATIBILITY_SPECS,
+      ...ROUTE_GROUPING_COLUMN_COMPATIBILITY_SPECS,
+      ...SITE_COLUMN_COMPATIBILITY_SPECS,
+    ];
+    const statements = [
+      ...columns.flatMap((spec) => Object.values(spec.addSql)),
+      ...SITE_TABLE_COMPATIBILITY_SPECS.flatMap((spec) => Object.values(spec.createSql)),
+    ];
+    for (const statement of statements) {
+      expect(classifyLegacyCompatMutation(statement), statement).toBe('legacy');
+    }
+  });
+
   it('allows only explicitly registered legacy upgrade shims', () => {
     expect(classifyLegacyCompatMutation('ALTER TABLE proxy_logs ADD COLUMN billing_details text;')).toBe('legacy');
     expect(classifyLegacyCompatMutation('ALTER TABLE proxy_logs ADD COLUMN is_stream integer;')).toBe('legacy');

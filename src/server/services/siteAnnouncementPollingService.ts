@@ -22,7 +22,7 @@ export function startSiteAnnouncementPolling(intervalMs = DEFAULT_SITE_ANNOUNCEM
   pollingTimer = setInterval(() => {
     void runSyncOnce();
   }, Math.max(10_000, intervalMs));
-  pollingTimer.unref?.();
+  pollingTimer.unref();
   void runSyncOnce();
   return { intervalMs: Math.max(10_000, intervalMs) };
 }

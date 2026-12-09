@@ -1,9 +1,5 @@
 # 🔧 Operations Manual {#🔧-运维手册}
 
-[Back to Documentation Center](./README.md)
-
----
-
 ## Data Backup {#数据备份}
 
 ### Option 1: Directory backup (SQLite / Desktop, recommended) {#方式一-目录备份-sqlite-desktop-推荐}
@@ -125,36 +121,20 @@ npm run dev
 
 ### Key logs to watch {#重点关注的日志}
 
-| Keyword | Meaning | Action |
+| Location | Log fragment | What to check |
 |--------|------|----------|
-| `auth failed` | Upstream site authentication failed | Check whether account credentials have expired; the system will automatically attempt to log in again |
-| `no available channel` | No available channel for route | Check whether Tokens are synced and whether channels are cooling down; you can view cooldown status on the Routes page |
-| `channel cooling` | Channel entered cooldown period | A channel automatically cools down for 10 minutes after a request failure and will not be selected by routing during this period; no intervention is needed, and it recovers automatically |
-| `upstream 429` | Upstream rate limiting | The upstream site triggered a rate limit; the routing engine will automatically switch to other channels and retry after the cooldown period |
-| `upstream 5xx` | Upstream server error | The upstream site is temporarily unavailable; the routing engine automatically fails over to other channels |
-| `notify failed` | Notification sending failed | Check the [notification channel configuration](./configuration.md#通知渠道详细说明) |
-| `checkin failed` | Check-in failed | Check account status and site connectivity |
-| `balance refresh failed` | Balance refresh failed | Check account credentials; you may need to log in again |
-| `proxy timeout` | Proxy request timed out | The upstream response is too slow; check network latency or consider switching to another channel |
-| `token expired` | Token expired | The system will automatically attempt renewal; if this occurs repeatedly, refresh the Token manually |
+| Server log | `[Scheduler] Check-in error:` | Scheduled check-in threw an error. Read the accompanying details and check the account’s check-in history |
+| Server log | `[Scheduler] Balance refresh error:` | Scheduled balance refresh threw an error. Read the details and retry in Account Management |
+| Server log | `[post-refresh-probe] route rebuild failed` | The route rebuild after a model probe failed. Rebuild routes on the Routes page and verify the model list |
+| System Logs | `No available channels after retries` | Look up the model in the event and check its route for available channels and valid credentials |
+| System Logs | `checkin failed (cloudflare challenge)` | The upstream requires browser verification. Check the account’s check-in history |
+| System Logs | `Token 已失效` | Update the credentials for the account and site named in the event |
 
 ## Health Checks {#健康检查}
 
 ### Manual check {#手动检查}
 
-```bash
-# 检查服务是否响应
-curl -sS http://localhost:4000/v1/models \
-  -H "Authorization: Bearer <PROXY_TOKEN>" | head -5
-
-# 检查特定模型可用性
-curl -sS http://localhost:4000/v1/chat/completions \
-  -H "Authorization: Bearer <PROXY_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}'
-```
-
-The examples above assume a server deployment listening on `localhost:4000`. Desktop's built-in backend listens on `0.0.0.0:4000` by default; for local troubleshooting, you can usually use `127.0.0.1:4000` directly. If `METAPI_DESKTOP_SERVER_PORT` is explicitly set, use the actual port shown in the logs. For LAN troubleshooting, use the current machine's actual IP instead.
+Check model listing and chat with the [client integration quick self-check](./client-integration.md#快速自检). The default local address is `http://127.0.0.1:4000`. If you set `METAPI_DESKTOP_SERVER_PORT` for the desktop app, use the actual port shown in the logs.
 
 ### Automated monitoring recommendations {#自动化监控建议}
 

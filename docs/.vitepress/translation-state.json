@@ -124,63 +124,59 @@
     }
   },
   "docs/README.md": {
-    "sourceHash": "c119f3552e4f845048d7f9e9236972171bab72c159570f96c859b482af670a34",
-    "targetHash": "e286232265127ffba49d44f778b40a05305ee6a0bd3a08ef48c40b579f596663"
-  },
-  "docs/change-log.md": {
-    "sourceHash": "3fbd050d889b06355f534d74b549134b8edc00740a35f2c679b07295dbd6251e",
-    "targetHash": "839089be3c979ce9419105ced0aea92c2f70e5d67511a9ebab318c66f415afb9"
+    "sourceHash": "ff97a2b91e7306476cee0053d7428aaab6f4db7b105ebac9c3ab453b87313053",
+    "targetHash": "f13427c9242b2f7ded63d227aef518610579e35591bff33b0a23638bc0b7ad59"
   },
   "docs/client-integration.md": {
-    "sourceHash": "db6fe1f8c963e40f035206fdd94e8391fed4e80384044385bb8541ea02c1c530",
-    "targetHash": "7598c91a661fc85cc4ad1f6732cb1e1c1e1c7fd88d01d4ba9f52a8684f21e57b"
+    "sourceHash": "e5873375daf17d70484330972c6b6b6e5af8b5db0b004faeaa72508b3bd52834",
+    "targetHash": "ac936389417eebde4bbd018b434be25417d7e67a609eefdae40b159b80a4a2f9"
   },
   "docs/community/faq-tutorial-guidelines.md": {
-    "sourceHash": "7adcf7523f05ff0911589a0569e2d51d800506f7c62da087e2d0e8cb8a714767",
-    "targetHash": "5d45d78373dcf73224979fd83472ef9099fac9a737a492d716ae5dfddd097ad4"
+    "sourceHash": "104d617592f11c16453822edf01ecaad328e8ed4aec9be58cb57042a5dfdb051",
+    "targetHash": "0e2023939576493b5f04e53ed7633f397c9e3d4083dc3aa01fa3bc287b2da042"
   },
   "docs/configuration.md": {
-    "sourceHash": "e48ec5ae27057d7c811c62d261de54566752bae1abae78df4532a6af04df1f5b",
-    "targetHash": "865eb9062dca3c6ddd19a3594aa9769bee057311c79591fe4869459a28371330"
+    "sourceHash": "5bf6b355d0d126a69466efbde2041c6742a4a27f59a52e87c36d1e5e1c60ce22",
+    "targetHash": "86a7de08d5c408f88de8cbec430de5e9789246b37edd1f37656eaf877a1b7f1c"
   },
   "docs/deployment.md": {
-    "sourceHash": "24adc71f6b8b82e2a1ee73829c67b2b910370abd6aed1557e3f99e07aa413d20",
-    "targetHash": "27497e2fcf5eefefac217a1b1a2e81bf0a02a90fd5dfc422e86856768773de79"
+    "sourceHash": "874c9151ec97d0f332d500b9b1ba7c4e7914b853e89a5364f85c7b94ae8546e9",
+    "targetHash": "6e670f0092a67e3e641cd9a50f86b16210c393cfae11644238b54b29bc5c7915"
   },
   "docs/engineering/harness-engineering.md": {
-    "sourceHash": "69bedc81cae54d888623139dc249a804b42f84a63cc20e6478d6b350161d99bd",
-    "targetHash": "6f5c0e7ec7230df01280ece0e01bd648e07adc3fd7442a82d0d8475cf2b7af7e"
+    "sourceHash": "f85b54c1bd37e9ca9270b0fe84f066e95ff09437c7eaf626fe068cc2693a64ce",
+    "targetHash": "8203a407442f651396544e8b4c57ae82ca2a358a0e970ac6c371e680c6ab0f9c"
   },
   "docs/faq.md": {
-    "sourceHash": "c8344850ce84482e472af72f83bb91cb6a2934f610f07466b27cddd055414e35",
-    "targetHash": "c5f0c8324e80628fe24a9d048771f6c17395772655b7829f424218de0ecf544c"
+    "sourceHash": "15e9f20ad9830b7593d7dd88b922dfb71d6b0a6400c642294ba7dc2da09f85c3",
+    "targetHash": "c9ddf608437233bdeec1582206e7aba72016ef14fe6c7590bd8599806b47c6c0"
   },
   "docs/getting-started.md": {
-    "sourceHash": "3c2d86a3ec7f5ef55f2c61335f97d9680ed2befd22cf0095f14984af381c3891",
-    "targetHash": "33fd2d3a10689d5b22cc68348f0697aaecc4527fb69f4de782f895e5f08ff4e6"
+    "sourceHash": "9c5a3f4eb1271990b47846595273bca9acda41fb936391103b8c238e45acd1c8",
+    "targetHash": "51521919c5fff693104ec37befe8b670cc3169fa2ba4f8006085f5c2cf76d9c1"
   },
   "docs/management-api.md": {
-    "sourceHash": "5d65441b60cadc0cd0de0918d3bd3d535b3a6cd8817b560e935f7671449e3c74",
-    "targetHash": "6ec11ebbb15b99c9ff172d5717c9826b5852e23795ec9595de496483ea1f564e"
+    "sourceHash": "442114d0e3eb13e20adc448dd82a2e379cc3eb9dac55f1a045b91539e77f0b12",
+    "targetHash": "ec453e1f4c80c162b3cf793f24cb3610c2c9081db81791fece6c1e72e996061c"
   },
   "docs/oauth.md": {
-    "sourceHash": "9230903a57eb5c53a35c8aa735e98564b8c190a915d80f33689fcfb8a5074aac",
-    "targetHash": "6fa4da35ffc3d1ddf4e9a583d74895f71eab1ad1668f3d7c7541f00246abac7e"
+    "sourceHash": "a3bb2240c8b6c6669db6ec4d0a0ce5ffb40b15097872ee8d7cd7cd0d3668912a",
+    "targetHash": "93f674392b8387bbe63cae7895e03346ff95dc7c89e1cefac504bd94016998f9"
   },
   "docs/operations.md": {
-    "sourceHash": "a5d7a4017201ee5bd77c842703f758cf3ab91bba710c0063926d7101f679fc35",
-    "targetHash": "0f96253d0111a6f1bf09ba79e72efc8e465a52b920425418d0c6112b052513e5"
+    "sourceHash": "c1bf18ab0f206d650154104c32afc10aeeceb7c6daa9f28256ff6d205904fbb3",
+    "targetHash": "9850e1974efb5f301395a72b26aafbba046db0cb76b605b25176da7d3409df8b"
   },
   "docs/project-structure.md": {
-    "sourceHash": "eb72e8f6da50cc0861e129576acd86b7ae26fa12e034f05b0aebdadd35e2db3f",
-    "targetHash": "f7ca0f76fd74709f7b5c30afa294a727e162517d9bcbb72063530b085f1e0bf3"
+    "sourceHash": "56d01bda21a0d7c5adf32d5c39062597330526981dabd69129855f5f9cb22f7a",
+    "targetHash": "e1760e9b35c9d4ccdf58afc4b0a2459f284e0f32536fb9aceaff8863afd1047f"
   },
   "docs/translation.md": {
-    "sourceHash": "96bf951fe2edcd3086804e9153e10f819d32b9845a2f5ad5766d663f7a25b8fc",
-    "targetHash": "2edc0ddeb3afe079d7ea852affce08a993cb0ebc8a57b7666869ce783e3dce15"
+    "sourceHash": "c2b661da56dc15a867b81182cbc725a7c564501c00abc23e0d149a641110f973",
+    "targetHash": "a333a643c0d174b88ae16999d8e986f9d517fbe5ce5541385236beee80299354"
   },
   "docs/upstream-integration.md": {
-    "sourceHash": "a3708bd30c649af5ce7a951a575bde67c247675e9e1d0146095a08b4438ec823",
-    "targetHash": "c5b3425278a0ee0e44825309426ab436181a790ad9e2d1177eab14ed0baf1dee"
+    "sourceHash": "b808bae4038cad3db2de7fc159e4d6241050ddef7c47a5c4fb5bda5dbb13fffd",
+    "targetHash": "797dbcea344fe20715a90f1e86301328e7fdba2a2757cdcfd33c1a73e7fa8e07"
   }
 }

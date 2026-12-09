@@ -48,21 +48,21 @@ export function buildRouteModelCandidatesIndex(
 ): Record<number, RouteCandidateView> {
   const index: Record<number, RouteCandidateView> = {};
 
-  for (const route of routes || []) {
+  for (const route of routes) {
     if (route.routeMode === 'explicit_group') {
       index[route.id] = EMPTY_ROUTE_CANDIDATE_VIEW;
       continue;
     }
-    const modelPattern = (route.modelPattern || '').trim();
+    const modelPattern = route.modelPattern.trim();
     if (!modelPattern) {
       index[route.id] = EMPTY_ROUTE_CANDIDATE_VIEW;
       continue;
     }
 
     const deduped = new Map<string, IndexedRouteModelCandidate>();
-    for (const [modelName, candidates] of Object.entries(modelCandidates || {})) {
+    for (const [modelName, candidates] of Object.entries(modelCandidates)) {
       if (!matchesModelPattern(modelName, modelPattern)) continue;
-      for (const candidate of candidates || []) {
+      for (const candidate of candidates) {
         const key = `${candidate.tokenId}::${modelName}`;
         if (!deduped.has(key)) {
           deduped.set(key, {

@@ -1,3 +1,4 @@
+import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -11,18 +12,6 @@ import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js
 
 export class AccountLoginError extends Error {
   constructor(public statusCode: number, message: string) { super(message); }
-}
-
-async function getNextAccountSortOrder(): Promise<number> {
-  const rows = await db
-    .select({ sortOrder: schema.accounts.sortOrder })
-    .from(schema.accounts)
-    .all();
-  const max = rows.reduce(
-    (currentMax, row) => Math.max(currentMax, row.sortOrder || 0),
-    -1,
-  );
-  return max + 1;
 }
 
 function normalizeLoginFailure(
@@ -82,7 +71,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
 
   // Login to the target site
   const loginResult = await withAccountProxyOverride(proxyUrl, () => adapter.login(site.url, username, password));
-  if (!loginResult.success || !loginResult.accessToken) {
+  const { accessToken } = loginResult;
+  if (!loginResult.success || !accessToken) {
     const normalizedFailure = normalizeLoginFailure(loginResult.message);
     return {
       success: false,
@@ -109,17 +99,21 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
   try {
     apiToken = await withAccountProxyOverride(proxyUrl, () => adapter.getApiToken(
       site.url,
-      loginResult.accessToken!,
+      accessToken,
       guessedPlatformUserId,
     ));
-  } catch {}
+  } catch (error) {
+    console.warn(`[AccountLogin] 读取站点 #${siteId} 的默认令牌失败`, error instanceof Error ? error.name : typeof error);
+  }
   try {
     apiTokens = await withAccountProxyOverride(proxyUrl, () => adapter.getApiTokens(
       site.url,
-      loginResult.accessToken!,
+      accessToken,
       guessedPlatformUserId,
     ));
-  } catch {}
+  } catch (error) {
+    console.warn(`[AccountLogin] 读取站点 #${siteId} 的令牌列表失败`, error instanceof Error ? error.name : typeof error);
+  }
 
   const preferredApiToken =
     apiTokens.find((token) => token.enabled !== false && token.key)?.key ||
@@ -193,7 +187,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     const updated = await db
       .update(schema.accounts)
       .set({
-        accessToken: loginResult.accessToken,
+        accessToken,
         apiToken: preferredApiToken || undefined,
         status: existing.status === "disabled" ? "disabled" : "active",
         extraConfig,
@@ -212,7 +206,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
       values: {
         siteId,
         username,
-        accessToken: loginResult.accessToken,
+        accessToken,
         apiToken: preferredApiToken || undefined,
         checkinEnabled: true,
         extraConfig,

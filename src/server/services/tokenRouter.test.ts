@@ -1,5 +1,7 @@
+import '../test-fixtures/isolatedDb.js';
+import { parseTokenRouteRegexPattern } from '../../shared/tokenRoutePatterns.js';
 import { describe, expect, it } from 'vitest';
-import { filterRecentlyFailedCandidates, isChannelRecentlyFailed, matchesModelPattern, parseRegexModelPattern } from './tokenRouter.js';
+import { filterRecentlyFailedCandidates, isChannelRecentlyFailed, matchesModelPattern } from './tokenRouter.js';
 
 type Candidate = {
   channel: {
@@ -11,7 +13,7 @@ type Candidate = {
 
 describe('filterRecentlyFailedCandidates', () => {
   it('rejects unsafe nested-quantifier regex route patterns', () => {
-    expect(parseRegexModelPattern('re:(?=claude)')).toBeNull();
+    expect(parseTokenRouteRegexPattern('re:(?=claude)').regex).toBeNull();
     expect(matchesModelPattern('claude-sonnet-4-6', 're:(?=claude)')).toBe(false);
   });
 

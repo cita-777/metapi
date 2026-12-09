@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText } from '../../test-utils/renderer.js';
 import { ToastProvider } from '../../components/Toast.js';
 
 import UpdateCenterSection from './UpdateCenterSection.js';
@@ -18,10 +19,6 @@ const { apiMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../api.js', () => ({ api: apiMock }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => typeof child === 'string' ? child : collectText(child)).join('');
-}
 
 const baseStatus = {
   supported: true,

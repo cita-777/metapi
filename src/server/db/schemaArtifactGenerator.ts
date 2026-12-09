@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -178,7 +179,9 @@ function sortTableNamesForCreation(contract: SchemaContract): string[] {
       return;
     }
     visiting.add(tableName);
-    for (const dependency of dependencies.get(tableName) ?? []) {
+    const referencedTables = dependencies.get(tableName);
+    assert(referencedTables);
+    for (const dependency of referencedTables) {
       visit(dependency);
     }
     visiting.delete(tableName);
@@ -386,8 +389,8 @@ export function generateUpgradeSql(
       continue;
     }
 
-    const previousColumns = previousContract.tables[tableName]?.columns ?? {};
-    const currentColumns = currentContract.tables[tableName]?.columns ?? {};
+    const previousColumns = previousContract.tables[tableName].columns;
+    const currentColumns = currentContract.tables[tableName].columns;
     for (const [columnName, column] of Object.entries(currentColumns)) {
       if (previousColumns[columnName]) {
         continue;

@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
 import { Sub2ApiAdapter } from './sub2api.js';
 

@@ -25,14 +25,14 @@ export function normalizeMissingTokenModels(
   withoutTokenByModel: MissingTokenModelsByName,
 ): MissingTokenModelsByName {
   const normalized: MissingTokenModelsByName = {};
-  for (const modelName of Object.keys(withoutTokenByModel || {})) {
-    const normalizedModelName = String(modelName || '').trim();
+  for (const modelName of Object.keys(withoutTokenByModel)) {
+    const normalizedModelName = modelName.trim();
     if (!normalizedModelName) continue;
     const accountMap = new Map<number, MissingTokenModelAccount>();
     for (const account of withoutTokenByModel[modelName] || []) {
-      if (!account || !Number.isFinite(account.accountId)) continue;
+      if (!Number.isFinite(account.accountId)) continue;
       const accountName = (account.username || '').trim();
-      const siteName = String(account.siteName || '').trim();
+      const siteName = account.siteName.trim();
       const normalizeLabels = (labels: unknown): string[] => Array.isArray(labels)
         ? Array.from(new Set(labels
           .map((label) => String(label || '').trim())
@@ -64,26 +64,26 @@ export function buildRouteMissingTokenIndex(
 ): Record<number, RouteMissingTokenHint[]> {
   const index: Record<number, RouteMissingTokenHint[]> = {};
 
-  for (const route of routes || []) {
-    const modelPattern = (route.modelPattern || '').trim();
+  for (const route of routes) {
+    const modelPattern = route.modelPattern.trim();
     if (!modelPattern) {
       index[route.id] = [];
       continue;
     }
 
     const matchedHints: RouteMissingTokenHint[] = [];
-    for (const [modelName, accounts] of Object.entries(missingByModel || {})) {
+    for (const [modelName, accounts] of Object.entries(missingByModel)) {
       if (!matchesModelPattern(modelName, modelPattern)) continue;
       const dedupedAccounts = new Map<number, MissingTokenModelAccount>();
-      for (const account of accounts || []) {
-        if (!account || !Number.isFinite(account.accountId)) continue;
+      for (const account of accounts) {
+        if (!Number.isFinite(account.accountId)) continue;
         dedupedAccounts.set(account.accountId, account);
       }
 
       matchedHints.push({
         modelName,
         accounts: Array.from(dedupedAccounts.values()).sort((a, b) => {
-          const siteCompare = String(a.siteName || '').localeCompare(String(b.siteName || ''), undefined, { sensitivity: 'base' });
+          const siteCompare = a.siteName.localeCompare(b.siteName, undefined, { sensitivity: 'base' });
           if (siteCompare !== 0) return siteCompare;
           return a.accountId - b.accountId;
         }),

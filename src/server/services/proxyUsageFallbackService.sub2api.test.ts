@@ -1,12 +1,8 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fetchMock, fetchJsonWithShieldCookieRetryMock } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
+const { fetchJsonWithShieldCookieRetryMock } = vi.hoisted(() => ({
   fetchJsonWithShieldCookieRetryMock: vi.fn(),
-}));
-
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
 }));
 
 vi.mock('./platforms/newApiShield.js', () => ({

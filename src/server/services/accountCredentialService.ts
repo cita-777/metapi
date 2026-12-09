@@ -5,7 +5,7 @@ const VERSION = 'v1';
 const ALGORITHM = 'aes-256-gcm';
 
 function buildKey(): Buffer {
-  const secret = (config.accountCredentialSecret || '').trim() || config.authToken || 'change-me-admin-token';
+  const secret = config.accountCredentialSecret.trim() || config.authToken || 'change-me-admin-token';
   return createHash('sha256').update(secret).digest();
 }
 
@@ -24,7 +24,7 @@ export function encryptAccountPassword(password: string): string {
 }
 
 export function decryptAccountPassword(cipherText: string): string | null {
-  const parts = (cipherText || '').split(':');
+  const parts = cipherText.split(':');
   if (parts.length !== 4 || parts[0] !== VERSION) return null;
 
   try {

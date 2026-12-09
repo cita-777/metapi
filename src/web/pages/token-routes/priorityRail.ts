@@ -1,16 +1,10 @@
 import type { CSSProperties } from 'react';
-import type { PriorityRailDragTarget, PriorityRailSection } from './types.js';
+import type { PriorityRailSection } from './types.js';
 import { getPriorityTagStyle } from './utils.js';
 
 type PriorityRailChannelLike = {
   id: number;
   priority: number;
-};
-
-type BuildPriorityRailDragTargetsOptions = {
-  activeChannelId: number;
-  hoveredPriority: number | null;
-  showNewLayerTarget: boolean;
 };
 
 export const PRIORITY_RAIL_NEW_LAYER_PREFIX = 'priority-rail:new-layer:';
@@ -34,7 +28,7 @@ export function buildPriorityRailSections(
 ): PriorityRailSection[] {
   const grouped = new Map<number, number[]>();
 
-  for (const channel of channels || []) {
+  for (const channel of channels) {
     const priority = Number.isFinite(channel.priority) ? channel.priority : 0;
     if (!grouped.has(priority)) grouped.set(priority, []);
     grouped.get(priority)!.push(channel.id);
@@ -50,34 +44,12 @@ export function buildPriorityRailSections(
 }
 
 function normalizePriorityRailChannels<T extends PriorityRailChannelLike>(channels: T[]): T[] {
-  return [...(channels || [])].sort((a, b) => {
+  return [...channels].sort((a, b) => {
     const priorityA = Number.isFinite(a.priority) ? a.priority : 0;
     const priorityB = Number.isFinite(b.priority) ? b.priority : 0;
     if (priorityA === priorityB) return a.id - b.id;
     return priorityA - priorityB;
   });
-}
-
-export function buildPriorityRailDragTargets(
-  sections: PriorityRailSection[],
-  options: BuildPriorityRailDragTargetsOptions,
-): PriorityRailDragTarget[] {
-  const targets: PriorityRailDragTarget[] = sections.map((section) => ({
-    kind: 'existing_layer',
-    priority: section.priority,
-    highlighted: section.priority === options.hoveredPriority,
-  }));
-
-  if (options.showNewLayerTarget) {
-    const highestPriority = sections.reduce((max, section) => Math.max(max, section.priority), -1);
-    targets.push({
-      kind: 'new_layer',
-      priority: highestPriority + 1,
-      highlighted: false,
-    });
-  }
-
-  return targets;
 }
 
 export function applyPriorityRailDrop<T extends PriorityRailChannelLike>(

@@ -1,3 +1,4 @@
+import { isRecord } from '../../../shared/values.js';
 import {
   buildSyntheticOpenAiChunks,
   normalizeUpstreamFinalResponse,
@@ -7,18 +8,12 @@ import {
 import { extractChatChoices, extractChatResponseExtras } from './helpers.js';
 import type { OpenAiChatNormalizedFinalResponse } from './model.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function mergeUsagePayload(
   usage: unknown,
   normalized: OpenAiChatNormalizedFinalResponse,
 ): Record<string, unknown> | undefined {
   const merged = isRecord(usage) ? { ...usage } : {};
-  const usagePayload = normalized.usagePayload && isRecord(normalized.usagePayload)
-    ? normalized.usagePayload
-    : null;
+  const usagePayload = isRecord(normalized.usagePayload) ? normalized.usagePayload : null;
 
   if (usagePayload) {
     for (const [key, value] of Object.entries(usagePayload)) {
@@ -43,7 +38,7 @@ export function normalizeOpenAiChatFinalToNormalized(
   fallbackText = '',
 ): OpenAiChatNormalizedFinalResponse {
   const choices = extractChatChoices(payload);
-  const primaryChoice = choices[0];
+  const primaryChoice = choices.at(0);
   return {
     ...normalizeUpstreamFinalResponse(payload, modelName, fallbackText),
     ...(choices.length > 0 ? { choices } : {}),
@@ -76,7 +71,7 @@ export function buildNormalizedFinalToOpenAiChatPayload(
     'openai',
     normalized,
     normalizedUsage,
-  ) as Record<string, unknown>;
+  );
 
   const choices = Array.isArray(chatNormalized.choices) && chatNormalized.choices.length > 0
     ? chatNormalized.choices
@@ -107,9 +102,7 @@ export function buildNormalizedFinalToOpenAiChatPayload(
           arguments: toolCall.arguments,
         },
       }));
-      if (!choice.content) {
-        message.content = '';
-      }
+      if (!choice.content) message.content = '';
     }
     if (Array.isArray(choice.annotations) && choice.annotations.length > 0) {
       message.annotations = choice.annotations;
@@ -128,10 +121,7 @@ export function buildNormalizedFinalToOpenAiChatPayload(
 
   const mergedUsage = mergeUsagePayload(payload.usage, chatNormalized);
   if (mergedUsage) {
-    payload.usage = {
-      ...(isRecord(payload.usage) ? payload.usage : {}),
-      ...mergedUsage,
-    };
+    payload.usage = mergedUsage;
   }
 
   return payload;
@@ -193,7 +183,6 @@ export function buildNormalizedFinalToOpenAiChatChunks(normalized: NormalizedFin
       },
     ]
     : buildSyntheticOpenAiChunks(normalized);
-  if (chunks.length <= 0) return chunks;
 
   if (Array.isArray(chatNormalized.citations) && chatNormalized.citations.length > 0) {
     chunks[0] = {
@@ -217,12 +206,4 @@ export const openAiChatResponseBridge = {
   normalizeFinal: normalizeOpenAiChatFinalToNormalized,
   serializeFinal: buildNormalizedFinalToOpenAiChatPayload,
   buildSyntheticChunks: buildNormalizedFinalToOpenAiChatChunks,
-};
-
-export const openAiChatOutbound = openAiChatResponseBridge;
-
-export {
-  buildNormalizedFinalToOpenAiChatChunks as buildSyntheticOpenAiChatChunksFromNormalized,
-  buildNormalizedFinalToOpenAiChatPayload as serializeOpenAiChatFinalPayload,
-  normalizeOpenAiChatFinalToNormalized as normalizeOpenAiChatFinalPayload,
 };

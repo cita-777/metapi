@@ -1,7 +1,9 @@
+import { errorMessage } from '../../shared/errors.js';
+import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { asFiniteNumber } from '../../shared/numbers.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import {
-  extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
   stripResponsesPreviousResponseId,
@@ -15,7 +17,7 @@ import {
 import {
   clearCodexSessionResponseId,
   getCodexSessionResponseId,
-  setCodexSessionResponseId,
+  rememberCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
 import { createCodexWebsocketSessionStore } from './codexWebsocketSessionStore.js';
 import type {
@@ -24,14 +26,6 @@ import type {
   CodexWebsocketSession,
   CodexWebsocketSessionStore,
 } from './types.js';
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function isTerminalEvent(payload: Record<string, unknown>): boolean {
   const type = asTrimmedString(payload.type);
@@ -44,10 +38,6 @@ function isTerminalEvent(payload: Record<string, unknown>): boolean {
 function isRuntimeErrorEvent(payload: Record<string, unknown>): boolean {
   const type = asTrimmedString(payload.type);
   return type === 'error';
-}
-
-function asFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 function extractFailureTerminalStatus(payload: Record<string, unknown>): number {
@@ -213,12 +203,6 @@ function buildContinuationAwareRuntimeBody(
   return withResponsesPreviousResponseId(body, rememberedResponseId);
 }
 
-function rememberSessionResponseId(sessionId: string, payload: unknown): void {
-  const responseId = extractResponsesTerminalResponseId(payload);
-  if (!responseId) return;
-  setCodexSessionResponseId(sessionId, responseId);
-}
-
 async function ensureSessionSocket(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
@@ -287,9 +271,9 @@ async function sendSessionRequestAttempt(
     };
 
     const onMessage = (payload: WebSocket.RawData) => {
+      const parsed = tryParseJson(String(payload));
+      if (!isRecord(parsed)) return;
       try {
-        const parsed = JSON.parse(String(payload));
-        if (!isRecord(parsed)) return;
         events.push(parsed);
         if (!isTerminalEvent(parsed)) return;
         if (settled) return;
@@ -300,26 +284,27 @@ async function sendSessionRequestAttempt(
             rawErrText: extractTerminalErrorMessage(parsed),
           })
         ) {
+          const error = new CodexWebsocketRuntimeError(extractTerminalErrorMessage(parsed), {
+            events: [...events],
+            status: extractFailureTerminalStatus(parsed),
+            payload: parsed,
+          });
           settled = true;
           cleanup();
           clearSessionSocket(session, socket);
           void closeSocket(socket);
-          reject(new CodexWebsocketRuntimeError(extractTerminalErrorMessage(parsed), {
-            events: [...events],
-            status: extractFailureTerminalStatus(parsed),
-            payload: parsed,
-          }));
+          reject(error);
           return;
         }
-        rememberSessionResponseId(session.sessionId, parsed);
+        rememberCodexSessionResponseId(session.sessionId, parsed);
         settled = true;
         cleanup();
         resolve({
           events: [...events],
           reusedSession,
         });
-      } catch {
-        // Ignore malformed frames and wait for a terminal event.
+      } catch (error) {
+        rejectWith(errorMessage(error));
       }
     };
 
@@ -395,9 +380,7 @@ export function createCodexWebsocketRuntime(input?: {
       }
 
       const session = sessionStore.getOrCreate(sessionId);
-      const run = session.queue
-        .catch(() => undefined)
-        .then(() => sendSessionRequest(session, payload));
+      const run = session.queue.then(() => sendSessionRequest(session, payload));
       session.queue = run.then(() => undefined, () => undefined);
       return run;
     },
@@ -405,7 +388,7 @@ export function createCodexWebsocketRuntime(input?: {
     async closeSession(sessionId: string): Promise<void> {
       const session = sessionStore.take(sessionId);
       if (!session) return;
-      await session.queue.catch(() => undefined);
+      await session.queue;
       await closeSocket(session.socket);
       session.socket = null;
       session.socketUrl = null;

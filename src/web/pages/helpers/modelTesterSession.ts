@@ -1,3 +1,7 @@
+import { isObject } from '../../valueHelpers.js';
+import { toFiniteNumber, toPositiveInteger } from '../../numberFormat.js';
+import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
+
 export const MESSAGE_STATUS = {
   LOADING: 'loading',
   INCOMPLETE: 'incomplete',
@@ -220,37 +224,11 @@ const LOCAL_PROXY_FILE_ID_PREFIX = 'file-metapi-';
 
 let messageCounter = 0;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
-
-const toFiniteNumber = (value: unknown, fallback: number): number =>
-  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-
 const toBoolean = (value: unknown, fallback: boolean): boolean =>
   typeof value === 'boolean' ? value : fallback;
 
-const toNullableFiniteNumber = (value: unknown): number | null => {
-  if (value === null || value === undefined || value === '') return null;
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  return null;
-};
-
-const toPositiveInteger = (value: unknown): number | null => {
-  const parsed = toNullableFiniteNumber(value);
-  if (parsed === null) return null;
-  const normalized = Math.trunc(parsed);
-  return normalized > 0 ? normalized : null;
-};
-
 const sanitizeString = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback;
-
-const isExactModelPattern = (modelPattern: string): boolean => {
-  const normalized = modelPattern.trim();
-  if (!normalized) return false;
-  if (normalized.toLowerCase().startsWith('re:')) return false;
-  return !/[\*\?]/.test(normalized);
-};
 
 const splitCommaSeparated = (value: string): string[] =>
   value
@@ -281,7 +259,7 @@ const appendOptionalNumber = (target: Record<string, unknown>, key: string, enab
 };
 
 const parseDataUrl = (dataUrl: string): { mimeType: string; data: string } | null => {
-  const match = /^data:([^;,]+)?;base64,(.+)$/i.exec((dataUrl || '').trim());
+  const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl.trim());
   if (!match) return null;
   return {
     mimeType: match[1] || 'application/octet-stream',
@@ -482,7 +460,7 @@ const toGeminiContents = (messages: ApiChatMessage[]) =>
           .filter((item): item is Record<string, unknown> => !!item)
         : [])),
     ],
-  })).filter((message) => Array.isArray(message.parts) && message.parts.length > 0);
+  })).filter((message) => message.parts.length > 0);
 
 const toOpenAiMessageContent = (message: ApiChatMessage): unknown => {
   const parts = Array.isArray(message.parts)
@@ -631,7 +609,7 @@ const buildConversationJsonBody = (
 };
 
 const parseMessage = (value: unknown, index: number): ChatMessage | null => {
-  if (!isRecord(value)) return null;
+  if (!isObject(value)) return null;
   if (typeof value.role !== 'string' || !VALID_ROLES.has(value.role)) return null;
   if (typeof value.content !== 'string') return null;
 
@@ -678,7 +656,7 @@ const sanitizeMessages = (value: unknown): ChatMessage[] => {
 };
 
 const parseInputs = (value: unknown, fallbackModel = ''): ModelTesterInputs => {
-  if (!isRecord(value)) {
+  if (!isObject(value)) {
     return {
       ...DEFAULT_INPUTS,
       model: fallbackModel,
@@ -712,7 +690,7 @@ const parseInputs = (value: unknown, fallbackModel = ''): ModelTesterInputs => {
     max_tokens: toFiniteNumber(value.max_tokens, DEFAULT_INPUTS.max_tokens),
     frequency_penalty: toFiniteNumber(value.frequency_penalty, DEFAULT_INPUTS.frequency_penalty),
     presence_penalty: toFiniteNumber(value.presence_penalty, DEFAULT_INPUTS.presence_penalty),
-    seed: toNullableFiniteNumber(value.seed),
+    seed: toFiniteNumber(value.seed, null),
     stream: toBoolean(value.stream, DEFAULT_INPUTS.stream),
     searchMaxResults: Math.max(1, Math.min(20, Math.trunc(toFiniteNumber(value.searchMaxResults, DEFAULT_INPUTS.searchMaxResults)))),
     videoInspectAction: value.videoInspectAction === 'delete' ? 'delete' : 'get',
@@ -720,7 +698,7 @@ const parseInputs = (value: unknown, fallbackModel = ''): ModelTesterInputs => {
 };
 
 const parseParameterEnabled = (value: unknown): ParameterEnabled => {
-  if (!isRecord(value)) {
+  if (!isObject(value)) {
     return { ...DEFAULT_PARAMETER_ENABLED };
   }
 
@@ -737,7 +715,7 @@ const parseParameterEnabled = (value: unknown): ParameterEnabled => {
 const parseConversationDraftFiles = (value: unknown): ConversationDraftFile[] => {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item, index) => {
-    if (!isRecord(item)) return [];
+    if (!isObject(item)) return [];
     const localId = typeof item.localId === 'string' && item.localId.trim()
       ? item.localId.trim()
       : `draft-file-restored-${index}`;
@@ -771,7 +749,7 @@ const parseConversationDraftFiles = (value: unknown): ConversationDraftFile[] =>
 };
 
 const parseModeState = (value: unknown): ModelTesterModeState => {
-  if (!isRecord(value)) return { ...DEFAULT_MODE_STATE };
+  if (!isObject(value)) return { ...DEFAULT_MODE_STATE };
   return {
     embeddingsInput: sanitizeString(value.embeddingsInput),
     searchQuery: sanitizeString(value.searchQuery),
@@ -788,7 +766,7 @@ const parseModeState = (value: unknown): ModelTesterModeState => {
 const parseMultipartFiles = (value: unknown): PlaygroundMultipartFile[] => {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
-    if (!isRecord(item)) return [];
+    if (!isObject(item)) return [];
     if (
       typeof item.field !== 'string'
       || typeof item.name !== 'string'
@@ -829,7 +807,7 @@ const parsePendingPayload = (
   inputs: ModelTesterInputs,
   parameterEnabled: ParameterEnabled,
 ): TesterProxyEnvelope | null => {
-  if (!isRecord(value)) return null;
+  if (!isObject(value)) return null;
 
   if (typeof value.path === 'string' && typeof value.method === 'string' && VALID_PROXY_METHODS.has(value.method)) {
     const requestKind = typeof value.requestKind === 'string' && VALID_REQUEST_KINDS.has(value.requestKind)
@@ -849,7 +827,7 @@ const parsePendingPayload = (
     if (typeof value.rawJsonText === 'string') pending.rawJsonText = value.rawJsonText;
     const forcedChannelId = toPositiveInteger(value.forcedChannelId);
     if (forcedChannelId !== null) pending.forcedChannelId = forcedChannelId;
-    if (isRecord(value.multipartFields)) {
+    if (isObject(value.multipartFields)) {
       pending.multipartFields = Object.fromEntries(
         Object.entries(value.multipartFields)
           .filter(([, item]) => typeof item === 'string')
@@ -887,7 +865,7 @@ const parsePendingPayload = (
       max_tokens: toFiniteNumber(value.max_tokens, inputs.max_tokens),
       frequency_penalty: toFiniteNumber(value.frequency_penalty, inputs.frequency_penalty),
       presence_penalty: toFiniteNumber(value.presence_penalty, inputs.presence_penalty),
-      seed: toNullableFiniteNumber(value.seed),
+      seed: toFiniteNumber(value.seed, null),
     };
     return buildConversationRequestEnvelope(legacyMessages, legacyInputs, parameterEnabled);
   }
@@ -918,7 +896,7 @@ export const collectModelTesterModelNames = (
     if (!route || route.enabled === false) continue;
     if (typeof route.modelPattern !== 'string') continue;
     const modelPattern = route.modelPattern.trim();
-    if (!modelPattern || !isExactModelPattern(modelPattern)) continue;
+    if (!isExactTokenRouteModelPattern(modelPattern)) continue;
     appendModel(modelPattern);
   }
 
@@ -1125,7 +1103,7 @@ export const finalizeIncompleteMessage = (message: ChatMessage): ChatMessage => 
     return message;
   }
 
-  const processed = processIncompleteThinkTags(message.content || '', message.reasoningContent || '');
+  const processed = processIncompleteThinkTags(message.content, message.reasoningContent || '');
   return {
     ...message,
     content: processed.content || message.content,
@@ -1145,7 +1123,7 @@ export const parseModelTesterSession = (raw: string | null): ModelTesterSessionS
     return null;
   }
 
-  if (!isRecord(parsed)) return null;
+  if (!isObject(parsed)) return null;
 
   const inputs = buildFallbackInputsFromLegacy(parsed);
   if (!inputs.model) return null;
@@ -1374,7 +1352,7 @@ export const parseCustomRequestBody = (raw: string): Record<string, unknown> | n
   if (!raw.trim()) return null;
   try {
     const parsed = JSON.parse(raw);
-    return isRecord(parsed) ? parsed : null;
+    return isObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -1388,7 +1366,7 @@ export const syncMessagesToCustomRequestBody = (
   let payload: Record<string, unknown>;
   try {
     const parsed = JSON.parse(currentBody || '{}');
-    payload = isRecord(parsed) ? parsed : {};
+    payload = isObject(parsed) ? parsed : {};
   } catch {
     payload = {};
   }
@@ -1399,7 +1377,7 @@ export const syncMessagesToCustomRequestBody = (
     model: inputs.model,
     stream: payload.stream !== undefined ? payload.stream : inputs.stream,
   };
-  if (typeof inputs.temperature === 'number' && Number.isFinite(inputs.temperature)) {
+  if (Number.isFinite(inputs.temperature)) {
     conversationBody.temperature = inputs.temperature;
   }
 
@@ -1443,16 +1421,16 @@ export const syncCustomRequestBodyToMessages = (raw: string): ChatMessage[] | nu
 
   if (typeof parsed.system === 'string') appendMessage('system', parsed.system);
   if (typeof parsed.instructions === 'string') appendMessage('system', parsed.instructions);
-  if (isRecord(parsed.systemInstruction) && Array.isArray(parsed.systemInstruction.parts)) {
+  if (isObject(parsed.systemInstruction) && Array.isArray(parsed.systemInstruction.parts)) {
     const systemText = parsed.systemInstruction.parts
-      .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+      .map((part) => (isObject(part) && typeof part.text === 'string' ? part.text : ''))
       .join('\n');
     appendMessage('system', systemText);
   }
 
   if (Array.isArray(parsed.messages)) {
     for (const item of parsed.messages) {
-      if (!isRecord(item) || typeof item.role !== 'string') continue;
+      if (!isObject(item) || typeof item.role !== 'string') continue;
       if (typeof item.content === 'string') {
         appendMessage(VALID_ROLES.has(item.role) ? item.role as ChatRole : 'user', item.content);
         continue;
@@ -1460,8 +1438,8 @@ export const syncCustomRequestBodyToMessages = (raw: string): ChatMessage[] | nu
       if (Array.isArray(item.content)) {
         const text = item.content
           .map((block) => {
-            if (isRecord(block) && typeof block.text === 'string') return block.text;
-            if (isRecord(block) && typeof block.content === 'string') return block.content;
+            if (isObject(block) && typeof block.text === 'string') return block.text;
+            if (isObject(block) && typeof block.content === 'string') return block.content;
             return '';
           })
           .join('\n');
@@ -1470,18 +1448,18 @@ export const syncCustomRequestBodyToMessages = (raw: string): ChatMessage[] | nu
     }
   } else if (Array.isArray(parsed.input)) {
     for (const item of parsed.input) {
-      if (!isRecord(item) || typeof item.role !== 'string') continue;
+      if (!isObject(item) || typeof item.role !== 'string') continue;
       appendMessage(item.role === 'assistant' ? 'assistant' : 'user', sanitizeString(item.content));
     }
   } else if (typeof parsed.input === 'string') {
     appendMessage('user', parsed.input);
   } else if (Array.isArray(parsed.contents)) {
     for (const item of parsed.contents) {
-      if (!isRecord(item)) continue;
+      if (!isObject(item)) continue;
       const role = item.role === 'model' ? 'assistant' : 'user';
       const text = Array.isArray(item.parts)
         ? item.parts
-          .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+          .map((part) => (isObject(part) && typeof part.text === 'string' ? part.text : ''))
           .join('\n')
         : '';
       appendMessage(role, text);

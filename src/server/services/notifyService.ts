@@ -1,3 +1,4 @@
+import { errorMessage } from '../shared/errors.js';
 import { fetch } from 'undici';
 import { config } from '../config.js';
 import { withExplicitProxyRequestInit } from './siteProxy.js';
@@ -265,10 +266,10 @@ export async function sendNotification(
   }
 
   if (config.telegramEnabled && config.telegramBotToken && config.telegramChatId) {
-    const telegramApiBaseUrl = String(config.telegramApiBaseUrl || 'https://api.telegram.org').replace(/\/+$/, '');
+    const telegramApiBaseUrl = (config.telegramApiBaseUrl || 'https://api.telegram.org').replace(/\/+$/, '');
     const telegramApiUrl = `${telegramApiBaseUrl}/bot${config.telegramBotToken}/sendMessage`;
     const text = buildTelegramText(title, resolvedMessage, level, timeFootnote);
-    const telegramMessageThreadId = Number.parseInt(String(config.telegramMessageThreadId || '').trim(), 10);
+    const telegramMessageThreadId = Number.parseInt(config.telegramMessageThreadId.trim(), 10);
     tasks.push({
       channel: 'telegram',
       run: async () => {
@@ -342,11 +343,11 @@ export async function sendNotification(
     try {
       await task.run();
       return { channel: task.channel, ok: true as const, error: '' };
-    } catch (error: any) {
+    } catch (error) {
       return {
         channel: task.channel,
         ok: false as const,
-        error: error?.message || String(error) || 'unknown error',
+        error: errorMessage(error) || 'unknown error',
       };
     }
   }));

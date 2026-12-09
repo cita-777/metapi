@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import DownstreamKeys from './DownstreamKeys.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -55,21 +56,6 @@ vi.mock('../components/ModernSelect.js', () => ({
     </select>
   ),
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 function buildSummaryItem(overrides?: Partial<any>) {
   return {
@@ -225,7 +211,7 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.getDownstreamApiKeysSummary).toHaveBeenCalledWith({ range: '24h' });
       expect(apiMock.getDownstreamApiKeys).toHaveBeenCalled();
@@ -273,13 +259,13 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const input = root!.root.findAllByType('input').find((node) => node.props.placeholder === '搜索名称、备注、模型、主分组或标签');
       await act(async () => {
         input!.props.onChange({ target: { value: 'batch' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
       expect(collectText(root!.root)).toContain('batch-key');
       expect(collectText(root!.root)).not.toContain('smoke-key');
 
@@ -287,7 +273,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         select!.props.onChange({ target: { value: 'disabled' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
       expect(collectText(root!.root)).toContain('batch-key');
       expect(collectText(root!.root)).not.toContain('smoke-key');
     } finally {
@@ -307,13 +293,13 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const createBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('新增下游密钥'))[0];
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(collectText(root!.root)).toContain('高级配置');
       expect(collectText(root!.root)).not.toContain('站点倍率 JSON');
@@ -327,13 +313,13 @@ describe('DownstreamKeys page', () => {
         nameInput!.props.onChange({ target: { value: 'new-key' } });
         keyInput!.props.onChange({ target: { value: 'sk-new-key-0315' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const saveBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('创建密钥'))[0];
       await act(async () => {
         saveBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         name: 'new-key',
@@ -345,7 +331,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         row.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.getDownstreamApiKeyOverview).toHaveBeenCalledWith(1);
       expect(apiMock.getDownstreamApiKeyTrend).toHaveBeenCalledWith(1, { range: '24h' });
@@ -355,7 +341,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         range7d.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.getDownstreamApiKeyTrend).toHaveBeenCalledWith(1, { range: '7d' });
       expect(collectText(root!.root)).toContain('12.4K');
@@ -387,14 +373,14 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const row = root!.root.findAll((node) => node.type === 'tr' && typeof node.props.onClick === 'function')[0];
       await act(async () => {
         row.props.onClick();
       });
-      await flushMicrotasks();
-      await flushMicrotasks();
+      await flushMicrotasks(3);
+      await flushMicrotasks(3);
 
       expect(apiMock.getDownstreamApiKeyOverview).toHaveBeenCalledTimes(1);
       expect(apiMock.getDownstreamApiKeyTrend).toHaveBeenCalledTimes(1);
@@ -475,7 +461,7 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const rows = root!.root.findAll((node) => node.type === 'tr' && typeof node.props.onClick === 'function');
       const smokeRow = rows.find((node) => collectText(node).includes('smoke-key'));
@@ -483,7 +469,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         smokeRow!.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(collectText(root!.root)).toContain('固定窗口对比');
       expect(collectText(root!.root)).toContain('trend:2');
@@ -491,7 +477,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         batchRow!.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(collectText(root!.root)).not.toContain('固定窗口对比');
       expect(collectText(root!.root)).not.toContain('trend:2');
@@ -512,19 +498,19 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const createBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('新增下游密钥'))[0];
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const advancedBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('高级配置'))[0];
       await act(async () => {
         advancedBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const panels = root!.root.findAll((node) => node.props.className === 'downstream-key-advanced-panel');
       const modelPanel = panels.find((node) => collectText(node).includes('模型白名单'));
@@ -563,19 +549,19 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const createBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('新增下游密钥'))[0];
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const advancedBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('高级配置'))[0];
       await act(async () => {
         advancedBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const panels = root!.root.findAll((node) => node.props.className === 'downstream-key-advanced-panel');
       const modelPanel = panels.find((node) => collectText(node).includes('模型白名单'));
@@ -590,7 +576,7 @@ describe('DownstreamKeys page', () => {
         modelSelectAllBtn.props.onClick();
         groupSelectAllBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const inputs = root!.root.findAllByType('input');
       const nameInput = inputs.find((node) => node.props.placeholder === '例如：项目 A / 移动端');
@@ -599,13 +585,13 @@ describe('DownstreamKeys page', () => {
         nameInput!.props.onChange({ target: { value: 'select-all-key' } });
         keyInput!.props.onChange({ target: { value: 'sk-select-all-key-0319' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const saveBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('创建密钥'))[0];
       await act(async () => {
         saveBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         name: 'select-all-key',
@@ -637,19 +623,19 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const createBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('新增下游密钥'))[0];
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const advancedBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('高级配置'))[0];
       await act(async () => {
         advancedBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const panels = root!.root.findAll((node) => node.props.className === 'downstream-key-advanced-panel');
       const modelPanel = panels.find((node) => collectText(node).includes('模型白名单'));
@@ -666,13 +652,13 @@ describe('DownstreamKeys page', () => {
         nameInput!.props.onChange({ target: { value: 'default-all-key' } });
         keyInput!.props.onChange({ target: { value: 'sk-default-all-key-0323' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const saveBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('创建密钥'))[0];
       await act(async () => {
         saveBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         name: 'default-all-key',
@@ -697,20 +683,20 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const checkbox = root!.root.findAllByType('input').find((node) => node.props.type === 'checkbox' && typeof node.props.onChange === 'function' && node.props.checked === false);
       await act(async () => {
         checkbox!.props.onChange({ target: { checked: true } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
       expect(collectText(root!.root)).toContain('已选 1 个密钥');
 
       const batchButton = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('批量启用'))[0];
       await act(async () => {
         batchButton.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.batchDownstreamApiKeys).toHaveBeenCalledWith({
         ids: [1],
@@ -733,19 +719,19 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const createBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('新增下游密钥'))[0];
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const advancedBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('高级配置'))[0];
       await act(async () => {
         advancedBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const inputs = root!.root.findAllByType('input');
       const nameInput = inputs.find((node) => node.props.placeholder === '例如：项目 A / 移动端');
@@ -758,17 +744,17 @@ describe('DownstreamKeys page', () => {
         groupInput!.props.onChange({ target: { value: '项目B' } });
         tagInput!.props.onChange({ target: { value: '灰度,高优' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
       await act(async () => {
         tagInput!.props.onKeyDown({ key: 'Enter', preventDefault: vi.fn() });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const saveBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('创建密钥'))[0];
       await act(async () => {
         saveBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         groupName: '项目B',
@@ -779,13 +765,13 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         checkbox!.props.onChange({ target: { checked: true } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const batchMetadataBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('批量归类/标签'))[0];
       await act(async () => {
         batchMetadataBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const groupModeSelect = root!.root.findAllByType('select').find((node) => Array.isArray(node.props.children) && collectText(node).includes('统一设为主分组'));
       const tagModeSelect = root!.root.findAllByType('select').find((node) => Array.isArray(node.props.children) && collectText(node).includes('追加标签'));
@@ -793,7 +779,7 @@ describe('DownstreamKeys page', () => {
         groupModeSelect!.props.onChange({ target: { value: 'set' } });
         tagModeSelect!.props.onChange({ target: { value: 'append' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const batchGroupInput = root!.root.findAllByType('input').find((node) => node.props.placeholder === '例如：VIP / 内部项目');
       const batchTagInput = root!.root.findAllByType('input').find((node) => node.props.placeholder === '批量追加标签');
@@ -801,17 +787,17 @@ describe('DownstreamKeys page', () => {
         batchGroupInput!.props.onChange({ target: { value: '统一项目组' } });
         batchTagInput!.props.onChange({ target: { value: '批量标签' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
       await act(async () => {
         batchTagInput!.props.onKeyDown({ key: 'Enter', preventDefault: vi.fn() });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const applyBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('应用到所选密钥'))[0];
       await act(async () => {
         applyBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.batchDownstreamApiKeys).toHaveBeenCalledWith(expect.objectContaining({
         ids: [1],
@@ -838,7 +824,7 @@ describe('DownstreamKeys page', () => {
           </MemoryRouter>,
         );
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.getAccountsSnapshot).not.toHaveBeenCalled();
       expect(apiMock.getAccountTokens).not.toHaveBeenCalled();
@@ -847,7 +833,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         createBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.getAccountsSnapshot).toHaveBeenCalledTimes(1);
       expect(apiMock.getAccountTokens).toHaveBeenCalledTimes(1);
@@ -856,7 +842,7 @@ describe('DownstreamKeys page', () => {
       await act(async () => {
         advancedBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const text = collectText(root!.root);
       expect(text).toContain('排除站点');
@@ -871,7 +857,7 @@ describe('DownstreamKeys page', () => {
         nameInput!.props.onChange({ target: { value: 'excluded-key' } });
         keyInput!.props.onChange({ target: { value: 'sk-excluded-key-0405' } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const siteLabel = root!.root.findAll((node) => node.type === 'label' && collectText(node).includes('站点B'))[0];
       const tokenLabel = root!.root.findAll((node) => node.type === 'label' && collectText(node).includes('token-a'))[0];
@@ -885,13 +871,13 @@ describe('DownstreamKeys page', () => {
         tokenCheckbox.props.onChange({ target: { checked: true } });
         defaultApiKeyCheckbox.props.onChange({ target: { checked: true } });
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       const saveBtn = root!.root.findAll((node) => node.type === 'button' && collectText(node).includes('创建密钥'))[0];
       await act(async () => {
         saveBtn.props.onClick();
       });
-      await flushMicrotasks();
+      await flushMicrotasks(3);
 
       expect(apiMock.createDownstreamApiKey).toHaveBeenCalledWith(expect.objectContaining({
         name: 'excluded-key',

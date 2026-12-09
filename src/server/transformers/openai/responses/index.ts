@@ -16,7 +16,6 @@ import {
   shouldRetryResponsesCompatibility as shouldRetry,
 } from './compatibility.js';
 import {
-  type OpenAiResponsesAggregateState,
   completeResponsesStream,
   createOpenAiResponsesAggregateState,
   failResponsesStream,
@@ -112,8 +111,6 @@ export const openAiResponsesTransformer = {
   },
 };
 
-export type OpenAiResponsesTransformer = typeof openAiResponsesTransformer;
-export type OpenAiResponsesAggregate = OpenAiResponsesAggregateState;
 export type OpenAiResponsesParsedRequest = OpenAiResponsesParsedRequestModel;
 export type OpenAiResponsesRequestEnvelope = OpenAiResponsesRequestEnvelopeModel;
 export {

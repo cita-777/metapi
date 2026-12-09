@@ -7,7 +7,7 @@ type InsertRunResult = {
 } | null | undefined;
 
 export function getInsertedRowId(result: InsertRunResult): number | null {
-  const insertedId = Number(result?.lastInsertRowid || 0);
+  const insertedId = result?.lastInsertRowid ?? 0;
   return insertedId > 0 ? insertedId : null;
 }
 

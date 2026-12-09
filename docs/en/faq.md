@@ -1,9 +1,5 @@
 # ❓ Frequently Asked Questions (FAQ) {#❓-常见问题-faq}
 
-[Back to Documentation Center](./README.md)
-
----
-
 <a id="account-auth-guide"></a>
 
 ## Authentication Methods and Compatibility (Session / API Key / OAuth) {#账号认证方式与兼容性-session-api-key-oauth}
@@ -17,14 +13,13 @@
 | **Access Token (system access token)** | Stable, suitable for long-term use and multiple accounts | Standard panel sites such as New API / One API / OneHub / DoneHub / Veloera |
 | **Cookie (browser login session)** | Broad compatibility, but expires more easily | When Access Token is unavailable, modified sites like AnyRouter, special fallback scenarios |
 | **API Key** | Simplest, suitable for proxy calls | OpenAI / Claude / Gemini compatible endpoints, CPA, various official presets |
-| **OAuth** | No manual entry of ordinary credentials; uses browser authorization | Codex, Claude, Gemini CLI, Antigravity |
+| **OAuth** | Browser authorization | [Supported providers](./oauth.md#当前支持的-provider) |
 
 Conclusion:
 
 1. For panel-type sites, prefer **Access Token**
 2. If an Access Token is unavailable, consider **Cookie**
 3. For compatible endpoints, CPA, and official presets, prefer **API Key**
-4. For provider-native authorization, prefer **OAuth**
 
 ### Q: How do I switch authentication methods in Metapi? {#q-在-metapi-里怎么切换认证方式}
 
@@ -42,14 +37,7 @@ If you really need a Cookie fallback, you can obtain the corresponding login ses
 
 ### Q: When should I use OAuth directly? {#q-什么情况下应该直接走-oauth}
 
-**A:** When you are connecting not to an ordinary panel site, but to a provider's own account authorization:
-
-- Codex
-- Claude
-- Gemini CLI
-- Antigravity
-
-In this case, do not treat it as an ordinary Session in Account Management; go directly to [OAuth Management](/oauth).
+**A:** See [OAuth management → Differences from ordinary sites and API keys](./oauth.md#和普通站点-api-key-的区别).
 
 ### Q: Why are modified sites like AnyRouter more prone to errors? {#q-anyrouter-这类魔改站点为什么更容易报错}
 
@@ -65,14 +53,7 @@ In this case, do not treat it as an ordinary Session in Account Management; go d
 
 ### Q: How should Sub2API sites be handled? {#q-sub2api-站点怎么处理}
 
-**A:** Sub2API often uses a short-lived JWT session mechanism, which differs considerably from traditional NewAPI sites. Current recommendations:
-
-1. In "Credential Mode", select Session mode, and paste the `auth_token`, `refresh_token`, and `token_expires_at` fields from the F12 panel respectively to verify. No user ID configuration is required.
-2. If the site allows email/password login, you can also choose password login in Account Management. If the site returns a refresh token, Metapi will manage session renewal.
-3. Sub2API is usually subscription-based and does not support check-in; if you only care about proxy calls, you can also switch directly to API Key mode.
-4. If `GET /v1/models` is empty, first confirm that there is an available user API Key under the account; Metapi will then try to use it to discover models.
-
-For detailed instructions, see [Upstream Integration](/upstream-integration).
+**A:** See [Upstream integration → Sub2API](./upstream-integration.md#sub2api) for email/password sign-in, session binding, and API key access.
 
 ## Deployment {#部署相关}
 
@@ -169,7 +150,7 @@ For the complete Nginx configuration reference, see [Deployment Guide](./deploym
 
 ### Q: How can I limit usage for different projects/teams {#q-如何限制不同项目-团队的用量}
 
-**A:** In the admin backend under **Settings → Downstream API Keys**, create a separate Key for each project. You can configure each independently:
+**A:** Open **Console → Downstream Keys** in the admin panel and create a key for each project. Each key supports:
 
 - Cost limit (MaxCost) and request limit (MaxRequests)
 - Model whitelist (restrict available models; supports wildcards and regular expressions)
@@ -230,4 +211,3 @@ If the above does not solve your problem:
 - [Search existing Issues](https://github.com/cita-777/metapi/issues?q=is%3Aissue) — see whether someone has encountered the same problem
 - [Submit a new Issue](https://github.com/cita-777/metapi/issues/new) — report a Bug or propose a feature
 - [Join the discussion](https://github.com/cita-777/metapi/discussions) — usage questions, experience sharing
-- [Documentation Center](./README.md) — view all documentation

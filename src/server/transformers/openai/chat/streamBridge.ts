@@ -1,3 +1,4 @@
+import { isRecord } from '../../../shared/values.js';
 import {
   createClaudeDownstreamContext,
   createStreamTransformContext,
@@ -16,10 +17,6 @@ const multiChoiceToolCallState = new WeakMap<
   Record<string, { id?: string; name?: string; arguments?: string }>
 >();
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function getMultiChoiceToolState(
   context: StreamTransformContext,
 ): Record<string, { id?: string; name?: string; arguments?: string }> {
@@ -28,22 +25,6 @@ function getMultiChoiceToolState(
   const created: Record<string, { id?: string; name?: string; arguments?: string }> = {};
   multiChoiceToolCallState.set(context, created);
   return created;
-}
-
-function parseSerializedSse(lines: string[]): Array<{ index: number; payload: Record<string, unknown> }> {
-  return lines
-    .map((line, index) => {
-      if (!line.startsWith('data: ') || line.trim() === 'data: [DONE]') return null;
-      try {
-        return {
-          index,
-          payload: JSON.parse(line.slice(6)) as Record<string, unknown>,
-        };
-      } catch {
-        return null;
-      }
-    })
-    .filter((item): item is { index: number; payload: Record<string, unknown> } => !!item);
 }
 
 export const openAiChatStream = {
@@ -89,13 +70,12 @@ export const openAiChatStream = {
     downstreamContext?: ClaudeDownstreamContext,
   ): string[] {
     if (
-      Array.isArray(event.choiceEvents)
-      && event.choiceEvents.length > 0
-      && (event.choiceEvents.length > 1 || event.choiceEvents[0]?.index !== 0)
+      event.choiceEvents?.length
+      && (event.choiceEvents.length > 1 || event.choiceEvents[0].index !== 0)
     ) {
       const usagePayload = event.usagePayload
         ? {
-          ...(isRecord(event.usagePayload) ? event.usagePayload : {}),
+          ...event.usagePayload,
           ...(event.usageDetails?.prompt_tokens_details
             ? { prompt_tokens_details: event.usageDetails.prompt_tokens_details }
             : {}),
@@ -115,7 +95,7 @@ export const openAiChatStream = {
             if (choiceEvent.role) delta.role = choiceEvent.role;
             if (choiceEvent.contentDelta !== undefined) delta.content = choiceEvent.contentDelta;
             if (choiceEvent.reasoningDelta) delta.reasoning_content = choiceEvent.reasoningDelta;
-            if (Array.isArray(choiceEvent.toolCallDeltas) && choiceEvent.toolCallDeltas.length > 0) {
+            if (choiceEvent.toolCallDeltas?.length) {
               const toolState = getMultiChoiceToolState(context);
               delta.tool_calls = choiceEvent.toolCallDeltas.map((toolCall) => {
                 const toolIndex = Number.isFinite(toolCall.index) ? Math.max(0, Math.trunc(toolCall.index)) : 0;
@@ -139,7 +119,7 @@ export const openAiChatStream = {
                 };
               });
             }
-            if (Array.isArray(choiceEvent.annotations) && choiceEvent.annotations.length > 0) {
+            if (choiceEvent.annotations?.length) {
               delta.annotations = choiceEvent.annotations;
             }
 
@@ -150,7 +130,7 @@ export const openAiChatStream = {
             };
           })
           .sort((left, right) => left.index - right.index),
-        ...(Array.isArray(event.citations) && event.citations.length > 0 ? { citations: event.citations } : {}),
+        ...(event.citations?.length ? { citations: event.citations } : {}),
         ...(usagePayload && Object.keys(usagePayload).length > 0 ? { usage: usagePayload } : {}),
       })}\n\n`];
     }
@@ -163,31 +143,28 @@ export const openAiChatStream = {
     );
 
     if (
-      (!Array.isArray(event.annotations) || event.annotations.length <= 0)
-      && (!Array.isArray(event.citations) || event.citations.length <= 0)
+      !event.annotations?.length
+      && !event.citations?.length
       && !event.usagePayload
       && !event.usageDetails
     ) {
       return lines;
     }
 
-    const parsedEvents = parseSerializedSse(lines);
-    if (parsedEvents.length <= 0) return lines;
-
-    for (const parsed of parsedEvents) {
-      const payload = parsed.payload;
-      if (Array.isArray(event.citations) && event.citations.length > 0) {
+    for (const [index, line] of lines.entries()) {
+      const payload: Record<string, unknown> = JSON.parse(line.slice('data: '.length));
+      if (event.citations?.length) {
         payload.citations = event.citations;
       }
 
       const firstChoice = Array.isArray(payload.choices) ? payload.choices[0] : null;
-      if (Array.isArray(event.annotations) && event.annotations.length > 0 && isRecord(firstChoice) && isRecord(firstChoice.delta)) {
+      if (event.annotations?.length && isRecord(firstChoice) && isRecord(firstChoice.delta)) {
         firstChoice.delta.annotations = event.annotations;
       }
 
       if (event.usagePayload || event.usageDetails) {
         payload.usage = {
-          ...(isRecord(event.usagePayload) ? event.usagePayload : {}),
+          ...event.usagePayload,
           ...(event.usageDetails?.prompt_tokens_details
             ? { prompt_tokens_details: event.usageDetails.prompt_tokens_details }
             : {}),
@@ -197,7 +174,7 @@ export const openAiChatStream = {
         };
       }
 
-      lines[parsed.index] = `data: ${JSON.stringify(payload)}\n\n`;
+      lines[index] = `data: ${JSON.stringify(payload)}\n\n`;
     }
 
     return lines;

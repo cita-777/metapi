@@ -1,6 +1,16 @@
-function toSafeNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
-  return value;
+export function toFiniteNumber(value: unknown, fallback?: number): number;
+export function toFiniteNumber(value: unknown, fallback: null): number | null;
+export function toFiniteNumber(value: unknown, fallback: number | null = 0): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+export function toPositiveInteger(value: unknown): number | null {
+  const integer = Math.trunc(toFiniteNumber(value));
+  return integer > 0 ? integer : null;
+}
+
+export function parseNumberInput(value: string, fallback: number): number {
+  return toFiniteNumber(Number(value), fallback);
 }
 
 function trimTrailingZero(value: string): string {
@@ -8,7 +18,7 @@ function trimTrailingZero(value: string): string {
 }
 
 export function formatCompactTokenMetric(value: number): string {
-  const normalized = Math.round(toSafeNumber(value));
+  const normalized = Math.round(toFiniteNumber(value));
   const absoluteValue = Math.abs(normalized);
 
   if (absoluteValue >= 1_000_000_000) {

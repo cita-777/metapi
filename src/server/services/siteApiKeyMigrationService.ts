@@ -1,7 +1,8 @@
+import { asTrimmedString } from '../shared/values.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
-import { getCredentialModeFromExtraConfig, mergeAccountExtraConfig } from './accountExtraConfig.js';
+import { mergeAccountExtraConfig, isApiKeyConnection } from './accountExtraConfig.js';
 
 export type SiteApiKeyMigrationSummary = {
   migrated: number;
@@ -10,16 +11,6 @@ export type SiteApiKeyMigrationSummary = {
   removedMirrorTokens: number;
   warned: number;
 };
-
-function normalizeTokenValue(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isApiKeyConnection(account: typeof schema.accounts.$inferSelect): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
-  return normalizeTokenValue(account.accessToken).length === 0;
-}
 
 async function clearSiteApiKey(siteId: number) {
   await db.update(schema.sites)
@@ -47,13 +38,13 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
   let nextSortOrder = accounts.reduce((max, account) => Math.max(max, account.sortOrder || 0), -1) + 1;
 
   for (const site of sites) {
-    const siteApiKey = normalizeTokenValue(site.apiKey);
+    const siteApiKey = asTrimmedString(site.apiKey);
     if (!siteApiKey) continue;
 
     let targetAccount = accounts.find((account) => (
       account.siteId === site.id
-      && isApiKeyConnection(account)
-      && normalizeTokenValue(account.apiToken) === siteApiKey
+      && isApiKeyConnection({ extraConfig: account.extraConfig, accessToken: asTrimmedString(account.accessToken) })
+      && asTrimmedString(account.apiToken) === siteApiKey
     )) || null;
 
     if (targetAccount) {
@@ -87,7 +78,7 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
         .where(eq(schema.accountTokens.accountId, targetAccount.id))
         .all();
 
-      if (childTokens.length === 1 && normalizeTokenValue(childTokens[0]?.token) === siteApiKey) {
+      if (childTokens.length === 1 && asTrimmedString(childTokens[0]?.token) === siteApiKey) {
         await db.delete(schema.accountTokens).where(eq(schema.accountTokens.id, childTokens[0]!.id)).run();
         summary.removedMirrorTokens += 1;
       } else if (childTokens.length > 1) {

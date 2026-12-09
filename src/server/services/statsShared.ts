@@ -1,5 +1,5 @@
-import { sql } from "drizzle-orm";
-import { schema } from "../db/index.js";
+import assert from 'node:assert/strict';
+import { roundPercent } from '../shared/numbers.js';
 import {
   formatLocalDateTime,
   getLocalHourAnchor,
@@ -7,41 +7,8 @@ import {
   type StoredUtcDateTimeInput,
 } from "./localTimeService.js";
 
-export function proxyCostSqlExpression() {
-  return sql<number>`
-    coalesce(
-      ${schema.proxyLogs.estimatedCost},
-      case
-        when lower(coalesce(${schema.sites.platform}, 'new-api')) = 'veloera'
-          then coalesce(${schema.proxyLogs.totalTokens}, 0) / 1000000.0
-        else coalesce(${schema.proxyLogs.totalTokens}, 0) / 500000.0
-      end
-    )
-  `;
-}
-
 export function toRoundedMicroNumber(value: number | null | undefined): number {
-  return Math.round(Number(value || 0) * 1_000_000) / 1_000_000;
-}
-
-export function buildProxyLogModelAnalysisSelectFields() {
-  return {
-    createdAt: schema.proxyLogs.createdAt,
-    modelActual: schema.proxyLogs.modelActual,
-    modelRequested: schema.proxyLogs.modelRequested,
-    status: schema.proxyLogs.status,
-    latencyMs: schema.proxyLogs.latencyMs,
-    totalTokens: schema.proxyLogs.totalTokens,
-    estimatedCost: schema.proxyLogs.estimatedCost,
-  };
-}
-
-export function buildProxyLogSiteTrendSelectFields() {
-  return {
-    createdAt: schema.proxyLogs.createdAt,
-    estimatedCost: schema.proxyLogs.estimatedCost,
-    totalTokens: schema.proxyLogs.totalTokens,
-  };
+  return Math.round((value || 0) * 1_000_000) / 1_000_000;
 }
 
 const SITE_AVAILABILITY_BUCKET_COUNT = 24;
@@ -54,13 +21,6 @@ export type SiteAvailabilitySiteRow = {
   platform: string | null;
   sortOrder: number | null;
   isPinned: boolean | null;
-};
-
-export type SiteAvailabilityLogRow = {
-  siteId: number | null;
-  createdAt: StoredUtcDateTimeInput;
-  status: string | null;
-  latencyMs: number | null;
 };
 
 export type SiteAvailabilityHourAggregateRow = {
@@ -83,9 +43,9 @@ type SiteAvailabilityBucketAccumulator = {
   latencyCount: number;
 };
 
-function roundPercent(value: number | null): number | null {
+function roundAvailabilityPercent(value: number | null): number | null {
   if (value == null || !Number.isFinite(value)) return null;
-  return Math.round(value * 10) / 10;
+  return roundPercent(value, 1);
 }
 
 function createSiteAvailabilityBucketTemplate(startMs: number) {
@@ -140,7 +100,8 @@ function finalizeSiteAvailabilitySummaries(
   siteMap: ReturnType<typeof createSiteAvailabilityAccumulatorMap>,
 ) {
   return sites.map((site) => {
-    const aggregate = siteMap.get(site.id)!;
+    const aggregate = siteMap.get(site.id);
+    assert(aggregate);
     return {
       siteId: site.id,
       siteName: site.name,
@@ -151,7 +112,7 @@ function finalizeSiteAvailabilitySummaries(
       failedCount: aggregate.failedCount,
       availabilityPercent:
         aggregate.totalRequests > 0
-          ? roundPercent((aggregate.successCount / aggregate.totalRequests) * 100)
+          ? roundAvailabilityPercent((aggregate.successCount / aggregate.totalRequests) * 100)
           : null,
       averageLatencyMs:
         aggregate.latencyCount > 0
@@ -165,7 +126,7 @@ function finalizeSiteAvailabilitySummaries(
         failedCount: bucket.failedCount,
         availabilityPercent:
           bucket.totalRequests > 0
-            ? roundPercent((bucket.successCount / bucket.totalRequests) * 100)
+            ? roundAvailabilityPercent((bucket.successCount / bucket.totalRequests) * 100)
             : null,
         averageLatencyMs:
           bucket.latencyCount > 0
@@ -174,56 +135,6 @@ function finalizeSiteAvailabilitySummaries(
       })),
     };
   });
-}
-
-export function buildSiteAvailabilitySummaries(
-  sites: SiteAvailabilitySiteRow[],
-  logs: SiteAvailabilityLogRow[],
-  now = new Date(),
-) {
-  const endLocal = getLocalHourAnchor(now);
-  const startLocal = new Date(
-    endLocal.getTime() -
-      (SITE_AVAILABILITY_BUCKET_COUNT - 1) * SITE_AVAILABILITY_BUCKET_MS,
-  );
-  const startMs = startLocal.getTime();
-  const rangeMs = SITE_AVAILABILITY_BUCKET_COUNT * SITE_AVAILABILITY_BUCKET_MS;
-  const siteMap = createSiteAvailabilityAccumulatorMap(sites, startMs);
-
-  for (const log of logs) {
-    if (log.siteId == null) continue;
-    const target = siteMap.get(log.siteId);
-    if (!target) continue;
-
-    const parsed = parseStoredUtcDateTime(log.createdAt);
-    if (!parsed) continue;
-    const diffMs = parsed.getTime() - startMs;
-    if (diffMs < 0 || diffMs >= rangeMs) continue;
-
-    const bucketIndex = Math.floor(diffMs / SITE_AVAILABILITY_BUCKET_MS);
-    const bucket = target.buckets[bucketIndex];
-    const isSuccess = (log.status || "").trim().toLowerCase() === "success";
-
-    target.totalRequests += 1;
-    bucket.totalRequests += 1;
-    if (isSuccess) {
-      target.successCount += 1;
-      bucket.successCount += 1;
-    } else {
-      target.failedCount += 1;
-      bucket.failedCount += 1;
-    }
-
-    const latencyMs = Number(log.latencyMs);
-    if (Number.isFinite(latencyMs) && latencyMs >= 0) {
-      target.latencyTotalMs += latencyMs;
-      target.latencyCount += 1;
-      bucket.latencyTotalMs += latencyMs;
-      bucket.latencyCount += 1;
-    }
-  }
-
-  return finalizeSiteAvailabilitySummaries(sites, siteMap);
 }
 
 export function buildSiteAvailabilitySummariesFromHourlyAggregates(
@@ -252,11 +163,11 @@ export function buildSiteAvailabilitySummariesFromHourlyAggregates(
 
     const bucketIndex = Math.floor(diffMs / SITE_AVAILABILITY_BUCKET_MS);
     const bucket = target.buckets[bucketIndex];
-    const totalRequests = Math.max(0, Number(row.totalRequests || 0));
-    const successCount = Math.max(0, Number(row.successCount || 0));
-    const failedCount = Math.max(0, Number(row.failedCount || 0));
-    const totalLatencyMs = Math.max(0, Number(row.totalLatencyMs || 0));
-    const latencyCount = Math.max(0, Number(row.latencyCount || 0));
+    const totalRequests = Math.max(0, row.totalRequests || 0);
+    const successCount = Math.max(0, row.successCount || 0);
+    const failedCount = Math.max(0, row.failedCount || 0);
+    const totalLatencyMs = Math.max(0, row.totalLatencyMs || 0);
+    const latencyCount = Math.max(0, row.latencyCount || 0);
 
     target.totalRequests += totalRequests;
     target.successCount += successCount;

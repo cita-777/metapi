@@ -1,48 +1,28 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-
-const fetchMock = vi.fn();
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type ConfigModule = typeof import('../../config.js');
 
 describe('settings system proxy test route', () => {
   let app: FastifyInstance;
   let config: ConfigModule['config'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-system-proxy-test-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
+    await migrateTestDb();
     const configModule = await import('../../config.js');
     const settingsRoutesModule = await import('./settings.js');
 
     config = configModule.config;
 
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(() => {
     fetchMock.mockReset();
-    config.systemProxyUrl = '';
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
+    withConfig({ systemProxyUrl: '' });
   });
 
   it('tests the provided system proxy url and returns latency', async () => {

@@ -1,13 +1,13 @@
-import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
+import { asTrimmedString } from '../../shared/values.js';
+import type { RuntimeDispatchInput, RuntimeExecutor } from './types.js';
 import {
-  asTrimmedString,
   materializeErrorResponse,
   performFetch,
   withRequestBody,
 } from './types.js';
 
 function replaceGeminiCliModelInUserAgent(userAgent: string | undefined, modelName: string): string | undefined {
-  const raw = asTrimmedString(userAgent);
+  const raw = userAgent?.trim();
   if (!raw) return undefined;
   return raw.replace(/^GeminiCLI\/([^/]+)\/[^ ]+ /i, `GeminiCLI/$1/${modelName} `);
 }
@@ -38,23 +38,9 @@ function buildGeminiCliAttemptRequest(
 
 export const geminiCliExecutor: RuntimeExecutor = {
   async dispatch(input: RuntimeDispatchInput) {
-    const baseModel = asTrimmedString(input.request.runtime?.modelName) || asTrimmedString(input.request.body.model);
-    const models = [baseModel].filter(Boolean);
-    let lastResponse: RuntimeResponse | null = null;
-
-    for (const modelName of models.length > 0 ? models : [baseModel || 'unknown']) {
-      const attemptRequest = buildGeminiCliAttemptRequest(input.request, modelName);
-      const response = await performFetch(input, attemptRequest);
-      if (response.ok) return response;
-
-      if (response.status === 429) {
-        lastResponse = await materializeErrorResponse(response);
-        continue;
-      }
-
-      return materializeErrorResponse(response);
-    }
-
-    return lastResponse || performFetch(input, input.request);
+    const modelName = input.request.runtime?.modelName?.trim() || asTrimmedString(input.request.body.model) || 'unknown';
+    const attemptRequest = buildGeminiCliAttemptRequest(input.request, modelName);
+    const response = await performFetch(input, attemptRequest);
+    return materializeErrorResponse(response);
   },
 };

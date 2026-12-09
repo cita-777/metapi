@@ -1,4 +1,5 @@
-﻿import Database from 'better-sqlite3';
+﻿import { asTrimmedString } from '../shared/values.js';
+import { parseSettingValue } from '../db/upsertSetting.js';
 import currentSchemaContract from '../db/generated/schemaContract.json' with { type: 'json' };
 import { db, schema } from '../db/index.js';
 import {
@@ -100,10 +101,6 @@ type SchemaContractShape = {
 type LogicalColumnTypeShape = string | null;
 const schemaContract = currentSchemaContract as SchemaContractShape;
 
-function asString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function asBoolean(value: unknown, fallback: boolean): boolean {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value !== 0;
@@ -198,13 +195,13 @@ function normalizeSqliteTarget(raw: string): string {
 }
 
 export function normalizeMigrationInput(input: DatabaseMigrationInput): NormalizedDatabaseMigrationInput {
-  const rawDialect = asString(input.dialect).toLowerCase();
+  const rawDialect = asTrimmedString(input.dialect).toLowerCase();
   if (!DIALECTS.includes(rawDialect as MigrationDialect)) {
     throw new Error('数据库方言无效，仅支持 sqlite/mysql/postgres');
   }
 
   const dialect = rawDialect as MigrationDialect;
-  let connectionString = asString(input.connectionString);
+  let connectionString = asTrimmedString(input.connectionString);
   if (!connectionString) {
     throw new Error('数据库连接串不能为空');
   }
@@ -236,15 +233,6 @@ export function maskConnectionString(connectionString: string): string {
 
 function quoteIdent(dialect: MigrationDialect, identifier: string): string {
   return dialect === 'mysql' ? `\`${identifier}\`` : `"${identifier}"`;
-}
-
-function parseSettingValue(raw: string | null): unknown {
-  if (raw === null || raw === undefined) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
 }
 
 async function toBackupSnapshot(): Promise<BackupSnapshot> {
@@ -350,7 +338,7 @@ function buildStatements(
     });
   }
 
-  for (const row of snapshot.accounts.siteApiEndpoints || []) {
+  for (const row of snapshot.accounts.siteApiEndpoints) {
     statements.push({
       table: 'site_api_endpoints',
       columns: [
@@ -395,7 +383,7 @@ function buildStatements(
     });
   }
 
-  for (const row of snapshot.accounts.siteAnnouncements || []) {
+  for (const row of snapshot.accounts.siteAnnouncements) {
     statements.push({
       table: 'site_announcements',
       columns: [
@@ -581,7 +569,7 @@ function buildStatements(
     });
   }
 
-  for (const row of (snapshot.accounts.routeGroupSources || [])) {
+  for (const row of snapshot.accounts.routeGroupSources) {
     statements.push({
       table: 'route_group_sources',
       columns: ['id', 'group_route_id', 'source_route_id'],

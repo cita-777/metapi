@@ -2,40 +2,13 @@
 
 本文档介绍 Metapi 里的「OAuth 管理」页面，适合需要直接授权 provider 账号的场景。
 
-[返回文档中心](/)
-
----
-
-## 这页解决什么问题
-
-不是所有上游都适合手填 API Key、Access Token 或 Cookie。
-
-对下面这类 provider 账号，更推荐直接走 OAuth：
-
-- Codex
-- Claude
-- Gemini CLI
-- Antigravity
-
-这类接法的特点是：
-
-- 使用浏览器授权，而不是手填用户名密码
-- 授权成功后，Metapi 会自动创建或复用对应 provider 的站点
-- 账号会按 OAuth 连接保存，后续刷新和重绑也走同一套流程
-
-如果你接的是 New API、One API、Sub2API、CPA、OpenAI-compatible、Claude-compatible 这类**普通站点或网关**，请看 [上游接入](/upstream-integration)。
+在浏览器中授权 provider 账号后，Metapi 会保存连接，供后续刷新和重绑。凭证选择见[和普通站点 / API Key 的区别](#和普通站点-api-key-的区别)。
 
 ---
 
 ## 入口在哪里
 
-管理后台左侧菜单已经有独立入口：
-
-```text
-OAuth 管理
-```
-
-这不是站点编辑器里的一个隐藏选项，而是和「站点管理」「账号管理」并列的一页。
+在管理后台打开 **控制台 → OAuth 管理**。
 
 ---
 
@@ -47,8 +20,6 @@ OAuth 管理
 | Claude | `claude` | `Anthropic Claude OAuth` | 直接用 Claude / Anthropic 账号授权 |
 | Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | 复用 Gemini CLI / Google Cloud 账号授权，可选输入 Project ID |
 | Antigravity | `antigravity` | `Google Antigravity OAuth` | 复用 Antigravity 账号授权 |
-
-授权完成后，这些站点会出现在「站点管理」里，但通常**不建议你手动创建**它们。
 
 ---
 
@@ -71,14 +42,6 @@ OAuth 默认使用 Metapi 本机上的 loopback 回调地址，例如本机 `127
 
 1. **SSH 隧道**：按页面给出的命令，把回调端口转发到远端
 2. **手动回填 callback URL**：如果浏览器已经完成授权，但自动回调没打通，可把最终回调地址手动贴回管理页
-
-### 3. 了解它和普通站点接入的边界
-
-OAuth 连接更适合“provider 原生账号授权”，而不是：
-
-- 面板站点账号密码登录
-- New API / One API 后台管理
-- CPA / OpenAI-compatible 的普通 API Key 托管
 
 ---
 
@@ -132,27 +95,13 @@ Metapi 会同时给出：
 | 普通站点 + API Key | 站点管理 / API Key 管理 | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
 | OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Gemini CLI、Antigravity |
 
-简单判断：
-
-- 你拿到的是 **站点后台地址**，优先看 [上游接入](/upstream-integration)
-- 你拿到的是 **provider 登录授权**，优先看这页
+面板与兼容接口的配置步骤见[上游接入](/upstream-integration)。
 
 ---
 
 ## 自动生成的站点有什么用
 
-OAuth 成功后，Metapi 会确保对应 provider 的站点存在。这样做是为了让 OAuth 连接也能融入现有的：
-
-- 站点列表
-- 路由通道
-- 账号归属
-- 代理与重绑逻辑
-
-但这类站点和普通面板站点仍然不同：
-
-- 它们通常不是拿来手动登录的
-- 不要把它理解成“我又多了一个可签到的面板站”
-- 更准确地说，它是 OAuth 账号在 Metapi 里的宿主站点
+授权成功后，Metapi 自动创建或复用该 provider 的宿主站点。它把账号关联到路由和代理通道，也用于刷新与重绑。在「站点管理」可查看这条记录，无需手动建站、登录面板或签到。
 
 ---
 
@@ -203,16 +152,6 @@ OAuth 成功后，Metapi 会确保对应 provider 的站点存在。这样做是
 
 1. 全局 `SYSTEM_PROXY_URL`
 2. OAuth 启动 / 重绑时指定单次代理
-
-### OAuth 成功后为什么还会在站点管理看到一行站点
-
-这是预期行为。Metapi 需要一个明确的站点记录来承载：
-
-- 账号所属平台
-- 路由与通道归属
-- 后续重绑 / 刷新逻辑
-
-它不代表你又新增了一个普通面板站点。
 
 ---
 

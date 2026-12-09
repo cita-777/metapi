@@ -1,3 +1,4 @@
+import { formatDateTimeInputValue } from "../dateTime.js";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { MobileCard, MobileField } from "../components/MobileCard.js";
@@ -52,14 +53,6 @@ function VerificationBadge({ state }: { state?: string | null }) {
   if (state === "unverified") return <span className="badge badge-warning">奖励未验证</span>;
   if (state === "not_applicable") return <span className="badge badge-muted">无需验证</span>;
   return null;
-}
-
-function pad2(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function formatDateTimeInputValue(value: Date) {
-  return `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}T${pad2(value.getHours())}:${pad2(value.getMinutes())}`;
 }
 
 function getTodayTimeRangeInput(now = new Date()): {
@@ -132,9 +125,7 @@ export default function CheckinLog() {
   const toMs = toRaw?.getTime() ?? null;
   const toExclusiveMs = toMs === null ? null : toMs + 60_000;
 
-  const hasInvalidTimeRange = Boolean(
-    fromMs !== null && toMs !== null && fromMs >= toMs,
-  );
+  const hasInvalidTimeRange = fromMs !== null && toMs !== null && fromMs >= toMs;
 
   const timeFilteredLogs = useMemo(() => {
     if (hasInvalidTimeRange) return [];

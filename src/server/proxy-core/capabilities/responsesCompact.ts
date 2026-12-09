@@ -1,9 +1,5 @@
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function shouldStripCompactResponsesStore(sitePlatform?: string): boolean {
-  const normalized = asTrimmedString(sitePlatform).toLowerCase();
+  const normalized = sitePlatform?.trim().toLowerCase();
   return normalized === 'codex' || normalized === 'sub2api';
 }
 
@@ -16,7 +12,7 @@ export function shouldForceResponsesUpstreamStream(input: {
   isCompactRequest?: boolean;
 }): boolean {
   if (input.isCompactRequest) return false;
-  const sitePlatform = asTrimmedString(input.sitePlatform).toLowerCase();
+  const sitePlatform = input.sitePlatform?.trim().toLowerCase();
   return sitePlatform === 'codex' || sitePlatform === 'sub2api';
 }
 
@@ -43,8 +39,8 @@ export function ensureCompactResponsesJsonAcceptHeader(
 ): Record<string, string> {
   if (!shouldForceCompactResponsesJsonAccept(options?.sitePlatform)) return headers;
   const nextHeaders = { ...headers };
-  delete (nextHeaders as Record<string, unknown>).Accept;
-  delete (nextHeaders as Record<string, unknown>).accept;
+  delete nextHeaders.Accept;
+  delete nextHeaders.accept;
   return {
     ...nextHeaders,
     accept: 'application/json',
@@ -56,9 +52,9 @@ export function shouldFallbackCompactResponsesToResponses(input: {
   rawErrText?: string;
   requestPath?: string;
 }): boolean {
-  const status = Number.isFinite(Number(input.status)) ? Number(input.status) : 0;
-  const compact = asTrimmedString(input.rawErrText).toLowerCase();
-  const requestPath = asTrimmedString(input.requestPath).toLowerCase();
+  const status = input.status;
+  const compact = input.rawErrText?.trim().toLowerCase() ?? '';
+  const requestPath = input.requestPath?.trim().toLowerCase() ?? '';
   const hasRawCompactHint = (
     compact.includes('/responses/compact')
     || compact.includes('responses/compact')

@@ -1,41 +1,19 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
-type ConfigModule = typeof import('../config.js');
 type CleanupModule = typeof import('./logCleanupService.js');
 
 describe('logCleanupService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let config: ConfigModule['config'];
   let cleanupConfiguredLogs: CleanupModule['cleanupConfiguredLogs'];
-  let dataDir = '';
-  let originalConfig: {
-    logCleanupUsageLogsEnabled: boolean;
-    logCleanupProgramLogsEnabled: boolean;
-    logCleanupRetentionDays: number;
-  };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-log-cleanup-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
-    const configModule = await import('../config.js');
+    ({ db, schema } = await migrateTestDb());
     const cleanupModule = await import('./logCleanupService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
-    config = configModule.config;
     cleanupConfiguredLogs = cleanupModule.cleanupConfiguredLogs;
-    originalConfig = {
-      logCleanupUsageLogsEnabled: config.logCleanupUsageLogsEnabled,
-      logCleanupProgramLogsEnabled: config.logCleanupProgramLogsEnabled,
-      logCleanupRetentionDays: config.logCleanupRetentionDays,
-    };
   });
 
   beforeEach(async () => {
@@ -44,16 +22,11 @@ describe('logCleanupService', () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
 
-    config.logCleanupUsageLogsEnabled = false;
-    config.logCleanupProgramLogsEnabled = false;
-    config.logCleanupRetentionDays = 30;
-  });
-
-  afterAll(() => {
-    config.logCleanupUsageLogsEnabled = originalConfig.logCleanupUsageLogsEnabled;
-    config.logCleanupProgramLogsEnabled = originalConfig.logCleanupProgramLogsEnabled;
-    config.logCleanupRetentionDays = originalConfig.logCleanupRetentionDays;
-    delete process.env.DATA_DIR;
+    withConfig({
+      logCleanupUsageLogsEnabled: false,
+      logCleanupProgramLogsEnabled: false,
+      logCleanupRetentionDays: 30,
+    });
   });
 
   async function seedAccount() {

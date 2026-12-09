@@ -1,16 +1,21 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const verifyTokenMock = vi.fn();
+const convergeAccountMutationMock = vi.fn();
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
     verifyToken: (...args: unknown[]) => verifyTokenMock(...args),
   }),
+}));
+
+// 重绑之后的余额、模型和路由收敛由 accountMutationWorkflow 自己的测试覆盖，这里只检查路由请求了收敛。
+vi.mock('../../services/accountMutationWorkflow.js', () => ({
+  convergeAccountMutation: (...args: unknown[]) => convergeAccountMutationMock(...args),
+  rebuildRoutesBestEffort: vi.fn(),
 }));
 
 type DbModule = typeof import('../../db/index.js');
@@ -19,24 +24,17 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-rebind-session-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
+    convergeAccountMutationMock.mockReset();
 
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
@@ -47,11 +45,6 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('rejects rebinding when token is not verified as session', async () => {
@@ -185,6 +178,15 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(latest?.apiToken).toBe('sk-rebound-token');
     expect(latest?.username).toBe('linuxdo_1002');
     expect(latest?.status).toBe('active');
+    expect(convergeAccountMutationMock).toHaveBeenCalledWith({
+      accountId: account.id,
+      preferredApiToken: 'sk-rebound-token',
+      defaultTokenSource: 'sync',
+      refreshBalance: true,
+      refreshModels: true,
+      rebuildRoutes: true,
+      continueOnError: true,
+    });
   });
 
   it('persists the verified upstream user id instead of stale stored or guessed ids', async () => {

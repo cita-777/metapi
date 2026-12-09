@@ -1,3 +1,7 @@
+import { fetch } from 'undici';
+import { errorMessage } from '../shared/errors.js';
+import { isSiteDisabled } from '../shared/siteStatus.js';
+import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import { eq } from 'drizzle-orm';
@@ -5,33 +9,21 @@ import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.
 import { reportTokenExpired } from './alertService.js';
 import {
   buildStoredSub2ApiSubscriptionSummary,
-  getAutoReloginConfig,
-  getCredentialModeFromExtraConfig,
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
+  isApiKeyConnection,
 } from './accountExtraConfig.js';
-import { decryptAccountPassword } from './accountCredentialService.js';
-import { extractRuntimeHealth, setAccountRuntimeHealth } from './accountHealthService.js';
+import { extractRuntimeHealth, setAccountRuntimeHealth, type RuntimeHealthInfo } from './accountHealthService.js';
 import { updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
 import type { BalanceInfo } from './platforms/base.js';
-import { withAccountProxyOverride, withSiteProxyRequestInit, withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import {
   isManagedSub2ApiTokenDue,
   isSub2ApiPlatform,
 } from './sub2apiManagedAuth.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
-
-function isSiteDisabled(status?: string | null): boolean {
-  return (status || 'active') === 'disabled';
-}
-
-function isApiKeyConnection(account: typeof schema.accounts.$inferSelect): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
-  return !(account.accessToken || '').trim();
-}
 
 function shouldAttemptAutoRelogin(message?: string | null): boolean {
   if (!message) return false;
@@ -53,10 +45,10 @@ function shouldReportExpired(message?: string | null): boolean {
   return isTokenExpiredError({ message });
 }
 
-function isUnsupportedCheckinRuntimeHealth(health: ReturnType<typeof extractRuntimeHealth>): boolean {
-  if (!health || health.state !== 'degraded') return false;
-  if ((health.source || '').toLowerCase() === 'checkin') return true;
-  const reason = (health.reason || '').toLowerCase();
+function isUnsupportedCheckinRuntimeHealth(health: RuntimeHealthInfo): boolean {
+  if (health.state !== 'degraded') return false;
+  if (health.source.toLowerCase() === 'checkin') return true;
+  const reason = health.reason.toLowerCase();
   return (
     reason.includes('checkin endpoint not found') ||
     reason.includes('invalid url (post /api/user/checkin)') ||
@@ -144,7 +136,6 @@ async function fetchTodayIncomeFromLogs(params: {
   const accessToken = params.accessToken.trim();
   if (!baseUrl || !accessToken) return null;
 
-  const { fetch } = await import('undici');
   const { start, end } = getTodayUnixSecondsRange();
   const conversionFactor = resolveQuotaConversionFactor(params.platform);
   const headers: Record<string, string> = {
@@ -208,70 +199,6 @@ async function fetchTodayIncomeFromLogs(params: {
   return Math.round(totalIncome * 1_000_000) / 1_000_000;
 }
 
-/**
- * Result of a successful automatic re-login.
- *
- * The access token alone is not enough: the login may also have reported the
- * authoritative `platformUserId`. Callers need it for the retry that follows,
- * and they need the merged `extraConfig` so their own later
- * `mergeAccountExtraConfig(account.extraConfig, ...)` writes do not put the
- * pre-login copy back and undo what was just persisted.
- */
-type AutoReloginResult = {
-  accessToken: string;
-  platformUserId?: number;
-  extraConfig?: string;
-};
-
-async function tryAutoRelogin(account: any, site: any): Promise<AutoReloginResult | null> {
-  const adapter = getAdapter(site.platform);
-  if (!adapter) return null;
-
-  const relogin = getAutoReloginConfig(account.extraConfig);
-  if (!relogin) return null;
-
-  const password = decryptAccountPassword(relogin.passwordCipher);
-  if (!password) return null;
-
-  const loginResult = await withAccountProxyOverride(
-    resolveProxyUrlFromExtraConfig(account.extraConfig),
-    () => adapter.login(site.url, relogin.username, password),
-  );
-  if (!loginResult.success || !loginResult.accessToken) return null;
-
-  // Re-read after the network request: account settings may have changed while
-  // login was in flight, and merging into the original snapshot would overwrite
-  // those newer fields when the whole extraConfig value is persisted.
-  const latestAccount = loginResult.platformUserId
-    ? await db.select({ extraConfig: schema.accounts.extraConfig })
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, account.id))
-      .get()
-    : undefined;
-  const reloginExtraConfig = loginResult.platformUserId
-    ? mergeAccountExtraConfig(
-      latestAccount ? latestAccount.extraConfig : account.extraConfig,
-      { platformUserId: loginResult.platformUserId },
-    )
-    : undefined;
-
-  await db.update(schema.accounts)
-    .set({
-      accessToken: loginResult.accessToken,
-      ...(reloginExtraConfig ? { extraConfig: reloginExtraConfig } : {}),
-      status: account.status === 'expired' ? 'active' : account.status,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(schema.accounts.id, account.id))
-    .run();
-
-  return {
-    accessToken: loginResult.accessToken,
-    platformUserId: loginResult.platformUserId,
-    extraConfig: reloginExtraConfig,
-  };
-}
-
 export async function refreshBalance(accountId: number) {
   const rows = await db
     .select()
@@ -332,13 +259,15 @@ export async function refreshBalance(accountId: number) {
         });
         activeAccessToken = refreshed.accessToken;
         activeExtraConfig = refreshed.extraConfig;
-      } catch {}
+      } catch (error) {
+        console.warn(`[Balance] 账号 #${accountId} 的会话预刷新失败`, error instanceof Error ? error.name : typeof error);
+      }
     }
   }
   const readBalance = async (token: string) => withAccountProxyOverride(accountProxyUrl,
     () => adapter.getBalance(site.url, token, platformUserId));
-  const handleBalanceError = async (err: any) => {
-    const message = appendSessionTokenRebindHint(err?.message || 'unknown error');
+  const handleBalanceError = async (err: unknown) => {
+    const message = appendSessionTokenRebindHint(errorMessage(err, 'unknown error'));
     setAccountRuntimeHealth(account.id, {
       state: 'unhealthy',
       reason: message,
@@ -357,8 +286,8 @@ export async function refreshBalance(accountId: number) {
 
   try {
     balanceInfo = await readBalance(activeAccessToken);
-  } catch (err: any) {
-    const message = err?.message || 'unknown error';
+  } catch (err) {
+    const message = errorMessage(err, 'unknown error');
     const canTryManagedSub2ApiRefresh =
       isSub2ApiPlatform(site.platform)
       && !!getSub2ApiAuthFromExtraConfig(activeExtraConfig)?.refreshToken
@@ -375,7 +304,7 @@ export async function refreshBalance(accountId: number) {
         activeAccessToken = refreshed.accessToken;
         activeExtraConfig = refreshed.extraConfig;
         balanceInfo = await readBalance(activeAccessToken);
-      } catch (retryErr: any) {
+      } catch (retryErr) {
         await handleBalanceError(retryErr);
       }
     } else if (shouldAttemptAutoRelogin(message)) {
@@ -391,7 +320,7 @@ export async function refreshBalance(accountId: number) {
         if (relogin.extraConfig) activeExtraConfig = relogin.extraConfig;
         try {
           balanceInfo = await readBalance(activeAccessToken);
-        } catch (retryErr: any) {
+        } catch (retryErr) {
           await handleBalanceError(retryErr);
         }
       } else {
@@ -420,7 +349,9 @@ export async function refreshBalance(accountId: number) {
       if (typeof fallbackIncome === 'number' && Number.isFinite(fallbackIncome)) {
         balanceInfo.todayIncome = fallbackIncome;
       }
-    } catch {}
+    } catch (error) {
+      console.warn(`[Balance] 账号 #${accountId} 的补充收入查询失败`, error instanceof Error ? error.name : typeof error);
+    }
   }
 
   const hasTodayIncomeUpdate =
@@ -452,7 +383,7 @@ export async function refreshBalance(accountId: number) {
   }
 
   const existingRuntimeHealth = extractRuntimeHealth(nextExtraConfig);
-  const keepUnsupportedCheckinDegraded = isUnsupportedCheckinRuntimeHealth(existingRuntimeHealth);
+  const keepUnsupportedCheckinDegraded = existingRuntimeHealth && isUnsupportedCheckinRuntimeHealth(existingRuntimeHealth);
 
   const updates: Record<string, unknown> = {
     balance: balanceInfo.balance,
@@ -474,10 +405,10 @@ export async function refreshBalance(accountId: number) {
   setAccountRuntimeHealth(account.id, {
     state: keepUnsupportedCheckinDegraded ? 'degraded' : 'healthy',
     reason: keepUnsupportedCheckinDegraded
-      ? (existingRuntimeHealth?.reason || '\u7ad9\u70b9\u4e0d\u652f\u6301\u7b7e\u5230\u63a5\u53e3')
+      ? existingRuntimeHealth.reason
       : '\u4f59\u989d\u5237\u65b0\u6210\u529f',
     source: keepUnsupportedCheckinDegraded
-      ? (existingRuntimeHealth?.source || 'checkin')
+      ? existingRuntimeHealth.source
       : 'balance',
   });
 
@@ -498,7 +429,8 @@ export async function refreshAllBalances() {
       try {
         const info = await refreshBalance(account.id);
         results.push({ accountId: account.id, balance: info?.balance ?? null });
-      } catch {
+      } catch (error) {
+        console.warn(`[Balance] 批量刷新账号 #${account.id} 的余额失败`, error instanceof Error ? error.name : typeof error);
         results.push({ accountId: account.id, balance: null });
       }
     }),

@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 
 export function getProxyMaxChannelAttempts(): number {
-  const attempts = Math.trunc(config.proxyMaxChannelAttempts || 0);
+  const attempts = Math.trunc(config.proxyMaxChannelAttempts);
   return attempts > 0 ? attempts : 1;
 }
 

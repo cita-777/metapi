@@ -1,7 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import {
   buildAccountModelContextLengthScope,
@@ -53,18 +52,11 @@ describe('refreshModelsForAccount credential discovery', () => {
   let refreshModelsForAccount: ModelServiceModule['refreshModelsForAccount'];
   let refreshModelsAndRebuildRoutes: ModelServiceModule['refreshModelsAndRebuildRoutes'];
   let rebuildTokenRoutesFromAvailability: ModelServiceModule['rebuildTokenRoutesFromAvailability'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-model-discovery-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const modelService = await import('./modelService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     refreshModelsForAccount = modelService.refreshModelsForAccount;
     refreshModelsAndRebuildRoutes = modelService.refreshModelsAndRebuildRoutes;
     rebuildTokenRoutesFromAvailability = modelService.rebuildTokenRoutesFromAvailability;
@@ -87,14 +79,9 @@ describe('refreshModelsForAccount credential discovery', () => {
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.settings).run();
     await db.delete(schema.sites).run();
-    const { config } = await import('../config.js');
-    config.systemProxyUrl = '';
+    withConfig({ systemProxyUrl: '' });
     const { invalidateSiteProxyCache } = await import('./siteProxy.js');
     invalidateSiteProxyCache();
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
   });
 
   it('discovers models from account session credential without account_tokens', async () => {

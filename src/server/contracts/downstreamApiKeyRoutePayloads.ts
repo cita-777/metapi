@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPayloadParser } from './payloadParser.js';
 
 const downstreamExcludedCredentialRefSchema = z.union([
   z.object({
@@ -46,13 +47,8 @@ const downstreamApiKeyBatchPayloadSchema = z.object({
 export type DownstreamApiKeyBatchPayload = z.output<typeof downstreamApiKeyBatchPayloadSchema>;
 export type DownstreamApiKeyPayload = z.output<typeof downstreamApiKeyPayloadSchema>;
 
-function normalizeDownstreamApiKeyPayloadInput(input: unknown): unknown {
-  return input === undefined ? {} : input;
-}
-
 function formatDownstreamApiKeyPayloadError(error: z.ZodError): string {
-  const firstIssue = error.issues[0];
-  const [firstPath] = firstIssue?.path ?? [];
+  const [firstPath] = error.issues[0].path;
   if (!firstPath) {
     return '参数无效：请求体必须是对象';
   }
@@ -113,29 +109,7 @@ function formatDownstreamApiKeyPayloadError(error: z.ZodError): string {
   return '参数无效';
 }
 
-function parseDownstreamApiKeyRoutePayload<T extends z.ZodTypeAny>(
-  schema: T,
-  input: unknown,
-): { success: true; data: z.output<T> } | { success: false; error: string } {
-  const result = schema.safeParse(normalizeDownstreamApiKeyPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatDownstreamApiKeyPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+const parserOptions = { formatError: formatDownstreamApiKeyPayloadError };
 
-export function parseDownstreamApiKeyPayload(input: unknown):
-{ success: true; data: DownstreamApiKeyPayload } | { success: false; error: string } {
-  return parseDownstreamApiKeyRoutePayload(downstreamApiKeyPayloadSchema, input);
-}
-
-export function parseDownstreamApiKeyBatchPayload(input: unknown):
-{ success: true; data: DownstreamApiKeyBatchPayload } | { success: false; error: string } {
-  return parseDownstreamApiKeyRoutePayload(downstreamApiKeyBatchPayloadSchema, input);
-}
+export const parseDownstreamApiKeyPayload = createPayloadParser(downstreamApiKeyPayloadSchema, parserOptions);
+export const parseDownstreamApiKeyBatchPayload = createPayloadParser(downstreamApiKeyBatchPayloadSchema, parserOptions);

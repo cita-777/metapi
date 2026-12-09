@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../../valueHelpers.js';
 export type PayloadRuleAction = 'default' | 'default-raw' | 'override' | 'override-raw' | 'filter';
 export type VisualPayloadRuleValueMode = 'text' | 'json';
 
@@ -16,14 +17,6 @@ let payloadRuleIdCounter = 0;
 function nextPayloadRuleId(): string {
   payloadRuleIdCounter += 1;
   return `payload-rule-${payloadRuleIdCounter}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
 }
 
 function formatJsonValue(value: unknown): string {

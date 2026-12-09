@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Response } from 'undici';
 
 type DbModule = typeof import('../db/index.js');
@@ -11,29 +9,16 @@ describe('proxyDebugTraceStore', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let store: StoreModule;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-proxy-debug-traces-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const storeModule = await import('./proxyDebugTraceStore.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     store = storeModule;
   });
 
   beforeEach(async () => {
     await db.delete(schema.proxyDebugAttempts).run();
     await db.delete(schema.proxyDebugTraces).run();
-  });
-
-  afterAll(async () => {
-    const dbModule = await import('../db/index.js');
-    await dbModule.closeDbConnections();
-    delete process.env.DATA_DIR;
   });
 
   it('creates, updates, and reads unredacted debug traces and attempts', async () => {

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { createPayloadParser } from './payloadParser.js';
+import { batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSchemas.js';
 
 const accountCredentialModeSchema = z.enum(['auto', 'session', 'apikey']);
 
@@ -32,11 +34,6 @@ const accountUpdatePayloadSchema = z.object({
   proxyUrl: z.union([z.string(), z.null()]).optional(),
 }).passthrough();
 
-const accountBatchPayloadSchema = z.object({
-  ids: z.array(z.number().int().positive()).optional(),
-  action: z.string().optional(),
-}).passthrough();
-
 const accountRebindSessionPayloadSchema = z.object({
   accessToken: z.string().optional(),
   platformUserId: z.number().int().positive().optional(),
@@ -65,26 +62,17 @@ const accountVerifyTokenPayloadSchema = z.object({
   proxyUrl: z.string().nullable().optional(),
 }).passthrough();
 
-const accountManualModelsPayloadSchema = z.object({
-  models: z.array(z.string()).optional(),
-}).passthrough();
-
-export type AccountBatchPayload = z.output<typeof accountBatchPayloadSchema>;
+export type AccountBatchPayload = z.output<typeof batchActionPayloadSchema>;
 export type AccountCreatePayload = z.output<typeof accountCreatePayloadSchema>;
 export type AccountHealthRefreshPayload = z.output<typeof accountHealthRefreshPayloadSchema>;
 export type AccountLoginPayload = z.output<typeof accountLoginPayloadSchema>;
-export type AccountManualModelsPayload = z.output<typeof accountManualModelsPayloadSchema>;
+export type AccountManualModelsPayload = z.output<typeof modelsPayloadSchema>;
 export type AccountRebindSessionPayload = z.output<typeof accountRebindSessionPayloadSchema>;
 export type AccountUpdatePayload = z.output<typeof accountUpdatePayloadSchema>;
 export type AccountVerifyTokenPayload = z.output<typeof accountVerifyTokenPayloadSchema>;
 
-function normalizeAccountsPayloadInput(input: unknown): unknown {
-  return input === undefined ? {} : input;
-}
-
 function formatAccountsPayloadError(error: z.ZodError): string {
-  const firstIssue = error.issues[0];
-  const firstPath = firstIssue?.path[0];
+  const [firstPath] = error.issues[0].path;
   if (firstPath === 'siteId') {
     return 'Invalid siteId. Expected positive number.';
   }
@@ -151,57 +139,13 @@ function formatAccountsPayloadError(error: z.ZodError): string {
   return 'Invalid account payload.';
 }
 
-function parseAccountsPayload<T>(schema: z.ZodType<T>, input: unknown):
-{ success: true; data: T } | { success: false; error: string } {
-  const result = schema.safeParse(normalizeAccountsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatAccountsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+const parserOptions = { formatError: formatAccountsPayloadError };
 
-export function parseAccountCreatePayload(input: unknown):
-{ success: true; data: AccountCreatePayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountCreatePayloadSchema, input);
-}
-
-export function parseAccountUpdatePayload(input: unknown):
-{ success: true; data: AccountUpdatePayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountUpdatePayloadSchema, input);
-}
-
-export function parseAccountBatchPayload(input: unknown):
-{ success: true; data: AccountBatchPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountBatchPayloadSchema, input);
-}
-
-export function parseAccountRebindSessionPayload(input: unknown):
-{ success: true; data: AccountRebindSessionPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountRebindSessionPayloadSchema, input);
-}
-
-export function parseAccountHealthRefreshPayload(input: unknown):
-{ success: true; data: AccountHealthRefreshPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountHealthRefreshPayloadSchema, input);
-}
-
-export function parseAccountLoginPayload(input: unknown):
-{ success: true; data: AccountLoginPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountLoginPayloadSchema, input);
-}
-
-export function parseAccountVerifyTokenPayload(input: unknown):
-{ success: true; data: AccountVerifyTokenPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountVerifyTokenPayloadSchema, input);
-}
-
-export function parseAccountManualModelsPayload(input: unknown):
-{ success: true; data: AccountManualModelsPayload } | { success: false; error: string } {
-  return parseAccountsPayload(accountManualModelsPayloadSchema, input);
-}
+export const parseAccountCreatePayload = createPayloadParser(accountCreatePayloadSchema, parserOptions);
+export const parseAccountUpdatePayload = createPayloadParser(accountUpdatePayloadSchema, parserOptions);
+export const parseAccountBatchPayload = createPayloadParser(batchActionPayloadSchema, parserOptions);
+export const parseAccountRebindSessionPayload = createPayloadParser(accountRebindSessionPayloadSchema, parserOptions);
+export const parseAccountHealthRefreshPayload = createPayloadParser(accountHealthRefreshPayloadSchema, parserOptions);
+export const parseAccountLoginPayload = createPayloadParser(accountLoginPayloadSchema, parserOptions);
+export const parseAccountVerifyTokenPayload = createPayloadParser(accountVerifyTokenPayloadSchema, parserOptions);
+export const parseAccountManualModelsPayload = createPayloadParser(modelsPayloadSchema, parserOptions);

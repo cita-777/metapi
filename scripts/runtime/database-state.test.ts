@@ -71,6 +71,7 @@ describe('database floor outside the runtime volume', () => {
     expect(resolveRuntimeSqlitePath('file:///tmp/fixture%20db%2Fhub.db', '/unused')).toBe('/tmp/fixture db/hub.db');
     expect(resolveRuntimeSqlitePath('sqlite:// ./data/hub.db', '/unused', '/app')).toBe('/app/data/hub.db');
     expect(resolveRuntimeSqlitePath('', './data', '/app')).toBe('/app/data/hub.db');
+    expect(resolveRuntimeSqlitePath('', '', '/app')).toBe('/app/data/hub.db');
     expect(resolveRuntimeSqlitePath(':memory:', './data')).toBe(':memory:');
   });
 

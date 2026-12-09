@@ -34,3 +34,7 @@ export function getRouteRoutingStrategyHint(value?: RouteRoutingStrategy | null)
   }
   return tr('只要更高优先级还有可用通道，后面的通道本次就不会参与选择。');
 }
+
+export function getRouteUnitStrategyLabel(strategy: string | null | undefined): string {
+  return strategy === 'stick_until_unavailable' ? '单个用到不可用再切' : '轮询';
+}

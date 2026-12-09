@@ -1,3 +1,5 @@
+import { parseDistinctBatchIds } from '../../shared/numbers.js';
+import { errorMessage } from '../../shared/errors.js';
 import { FastifyInstance } from 'fastify';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db, hasProxyLogDownstreamApiKeyIdColumn, runtimeDbDialect, schema } from '../../db/index.js';
@@ -9,7 +11,6 @@ import {
   toDownstreamApiKeyPolicyView,
   toPersistenceJson,
 } from '../../services/downstreamApiKeyService.js';
-import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
 import type { DownstreamExcludedCredentialRef } from '../../services/downstreamPolicyTypes.js';
 import {
   readDownstreamApiKeyTrendBuckets,
@@ -69,20 +70,6 @@ function looksLikeUniqueViolation(error: unknown): boolean {
       || code === 'SQLITE_CONSTRAINT_UNIQUE'
       || (message.includes('UNIQUE constraint failed') && message.includes('downstream_api_keys.key'));
   });
-}
-
-function normalizeBatchIds(raw: unknown): number[] {
-  const values = Array.isArray(raw) ? raw : [];
-  const ids: number[] = [];
-  for (const item of values) {
-    const parsed = Number(item);
-    if (!Number.isFinite(parsed)) continue;
-    const id = Math.trunc(parsed);
-    if (id <= 0 || ids.includes(id)) continue;
-    ids.push(id);
-    if (ids.length >= 500) break;
-  }
-  return ids;
 }
 
 type DownstreamKeyRange = DownstreamKeyTrendRange;
@@ -482,7 +469,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     try {
       normalized = normalizeDownstreamApiKeyPayload(body);
     } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: (error as Error)?.message || '参数无效' });
+      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
     }
 
     if (!normalized.name) {
@@ -542,7 +529,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
       }
-      return reply.code(500).send({ success: false, message: (error as Error)?.message || '创建失败' });
+      return reply.code(500).send({ success: false, message: errorMessage(error, '创建失败') });
     }
   });
 
@@ -587,7 +574,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         excludedCredentialRefs: hasOwn('excludedCredentialRefs') ? body.excludedCredentialRefs : existingView.excludedCredentialRefs,
       });
     } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: (error as Error)?.message || '参数无效' });
+      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
     }
 
     if (!normalized.name) {
@@ -638,7 +625,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
       }
-      return reply.code(500).send({ success: false, message: (error as Error)?.message || '更新失败' });
+      return reply.code(500).send({ success: false, message: errorMessage(error, '更新失败') });
     }
   });
 
@@ -690,7 +677,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     }
 
     const body = parsedBody.data;
-    const ids = normalizeBatchIds(body.ids);
+    const ids = parseDistinctBatchIds(body.ids);
     const action = String(body.action || '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ success: false, message: 'ids is required' });

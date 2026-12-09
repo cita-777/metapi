@@ -13,7 +13,8 @@ export async function rebuildRoutesBestEffort() {
   try {
     await rebuildRoutesOnly();
     return true;
-  } catch {
+  } catch (error) {
+    console.warn('[route-refresh] 重建路由失败', error);
     return false;
   }
 }

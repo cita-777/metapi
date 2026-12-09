@@ -1,3 +1,4 @@
+import { summarizeError } from '../../shared/errors.js';
 import { streamUpdateCenterTask } from '../../services/updateCenterTaskStreamService.js';
 import type { FastifyInstance } from 'fastify';
 
@@ -38,29 +39,20 @@ type RestartHandler = () => void;
 
 function defaultRestartHandler(): void {
   const disabled = String(process.env.UPDATE_CENTER_DISABLE_RESTART || '').trim().toLowerCase();
-  const isTest = process.env.NODE_ENV === 'test'
-    || !!process.env.VITEST
-    || !!process.env.VITEST_POOL_ID
-    || !!process.env.VITEST_WORKER_ID;
-  if (isTest || disabled === '1' || disabled === 'true' || disabled === 'yes') return;
+  if (disabled === '1' || disabled === 'true' || disabled === 'yes') return;
   setTimeout(() => {
     try {
       process.kill(process.pid, 'SIGTERM');
     } catch {
       process.exitCode = 0;
     }
-  }, 50).unref?.();
+  }, 50).unref();
 }
 
 let restartHandler: RestartHandler = defaultRestartHandler;
 
 export function setUpdateCenterRestartHandlerForTests(handler: RestartHandler | null): void {
   restartHandler = handler || defaultRestartHandler;
-}
-
-function summarizeError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || 'update failed');
 }
 
 function normalizeTargetVersion(value: unknown): string | null {
@@ -78,7 +70,7 @@ function requestRestart(taskId: string): void {
   try {
     restartHandler();
   } catch (error) {
-    appendBackgroundTaskLog(taskId, `重启请求未发送：${summarizeError(error)}`);
+    appendBackgroundTaskLog(taskId, `重启请求未发送：${summarizeError(error, 'update failed')}`);
   }
 }
 
@@ -130,7 +122,7 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     try {
       local = await getUpdateCenterLocalStatus();
     } catch (error) {
-      return reply.code(409).send({ success: false, message: summarizeError(error) });
+      return reply.code(409).send({ success: false, message: summarizeError(error, 'update failed') });
     }
     if (!local.capability.supported) {
       return reply.code(409).send({
@@ -187,7 +179,7 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     try {
       local = await getUpdateCenterLocalStatus();
     } catch (error) {
-      return reply.code(409).send({ success: false, message: summarizeError(error) });
+      return reply.code(409).send({ success: false, message: summarizeError(error, 'update failed') });
     }
     if (!local.capability.supported) {
       return reply.code(409).send({

@@ -1,12 +1,10 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
-type ConfigModule = typeof import('../config.js');
 type ProxyChannelCoordinatorModule = typeof import('./proxyChannelCoordinator.js');
 
 const mockedCatalogRoutingCost = vi.fn<(
@@ -21,6 +19,21 @@ vi.mock('./modelPricingService.js', async () => {
   };
 });
 
+const baseOnlyWeights = {
+  baseWeightFactor: 1,
+  valueScoreFactor: 0,
+  costWeight: 0,
+  balanceWeight: 0,
+  usageWeight: 0,
+};
+const costPriorityWeights = {
+  baseWeightFactor: 0.35,
+  valueScoreFactor: 0.65,
+  costWeight: 1,
+  balanceWeight: 0,
+  usageWeight: 0,
+};
+
 describe('TokenRouter selection scoring', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -30,15 +43,9 @@ describe('TokenRouter selection scoring', () => {
   let resetSiteRuntimeHealthState: TokenRouterModule['resetSiteRuntimeHealthState'];
   let flushSiteRuntimeHealthPersistence: TokenRouterModule['flushSiteRuntimeHealthPersistence'];
   let filterRecentlyFailedCandidates: TokenRouterModule['filterRecentlyFailedCandidates'];
-  let config: ConfigModule['config'];
   let proxyChannelCoordinator: ProxyChannelCoordinatorModule['proxyChannelCoordinator'];
   let resetProxyChannelCoordinatorState: ProxyChannelCoordinatorModule['resetProxyChannelCoordinatorState'];
-  let dataDir = '';
   let idSeed = 0;
-  let originalRoutingWeights: typeof config.routingWeights;
-  let originalRoutingFallbackUnitCost: number;
-  let originalProxySessionChannelConcurrencyLimit: number;
-  let originalProxySessionChannelQueueWaitMs: number;
 
   const nextId = () => {
     idSeed += 1;
@@ -46,37 +53,23 @@ describe('TokenRouter selection scoring', () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-token-router-selection-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const tokenRouterModule = await import('./tokenRouter.js');
-    const configModule = await import('../config.js');
     const coordinatorModule = await import('./proxyChannelCoordinator.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     TokenRouter = tokenRouterModule.TokenRouter;
     tokenRouterTestUtils = tokenRouterModule.__tokenRouterTestUtils;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     resetSiteRuntimeHealthState = tokenRouterModule.resetSiteRuntimeHealthState;
     flushSiteRuntimeHealthPersistence = tokenRouterModule.flushSiteRuntimeHealthPersistence;
     filterRecentlyFailedCandidates = tokenRouterModule.filterRecentlyFailedCandidates;
-    config = configModule.config;
     proxyChannelCoordinator = coordinatorModule.proxyChannelCoordinator;
     resetProxyChannelCoordinatorState = coordinatorModule.resetProxyChannelCoordinatorState;
-    originalRoutingWeights = { ...config.routingWeights };
-    originalRoutingFallbackUnitCost = config.routingFallbackUnitCost;
-    originalProxySessionChannelConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
-    originalProxySessionChannelQueueWaitMs = config.proxySessionChannelQueueWaitMs;
   });
 
   beforeEach(async () => {
     idSeed = 0;
     mockedCatalogRoutingCost.mockReset();
     mockedCatalogRoutingCost.mockReturnValue(null);
-    config.proxySessionChannelConcurrencyLimit = originalProxySessionChannelConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalProxySessionChannelQueueWaitMs;
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.settings).run();
@@ -89,14 +82,9 @@ describe('TokenRouter selection scoring', () => {
   });
 
   afterAll(() => {
-    config.routingWeights = { ...originalRoutingWeights };
-    config.routingFallbackUnitCost = originalRoutingFallbackUnitCost;
-    config.proxySessionChannelConcurrencyLimit = originalProxySessionChannelConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalProxySessionChannelQueueWaitMs;
     invalidateTokenRouterCache();
     resetSiteRuntimeHealthState();
     resetProxyChannelCoordinatorState();
-    delete process.env.DATA_DIR;
   });
 
   async function createRoute(modelPattern: string) {
@@ -139,13 +127,7 @@ describe('TokenRouter selection scoring', () => {
   }
 
   it('reuses a preferred channel only while it remains healthy', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.2',
@@ -387,13 +369,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('normalizes probability across channels on the same site', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('claude-haiku-4-5-20251001');
 
@@ -447,13 +423,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('uses observed channel cost from real routing results when scoring cost priority', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 0.35,
-      valueScoreFactor: 0.65,
-      costWeight: 1,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: costPriorityWeights });
 
     const route = await createRoute('claude-opus-4-6');
 
@@ -499,14 +469,10 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('uses runtime-configured fallback unit cost when observed and configured costs are missing', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 0.35,
-      valueScoreFactor: 0.65,
-      costWeight: 1,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
-    config.routingFallbackUnitCost = 0.02;
+    withConfig({
+      routingWeights: costPriorityWeights,
+      routingFallbackUnitCost: 0.02,
+    });
 
     const route = await createRoute('claude-sonnet-4-6');
 
@@ -551,14 +517,16 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('penalizes fallback-cost channels when fallback unit cost is set very high', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 0.35,
-      valueScoreFactor: 0.65,
-      costWeight: 0.75,
-      balanceWeight: 0.15,
-      usageWeight: 0.1,
-    };
-    config.routingFallbackUnitCost = 1000;
+    withConfig({
+      routingWeights: {
+        baseWeightFactor: 0.35,
+        valueScoreFactor: 0.65,
+        costWeight: 0.75,
+        balanceWeight: 0.15,
+        usageWeight: 0.1,
+      },
+      routingFallbackUnitCost: 1000,
+    });
 
     const route = await createRoute('gpt-5-nano');
 
@@ -618,14 +586,10 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('uses cached catalog routing cost when observed and configured costs are missing', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 0.35,
-      valueScoreFactor: 0.65,
-      costWeight: 1,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
-    config.routingFallbackUnitCost = 100;
+    withConfig({
+      routingWeights: costPriorityWeights,
+      routingFallbackUnitCost: 100,
+    });
 
     const route = await createRoute('claude-sonnet-4-5-20250929');
 
@@ -677,13 +641,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('downweights a site after transient failures and restores it quickly after success', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('gpt-5.4');
 
@@ -786,13 +744,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('opens a site breaker after repeated transient failures and closes it after recovery', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('gpt-5.3');
 
@@ -853,13 +805,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('clears persisted runtime breaker state when channel cooldown is manually cleared', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('gpt-5.4');
 
@@ -935,13 +881,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('does not open a site breaker for repeated timeout validation errors', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('gpt-5.4');
 
@@ -996,13 +936,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('uses persisted site success and latency history to prefer historically healthier sites', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('claude-4-sonnet');
 
@@ -1049,13 +983,15 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('stable_first ranks recent and fallback success rate ahead of balance-heavy weak sites', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 0,
-      valueScoreFactor: 1,
-      costWeight: 0.1,
-      balanceWeight: 10,
-      usageWeight: 0,
-    };
+    withConfig({
+      routingWeights: {
+        baseWeightFactor: 0,
+        valueScoreFactor: 1,
+        costWeight: 0.1,
+        balanceWeight: 10,
+        usageWeight: 0,
+      },
+    });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.4',
@@ -1109,13 +1045,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('reloads persisted runtime health after in-memory reset', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await createRoute('gpt-4o-mini');
 
@@ -1175,13 +1105,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('keeps a recovered stable_first site behind healthier peers until recent success rebuilds', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.3',
@@ -1248,13 +1172,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('penalizes the failed model more than unrelated models on the same site', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const gptRoute = await createRoute('gpt-5.4');
     const claudeRoute = await createRoute('claude-sonnet-4-6');
@@ -1326,13 +1244,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('treats unknown provider for model as model-scoped degradation instead of opening a site breaker', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const gptRoute = await createRoute('gpt-5.4');
     const claudeRoute = await createRoute('claude-sonnet-4-6');
@@ -1410,13 +1322,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('stable_first deterministically chooses the healthiest candidate', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.1',
@@ -1470,13 +1376,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('stable_first rotates across sites that remain inside the stable pool', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.4',
@@ -1521,13 +1421,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('stable_first rotates across healthy sites in configured priority order instead of stopping at the first layer', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-4.1',
@@ -1586,13 +1480,7 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('stable_first gives observation-pool sites occasional real traffic without background probing', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
+    withConfig({ routingWeights: baseOnlyWeights });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.4-probe-free',
@@ -1669,15 +1557,11 @@ describe('TokenRouter selection scoring', () => {
   });
 
   it('penalizes saturated session-scoped channels using runtime load snapshots', async () => {
-    config.routingWeights = {
-      baseWeightFactor: 1,
-      valueScoreFactor: 0,
-      costWeight: 0,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
-    config.proxySessionChannelConcurrencyLimit = 1;
-    config.proxySessionChannelQueueWaitMs = 5_000;
+    withConfig({
+      routingWeights: baseOnlyWeights,
+      proxySessionChannelConcurrencyLimit: 1,
+      proxySessionChannelQueueWaitMs: 5_000,
+    });
 
     const route = await db.insert(schema.tokenRoutes).values({
       modelPattern: 'gpt-5.2',

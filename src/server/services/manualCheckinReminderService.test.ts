@@ -1,8 +1,6 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
 const notify = vi.hoisted(() => vi.fn());
@@ -15,17 +13,11 @@ const manualReason = '人工签到：签到需要人工验证';
 const legacyTurnstileMessage = '站点开启了 Turnstile 校验，需要人工签到';
 
 describe('daily Manual check-in reminder', () => {
-  let dataDir: string;
   let database: typeof import('../db/index.js');
   let sendReminder: typeof import('./manualCheckinReminderService.js').sendDailyManualCheckinReminder;
 
   beforeAll(async () => {
-    dataDir = await mkdtemp(join(tmpdir(), 'metapi-manual-checkin-'));
-    vi.stubEnv('DATA_DIR', dataDir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../db/migrate.js');
-    database = await import('../db/index.js');
+    database = await migrateTestDb();
     ({ sendDailyManualCheckinReminder: sendReminder } = await import('./manualCheckinReminderService.js'));
   });
 
@@ -34,15 +26,6 @@ describe('daily Manual check-in reminder', () => {
     await db.delete(schema.sites).run();
     await db.delete(schema.settings).where(eq(schema.settings.key, 'manual_checkin_last_reminder_date')).run();
     notify.mockReset().mockResolvedValue({ succeeded: 1 });
-  });
-
-  afterAll(async () => {
-    try {
-      await database?.closeDbConnections();
-    } finally {
-      vi.unstubAllEnvs();
-      if (dataDir) await rm(dataDir, { recursive: true, force: true });
-    }
   });
 
   async function addSite(name: string, options: Partial<typeof database.schema.sites.$inferInsert> = {}) {

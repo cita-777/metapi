@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import {
   formatLocalDate,
   formatUtcSqlDateTime,
@@ -18,25 +17,18 @@ describe('stats dashboard today reward fallback', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let repairStoredCreatedAtValues: RepairModule['repairStoredCreatedAtValues'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-stats-reward-fallback-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./stats.js');
     const repairModule = await import('../../services/storedTimestampRepairService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     repairStoredCreatedAtValues = repairModule.repairStoredCreatedAtValues;
 
-    app = Fastify();
-    await app.register(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.statsRoutes);
   });
 
   beforeEach(async () => {
+    await resetSnapshots();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.routeChannels).run();
@@ -46,11 +38,6 @@ describe('stats dashboard today reward fallback', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('uses today income value for dashboard todayReward when reward text is empty', async () => {

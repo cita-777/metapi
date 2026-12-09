@@ -63,7 +63,9 @@ export function createProxyStreamLifecycle<TEvent>(input: ProxyStreamLifecycleIn
           if (!flushed.stop) continue;
 
           shouldStop = true;
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch((error) => {
+            console.warn('[proxy-stream] 取消上游读取失败', error);
+          });
           break;
         }
 

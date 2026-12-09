@@ -12,19 +12,6 @@ export function parseAnthropicMessagesRequestToCanonical(
   if (parsed.error) {
     return { error: parsed.error };
   }
-  if (!parsed.value) {
-    return {
-      error: {
-        statusCode: 400,
-        payload: {
-          error: {
-            message: 'invalid messages request',
-            type: 'invalid_request_error',
-          },
-        },
-      },
-    };
-  }
 
   return {
     value: canonicalRequestFromOpenAiBody({

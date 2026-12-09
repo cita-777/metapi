@@ -1,3 +1,7 @@
+import { asNonEmptyString, isRecord } from '../../shared/values.js';
+import { parsePositiveInteger } from '../../shared/numbers.js';
+import { mapWithConcurrency } from '../../shared/async.js';
+import { decodeOauthJwtClaims } from './providerPayload.js';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
@@ -29,13 +33,7 @@ import {
   buildStoredOauthState,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
-  type OauthInfo,
 } from './oauthAccount.js';
-import {
-  buildCodexOauthInfo,
-  type OauthExtraConfigInput,
-  type OauthIdentityCarrierLike,
-} from './codexAccount.js';
 import { resolveOauthAccountProxyUrl, resolveOauthProviderProxyUrl } from './requestProxy.js';
 import { ensureOauthIdentityBackfill } from './oauthIdentityBackfill.js';
 import { buildQuotaSnapshotFromOauthInfo, refreshOauthQuotaSnapshot } from './quota.js';
@@ -47,7 +45,11 @@ type OAuthProviderMetadata = ReturnType<typeof listOauthProviders>[number];
 const MANUAL_CALLBACK_DELAY_MS = 15_000;
 const OAUTH_QUOTA_BATCH_REFRESH_CONCURRENCY = 4;
 const MAX_OAUTH_IMPORT_BATCH_SIZE = 100;
-type OauthProviderHeaderAccountInput = OauthIdentityCarrierLike & {
+type OauthExtraConfigInput = Parameters<typeof buildOauthInfo>[0];
+type OauthProviderHeaderAccountInput = Pick<
+  typeof schema.accounts.$inferSelect,
+  'extraConfig' | 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'
+> & {
   extraConfig?: OauthExtraConfigInput;
 };
 
@@ -157,49 +159,11 @@ function parseManualCallbackUrl(input: {
   };
 }
 
-function asNonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asPositiveInteger(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return undefined;
-}
-
-function decodeJwtPayload(token?: string): Record<string, unknown> | null {
-  const raw = asNonEmptyString(token);
-  if (!raw) return null;
-  const parts = raw.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(parts[1] || '', 'base64url').toString('utf8')) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function mapImportedOauthProvider(platform: string): OAuthProviderId | null {
   const normalized = platform.trim().toLowerCase();
-  if (normalized === 'codex') return 'codex';
-  if (normalized === 'claude') return 'claude';
-  if (normalized === 'gemini-cli') return 'gemini-cli';
-  if (normalized === 'antigravity') return 'antigravity';
-  if (normalized === 'openai') return 'codex';
-  if (normalized === 'anthropic' || normalized === 'claude') return 'claude';
-  if (normalized === 'gemini' || normalized === 'gemini-cli') return 'gemini-cli';
+  if (normalized === 'codex' || normalized === 'openai') return 'codex';
+  if (normalized === 'claude' || normalized === 'anthropic') return 'claude';
+  if (normalized === 'gemini-cli' || normalized === 'gemini') return 'gemini-cli';
   if (normalized === 'antigravity') return 'antigravity';
   return null;
 }
@@ -220,10 +184,9 @@ function resolveImportedOauthIdentity(
   providerData?: Record<string, unknown>;
 } {
   const idToken = asNonEmptyString(credentials.id_token);
-  const claims = decodeJwtPayload(idToken);
-  const openAiAuth = isRecord(claims?.['https://api.openai.com/auth'])
-    ? claims?.['https://api.openai.com/auth'] as Record<string, unknown>
-    : null;
+  const claims = decodeOauthJwtClaims(idToken);
+  const authClaim = claims?.['https://api.openai.com/auth'];
+  const openAiAuth = isRecord(authClaim) ? authClaim : null;
   const accessToken = asNonEmptyString(credentials.access_token)
     || asNonEmptyString(credentials.session_token);
   if (!accessToken) {
@@ -239,10 +202,10 @@ function resolveImportedOauthIdentity(
     || email;
   const planType = asNonEmptyString(credentials.plan_type)
     || asNonEmptyString(openAiAuth?.chatgpt_plan_type);
-  const tokenExpiresAt = asPositiveInteger(credentials.expires_at)
-    || asPositiveInteger(credentials.token_expires_at);
+  const tokenExpiresAt = parsePositiveInteger(credentials.expires_at)
+    || parsePositiveInteger(credentials.token_expires_at);
   const providerData = isRecord(credentials.provider_data)
-    ? credentials.provider_data as Record<string, unknown>
+    ? credentials.provider_data
     : undefined;
   const projectId = asNonEmptyString(credentials.project_id)
     || asNonEmptyString(credentials.cloudaicompanionProject);
@@ -408,29 +371,6 @@ async function revertPersistedOauthAccount(input: {
       }
     }
   });
-}
-
-async function mapWithConcurrency<T, TResult>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<TResult>,
-): Promise<TResult[]> {
-  if (items.length === 0) return [];
-
-  const results = new Array<TResult>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.max(1, Math.min(Math.trunc(concurrency), items.length));
-
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      if (currentIndex >= items.length) return;
-      results[currentIndex] = await mapper(items[currentIndex]!, currentIndex);
-    }
-  }));
-
-  return results;
 }
 
 function normalizeImportedOauthJsonItems(input: {
@@ -1195,18 +1135,6 @@ export function buildOauthProviderHeaders(input: {
   });
 }
 
-export function buildCodexOauthProviderHeaders(input: {
-  extraConfig?: OauthExtraConfigInput;
-  downstreamHeaders?: Record<string, unknown>;
-}) {
-  const oauth = buildCodexOauthInfo(input.extraConfig);
-  const definition = getOAuthProviderDefinition('codex');
-  return definition?.buildProxyHeaders?.({
-    oauth,
-    downstreamHeaders: input.downstreamHeaders,
-  }) || {};
-}
-
 export async function refreshOauthAccessToken(accountId: number) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
@@ -1270,10 +1198,6 @@ export async function refreshOauthAccessToken(accountId: number) {
     accountKey: nextOauth.accountKey || nextOauth.accountId,
     extraConfig,
   };
-}
-
-export async function refreshCodexOauthAccessToken(accountId: number) {
-  return refreshOauthAccessToken(accountId);
 }
 
 export type { OAuthProviderMetadata };

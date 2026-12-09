@@ -24,9 +24,9 @@
   <img alt="Ask DeepWiki" src="docs/badges/deepwiki.svg">
 </a><a href="https://hub.docker.com/r/1467078763/metapi">
   <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/1467078763/metapi?style=flat&logo=docker&label=Docker%20Pulls">
-</a><a href="https://hub.docker.com/r/1467078763/metapi">
+</a><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
-</a><img alt="Node.js" src="https://img.shields.io/badge/Node.js-22.15%2B-339933?logo=node.js&style=flat"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&style=flat">
+</a><img alt="Node.js" src="https://img.shields.io/badge/Node.js-25.0.0%2B-339933?logo=node.js&style=flat"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
 </p>
 
 <p align="center">
@@ -403,12 +403,11 @@ docker run -d --name metapi \
 > [!TIP]
 > 初始管理员令牌即启动时配置的 `AUTH_TOKEN`。
 > 若在 Compose 外运行且未显式设置 `AUTH_TOKEN`，默认为 `change-me-admin-token`（仅用于本地调试）。
-> 桌面安装包首次启动也属于这类场景：如果你没有额外注入 `AUTH_TOKEN`，默认管理员令牌同样是 `change-me-admin-token`。
 > 如果在「设置」面板中修改了管理员令牌，后续登录请使用新令牌。
 
 Docker Compose、桌面安装包、反向代理、升级与数据库选项等详见 [部署指南](https://metapi.cita777.me/zh/deployment)。
 
-📖 **[环境变量与配置](https://metapi.cita777.me/zh/configuration)** · **[客户端接入指南](https://metapi.cita777.me/zh/client-integration)** · **[常见问题](https://metapi.cita777.me/zh/faq)**
+📖 **[环境变量与配置](https://metapi.cita777.me/zh/configuration)** · **[代理接口与客户端接入](https://metapi.cita777.me/zh/client-integration)** · **[常见问题](https://metapi.cita777.me/zh/faq)**
 
 ---
 
@@ -430,26 +429,7 @@ Docker Compose、桌面安装包、反向代理、升级与数据库选项等详
 
 ## 🛠️ 本地开发
 
-```bash
-# 安装依赖
-npm install
-
-# 数据库迁移
-npm run db:migrate
-
-# 启动开发环境（前后端热更新）
-npm run dev
-```
-
-```bash
-npm run build          # 构建前端 + 后端
-npm run build:web      # 仅构建前端（Vite）
-npm run build:server   # 仅构建后端（TypeScript）
-npm run dist:desktop:mac:intel # 构建 mac Intel (x64) 桌面安装包
-npm test               # 运行全部测试
-npm run test:watch     # 监听模式
-npm run db:generate    # 生成 Drizzle 迁移文件
-```
+[搭建本地开发环境、构建项目和运行测试](CONTRIBUTING.md)。
 
 ---
 
@@ -486,7 +466,7 @@ Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均�
 欢迎各种形式的贡献！
 
 - 🐛 报告 Bug — [提交 Issue](https://github.com/cita-777/metapi/issues)
-- 💡 功能建议 — [发起讨论](https://github.com/cita-777/metapi/issues)
+- 💡 功能建议 — [发起讨论](https://github.com/cita-777/metapi/discussions)
 - 🔧 代码贡献 — [提交 Pull Request](https://github.com/cita-777/metapi/pulls)
 - 📝 贡献指南 — [CONTRIBUTING.md](CONTRIBUTING.md)
 - 📜 行为准则 — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
@@ -529,6 +509,6 @@ Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均�
 
 **⭐ 如果 Metapi 对你有帮助，给个 Star 就是最大的支持！**
 
-`<sub>`Built with ❤️ by the AI community`</sub>`
+<sub>Built with ❤️ by the AI community</sub>
 
 </div>

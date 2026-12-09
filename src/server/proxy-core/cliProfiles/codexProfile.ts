@@ -1,52 +1,9 @@
+import { getHeaderValue, headerValueToString } from '../../shared/headers.js';
 import type { CliProfileDefinition, DetectCliProfileInput } from './types.js';
 import {
-  detectCodexOfficialClientApp as detectCodexOfficialClientAppFromHeaders,
   isCodexOfficialClientHeaders,
+  detectCodexOfficialClientApp,
 } from '../../shared/codexClientFamily.js';
-
-type CodexOfficialClientApp = {
-  clientAppId: string;
-  clientAppName: string;
-};
-
-function headerValueToStrings(value: unknown): string[] {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed ? [trimmed] : [];
-  }
-
-  if (Array.isArray(value)) {
-    const values: string[] = [];
-    for (const item of value) {
-      if (typeof item !== 'string') continue;
-      const trimmed = item.trim();
-      if (trimmed) values.push(trimmed);
-    }
-    return values;
-  }
-
-  return [];
-}
-
-function headerValueToString(value: unknown): string | null {
-  return headerValueToStrings(value)[0] || null;
-}
-
-function getHeaderValue(headers: Record<string, unknown> | undefined, targetKey: string): string | null {
-  return getHeaderValues(headers, targetKey)[0] || null;
-}
-
-function getHeaderValues(headers: Record<string, unknown> | undefined, targetKey: string): string[] {
-  if (!headers) return [];
-  const normalizedTarget = targetKey.trim().toLowerCase();
-  const values: string[] = [];
-
-  for (const [rawKey, rawValue] of Object.entries(headers)) {
-    if (rawKey.trim().toLowerCase() !== normalizedTarget) continue;
-    values.push(...headerValueToStrings(rawValue));
-  }
-  return values;
-}
 
 function hasHeaderPrefix(headers: Record<string, unknown> | undefined, prefix: string): boolean {
   if (!headers) return false;
@@ -62,18 +19,6 @@ function isCodexPath(path: string): boolean {
   return normalizedPath === '/v1/responses'
     || normalizedPath.startsWith('/v1/responses/')
     || normalizedPath === '/v1/chat/completions';
-}
-
-export function detectCodexOfficialClientApp(
-  headers?: Record<string, unknown>,
-): CodexOfficialClientApp | null {
-  const detected = detectCodexOfficialClientAppFromHeaders(headers);
-  return detected
-    ? {
-      clientAppId: detected.clientAppId,
-      clientAppName: detected.clientAppName,
-    }
-    : null;
 }
 
 export function isCodexResponsesSurface(headers?: Record<string, unknown>): boolean {

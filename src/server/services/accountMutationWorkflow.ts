@@ -1,3 +1,4 @@
+import { errorMessage } from '../shared/errors.js';
 import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
@@ -56,19 +57,21 @@ export async function convergeAccountMutation(input: {
     rebuildResult: null as Awaited<ReturnType<typeof routeRefreshWorkflow.rebuildRoutesOnly>> | null,
   };
 
-  const runStep = async <T>(fn: () => Promise<T>): Promise<T | null> => {
+  const { preferredApiToken, upstreamTokens } = input;
+  const runStep = async <T>(step: string, fn: () => Promise<T>): Promise<T | null> => {
     if (!input.continueOnError) return fn();
     try {
       return await fn();
-    } catch {
+    } catch (error) {
+      console.warn(`[AccountMutation] 账号 #${input.accountId} 的 ${step} 失败`, error instanceof Error ? error.name : typeof error);
       return null;
     }
   };
 
-  if (input.ensurePreferredTokenBeforeSync && input.preferredApiToken?.trim()) {
-    const defaultTokenId = await runStep(() => ensureDefaultTokenForAccount(
+  if (input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
+    const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
       input.accountId,
-      input.preferredApiToken!,
+      preferredApiToken,
       { name: 'default', source: input.defaultTokenSource || 'manual' },
     ));
     if (defaultTokenId != null) {
@@ -76,26 +79,26 @@ export async function convergeAccountMutation(input: {
     }
   }
 
-  if ((input.upstreamTokens?.length || 0) > 0) {
-    const tokenSync = await runStep(() => syncTokensFromUpstream(input.accountId, input.upstreamTokens!));
+  if (upstreamTokens?.length) {
+    const tokenSync = await runStep('syncTokensFromUpstream', () => syncTokensFromUpstream(input.accountId, upstreamTokens));
     if (tokenSync) {
       result.tokenSync = tokenSync;
       result.defaultTokenId = tokenSync.defaultTokenId ?? result.defaultTokenId;
     }
-    if (!input.ensurePreferredTokenBeforeSync && input.preferredApiToken?.trim()) {
-      const defaultTokenId = await runStep(() => ensureDefaultTokenForAccount(
+    if (!input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
+      const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
         input.accountId,
-        input.preferredApiToken!,
+        preferredApiToken,
         { name: 'default', source: input.defaultTokenSource || 'manual' },
       ));
       if (defaultTokenId != null) {
         result.defaultTokenId = defaultTokenId;
       }
     }
-  } else if (!input.ensurePreferredTokenBeforeSync && input.preferredApiToken?.trim()) {
-    const defaultTokenId = await runStep(() => ensureDefaultTokenForAccount(
+  } else if (!input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
+    const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
       input.accountId,
-      input.preferredApiToken!,
+      preferredApiToken,
       { name: 'default', source: input.defaultTokenSource || 'manual' },
     ));
     if (defaultTokenId != null) {
@@ -104,7 +107,7 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.refreshBalance) {
-    const balanceResult = await runStep(() => refreshBalance(input.accountId));
+    const balanceResult = await runStep('refreshBalance', () => refreshBalance(input.accountId));
     if (balanceResult) {
       result.balanceResult = balanceResult;
       result.refreshedBalance = true;
@@ -112,7 +115,7 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.refreshModels) {
-    const modelRefreshResult = await runStep(() => (
+    const modelRefreshResult = await runStep('refreshModelsForAccount', () => (
       input.allowInactiveModelRefresh
         ? refreshModelsForAccount(input.accountId, { allowInactive: true })
         : refreshModelsForAccount(input.accountId)
@@ -124,7 +127,7 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.rebuildRoutes) {
-    const rebuildResult = await runStep(() => routeRefreshWorkflow.rebuildRoutesOnly());
+    const rebuildResult = await runStep('rebuildRoutesOnly', () => routeRefreshWorkflow.rebuildRoutesOnly());
     if (rebuildResult) {
       result.rebuildResult = rebuildResult;
       result.rebuiltRoutes = true;
@@ -167,11 +170,7 @@ export async function refreshAccountCoverageBatch<TFailure>(input: {
         return;
       }
 
-      const accountId = batch[index] || 0;
-      const errorMessage = entry.reason instanceof Error
-        ? entry.reason.message
-        : String(entry.reason || 'coverage refresh failed');
-      refresh.push(input.mapFailure(accountId, errorMessage));
+      refresh.push(input.mapFailure(batch[index], errorMessage(entry.reason || 'coverage refresh failed')));
     });
   }
 
@@ -184,12 +183,11 @@ export async function refreshAccountCoverageBatch<TFailure>(input: {
       },
     };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error || 'route rebuild failed');
     return {
       refresh,
       rebuild: {
         success: false,
-        error: errorMessage,
+        error: errorMessage(error || 'route rebuild failed'),
       },
     };
   }

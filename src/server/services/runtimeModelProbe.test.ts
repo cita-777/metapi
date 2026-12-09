@@ -8,12 +8,15 @@ const withSiteRecordProxyRequestInitMock = vi.fn();
 const getOauthInfoFromAccountMock = vi.fn();
 const buildOauthProviderHeadersMock = vi.fn();
 
-vi.mock('./upstreamEndpointRuntime.js', () => ({
+vi.mock('./upstreamEndpointDerivation.js', () => ({
   resolveUpstreamEndpointCandidates: (...args: unknown[]) => resolveUpstreamEndpointCandidatesMock(...args),
+}));
+
+vi.mock('./upstreamRequestBuilder.js', () => ({
   buildUpstreamEndpointRequest: (...args: unknown[]) => buildUpstreamEndpointRequestMock(...args),
 }));
 
-vi.mock('./runtimeDispatch.js', () => ({
+vi.mock('../proxy-core/executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
 }));
 

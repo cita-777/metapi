@@ -1,3 +1,4 @@
+import { isNonEmptyString } from '../../shared/values.js';
 import { FastifyInstance } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { and, like, desc, eq, or } from 'drizzle-orm';
@@ -5,15 +6,11 @@ import { getProxyLogBaseSelectFields } from '../../services/proxyLogStore.js';
 import { getCredentialModeFromExtraConfig, supportsDirectAccountRoutingConnection } from '../../services/accountExtraConfig.js';
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from '../../services/accountTokenService.js';
 
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
 function resolveAccountSearchSegment(account: typeof schema.accounts.$inferSelect): 'session' | 'apikey' {
   const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
   if (explicit === 'apikey') return 'apikey';
   if (explicit === 'session') return 'session';
-  return hasSessionTokenValue(account.accessToken) ? 'session' : 'apikey';
+  return isNonEmptyString(account.accessToken) ? 'session' : 'apikey';
 }
 
 function normalizeSearchQuery(input: string): string {

@@ -1,31 +1,19 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
-type ConfigModule = typeof import('../config.js');
 type ServiceModule = typeof import('./factoryResetService.js');
 
 describe('factoryResetService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let config: ConfigModule['config'];
   let performFactoryReset: ServiceModule['performFactoryReset'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-factory-reset-service-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
-    const configModule = await import('../config.js');
+    ({ db, schema } = await migrateTestDb());
     const serviceModule = await import('./factoryResetService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-    config = configModule.config;
     performFactoryReset = serviceModule.performFactoryReset;
   });
 
@@ -44,14 +32,12 @@ describe('factoryResetService', () => {
     await db.delete(schema.events).run();
     await db.delete(schema.settings).run();
 
-    config.authToken = 'external-reset-token';
-    config.dbType = 'postgres';
-    config.dbUrl = 'postgres://user:pass@127.0.0.1:5432/metapi';
-    config.dbSsl = true;
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
+    withConfig({
+      authToken: 'external-reset-token',
+      dbType: 'postgres',
+      dbUrl: 'postgres://user:pass@127.0.0.1:5432/metapi',
+      dbSsl: true,
+    });
   });
 
   it('clears current active data while preserving external runtime connectivity', async () => {

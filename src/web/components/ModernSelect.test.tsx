@@ -1,21 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import ModernSelect from './ModernSelect.js';
-
-function collectText(node: ReturnType<typeof create>['root']): string {
-  return node.findAll(() => true)
-    .flatMap((instance) => instance.children)
-    .filter((child): child is string => typeof child === 'string')
-    .join('');
-}
-
-function collectInstanceText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectInstanceText(child);
-  }).join('');
-}
 
 describe('ModernSelect', () => {
   it('preserves the field name and selects with the keyboard while skipping disabled options', async () => {
@@ -127,7 +113,7 @@ describe('ModernSelect', () => {
     ]} />);
     try {
       const trigger = root.root.findByProps({ role: 'combobox' });
-      expect(collectInstanceText(trigger)).toContain('已删除预设（当前值）');
+      expect(collectText(trigger)).toContain('已删除预设（当前值）');
       expect(trigger.props.disabled).toBe(true);
       await act(async () => {
         trigger.props.onClick();
@@ -253,7 +239,7 @@ describe('ModernSelect', () => {
       && typeof node.props.className === 'string'
       && node.props.className.includes('modern-select-option')
     ));
-    expect(optionButtons.map((node) => collectInstanceText(node))).toEqual(['Beta Relay (codex)https://beta.example.com']);
+    expect(optionButtons.map((node) => collectText(node))).toEqual(['Beta Relay (codex)https://beta.example.com']);
 
     await act(async () => {
       searchInput.props.onChange({ target: { value: 'third.example.com' } });
@@ -264,6 +250,6 @@ describe('ModernSelect', () => {
       && typeof node.props.className === 'string'
       && node.props.className.includes('modern-select-option')
     ));
-    expect(optionButtons.map((node) => collectInstanceText(node))).toEqual(['Gamma APIhttps://third.example.com']);
+    expect(optionButtons.map((node) => collectText(node))).toEqual(['Gamma APIhttps://third.example.com']);
   });
 });
