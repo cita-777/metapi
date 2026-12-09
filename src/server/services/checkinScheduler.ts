@@ -67,6 +67,7 @@ async function remindWaitingManualCheckins() {
 
 function createCheckinTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
+    if (!config.checkinEnabled) return;
     console.log(`[Scheduler] Running check-in at ${new Date().toISOString()}`);
     try {
       const results = await checkinAll({ scheduleMode: 'cron' });
@@ -113,6 +114,7 @@ export function selectDueIntervalCheckinAccountIds(
 }
 
 async function runIntervalCheckinPass(now = new Date()) {
+  if (!config.checkinEnabled) return;
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -162,6 +164,7 @@ function stopCheckinSchedule() {
 
 function startCheckinSchedule() {
   stopCheckinSchedule();
+  if (!config.checkinEnabled) return;
   if (config.checkinScheduleMode === 'interval') {
     checkinIntervalTimer = setInterval(() => {
       void runIntervalCheckinPass();
@@ -186,6 +189,7 @@ function createBalanceTask(cronExpr: string) {
 
 function createDailySummaryTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
+    if (!config.notifyEnabled) return;
     console.log(`[Scheduler] Sending daily summary at ${new Date().toISOString()}`);
     try {
       const metrics = await collectDailySummaryMetrics();

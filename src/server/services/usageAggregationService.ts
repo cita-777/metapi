@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { errorMessage } from '../shared/errors.js';
-import { and, asc, eq, gt, gte, isNull, lte, or, sql, type Column } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql, type Column } from 'drizzle-orm';
+import { INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay } from './insightDayProjection.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -97,6 +98,7 @@ export type ProjectionPassResult = {
 
 let projectionTimer: ReturnType<typeof setInterval> | null = null;
 let projectionInFlight: Promise<ProjectionPassResult> | null = null;
+let maintenanceInFlight: Promise<void> | null = null;
 
 function emptyCheckpoint(): ProjectionCheckpointRow {
   return {
@@ -630,6 +632,7 @@ async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow) {
     await tx.delete(schema.siteDayUsage).where(gte(schema.siteDayUsage.localDay, affectedDay)).run();
     await tx.delete(schema.siteHourUsage).where(gte(schema.siteHourUsage.bucketStartUtc, affectedDayStartUtc)).run();
     await tx.delete(schema.modelDayUsage).where(gte(schema.modelDayUsage.localDay, affectedDay)).run();
+    await resetInsightProjectionFromDay(tx, affectedDay, nextCheckpoint.lastProxyLogId);
     await writeProjectionCheckpoint(tx, nextCheckpoint);
   });
 
@@ -682,6 +685,7 @@ async function runUsageAggregationProjectionPassImpl(
       }
     }
 
+    await projectInsightDaysUnderUsageLease(maxBatches);
     await releaseProjectionLease(lease);
     return {
       processedLogs,
@@ -697,6 +701,7 @@ async function runUsageAggregationProjectionPassImpl(
 export async function runUsageAggregationProjectionPass(
   options: ProjectionPassOptions = {},
 ): Promise<ProjectionPassResult> {
+  while (maintenanceInFlight) await maintenanceInFlight;
   if (projectionInFlight) {
     return projectionInFlight;
   }
@@ -705,6 +710,45 @@ export async function runUsageAggregationProjectionPass(
     projectionInFlight = null;
   });
   return projectionInFlight;
+}
+
+/** 清空和保留期清理共用投影租约，避免已经读取的旧批次在删除后回写。 */
+export function runWithUsageAggregationMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+  const previousMaintenance = maintenanceInFlight;
+  const previousProjection = projectionInFlight;
+  const result = (async () => {
+    await previousMaintenance;
+    try { await previousProjection; } catch { /* 已结束的失败投影不阻止用户清理数据。 */ }
+    const lease = await tryAcquireProjectionLease();
+    if (!lease) {
+      const error = new Error('统计投影正在其他实例运行，请稍后重试清理');
+      Object.assign(error, { statusCode: 409 });
+      throw error;
+    }
+    try {
+      const value = await operation();
+      clearSnapshotCache();
+      return value;
+    } finally {
+      await releaseProjectionLease(lease);
+    }
+  })();
+  const settled = result.then(() => undefined, () => undefined);
+  maintenanceInFlight = settled;
+  void settled.then(() => { if (maintenanceInFlight === settled) maintenanceInFlight = null; });
+  return result;
+}
+
+/** 调用方必须持有维护租约，并与原始日志删除处于同一事务。 */
+export async function clearUsageAggregationData(database: typeof db) {
+  await database.delete(schema.siteDayUsage).run();
+  await database.delete(schema.siteHourUsage).run();
+  await database.delete(schema.modelDayUsage).run();
+  await database.delete(schema.insightDayUsage).run();
+  await database.delete(schema.analyticsProjectionCheckpoints)
+    .where(inArray(schema.analyticsProjectionCheckpoints.projectorKey, [USAGE_PROJECTOR_KEY, INSIGHT_PROJECTOR_KEY])).run();
+  await database.delete(schema.settings).where(eq(schema.settings.key, 'insight_raw_retained_from')).run();
+  await database.delete(schema.adminSnapshots).run();
 }
 
 export function startUsageAggregationProjectorScheduler() {

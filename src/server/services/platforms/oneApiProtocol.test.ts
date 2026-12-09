@@ -1,6 +1,7 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NewApiAdapter } from './newApi.js';
+import { DoneHubAdapter } from './doneHub.js';
 import { OneApiAdapter } from './oneApi.js';
 import { VeloeraAdapter } from './veloera.js';
 import type { PlatformAdapter } from './base.js';
@@ -13,18 +14,37 @@ vi.mock('../siteProxy.js', () => ({
 const baseUrl = 'https://site.example';
 
 describe('One API 系列适配器的协议差异', () => {
-  beforeEach(() => fetchMock.mockReset());
+  beforeEach(() => { fetchMock.mockReset(); });
 
   it.each([
     [new OneApiAdapter(), 3, 1, 4],
     [new VeloeraAdapter(), 1.5, 0.5, 2],
     [new NewApiAdapter(), 4, 1, 5],
+    [new DoneHubAdapter(), 4, 1, 5],
   ] as const)('$0.platformName 按平台解释 quota 和 used_quota', async (adapter: PlatformAdapter, balance, used, quota) => {
     fetchMock.mockResolvedValueOnce(Response.json({
       success: true,
       data: { quota: 2_000_000, used_quota: 500_000 },
     }));
-    await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ balance, used, quota });
+    await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ balance, used, quota, currency: 'USD' });
+  });
+
+  it('区分上游缺少余额与真实的零余额', async () => {
+    const adapter = new OneApiAdapter();
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: {} }));
+    await expect(adapter.getBalance(baseUrl, 'session')).rejects.toThrow('上游未返回有效余额');
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { quota: '0' } }));
+    await expect(adapter.getBalance(baseUrl, 'session')).resolves.toMatchObject({ currency: 'USD', balance: 0 });
+  });
+
+  it('New API 返回用户身份但缺少额度时仍可验证 Session', async () => {
+    fetchMock.mockImplementation(async (url: string) => Response.json({
+      success: true,
+      data: url.endsWith('/api/user/self') ? { id: 17, username: 'alice' } : [],
+    }));
+    await expect(new NewApiAdapter().verifyToken(baseUrl, 'session', 17)).resolves.toMatchObject({
+      tokenType: 'session', platformUserId: 17, userInfo: { username: 'alice' }, balance: null,
+    });
   });
 
   it.each([new OneApiAdapter(), new VeloeraAdapter()])('$platformName 保留模型列表顺序、授权头和上下文缓存范围', async (adapter) => {

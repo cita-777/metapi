@@ -6,12 +6,14 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { fetch } from 'undici';
 import { db, schema } from '../../db/index.js';
+import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { mergeAccountExtraConfig } from '../accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from '../siteApiEndpointService.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
 import {
+  buildOauthIdentityBackfillPatch,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
   type OauthInfo,
@@ -50,6 +52,7 @@ const CODEX_QUOTA_PROBE_TIMEOUT_MS = 10_000;
 const QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS = 30_000;
 const recentQuotaHeaderSnapshotByAccount = new Map<number, {
   fingerprint: string;
+  identityRevision: number;
   recordedAtMs: number;
 }>();
 const pendingQuotaHeaderSnapshotKeys = new Set<string>();
@@ -397,33 +400,28 @@ export function parseCodexQuotaResetHint(
   return null;
 }
 
-async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot) {
-  const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
-  if (!account) {
-    throw new Error('oauth account not found');
-  }
-  const oauth = getOauthInfoFromAccount(account);
-  if (!oauth) {
-    throw new Error('account is not managed by oauth');
-  }
-  const nextExtraConfig = mergeAccountExtraConfig(account.extraConfig, {
-    oauth: buildStoredOauthStateFromAccount(account, {
-      quota: snapshot,
-    }),
+async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot, expectedIdentityRevision: number) {
+  return withAccountIdentityTransaction(accountId, expectedIdentityRevision, async (database, account) => {
+    if (!getOauthInfoFromAccount(account)) throw new Error('account is not managed by oauth');
+    const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+      oauth: buildStoredOauthStateFromAccount(account, { quota: snapshot }),
+    });
+    await database.update(schema.accounts).set({
+      ...buildOauthIdentityBackfillPatch(account),
+      extraConfig,
+      updatedAt: new Date().toISOString(),
+    }).where(eq(schema.accounts.id, accountId)).run();
+    return snapshot;
   });
-  await db.update(schema.accounts).set({
-    extraConfig: nextExtraConfig,
-    updatedAt: new Date().toISOString(),
-  }).where(eq(schema.accounts.id, accountId)).run();
-  return snapshot;
 }
 
 export async function recordOauthQuotaHeadersSnapshot(input: {
   accountId: number;
+  expectedIdentityRevision?: number;
   headers: HeaderSource;
 }): Promise<OauthQuotaSnapshot | null> {
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
-  if (!account) return null;
+  if (!account || (input.expectedIdentityRevision !== undefined && account.identityRevision !== input.expectedIdentityRevision)) return null;
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
@@ -433,12 +431,13 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   const lastRecorded = recentQuotaHeaderSnapshotByAccount.get(input.accountId);
   if (
     lastRecorded
+    && lastRecorded.identityRevision === account.identityRevision
     && lastRecorded.fingerprint === fingerprint
     && nowMs - lastRecorded.recordedAtMs < QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS
   ) {
     return buildQuotaSnapshotFromOauthInfo(oauth);
   }
-  const pendingKey = `${input.accountId}:${fingerprint}`;
+  const pendingKey = `${input.accountId}:${account.identityRevision}:${fingerprint}`;
   if (pendingQuotaHeaderSnapshotKeys.has(pendingKey)) {
     return buildQuotaSnapshotFromOauthInfo(oauth);
   }
@@ -447,9 +446,10 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   if (!snapshot) return null;
   pendingQuotaHeaderSnapshotKeys.add(pendingKey);
   try {
-    const persisted = await persistQuotaSnapshot(input.accountId, snapshot);
+    const persisted = await persistQuotaSnapshot(input.accountId, snapshot, account.identityRevision);
     recentQuotaHeaderSnapshotByAccount.set(input.accountId, {
       fingerprint,
+      identityRevision: account.identityRevision,
       recordedAtMs: nowMs,
     });
     return persisted;
@@ -589,7 +589,7 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
         oauth,
         syncedAt,
       });
-      return persistQuotaSnapshot(accountId, snapshot);
+      return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
     } catch (error) {
       const message = error instanceof Error
         ? (error.message || error.name)
@@ -598,7 +598,7 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
         oauth,
         message,
         syncedAt,
-      }));
+      }), account.identityRevision);
     }
   }
   const baseSnapshot = buildQuotaSnapshotFromOauthInfo(oauth);
@@ -607,11 +607,12 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
     lastSyncAt: new Date().toISOString(),
     ...(baseSnapshot.status === 'error' ? {} : { lastError: undefined }),
   };
-  return persistQuotaSnapshot(accountId, snapshot);
+  return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
 }
 
 export async function recordOauthQuotaResetHint(input: {
   accountId: number;
+  expectedIdentityRevision?: number;
   statusCode: number;
   errorText?: string | null;
 }): Promise<OauthQuotaSnapshot | null> {
@@ -619,7 +620,7 @@ export async function recordOauthQuotaResetHint(input: {
   if (!resetHint) return null;
 
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
-  if (!account) return null;
+  if (!account || (input.expectedIdentityRevision !== undefined && account.identityRevision !== input.expectedIdentityRevision)) return null;
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
@@ -639,5 +640,5 @@ export async function recordOauthQuotaResetHint(input: {
     ...baseSnapshot,
     lastSyncAt: new Date().toISOString(),
     lastLimitResetAt: resetHint.resetAt,
-  });
+  }, account.identityRevision);
 }

@@ -77,6 +77,49 @@ describe('settings and auth events', () => {
     });
   });
 
+  it('keeps the legacy runtime fields and the persisted management view in sync across partial edits', async () => {
+    const originalWorkspace = config.workspaceName;
+    const originalTimeout = config.proxyFirstByteTimeoutSec;
+    try {
+      const legacy = await app.inject({
+        method: 'PUT', url: '/api/settings/runtime', payload: { proxyFirstByteTimeoutSec: 18 },
+      });
+      expect(legacy.statusCode, legacy.body).toBe(200);
+      expect(legacy.json()).toMatchObject({ success: true, proxyFirstByteTimeoutSec: 18 });
+      const management = await app.inject({
+        method: 'PUT', url: '/api/settings/runtime?view=management', payload: { workspaceName: 'Shared workspace' },
+      });
+      expect(management.json()).toMatchObject({ success: true, persistedFields: ['workspaceName'] });
+      const reread = await app.inject({ url: '/api/settings/runtime' });
+      const settings = { workspaceName: 'Shared workspace', proxyFirstByteTimeoutSec: 18 };
+      expect(reread.json()).toMatchObject({ ...settings, effectiveValues: settings, persistedValues: settings });
+    } finally {
+      config.workspaceName = originalWorkspace;
+      config.proxyFirstByteTimeoutSec = originalTimeout;
+    }
+  });
+
+  it('preserves empty management secrets and clears explicitly emptied legacy secrets', async () => {
+    const previousPassword = config.smtpPass;
+    try {
+      const write = (view: string, payload: Record<string, unknown>) => app.inject({
+        method: 'PUT', url: '/api/settings/runtime' + view, payload,
+      });
+      const legacy = await write('', { smtpPass: 'fixture-password' });
+      expect(legacy.statusCode, legacy.body).toBe(200);
+      const masked = legacy.json().smtpPassMasked;
+      expect(masked).toBeTruthy();
+      expect(legacy.body).not.toContain('fixture-password');
+      const unchanged = await write('?view=management', { smtpPass: '' });
+      expect(unchanged.json().smtpPassMasked).toBe(masked);
+      const cleared = await write('', { smtpPass: '' });
+      expect(cleared.json()).toMatchObject({ success: true, smtpPassMasked: '', persistedValues: { smtpPassMasked: '' } });
+      expect((await write('', { proxyToken: '' })).statusCode).toBe(400);
+    } finally {
+      config.smtpPass = previousPassword;
+    }
+  });
+
   it('appends event when runtime settings are updated', async () => {
     const response = await app.inject({
       method: 'PUT',

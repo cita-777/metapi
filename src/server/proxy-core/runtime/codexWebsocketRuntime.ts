@@ -1,8 +1,10 @@
+import { on } from 'node:events';
 import { errorMessage } from '../../shared/errors.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
+import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
 import {
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
@@ -82,6 +84,7 @@ export class CodexWebsocketRuntimeError extends Error {
   events: Array<Record<string, unknown>>;
   status?: number;
   payload?: unknown;
+  readonly outputStarted: boolean;
 
   constructor(
     message: string,
@@ -89,6 +92,7 @@ export class CodexWebsocketRuntimeError extends Error {
       events?: Array<Record<string, unknown>>;
       status?: number;
       payload?: unknown;
+      outputStarted?: boolean;
     },
   ) {
     super(message);
@@ -96,6 +100,7 @@ export class CodexWebsocketRuntimeError extends Error {
     this.events = options?.events ?? [];
     this.status = options?.status;
     this.payload = options?.payload;
+    this.outputStarted = options?.outputStarted ?? false;
   }
 }
 
@@ -124,7 +129,8 @@ async function readUnexpectedResponseBody(response: IncomingMessage): Promise<st
   });
 }
 
-async function waitForSocketOpen(socket: WebSocket): Promise<void> {
+async function waitForSocketOpen(socket: WebSocket, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (socket.readyState === WebSocket.OPEN) return;
   if (socket.readyState !== WebSocket.CONNECTING) {
     throw new Error('upstream websocket is not open');
@@ -135,10 +141,17 @@ async function waitForSocketOpen(socket: WebSocket): Promise<void> {
       socket.off('error', onError);
       socket.off('close', onClose);
       socket.off('unexpected-response', onUnexpectedResponse);
+      signal?.removeEventListener('abort', onAbort);
     };
     const onOpen = () => {
       cleanup();
       resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      socket.once('error', () => undefined);
+      socket.terminate();
+      reject(signal?.reason);
     };
     const onError = (error: Error) => {
       cleanup();
@@ -164,6 +177,7 @@ async function waitForSocketOpen(socket: WebSocket): Promise<void> {
     socket.once('error', onError);
     socket.once('close', onClose);
     socket.once('unexpected-response', onUnexpectedResponse);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -212,6 +226,7 @@ async function ensureSessionSocket(
   if (
     existing
     && session.socketUrl === requestUrl
+    && session.credentialRevision === input.credentialRevision
     && existing.readyState === WebSocket.OPEN
   ) {
     return {
@@ -225,12 +240,22 @@ async function ensureSessionSocket(
     clearSessionSocket(session, existing);
   }
 
+  input.signal?.throwIfAborted();
   const nextSocket = new WebSocket(requestUrl, {
     headers: buildCodexWebsocketHandshakeHeaders(input.headers),
   });
-  await waitForSocketOpen(nextSocket);
+  try {
+    await waitForSocketOpen(nextSocket, input.signal);
+  } catch (error) {
+    if (nextSocket.readyState === WebSocket.CONNECTING) {
+      nextSocket.once('error', () => undefined);
+      nextSocket.terminate();
+    }
+    throw error;
+  }
   session.socket = nextSocket;
   session.socketUrl = requestUrl;
+  session.credentialRevision = input.credentialRevision;
 
   nextSocket.on('close', () => {
     clearSessionSocket(session, nextSocket);
@@ -251,83 +276,65 @@ async function sendSessionRequestAttempt(
     body: Record<string, unknown>;
   },
 ): Promise<CodexWebsocketRuntimeResult> {
+  input.signal?.throwIfAborted();
   const { socket, reusedSession } = await ensureSessionSocket(session, input);
+  if (input.signal?.aborted) {
+    clearSessionSocket(session, socket);
+    socket.terminate();
+    input.signal.throwIfAborted();
+  }
   const events: Array<Record<string, unknown>> = [];
-
-  return new Promise<CodexWebsocketRuntimeResult>((resolve, reject) => {
-    let settled = false;
-
-    const cleanup = () => {
-      socket.off('message', onMessage);
-      socket.off('error', onError);
-      socket.off('close', onClose);
-    };
-
-    const rejectWith = (message: string) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new CodexWebsocketRuntimeError(message, { events: [...events] }));
-    };
-
-    const onMessage = (payload: WebSocket.RawData) => {
-      const parsed = tryParseJson(String(payload));
-      if (!isRecord(parsed)) return;
-      try {
-        events.push(parsed);
-        if (!isTerminalEvent(parsed)) return;
-        if (settled) return;
-        if (
-          isRuntimeErrorEvent(parsed)
-          || isResponsesPreviousResponseNotFoundError({
-            payload: parsed,
-            rawErrText: extractTerminalErrorMessage(parsed),
-          })
-        ) {
-          const error = new CodexWebsocketRuntimeError(extractTerminalErrorMessage(parsed), {
-            events: [...events],
-            status: extractFailureTerminalStatus(parsed),
-            payload: parsed,
-          });
-          settled = true;
-          cleanup();
-          clearSessionSocket(session, socket);
-          void closeSocket(socket);
-          reject(error);
-          return;
-        }
-        rememberCodexSessionResponseId(session.sessionId, parsed);
-        settled = true;
-        cleanup();
-        resolve({
-          events: [...events],
-          reusedSession,
-        });
-      } catch (error) {
-        rejectWith(errorMessage(error));
-      }
-    };
-
-    const onError = (error: Error) => {
-      clearSessionSocket(session, socket);
-      rejectWith(error.message || 'upstream websocket error');
-    };
-
-    const onClose = () => {
-      clearSessionSocket(session, socket);
-      rejectWith('stream closed before response.completed');
-    };
-
-    socket.on('message', onMessage);
-    socket.once('error', onError);
-    socket.once('close', onClose);
-
-    socket.send(JSON.stringify(buildCodexWebsocketRequestBody(input.body)), (error?: Error) => {
-      if (!error) return;
-      clearSessionSocket(session, socket);
-      rejectWith(error.message || 'failed to send upstream websocket request');
-    });
+  let outputStarted = false;
+  const messages = on(socket, 'message', {
+    close: ['close'],
+    highWaterMark: 1,
+    lowWaterMark: 1,
+    signal: input.signal,
   });
+  const forward = input.onIntermediateEvent;
+  const onAbort = () => socket.terminate();
+  input.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.send(JSON.stringify(buildCodexWebsocketRequestBody(input.body)), (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+
+    for await (const [payload] of messages) {
+      input.signal?.throwIfAborted();
+      const parsed = tryParseJson(String(payload));
+      if (!isRecord(parsed)) continue;
+      if (!isTerminalEvent(parsed) && forward) {
+        outputStarted = true;
+        await awaitRequestOperation(() => forward(parsed), input.signal);
+        continue;
+      }
+      events.push(parsed);
+      if (!isTerminalEvent(parsed)) continue;
+      if (isRuntimeErrorEvent(parsed) || isResponsesPreviousResponseNotFoundError({
+        payload: parsed, rawErrText: extractTerminalErrorMessage(parsed),
+      })) {
+        throw new CodexWebsocketRuntimeError(extractTerminalErrorMessage(parsed), {
+          events, outputStarted, status: extractFailureTerminalStatus(parsed), payload: parsed,
+        });
+      }
+      rememberCodexSessionResponseId(session.sessionId, parsed);
+      return { events, reusedSession };
+    }
+    throw new CodexWebsocketRuntimeError('stream closed before response.completed', { events, outputStarted });
+  } catch (error) {
+    clearSessionSocket(session, socket);
+    socket.terminate();
+    input.signal?.throwIfAborted();
+    if (error instanceof CodexWebsocketRuntimeError) throw error;
+    throw new CodexWebsocketRuntimeError(errorMessage(error), { events, outputStarted });
+  } finally {
+    input.signal?.removeEventListener('abort', onAbort);
+    await messages.return?.();
+    if (socket.isPaused && socket.readyState === WebSocket.OPEN) socket.resume();
+  }
 }
 
 async function sendSessionRequest(
@@ -347,6 +354,7 @@ async function sendSessionRequest(
       if (
         previousResponseRecoveryTried
         || !(error instanceof CodexWebsocketRuntimeError)
+        || error.outputStarted
         || !isResponsesPreviousResponseNotFoundError({
           payload: error.payload ?? error.events[error.events.length - 1],
           rawErrText: error.message,
@@ -374,15 +382,19 @@ export function createCodexWebsocketRuntime(input?: {
 
   return {
     async sendRequest(payload: CodexWebsocketRuntimeSendInput): Promise<CodexWebsocketRuntimeResult> {
+      const signal = combineRequestSignal(payload.signal);
       const sessionId = payload.sessionId.trim();
       if (!sessionId) {
         throw new CodexWebsocketRuntimeError('missing websocket session id');
       }
 
       const session = sessionStore.getOrCreate(sessionId);
-      const run = session.queue.then(() => sendSessionRequest(session, payload));
+      const run = session.queue.then(() => {
+        signal?.throwIfAborted();
+        return sendSessionRequest(session, { ...payload, signal });
+      });
       session.queue = run.then(() => undefined, () => undefined);
-      return run;
+      return awaitRequestOperation(() => run, signal);
     },
 
     async closeSession(sessionId: string): Promise<void> {

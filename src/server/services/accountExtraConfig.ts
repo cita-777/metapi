@@ -333,3 +333,11 @@ export function isApiKeyConnection(account: { extraConfig: ExtraConfigInput; acc
   if (explicit && explicit !== 'auto') return explicit === 'apikey';
   return !(account.accessToken || '').trim();
 }
+
+export function getAccountDisplayMetadata(extraConfig?: ExtraConfigInput): { displayName: string; note: string } {
+  const parsed = parseRecordOrEmpty(extraConfig);
+  return {
+    displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
+    note: typeof parsed.note === 'string' ? parsed.note : '',
+  };
+}

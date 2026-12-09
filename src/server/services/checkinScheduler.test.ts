@@ -125,4 +125,18 @@ describe('checkinScheduler', () => {
       { id: 3, lastCheckinAt: '2026-03-20T06:30:00.000Z' },
     ], 6, now)).toEqual([1, 2]);
   });
+  it('stops automatic cron and interval triggers when globally disabled and recreates only one schedule', async () => {
+    const scheduler = await import('./checkinScheduler.js');
+    const { config } = await import('../config.js');
+    scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
+    const staleCronCallback = scheduleMock.mock.calls[0][1];
+    config.checkinEnabled = false;
+    scheduler.updateCheckinSchedule({ mode: 'interval', intervalHours: 6 });
+    await staleCronCallback(); await vi.advanceTimersByTimeAsync(120_000);
+    expect(allMock).not.toHaveBeenCalled(); expect(cronStopMock).toHaveBeenCalledTimes(1);
+    config.checkinEnabled = true;
+    scheduler.updateCheckinSchedule({ mode: 'cron', cronExpr: '0 8 * * *' });
+    expect(scheduleMock).toHaveBeenCalledTimes(2);
+  });
+
 });

@@ -440,20 +440,25 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(parsedCleared.sub2apiAuth).toBeUndefined();
   });
 
-  it('accepts nullable optional fields from the edit panel payload', async () => {
+  it.each(['new-api', 'sub2api'])('accepts nullable optional fields while replacing a verified %s session', async (platform) => {
+    verifyTokenMock.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'after-edit' } });
     const site = await db.insert(schema.sites).values({
       name: 'Editable Site',
       url: 'https://editable.example.com',
-      platform: 'new-api',
+      platform,
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
       username: 'before-edit',
       accessToken: 'access-token',
+      apiToken: 'previous-api-key',
       status: 'active',
       unitCost: 25,
       extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        platformUserId: 7,
         proxyUrl: 'http://127.0.0.1:7890',
+        ...(platform === 'sub2api' ? { sub2apiAuth: { refreshToken: 'previous-refresh', tokenExpiresAt: 1760000000000 } } : {}),
       }),
     }).returning().get();
 
@@ -474,7 +479,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(verifyTokenMock).toHaveBeenCalledWith(site.url, 'access-token-updated', 7);
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(updated).toMatchObject({
       username: 'after-edit',
@@ -484,8 +490,19 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       accessToken: 'access-token-updated',
       apiToken: null,
       isPinned: false,
+      identityRevision: 2,
     });
     expect(JSON.parse(updated?.extraConfig || '{}')).not.toHaveProperty('proxyUrl');
+    expect(JSON.parse(updated?.extraConfig || '{}')).not.toHaveProperty('sub2apiAuth');
+  });
+
+  it('rejects a malformed verification response without a server error or credential mutation', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'Verify boundary', url: 'https://verify-boundary.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'original-session' }).returning().get();
+    verifyTokenMock.mockResolvedValueOnce(undefined);
+    const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { accessToken: 'replacement-session' } });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toMatchObject({ accessToken: 'original-session', identityRevision: 1 });
   });
 
   it('does not refresh models for pin-only account edits', async () => {

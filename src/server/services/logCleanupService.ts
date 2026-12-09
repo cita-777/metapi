@@ -1,4 +1,7 @@
-import { lt } from 'drizzle-orm';
+import { clearUsageAggregationData, runUsageAggregationProjectionPass, runWithUsageAggregationMaintenance } from './usageAggregationService.js';
+import { getInsightProjectionState } from './insightDayProjection.js';
+import { upsertSetting } from '../db/upsertSetting.js';
+import { and, lt, lte } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -44,17 +47,35 @@ export async function cleanupUsageLogs(retentionDays: number, nowMs = Date.now()
     };
   }
 
-  const deleted = (
-    await db.delete(schema.proxyLogs)
-      .where(lt(schema.proxyLogs.createdAt, cutoffUtc))
-      .run()
-  ).changes;
-
+  await runUsageAggregationProjectionPass();
+  const deleted = await runWithUsageAggregationMaintenance(async () => {
+    const projection = await getInsightProjectionState();
+    if (!projection.complete) throw new Error('统计投影尚未追上日志，暂缓清理以保留历史覆盖');
+    const result = await db.delete(schema.proxyLogs)
+      .where(and(lt(schema.proxyLogs.createdAt, cutoffUtc), lte(schema.proxyLogs.id, projection.lastId)))
+      .run();
+    if (result.changes > 0) await upsertSetting('insight_raw_retained_from', cutoffUtc);
+    return result.changes;
+  });
   return {
     retentionDays: normalizedDays,
     cutoffUtc,
     deleted,
   };
+}
+
+export async function clearUsageData(): Promise<{ deletedProxyLogs: number }> {
+  return runWithUsageAggregationMaintenance(() => db.transaction(async (tx) => {
+    const deletedProxyLogs = (await tx.delete(schema.proxyLogs).run()).changes;
+    await clearUsageAggregationData(tx);
+    await tx.update(schema.routeChannels).set({
+      successCount: 0, failCount: 0, totalLatencyMs: 0, totalCost: 0,
+      lastUsedAt: null, lastSelectedAt: null, lastFailAt: null,
+      consecutiveFailCount: 0, cooldownLevel: 0, cooldownUntil: null,
+    }).run();
+    await tx.update(schema.accounts).set({ balanceUsed: 0, updatedAt: new Date().toISOString() }).run();
+    return { deletedProxyLogs };
+  }));
 }
 
 export async function cleanupProgramLogs(retentionDays: number, nowMs = Date.now()): Promise<{

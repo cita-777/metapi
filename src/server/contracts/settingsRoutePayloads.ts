@@ -115,7 +115,12 @@ function formatSettingsPayloadError(error: z.ZodError): string {
 
 const parserOptions = { formatError: formatSettingsPayloadError };
 
-export const parseRuntimeSettingsPayload = createPayloadParser(runtimeSettingsPayloadSchema, parserOptions);
+// 1.4 用显式空值清除通知凭据，管理视图用 clearSecrets 表示同一操作。
+export const parseRuntimeSettingsPayload = createPayloadParser(runtimeSettingsPayloadSchema.transform((body) => {
+  if (body.clearSecrets !== undefined) return body;
+  const clearSecrets = ['serverChanKey', 'telegramBotToken', 'smtpPass'].filter((field) => body[field] === '');
+  return clearSecrets.length ? { ...body, clearSecrets } : body;
+}), parserOptions);
 export const parseSystemProxyTestPayload = createPayloadParser(systemProxyTestPayloadSchema, parserOptions);
 export const parseDatabaseMigrationPayload = createPayloadParser(databaseMigrationPayloadSchema, parserOptions);
 export const parseBackupWebdavConfigPayload = createPayloadParser(backupWebdavConfigPayloadSchema, parserOptions);

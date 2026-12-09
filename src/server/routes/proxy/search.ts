@@ -1,3 +1,4 @@
+import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
@@ -132,12 +133,13 @@ export async function searchProxyRoute(app: FastifyInstance) {
             },
           );
           const observedFirstByteLatencyMs = getObservedResponseMeta(response)?.firstByteLatencyMs ?? null;
-          const responseText = await response.text();
+          const responseText = await readRuntimeResponseText(response, { strict: true });
           if (!response.ok) {
             throw new SiteApiEndpointRequestError(responseText || 'unknown error', {
               status: response.status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -159,10 +161,12 @@ export async function searchProxyRoute(app: FastifyInstance) {
         const firstByteLatencyMs = error instanceof SiteApiEndpointRequestError ? error.firstByteLatencyMs : null;
         await recordProxyAttemptFailure({
           ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: error instanceof SiteApiEndpointRequestError && error.attemptTimedOut,
         });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,

@@ -1,14 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { cpSync, readFileSync } from 'node:fs';
+import { createTempDir } from '../test-fixtures/tempDir.js';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   generateDialectArtifacts,
   generateUpgradeSql,
   resolveGeneratedArtifactPath,
+  writeDialectArtifactFiles,
   type GeneratedDialectArtifacts,
 } from './schemaArtifactGenerator.js';
-import type { SchemaContract, SchemaContractColumn } from './schemaContract.js';
+import { resolveMigrationsFolder, type SchemaContract, type SchemaContractColumn } from './schemaContract.js';
 
 const dbDir = dirname(fileURLToPath(import.meta.url));
 const schemaContractPath = resolve(dbDir, 'generated/schemaContract.json');
@@ -32,6 +34,26 @@ describe('schema artifact generator', () => {
     expect(resolveGeneratedArtifactPath('mysql.bootstrap.sql', {
       METAPI_RELEASE_ROOT: '/app/runtime/releases/1.2.3',
     })).toBe('/app/runtime/releases/1.2.3/dist/server/db/generated/mysql.bootstrap.sql');
+  });
+
+  it('reproduces the published 1.4 upgrade even when the previous generation already used the current contract', () => {
+    const contract = readSchemaContract();
+    const root = createTempDir('metapi-release-schema-');
+    cpSync(resolveMigrationsFolder(), resolve(root, 'drizzle'), { recursive: true });
+    vi.stubEnv('METAPI_RELEASE_ROOT', root);
+    try {
+      const first = writeDialectArtifactFiles(contract, null);
+      const repeated = writeDialectArtifactFiles(contract, contract);
+      expect(repeated).toEqual(first);
+      for (const dialect of ['mysql', 'postgres']) {
+        const name = `${dialect}.upgrade.sql`;
+        const upgrade = readFileSync(resolveGeneratedArtifactPath(name), 'utf8');
+        expect(upgrade).toContain('identity_revision');
+        expect(upgrade).toBe(readFileSync(resolve(dbDir, 'generated', name), 'utf8'));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('generates bootstrap sql for mysql and postgres from the contract', () => {

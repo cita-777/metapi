@@ -1,7 +1,9 @@
-import '../../test-fixtures/isolatedDb.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { BuiltEndpointRequest } from './endpointFlow.js';
+
+// 本组只运行注入的 dispatch，不需要启动数据库或读取站点代理设置。
+vi.mock('../../services/siteProxy.js', () => ({ withSiteProxyRequestInit: vi.fn() }));
 
 function requestFor(path: string): BuiltEndpointRequest {
   return {
@@ -113,8 +115,22 @@ describe('executeEndpointFlow first-byte timeout', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.status).toBe(408);
+      expect(result.attemptTimedOut).toBe(true);
       expect(result.errText).toContain('first byte timeout');
     }
     expect(attemptedPaths).toEqual(['/v1/responses']);
+  });
+
+  it('keeps an upstream HTTP 408 distinct from a local first-byte timeout', async () => {
+    const { executeEndpointFlow } = await import('./endpointFlow.js');
+    const result = await executeEndpointFlow({
+      siteUrl: 'https://example.com',
+      endpointCandidates: ['responses'],
+      buildRequest: () => requestFor('/v1/responses'),
+      dispatchRequest: async () => new Response('provider rejected request', { status: 408 }) as
+        Awaited<ReturnType<typeof import('undici').fetch>>,
+    });
+    expect(result).toMatchObject({ ok: false, status: 408 });
+    expect(result).not.toHaveProperty('attemptTimedOut');
   });
 });

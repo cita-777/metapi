@@ -3,6 +3,7 @@ import { OneHubAdapter } from './oneHub.js';
 import type { BalanceInfo, CheckinResult, SiteAnnouncement } from './base.js';
 
 export class DoneHubAdapter extends OneHubAdapter {
+  override readonly supportsCheckin: boolean = false;
   readonly platformName: string = 'done-hub';
 
   async detect(url: string): Promise<boolean> {

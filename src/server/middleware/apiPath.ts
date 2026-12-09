@@ -62,7 +62,12 @@ export function isApiPath(path: string): boolean {
 }
 
 export function isProxyApiPath(path: string): boolean {
-  return hasPrefix(path, '/v1');
+  return hasPrefix(path, '/v1')
+    || hasPrefix(path, '/v1beta')
+    || hasPrefix(path, '/gemini')
+    || path.startsWith('/v1internal:')
+    || hasPrefix(path, '/chat/completions')
+    || hasPrefix(path, '/responses');
 }
 
 /**

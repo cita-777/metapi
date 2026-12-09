@@ -53,6 +53,11 @@ describe('factoryResetService', () => {
       { key: 'db_ssl', value: JSON.stringify(true) },
     ]).run();
 
+    await db.insert(schema.resourceIdentityOperations).values({
+      operationKey: 'old-operation', resourceType: 'account', resourceId: 1,
+      expectedRevision: 1, beforeIdentity: '{}', afterIdentity: '{}', result: '{}',
+    }).run();
+
     const switchRuntimeDatabase = vi.fn(async () => undefined);
     const runSqliteMigrations = vi.fn(() => undefined);
     const ensureDefaultSitesSeeded = vi.fn(async () => ({
@@ -71,6 +76,7 @@ describe('factoryResetService', () => {
     expect(runSqliteMigrations).not.toHaveBeenCalled();
     expect(ensureDefaultSitesSeeded).toHaveBeenCalledTimes(1);
     expect(await db.select().from(schema.sites).all()).toHaveLength(0);
+    expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
     expect(await db.select().from(schema.settings).all()).toEqual([
       { key: 'auth_token', value: JSON.stringify('external-reset-token') },
       { key: 'proxy_token', value: JSON.stringify('change-me-proxy-sk-token') },

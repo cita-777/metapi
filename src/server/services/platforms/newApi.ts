@@ -1,4 +1,5 @@
 import { parseJsonSafe } from '../../shared/values.js';
+import { parseFiniteNumber } from '../../shared/numbers.js';
 import { isUnsupportedCheckinMessage } from '../alertRules.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
@@ -39,6 +40,7 @@ import {
 const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 
 export class NewApiAdapter extends BasePlatformAdapter {
+  override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
 
   async detect(url: string): Promise<boolean> {
@@ -690,7 +692,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
       tokenType: 'session',
       platformUserId: this.extractLoginUserId(payload),
       userInfo: this.parseUserInfo(payload.data),
-      balance: parseOneApiBalance(payload.data, 500_000, 'remaining'),
+      balance: parseFiniteNumber(payload.data.quota) === undefined
+        ? null
+        : parseOneApiBalance(payload.data, 500_000, 'remaining'),
       apiToken: await this.getApiTokenWithUser(baseUrl, token, userId),
     };
   }

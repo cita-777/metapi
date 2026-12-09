@@ -1,6 +1,6 @@
 import { withTimeout } from '../shared/async.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
@@ -19,6 +19,7 @@ export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
 type AccountInitializationParams = {
   accountId: number;
+  expectedIdentityRevision: number;
   site: typeof schema.sites.$inferSelect;
   adapter: NonNullable<ReturnType<typeof getAdapter>>;
   tokenType: 'session' | 'apikey' | 'unknown';
@@ -75,6 +76,7 @@ export async function getModelsWithSiteApiEndpointPool(
 
 async function initializeAccountInBackground({
   accountId,
+  expectedIdentityRevision,
   site,
   adapter,
   tokenType,
@@ -103,6 +105,7 @@ async function initializeAccountInBackground({
 
   const convergence = await convergeAccountMutation({
     accountId,
+    expectedIdentityRevision,
     preferredApiToken: tokenType === 'session' ? apiToken : null,
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
@@ -228,20 +231,22 @@ async function createManualAccountWithProxy({
         : { refreshToken: managedRefreshToken };
     }
   }
-  const extraConfig = mergeAccountExtraConfig(undefined, extraConfigPatch);
+  const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
   const result = await insertAndGetById<typeof schema.accounts.$inferSelect>({
     table: schema.accounts,
     idColumn: schema.accounts.id,
     values: {
       siteId: body.siteId,
+      status: body.status ?? 'active',
       username: username || undefined,
       accessToken,
       apiToken: apiToken || undefined,
       checkinEnabled: tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
-      isPinned: false,
-      sortOrder: await getNextAccountSortOrder(),
+      isPinned: body.isPinned ?? false,
+      sortOrder: body.sortOrder ?? await getNextAccountSortOrder(),
+      unitCost: body.unitCost,
     },
     insertErrorMessage: '创建账号失败',
     loadErrorMessage: '创建账号失败',
@@ -263,6 +268,7 @@ async function createManualAccountWithProxy({
       },
       async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
         accountId: result.id,
+        expectedIdentityRevision: result.identityRevision,
         site,
         adapter,
         tokenType,
@@ -276,7 +282,7 @@ async function createManualAccountWithProxy({
     queuedMessage = buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
   }
 
-  const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, result.id)).get();
+  const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
   if (!account) {
     throw new Error('创建账号失败');
   }

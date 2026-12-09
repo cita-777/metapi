@@ -21,6 +21,9 @@ describe('schema contract generation', () => {
     });
     expect(contract.tables.sites.columns.checkin_detection).toMatchObject({ logicalType: 'text', notNull: false });
     expect(contract.tables.account_tokens.columns.token_group).toBeDefined();
+    expect(contract.tables.proxy_logs.columns.access_type_snapshot.logicalType).toBe('text');
+    expect(contract.tables.insight_day_usage.columns.platform_snapshot).toMatchObject({ logicalType: 'text', defaultValue: "'unknown'" });
+    expect(contract.tables.proxy_logs.columns.source_snapshot.logicalType).toBe('json');
     expect(contract.tables.account_tokens.columns.value_status).toMatchObject({
       logicalType: 'text',
       notNull: true,

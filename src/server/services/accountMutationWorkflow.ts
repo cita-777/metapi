@@ -27,6 +27,8 @@ export async function rebuildRoutesBestEffort(): Promise<boolean> {
 
 export async function convergeAccountMutation(input: {
   accountId: number;
+  expectedIdentityRevision?: number;
+  newTokenOptions?: { modelAllowlist: string | null; enabled: boolean };
   preferredApiToken?: string | null;
   defaultTokenSource?: string;
   ensurePreferredTokenBeforeSync?: boolean;
@@ -57,7 +59,8 @@ export async function convergeAccountMutation(input: {
     rebuildResult: null as Awaited<ReturnType<typeof routeRefreshWorkflow.rebuildRoutesOnly>> | null,
   };
 
-  const { preferredApiToken, upstreamTokens } = input;
+  const { preferredApiToken, upstreamTokens, expectedIdentityRevision } = input;
+  const defaultTokenOptions = { name: 'default', source: input.defaultTokenSource || 'manual', expectedIdentityRevision };
   const runStep = async <T>(step: string, fn: () => Promise<T>): Promise<T | null> => {
     if (!input.continueOnError) return fn();
     try {
@@ -72,7 +75,7 @@ export async function convergeAccountMutation(input: {
     const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
       input.accountId,
       preferredApiToken,
-      { name: 'default', source: input.defaultTokenSource || 'manual' },
+      defaultTokenOptions,
     ));
     if (defaultTokenId != null) {
       result.defaultTokenId = defaultTokenId;
@@ -80,7 +83,12 @@ export async function convergeAccountMutation(input: {
   }
 
   if (upstreamTokens?.length) {
-    const tokenSync = await runStep('syncTokensFromUpstream', () => syncTokensFromUpstream(input.accountId, upstreamTokens));
+    const tokenSync = await runStep('syncTokensFromUpstream', () => {
+      if (expectedIdentityRevision === undefined && !input.newTokenOptions) {
+        return syncTokensFromUpstream(input.accountId, upstreamTokens);
+      }
+      return syncTokensFromUpstream(input.accountId, upstreamTokens, expectedIdentityRevision, input.newTokenOptions);
+    });
     if (tokenSync) {
       result.tokenSync = tokenSync;
       result.defaultTokenId = tokenSync.defaultTokenId ?? result.defaultTokenId;
@@ -89,7 +97,7 @@ export async function convergeAccountMutation(input: {
       const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
         input.accountId,
         preferredApiToken,
-        { name: 'default', source: input.defaultTokenSource || 'manual' },
+        defaultTokenOptions,
       ));
       if (defaultTokenId != null) {
         result.defaultTokenId = defaultTokenId;
@@ -99,7 +107,7 @@ export async function convergeAccountMutation(input: {
     const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
       input.accountId,
       preferredApiToken,
-      { name: 'default', source: input.defaultTokenSource || 'manual' },
+      defaultTokenOptions,
     ));
     if (defaultTokenId != null) {
       result.defaultTokenId = defaultTokenId;
@@ -107,7 +115,9 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.refreshBalance) {
-    const balanceResult = await runStep('refreshBalance', () => refreshBalance(input.accountId));
+    const balanceResult = await runStep('refreshBalance', () => expectedIdentityRevision === undefined
+      ? refreshBalance(input.accountId)
+      : refreshBalance(input.accountId, expectedIdentityRevision));
     if (balanceResult) {
       result.balanceResult = balanceResult;
       result.refreshedBalance = true;
@@ -116,8 +126,8 @@ export async function convergeAccountMutation(input: {
 
   if (input.refreshModels) {
     const modelRefreshResult = await runStep('refreshModelsForAccount', () => (
-      input.allowInactiveModelRefresh
-        ? refreshModelsForAccount(input.accountId, { allowInactive: true })
+      input.allowInactiveModelRefresh || expectedIdentityRevision !== undefined
+        ? refreshModelsForAccount(input.accountId, { allowInactive: input.allowInactiveModelRefresh, expectedIdentityRevision })
         : refreshModelsForAccount(input.accountId)
     ));
     if (modelRefreshResult) {

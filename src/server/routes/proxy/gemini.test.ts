@@ -54,6 +54,8 @@ function createDbSelectChain() {
 
 vi.mock('../../services/modelPricingService.js', () => ({
   fetchModelPricingCatalog: (...args: unknown[]) => fetchModelPricingCatalogMock(...args),
+  estimateProxyCost: async () => 0,
+  buildProxyBillingDetails: async () => null,
 }));
 
 vi.mock('../../services/modelService.js', () => ({
@@ -320,7 +322,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       status: 500,
       errorText: JSON.stringify({ error: { message: 'first channel failed' } }),
-    }));
+    }), 33, undefined);
     const [firstUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
     const [secondUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(firstUrl).toContain('key=gemini-key');
@@ -698,7 +700,7 @@ describe('gemini native proxy routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(36);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(36, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(selectNextChannelMock).not.toHaveBeenCalled();
 
@@ -781,7 +783,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(31, {
       status: 500,
       errorText: 'Gemini CLI OAuth project is missing',
-    });
+    }, 36, undefined);
     expect(JSON.parse(response.body)).toEqual({
       error: {
         message: 'Gemini CLI OAuth project is missing',
@@ -1453,7 +1455,7 @@ describe('gemini native proxy routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(recordSuccessMock).toHaveBeenCalledWith(11, expect.any(Number), 0, 'gemini-2.5-flash');
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, expect.any(Number), 0, 'gemini-2.5-flash', 33, undefined);
     expect(dbInsertMock).toHaveBeenCalledTimes(1);
     expect(dbInsertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
       routeId: 22,
@@ -1467,7 +1469,7 @@ describe('gemini native proxy routes', () => {
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,
-      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:generateContent] [upstream:/v1beta/models/gemini-2.5-flash:generateContent]',
+      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:generateContent] [upstream:/v1beta/models/gemini-2.5-flash:generateContent] [usage:upstream]',
       createdAt: expect.any(String),
     }));
   });
@@ -1975,7 +1977,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       status: 400,
       errorText: JSON.stringify({ error: { message: 'bad request on first channel' } }),
-    }));
+    }), 33, undefined);
     const [firstUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
     const [secondUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(firstUrl).toContain('key=gemini-key');
@@ -2028,7 +2030,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       status: 403,
       errorText: JSON.stringify({ error: { message: 'forbidden on first channel' } }),
-    }));
+    }), 33, undefined);
   });
 
   it('falls back to the next channel when first Gemini channel returns 500 before any bytes are written', async () => {
@@ -2074,7 +2076,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       status: 500,
       errorText: 'upstream crash',
-    }));
+    }), 33, undefined);
   });
 
   it('falls back to the next channel when first Gemini channel throws before any bytes are written', async () => {
@@ -2116,7 +2118,7 @@ describe('gemini native proxy routes', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       errorText: 'socket hang up',
-    }));
+    }), 33, undefined);
   });
 
   it('falls back to the next channel for SSE requests before any bytes are written', async () => {
@@ -2165,7 +2167,7 @@ describe('gemini native proxy routes', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, expect.objectContaining({
       status: 500,
       errorText: JSON.stringify({ error: { message: 'upstream unavailable' } }),
-    }));
+    }), 33, undefined);
     expect(response.body).toContain('hello from fallback sse');
   });
 
@@ -2217,7 +2219,7 @@ describe('gemini native proxy routes', () => {
       status: 'failed',
       httpStatus: 500,
       retryCount: 0,
-      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [upstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] {\"error\":{\"message\":\"upstream unavailable\"}}',
+      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [upstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [usage:unknown] {\"error\":{\"message\":\"upstream unavailable\"}}',
     }));
     expect(dbInsertValuesMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
       channelId: 12,
@@ -2227,8 +2229,8 @@ describe('gemini native proxy routes', () => {
       promptTokens: 11,
       completionTokens: 6,
       totalTokens: 17,
-      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [upstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent]',
+      errorMessage: '[downstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [upstream:/v1beta/models/gemini-2.5-flash:streamGenerateContent] [usage:upstream]',
     }));
-    expect(recordSuccessMock).toHaveBeenCalledWith(12, expect.any(Number), 0, 'gemini-2.5-flash');
+    expect(recordSuccessMock).toHaveBeenCalledWith(12, expect.any(Number), 0, 'gemini-2.5-flash', 34, undefined);
   });
 });

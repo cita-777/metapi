@@ -796,6 +796,7 @@ describe('NewApiAdapter', () => {
     const checkin = await adapter.checkin(baseUrl, COOKIE_SHIELDED_TOKEN);
 
     expect(balance).toEqual({
+      currency: 'USD',
       quota: 8.4,
       used: 2.4,
       balance: 6,

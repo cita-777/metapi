@@ -2,6 +2,7 @@ import { BasePlatformAdapter, CheckinResult, BalanceInfo } from './base.js';
 import { checkinOneApi, fetchOneApiModels, parseOneApiBalance } from './oneApiProtocol.js';
 
 export class VeloeraAdapter extends BasePlatformAdapter {
+  override readonly supportsCheckin: boolean = true;
   readonly platformName = 'veloera';
 
   async detect(url: string): Promise<boolean> {

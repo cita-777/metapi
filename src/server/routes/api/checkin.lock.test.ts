@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const checkinAllMock = vi.fn();
 const checkinAccountMock = vi.fn();
+const saveRuntimeSettingsMock = vi.fn().mockResolvedValue({ success: true });
+
+vi.mock('../../services/runtimeSettingsService.js', () => ({ saveRuntimeSettings: (...args: unknown[]) => saveRuntimeSettingsMock(...args) }));
 
 vi.mock('../../services/checkinService.js', () => ({
   checkinAll: (...args: unknown[]) => checkinAllMock(...args),
@@ -89,9 +92,21 @@ describe('POST /api/checkin/trigger background task dedupe', () => {
     await app.close();
   });
 
+  it('reports a committed but unapplied schedule using the legacy error field', async () => {
+    saveRuntimeSettingsMock.mockResolvedValueOnce({ success: false, message: '设置已保存，调度尚未生效' });
+    const app = Fastify();
+    await app.register((await import('./checkin.js')).checkinRoutes);
+    try {
+      const result = await app.inject({ method: 'PUT', url: '/api/checkin/schedule', payload: { cron: '0 8 * * *' } });
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({ error: '设置已保存，调度尚未生效' });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('accepts the legacy cron-only schedule payload', async () => {
     const { checkinRoutes } = await import('./checkin.js');
-    const schedulerModule = await import('../../services/checkinScheduler.js');
     const app = Fastify();
     await app.register(checkinRoutes);
 
@@ -102,11 +117,11 @@ describe('POST /api/checkin/trigger background task dedupe', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect((schedulerModule as any).updateCheckinSchedule).toHaveBeenCalledWith({
-      mode: 'cron',
-      cronExpr: '0 8 * * *',
-      intervalHours: undefined,
-    });
+    expect(saveRuntimeSettingsMock).toHaveBeenCalledWith({
+      checkinScheduleMode: 'cron',
+      checkinCron: '0 8 * * *',
+      checkinIntervalHours: undefined,
+    }, expect.any(String));
     await app.close();
   });
 });

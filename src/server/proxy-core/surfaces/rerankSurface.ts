@@ -104,6 +104,7 @@ export async function handleRerankSurfaceRequest(
         const failure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
           status: result.status || 502,
           rawErrText: result.rawErrText || result.errText || 'unknown error',
+          attemptTimedOut: result.attemptTimedOut,
         }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
         failure.siteApiEndpointUpstreamFailure = true;
         throw failure;
@@ -168,6 +169,7 @@ export async function handleRerankSurfaceRequest(
         status: failure.status,
         errText: failure.message,
         rawErrText: (error as { rawErrText?: string | null })?.rawErrText || failure.message,
+        attemptTimedOut: failure.attemptTimedOut,
         latencyMs: Date.now() - startTime,
         retryCount,
       });

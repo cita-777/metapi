@@ -1,6 +1,7 @@
+import Database from 'better-sqlite3';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, expect, it, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 
 type DbModule = typeof import('../../db/index.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
@@ -71,7 +72,7 @@ describe('POST /api/routes/decision/batch', () => {
   });
 
   it('returns decisions for multiple requested models in one call', async () => {
-    seedRoutableChannel();
+    await seedRoutableChannel();
 
     const response = await app.inject({
       method: 'POST',
@@ -226,4 +227,22 @@ describe('POST /api/routes/decision/batch', () => {
     const totalProbability = (decision?.candidates || []).reduce((sum, candidate) => sum + (candidate.probability || 0), 0);
     expect(totalProbability).toBeCloseTo(100, 1);
   });
+  it('loads a cold 100-route batch with a constant number of reads and preserves single-route decisions', async () => {
+    await seedRoutableChannel();
+    const account = await db.select().from(schema.accounts).get();
+    const routes = await db.insert(schema.tokenRoutes).values(Array.from({ length: 100 }, (_, id) => ({ modelPattern: `batch-model-${id}`, enabled: true }))).returning().all();
+    await db.insert(schema.routeChannels).values(routes.map((route) => ({ routeId: route.id, accountId: account.id, tokenId: null, priority: 0, weight: 10, enabled: true }))).run();
+    invalidateTokenRouterCache();
+    const select = vi.spyOn(Database.prototype, 'prepare');
+    const response = await app.inject({ method: 'POST', url: '/api/routes/decision/route-wide/batch', payload: { routeIds: routes.map((route) => route.id) } });
+    expect(response.statusCode).toBe(200);
+    expect(select.mock.calls.filter(([query]) => /^select/i.test(query)).length).toBeLessThanOrEqual(6);
+    select.mockRestore();
+    const { tokenRouter } = await import('../../services/tokenRouter.js');
+    const decisions = response.json().decisions;
+    for (const route of routes) {
+      expect(decisions[String(route.id)]).toEqual(await tokenRouter.explainSelectionRouteWide(route.id));
+    }
+  });
+
 });

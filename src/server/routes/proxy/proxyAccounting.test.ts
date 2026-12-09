@@ -36,7 +36,12 @@ vi.mock('../../services/proxyDebugTraceStore.js', async (load) => ({
 }));
 vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
 
+const sourceSnapshot = {
+  version: 1, siteId: 44, platform: 'gemini', siteName: 'site', credentialType: 'apikey',
+  provider: null, accountId: 33, accountIdentityRevision: 7, tokenId: null, tokenRevision: null,
+} as const;
 const selected = {
+  sourceSnapshot,
   channel: { id: 11, routeId: 22 }, account: { id: 33 },
   site: { id: 44, name: 'site', url: 'https://proxy.example', platform: 'gemini' },
   tokenName: 'key', tokenValue: 'test-token', actualModel: 'mapped',
@@ -54,7 +59,7 @@ const cases = [
   { scope: 'images', path: '/v1/images/edits', cost: 0.25, status: 201 },
   { scope: 'search', path: '/v1/search', cost: 0, status: 201 },
   { scope: 'videos', path: '/v1/videos', cost: 0.25, status: 201 },
-  { scope: 'gemini', path: geminiPath, cost: 0, status: 201 },
+  { scope: 'gemini', path: geminiPath, cost: 0.75, status: 201 },
 ];
 const metered = cases.slice(0, 2);
 const app = Fastify();
@@ -96,14 +101,15 @@ describe('代理接口的日志、用量与路由记账', () => {
     fetchMock.mockResolvedValue(Response.json(scope === 'gemini' ? geminiBody : successBody, { status: 201 }));
     const response = await inject(path);
     expect(response.statusCode).toBe(status);
-    expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), cost, 'mapped');
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), cost, 'mapped', 33, sourceSnapshot);
     expect(mocks.failure).not.toHaveBeenCalled();
-    const usesBilling = scope === 'completions' || scope === 'embeddings';
+    const usesBilling = scope === 'completions' || scope === 'embeddings' || scope === 'gemini';
     if (usesBilling) {
       expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith({
         site: selected.site, account: selected.account, tokenValue: selected.tokenValue, tokenName: selected.tokenName,
         modelName: 'mapped', requestStartedAtMs: expect.any(Number), requestEndedAtMs: expect.any(Number),
         localLatencyMs: mocks.success.mock.calls[0][1], usage: parsed,
+        ...(scope === 'gemini' ? { upstreamUsagePresent: true } : {}),
       });
       expect(mocks.bill).toHaveBeenCalledExactlyOnceWith({
         site: selected.site, account: selected.account, modelName: 'mapped',
@@ -118,8 +124,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     } else {
       expect(mocks.estimate).not.toHaveBeenCalled();
     }
-    if (scope === 'gemini') expect(mocks.charge).not.toHaveBeenCalled();
-    else expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: path }), cost);
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: path }), cost);
     if (scope === 'videos') {
       expect(mocks.log).not.toHaveBeenCalled();
       return;
@@ -127,12 +132,12 @@ describe('代理接口的日志、用量与路由记账', () => {
     const prefix = '[downstream:' + path + ']';
     expect(mocks.log).toHaveBeenCalledExactlyOnceWith({
       routeId: 22, channelId: 11, accountId: 33, modelRequested: 'requested', modelActual: 'mapped',
-      ...(scope === 'gemini' ? {} : { downstreamApiKeyId: 41 }),
+      downstreamApiKeyId: 41, sourceSnapshot, accessTypeSnapshot: 'account', terminationReason: 'completed',
       status: 'success', httpStatus: status, isStream: false, firstByteLatencyMs: expect.any(Number),
       latencyMs: mocks.success.mock.calls[0][1], retryCount: 0, createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\d /),
-      ...(usesBilling ? { ...resolved, billingDetails } : scope === 'gemini' ? parsed : zero), estimatedCost: cost,
+      ...(usesBilling ? { ...resolved, billingDetails } : zero), estimatedCost: cost,
       clientFamily: 'generic', clientAppId: 'test client', clientAppName: 'Test Client', clientConfidence: 'exact',
-      errorMessage: usesBilling ? prefix + ' [usage:self-log]' : scope === 'gemini' ? prefix + ' [upstream:' + geminiUpstreamPath + ']' : prefix,
+      errorMessage: prefix + (scope === 'gemini' ? ' [upstream:' + geminiUpstreamPath + ']' : '') + (usesBilling ? ' [usage:self-log]' : ''),
     });
   });
 
@@ -145,7 +150,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     else expect(response.json()).toEqual({ error: { message: 'bad request', type: 'upstream_error' } });
     expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, {
       status: 422, errorText: 'bad request', ...(scope === 'gemini' ? {} : { modelName: 'requested' }),
-    });
+    }, 33, sourceSnapshot);
     expect(mocks.bill).not.toHaveBeenCalled();
     expect(mocks.charge).not.toHaveBeenCalled();
     if (scope === 'videos') {
@@ -154,8 +159,10 @@ describe('代理接口的日志、用量与路由记账', () => {
     }
     const [log] = mocks.log.mock.calls[0];
     expect(log).toMatchObject({
-      ...zero, modelActual: 'requested', estimatedCost: 0, httpStatus: 422, firstByteLatencyMs: expect.any(Number),
-      status: 'failed', errorMessage: '[downstream:' + path + '] ' + (scope === 'gemini' ? '[upstream:' + geminiPath + '] ' : '') + 'bad request',
+      ...(scope === 'gemini' ? { promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null } : { ...zero, estimatedCost: 0 }),
+      modelActual: 'requested', httpStatus: 422, firstByteLatencyMs: expect.any(Number),
+      sourceSnapshot, accessTypeSnapshot: 'account', terminationReason: 'upstream_error',
+      status: 'failed', errorMessage: '[downstream:' + path + '] ' + (scope === 'gemini' ? '[upstream:' + geminiPath + '] [usage:unknown] ' : '') + 'bad request',
     });
     if (scope === 'completions' || scope === 'embeddings') expect(log.billingDetails).toBeNull();
     else expect(log).not.toHaveProperty('billingDetails');
@@ -172,7 +179,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(response.json()).toEqual({ error: {
       message: scope === 'images' ? 'Upstream transport error' : 'Upstream error: ' + detail, type: 'upstream_error',
     } });
-    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: detail, modelName: 'mapped' });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: detail, modelName: 'mapped' }, 33, sourceSnapshot);
     expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to record channel failure', error);
     if (scope !== 'videos') {
       expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -222,7 +229,24 @@ describe('代理接口的日志、用量与路由记账', () => {
     }));
     mocks.bill.mockRejectedValue(new Error('billing unavailable'));
     expect((await inject(path)).statusCode).toBe(502);
-    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: 'billing unavailable', modelName: 'mapped' });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: 'billing unavailable', modelName: 'mapped' }, 33, sourceSnapshot);
+  });
+
+  it('Completions 流中断后只结算已观察的 usage，保留已经发出的响应', async () => {
+    const sse = 'data: ' + JSON.stringify(successBody) + '\n\n';
+    fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(sse)); },
+      pull(controller) { controller.error(new Error('stream interrupted')); },
+    })));
+    const response = await inject('/v1/completions', true);
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe(sse);
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ...resolved, status: 'failed', terminationReason: 'upstream_error', isStream: true, httpStatus: 200, estimatedCost: 0.75,
+    })));
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: '/v1/completions' }), 0.75);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('流式 Completions 从 SSE 提取用量并固定成功状态码', async () => {
@@ -243,13 +267,13 @@ describe('代理接口的日志、用量与路由记账', () => {
     fetchMock.mockResolvedValue(Response.json(successBody));
     if (scope === 'videos') {
       expect((await inject(path)).statusCode).toBe(502);
-      expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: error.message, modelName: 'mapped' });
+      expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: error.message, modelName: 'mapped' }, 33, sourceSnapshot);
     } else {
       mocks.charge.mockImplementation(() => { throw error; });
       expect((await inject(path)).statusCode).toBe(200);
       expect(warn).toHaveBeenCalledWith('[proxy/images] failed to estimate proxy cost', error);
       expect(warn).toHaveBeenCalledWith('[proxy/images] failed to record downstream cost usage', error);
-      expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), 0, 'mapped');
+      expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), 0, 'mapped', 33, sourceSnapshot);
       expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ estimatedCost: 0 }));
     }
   });
@@ -263,7 +287,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     const detail = 'Upstream image response did not include data';
     expect(response.statusCode).toBe(502);
     expect(response.json().error.message).toBe(detail);
-    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: detail, modelName: 'mapped' });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: detail, modelName: 'mapped' }, 33, sourceSnapshot);
     expect(warn).toHaveBeenCalledWith('[proxy/images] failed to record malformed upstream response', error);
     expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...zero, httpStatus: 502, estimatedCost: 0 }));
   });

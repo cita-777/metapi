@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
-import { proxyAuthMiddleware } from '../../middleware/auth.js';
+import { getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
+import { registerLogicalRequestLifecycle } from '../../proxy-core/logicalRequestLifecycle.js';
 import { chatProxyRoute, claudeMessagesProxyRoute } from './chat.js';
 import { modelsProxyRoute } from './models.js';
 import { embeddingsProxyRoute } from './embeddings.js';
@@ -13,6 +14,7 @@ import { filesProxyRoute } from '../../proxy-core/surfaces/filesSurface.js';
 import { rerankProxyRoute } from './rerank.js';
 
 export async function proxyRoutes(app: FastifyInstance) {
+  registerLogicalRequestLifecycle(app, getProxyAuthContext);
   // Auth middleware for all /v1 routes
   app.addHook('onRequest', async (request, reply) => {
     await proxyAuthMiddleware(request, reply);

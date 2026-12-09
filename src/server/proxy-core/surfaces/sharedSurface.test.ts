@@ -384,6 +384,9 @@ describe('selectSurfaceChannelForAttempt', () => {
       errorMessage: 'upstream failed',
     });
     expect(insertProxyLogMock).toHaveBeenCalledWith({
+      accessTypeSnapshot: null,
+      sourceSnapshot: null,
+      terminationReason: 'upstream_error',
       routeId: 22,
       channelId: 11,
       accountId: 33,
@@ -499,7 +502,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       status: 429,
       errorText: '{"error":"quota exceeded"}',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(recordOauthQuotaResetHintMock).toHaveBeenCalledWith({
       accountId: 33,
       statusCode: 429,
@@ -703,7 +706,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       status: 500,
       errorText: 'upstream failure',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(reportProxyAllFailedMock).toHaveBeenCalledWith({
       model: 'gpt-5.2',
       reason: 'upstream failure',
@@ -752,7 +755,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, {
       errorText: 'socket hang up',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(reportProxyAllFailedMock).toHaveBeenCalledWith({
       model: 'gpt-5.2',
       reason: 'socket hang up',
@@ -777,20 +780,26 @@ describe('selectSurfaceChannelForAttempt', () => {
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
-        site: { name: 'Codex OAuth' },
+        site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
+        tokenValue: 'test-token',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
       errorMessage: 'stream exploded',
       latencyMs: 450,
+      requestStartedAtMs: 1000, firstByteLatencyMs: 10, upstreamPath: '/v1/responses',
+      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
+        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      upstreamUsagePresent: false,
+      recordDownstreamCost: vi.fn(),
       retryCount: 1,
     });
 
     expect(recordFailureMock).toHaveBeenCalledWith(11, {
       errorText: 'stream exploded',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
   });
 
   it('refreshes oauth tokens through the shared recover helper and retries the rebuilt request', async () => {
@@ -841,7 +850,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       dispatchRequest,
     });
 
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(selected.tokenValue).toBe('new-access-token');
     expect(selected.account.accessToken).toBe('new-access-token');
     expect(selected.account.extraConfig).toBe('{"oauth":{"refreshToken":"refresh-next"}}');
@@ -859,6 +868,21 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstream: refreshedResponse,
       upstreamPath: '/v1/responses',
     });
+  });
+
+  it('OAuth 刷新若返回其他身份版本，不覆盖原凭据也不重新派发', async () => {
+    const selected = { account: { id: 33, identityRevision: 7 }, tokenValue: 'old-token' };
+    const request = { endpoint: 'responses' as const, path: '/v1/responses', headers: {}, body: {} };
+    const dispatchRequest = vi.fn();
+    refreshOauthAccessTokenSingleflightMock.mockResolvedValue({ accessToken: 'replacement', identityRevision: 8 });
+    const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
+    expect(await trySurfaceOauthRefreshRecovery({
+      ctx: { request, response: new Response('expired', { status: 401 }), rawErrText: 'expired' },
+      selected, siteUrl: 'https://upstream.example.com', buildRequest: () => request, dispatchRequest,
+    })).toBeNull();
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledExactlyOnceWith(33, 7);
+    expect(selected.tokenValue).toBe('old-token');
+    expect(dispatchRequest).not.toHaveBeenCalled();
   });
 
   it('updates the recover context with the refreshed failure response when oauth refresh retry still fails', async () => {
@@ -1025,7 +1049,7 @@ describe('selectSurfaceChannelForAttempt', () => {
         usageSource: 'self-log',
       },
     });
-    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0.42, 'upstream-model');
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0.42, 'upstream-model', 33, undefined);
     expect(recordDownstreamCost).toHaveBeenCalledWith(0.42);
     expect(logSuccess).toHaveBeenCalledWith({
       selected: {
@@ -1208,13 +1232,13 @@ describe('selectSurfaceChannelForAttempt', () => {
       '[proxy/chat] failed to record success metrics',
       expect.any(Error),
     );
-    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0, 'upstream-model');
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0, 'upstream-model', 33, undefined);
     expect(recordDownstreamCost).toHaveBeenCalledWith(0);
     expect(logSuccess).toHaveBeenCalledWith(expect.objectContaining({
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,
-      estimatedCost: 0,
+      estimatedCost: undefined,
       billingDetails: null,
     }));
     expect(result).toEqual({

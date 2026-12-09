@@ -1,6 +1,8 @@
 import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
@@ -231,13 +233,13 @@ async function resolvePresetOutcome(
     };
     const readCurrentAccount = async (): Promise<CheckinAccountRecord | undefined> => {
       const latest = await db.select().from(schema.accounts).where(and(
-        eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, site.id),
+        eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, site.id), eq(schema.accounts.identityRevision, account.identityRevision),
       )).get();
       return latest && latest.status !== 'disabled' && hasCheckinSession(latest) ? latest : undefined;
     };
     let pending: typeof execution | undefined;
     if (setting === 'auto') {
-      const detected = await detectSiteCheckin(site.id, { accountId: account.id, refreshSession });
+      const detected = await detectSiteCheckin(site.id, { accountId: account.id, expectedIdentityRevision: account.identityRevision, refreshSession });
       // A site edit during a probe must never authorize a claim on an obsolete target or setting.
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (!latest || latest.url !== site.url || latest.platform !== site.platform
@@ -272,7 +274,8 @@ async function resolvePresetOutcome(
             || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
             || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
             || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
-            || !credential || credential.status === 'disabled' || !hasCheckinSession(credential)
+            || !credential || credential.identityRevision !== account.identityRevision
+            || credential.status === 'disabled' || !hasCheckinSession(credential)
             || credential.accessToken !== currentAccount.accessToken
             || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
             || ((!!scheduleMode || account.checkinEnabled) && !credential.checkinEnabled)) return false;
@@ -285,7 +288,7 @@ async function resolvePresetOutcome(
     execution = pending ?? await run();
     // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
     if ('failureCode' in execution && execution.failureCode === 'preset_mismatch' && site.checkinPreset === 'auto') {
-      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id, refreshSession });
+      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id, expectedIdentityRevision: account.identityRevision, refreshSession });
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (latest && latest.url === site.url && latest.platform === site.platform
         && latest.checkinPreset === 'auto' && latest.status !== 'disabled' && redetected.success) {
@@ -351,6 +354,11 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   if (rows.length === 0) return { success: false, message: 'account not found' };
 
   const { accounts: account, sites: site } = rows[0];
+  const identitySnapshot = JSON.stringify({
+    ...captureProxySourceSnapshot({ account, site, token: null }),
+    accountId: account.id,
+    accountName: account.username,
+  });
   let outcome: CheckinOutcome;
   if (isSiteDisabled(site.status)) {
     outcome = disabledCheckinOutcome();
@@ -383,11 +391,13 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
   let logReward = result.reward;
   if (outcome.kind !== 'failed') {
-    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
   }
 
   if (outcome.kind !== 'failed' && outcome.kind !== 'disabled') {
-    const updates: Record<string, unknown> = {};
+    const latest = await db.select().from(schema.accounts)
+      .where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision))).get();
+    const updates: Partial<typeof schema.accounts.$inferInsert> = {};
     if (outcome.refreshedBalance !== undefined) {
       updates.balance = outcome.refreshedBalance;
       updates.quota = outcome.refreshedBalance;
@@ -398,31 +408,31 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     }
     if (outcome.updateLegacyAccount) {
       // A re-login may already have persisted the authoritative id.
-      if (!getPlatformUserIdFromExtraConfig(account.extraConfig)) {
+      if (latest && !getPlatformUserIdFromExtraConfig(latest.extraConfig)) {
         const guessedPlatformUserId = guessPlatformUserIdFromUsername(account.username);
         if (guessedPlatformUserId) {
-          updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+          updates.extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
             platformUserId: guessedPlatformUserId,
           });
         }
       }
-      if (account.status === 'expired') {
+      if (latest?.status === 'expired') {
         updates.status = 'active';
         updates.updatedAt = new Date().toISOString();
       }
     }
 
-    if (Object.keys(updates).length > 0) {
+    if (latest && Object.keys(updates).length > 0) {
       await db.update(schema.accounts)
         .set(updates)
-        .where(eq(schema.accounts.id, accountId))
+        .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.extraConfig, latest.extraConfig, runtimeDbDialect)))
         .run();
     }
 
     let refreshedBalanceInfo: Awaited<ReturnType<typeof refreshBalance>> | null = null;
     if (outcome.refreshBalance) {
       try {
-        refreshedBalanceInfo = await refreshBalance(account.id);
+        refreshedBalanceInfo = await refreshBalance(account.id, account.identityRevision);
       } catch (error) {
         console.warn(`[checkin] 账号 #${account.id} 签到后的余额刷新失败`, error instanceof Error ? error.name : typeof error);
       }
@@ -442,6 +452,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   const label = `${account.username || 'ID:' + accountId} @ ${site.name}`;
   await db.insert(schema.checkinLogs).values({
     accountId: account.id,
+    identitySnapshot,
     status,
     message: logMessage,
     reward: logReward,
@@ -467,10 +478,11 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   }
 
   if (outcome.kind === 'failed') {
-    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
     if (outcome.tokenExpired) {
       await reportTokenExpired({
         accountId: account.id,
+        expectedIdentityRevision: account.identityRevision,
         username: account.username,
         siteName: site.name,
         detail: result.message,

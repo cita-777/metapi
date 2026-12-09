@@ -1,4 +1,5 @@
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { parseFiniteNumber } from '../../shared/numbers.js';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
 
 export interface CheckinResult {
@@ -27,7 +28,16 @@ export interface SubscriptionSummary {
   subscriptions: SubscriptionPlanSummary[];
 }
 
+/** 上游余额缺失或无效时拒绝把失败读取当成 0；允许协议中的有限数字字符串。 */
+export function requireBalanceNumber(value: unknown): number {
+  const amount = parseFiniteNumber(value);
+  if (amount !== undefined) return amount;
+  throw new Error('上游未返回有效余额');
+}
+
 export interface BalanceInfo {
+  /** 本次可靠货币观察的单位；缺失表示不可用于余额阈值告警。 */
+  currency?: 'USD';
   balance: number;
   used: number;
   quota: number;
@@ -118,6 +128,7 @@ export interface CreateApiTokenOptions {
 export interface PlatformAdapter {
   readonly platformName: string;
   readonly supportsCheckinPresets: boolean;
+  readonly supportsCheckin?: boolean;
   detect(url: string): Promise<boolean>;
   /** Returns the deployment base that answered a platform probe, if any. */
   detectPrimaryUrl?(url: string): Promise<string | undefined>;
@@ -139,6 +150,7 @@ export interface PlatformAdapter {
 export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
   readonly supportsCheckinPresets: boolean = false;
+  readonly supportsCheckin: boolean = false;
 
   abstract detect(url: string): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;

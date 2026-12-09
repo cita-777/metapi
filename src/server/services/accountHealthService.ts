@@ -1,6 +1,7 @@
 import { parseRecordOrEmpty } from '../shared/values.js';
-import { eq } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { and, eq } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
 import {
   getCredentialModeFromExtraConfig,
   hasOauthProvider,
@@ -180,24 +181,26 @@ export async function setAccountRuntimeHealth(
     reason?: string | null;
     source?: string | null;
     checkedAt?: string | null;
+    expectedIdentityRevision?: number;
   },
 ): Promise<RuntimeHealthInfo | null> {
   try {
     const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
     if (!account) return null;
+    if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 
     const health = buildRuntimeHealthPatch(input);
     const nextExtraConfig = applyRuntimeHealthToExtraConfig(account.extraConfig, health);
 
-    await db.update(schema.accounts)
+    const saved = await db.update(schema.accounts)
       .set({
         extraConfig: nextExtraConfig,
         updatedAt: new Date().toISOString(),
       })
-      .where(eq(schema.accounts.id, accountId))
+      .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect)))
       .run();
 
-    return health;
+    return saved.changes === 1 ? health : null;
   } catch (error) {
     console.warn(`[AccountHealth] 记录账号 #${accountId} 的运行状态失败`, error instanceof Error ? error.name : typeof error);
     return null;

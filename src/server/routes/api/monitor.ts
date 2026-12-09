@@ -7,6 +7,7 @@ import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
 import { parseMonitorConfigPayload } from '../../contracts/supportRoutePayloads.js';
 
 const MONITOR_AUTH_COOKIE = 'meta_monitor_auth';
+const MONITOR_SESSION_TTL_SECONDS = 7200;
 const LDOH_BASE_URL = 'https://ldoh.105117.xyz';
 const LDOH_COOKIE_SETTING_KEY = 'monitor_ldoh_cookie';
 
@@ -171,9 +172,12 @@ export async function monitorRoutes(app: FastifyInstance) {
     // HttpOnly cookie for iframe proxy auth within current origin.
     reply.header(
       'Set-Cookie',
-      `${MONITOR_AUTH_COOKIE}=${config.authToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=7200`,
+      `${MONITOR_AUTH_COOKIE}=${config.authToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${MONITOR_SESSION_TTL_SECONDS}`,
     );
-    return { success: true };
+    return {
+      success: true,
+      expiresAt: new Date(Date.now() + MONITOR_SESSION_TTL_SECONDS * 1000).toISOString(),
+    };
   });
 
   const handleLdohProxy = async (request: FastifyRequest, reply: FastifyReply) => {

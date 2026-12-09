@@ -111,7 +111,7 @@ describe('account tokens sync routes with site status', () => {
     expect(token).toMatchObject({ name: 'paid-key', token: value, tokenGroup: 'paid', enabled: localEnabled });
   });
 
-  it('keeps an existing default token name, group and local state during account refresh', async () => {
+  it('keeps a disabled token name and group while clearing its invalid default during account refresh', async () => {
     const { account } = await seedAccount({});
     const value = 'sk-preferred-token-1234';
     await db.insert(schema.accountTokens).values({
@@ -122,7 +122,17 @@ describe('account tokens sync routes with site status', () => {
     await ensureDefaultTokenForAccount(account.id, value, { name: 'default', source: 'sync' });
 
     const token = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).get();
-    expect(token).toMatchObject({ name: 'upstream-key', tokenGroup: 'paid', enabled: false, isDefault: true });
+    expect(token).toMatchObject({ name: 'upstream-key', tokenGroup: 'paid', enabled: false, isDefault: false });
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toMatchObject({ apiToken: null });
+  });
+
+  it('returns the committed token revision and owner from a management update without revealing its value', async () => {
+    const { account } = await seedAccount({});
+    const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'Before', token: 'private-token-value', revision: 4 }).returning().get();
+    const response = await app.inject({ method: 'PUT', url: `/api/account-tokens/${token.id}?view=management`, payload: { name: 'After' } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual({ success: true, id: token.id, accountId: account.id, revision: 5 });
+    expect(response.body).not.toContain('private-token-value');
   });
 
   it('returns skipped for single-account sync when site is disabled', async () => {
@@ -614,6 +624,27 @@ describe('account tokens sync routes with site status', () => {
     });
   });
 
+  it.each(['', '?view=management'])('rejects a disabled default without changing the existing default %s', async (view) => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    const [existing, secondary] = await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'default', token: 'first', enabled: true, isDefault: true },
+      { accountId: account.id, name: 'secondary', token: 'second', enabled: false, isDefault: false },
+    ]).returning().all();
+    const updateUrl = `/api/account-tokens/${secondary.id}${view}`;
+    for (const payload of [{ isDefault: true }, { enabled: false, isDefault: true }]) {
+      const result = await app.inject({ method: 'PUT', url: updateUrl, payload });
+      expect(result.statusCode).toBe(400);
+    }
+    const create = await app.inject({
+      method: 'POST', url: `/api/account-tokens${view}`,
+      payload: { accountId: account.id, token: 'third', enabled: false, isDefault: true },
+    });
+    expect(create.statusCode).toBe(400);
+    const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    expect(tokens).toHaveLength(2);
+    expect(tokens.filter((token) => token.isDefault).map((token) => token.id)).toEqual([existing.id]);
+  });
+
   it('returns the refreshed default state after creating the first manual token', async () => {
     const { account } = await seedAccount({ siteStatus: 'active' });
 
@@ -636,6 +667,82 @@ describe('account tokens sync routes with site status', () => {
         enabled: true,
       }),
     });
+  });
+
+  it('alternates management and legacy writes on the same token without revealing credentials in the management receipt', async () => {
+    const { account } = await seedAccount({});
+    const create = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name: 'Shared', token: 'sk-shared-secret', modelAllowlist: ['model-a'] },
+    });
+    expect(create.statusCode, create.body).toBe(200);
+    const { id, revision } = create.json();
+    expect(create.json()).toMatchObject({ success: true, accountId: account.id, revision: 1 });
+    expect(create.body).not.toContain('sk-shared-secret');
+
+    const legacy = await app.inject({ method: 'PUT', url: `/api/account-tokens/${id}`, payload: { name: 'Legacy' } });
+    expect(legacy.json()).toMatchObject({ success: true, token: { id, name: 'Legacy', token: 'sk-shared-secret', revision: revision + 1 } });
+    const stale = await app.inject({
+      method: 'PUT', url: `/api/account-tokens/${id}?view=management`,
+      payload: { name: 'Stale', expectedRevision: revision, accountId: account.id },
+    });
+    expect(stale.statusCode).toBe(409);
+    const wrongOwner = await app.inject({
+      method: 'PUT', url: `/api/account-tokens/${id}?view=management`,
+      payload: { name: 'Moved', accountId: account.id + 1 },
+    });
+    expect(wrongOwner.statusCode).toBe(409);
+    const reread = await app.inject({ url: `/api/account-tokens?accountId=${account.id}` });
+    expect(reread.json()).toMatchObject([{ id, name: 'Legacy', revision: revision + 1, modelAllowlist: ['model-a'] }]);
+    expect(reread.body).not.toContain('sk-shared-secret');
+  });
+
+  it('returns the token created by this upstream sync, independently of the current default or a concurrent local creation', async () => {
+    const { account } = await seedAccount({});
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, token: 'sk-existing-default', name: 'Original', enabled: true, isDefault: true,
+    }).run();
+    createApiTokenMock.mockImplementationOnce(async () => {
+      await db.insert(schema.accountTokens).values({
+        accountId: account.id, token: 'sk-independent-local', name: 'Requested', enabled: true, source: 'manual',
+      }).run();
+      return true;
+    });
+    getApiTokensMock.mockResolvedValueOnce([{ name: 'Requested', key: 'sk-created-on-site', enabled: true }]);
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name: 'Requested', modelAllowlist: ['chosen'] },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    expect(created.json()).toMatchObject({ success: true, createdViaUpstream: true, accountId: account.id, revision: 1 });
+    expect(created.body).not.toContain('sk-');
+    const saved = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.json().id)).get();
+    expect(saved).toMatchObject({ token: 'sk-created-on-site', modelAllowlist: '["chosen"]', enabled: true });
+    const independent = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.token, 'sk-independent-local')).get();
+    expect(independent).toMatchObject({ modelAllowlist: null, enabled: true });
+  });
+
+  it('leaves ambiguous or masked upstream creations disabled', async () => {
+    const { account } = await seedAccount({});
+    createApiTokenMock.mockResolvedValue(true);
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'Shared', key: 'sk-first-witness', enabled: true },
+      { name: 'Shared', key: 'sk-second-witness', enabled: true },
+    ]);
+    const create = (name: string) => app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name, modelAllowlist: ['chosen'], enabled: true },
+    });
+    const ambiguous = await create('Shared');
+    expect(ambiguous.statusCode).toBe(409);
+    expect(ambiguous.json()).toMatchObject({ success: false, committed: true, createdViaUpstream: true });
+    getApiTokensMock.mockResolvedValueOnce([{ name: 'Masked', key: 'sk-mask***tail', enabled: true }]);
+    const masked = await create('Masked');
+    expect(masked.statusCode, masked.body).toBe(200);
+    expect(masked.body).not.toContain('sk-mask');
+    const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    expect(tokens).toHaveLength(3);
+    expect(tokens.every((token) => !token.enabled && !token.isDefault)).toBe(true);
   });
 
   it('creates token via upstream api and syncs into local store when manual token is omitted', async () => {

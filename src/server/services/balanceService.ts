@@ -2,6 +2,8 @@ import { fetch } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
+import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
+import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
 import { eq } from 'drizzle-orm';
@@ -199,7 +201,7 @@ async function fetchTodayIncomeFromLogs(params: {
   return Math.round(totalIncome * 1_000_000) / 1_000_000;
 }
 
-export async function refreshBalance(accountId: number) {
+export async function refreshBalance(accountId: number, expectedIdentityRevision?: number) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -211,9 +213,11 @@ export async function refreshBalance(accountId: number) {
 
   const account = rows[0].accounts;
   const site = rows[0].sites;
+  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) return null;
 
   if (isSiteDisabled(site.status)) {
-    setAccountRuntimeHealth(account.id, {
+    await setAccountRuntimeHealth(account.id, {
+      expectedIdentityRevision: account.identityRevision,
       state: 'disabled',
       reason: '站点已禁用',
       source: 'balance',
@@ -268,7 +272,8 @@ export async function refreshBalance(accountId: number) {
     () => adapter.getBalance(site.url, token, platformUserId));
   const handleBalanceError = async (err: unknown) => {
     const message = appendSessionTokenRebindHint(errorMessage(err, 'unknown error'));
-    setAccountRuntimeHealth(account.id, {
+    await setAccountRuntimeHealth(account.id, {
+      expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
       reason: message,
       source: 'balance',
@@ -276,6 +281,7 @@ export async function refreshBalance(accountId: number) {
     if (shouldReportExpired(message)) {
       await reportTokenExpired({
         accountId: account.id,
+        expectedIdentityRevision: account.identityRevision,
         username: account.username,
         siteName: site.name,
         detail: message,
@@ -302,7 +308,6 @@ export async function refreshBalance(accountId: number) {
           currentExtraConfig: activeExtraConfig,
         });
         activeAccessToken = refreshed.accessToken;
-        activeExtraConfig = refreshed.extraConfig;
         balanceInfo = await readBalance(activeAccessToken);
       } catch (retryErr) {
         await handleBalanceError(retryErr);
@@ -311,13 +316,8 @@ export async function refreshBalance(accountId: number) {
       const relogin = await tryAutoRelogin(account, site);
       if (relogin) {
         activeAccessToken = relogin.accessToken;
-        // Adopt the id the re-login reported and advance activeExtraConfig.
-        // `readBalance` closes over `platformUserId`, so without this the retry
-        // still sends the stale `New-Api-User`; and `nextExtraConfig` further down
-        // starts from `activeExtraConfig`, so the pre-login copy would be written
-        // back over the id tryAutoRelogin() just persisted.
+        // 重试使用上游刚确认的用户 ID；余额落库时另读最新配置。
         if (relogin.platformUserId) platformUserId = relogin.platformUserId;
-        if (relogin.extraConfig) activeExtraConfig = relogin.extraConfig;
         try {
           balanceInfo = await readBalance(activeAccessToken);
         } catch (retryErr) {
@@ -354,63 +354,42 @@ export async function refreshBalance(accountId: number) {
     }
   }
 
-  const hasTodayIncomeUpdate =
-    typeof balanceInfo.todayIncome === 'number' && Number.isFinite(balanceInfo.todayIncome);
-  const hasSubscriptionUpdate =
-    !!balanceInfo.subscriptionSummary && isSub2ApiPlatform(site.platform);
-  let nextExtraConfig = activeExtraConfig;
-  let shouldPersistNextExtraConfig = false;
-
-  if (hasTodayIncomeUpdate || hasSubscriptionUpdate) {
-    // A retried balance request or income fallback may outlive another settings
-    // update. Merge only the new balance metadata into the latest configuration
-    // instead of replaying the snapshot captured immediately after re-login.
-    const latestAccount = await db.select({ extraConfig: schema.accounts.extraConfig })
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, account.id))
-      .get();
-    nextExtraConfig = latestAccount ? latestAccount.extraConfig : activeExtraConfig;
-
-    if (hasTodayIncomeUpdate) {
-      nextExtraConfig = updateTodayIncomeSnapshot(nextExtraConfig, balanceInfo.todayIncome!);
+  const observedBalance = balanceInfo;
+  const saved = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
+    let extraConfig = latest.extraConfig;
+    if (typeof observedBalance.todayIncome === 'number' && Number.isFinite(observedBalance.todayIncome)) {
+      extraConfig = updateTodayIncomeSnapshot(extraConfig, observedBalance.todayIncome);
     }
-    if (hasSubscriptionUpdate) {
-      nextExtraConfig = mergeAccountExtraConfig(nextExtraConfig, {
-        sub2apiSubscription: buildStoredSub2ApiSubscriptionSummary(balanceInfo.subscriptionSummary!),
+    if (observedBalance.subscriptionSummary && isSub2ApiPlatform(site.platform)) {
+      extraConfig = mergeAccountExtraConfig(extraConfig, {
+        sub2apiSubscription: buildStoredSub2ApiSubscriptionSummary(observedBalance.subscriptionSummary),
       });
     }
-    shouldPersistNextExtraConfig = true;
-  }
-
-  const existingRuntimeHealth = extractRuntimeHealth(nextExtraConfig);
-  const keepUnsupportedCheckinDegraded = existingRuntimeHealth && isUnsupportedCheckinRuntimeHealth(existingRuntimeHealth);
-
-  const updates: Record<string, unknown> = {
-    balance: balanceInfo.balance,
-    balanceUsed: balanceInfo.used,
-    quota: balanceInfo.quota,
-    status: account.status === 'expired' ? 'active' : account.status,
-    lastBalanceRefresh: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-  if (shouldPersistNextExtraConfig) {
-    updates.extraConfig = nextExtraConfig;
-  }
-
-  await db.update(schema.accounts)
-    .set(updates)
-    .where(eq(schema.accounts.id, accountId))
-    .run();
-
-  setAccountRuntimeHealth(account.id, {
-    state: keepUnsupportedCheckinDegraded ? 'degraded' : 'healthy',
-    reason: keepUnsupportedCheckinDegraded
-      ? existingRuntimeHealth.reason
-      : '\u4f59\u989d\u5237\u65b0\u6210\u529f',
-    source: keepUnsupportedCheckinDegraded
-      ? existingRuntimeHealth.source
-      : 'balance',
+    await database.update(schema.accounts).set({
+      balance: observedBalance.balance,
+      balanceUsed: observedBalance.used,
+      quota: observedBalance.quota,
+      status: latest.status === 'expired' ? 'active' : latest.status,
+      lastBalanceRefresh: new Date().toISOString(),
+      extraConfig,
+    }).where(eq(schema.accounts.id, account.id)).run();
+    return { ...latest, extraConfig };
+  }).catch((error: unknown) => {
+    if (error instanceof AccountUpdateConflictError) return null;
+    throw error;
   });
+  if (!saved) {
+    return { skipped: true, reason: 'identity_changed', balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0 };
+  }
+  const health = extractRuntimeHealth(saved.extraConfig);
+  const preserveCheckin = health && isUnsupportedCheckinRuntimeHealth(health);
+  await setAccountRuntimeHealth(account.id, {
+    expectedIdentityRevision: account.identityRevision,
+    state: preserveCheckin ? 'degraded' : 'healthy',
+    reason: preserveCheckin ? health.reason : '余额刷新成功',
+    source: preserveCheckin ? health.source : 'balance',
+  });
+  await observeAccountBalance(saved, site.name, observedBalance);
 
   return balanceInfo;
 }

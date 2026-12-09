@@ -1,4 +1,5 @@
 import { Headers, Response } from 'undici';
+import { combineRequestSignal } from './logicalRequestLifecycle.js';
 
 type ObservedResponseMeta = {
   firstByteLatencyMs: number | null;
@@ -124,9 +125,10 @@ export async function fetchWithObservedFirstByte<T extends Response>(
     : null;
 
   try {
+    const pending = dispatch(combineRequestSignal(controller?.signal));
     const dispatched = timeoutPromise
-      ? await Promise.race([dispatch(controller?.signal), timeoutPromise])
-      : await dispatch(controller?.signal);
+      ? await Promise.race([pending, timeoutPromise])
+      : await pending;
     if (dispatched === timeoutSentinel) {
       return buildObservedTimeoutResponse(timeoutMs) as T;
     }

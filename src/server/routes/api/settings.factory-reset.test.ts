@@ -124,6 +124,12 @@ describe('settings factory reset api', () => {
       { key: 'db_url', value: JSON.stringify('postgres://user:pass@127.0.0.1:5432/metapi') },
       { key: 'db_ssl', value: JSON.stringify(true) },
       { key: 'system_proxy_url', value: JSON.stringify('http://127.0.0.1:7890') },
+      { key: 'insight_raw_retained_from', value: JSON.stringify('2026-01-01') },
+    ]).run();
+    await db.insert(schema.insightDayUsage).values({ localDay: '2026-01-01', model: 'retained-model', successCount: 17 }).run();
+    await db.insert(schema.analyticsProjectionCheckpoints).values([
+      { projectorKey: 'routing-insights-v1', lastProxyLogId: 123 },
+      { projectorKey: 'usage-aggregates-v1', lastProxyLogId: 123 },
     ]).run();
 
     const response = await app.inject({
@@ -169,5 +175,10 @@ describe('settings factory reset api', () => {
     expect(await db.select().from(schema.checkinLogs).all()).toHaveLength(0);
     expect(await db.select().from(schema.downstreamApiKeys).all()).toHaveLength(0);
     expect(await db.select().from(schema.events).all()).toHaveLength(0);
+    expect(await db.select().from(schema.insightDayUsage).all()).toHaveLength(0);
+    const checkpoints = await db.select().from(schema.analyticsProjectionCheckpoints).all();
+    // 重启后的保留期调度可创建新的空检查点，但不能复活清理前的 cursor。
+    expect(checkpoints.every((row) => row.lastProxyLogId === 0 && row.watermarkCreatedAt === null)).toBe(true);
+    expect(await db.select().from(schema.settings).where(eq(schema.settings.key, 'insight_raw_retained_from')).get()).toBeUndefined();
   });
 });

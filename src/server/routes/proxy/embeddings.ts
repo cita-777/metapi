@@ -1,4 +1,5 @@
-﻿import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
@@ -100,13 +101,14 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
           const status = response.status;
           let responseText = '';
           try {
-            responseText = await response.text();
+            responseText = await readRuntimeResponseText(response, { strict: true });
           } catch (error) {
             if (!response.ok) {
               throw new SiteApiEndpointRequestError('unknown error', {
                 status,
                 firstByteLatencyMs: observedFirstByteLatencyMs,
                 cause: error,
+                attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
               });
             }
             throw error;
@@ -116,6 +118,7 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
               status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -139,10 +142,12 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
         await recordProxyAttemptFailure({
           ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
         });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,

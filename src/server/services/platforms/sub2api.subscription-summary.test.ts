@@ -18,6 +18,14 @@ class MockSub2ApiAdapter extends Sub2ApiAdapter {
 }
 
 describe('Sub2ApiAdapter subscription summary parsing', () => {
+  it('有效的用户信息可独立于余额读取，缺失余额不能触发零余额告警', async () => {
+    const adapter = new MockSub2ApiAdapter({
+      '/api/v1/auth/me': { code: 0, data: { id: 1, username: 'demo' } },
+    });
+    await expect(adapter.getUserInfo('https://sub2api.example.com', 'session')).resolves.toMatchObject({ username: 'demo' });
+    await expect(adapter.getBalance('https://sub2api.example.com', 'session')).rejects.toThrow('上游未返回有效余额');
+  });
+
   it('returns summary data from /api/v1/subscriptions/summary', async () => {
     const adapter = new MockSub2ApiAdapter({
       '/api/v1/auth/me': {

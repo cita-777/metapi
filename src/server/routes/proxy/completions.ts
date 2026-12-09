@@ -1,10 +1,11 @@
-﻿import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { mergeProxyUsage, parseProxyUsage, pullSseDataEvents } from '../../services/proxyUsageParser.js';
+import { parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
 import { withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
@@ -15,6 +16,7 @@ import { detectDownstreamClientContext } from '../../proxy-core/downstreamClient
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy-core/firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
+import { forwardCompletionsStream } from '../../proxy-core/surfaces/completionsStream.js';
 import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
@@ -104,11 +106,12 @@ export async function completionsProxyRoute(app: FastifyInstance) {
           );
           const observedFirstByteLatencyMs = getObservedResponseMeta(response)?.firstByteLatencyMs ?? null;
           if (!response.ok) {
-            const errText = await response.text().catch(() => 'unknown error');
+            const errText = await readRuntimeResponseText(response, { strict: true }).catch(() => 'unknown error');
             throw new SiteApiEndpointRequestError(errText || 'unknown error', {
               status: response.status,
               rawErrText: errText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -118,65 +121,21 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         });
 
         if (isStream) {
-          reply.raw.writeHead(200, {
-            'Content-Type': 'text/event-stream',
-            'Cache-Control': 'no-cache',
-            'Connection': 'keep-alive',
-          });
-
-          const reader = upstream.body?.getReader();
-          if (!reader) {
-            reply.raw.end();
-            return;
+          const stream = await forwardCompletionsStream(upstream, reply);
+          const latencyMs = Date.now() - startTime;
+          if (stream.failure !== undefined) {
+            await recordProxyAttemptFailure({
+              ...attempt, httpStatus: 200, errorText: stream.failure, latencyMs, firstByteLatencyMs, stream,
+            });
+          } else {
+            await recordProxyAttemptSuccess({
+              ...attempt, parsedUsage: stream.parsedUsage, httpStatus: 200, latencyMs, firstByteLatencyMs,
+            });
           }
-
-          const decoder = new TextDecoder();
-          let parsedUsage: ReturnType<typeof parseProxyUsage> = {
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
-            promptTokensIncludeCache: null,
-          };
-          let sseBuffer = '';
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              const chunk = decoder.decode(value, { stream: true });
-              reply.raw.write(chunk);
-
-              sseBuffer += chunk;
-              const pulled = pullSseDataEvents(sseBuffer);
-              sseBuffer = pulled.rest;
-              for (const eventPayload of pulled.events) {
-                try {
-                  parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(JSON.parse(eventPayload)));
-                } catch {}
-              }
-            }
-            if (sseBuffer.trim().length > 0) {
-              const pulled = pullSseDataEvents(`${sseBuffer}\n\n`);
-              for (const eventPayload of pulled.events) {
-                try {
-                  parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(JSON.parse(eventPayload)));
-                } catch {}
-              }
-            }
-          } finally {
-            reader.releaseLock();
-            reply.raw.end();
-          }
-
-          const latency = Date.now() - startTime;
-          await recordProxyAttemptSuccess({
-            ...attempt, parsedUsage, httpStatus: 200, latencyMs: latency, firstByteLatencyMs,
-          });
           return;
         }
 
-        const rawText = await upstream.text();
+        const rawText = await readRuntimeResponseText(upstream, { strict: true });
         let data: any = rawText;
         try {
           data = JSON.parse(rawText);
@@ -217,10 +176,13 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
         await recordProxyAttemptFailure({
           ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
         });
+        if (reply.raw.headersSent) return;
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,

@@ -1,3 +1,4 @@
+import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
@@ -21,7 +22,7 @@ import {
   getDownstreamRoutingPolicy,
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow } from '../orchestration/endpointFlow.js';
+import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
 import { anthropicMessagesTransformer } from '../../transformers/anthropic/messages/index.js';
@@ -44,7 +45,7 @@ import {
 } from '../../transformers/gemini/generate-content/cliBridge.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/conversationFileCapabilities.js';
-import { getObservedResponseMeta } from '../firstByteTimeout.js';
+import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
@@ -58,6 +59,7 @@ import {
   finalizeRetryAsExecutionFailure,
   finalizeRetryAsUpstreamFailure,
   getSurfaceRequestFailure,
+  handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
   clearSurfaceStickyChannel,
   createSurfaceFailureToolkit,
@@ -658,6 +660,7 @@ export async function handleChatSurfaceRequest(
           const upstreamFailure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
             status: result.status || 502,
             rawErrText: result.rawErrText || result.errText || 'unknown error',
+            attemptTimedOut: result.attemptTimedOut,
           }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
           upstreamFailure.siteApiEndpointUpstreamFailure = true;
           throw upstreamFailure;
@@ -692,6 +695,13 @@ export async function handleChatSurfaceRequest(
           promptTokensIncludeCache: null,
         };
         let upstreamUsagePresent = false;
+        const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
+          failureToolkit.recordStreamFailure({
+            selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
+            requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
+            parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
+            recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
+          });
         const recordStreamSuccess = async (latencyMs: number) => {
           await recordSurfaceSuccess({
             selected,
@@ -755,29 +765,18 @@ export async function handleChatSurfaceRequest(
               parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
             },
             (chunk) => {
-              rawText += chunk;
+              if (debugTrace?.options.captureStreamChunks) rawText += chunk;
             },
           );
-          const streamResult = await streamSession.run(nativeReader, streamResponse);
+          const streamResult = await streamSession.run(nativeReader, streamResponse).catch((error) =>
+            handleSurfaceStreamReadError(error, reply.raw.headersSent));
           const latency = Date.now() - startTime;
           if (streamResult.status === 'failed') {
             clearSurfaceStickyChannel({
               stickySessionKey,
               selected,
             });
-            await failureToolkit.recordStreamFailure({
-              selected,
-              requestedModel,
-              modelName,
-              errorMessage: streamResult.errorMessage,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
-              runtimeFailureStatus: 502,
-            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -819,25 +818,15 @@ export async function handleChatSurfaceRequest(
             const streamResult = await streamSession.run(
               createSingleChunkStreamReader(fallbackText),
               streamResponse,
-            );
+            ).catch((error) =>
+              handleSurfaceStreamReadError(error, reply.raw.headersSent));
             const latency = Date.now() - startTime;
             if (streamResult.status === 'failed') {
               clearSurfaceStickyChannel({
                 stickySessionKey,
                 selected,
               });
-              await failureToolkit.recordStreamFailure({
-                selected,
-                requestedModel,
-                modelName,
-                errorMessage: streamResult.errorMessage,
-                latencyMs: latency,
-                retryCount,
-                promptTokens: parsedUsage.promptTokens,
-                completionTokens: parsedUsage.completionTokens,
-                totalTokens: parsedUsage.totalTokens,
-                upstreamPath: successfulUpstreamPath,
-              });
+              await recordStreamFailure(streamResult.errorMessage, latency);
               await finalizeDebugFailure(502, {
                 error: {
                   message: streamResult.errorMessage,
@@ -925,19 +914,7 @@ export async function handleChatSurfaceRequest(
               stickySessionKey,
               selected,
             });
-            await failureToolkit.recordStreamFailure({
-              selected,
-              requestedModel,
-              modelName,
-              errorMessage: streamResult.errorMessage,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
-              runtimeFailureStatus: 502,
-            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -981,7 +958,7 @@ export async function handleChatSurfaceRequest(
             ? {
               async read() {
                 const result = await baseReader.read();
-                if (result.value) {
+                if (debugTrace?.options.captureStreamChunks && result.value) {
                   rawText += decoder.decode(result.value, { stream: true });
                 }
                 return result;
@@ -994,7 +971,8 @@ export async function handleChatSurfaceRequest(
               },
             }
             : baseReader;
-          const streamResult = await streamSession.run(reader, streamResponse);
+          const streamResult = await streamSession.run(reader, streamResponse).catch((error) =>
+            handleSurfaceStreamReadError(error, reply.raw.headersSent));
           rawText += decoder.decode();
 
           const latency = Date.now() - startTime;
@@ -1003,19 +981,7 @@ export async function handleChatSurfaceRequest(
               stickySessionKey,
               selected,
             });
-            await failureToolkit.recordStreamFailure({
-              selected,
-              requestedModel,
-              modelName,
-              errorMessage: streamResult.errorMessage,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
-              runtimeFailureStatus: 502,
-            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -1215,6 +1181,7 @@ export async function handleChatSurfaceRequest(
           status: endpointFailureStatus || 502,
           errText: message,
           rawErrText: err.rawErrText || message,
+          attemptTimedOut: getSurfaceRequestFailure(err).attemptTimedOut,
           isStream,
           latencyMs: Date.now() - startTime,
           retryCount,
@@ -1504,11 +1471,15 @@ export async function handleClaudeCountTokensSurfaceRequest(
     try {
       const countTokensResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
         let upstreamRequest = buildRequest();
-        const dispatchRequest = createSurfaceDispatchRequest({
+        const dispatch = createSurfaceDispatchRequest({
           site: selected.site,
           siteUrl: target.baseUrl,
           accountExtraConfig: selected.account.extraConfig,
         });
+        const dispatchRequest = (built: BuiltEndpointRequest, targetUrl?: string) => fetchWithObservedFirstByte(
+          (signal) => dispatch(built, targetUrl, signal),
+          { firstByteTimeoutMs: config.proxyFirstByteTimeoutSec * 1000 },
+        );
         let upstream = await dispatchRequest(upstreamRequest);
         let recoverApplied = false;
 
@@ -1567,6 +1538,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
           throw new SiteApiEndpointRequestError(errText || 'unknown error', {
             status: upstream.status,
             rawErrText: typeof payload === 'string' ? payload : text,
+            attemptTimedOut: getObservedResponseMeta(upstream)?.timedOutBeforeFirstByte,
           });
         }
         return {
@@ -1586,7 +1558,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
         latency,
       } = countTokensResult;
 
-      tokenRouter.recordSuccess(selected.channel.id, latency, 0, modelName);
+      await runProxyBestEffort('chat', 'record channel success', () =>
+        tokenRouter.recordSuccess(selected.channel.id, latency, 0, modelName, selected.account.id, selected.sourceSnapshot));
       recordDownstreamCostUsage(request, 0);
       await failureToolkit.log({
         selected,
@@ -1666,6 +1639,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
           status: endpointFailureStatus || 502,
           errText: message,
           rawErrText: error.rawErrText || message,
+          attemptTimedOut: getSurfaceRequestFailure(error).attemptTimedOut,
           isStream: false,
           latencyMs: Date.now() - startTime,
           retryCount,

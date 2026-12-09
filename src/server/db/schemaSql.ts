@@ -1,3 +1,5 @@
+import { getTableColumns, getTableName, type Table } from 'drizzle-orm';
+
 export function normalizeSchemaErrorMessage(error: unknown): string {
   if (typeof error === 'object' && error && 'message' in error) {
     return String(error.message || '');
@@ -38,5 +40,20 @@ export async function executeAddColumn(inspector: { execute(sqlText: string): Pr
     if (!isDuplicateColumnError(error)) {
       throw error;
     }
+  }
+}
+
+/** 在恢复事务提交前推进显式 ID 使用的 PostgreSQL 序列，保留已经分配过的更高 ID。 */
+export async function advanceRestoredPostgresSequences(
+  tables: readonly Table[],
+  execute: (statement: string) => Promise<unknown>,
+) {
+  const names = tables.filter((table) => 'id' in getTableColumns(table)).map(getTableName);
+  if (!names.length) return;
+  await execute(`LOCK TABLE ${names.map((name) => `"${name}"`).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+  for (const name of names) {
+    const sequence = `pg_get_serial_sequence('${name}', 'id')::regclass`;
+    await execute(`SELECT setval(${sequence}, MAX(id), true) FROM "${name}"
+      HAVING MAX(id) > COALESCE(pg_sequence_last_value(${sequence}), 0)`);
   }
 }

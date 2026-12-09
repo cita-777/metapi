@@ -1,3 +1,4 @@
+import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import {
   db,
   schema,
@@ -8,6 +9,9 @@ import {
 } from '../db/index.js';
 
 export type ProxyLogInsertInput = {
+  accessTypeSnapshot?: 'account' | 'oauth' | null;
+  terminationReason?: 'completed' | 'upstream_error' | 'client_abort' | 'timeout' | null;
+  sourceSnapshot?: ProxySourceSnapshot | null;
   routeId?: number | null;
   channelId?: number | null;
   accountId?: number | null;
@@ -269,7 +273,7 @@ export async function insertProxyLog(input: ProxyLogInsertInput): Promise<void> 
     promptTokens: input.promptTokens ?? null,
     completionTokens: input.completionTokens ?? null,
     totalTokens: input.totalTokens ?? null,
-    estimatedCost: input.estimatedCost ?? 0,
+    estimatedCost: input.estimatedCost ?? null,
     errorMessage: input.errorMessage ?? null,
     retryCount: input.retryCount ?? 0,
     createdAt: input.createdAt ?? null,
@@ -301,6 +305,9 @@ export async function insertProxyLog(input: ProxyLogInsertInput): Promise<void> 
   while (true) {
     const values = {
       ...baseValues,
+      ...(input.sourceSnapshot !== undefined ? { sourceSnapshot: input.sourceSnapshot ? JSON.stringify(input.sourceSnapshot) : null } : {}),
+      ...(input.accessTypeSnapshot !== undefined ? { accessTypeSnapshot: input.accessTypeSnapshot } : {}),
+      ...(input.terminationReason !== undefined ? { terminationReason: input.terminationReason } : {}),
       ...(allowStreamTimingFields
         ? {
           isStream: input.isStream ?? null,

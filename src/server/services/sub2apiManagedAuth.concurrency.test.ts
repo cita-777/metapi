@@ -51,6 +51,17 @@ describe('managed refresh persistence', () => {
     expect(JSON.parse(saved!.extraConfig!)).toMatchObject({ proxyUrl: 'http://localhost:8080', sub2apiAuth: { refreshToken: 'rotated' } });
   });
 
+  it('discards an old identity refresh even when the rebound account uses the same credentials', async () => {
+    const input = await fixture();
+    onRefresh = async () => {
+      await db.update(schema.accounts).set({ identityRevision: input.account.identityRevision + 1 })
+        .where(eq(schema.accounts.id, input.account.id)).run();
+    };
+    await expect(refresh(input)).rejects.toThrow('credentials changed');
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.account.id)).get();
+    expect(saved).toMatchObject({ accessToken: input.currentAccessToken, extraConfig: input.currentExtraConfig });
+  });
+
   it.each(['accessToken', 'refreshToken'])('does not overwrite replaced %s credentials', async (field) => {
     const input = await fixture();
     onRefresh = async () => {

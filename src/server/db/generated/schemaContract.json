@@ -67,6 +67,30 @@
           "notNull": true,
           "defaultValue": "'ready'",
           "primaryKey": false
+        },
+        "model_allowlist": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "1",
+          "primaryKey": false
+        },
+        "account_identity_revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "1",
+          "primaryKey": false
+        },
+        "identity_status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'active'",
+          "primaryKey": false
         }
       }
     },
@@ -202,6 +226,12 @@
           "logicalType": "text",
           "notNull": false,
           "defaultValue": null,
+          "primaryKey": false
+        },
+        "identity_revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "1",
           "primaryKey": false
         }
       }
@@ -425,6 +455,12 @@
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
+        },
+        "identity_snapshot": {
+          "logicalType": "json",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     },
@@ -605,6 +641,136 @@
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "insight_day_usage": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "local_day": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_id_snapshot": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "platform_snapshot": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'unknown'",
+          "primaryKey": false
+        },
+        "access_type": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'unknown'",
+          "primaryKey": false
+        },
+        "model": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "success_count": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "failed_count": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "retried_count": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "client_abort_count": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "prompt_tokens": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "prompt_token_samples": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "completion_tokens": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "completion_token_samples": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "total_tokens": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "total_token_samples": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "estimated_cost": {
+          "logicalType": "real",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "cost_samples": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "latency_sum": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "latency_samples": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -1389,6 +1555,24 @@
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
+        },
+        "access_type_snapshot": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "termination_reason": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "source_snapshot": {
+          "logicalType": "json",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     },
@@ -1481,6 +1665,58 @@
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "resource_identity_operations": {
+      "columns": {
+        "operation_key": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "resource_type": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "resource_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "expected_revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "before_identity": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "after_identity": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "result": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -1606,6 +1842,12 @@
           "logicalType": "integer",
           "notNull": false,
           "defaultValue": null,
+          "primaryKey": false
+        },
+        "sort_order": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
           "primaryKey": false
         }
       }
@@ -2271,6 +2513,12 @@
           "notNull": false,
           "defaultValue": "'pattern'",
           "primaryKey": false
+        },
+        "routing_config": {
+          "logicalType": "json",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     }
@@ -2469,6 +2717,27 @@
       "unique": false
     },
     {
+      "name": "insight_day_usage_day_access_idx",
+      "table": "insight_day_usage",
+      "columns": [
+        "local_day",
+        "access_type"
+      ],
+      "unique": false
+    },
+    {
+      "name": "insight_day_usage_dimensions_unique",
+      "table": "insight_day_usage",
+      "columns": [
+        "local_day",
+        "site_id_snapshot",
+        "platform_snapshot",
+        "access_type",
+        "model"
+      ],
+      "unique": true
+    },
+    {
       "name": "model_availability_account_available_idx",
       "table": "model_availability",
       "columns": [
@@ -2652,6 +2921,15 @@
       "unique": true
     },
     {
+      "name": "proxy_logs_access_created_at_idx",
+      "table": "proxy_logs",
+      "columns": [
+        "access_type_snapshot",
+        "created_at"
+      ],
+      "unique": false
+    },
+    {
       "name": "proxy_logs_account_created_at_idx",
       "table": "proxy_logs",
       "columns": [
@@ -2734,6 +3012,15 @@
       "table": "proxy_video_tasks",
       "columns": [
         "upstream_video_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "resource_identity_operations_resource_idx",
+      "table": "resource_identity_operations",
+      "columns": [
+        "resource_type",
+        "resource_id"
       ],
       "unique": false
     },
@@ -3007,6 +3294,17 @@
       "table": "downstream_api_keys",
       "columns": [
         "key"
+      ]
+    },
+    {
+      "name": "insight_day_usage_dimensions_unique",
+      "table": "insight_day_usage",
+      "columns": [
+        "local_day",
+        "site_id_snapshot",
+        "platform_snapshot",
+        "access_type",
+        "model"
       ]
     },
     {

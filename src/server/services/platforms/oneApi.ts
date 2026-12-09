@@ -12,6 +12,7 @@ import {
 } from './oneApiProtocol.js';
 
 export class OneApiAdapter extends BasePlatformAdapter {
+  override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'one-api';
 
   async detect(url: string): Promise<boolean> {

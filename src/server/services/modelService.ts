@@ -1,6 +1,9 @@
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { resolveNewRouteRouting } from './routeRoutingPreset.js';
+import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
+import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { and, eq } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +33,7 @@ import {
   syncPatternRouteChannelsAfterAffectedRouteChanges,
 } from './patternRouteChannelSyncService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
+import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
@@ -236,22 +239,22 @@ async function updateOauthModelDiscoveryState(input: {
   lastModelSyncError?: string;
   lastDiscoveredModels?: string[];
 }) {
-  const oauth = getOauthInfoFromAccount(input.account);
-  if (!oauth) return input.account.extraConfig || null;
-  const extraConfig = mergeAccountExtraConfig(input.account.extraConfig, {
-    oauth: buildStoredOauthStateFromAccount(input.account, {
-      provider: oauth.provider,
-      modelDiscoveryStatus: input.status,
-      lastModelSyncAt: input.checkedAt,
-      lastModelSyncError: input.lastModelSyncError,
-      lastDiscoveredModels: input.lastDiscoveredModels ?? [],
-    }),
+  return withAccountIdentityTransaction(input.account.id, input.account.identityRevision, async (database, latest) => {
+    const oauth = getOauthInfoFromAccount(latest);
+    if (!oauth) return latest.extraConfig;
+    const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
+      oauth: buildStoredOauthStateFromAccount(latest, {
+        provider: oauth.provider,
+        modelDiscoveryStatus: input.status,
+        lastModelSyncAt: input.checkedAt,
+        lastModelSyncError: input.lastModelSyncError,
+        lastDiscoveredModels: input.lastDiscoveredModels ?? [],
+      }),
+    });
+    await database.update(schema.accounts).set({ ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString() })
+      .where(eq(schema.accounts.id, latest.id)).run();
+    return extraConfig;
   });
-  await db.update(schema.accounts).set({
-    extraConfig,
-    updatedAt: input.checkedAt,
-  }).where(eq(schema.accounts.id, input.account.id)).run();
-  return extraConfig;
 }
 
 function buildAccountNotFoundRefreshResult(accountId: number): ModelRefreshAccountNotFoundResult {
@@ -353,11 +356,11 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       throw error;
     }
 
-    await refreshOauthAccessTokenSingleflight(discoveryAccount.id);
+    await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
     const refreshedAccount = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, discoveryAccount.id))
       .get();
-    if (!refreshedAccount) {
+    if (!refreshedAccount || refreshedAccount.identityRevision !== input.account.identityRevision) {
       throw error;
     }
 
@@ -387,9 +390,22 @@ export type ProbeSiteModelsProgress =
   | { type: 'model'; modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; latencyExceeded?: true; reason?: string }
   | { type: 'action'; modelName: string; action: 'disabled' };
 
+async function disableProbedModels(
+  account: ModelDiscoveryAccountRow, siteId: number, modelNames: string[], checkedAt: string,
+) {
+  await withAccountIdentityTransaction(account.id, account.identityRevision, async (database) => {
+    for (const modelName of modelNames) {
+      await database.update(schema.modelAvailability).set({ available: false, checkedAt })
+        .where(and(eq(schema.modelAvailability.accountId, account.id), eq(schema.modelAvailability.modelName, modelName)))
+        .run();
+      await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
+    }
+  });
+}
+
 export async function probeSiteModels(
   siteId: number,
-  options?: { scope?: 'single' | 'all'; modelName?: string; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal },
+  options?: { scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal },
   onProgress?: (event: ProbeSiteModelsProgress) => void,
 ): Promise<ProbeSiteModelsResult> {
   const empty = (scope: 'single' | 'all', error: string): ProbeSiteModelsResult =>
@@ -399,7 +415,7 @@ export async function probeSiteModels(
   if (!site) return empty('single', '站点不存在');
 
   const account = await db.select().from(schema.accounts)
-    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active')))
+    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'), options?.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
     .get();
   if (!account) return empty('single', '该站点没有可用的活跃账号');
 
@@ -477,24 +493,15 @@ export async function probeSiteModels(
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
     const checkedAt = new Date().toISOString();
-    for (const modelName of unsupportedModels) {
-      await db.update(schema.modelAvailability)
-        .set({ available: false, checkedAt })
-        .where(and(
-          eq(schema.modelAvailability.accountId, account.id),
-          eq(schema.modelAvailability.modelName, modelName),
-        ))
-        .run();
-      await db.insert(schema.siteDisabledModels)
-        .values({ siteId, modelName })
-        .onConflictDoNothing()
-        .run();
-      onProgress?.({ type: 'action', modelName, action: 'disabled' });
-    }
+    await disableProbedModels(account, siteId, unsupportedModels, checkedAt);
+    for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
     const reason = unsupportedModels.length === 1
       ? `手动探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `手动探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(account.id, { state: 'unhealthy', reason, source: 'manual-probe', checkedAt });
+    await setAccountRuntimeHealth(account.id, {
+      expectedIdentityRevision: account.identityRevision,
+      state: 'unhealthy', reason, source: 'manual-probe', checkedAt,
+    });
     rebuildTokenRoutesFromAvailability().catch((err) => {
       console.warn('[probe-site-now] route rebuild failed', err);
     });
@@ -555,26 +562,13 @@ async function runPostRefreshProbeIfEnabled(params: {
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
     const checkedAt = new Date().toISOString();
-    for (const modelName of unsupportedModels) {
-      // Mark model as unavailable
-      await db.update(schema.modelAvailability)
-        .set({ available: false, checkedAt })
-        .where(and(
-          eq(schema.modelAvailability.accountId, params.account.id),
-          eq(schema.modelAvailability.modelName, modelName),
-        ))
-        .run();
-      // Add to site-level disabled models
-      await db.insert(schema.siteDisabledModels)
-        .values({ siteId: params.site.id, modelName })
-        .onConflictDoNothing()
-        .run();
-    }
+    await disableProbedModels(params.account, params.site.id, unsupportedModels, checkedAt);
     // Update account health
     const reason = unsupportedModels.length === 1
       ? `刷新后探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `刷新后探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
     await setAccountRuntimeHealth(params.account.id, {
+      expectedIdentityRevision: params.account.identityRevision,
       state: 'unhealthy',
       reason,
       source: 'post-refresh-probe',
@@ -598,7 +592,7 @@ const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>
 
 export async function refreshModelsForAccount(
   accountId: number,
-  options?: { allowInactive?: boolean },
+  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
 ): Promise<ModelRefreshResult> {
   const previous = pendingAccountModelRefreshes.get(accountId);
   const current = (async () => {
@@ -606,7 +600,19 @@ export async function refreshModelsForAccount(
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       console.warn(`[model-discovery] 账号 ${accountId} 的前次刷新失败`, getErrorMessage(cause));
     });
-    return refreshAccountModelAvailability(accountId, options);
+    try {
+      return await refreshAccountModelAvailability(accountId, options);
+    } catch (error) {
+      if (!(error instanceof AccountUpdateConflictError)) throw error;
+      return buildFailedRefreshResult({
+        accountId,
+        errorCode: 'unknown',
+        errorMessage: getErrorMessage(error, '模型发现失败'),
+        tokenScanned: 0,
+        discoveredByCredential: false,
+        discoveredApiToken: false,
+      });
+    }
   })();
   pendingAccountModelRefreshes.set(accountId, current);
   try {
@@ -620,7 +626,7 @@ export async function refreshModelsForAccount(
 
 async function refreshAccountModelAvailability(
   accountId: number,
-  options?: { allowInactive?: boolean },
+  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
 ): Promise<ModelRefreshResult> {
   const row = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -632,86 +638,94 @@ async function refreshAccountModelAvailability(
   }
 
   const account = row.accounts;
+  if (options?.expectedIdentityRevision !== undefined && account.identityRevision !== options.expectedIdentityRevision) {
+    throw new AccountUpdateConflictError('账号身份已变更，取消旧模型发现任务');
+  }
   const site = row.sites;
   const oauth = getOauthInfoFromAccount(account);
   const adapter = getAdapter(site.platform);
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   const modelContextScope = buildAccountModelContextLengthScope(account.id);
 
+  const withAvailabilityWrite = <T>(operation: (database: typeof db) => Promise<T>): Promise<T> =>
+    withAccountIdentityTransaction(accountId, account.identityRevision, operation);
+
   const restoreAvailabilityOnFailure = options?.allowInactive === true;
   const previousModelContextLengths = restoreAvailabilityOnFailure
     ? new Map(getAllModelContextLengths(modelContextScope))
     : null;
-  const previousAccountTokens = restoreAvailabilityOnFailure
-    ? await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, accountId))
-      .all()
-    : [];
-  const previousModelAvailability = restoreAvailabilityOnFailure
-    ? await db.select()
-      .from(schema.modelAvailability)
-      .where(and(
-        eq(schema.modelAvailability.accountId, accountId),
-        eq(schema.modelAvailability.isManual, false),
-      ))
-      .all()
-    : [];
-  const previousTokenModelAvailability = restoreAvailabilityOnFailure
-    ? (await Promise.all(previousAccountTokens.map(async (token) => db.select()
-      .from(schema.tokenModelAvailability)
-      .where(eq(schema.tokenModelAvailability.tokenId, token.id))
-      .all()))).flat()
-    : [];
-
-  const clearExistingAvailability = async () => {
-    await db.delete(schema.modelAvailability)
-      .where(and(
-        eq(schema.modelAvailability.accountId, accountId),
-        eq(schema.modelAvailability.isManual, false),
-      ))
-      .run();
-
-    const currentAccountTokens = await db.select({ id: schema.accountTokens.id })
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, accountId))
-      .all();
-
-    for (const token of currentAccountTokens) {
-      await db.delete(schema.tokenModelAvailability)
-        .where(eq(schema.tokenModelAvailability.tokenId, token.id))
-        .run();
-    }
+  const automaticModels = and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.isManual, false));
+  const ownedTokens = and(
+    eq(schema.accountTokens.accountId, accountId),
+    eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
+    eq(schema.accountTokens.identityStatus, 'active'),
+  );
+  const lockTokenRevision = async (database: typeof db, token: { id: number; revision: number }) => {
+    const locked = await database.update(schema.accountTokens).set({ updatedAt: new Date().toISOString() })
+      .where(and(ownedTokens, eq(schema.accountTokens.id, token.id), eq(schema.accountTokens.revision, token.revision))).run();
+    return locked.changes === 1;
   };
+
+  const previous = await withAvailabilityWrite(async (database) => {
+    const accountRows: Array<typeof schema.modelAvailability.$inferSelect> = restoreAvailabilityOnFailure
+      ? await database.select().from(schema.modelAvailability).where(automaticModels).all() : [];
+    await database.delete(schema.modelAvailability).where(automaticModels).run();
+    const tokens = await database.select({ id: schema.accountTokens.id, revision: schema.accountTokens.revision })
+      .from(schema.accountTokens).where(ownedTokens).all();
+    const tokenSnapshots: Array<{
+      id: number; revision: number; rows: Array<typeof schema.tokenModelAvailability.$inferSelect>;
+    }> = [];
+    for (const token of tokens) {
+      if (!await lockTokenRevision(database, token)) continue;
+      const tokenRows = eq(schema.tokenModelAvailability.tokenId, token.id);
+      if (restoreAvailabilityOnFailure) {
+        const rows = await database.select().from(schema.tokenModelAvailability).where(tokenRows).all();
+        tokenSnapshots.push({ ...token, rows });
+      }
+      await database.delete(schema.tokenModelAvailability).where(tokenRows).run();
+    }
+    return { accountRows, tokenSnapshots };
+  });
 
   const restorePreviousAvailability = async () => {
     if (!restoreAvailabilityOnFailure) return;
-    await clearExistingAvailability();
-    if (previousModelAvailability.length > 0) {
-      await db.insert(schema.modelAvailability).values(
-        previousModelAvailability.map(({ id: _id, ...row }) => row),
-      ).run();
-    }
-    if (previousTokenModelAvailability.length > 0) {
-      await db.insert(schema.tokenModelAvailability).values(
-        previousTokenModelAvailability.map(({ id: _id, ...row }) => row),
-      ).run();
-    }
+    await withAvailabilityWrite(async (database) => {
+      await database.delete(schema.modelAvailability).where(automaticModels).run();
+      if (previous.accountRows.length) {
+        // 刷新期间新配置的手动模型优先。
+        await database.insert(schema.modelAvailability).values(previous.accountRows.map(({ id: _id, ...row }) => row))
+          .onConflictDoNothing().run();
+      }
+      for (const token of previous.tokenSnapshots) {
+        if (!await lockTokenRevision(database, token)) continue;
+        await database.delete(schema.tokenModelAvailability).where(eq(schema.tokenModelAvailability.tokenId, token.id)).run();
+        if (token.rows.length) {
+          await database.insert(schema.tokenModelAvailability).values(token.rows.map(({ id: _id, ...row }) => row)).run();
+        }
+      }
+    });
   };
 
-  await clearExistingAvailability();
-
-  // Collect manual model names so discovered models that collide are skipped (unique index).
-  const manualModelNames = new Set(
-    (await db.select({ modelName: schema.modelAvailability.modelName })
-      .from(schema.modelAvailability)
-      .where(and(
-        eq(schema.modelAvailability.accountId, accountId),
-        eq(schema.modelAvailability.isManual, true),
-      ))
-      .all()
-    ).map((r) => r.modelName.toLowerCase()),
-  );
+  const saveDiscoveredModels = (
+    models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
+  ) => withAvailabilityWrite(async (database) => {
+    const manualRows: Array<{ id: number; modelName: string }> = await database.select({
+      id: schema.modelAvailability.id, modelName: schema.modelAvailability.modelName,
+    }).from(schema.modelAvailability)
+      .where(and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.isManual, true))).all();
+    const manualByName = new Map(manualRows.map((row) => [row.modelName.toLowerCase(), row.id]));
+    const newRows: Array<typeof schema.modelAvailability.$inferInsert> = [];
+    for (const modelName of models) {
+      const manualId = manualByName.get(modelName.toLowerCase());
+      if (manualId !== undefined) {
+        await database.update(schema.modelAvailability).set({ available: true, checkedAt })
+          .where(eq(schema.modelAvailability.id, manualId)).run();
+      } else {
+        newRows.push({ accountId, modelName, available: true, latencyMs: latencyFor(modelName), checkedAt });
+      }
+    }
+    if (newRows.length > 0) await database.insert(schema.modelAvailability).values(newRows).run();
+  });
 
   if (isSiteDisabled(site.status)) {
     return buildSkippedRefreshResult(accountId, 'site_disabled', '站点已禁用');
@@ -740,18 +754,7 @@ async function refreshAccountModelAvailability(
         throw new Error('未获取到可用模型');
       }
 
-      const newCodexModels = codexModels.filter((m) => !manualModelNames.has(m.toLowerCase()));
-      if (newCodexModels.length > 0) {
-        await db.insert(schema.modelAvailability).values(
-          newCodexModels.map((modelName) => ({
-            accountId,
-            modelName,
-            available: true,
-            latencyMs: Date.now() - startedAt,
-            checkedAt,
-          })),
-        ).run();
-      }
+      await saveDiscoveredModels(codexModels, checkedAt, () => Date.now() - startedAt);
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
@@ -759,6 +762,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: codexModels,
       });
       await setAccountRuntimeHealth(accountId, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'healthy',
         reason: 'Codex 云端模型探测成功',
         source: 'model-discovery',
@@ -791,6 +795,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: [],
       });
       await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'unhealthy',
         reason: errorMessage,
         source: 'model-discovery',
@@ -826,18 +831,7 @@ async function refreshAccountModelAvailability(
       if (claudeModels.length === 0) {
         throw new Error('未获取到可用模型');
       }
-      const newClaudeModels = claudeModels.filter((m) => !manualModelNames.has(m.toLowerCase()));
-      if (newClaudeModels.length > 0) {
-        await db.insert(schema.modelAvailability).values(
-          newClaudeModels.map((modelName) => ({
-            accountId,
-            modelName,
-            available: true,
-            latencyMs: Date.now() - startedAt,
-            checkedAt,
-          })),
-        ).run();
-      }
+      await saveDiscoveredModels(claudeModels, checkedAt, () => Date.now() - startedAt);
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
@@ -845,6 +839,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: claudeModels,
       });
       await setAccountRuntimeHealth(accountId, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'healthy',
         reason: 'Claude OAuth 模型探测成功',
         source: 'model-discovery',
@@ -877,6 +872,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: [],
       });
       await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'unhealthy',
         reason: errorMessage,
         source: 'model-discovery',
@@ -910,7 +906,7 @@ async function refreshAccountModelAvailability(
         if (!shouldRetryModelDiscoveryWithOauthRefresh(error)) {
           throw error;
         }
-        const refreshed = await refreshOauthAccessTokenSingleflight(discoveryAccount.id);
+        const refreshed = await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
         if (!refreshed.extraConfig) {
           throw error;
         }
@@ -926,18 +922,7 @@ async function refreshAccountModelAvailability(
           `gemini cli oauth validation timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
         );
       }
-      const newGeminiModels = GEMINI_CLI_STATIC_MODELS.filter((m) => !manualModelNames.has(m.toLowerCase()));
-      if (newGeminiModels.length > 0) {
-        await db.insert(schema.modelAvailability).values(
-          newGeminiModels.map((modelName) => ({
-            accountId,
-            modelName,
-            available: true,
-            latencyMs: Date.now() - startedAt,
-            checkedAt,
-          })),
-        ).run();
-      }
+      await saveDiscoveredModels(GEMINI_CLI_STATIC_MODELS, checkedAt, () => Date.now() - startedAt);
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
@@ -945,6 +930,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: GEMINI_CLI_STATIC_MODELS,
       });
       await setAccountRuntimeHealth(accountId, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'healthy',
         reason: 'Gemini CLI OAuth 健康探测成功',
         source: 'model-discovery',
@@ -976,6 +962,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: [],
       });
       await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'unhealthy',
         reason: errorMessage,
         source: 'model-discovery',
@@ -1012,18 +999,7 @@ async function refreshAccountModelAvailability(
         throw new Error('未获取到可用模型');
       }
 
-      const newAntigravityModels = antigravityModels.filter((m) => !manualModelNames.has(m.toLowerCase()));
-      if (newAntigravityModels.length > 0) {
-        await db.insert(schema.modelAvailability).values(
-          newAntigravityModels.map((modelName) => ({
-            accountId,
-            modelName,
-            available: true,
-            latencyMs: Date.now() - startedAt,
-            checkedAt,
-          })),
-        ).run();
-      }
+      await saveDiscoveredModels(antigravityModels, checkedAt, () => Date.now() - startedAt);
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
@@ -1031,6 +1007,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: antigravityModels,
       });
       await setAccountRuntimeHealth(accountId, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'healthy',
         reason: 'Antigravity OAuth 健康探测成功',
         source: 'model-discovery',
@@ -1063,6 +1040,7 @@ async function refreshAccountModelAvailability(
         lastDiscoveredModels: [],
       });
       await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
         state: 'unhealthy',
         reason: errorMessage,
         source: 'model-discovery',
@@ -1089,56 +1067,38 @@ async function refreshAccountModelAvailability(
 
   if (!account.apiToken && account.accessToken) {
     try {
-      discoveredApiToken = await withTimeout(
+      const upstreamToken = await withTimeout(
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiToken(site.url, account.accessToken, platformUserId)),
         API_TOKEN_DISCOVERY_TIMEOUT_MS,
         `api token discovery timeout (${Math.round(API_TOKEN_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
       );
-      if (discoveredApiToken && !isMaskedTokenValue(discoveredApiToken)) {
-        await ensureDefaultTokenForAccount(account.id, discoveredApiToken, { name: 'default', source: 'sync' });
-        await db.update(schema.accounts).set({
-          apiToken: discoveredApiToken,
-          updatedAt: new Date().toISOString(),
-        }).where(eq(schema.accounts.id, account.id)).run();
-      } else {
-        discoveredApiToken = null;
+      if (upstreamToken && !isMaskedTokenValue(upstreamToken)) {
+        await ensureDefaultTokenForAccount(account.id, upstreamToken, { name: 'default', source: 'sync', expectedIdentityRevision: account.identityRevision });
+        discoveredApiToken = upstreamToken.trim();
       }
     } catch (error) {
+      if (error instanceof AccountUpdateConflictError) throw error;
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
       console.warn(`[model-discovery] 账号 ${account.id} 的 API 令牌发现或保存失败`, getErrorMessage(cause));
     }
   }
 
   const usesManagedTokens = requiresManagedAccountTokens(account);
-  let enabledTokens = usesManagedTokens
-    ? await db.select()
-      .from(schema.accountTokens)
-      .where(and(
-        eq(schema.accountTokens.accountId, account.id),
-        eq(schema.accountTokens.enabled, true),
-        eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-      ))
-      .all()
-    : [];
-  enabledTokens = enabledTokens.filter(isUsableAccountToken);
+  const readOwnedTokens = () => db.select().from(schema.accountTokens).where(ownedTokens).all();
+  let ownedTokenRows = usesManagedTokens ? await readOwnedTokens() : [];
 
   // Last fallback: if still no managed token but account has a legacy apiToken, mirror it into token table.
-  if (usesManagedTokens && enabledTokens.length === 0) {
-    const fallback = discoveredApiToken || account.apiToken || null;
-    if (fallback) {
-      await ensureDefaultTokenForAccount(account.id, fallback, { name: 'default', source: 'legacy' });
-      enabledTokens = await db.select()
-        .from(schema.accountTokens)
-        .where(and(
-          eq(schema.accountTokens.accountId, account.id),
-          eq(schema.accountTokens.enabled, true),
-          eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-        ))
-        .all();
-      enabledTokens = enabledTokens.filter(isUsableAccountToken);
-    }
+  if (usesManagedTokens && account.apiToken && !ownedTokenRows.some(isUsableAccountToken)) {
+    await ensureDefaultTokenForAccount(account.id, account.apiToken, { name: 'default', source: 'legacy', expectedIdentityRevision: account.identityRevision });
+    ownedTokenRows = await readOwnedTokens();
   }
+  const enabledTokens = ownedTokenRows.filter(isUsableAccountToken);
+  const candidateApiToken = account.apiToken?.trim() || discoveredApiToken;
+  const matchingTokens = ownedTokenRows.filter((token) => token.token === candidateApiToken);
+  const canScanApiToken = matchingTokens.length > 0
+    ? matchingTokens.some(isUsableAccountToken)
+    : !usesManagedTokens || !discoveredApiToken;
 
   let aiBaseUrl: string;
   try {
@@ -1148,6 +1108,7 @@ async function refreshAccountModelAvailability(
     const errorCode = classifyModelDiscoveryError(rawMessage);
     const errorMessage = rawMessage;
     await setAccountRuntimeHealth(account.id, {
+      expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
       reason: errorMessage,
       source: 'model-discovery',
@@ -1238,8 +1199,7 @@ async function refreshAccountModelAvailability(
   };
 
   // Prefer account-level credential discovery so model availability does not rely on managed tokens.
-  await discoverModelsWithCredential(account.apiToken);
-  await discoverModelsWithCredential(discoveredApiToken);
+  if (canScanApiToken) await discoverModelsWithCredential(candidateApiToken);
   await discoverModelsWithCredential(account.accessToken);
 
   for (const token of enabledTokens) {
@@ -1269,15 +1229,14 @@ async function refreshAccountModelAvailability(
     const latencyMs = Date.now() - startedAt;
     const checkedAt = new Date().toISOString();
 
-    await db.insert(schema.tokenModelAvailability).values(
-      models.map((modelName) => ({
-        tokenId: token.id,
-        modelName,
-        available: true,
-        latencyMs,
-        checkedAt,
-      })),
-    ).run();
+    await withAvailabilityWrite(async (database) => {
+      if (!await lockTokenRevision(database, token)) {
+        throw new AccountUpdateConflictError('令牌归属或版本已变化，丢弃旧模型发现结果');
+      }
+      await database.insert(schema.tokenModelAvailability).values(models.map((modelName) => ({
+        tokenId: token.id, modelName, available: true, latencyMs, checkedAt,
+      }))).run();
+    });
 
     scannedTokenCount++;
     mergeDiscoveredModels(models, latencyMs);
@@ -1288,15 +1247,14 @@ async function refreshAccountModelAvailability(
     // the account scope. The model list is rebuilt from scratch above, so any
     // metadata from a no-longer-available model would otherwise be advertised
     // on the next /v1/models response.
-    if (previousModelContextLengths) {
-      setModelContextLengths(previousModelContextLengths, modelContextScope);
-    } else {
-      setModelContextLengths(new Map(), modelContextScope);
-    }
+    await withAvailabilityWrite(async () => {
+      setModelContextLengths(previousModelContextLengths ?? new Map(), modelContextScope);
+    });
     const firstMessage = failureMessages[0] || '';
     const errorCode = firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);
     await setAccountRuntimeHealth(account.id, {
+      expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
       reason: errorMessage,
       source: 'model-discovery',
@@ -1314,36 +1272,25 @@ async function refreshAccountModelAvailability(
   }
 
   const checkedAt = new Date().toISOString();
-  const newAccountModels = Array.from(accountModels.values()).filter((m) => !manualModelNames.has(m.toLowerCase()));
-  if (newAccountModels.length > 0) {
-    await db.insert(schema.modelAvailability).values(
-      newAccountModels.map((modelName) => ({
-        accountId: account.id,
-        modelName,
-        available: true,
-        latencyMs: modelLatency.get(modelName.toLowerCase()) ?? null,
-        checkedAt,
-      })),
-    ).run();
-  }
-  if (discoveredContextLengths.size > 0) {
+  const discoveredModels = Array.from(accountModels.values());
+  await saveDiscoveredModels(discoveredModels, checkedAt, (modelName) => modelLatency.get(modelName.toLowerCase()) ?? null);
+  await withAvailabilityWrite(async () => {
     setModelContextLengths(discoveredContextLengths, modelContextScope);
-  } else {
-    clearModelContextLengthCache(modelContextScope);
-  }
+  });
 
   await setAccountRuntimeHealth(account.id, {
+    expectedIdentityRevision: account.identityRevision,
     state: 'healthy',
     reason: '模型探测成功',
     source: 'model-discovery',
     checkedAt,
   });
 
-  const modelsPreview = Array.from(accountModels.values()).slice(0, 10);
+  const modelsPreview = discoveredModels.slice(0, 10);
   const standardPostProbeResult = await runPostRefreshProbeIfEnabled({
     account,
     site,
-    discoveredModels: Array.from(accountModels.values()),
+    discoveredModels,
   });
   return buildSuccessfulRefreshResult({
     accountId,
@@ -1489,6 +1436,8 @@ export async function rebuildTokenRoutesFromAvailability(
   };
 
   for (const row of usableTokenRows) {
+    if (!isAccountTokenCurrentIdentity(row.account_tokens, row.accounts)) continue;
+    if (!isAccountTokenModelAllowed(row.account_tokens.modelAllowlist, row.token_model_availability.modelName)) continue;
     addModelCandidate(row.token_model_availability.modelName, row.accounts.id, row.account_tokens.id, row.accounts.siteId);
   }
 
@@ -1527,6 +1476,7 @@ export async function rebuildTokenRoutesFromAvailability(
     if (!route) {
       const inserted = await db.insert(schema.tokenRoutes).values({
         modelPattern: modelName,
+        ...await resolveNewRouteRouting(),
         enabled: true,
       }).run();
       const insertedId = getInsertedRowId(inserted);
@@ -1599,6 +1549,11 @@ export async function rebuildTokenRoutesFromAvailability(
     }
     const modelPattern = (route.modelPattern || '').trim();
     if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || latestModelNames.has(modelPattern)) {
+      continue;
+    }
+    // Explicit aliases and manually configured channels are user configuration,
+    // so a discovery refresh must not remove them when the public name is absent upstream.
+    if (route.modelMapping || channels.some((channel) => channel.routeId === route.id && channel.manualOverride)) {
       continue;
     }
 

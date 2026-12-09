@@ -1,6 +1,6 @@
 import { isNonNullObject, isRecord } from '../shared/values.js';
 import { roundNonNegativeInteger } from '../shared/numbers.js';
-interface ParsedProxyUsage {
+export interface ParsedProxyUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;

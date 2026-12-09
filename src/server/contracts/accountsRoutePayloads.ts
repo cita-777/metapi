@@ -7,11 +7,17 @@ const accountCredentialModeSchema = z.enum(['auto', 'session', 'apikey']);
 const accountCreatePayloadSchema = z.object({
   siteId: z.number().int().positive(),
   username: z.string().optional(),
+  displayName: z.string().trim().max(120).optional(),
+  note: z.string().max(2000).optional(),
+  isPinned: z.boolean().optional(),
+  sortOrder: z.number().int().min(0).optional(),
+  unitCost: z.number().min(0).nullable().optional(),
   accessToken: z.string().optional(),
   accessTokens: z.array(z.string()).optional(),
   apiToken: z.string().optional(),
   platformUserId: z.number().int().positive().optional(),
   checkinEnabled: z.boolean().optional(),
+  status: z.enum(['active', 'disabled']).optional(),
   credentialMode: accountCredentialModeSchema.optional(),
   refreshToken: z.string().optional(),
   tokenExpiresAt: z.union([z.number(), z.string()]).optional(),
@@ -20,7 +26,10 @@ const accountCreatePayloadSchema = z.object({
 }).passthrough();
 
 const accountUpdatePayloadSchema = z.object({
+  expectedIdentityRevision: z.number().int().positive().optional(),
   username: z.string().optional(),
+  displayName: z.string().trim().max(120).optional(),
+  note: z.string().max(2000).optional(),
   accessToken: z.string().optional(),
   apiToken: z.union([z.string(), z.null()]).optional(),
   status: z.string().optional(),
@@ -35,6 +44,7 @@ const accountUpdatePayloadSchema = z.object({
 }).passthrough();
 
 const accountRebindSessionPayloadSchema = z.object({
+  expectedIdentityRevision: z.number().int().positive().optional(),
   accessToken: z.string().optional(),
   platformUserId: z.number().int().positive().optional(),
   refreshToken: z.string().optional(),
@@ -51,6 +61,13 @@ const accountLoginPayloadSchema = z.object({
   siteId: z.number().int().positive(),
   username: z.string(),
   password: z.string(),
+  status: z.enum(['active', 'disabled']).optional(),
+  checkinEnabled: z.boolean().optional(),
+  displayName: z.string().trim().max(120).optional(),
+  note: z.string().max(2000).optional(),
+  isPinned: z.boolean().optional(),
+  sortOrder: z.number().int().min(0).optional(),
+  unitCost: z.number().min(0).nullable().optional(),
   proxyUrl: z.string().nullable().optional(),
 }).passthrough();
 

@@ -10,6 +10,7 @@ import {
 } from 'node:zlib';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { combineRequestSignal, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import {
   Response,
   fetch,
@@ -74,7 +75,7 @@ export async function performFetch(
     : (input.signal ?? init.signal);
   return fetch(requestUrl, {
     ...init,
-    signal: combinedSignal,
+    signal: combineRequestSignal(combinedSignal),
   });
 }
 
@@ -166,9 +167,11 @@ export async function readRuntimeResponseText(
   response: RuntimeResponse,
   options: { strict?: boolean } = {},
 ): Promise<string> {
+  throwIfRequestTerminated();
   const contentEncoding = response.headers.get('content-encoding');
   if (!hasZstdContentEncoding(contentEncoding)) {
     return response.text().catch((error) => {
+      throwIfRequestTerminated();
       if (options.strict) throw error;
       return '';
     });

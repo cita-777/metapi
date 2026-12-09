@@ -127,6 +127,23 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     return { result, log, updated };
   }
 
+  it('签到在身份变更期间完成时保留原事实，不把旧结果写入新连接', async () => {
+    const { db, schema } = database;
+    const oldSite = await db.insert(schema.sites).values({ name: 'old identity', url: baseUrl, platform: 'sub2api', checkinPreset: presetId }).returning().get();
+    const newSite = await db.insert(schema.sites).values({ name: 'new identity', url: 'https://new.example.test', platform: 'sub2api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: oldSite.id, username: 'old-user', accessToken: 'fixture-session', balance: 10, extraConfig: '{"credentialMode":"session"}' }).returning().get();
+    claimReply = (response) => {
+      void db.update(schema.accounts).set({ siteId: newSite.id, username: 'new-user', identityRevision: 2, accessToken: 'new-session', balance: 77, lastCheckinAt: null, extraConfig: '{"credentialMode":"session","note":"new identity"}' })
+        .where(eq(schema.accounts.id, account.id)).run().then(() => json(response, { reward_amount: 5.75, balance_after: 15.75, already_checked_in: false }));
+    };
+    await checkinAccount(account.id);
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(current).toMatchObject({ siteId: newSite.id, identityRevision: 2, balance: 77, lastCheckinAt: null, accessToken: 'new-session' });
+    expect(JSON.parse(current.extraConfig!)).toEqual({ credentialMode: 'session', note: 'new identity' });
+    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
+    expect(JSON.parse(log.identitySnapshot!)).toMatchObject({ siteId: oldSite.id, siteName: 'old identity', accountIdentityRevision: 1, accountName: 'old-user' });
+  });
+
   it('reads status on the configured prefix before sending one claim, and logs only the declared reward', async () => {
     statusReply = (response) => json(response, { ...baseStatus, user: { email: 'fixture@example.invalid' } });
     const { result, log, updated } = await runCheckin();

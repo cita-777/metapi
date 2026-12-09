@@ -47,6 +47,15 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     await db.delete(schema.sites).run();
   });
 
+  it.each(['PUT', 'POST'] as const)('rejects an old editor revision before a %s credential update', async (method) => {
+    const site = await db.insert(schema.sites).values({ name: 'revision', url: 'https://revision.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'current', identityRevision: 2 }).returning().get();
+    const response = await app.inject({ method, url: `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : '?view=management'}`, payload: { accessToken: 'late', expectedIdentityRevision: 1 } });
+    expect(response.statusCode).toBe(409);
+    expect(verifyTokenMock).not.toHaveBeenCalled();
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).accessToken).toBe('current');
+  });
+
   it('rejects rebinding when token is not verified as session', async () => {
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
 
@@ -168,7 +177,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
     const body = response.json() as { success?: boolean; apiTokenFound?: boolean };
     expect(body.success).toBe(true);
     expect(body.apiTokenFound).toBe(true);
@@ -180,6 +189,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(latest?.status).toBe('active');
     expect(convergeAccountMutationMock).toHaveBeenCalledWith({
       accountId: account.id,
+      expectedIdentityRevision: account.identityRevision + 1,
       preferredApiToken: 'sk-rebound-token',
       defaultTokenSource: 'sync',
       refreshBalance: true,
@@ -197,7 +207,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       extraConfig: JSON.stringify({ platformUserId: 123 }),
     }).returning().get();
     const response = await app.inject({ method: 'POST', url: `/api/accounts/${account.id}/rebind-session`, payload: { accessToken: 'new' } });
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(JSON.parse(stored.extraConfig).platformUserId).toBe(5566);
   });
@@ -237,7 +247,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {
@@ -282,7 +292,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {
@@ -322,7 +332,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {
