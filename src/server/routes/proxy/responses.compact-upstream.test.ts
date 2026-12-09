@@ -1,9 +1,10 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
 import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
@@ -26,14 +27,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
 }));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -79,6 +72,7 @@ vi.mock('../../db/index.js', () => ({
     select: () => ({
       from: () => ({
         where: () => ({
+          get: async () => undefined,
           orderBy: () => ({
             all: async () => [],
           }),
@@ -99,6 +93,7 @@ vi.mock('../../db/index.js', () => ({
   hasProxyLogStreamTimingColumns: async () => false,
   schema: {
     proxyLogs: {},
+    accounts: { id: {} },
     siteApiEndpoints: {
       id: {},
       siteId: {},
@@ -109,7 +104,6 @@ vi.mock('../../db/index.js', () => ({
 
 describe('responses proxy compact upstream routing', () => {
   let app: FastifyInstance;
-  const originalResponsesCompactFallbackToResponsesEnabled = config.responsesCompactFallbackToResponsesEnabled;
 
   beforeAll(async () => {
     const { responsesProxyRoute } = await import('./responses.js');
@@ -119,7 +113,7 @@ describe('responses proxy compact upstream routing', () => {
 
   beforeEach(() => {
     resetUpstreamEndpointRuntimeState();
-    config.responsesCompactFallbackToResponsesEnabled = false;
+    withConfig({ responsesCompactFallbackToResponsesEnabled: false });
     fetchMock.mockReset();
     selectChannelMock.mockReset();
     selectNextChannelMock.mockReset();
@@ -147,7 +141,6 @@ describe('responses proxy compact upstream routing', () => {
   });
 
   afterAll(async () => {
-    config.responsesCompactFallbackToResponsesEnabled = originalResponsesCompactFallbackToResponsesEnabled;
     if (app) {
       await app.close();
     }

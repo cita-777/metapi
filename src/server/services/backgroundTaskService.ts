@@ -1,3 +1,6 @@
+import assert from 'node:assert/strict';
+import { nowIso } from '../shared/dateTime.js';
+import { summarizeTaskError } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import { sendNotification } from './notifyService.js';
@@ -52,33 +55,14 @@ const taskLogSeq = new Map<string, number>();
 const taskLogSubscribers = new Map<string, Set<(entry: BackgroundTaskLogEntry) => void>>();
 let cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-function nowIso() {
-  return new Date().toISOString();
-}
-
-function summarizeError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === 'string' && error.trim()) return error.trim();
-  if (error && typeof error === 'object') {
-    try {
-      return JSON.stringify(error);
-    } catch {
-      return 'unknown error';
-    }
-  }
-  return 'unknown error';
-}
-
 function resolveTaskMessage(template: TaskMessageTemplate | undefined, task: BackgroundTask, fallback: string): string {
-  if (typeof template === 'function') {
-    try {
-      const value = template(task);
-      if (typeof value === 'string' && value.trim()) return value.trim();
-    } catch {}
+  if (typeof template !== 'function') return template?.trim() || fallback;
+  try {
+    return template(task).trim() || fallback;
+  } catch (error) {
+    console.warn(`[BackgroundTask] 任务 ${task.id} 的消息模板执行失败`, error);
     return fallback;
   }
-  if (typeof template === 'string' && template.trim()) return template.trim();
-  return fallback;
 }
 
 function setTaskStatus(task: BackgroundTask, patch: Partial<BackgroundTask>) {
@@ -99,7 +83,7 @@ function cleanupTaskInternals(taskId: string) {
 
 export function appendBackgroundTaskLog(taskId: string, message: string): BackgroundTaskLogEntry | null {
   const task = tasks.get(taskId);
-  const normalizedMessage = String(message || '').trim();
+  const normalizedMessage = message.trim();
   if (!task || !normalizedMessage) return null;
 
   const nextSeq = (taskLogSeq.get(taskId) || 0) + 1;
@@ -163,14 +147,12 @@ async function appendTaskEvent(level: 'info' | 'warning' | 'error', title: strin
       relatedType: 'task',
       createdAt: nowIso(),
     }).run();
-  } catch {}
-  void taskId;
+  } catch (error) {
+    console.warn(`[BackgroundTask] 任务 ${taskId} 的事件写入失败`, error instanceof Error ? error.name : typeof error);
+  }
 }
 
-async function runTask(taskId: string, options: BackgroundTaskStartOptions, runner: () => Promise<unknown>) {
-  const initialTask = tasks.get(taskId);
-  if (!initialTask) return;
-
+async function runTask(initialTask: BackgroundTask, options: BackgroundTaskStartOptions, runner: () => Promise<unknown>) {
   let task = setTaskStatus(initialTask, {
     status: 'running',
     startedAt: nowIso(),
@@ -195,7 +177,7 @@ async function runTask(taskId: string, options: BackgroundTaskStartOptions, runn
       await sendNotification(eventTitle, eventMessage, 'info');
     }
   } catch (error) {
-    const errorText = summarizeError(error);
+    const errorText = summarizeTaskError(error);
     task = setTaskStatus(task, {
       status: 'failed',
       finishedAt: nowIso(),
@@ -234,7 +216,7 @@ function cleanupExpiredTasks() {
 function ensureCleanupTimer() {
   if (cleanupTimer) return;
   cleanupTimer = setInterval(cleanupExpiredTasks, TASK_CLEANUP_INTERVAL_MS);
-  cleanupTimer.unref?.();
+  cleanupTimer.unref();
 }
 
 export function startBackgroundTask(
@@ -244,14 +226,8 @@ export function startBackgroundTask(
   ensureCleanupTimer();
   const dedupeKey = options.dedupeKey?.trim() || '';
   if (dedupeKey) {
-    const existingTaskId = dedupeTaskIds.get(dedupeKey);
-    if (existingTaskId) {
-      const existing = tasks.get(existingTaskId);
-      if (existing && (existing.status === 'pending' || existing.status === 'running')) {
-        return { task: existing, reused: true };
-      }
-      dedupeTaskIds.delete(dedupeKey);
-    }
+    const existing = getRunningTaskByDedupeKey(dedupeKey);
+    if (existing) return { task: existing, reused: true };
   }
 
   const createdAt = nowIso();
@@ -277,7 +253,7 @@ export function startBackgroundTask(
   if (dedupeKey) dedupeTaskIds.set(dedupeKey, task.id);
 
   appendTaskEvent('info', `${task.title}已开始`, `${task.title} 已开始执行`, task.id);
-  void runTask(task.id, options, runner);
+  void runTask(task, options, runner);
   return { task, reused: false };
 }
 
@@ -297,13 +273,13 @@ export function getRunningTaskByDedupeKey(key: string): BackgroundTask | null {
   const taskId = dedupeTaskIds.get(key.trim());
   if (!taskId) return null;
   const task = tasks.get(taskId);
-  if (!task) return null;
+  assert(task);
   if (task.status !== 'pending' && task.status !== 'running') return null;
   return task;
 }
 
 export async function waitForBackgroundTaskCompletion(taskId: string, pollIntervalMs = 25): Promise<BackgroundTask | null> {
-  const safePollIntervalMs = Math.max(5, Math.trunc(pollIntervalMs || 0));
+  const safePollIntervalMs = Math.max(5, Math.trunc(pollIntervalMs));
   while (true) {
     const task = getBackgroundTask(taskId);
     if (!task) return null;
@@ -312,7 +288,7 @@ export async function waitForBackgroundTaskCompletion(taskId: string, pollInterv
     }
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, safePollIntervalMs);
-      timer.unref?.();
+      timer.unref();
     });
   }
 }
@@ -320,12 +296,12 @@ export async function waitForBackgroundTaskCompletion(taskId: string, pollInterv
 export function summarizeCheckinResults(results: Array<{ result?: any }>): { total: number; success: number; skipped: number; failed: number } {
   const summary = { total: results.length, success: 0, skipped: 0, failed: 0 };
   for (const item of results) {
-    const status = item?.result?.status;
-    if (status === 'skipped' || item?.result?.skipped) {
+    const status = item.result?.status;
+    if (status === 'skipped' || item.result?.skipped) {
       summary.skipped += 1;
       continue;
     }
-    if (item?.result?.success) {
+    if (item.result?.success) {
       summary.success += 1;
       continue;
     }

@@ -1,3 +1,4 @@
+import { maskSecret } from '../../shared/values.js';
 import { FastifyInstance } from 'fastify';
 import cron from 'node-cron';
 import { fetch } from 'undici';
@@ -107,17 +108,6 @@ interface RuntimeSettingsBody {
   globalAllowedModels?: string[];
 }
 
-interface DatabaseMigrationBody {
-  dialect?: unknown;
-  connectionString?: unknown;
-  overwrite?: unknown;
-  ssl?: unknown;
-}
-
-interface SystemProxyTestBody {
-  proxyUrl?: unknown;
-}
-
 interface BackupWebdavConfigBody {
   enabled?: unknown;
   fileUrl?: unknown;
@@ -144,12 +134,6 @@ const SYSTEM_PROXY_TEST_TIMEOUT_MS = 15_000;
 
 function isValidProxyToken(value: string): boolean {
   return value.startsWith(PROXY_TOKEN_PREFIX) && value.length >= 6;
-}
-
-function maskSecret(value: string): string {
-  if (!value) return '';
-  if (value.length <= 8) return '****';
-  return `${value.slice(0, 4)}****${value.slice(-4)}`;
 }
 
 

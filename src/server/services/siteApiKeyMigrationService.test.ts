@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -11,17 +9,10 @@ describe('siteApiKeyMigrationService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let migrateSiteApiKeysToAccounts: MigrationModule['migrateSiteApiKeysToAccounts'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-api-key-migration-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const migrationModule = await import('./siteApiKeyMigrationService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     migrateSiteApiKeysToAccounts = migrationModule.migrateSiteApiKeysToAccounts;
   });
 
@@ -30,10 +21,6 @@ describe('siteApiKeyMigrationService', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    delete process.env.DATA_DIR;
   });
 
   it('migrates site apiKey into an apikey connection, clears the site field, and removes a mirrored token row', async () => {

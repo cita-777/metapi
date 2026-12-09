@@ -14,18 +14,13 @@ Open the repository's [Settings → Secrets and variables → Actions](https://g
 
 The key is passed to API requests only through the runtime environment; it is never written to code, translation output, PRs, or logs. The endpoint and model use repository variables so they can be adjusted independently. When configuration is incomplete, the workflow explicitly skips translation and states the missing configuration in the run summary.
 
-## Testing and First Translation {#测试与首次翻译}
+## Triggering translations {#触发翻译}
 
-To run before a PR is merged, a maintainer adds the `translate-docs` label to a PR from the same repository. The workflow uses that PR's branch for translation, creates the `chore/docs-translations-pr-<编号>` branch, and opens a translation PR against the original PR branch. Removing and re-adding the label reruns it; PRs from external forks do not use the repository translation key.
+- **Updates to the main branch**: When Chinese docs or website copy land on `main`, the workflow uses content hashes to translate changed files.
+- **Pre-merge review**: Add the `translate-docs` label to a pull request from the same repository. The translation PR targets that PR’s branch. External forks cannot access the translation key.
+- **Manual runs**: Select `main` under **Actions → Translate Documentation → Run workflow**. Use `changed` for changed content, `missing` for missing translations, or `probe_only` to test the API.
 
-After the workflow is merged into the default branch, go to **Actions → Translate Documentation → Run workflow** and select `main`. Use the PR label for other branches to avoid overwriting the main branch's translation branch:
-
-1. First check `probe_only` to test JSON translation of two short strings without modifying files.
-2. After the test succeeds, uncheck it and select `missing` to fill in documents that do not yet have an English version.
-3. After that, when Chinese documentation or website copy is merged into `main`, `changed` mode processes changes by content hash.
-4. After the generated content passes structural validation and the website build, the bot creates or updates a translation PR on the `chore/docs-translations` branch; review it before merging.
-
-GitHub must allow Actions to create PRs; the corresponding setting is at **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests**. The process only creates PRs and does not merge automatically.
+Allow Actions to create pull requests in the repository settings. Once validation and the build pass, the workflow opens a PR for maintainers to review and merge.
 
 `all` rechecks all source documentation but still preserves manually edited translations. Documents are translated in batches by paragraph, with at most two segments requested concurrently; code blocks, inline code (including Chinese examples), HTML blocks, and frontmatter use placeholder markers to preserve the original text, and failed segments are retried at most once. Inline code and links in the same paragraph may be reordered to follow English word order, but their content and count must remain the same. Headings, list steps, paragraphs, and table structure must be preserved; new HTML attributes or HTML in callout titles are rejected; translatable body text must not contain leftover Chinese; protected code, HTML blocks, and frontmatter retain the original text and may contain Chinese. If the model returns truncated or incomplete output or changes this content, the script fails and the workflow does not publish the generated PR.
 
@@ -35,11 +30,11 @@ English source files retain the original links; during the build, the target lan
 
 ## Merging and Publishing {#合并与发布}
 
-If a translation PR targets the website feature branch, merge the translation PR into that branch first, then merge the website feature branch into `main`. If the website feature branch has already been merged into `main`, open a follow-up PR targeting `main` to bring the translations and their hash manifest into the main branch; merging translations only into the old feature branch does not update the live website.
-
-Before publishing, check that `docs/en/` is in sync with the current Chinese source documents, complete structural validation and `npm run docs:build`, then confirm that the Docs Pages workflow on `main` has deployed successfully. The GitHub Pages website and the Metapi admin app on `cita1` are published separately: deploying the website does not update the admin app, and upgrading the admin app does not publish the website documentation.
+Before publishing, check `docs/en/` against the Chinese sources, validate the structure, run `npm run docs:build`, and confirm that the Docs Pages workflow on `main` deployed successfully. The GitHub Pages site and the Metapi admin app deploy independently.
 
 ## Local Maintenance {#本地维护}
+
+When editing Chinese sources during local preview, rerun `npm run docs:prepare` to refresh the Chinese pages.
 
 The local command reads environment variables with the same names. Do not save keys in repository files or shell history.
 
@@ -62,6 +57,6 @@ npm run docs:translate -- --record-existing --file docs/.vitepress/theme/locales
 
 The website copy is in `docs/.vitepress/theme/locales/zh-CN.json` and `en.json`, and the keys must match; UI error messages and accessibility labels are also provided by the language resources. JSON translation commits only changed keys. `translation-state.json` stores hashes of the source and translated text and preserves manual edits by default when detected; use `--force` when replacement is explicitly required.
 
-After Chinese headings change, run `node scripts/brand/generate-heading-fonts.mjs` to update the local font subset. The script reads heading characters from the language resources and does not parse or strip HTML. Verify desktop and mobile layouts, search, language switching, and documentation links in both languages before committing.
+After changing Chinese homepage or architecture diagram headings, run `node scripts/brand/generate-heading-fonts.mjs` to update the local font subset. Before submitting, check desktop and mobile layouts, search, language switching, and documentation links in both languages.
 
 For the automation approach, see [All API Hub's translation workflow](https://github.com/qixing-jk/all-api-hub/blob/main/.github/workflows/translate-docs.yml); the implementation keeps Metapi's own VitePress and Node.js toolchain.

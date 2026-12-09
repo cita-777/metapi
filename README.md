@@ -35,8 +35,8 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 --><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
 </a><!--
---><img alt="Node.js" src="https://img.shields.io/badge/Node.js-22.15%2B-339933?logo=node.js&style=flat"><!--
---><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&style=flat">
+--><img alt="Node.js" src="https://img.shields.io/badge/Node.js-25.0.0%2B-339933?logo=node.js&style=flat"><!--
+--><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
 </p>
 
 <p align="center">
@@ -421,121 +421,18 @@ After starting, visit `http://localhost:4000` and log in with your `AUTH_TOKEN`!
 > [!TIP]
 > The initial admin token is the `AUTH_TOKEN` configured at startup.
 > If running outside Compose without explicitly setting `AUTH_TOKEN`, the default is `change-me-admin-token` (for local debugging only).
-> The desktop installer falls into this category on first launch too: if you do not inject `AUTH_TOKEN`, the default admin token is also `change-me-admin-token`.
 > If you change the admin token in the Settings panel, use the new token for subsequent logins.
 
-For Docker Compose, desktop installers, reverse proxy, upgrades, and database options, see [Deployment Guide](docs/en/deployment.md).
+For installation and upgrades, see the [Deployment Guide](https://metapi.cita777.me/deployment).
 
 ---
 
 ## Documentation
 
-> Docs site (VitePress) local preview:
->
-> ```bash
-> npm run docs:dev
-> ```
->
-> Docs site build:
->
-> ```bash
-> npm run docs:build
-> ```
->
-> GitHub Actions publishing: changes to website files on `main` trigger `.github/workflows/docs-pages.yml` and deploys to GitHub Pages.
-> First-time setup in repository settings:
-> `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`
-
-| Category | Link | Description |
-| --- | --- | --- |
-| Docs Home | [docs/index.md](docs/index.md) | Publishable docs portal with nav/sidebar/search |
-| Docs Maintenance | [docs/en/README.md](docs/en/README.md) | Maintenance and contributor-oriented docs entry |
-| Quick Start | [docs/en/getting-started.md](docs/en/getting-started.md) | Get running in 10 minutes |
-| Deployment | [docs/en/deployment.md](docs/en/deployment.md) | Docker Compose, reverse proxy, upgrades |
-| Configuration | [docs/en/configuration.md](docs/en/configuration.md) | All environment variables and routing params |
-| Client Integration | [docs/en/client-integration.md](docs/en/client-integration.md) | Open WebUI / Cherry Studio / Cursor, etc. |
-| Operations | [docs/en/operations.md](docs/en/operations.md) | Backup, logging, health checks |
-| FAQ | [docs/en/faq.md](docs/en/faq.md) | Common errors and fixes |
-| FAQ/Tutorial Contribution | [docs/en/community/faq-tutorial-guidelines.md](docs/en/community/faq-tutorial-guidelines.md) | Templates and workflow for community knowledge |
-
----
-
-## Environment Variables
-
-### Basic Configuration
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `AUTH_TOKEN` | Admin panel login token (**must change**) | `change-me-admin-token` |
-| `PROXY_TOKEN` | Proxy API Bearer Token (**must change**) | `change-me-proxy-sk-token` |
-| `PORT` | Service listening port | `4000` |
-| `DATA_DIR` | Data directory for local runtime data | `./data` |
-| `UPDATE_CENTER_RUNTIME_DIR` | Runtime directory for in-app upgrades | `./runtime` |
-| `UPDATE_CENTER_RUNTIME_PERSISTENT` | Mark the runtime volume persistent and enable upgrade capability | `false` |
-| `TZ` | Timezone | `Asia/Shanghai` |
-| `ACCOUNT_CREDENTIAL_SECRET` | Account credential encryption key | Defaults to `AUTH_TOKEN` |
-
-### Scheduled Tasks
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `CHECKIN_CRON` | Auto check-in cron expression | `0 8 * * *` |
-| `BALANCE_REFRESH_CRON` | Balance refresh cron expression | `0 * * * *` |
-
-<details>
-<summary><strong>Smart Routing, Notification & Security Configuration</strong></summary>
-
-See [docs/en/configuration.md](docs/en/configuration.md) for full details on smart routing parameters, notification channels (Webhook / Bark / ServerChan / Telegram / SMTP), and security settings (IP allowlist).
-
-</details>
-
-Full configuration reference: [docs/en/configuration.md](docs/en/configuration.md)
-
----
-
-## Proxy API Endpoints
-
-Metapi exposes standard OpenAI / Claude compatible endpoints:
-
-| Endpoint | Method | Description |
-| --- | --- | --- |
-| `/v1/responses` | POST | OpenAI Responses |
-| `/v1/chat/completions` | POST | OpenAI Chat Completions |
-| `/v1/messages` | POST | Claude Messages |
-| `/v1/completions` | POST | OpenAI Completions (Legacy) |
-| `/v1/embeddings` | POST | Embeddings |
-| `/v1/images/generations` | POST | Image Generation |
-| `/v1/files` | POST / GET | OpenAI Files upload and list |
-| `/v1/files/:fileId` | GET / DELETE | OpenAI Files retrieve metadata and delete |
-| `/v1/files/:fileId/content` | GET | OpenAI Files raw content |
-| `/v1/models` | GET | List all available models |
-
-Include `Authorization: Bearer <PROXY_TOKEN>` in request headers.
-
-The global `PROXY_TOKEN` works by default.
-From `System Settings -> Downstream API Key Strategy` you can create multiple project-level downstream keys with individual configuration:
-
-- Expiration time (expiresAt)
-- Cost and request limits (MaxCost / MaxRequests)
-- Model allowlist (SupportedModels, supports exact/glob/re:regex)
-- Route allowlist (AllowedRouteIds)
-- Site weight multipliers (SiteWeightMultipliers, control per-project upstream preference ratios)
-
----
-
-## Client Integration
-
-Compatible with all OpenAI API-compatible clients:
-
-| Setting | Value |
-| --- | --- |
-| **Base URL** | `https://your-domain.com` (clients usually append `/v1` automatically) |
-| **API Key** | Your configured `PROXY_TOKEN` |
-| **Model List** | Auto-fetched from `GET /v1/models` |
-
-Standard OpenAI `/v1/files` workflows are also supported for clients that use the official file API.
-
-For detailed per-client setup, examples, and troubleshooting, see [docs/en/client-integration.md](docs/en/client-integration.md).
+- [Docs home](https://metapi.cita777.me/) · [Quick start](https://metapi.cita777.me/getting-started) · [FAQ](https://metapi.cita777.me/faq)
+- [Environment variables and settings](https://metapi.cita777.me/configuration) · [Console → Downstream Keys](https://metapi.cita777.me/configuration#_3-管理后台「下游密钥」)
+- [Proxy endpoints and client setup](https://metapi.cita777.me/client-integration) · [Operations](https://metapi.cita777.me/operations)
+- [Building and maintaining the docs](https://metapi.cita777.me/README)
 
 ---
 
@@ -557,26 +454,7 @@ For detailed per-client setup, examples, and troubleshooting, see [docs/en/clien
 
 ## Local Development
 
-```bash
-# Install dependencies
-npm install
-
-# Run database migrations
-npm run db:migrate
-
-# Start dev environment (frontend + backend hot reload)
-npm run dev
-```
-
-```bash
-npm run build          # Build frontend + backend
-npm run build:web      # Build frontend only (Vite)
-npm run build:server   # Build backend only (TypeScript)
-npm run dist:desktop:mac:intel # Build mac Intel (x64) desktop installer
-npm test               # Run all tests
-npm run test:watch     # Watch mode
-npm run db:generate    # Generate Drizzle migration files
-```
+[Set up the development environment and run builds and tests](CONTRIBUTING.md).
 
 ---
 
@@ -613,7 +491,7 @@ Metapi is fully self-hosted. All data (accounts, tokens, routes, logs) stays in 
 All forms of contribution are welcome!
 
 - Report bugs — [Submit an Issue](https://github.com/cita-777/metapi/issues)
-- Feature suggestions — [Start a Discussion](https://github.com/cita-777/metapi/issues)
+- Feature suggestions — [Start a Discussion](https://github.com/cita-777/metapi/discussions)
 - Code contributions — [Submit a Pull Request](https://github.com/cita-777/metapi/pulls)
 - Contributing guide — [CONTRIBUTING.md](CONTRIBUTING.md)
 - Code of conduct — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

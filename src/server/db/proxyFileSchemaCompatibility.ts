@@ -1,3 +1,4 @@
+import { normalizeSchemaErrorMessage } from './schemaSql.js';
 export type ProxyFileSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface ProxyFileSchemaInspector {
@@ -166,13 +167,6 @@ export const PROXY_FILE_INDEX_COMPATIBILITY_SPECS: ProxyFileIndexCompatibilitySp
     },
   },
 ];
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
 
 function isDuplicateSchemaError(error: unknown): boolean {
   const lowered = normalizeSchemaErrorMessage(error).toLowerCase();

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, type DownstreamApiKeyTrendResponse } from '../../api.js';
 import { useToast } from '../../components/Toast.js';
@@ -86,8 +86,8 @@ export default function DownstreamKeyDrawer({
     api.getDownstreamApiKeyTrend(item.id, trendParams)
       .then((res: DownstreamApiKeyTrendResponse) => {
         if (cancelled) return;
-        setBuckets(Array.isArray(res.buckets) ? res.buckets : []);
-        const nextBucketSeconds = Number(res.bucketSeconds);
+        setBuckets(res.buckets);
+        const nextBucketSeconds = res.bucketSeconds;
         setTrendBucketSeconds(Number.isFinite(nextBucketSeconds) && nextBucketSeconds > 0 ? nextBucketSeconds : fallbackBucketSeconds);
       })
       .catch((err: any) => {
@@ -179,7 +179,7 @@ export default function DownstreamKeyDrawer({
                 </div>
                 <div>
                   <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>累计成本</div>
-                  <div style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{formatMoney(Number(item?.usedCost || 0))}</div>
+                  <div style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{formatMoney(item?.usedCost || 0)}</div>
                 </div>
                 <div>
                   <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>到期时间</div>
@@ -216,7 +216,7 @@ export default function DownstreamKeyDrawer({
               </div>
               <div>
                 <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>成本</div>
-                <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatMoney(Number(currentRangeUsage?.totalCost || 0))}</div>
+                <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatMoney(currentRangeUsage?.totalCost || 0)}</div>
               </div>
             </div>
           </div>

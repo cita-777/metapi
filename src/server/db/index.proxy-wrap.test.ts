@@ -1,6 +1,4 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { openTestDb } from '../test-fixtures/tempDb.js';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('./index.js');
@@ -9,8 +7,7 @@ describe('db proxy query wrapper', () => {
   let testUtils: DbModule['__dbProxyTestUtils'];
 
   beforeAll(async () => {
-    process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'metapi-db-proxy-wrap-'));
-    const dbModule = await import('./index.js');
+    const dbModule = await openTestDb();
     testUtils = dbModule.__dbProxyTestUtils;
   });
 

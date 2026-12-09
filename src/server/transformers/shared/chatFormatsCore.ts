@@ -1,3 +1,9 @@
+import assert from 'node:assert/strict';
+import type { ProtocolParseResult } from '../contracts.js';
+import { extractTextAndReasoning, joinNonEmpty } from './messageText.js';
+import { asTrimmedString, isNonEmptyString, isNonNullObject, parseJsonOrValue } from '../../shared/values.js';
+import { asFiniteNumber } from '../../shared/numbers.js';
+import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
 import {
   decodeAnthropicReasoningSignature,
 } from './reasoningTransport.js';
@@ -84,30 +90,10 @@ export type ParsedDownstreamChatRequest = {
   claudeOriginalBody?: Record<string, unknown>;
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function pickFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 function ensureIntegerTimestamp(value: unknown, fallback: number): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.trunc(n);
-}
-
-function joinNonEmpty(parts: string[]): string {
-  return parts.map((item) => item.trim()).filter((item) => item.length > 0).join('\n\n');
 }
 
 function joinIndexedResponsesText(partsByIndex: Record<number, string>): string {
@@ -116,7 +102,7 @@ function joinIndexedResponsesText(partsByIndex: Record<number, string>): string 
       index: Number(rawIndex),
       text,
     }))
-    .filter((entry) => Number.isFinite(entry.index) && entry.index >= 0 && typeof entry.text === 'string' && entry.text.length > 0)
+    .filter((entry) => entry.index >= 0 && entry.text.length > 0)
     .sort((left, right) => left.index - right.index)
     .map((entry) => entry.text);
 
@@ -124,88 +110,7 @@ function joinIndexedResponsesText(partsByIndex: Record<number, string>): string 
     return indexedParts.join('\n\n');
   }
 
-  const snapshot = partsByIndex[-1];
-  return typeof snapshot === 'string' ? snapshot : '';
-}
-
-function textFromPart(part: unknown): string {
-  if (typeof part === 'string') return part;
-  if (!isRecord(part)) return '';
-
-  if (typeof part.text === 'string') return part.text;
-  if (typeof part.content === 'string') return part.content;
-  if (typeof part.output_text === 'string') return part.output_text;
-  if (typeof part.completion === 'string') return part.completion;
-  if (typeof part.partial_json === 'string') return part.partial_json;
-
-  if (Array.isArray(part.content)) {
-    return part.content.map((item) => textFromPart(item)).join('');
-  }
-
-  if (isRecord(part.delta)) {
-    const fromDelta = textFromPart(part.delta);
-    if (fromDelta) return fromDelta;
-  }
-
-  return '';
-}
-
-function extractTextAndReasoning(value: unknown): { content: string; reasoning: string } {
-  if (typeof value === 'string') return extractInlineThinkTags(value);
-  if (Array.isArray(value)) {
-    const contentParts: string[] = [];
-    const reasoningParts: string[] = [];
-    for (const item of value) {
-      if (typeof item === 'string') {
-        const parsedString = extractInlineThinkTags(item);
-        if (parsedString.content) contentParts.push(parsedString.content);
-        if (parsedString.reasoning) reasoningParts.push(parsedString.reasoning);
-        continue;
-      }
-      if (!isRecord(item)) continue;
-      const type = typeof item.type === 'string' ? item.type : '';
-
-      if (type === 'thinking' && typeof item.thinking === 'string') {
-        reasoningParts.push(item.thinking);
-        continue;
-      }
-      if (type === 'thinking_delta' && typeof item.text === 'string') {
-        reasoningParts.push(item.text);
-        continue;
-      }
-      if (typeof item.thought === 'boolean' && item.thought && typeof item.text === 'string') {
-        reasoningParts.push(item.text);
-        continue;
-      }
-
-      const parsedText = extractInlineThinkTags(textFromPart(item));
-      if (parsedText.content) contentParts.push(parsedText.content);
-      if (parsedText.reasoning) reasoningParts.push(parsedText.reasoning);
-    }
-
-    return {
-      content: contentParts.join(''),
-      reasoning: reasoningParts.join(''),
-    };
-  }
-
-  if (!isRecord(value)) return { content: '', reasoning: '' };
-
-  if (Array.isArray(value.parts)) {
-    return extractTextAndReasoning(value.parts);
-  }
-
-  const directReasoning = joinNonEmpty([
-    typeof value.reasoning_content === 'string' ? value.reasoning_content : '',
-    typeof value.reasoning === 'string' ? value.reasoning : '',
-    typeof value.thinking === 'string' ? value.thinking : '',
-  ]);
-  const parsedText = extractInlineThinkTags(textFromPart(value));
-
-  return {
-    content: parsedText.content,
-    reasoning: joinNonEmpty([directReasoning, parsedText.reasoning]),
-  };
+  return partsByIndex[-1] ?? '';
 }
 
 function extractStreamingTextAndReasoning(
@@ -299,20 +204,6 @@ export function createClaudeDownstreamContext(): ClaudeDownstreamContext {
   };
 }
 
-function buildClaudeMessageId(sourceId: string): string {
-  if (sourceId.startsWith('msg_')) return sourceId;
-  const sanitized = sourceId.replace(/[^A-Za-z0-9_-]/g, '_');
-  return `msg_${sanitized || Date.now()}`;
-}
-
-function serializeSse(event: string, data: unknown): string {
-  const payload = typeof data === 'string' ? data : JSON.stringify(data);
-  if (event) {
-    return `event: ${event}\ndata: ${payload}\n\n`;
-  }
-  return `data: ${payload}\n\n`;
-}
-
 function extractAssistantContent(choice: any): string {
   const messageContent = choice?.message?.content;
   const parsedMessage = extractTextAndReasoning(messageContent).content;
@@ -366,90 +257,6 @@ function parseClaudeMessageContent(content: unknown): string {
   return extractTextAndReasoning(content).content;
 }
 
-function buildOpenAiImageUrlBlock(url: string): Record<string, unknown> {
-  return {
-    type: 'image_url',
-    image_url: { url },
-  };
-}
-
-function buildOpenAiFileBlock(input: {
-  fileData?: string;
-  fileUrl?: string;
-  filename?: string;
-  mimeType?: string;
-}): Record<string, unknown> | null {
-  const fileData = typeof input.fileData === 'string' ? input.fileData.trim() : '';
-  const fileUrl = typeof input.fileUrl === 'string' ? input.fileUrl.trim() : '';
-  const filename = typeof input.filename === 'string' ? input.filename.trim() : '';
-  const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim() : '';
-  if (!fileData && !fileUrl) return null;
-
-  const file: Record<string, unknown> = {};
-  if (fileData) file.file_data = fileData;
-  if (fileUrl && !fileData) file.file_url = fileUrl;
-  if (filename) file.filename = filename;
-  if (mimeType) file.mime_type = mimeType;
-  return {
-    type: 'file',
-    file,
-  };
-}
-
-function convertClaudeContentBlockToOpenAi(block: Record<string, unknown>): Record<string, unknown> | null {
-  const blockType = typeof block.type === 'string' ? block.type : '';
-
-  if (blockType === 'text') {
-    const text = parseClaudeMessageContent(block);
-    return text ? { type: 'text', text } : null;
-  }
-
-  if (blockType === 'image') {
-    const source = isRecord(block.source) ? block.source : null;
-    const sourceType = typeof source?.type === 'string' ? source.type : '';
-    if (sourceType === 'url' && typeof source?.url === 'string' && source.url.trim()) {
-      return buildOpenAiImageUrlBlock(source.url.trim());
-    }
-    if (
-      sourceType === 'base64'
-      && typeof source?.media_type === 'string'
-      && source.media_type.trim()
-      && typeof source?.data === 'string'
-      && source.data.trim()
-    ) {
-      return buildOpenAiImageUrlBlock(`data:${source.media_type.trim()};base64,${source.data.trim()}`);
-    }
-    return null;
-  }
-
-  if (blockType === 'document') {
-    const source = isRecord(block.source) ? block.source : null;
-    const sourceType = typeof source?.type === 'string' ? source.type : '';
-    return buildOpenAiFileBlock({
-      fileData: sourceType === 'base64' && typeof source?.data === 'string' ? source.data : undefined,
-      fileUrl: sourceType === 'url' && typeof source?.url === 'string' ? source.url : undefined,
-      filename: typeof block.title === 'string' ? block.title : undefined,
-      mimeType: typeof source?.media_type === 'string' ? source.media_type : undefined,
-    });
-  }
-
-  const text = parseClaudeMessageContent(block);
-  return text ? { type: 'text', text } : null;
-}
-
-function buildOpenAiMessageContent(
-  contentBlocks: Array<Record<string, unknown>>,
-): string | Array<Record<string, unknown>> | undefined {
-  if (contentBlocks.length <= 0) return undefined;
-  if (contentBlocks.every((block) => block.type === 'text' && typeof block.text === 'string')) {
-    return contentBlocks
-      .map((block) => String(block.text).trim())
-      .filter(Boolean)
-      .join('\n\n');
-  }
-  return contentBlocks;
-}
-
 function parseResponsesOutputText(payload: Record<string, unknown>): string {
   const direct = typeof payload.output_text === 'string' ? payload.output_text : '';
   if (direct) return direct;
@@ -457,7 +264,7 @@ function parseResponsesOutputText(payload: Record<string, unknown>): string {
   const output = Array.isArray(payload.output) ? payload.output : [];
   const parts: string[] = [];
   for (const item of output) {
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     const parsed = extractTextAndReasoning(item.content ?? item);
     if (parsed.content) parts.push(parsed.content);
   }
@@ -474,7 +281,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
   let reasoningSignature = '';
 
   for (const item of output) {
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     if (asTrimmedString(item.type).toLowerCase() !== 'reasoning') continue;
 
     const parsed = extractTextAndReasoning(item.summary ?? item.content ?? item);
@@ -504,7 +311,7 @@ function responsesStatusToChatFinishReason(
   }
   if (normalizedStatus === 'incomplete') {
     const reason = (
-      isRecord(incompleteDetails)
+      isNonNullObject(incompleteDetails)
         ? asTrimmedString(incompleteDetails.reason).toLowerCase()
         : ''
     );
@@ -527,7 +334,7 @@ function unwrapTerminalResponsesEnvelope(
   ) {
     return null;
   }
-  if (!isRecord(payload.response)) return null;
+  if (!isNonNullObject(payload.response)) return null;
 
   const responsePayload = payload.response as Record<string, unknown>;
   if (isNonEmptyString(responsePayload.status)) {
@@ -544,28 +351,12 @@ function stringifyUnknownValue(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value === undefined || value === null) return '';
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value) || isRecord(value)) {
-    try {
-      return JSON.stringify(value);
-    } catch {
-      return '';
-    }
-  }
+  if (isNonNullObject(value)) return JSON.stringify(value);
   return '';
 }
 
-function parseJsonLike(value: string): unknown {
-  const trimmed = value.trim();
-  if (!trimmed) return {};
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return { value };
-  }
-}
-
 function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name: string; arguments: string }> {
-  const message = isRecord(choice?.message) ? choice.message : {};
+  const message = isNonNullObject(choice?.message) ? choice.message : {};
   const rawToolCalls = Array.isArray((message as any).tool_calls)
     ? (message as any).tool_calls
     : (Array.isArray(choice?.tool_calls) ? choice.tool_calls : []);
@@ -573,8 +364,8 @@ function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
   for (let index = 0; index < rawToolCalls.length; index += 1) {
     const rawToolCall = rawToolCalls[index];
-    if (!isRecord(rawToolCall)) continue;
-    const fn = isRecord(rawToolCall.function) ? rawToolCall.function : {};
+    if (!isNonNullObject(rawToolCall)) continue;
+    const fn = isNonNullObject(rawToolCall.function) ? rawToolCall.function : {};
     const id = (
       typeof rawToolCall.id === 'string' && rawToolCall.id.trim().length > 0
         ? rawToolCall.id.trim()
@@ -606,7 +397,7 @@ function collectToolCallsFromClaudeContent(content: unknown): Array<{ id: string
 
   for (let index = 0; index < contentItems.length; index += 1) {
     const block = contentItems[index];
-    if (!isRecord(block)) continue;
+    if (!isNonNullObject(block)) continue;
     if (block.type !== 'tool_use') continue;
 
     const id = (
@@ -632,7 +423,7 @@ function collectToolCallsFromResponsesPayload(payload: Record<string, unknown>):
 
   for (let index = 0; index < output.length; index += 1) {
     const item = output[index];
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
 
     const id = (
@@ -664,7 +455,7 @@ function collectToolCallsFromGeminiParts(parts: unknown): Array<{ id: string; na
 
   for (let index = 0; index < contentParts.length; index += 1) {
     const part = contentParts[index];
-    if (!isRecord(part) || !isRecord(part.functionCall)) continue;
+    if (!isNonNullObject(part) || !isNonNullObject(part.functionCall)) continue;
 
     const functionCall = part.functionCall;
     const id = (
@@ -692,7 +483,7 @@ function collectIndexedToolCallsFromResponsesPayload(
 
   for (let index = 0; index < output.length; index += 1) {
     const item = output[index];
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     if (item.type !== 'function_call' && item.type !== 'custom_tool_call') continue;
 
     const id = (
@@ -759,14 +550,12 @@ function rememberResponsesToolCallIndex(
   context: StreamTransformContext,
   canonicalIndex: number,
   input: {
-    outputIndex?: number;
+    outputIndex: number;
     itemId?: unknown;
     callId?: unknown;
   },
 ): void {
-  if (typeof input.outputIndex === 'number' && Number.isFinite(input.outputIndex)) {
-    context.responsesToolCallIndexByOutputIndex[Math.max(0, Math.trunc(input.outputIndex))] = canonicalIndex;
-  }
+  context.responsesToolCallIndexByOutputIndex[input.outputIndex] = canonicalIndex;
   const itemId = asTrimmedString(input.itemId);
   if (itemId) {
     context.responsesToolCallIndexById[`item:${itemId}`] = canonicalIndex;
@@ -780,58 +569,34 @@ function rememberResponsesToolCallIndex(
 function resolveResponsesToolCallIndex(
   context: StreamTransformContext,
   input: {
-    outputIndex?: number;
+    outputIndex: number;
     itemId?: unknown;
     callId?: unknown;
   },
 ): number {
-  const normalizedOutputIndex = (
-    typeof input.outputIndex === 'number' && Number.isFinite(input.outputIndex)
-      ? Math.max(0, Math.trunc(input.outputIndex))
-      : undefined
-  );
-  if (
-    normalizedOutputIndex !== undefined
-    && context.responsesToolCallIndexByOutputIndex[normalizedOutputIndex] !== undefined
-  ) {
-    const canonicalIndex = context.responsesToolCallIndexByOutputIndex[normalizedOutputIndex]!;
-    rememberResponsesToolCallIndex(context, canonicalIndex, {
-      outputIndex: normalizedOutputIndex,
-      itemId: input.itemId,
-      callId: input.callId,
-    });
-    return canonicalIndex;
+  const outputMatch = context.responsesToolCallIndexByOutputIndex[input.outputIndex];
+  if (outputMatch !== undefined) {
+    rememberResponsesToolCallIndex(context, outputMatch, input);
+    return outputMatch;
   }
 
   const itemId = asTrimmedString(input.itemId);
-  if (itemId && context.responsesToolCallIndexById[`item:${itemId}`] !== undefined) {
-    const canonicalIndex = context.responsesToolCallIndexById[`item:${itemId}`]!;
-    rememberResponsesToolCallIndex(context, canonicalIndex, {
-      outputIndex: normalizedOutputIndex,
-      itemId,
-      callId: input.callId,
-    });
-    return canonicalIndex;
+  const itemMatch = itemId ? context.responsesToolCallIndexById[`item:${itemId}`] : undefined;
+  if (itemMatch !== undefined) {
+    rememberResponsesToolCallIndex(context, itemMatch, input);
+    return itemMatch;
   }
 
   const callId = asTrimmedString(input.callId);
-  if (callId && context.responsesToolCallIndexById[`call:${callId}`] !== undefined) {
-    const canonicalIndex = context.responsesToolCallIndexById[`call:${callId}`]!;
-    rememberResponsesToolCallIndex(context, canonicalIndex, {
-      outputIndex: normalizedOutputIndex,
-      itemId: input.itemId,
-      callId,
-    });
-    return canonicalIndex;
+  const callMatch = callId ? context.responsesToolCallIndexById[`call:${callId}`] : undefined;
+  if (callMatch !== undefined) {
+    rememberResponsesToolCallIndex(context, callMatch, input);
+    return callMatch;
   }
 
   const canonicalIndex = context.nextResponsesToolCallIndex;
   context.nextResponsesToolCallIndex += 1;
-  rememberResponsesToolCallIndex(context, canonicalIndex, {
-    outputIndex: normalizedOutputIndex,
-    itemId: input.itemId,
-    callId: input.callId,
-  });
+  rememberResponsesToolCallIndex(context, canonicalIndex, input);
   return canonicalIndex;
 }
 
@@ -883,7 +648,7 @@ function formatAnthropicBase64DataUrl(mimeType: string, data: string): string {
 function parseAnthropicBase64Source(
   source: unknown,
 ): { mimeType: string; data: string } | null {
-  if (!isRecord(source)) return null;
+  if (!isNonNullObject(source)) return null;
   const sourceType = asTrimmedString(source.type).toLowerCase();
   if (sourceType !== 'base64') return null;
   const mimeType = (
@@ -901,7 +666,7 @@ function parseAnthropicBase64Source(
 function parseAnthropicUrlSource(
   source: unknown,
 ): { url: string; mimeType: string | null } | null {
-  if (!isRecord(source)) return null;
+  if (!isNonNullObject(source)) return null;
   const sourceType = asTrimmedString(source.type).toLowerCase();
   if (sourceType !== 'url') return null;
   const url = asTrimmedString(source.url);
@@ -996,7 +761,7 @@ function convertClaudeToolsToOpenAiChat(rawTools: unknown): unknown {
   if (!Array.isArray(rawTools)) return rawTools;
 
   return rawTools.map((item) => {
-    if (!isRecord(item)) return item;
+    if (!isNonNullObject(item)) return item;
 
     const type = asTrimmedString(item.type).toLowerCase();
     const name = asTrimmedString(item.name);
@@ -1027,9 +792,9 @@ function convertClaudeToolsToOpenAiChat(rawTools: unknown): unknown {
         ...(asTrimmedString(item.description)
           ? { description: asTrimmedString(item.description) }
           : {}),
-        parameters: isRecord(item.input_schema)
+        parameters: isNonNullObject(item.input_schema)
           ? item.input_schema
-          : (isRecord(item.parameters) ? item.parameters : { type: 'object' }),
+          : (isNonNullObject(item.parameters) ? item.parameters : { type: 'object' }),
       },
     };
   });
@@ -1042,12 +807,12 @@ function convertClaudeToolChoiceToOpenAiChat(rawToolChoice: unknown): unknown {
     if (normalized === 'any') return 'required';
     return normalized || rawToolChoice;
   }
-  if (!isRecord(rawToolChoice)) return rawToolChoice;
+  if (!isNonNullObject(rawToolChoice)) return rawToolChoice;
 
   const type = asTrimmedString(rawToolChoice.type).toLowerCase();
   if (type === 'auto' || type === 'none') return type;
   if (type === 'any' || type === 'required') return 'required';
-  if (type === 'function' && isRecord(rawToolChoice.function)) {
+  if (type === 'function' && isNonNullObject(rawToolChoice.function)) {
     const name = asTrimmedString(rawToolChoice.function.name);
     return name
       ? {
@@ -1060,7 +825,7 @@ function convertClaudeToolChoiceToOpenAiChat(rawToolChoice: unknown): unknown {
 
   const name = asTrimmedString(
     rawToolChoice.name
-    ?? (isRecord(rawToolChoice.tool) ? rawToolChoice.tool.name : undefined),
+    ?? (isNonNullObject(rawToolChoice.tool) ? rawToolChoice.tool.name : undefined),
   );
   return name
     ? {
@@ -1073,8 +838,8 @@ function convertClaudeToolChoiceToOpenAiChat(rawToolChoice: unknown): unknown {
 function extractClaudeReasoningRequest(
   body: Record<string, unknown>,
 ): { reasoningEffort?: string; reasoningBudget?: number } {
-  const thinking = isRecord(body.thinking) ? body.thinking : null;
-  const outputConfig = isRecord(body.output_config) ? body.output_config : null;
+  const thinking = isNonNullObject(body.thinking) ? body.thinking : null;
+  const outputConfig = isNonNullObject(body.output_config) ? body.output_config : null;
   const reasoningEffort = asTrimmedString(outputConfig?.effort).toLowerCase();
   const reasoningBudget = pickPositiveInteger(
     thinking?.budget_tokens
@@ -1102,7 +867,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
     const blocks: Array<Record<string, unknown>> = [];
 
     const appendContentBlock = (item: unknown) => {
-      if (isRecord(item)) {
+      if (isNonNullObject(item)) {
         const block = toOpenAiContentBlockFromClaudeBlock(item);
         if (block) {
           blocks.push(block);
@@ -1115,7 +880,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
       }
     };
 
-    const valueToProcess = (isRecord(content) && Array.isArray(content.content))
+    const valueToProcess = (isNonNullObject(content) && Array.isArray(content.content))
       ? (content.content as unknown[])
       : content;
 
@@ -1164,7 +929,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   for (const message of rawMessages) {
-    if (!isRecord(message)) continue;
+    if (!isNonNullObject(message)) continue;
     const role = typeof message.role === 'string' ? message.role : 'user';
     const mappedRole = role === 'assistant' || role === 'system' ? role : 'user';
     const content = message.content;
@@ -1181,15 +946,8 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
     const toolCalls: Array<Record<string, unknown>> = [];
     const reasoningParts: string[] = [];
 
-    const flushContentAsMessage = () => {
-      const contentPayload = collapseOpenAiContentBlocks(contentBlocks);
-      contentBlocks.length = 0;
-      if (contentPayload === null) return;
-      messages.push({ role: mappedRole, content: contentPayload });
-    };
-
     for (const block of content) {
-      if (!isRecord(block)) continue;
+      if (!isNonNullObject(block)) continue;
       const blockType = typeof block.type === 'string' ? block.type : '';
 
       if (blockType === 'tool_result') {
@@ -1271,15 +1029,15 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
     messages,
   };
 
-  const temperature = pickFiniteNumber(body.temperature);
+  const temperature = asFiniteNumber(body.temperature);
   if (temperature !== undefined) payload.temperature = temperature;
 
-  const topP = pickFiniteNumber(body.top_p);
+  const topP = asFiniteNumber(body.top_p);
   if (topP !== undefined) payload.top_p = topP;
 
-  if (isRecord(body.metadata)) payload.metadata = body.metadata;
+  if (isNonNullObject(body.metadata)) payload.metadata = body.metadata;
 
-  const maxTokens = pickFiniteNumber(body.max_tokens);
+  const maxTokens = asFiniteNumber(body.max_tokens);
   if (maxTokens !== undefined) {
     payload.max_tokens = maxTokens;
   } else {
@@ -1309,8 +1067,8 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
 export function parseDownstreamChatRequest(
   body: unknown,
   format: DownstreamFormat,
-): { value?: ParsedDownstreamChatRequest; error?: { statusCode: number; payload: unknown } } {
-  const raw = isRecord(body) ? body : {};
+): ProtocolParseResult<ParsedDownstreamChatRequest> {
+  const raw = isNonNullObject(body) ? body : {};
 
   if (format === 'claude') {
     const converted = convertClaudeRequestToOpenAiBody(raw);
@@ -1382,14 +1140,14 @@ export function normalizeUpstreamFinalResponse(
   const now = Math.floor(Date.now() / 1000);
   const fallbackId = `chatcmpl-meta-${Date.now()}`;
 
-  if (isRecord(payload)) {
+  if (isNonNullObject(payload)) {
     const terminalResponsesPayload = unwrapTerminalResponsesEnvelope(payload);
     if (terminalResponsesPayload) {
       return normalizeUpstreamFinalResponse(terminalResponsesPayload, fallbackModel, fallbackText);
     }
   }
 
-  if (isRecord(payload) && Array.isArray(payload.choices)) {
+  if (isNonNullObject(payload) && Array.isArray(payload.choices)) {
     const choice = payload.choices[0] ?? {};
     const content = extractAssistantContent(choice) || extractAssistantContent(payload);
     const reasoning = extractAssistantReasoning(choice) || extractAssistantReasoning(payload);
@@ -1407,7 +1165,7 @@ export function normalizeUpstreamFinalResponse(
     };
   }
 
-  if (isRecord(payload) && typeof payload.type === 'string' && payload.type === 'message') {
+  if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type === 'message') {
     const toolCalls = collectToolCallsFromClaudeContent(payload.content);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
@@ -1420,7 +1178,7 @@ export function normalizeUpstreamFinalResponse(
     };
   }
 
-  if (isRecord(payload) && ((payload as any).object === 'response' || Array.isArray((payload as any).output))) {
+  if (isNonNullObject(payload) && ((payload as any).object === 'response' || Array.isArray((payload as any).output))) {
     const toolCalls = collectToolCallsFromResponsesPayload(payload);
     const responsesReasoning = parseResponsesReasoning(payload);
     return {
@@ -1439,7 +1197,7 @@ export function normalizeUpstreamFinalResponse(
     };
   }
 
-  if (isRecord(payload) && Array.isArray(payload.candidates)) {
+  if (isNonNullObject(payload) && Array.isArray(payload.candidates)) {
     const candidate = payload.candidates[0] || {};
     const candidateParts = candidate?.content?.parts || candidate?.content;
     const parsedCandidate = extractTextAndReasoning(candidateParts);
@@ -1487,7 +1245,7 @@ export function normalizeUpstreamStreamEvent(
   context: StreamTransformContext,
   fallbackModel: string,
 ): NormalizedStreamEvent {
-  if (!isRecord(payload)) return {};
+  if (!isNonNullObject(payload)) return {};
 
   if (Array.isArray(payload.choices)) {
     if (isNonEmptyString(payload.id)) context.id = payload.id;
@@ -1495,21 +1253,17 @@ export function normalizeUpstreamStreamEvent(
     context.created = ensureIntegerTimestamp(payload.created, context.created);
 
     const choice = payload.choices[0] ?? {};
-    const delta = isRecord(choice?.delta) ? choice.delta : {};
+    const delta = isNonNullObject(choice?.delta) ? choice.delta : {};
     const deltaParsed = extractStreamingTextAndReasoning(delta.content ?? delta, context.thinkTagParser);
     const messageParsed = extractStreamingTextAndReasoning(choice?.message?.content ?? '', context.thinkTagParser);
 
-    const rawContentDelta =
-      deltaParsed.content
-      || messageParsed.content
-      || '';
+    const rawContentDelta = deltaParsed.content || messageParsed.content;
 
     const reasoningDelta =
       (typeof (delta as any).reasoning_content === 'string' ? (delta as any).reasoning_content : '')
       || (typeof (delta as any).reasoning === 'string' ? (delta as any).reasoning : '')
       || deltaParsed.reasoning
-      || messageParsed.reasoning
-      || '';
+      || messageParsed.reasoning;
     const reasoningSignature = isNonEmptyString((delta as any).reasoning_signature)
       ? (delta as any).reasoning_signature
       : undefined;
@@ -1527,8 +1281,8 @@ export function normalizeUpstreamStreamEvent(
       : [];
     const toolCallDeltas = rawToolCalls
       .map((item, itemIndex) => {
-        if (!isRecord(item)) return null;
-        const functionPart = isRecord(item.function) ? item.function : {};
+        if (!isNonNullObject(item)) return null;
+        const functionPart = isNonNullObject(item.function) ? item.function : {};
         const index = (
           typeof item.index === 'number' && Number.isFinite(item.index)
             ? Math.max(0, Math.trunc(item.index))
@@ -1571,12 +1325,13 @@ export function normalizeUpstreamStreamEvent(
       ? payload.delta
       : (typeof (payload as any).text === 'string' ? (payload as any).text : '');
     const parsed = extractStreamingTextAndReasoning(rawText, context.thinkTagParser);
+    const previousContent = context.responsesTextByIndex[outputIndex] ?? '';
     const nextContent = type === 'response.output_text.done'
-      ? (parsed.content || context.responsesTextByIndex[outputIndex] || '')
-      : `${context.responsesTextByIndex[outputIndex] || ''}${parsed.content || ''}`;
+      ? (parsed.content || previousContent)
+      : previousContent + parsed.content;
     const novelContent = type === 'response.output_text.done'
-      ? computeNovelResponsesDelta(context.responsesTextByIndex[outputIndex] || '', parsed.content || '')
-      : (parsed.content || '');
+      ? computeNovelResponsesDelta(previousContent, parsed.content)
+      : parsed.content;
     if (nextContent) context.responsesTextByIndex[outputIndex] = nextContent;
     return {
       contentDelta: novelContent || undefined,
@@ -1602,7 +1357,7 @@ export function normalizeUpstreamStreamEvent(
     };
   }
 
-  if (type === 'response.created' && isRecord((payload as any).response)) {
+  if (type === 'response.created' && isNonNullObject((payload as any).response)) {
     const responsePayload = (payload as any).response as Record<string, unknown>;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
@@ -1611,7 +1366,7 @@ export function normalizeUpstreamStreamEvent(
   }
 
   if (type === 'response.incomplete' || type === 'response.failed' || type === 'error') {
-    const responsePayload = isRecord((payload as any).response) ? (payload as any).response : null;
+    const responsePayload = isNonNullObject((payload as any).response) ? (payload as any).response : null;
     let finishReason: string;
     if (type === 'response.incomplete') {
       finishReason = responsesStatusToChatFinishReason(
@@ -1634,7 +1389,7 @@ export function normalizeUpstreamStreamEvent(
     };
   }
 
-  if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isRecord((payload as any).item)) {
+  if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject((payload as any).item)) {
     const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
     const item = (payload as any).item as Record<string, unknown>;
     if (item.type === 'reasoning' && isNonEmptyString(item.encrypted_content)) {
@@ -1754,7 +1509,7 @@ export function normalizeUpstreamStreamEvent(
     };
   }
 
-  if (type === 'response.completed' && isRecord((payload as any).response)) {
+  if (type === 'response.completed' && isNonNullObject((payload as any).response)) {
     const responsePayload = (payload as any).response as Record<string, unknown>;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
@@ -1810,7 +1565,7 @@ export function normalizeUpstreamStreamEvent(
     };
   }
 
-  const message = isRecord(payload.message) ? payload.message : null;
+  const message = isNonNullObject(payload.message) ? payload.message : null;
 
   if (message) {
     if (isNonEmptyString(message.id)) context.id = message.id;
@@ -1828,7 +1583,7 @@ export function normalizeUpstreamStreamEvent(
         ? Math.max(0, Math.trunc((payload as any).index))
         : 0
     );
-    const contentBlock = isRecord(payload.content_block) ? payload.content_block : {};
+    const contentBlock = isNonNullObject(payload.content_block) ? payload.content_block : {};
     if (contentBlock.type === 'tool_use') {
       const id = typeof contentBlock.id === 'string' && contentBlock.id.trim().length > 0
         ? contentBlock.id
@@ -1840,13 +1595,9 @@ export function normalizeUpstreamStreamEvent(
       const rawInput = contentBlock.input;
       if (typeof rawInput === 'string') {
         argumentsDelta = rawInput;
-      } else if (Array.isArray(rawInput) || isRecord(rawInput)) {
-        try {
-          const serialized = JSON.stringify(rawInput);
-          if (serialized && serialized !== '{}' && serialized !== '[]') {
-            argumentsDelta = serialized;
-          }
-        } catch {}
+      } else if (isNonNullObject(rawInput)) {
+        const serialized = JSON.stringify(rawInput);
+        if (serialized !== '{}' && serialized !== '[]') argumentsDelta = serialized;
       }
 
       return {
@@ -1867,7 +1618,7 @@ export function normalizeUpstreamStreamEvent(
   }
 
   if (type === 'content_block_delta') {
-    const delta = isRecord(payload.delta) ? payload.delta : {};
+    const delta = isNonNullObject(payload.delta) ? payload.delta : {};
     const deltaType = typeof delta.type === 'string' ? delta.type : '';
     const parsed = extractStreamingTextAndReasoning(delta, context.thinkTagParser);
 
@@ -1901,7 +1652,7 @@ export function normalizeUpstreamStreamEvent(
   }
 
   if (type === 'message_delta') {
-    const delta = isRecord(payload.delta) ? payload.delta : {};
+    const delta = isNonNullObject(payload.delta) ? payload.delta : {};
     return {
       finishReason: normalizeStopReason(delta.stop_reason ?? payload.stop_reason),
     };
@@ -1968,17 +1719,17 @@ function buildOpenAiStreamChunk(
     delta.reasoning_content = normalizedReasoningDelta;
   }
 
-  if (Array.isArray(event.toolCallDeltas) && event.toolCallDeltas.length > 0) {
+  if (event.toolCallDeltas?.length) {
     const toolCalls = event.toolCallDeltas.map((toolDelta) => {
       const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
       const existing = context.toolCalls[index] || {};
       const id = toolDelta.id || existing.id;
-      const name = toolDelta.name || existing.name || '';
+      const name = toolDelta.name || existing.name;
       const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
       // Keep synthetic call_meta_* ids as serialization-only fallbacks so later real ids can still backfill.
       context.toolCalls[index] = {
         ...(id ? { id } : {}),
-        ...(name || existing.name ? { name: name || existing.name } : {}),
+        ...(name ? { name } : {}),
         arguments: nextArguments,
       };
 
@@ -2019,33 +1770,6 @@ function buildOpenAiStreamChunk(
       finish_reason: finishReason,
     }],
   };
-}
-
-function ensureClaudeStartEvents(
-  context: StreamTransformContext,
-  claudeContext: ClaudeDownstreamContext,
-): string[] {
-  if (claudeContext.messageStarted) return [];
-
-  claudeContext.messageStarted = true;
-  const payload = {
-    type: 'message_start',
-    message: {
-      id: buildClaudeMessageId(context.id),
-      type: 'message',
-      role: 'assistant',
-      model: context.model,
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: {
-        input_tokens: 0,
-        output_tokens: 0,
-      },
-    },
-  };
-
-  return [serializeSse('message_start', payload)];
 }
 
 function ensureClaudeTextBlockStart(
@@ -2106,12 +1830,8 @@ function ensureClaudeToolBlockStart(
     claudeContext.nextContentBlockIndex += 1;
     claudeContext.toolBlocks[toolSlot] = state;
   } else {
-    if (toolDelta.id && state.id !== toolDelta.id) {
-      state.id = toolDelta.id;
-    }
-    if (toolDelta.name && state.name !== toolDelta.name) {
-      state.name = toolDelta.name;
-    }
+    if (toolDelta.id) state.id = toolDelta.id;
+    if (toolDelta.name) state.name = toolDelta.name;
   }
 
   const events: string[] = [];
@@ -2204,7 +1924,7 @@ export function serializeNormalizedStreamEvent(
     event.contentDelta || '',
   ]);
 
-  if (Array.isArray(event.toolCallDeltas) && event.toolCallDeltas.length > 0) {
+  if (event.toolCallDeltas?.length) {
     events.push(...closeClaudeTextBlock(claudeContext));
     for (const toolDelta of event.toolCallDeltas) {
       const toolBlock = ensureClaudeToolBlockStart(claudeContext, toolDelta);
@@ -2226,9 +1946,10 @@ export function serializeNormalizedStreamEvent(
   if (mergedText) {
     events.push(...closeClaudeToolBlocks(claudeContext));
     events.push(...ensureClaudeTextBlockStart(claudeContext));
+    assert(claudeContext.textBlockIndex !== null);
     events.push(serializeSse('content_block_delta', {
       type: 'content_block_delta',
-      index: claudeContext.textBlockIndex ?? 0,
+      index: claudeContext.textBlockIndex,
       delta: {
         type: 'text_delta',
         text: mergedText,
@@ -2266,8 +1987,8 @@ function toOpenAiToolCalls(
     id: toolCall.id || `call_${index}`,
     type: 'function',
     function: {
-      name: toolCall.name || '',
-      arguments: toolCall.arguments || '',
+      name: toolCall.name,
+      arguments: toolCall.arguments,
     },
   }));
 }
@@ -2277,10 +1998,8 @@ export function serializeFinalResponse(
   normalized: NormalizedFinalResponse,
   usage: { promptTokens: number; completionTokens: number; totalTokens: number },
 ): Record<string, unknown> {
-  const toolCalls = Array.isArray(normalized.toolCalls) ? normalized.toolCalls : [];
-  const rawReasoningSignature = typeof normalized.reasoningSignature === 'string'
-    ? normalized.reasoningSignature.trim()
-    : '';
+  const { toolCalls } = normalized;
+  const rawReasoningSignature = normalized.reasoningSignature?.trim() ?? '';
   const taggedReasoningSignature = rawReasoningSignature.startsWith('metapi:');
   const claudeReasoningSignature = decodeAnthropicReasoningSignature(rawReasoningSignature)
     ?? (rawReasoningSignature && !taggedReasoningSignature ? rawReasoningSignature : null);
@@ -2315,7 +2034,7 @@ export function serializeFinalResponse(
         type: 'tool_use',
         id: toolCall.id || `toolu_${index}`,
         name: toolCall.name || `tool_${index}`,
-        input: parseJsonLike(toolCall.arguments || ''),
+        input: parseJsonOrValue(toolCall.arguments),
       });
     }
 
@@ -2350,7 +2069,6 @@ export function serializeFinalResponse(
   }
   if (toolCalls.length > 0) {
     message.tool_calls = toOpenAiToolCalls(toolCalls);
-    if (!normalized.content) message.content = '';
   }
 
   const finishReason = (
@@ -2378,7 +2096,7 @@ export function serializeFinalResponse(
 }
 
 export function buildSyntheticOpenAiChunks(normalized: NormalizedFinalResponse): Array<Record<string, unknown>> {
-  const toolCalls = Array.isArray(normalized.toolCalls) ? normalized.toolCalls : [];
+  const { toolCalls } = normalized;
   const finishReason = (
     toolCalls.length > 0
       ? 'tool_calls'
@@ -2387,16 +2105,12 @@ export function buildSyntheticOpenAiChunks(normalized: NormalizedFinalResponse):
 
   const startDelta: Record<string, unknown> = {
     role: 'assistant',
+    content: normalized.content,
   };
-  if (normalized.content) {
-    startDelta.content = normalized.content;
-  } else {
-    startDelta.content = '';
-  }
   if (normalized.reasoningContent) {
     startDelta.reasoning_content = normalized.reasoningContent;
   }
-  if (typeof normalized.reasoningSignature === 'string' && normalized.reasoningSignature.trim()) {
+  if (normalized.reasoningSignature?.trim()) {
     startDelta.reasoning_signature = normalized.reasoningSignature.trim();
   }
   if (toolCalls.length > 0) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import TokenRoutes from './TokenRoutes.js';
@@ -12,9 +13,7 @@ const { apiMock, getBrandMock } = vi.hoisted(() => ({
     getRouteDecisionsBatch: vi.fn(),
     getRouteWideDecisionsBatch: vi.fn(),
     updateRoute: vi.fn(),
-    rebuildRoutes: vi.fn(),
-    deleteRoute: vi.fn(),
-    deleteChannel: vi.fn(),
+    batchUpdateRoutes: vi.fn(),
   },
   getBrandMock: vi.fn(),
 }));
@@ -45,52 +44,48 @@ vi.mock('../components/BrandIcon.js', () => ({
   normalizeBrandIconKey: (icon: string) => icon,
 }));
 
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+function findButton(root: ReactTestInstance, label: string) {
+  return root.find((node) => node.type === 'button' && collectText(node) === label);
 }
 
 describe('TokenRoutes mobile layout', () => {
-  const originalIntersectionObserver = globalThis.IntersectionObserver;
+  let renderer: WebTestRenderer | undefined;
+  const route = {
+    id: 1,
+    modelPattern: 'gpt-4o-mini',
+    displayName: 'gpt-4o-mini',
+    displayIcon: null,
+    modelMapping: null,
+    routingStrategy: 'weighted',
+    enabled: true,
+    channelCount: 1,
+    enabledChannelCount: 1,
+    siteNames: ['site-a'],
+    decisionSnapshot: null,
+    decisionRefreshedAt: null,
+  };
+
+  async function renderRoutes() {
+    await act(async () => {
+      renderer = create(
+        <MemoryRouter initialEntries={['/routes']}>
+          <ToastProvider><TokenRoutes /></ToastProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flushMicrotasks();
+    return renderer!.root;
+  }
 
   beforeEach(() => {
     vi.clearAllMocks();
-    globalThis.IntersectionObserver = class {
+    vi.stubGlobal('IntersectionObserver', class {
       observe() {}
       disconnect() {}
       unobserve() {}
-      takeRecords() { return []; }
-      readonly root = null;
-      readonly rootMargin = '0px';
-      readonly thresholds = [];
-    } as unknown as typeof IntersectionObserver;
-    getBrandMock.mockReset();
+    });
     getBrandMock.mockReturnValue(null);
-    apiMock.getRoutesSummary.mockResolvedValue([
-      {
-        id: 1,
-        modelPattern: 'gpt-4o-mini',
-        displayName: 'gpt-4o-mini',
-        displayIcon: null,
-        modelMapping: null,
-        routingStrategy: 'weighted',
-        enabled: true,
-        channelCount: 1,
-        enabledChannelCount: 1,
-        siteNames: ['site-a'],
-        decisionSnapshot: null,
-        decisionRefreshedAt: null,
-      },
-    ]);
+    apiMock.getRoutesSummary.mockResolvedValue([{ ...route, routeMode: 'pattern' }]);
     apiMock.getRouteChannels.mockResolvedValue([
       {
         id: 11,
@@ -108,6 +103,21 @@ describe('TokenRoutes mobile layout', () => {
         token: { id: 1001, name: 'token-a', accountId: 101, enabled: true, isDefault: true },
       },
     ]);
+    apiMock.getModelTokenCandidates.mockResolvedValue({ models: {} });
+    apiMock.getRouteDecisionsBatch.mockResolvedValue({ decisions: {} });
+    apiMock.getRouteWideDecisionsBatch.mockResolvedValue({ decisions: {} });
+    apiMock.updateRoute.mockResolvedValue({});
+    apiMock.batchUpdateRoutes.mockResolvedValue({ success: true, updatedCount: 1 });
+  });
+
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it('reveals route strategy and channel details for a route without an explicit mode', async () => {
+    apiMock.getRoutesSummary.mockResolvedValue([route]);
     apiMock.getModelTokenCandidates.mockResolvedValue({
       models: {
         'gpt-4o-mini': [
@@ -123,91 +133,55 @@ describe('TokenRoutes mobile layout', () => {
         ],
       },
     });
-    apiMock.getRouteDecisionsBatch.mockResolvedValue({ decisions: {} });
-    apiMock.getRouteWideDecisionsBatch.mockResolvedValue({ decisions: {} });
-    apiMock.updateRoute.mockResolvedValue({});
-    apiMock.rebuildRoutes.mockResolvedValue({ rebuild: { createdRoutes: 0, createdChannels: 0 } });
-    apiMock.deleteRoute.mockResolvedValue({});
-    apiMock.deleteChannel.mockResolvedValue({});
+    const root = await renderRoutes();
+    const card = root.findByProps({ className: 'mobile-card' });
+    const summary = collectText(card);
+    expect(summary).toContain('详情');
+    expect(summary).toContain('禁用');
+    expect(summary).toContain('添加通道');
+    await act(async () => { findButton(card, '详情').props.onClick(); });
+    await flushMicrotasks();
+
+    const details = collectText(root.findByProps({ className: 'mobile-card-list' }));
+    expect(details).toContain('路由策略');
+    expect(details).toContain('权重随机');
+    expect(details).toContain('P0 · 1 通道');
+    expect(details).toContain('user_a');
+    expect(details).toContain('token-a');
   });
 
-  afterEach(() => {
-    vi.clearAllMocks();
-    globalThis.IntersectionObserver = originalIntersectionObserver;
+  it('disables a route from its card and keeps its details accessible', async () => {
+    const root = await renderRoutes();
+    expect(collectText(root)).toContain('筛选');
+    const card = root.findByProps({ className: 'mobile-card' });
+    const actions = card.findAllByType('button').map(collectText);
+    expect(actions).toEqual(expect.arrayContaining(['详情', '编辑', '禁用', '添加通道']));
+
+    await act(async () => { findButton(card, '禁用').props.onClick(); });
+    expect(apiMock.updateRoute).toHaveBeenCalledWith(1, { enabled: false });
+    expect(card.findAllByType('button').map(collectText)).toContain('启用');
+
+    await act(async () => { findButton(card, '详情').props.onClick(); });
+    await flushMicrotasks();
+    const details = collectText(root.findByProps({ className: 'mobile-card-list' }));
+    expect(details).toContain('user_a');
+    expect(details).toContain('token-a');
+    expect(details).toContain('site-a');
   });
 
-  it('shows direct mobile actions and reveals the management panel after expansion', async () => {
-    let root!: WebTestRenderer;
+  it('lets mobile users select a route and batch disable it', async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('window', { confirm });
+    const root = await renderRoutes();
+    await act(async () => { findButton(root, '批量操作').props.onClick(); });
+    await act(async () => {
+      root.findByProps({ 'data-testid': 'route-select-1' }).props.onChange({ target: { checked: true } });
+    });
+    await act(async () => { await findButton(root, '批量禁用').props.onClick(); });
+    await flushMicrotasks();
 
-    try {
-      await act(async () => {
-        root = create(
-          <MemoryRouter initialEntries={['/routes']}>
-            <ToastProvider>
-              <TokenRoutes />
-            </ToastProvider>
-          </MemoryRouter>,
-        );
-      });
-      await flushMicrotasks();
-
-      const summaryText = collectText(root!.root);
-      expect(summaryText).toContain('详情');
-      expect(summaryText).toContain('禁用');
-      expect(summaryText).toContain('添加通道');
-
-      const expandButton = root!.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && collectText(node) === '详情'
-      ));
-
-      await act(async () => {
-        await expandButton.props.onClick();
-      });
-      await flushMicrotasks();
-
-      const expandedText = collectText(root!.root);
-      expect(expandedText).toContain('路由策略');
-      expect(expandedText).toContain('权重随机');
-      expect(expandedText).toContain('P0 · 1 通道');
-      expect(expandedText).toContain('user_a');
-      expect(expandedText).toContain('token-a');
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it('lets mobile users toggle route enabled state from the summary card', async () => {
-    let root!: WebTestRenderer;
-
-    try {
-      await act(async () => {
-        root = create(
-          <MemoryRouter initialEntries={['/routes']}>
-            <ToastProvider>
-              <TokenRoutes />
-            </ToastProvider>
-          </MemoryRouter>,
-        );
-      });
-      await flushMicrotasks();
-
-      const toggleButton = root!.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && collectText(node) === '禁用'
-      ));
-
-      await act(async () => {
-        await toggleButton.props.onClick();
-      });
-      await flushMicrotasks();
-
-      expect(apiMock.updateRoute).toHaveBeenCalledWith(1, { enabled: false });
-      expect(collectText(root!.root)).toContain('启用');
-    } finally {
-      root?.unmount();
-    }
+    expect(confirm).toHaveBeenCalledWith('确认批量禁用 1 条路由？');
+    expect(apiMock.batchUpdateRoutes).toHaveBeenCalledWith({ ids: [1], action: 'disable' });
+    expect(root.findAllByType('button').map(collectText)).toContain('批量操作');
   });
 });

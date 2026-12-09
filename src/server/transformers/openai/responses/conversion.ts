@@ -1,7 +1,10 @@
+import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
+import { hasExplicitInclude } from '../../canonical/reasoning.js';
+import { asFiniteNumber } from '../../../shared/numbers.js';
 import {
   normalizeResponsesInputForCompatibility,
   normalizeResponsesMessageContentBlocks,
-  normalizeResponsesMessageItem,
+  toResponsesInputMessageFromText,
 } from './normalization.js';
 import {
   decodeResponsesMcpCompatToolCall,
@@ -10,18 +13,6 @@ import {
 } from './mcpCompatibility.js';
 import { normalizeInputFileBlock, toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import { buildShortToolNameMap, getShortToolName } from '../../shared/toolNameShortener.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
 
 function toFiniteIntegerLike(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -46,29 +37,9 @@ function toBooleanLike(value: unknown): boolean | undefined {
   return undefined;
 }
 
-function safeJsonStringify(value: unknown): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return '';
-  }
-}
-
 function cloneRecord(value: unknown): Record<string, unknown> | null {
-  if (!isRecord(value)) return null;
+  if (!isNonNullObject(value)) return null;
   return { ...value };
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
 }
 
 const OPENAI_WEB_SEARCH_TOOL_TYPES = new Set([
@@ -100,10 +71,6 @@ function normalizeIncludeList(value: unknown): unknown {
   return value
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter((item) => item.length > 0);
-}
-
-function hasExplicitInclude(body: Record<string, unknown>): boolean {
-  return Object.prototype.hasOwnProperty.call(body, 'include');
 }
 
 function applyDefaultResponsesInclude(body: Record<string, unknown>): void {
@@ -197,7 +164,7 @@ function normalizeResponsesRequestFieldParity(
     normalized.text = textConfig;
   }
 
-  if (!isRecord(normalized.reasoning)) {
+  if (!isNonNullObject(normalized.reasoning)) {
     const reasoning: Record<string, unknown> = {};
     const effort = normalizeOptionalTrimmedString((normalized as Record<string, unknown>).reasoning_effort);
     if (effort) reasoning.effort = effort;
@@ -214,16 +181,6 @@ function normalizeResponsesRequestFieldParity(
   return normalized;
 }
 
-function parseJsonString(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return {};
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return { value: raw };
-  }
-}
-
 export function extractTextContent(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
@@ -232,7 +189,7 @@ export function extractTextContent(value: unknown): string {
       .filter((item) => item.length > 0)
       .join('\n');
   }
-  if (!isRecord(value)) return '';
+  if (!isNonNullObject(value)) return '';
 
   const direct = asTrimmedString(
     value.text
@@ -255,7 +212,7 @@ function normalizeOpenAiToolArguments(raw: unknown): string {
   if (typeof raw === 'string') return raw;
   if (raw === undefined || raw === null) return '';
   if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
-  if (Array.isArray(raw) || isRecord(raw)) return safeJsonStringify(raw);
+  if (isNonNullObject(raw)) return JSON.stringify(raw);
   return '';
 }
 
@@ -263,21 +220,13 @@ function normalizeToolOutput(raw: unknown): string | Array<string | Record<strin
   const normalizedContent = toOpenAiMessageContent(raw);
   const hasNormalizedContent = typeof normalizedContent === 'string'
     ? normalizedContent.trim().length > 0
-    : Array.isArray(normalizedContent) && normalizedContent.length > 0;
+    : normalizedContent.length > 0;
   if (hasNormalizedContent) return normalizedContent;
   if (raw === undefined || raw === null) return '';
   if (typeof raw === 'string') return raw;
   if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
-  if (Array.isArray(raw) || isRecord(raw)) return safeJsonStringify(raw);
+  if (isNonNullObject(raw)) return JSON.stringify(raw);
   return '';
-}
-
-function toResponsesInputMessageFromText(text: string): Record<string, unknown> {
-  return {
-    type: 'message',
-    role: 'user',
-    content: [{ type: 'input_text', text }],
-  };
 }
 
 function collectOpenAiToolNames(body: Record<string, unknown>): string[] {
@@ -289,9 +238,9 @@ function collectOpenAiToolNames(body: Record<string, unknown>): string[] {
 
   const rawTools = Array.isArray(body.tools) ? body.tools : [];
   for (const item of rawTools) {
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     const type = asTrimmedString(item.type).toLowerCase();
-    if (type === 'function' && isRecord(item.function)) {
+    if (type === 'function' && isNonNullObject(item.function)) {
       pushName(item.function.name);
       continue;
     }
@@ -302,27 +251,27 @@ function collectOpenAiToolNames(body: Record<string, unknown>): string[] {
 
   const rawFunctions = Array.isArray(body.functions) ? body.functions : [];
   for (const item of rawFunctions) {
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     pushName(item.name);
   }
 
-  const toolChoice = isRecord(body.tool_choice) ? body.tool_choice : null;
+  const toolChoice = isNonNullObject(body.tool_choice) ? body.tool_choice : null;
   if (toolChoice && asTrimmedString(toolChoice.type).toLowerCase() === 'function') {
-    pushName(isRecord(toolChoice.function) ? toolChoice.function.name : toolChoice.name);
+    pushName(isNonNullObject(toolChoice.function) ? toolChoice.function.name : toolChoice.name);
   }
 
-  const legacyFunctionCall = isRecord(body.function_call) ? body.function_call : null;
+  const legacyFunctionCall = isNonNullObject(body.function_call) ? body.function_call : null;
   if (legacyFunctionCall) {
     pushName(legacyFunctionCall.name);
   }
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   for (const message of rawMessages) {
-    if (!isRecord(message) || asTrimmedString(message.role).toLowerCase() !== 'assistant') continue;
+    if (!isNonNullObject(message) || asTrimmedString(message.role).toLowerCase() !== 'assistant') continue;
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     for (const toolCall of toolCalls) {
-      if (!isRecord(toolCall)) continue;
-      const functionPart = isRecord(toolCall.function) ? toolCall.function : null;
+      if (!isNonNullObject(toolCall)) continue;
+      const functionPart = isNonNullObject(toolCall.function) ? toolCall.function : null;
       pushName(functionPart?.name ?? toolCall.name);
     }
   }
@@ -338,10 +287,10 @@ function convertOpenAiToolsToResponses(
 
   const converted = rawTools
     .map((item) => {
-      if (!isRecord(item)) return null;
+      if (!isNonNullObject(item)) return null;
 
       const type = asTrimmedString(item.type).toLowerCase();
-      if (type === 'function' && isRecord(item.function)) {
+      if (type === 'function' && isNonNullObject(item.function)) {
         const fn = item.function;
         const name = asTrimmedString(fn.name);
         if (!name) return null;
@@ -395,7 +344,7 @@ function convertOpenAiFunctionsToResponses(
 
   return rawFunctions
     .map((item) => {
-      if (!isRecord(item)) return null;
+      if (!isNonNullObject(item)) return null;
       const name = asTrimmedString(item.name);
       if (!name) return null;
 
@@ -430,10 +379,10 @@ function convertOpenAiToolChoiceToResponses(
 ): unknown {
   if (rawToolChoice === undefined) return undefined;
   if (typeof rawToolChoice === 'string') return rawToolChoice;
-  if (!isRecord(rawToolChoice)) return rawToolChoice;
+  if (!isNonNullObject(rawToolChoice)) return rawToolChoice;
 
   const type = asTrimmedString(rawToolChoice.type).toLowerCase();
-  if (type === 'function' && isRecord(rawToolChoice.function)) {
+  if (type === 'function' && isNonNullObject(rawToolChoice.function)) {
     const name = asTrimmedString(rawToolChoice.function.name);
     if (!name) return 'required';
     return { type: 'function', name: getShortToolName(name, toolNameMap) };
@@ -452,7 +401,7 @@ function convertOpenAiFunctionCallToResponsesToolChoice(
     if (normalized === 'none' || normalized === 'auto' || normalized === 'required') return normalized;
     return rawFunctionCall;
   }
-  if (!isRecord(rawFunctionCall)) return rawFunctionCall;
+  if (!isNonNullObject(rawFunctionCall)) return rawFunctionCall;
 
   const name = asTrimmedString(rawFunctionCall.name);
   if (!name) return 'required';
@@ -490,7 +439,7 @@ function stripOrphanedResponsesToolOutputs(input: unknown): unknown {
   const sanitized: unknown[] = [];
 
   for (const item of input) {
-    if (!isRecord(item)) {
+    if (!isNonNullObject(item)) {
       sanitized.push(item);
       continue;
     }
@@ -527,8 +476,6 @@ const RESPONSES_COMPATIBILITY_FILTER_FIELDS = new Set([
   'response_format',
   'verbosity',
 ]);
-
-const MIN_RESPONSES_MAX_OUTPUT_TOKENS = 128;
 
 export function sanitizeResponsesBodyForProxy(
   body: Record<string, unknown>,
@@ -568,11 +515,11 @@ export function sanitizeResponsesBodyForProxy(
     delete sanitized[key];
   }
 
-  const maxOutputTokens = toFiniteNumber(normalized.max_output_tokens);
+  const maxOutputTokens = asFiniteNumber(normalized.max_output_tokens, null);
   if (maxOutputTokens !== null && maxOutputTokens > 0) {
     sanitized.max_output_tokens = Math.trunc(maxOutputTokens);
   } else {
-    const maxCompletionTokens = toFiniteNumber(normalized.max_completion_tokens);
+    const maxCompletionTokens = asFiniteNumber(normalized.max_completion_tokens, null);
     if (maxCompletionTokens !== null && maxCompletionTokens > 0) {
       sanitized.max_output_tokens = Math.trunc(maxCompletionTokens);
     }
@@ -594,7 +541,7 @@ export function convertOpenAiBodyToResponsesBody(
   const toolNameMap = buildShortToolNameMap(collectOpenAiToolNames(openaiBody));
 
   for (const item of rawMessages) {
-    if (!isRecord(item)) continue;
+    if (!isNonNullObject(item)) continue;
     const role = asTrimmedString(item.role).toLowerCase() || 'user';
 
     if (role === 'system' || role === 'developer') {
@@ -638,8 +585,8 @@ export function convertOpenAiBodyToResponsesBody(
       const rawToolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
       for (let index = 0; index < rawToolCalls.length; index += 1) {
         const toolCall = rawToolCalls[index];
-        if (!isRecord(toolCall)) continue;
-        const functionPart = isRecord(toolCall.function) ? toolCall.function : {};
+        if (!isNonNullObject(toolCall)) continue;
+        const functionPart = isNonNullObject(toolCall.function) ? toolCall.function : {};
         const mcpItem = decodeResponsesMcpCompatToolCall(
           functionPart.name ?? toolCall.name,
           functionPart.arguments ?? toolCall.arguments,
@@ -712,9 +659,9 @@ export function convertOpenAiBodyToResponsesBody(
   }
 
   const requestedMaxOutputTokens = (
-    toFiniteNumber(openaiBody.max_output_tokens)
-    ?? toFiniteNumber(openaiBody.max_completion_tokens)
-    ?? toFiniteNumber(openaiBody.max_tokens)
+    asFiniteNumber(openaiBody.max_output_tokens, null)
+    ?? asFiniteNumber(openaiBody.max_completion_tokens, null)
+    ?? asFiniteNumber(openaiBody.max_tokens, null)
   );
 
   const body: Record<string, unknown> = {
@@ -731,10 +678,10 @@ export function convertOpenAiBodyToResponsesBody(
     body.instructions = systemContents.join('\n\n');
   }
 
-  const temperature = toFiniteNumber(openaiBody.temperature);
+  const temperature = asFiniteNumber(openaiBody.temperature, null);
   if (temperature !== null) body.temperature = temperature;
 
-  const topP = toFiniteNumber(openaiBody.top_p);
+  const topP = asFiniteNumber(openaiBody.top_p, null);
   if (topP !== null) body.top_p = topP;
 
   if (openaiBody.metadata !== undefined) body.metadata = openaiBody.metadata;
@@ -868,7 +815,7 @@ function normalizeOpenAiContentBlock(item: Record<string, unknown>): string | Re
 function toOpenAiMessageContent(content: unknown): string | Array<string | Record<string, unknown>> {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) {
-    if (isRecord(content)) {
+    if (isNonNullObject(content)) {
       const single = normalizeOpenAiContentBlock(content);
       if (!single) return '';
       return typeof single === 'string' ? single : [single];
@@ -879,7 +826,7 @@ function toOpenAiMessageContent(content: unknown): string | Array<string | Recor
   const blocks = content
     .map((item) => {
       if (typeof item === 'string') return item.trim() ? item : null;
-      if (!isRecord(item)) return null;
+      if (!isNonNullObject(item)) return null;
       return normalizeOpenAiContentBlock(item);
     })
     .filter((item): item is string | Record<string, unknown> => !!item);
@@ -895,12 +842,12 @@ function convertResponsesToolsToOpenAi(rawTools: unknown): unknown {
 
   return rawTools
     .map((item) => {
-      if (!isRecord(item)) return item;
+      if (!isNonNullObject(item)) return item;
       const type = asTrimmedString(item.type).toLowerCase();
 
       if (type === 'custom' || type === 'image_generation') return item;
       if (type !== 'function') return item;
-      if (isRecord(item.function) && asTrimmedString(item.function.name)) return item;
+      if (isNonNullObject(item.function) && asTrimmedString(item.function.name)) return item;
 
       const name = asTrimmedString(item.name);
       if (!name) return null;
@@ -922,7 +869,7 @@ function convertResponsesToolsToOpenAi(rawTools: unknown): unknown {
 function convertResponsesToolChoiceToOpenAi(rawToolChoice: unknown): unknown {
   if (rawToolChoice === undefined) return undefined;
   if (typeof rawToolChoice === 'string') return rawToolChoice;
-  if (!isRecord(rawToolChoice)) return rawToolChoice;
+  if (!isNonNullObject(rawToolChoice)) return rawToolChoice;
 
   const type = asTrimmedString(rawToolChoice.type).toLowerCase();
   if (type === 'tool') {
@@ -934,7 +881,7 @@ function convertResponsesToolChoiceToOpenAi(rawToolChoice: unknown): unknown {
     };
   }
   if (type === 'function') {
-    if (isRecord(rawToolChoice.function) && asTrimmedString(rawToolChoice.function.name)) {
+    if (isNonNullObject(rawToolChoice.function) && asTrimmedString(rawToolChoice.function.name)) {
       return rawToolChoice;
     }
 
@@ -1002,7 +949,7 @@ export function convertResponsesBodyToOpenAiBody(
       return;
     }
 
-    if (!isRecord(item)) return;
+    if (!isNonNullObject(item)) return;
 
     const itemType = asTrimmedString(item.type).toLowerCase();
     if (itemType.startsWith('mcp_') && isResponsesMcpItem(item)) {
@@ -1035,7 +982,7 @@ export function convertResponsesBodyToOpenAiBody(
       const reasoningSignature = asTrimmedString(item.encrypted_content);
       const hasReasoningContent = typeof reasoningContent === 'string'
         ? reasoningContent.trim().length > 0
-        : Array.isArray(reasoningContent) && reasoningContent.length > 0;
+        : reasoningContent.length > 0;
       if (!hasReasoningContent && !reasoningSignature) return;
 
       const message: Record<string, unknown> = {
@@ -1063,7 +1010,7 @@ export function convertResponsesBodyToOpenAiBody(
 
     const hasContent = typeof content === 'string'
       ? content.trim().length > 0
-      : Array.isArray(content) && content.length > 0;
+      : content.length > 0;
     if (!hasContent) return;
 
     const message: Record<string, unknown> = {
@@ -1080,7 +1027,7 @@ export function convertResponsesBodyToOpenAiBody(
     if (text) messages.push({ role: 'user', content: text });
   } else if (Array.isArray(input)) {
     for (const item of input) processInputItem(item);
-  } else if (isRecord(input)) {
+  } else if (isNonNullObject(input)) {
     processInputItem(input);
   }
   flushPendingToolCalls();
@@ -1127,10 +1074,10 @@ export function convertResponsesBodyToOpenAiBody(
   if (normalizedBody.service_tier !== undefined) payload.service_tier = normalizedBody.service_tier;
   if (normalizedBody.top_logprobs !== undefined) payload.top_logprobs = normalizedBody.top_logprobs;
   if (normalizedBody.stream_options !== undefined) payload.stream_options = normalizedBody.stream_options;
-  if (isRecord(normalizedBody.text) && normalizedBody.text.format !== undefined) {
+  if (isNonNullObject(normalizedBody.text) && normalizedBody.text.format !== undefined) {
     payload.response_format = cloneJsonValue(normalizedBody.text.format);
   }
-  if (isRecord(normalizedBody.text) && asTrimmedString(normalizedBody.text.verbosity)) {
+  if (isNonNullObject(normalizedBody.text) && asTrimmedString(normalizedBody.text.verbosity)) {
     payload.verbosity = asTrimmedString(normalizedBody.text.verbosity);
   }
 

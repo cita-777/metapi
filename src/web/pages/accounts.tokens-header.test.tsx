@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -17,23 +18,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children
-    .map((child) => {
-      if (typeof child === 'string') return child;
-      return collectText(child);
-    })
-    .join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('Accounts tokens embedded header', () => {
   beforeEach(() => {

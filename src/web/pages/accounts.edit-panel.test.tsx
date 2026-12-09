@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
@@ -34,20 +35,6 @@ vi.mock('../components/Toast.js', () => ({
   ToastProvider: ({ children }: { children: ReactNode }) => children,
   useToast: () => toastMock,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

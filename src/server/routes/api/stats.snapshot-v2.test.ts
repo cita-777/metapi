@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from "fastify";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { formatUtcSqlDateTime } from "../../services/localTimeService.js";
 
 type DbModule = typeof import("../../db/index.js");
@@ -11,28 +10,17 @@ describe("stats snapshot v2 routes", () => {
   let app: FastifyInstance;
   let db: DbModule["db"];
   let schema: DbModule["schema"];
-  let dataDir = "";
-  let previousDataDir: string | undefined;
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
-    dataDir = mkdtempSync(join(tmpdir(), "metapi-stats-snapshot-v2-"));
-    process.env.DATA_DIR = dataDir;
-
-    await import("../../db/migrate.js");
-    const dbModule = await import("../../db/index.js");
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import("./stats.js");
     const sitesRoutesModule = await import("./sites.js");
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.statsRoutes);
-    await app.register(sitesRoutesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.statsRoutes, sitesRoutesModule.sitesRoutes);
   });
 
   beforeEach(async () => {
-    await db.delete(schema.adminSnapshots).run();
+    await resetSnapshots();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.routeChannels).run();
@@ -42,16 +30,6 @@ describe("stats snapshot v2 routes", () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (previousDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = previousDataDir;
-    }
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it("returns dashboard and site snapshot payloads for progressive loading", async () => {
@@ -120,7 +98,7 @@ describe("stats snapshot v2 routes", () => {
       url: "/api/stats/dashboard?view=summary",
     });
     expect(summaryResponse.statusCode).toBe(200);
-    expect(summaryResponse.headers["x-dashboard-summary-cache"]).toBeTruthy();
+    expect(summaryResponse.headers["x-dashboard-summary-cache"]).toBe("miss");
     const summary = summaryResponse.json() as {
       generatedAt: string;
       totalBalance: number;

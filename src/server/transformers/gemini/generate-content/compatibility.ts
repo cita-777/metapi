@@ -1,20 +1,9 @@
+import { asTrimmedString, isRecord } from '../../../shared/values.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import type { NormalizedFinalResponse } from '../../shared/normalized.js';
 import { extractReasoningMetadataFromGeminiRequest } from './convert.js';
 
 type GeminiRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is GeminiRecord {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isImageMimeType(mimeType: string): boolean {
-  return mimeType.toLowerCase().startsWith('image/');
-}
 
 function parseJsonIfPossible(value: string): unknown {
   const trimmed = value.trim();
@@ -347,8 +336,8 @@ export function serializeNormalizedFinalToGemini(input: {
   }
 
   const response: Record<string, unknown> = {
-    responseId: input.normalized.id || '',
-    modelVersion: input.normalized.model || '',
+    responseId: input.normalized.id,
+    modelVersion: input.normalized.model,
     candidates: [
       {
         index: 0,

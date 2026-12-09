@@ -1,3 +1,4 @@
+import { summarizeError } from '../shared/errors.js';
 import { parseReleaseVersion, compareReleaseVersions, type ReleaseChannel } from '../shared/stableVersion.js';
 import { config as runtimeConfig } from '../config.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -28,7 +29,7 @@ import {
   UPDATE_CENTER_UPDATE_TASK_TYPE,
 } from './updateCenterTaskConstants.js';
 import { RELEASE_CHECKSUM_SIGNATURE_ASSET } from './updateCenterReleaseSignature.js';
-import { resolveUpdateReminderCandidate, type UpdateReminderCandidate } from './updateCenterReminderService.js';
+import { resolveUpdateReminderCandidate, type UpdateReminderCandidate } from '../shared/updateCenterReminder.js';
 
 type UpdateCenterTask = ReturnType<typeof listBackgroundTasks>[number];
 
@@ -61,11 +62,6 @@ export type UpdateCenterStatusResult = {
   runtime: UpdateCenterRuntimeState;
 };
 
-function summarizeError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || 'unknown update error');
-}
-
 function getUpdateTasks(): UpdateCenterTask[] {
   return listBackgroundTasks(50, [UPDATE_CENTER_UPDATE_TASK_TYPE, UPDATE_CENTER_ROLLBACK_TASK_TYPE]);
 }
@@ -92,7 +88,7 @@ function fallbackCapability(runtimeDir?: string): UpdateCenterRuntimeCapability 
     supported: false,
     mode: 'unsupported',
     reason: '本地运行时目录不可用',
-    runtimeDir: runtimeDir || runtimeConfig.updateCenterRuntimeDir || '',
+    runtimeDir: runtimeDir || runtimeConfig.updateCenterRuntimeDir,
     architecture: null,
     platform: process.platform,
     nodeMajor: Number.parseInt(process.versions.node.split('.')[0] || '0', 10),
@@ -105,7 +101,8 @@ function fallbackCapability(runtimeDir?: string): UpdateCenterRuntimeCapability 
 async function inspectLocalState() {
   try {
     return await getUpdateCenterLocalStatus();
-  } catch {
+  } catch (error) {
+    console.warn('[UpdateCenter] 读取本地运行时状态失败', error);
     return {
       capability: fallbackCapability(),
       state: await loadUpdateCenterRuntimeState(),
@@ -202,7 +199,7 @@ export async function refreshUpdateCenterStatusCache(
     try {
       latestRelease = await fetchLatestGitHubRelease(config.channel);
     } catch (error) {
-      checkError = summarizeError(error);
+      checkError = summarizeError(error, 'unknown update error');
       latestRelease = cachedRelease;
     }
   } else {

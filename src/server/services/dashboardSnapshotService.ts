@@ -15,7 +15,6 @@ import {
 } from "./snapshotCacheService.js";
 import {
   buildSiteAvailabilitySummariesFromHourlyAggregates,
-  proxyCostSqlExpression,
   type SiteAvailabilitySiteRow,
   toRoundedMicroNumber,
 } from "./statsShared.js";
@@ -284,10 +283,10 @@ async function loadDashboardInsightsPayload(): Promise<DashboardInsightsPayload>
       const leftPinned = left.isPinned ? 1 : 0;
       const rightPinned = right.isPinned ? 1 : 0;
       if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-      const leftOrder = Number(left.sortOrder || 0);
-      const rightOrder = Number(right.sortOrder || 0);
+      const leftOrder = left.sortOrder ?? 0;
+      const rightOrder = right.sortOrder ?? 0;
       if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-      return String(left.name || "").localeCompare(String(right.name || ""));
+      return left.name.localeCompare(right.name);
     },
   );
   const activeSiteIdSet = new Set(sortedSites.map((site) => site.id));

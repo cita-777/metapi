@@ -1,3 +1,4 @@
+import { normalizeIncludeEntries } from '../../canonical/reasoning.js';
 import { canonicalRequestFromOpenAiBody, canonicalRequestToOpenAiChatBody } from '../../canonical/openAiRequestBridge.js';
 import type { CanonicalRequestEnvelope } from '../../canonical/types.js';
 import type { ProtocolParseContext } from '../../contracts.js';
@@ -6,17 +7,6 @@ import {
   convertResponsesBodyToOpenAiBody,
 } from './conversion.js';
 import { openAiResponsesInbound } from './inbound.js';
-
-function normalizeIncludeList(value: unknown): string[] {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed ? [trimmed] : [];
-  }
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
-    .filter((item) => item.length > 0);
-}
 
 export function parseOpenAiResponsesRequestToCanonical(
   body: unknown,
@@ -27,19 +17,6 @@ export function parseOpenAiResponsesRequestToCanonical(
   });
   if (parsed.error) {
     return { error: parsed.error };
-  }
-  if (!parsed.value) {
-    return {
-      error: {
-        statusCode: 400,
-        payload: {
-          error: {
-            message: 'invalid responses request',
-            type: 'invalid_request_error',
-          },
-        },
-      },
-    };
   }
 
   const responsesBody = parsed.value.parsed.normalizedBody;
@@ -77,7 +54,7 @@ export function buildCanonicalRequestToOpenAiResponsesBody(
   const body = convertOpenAiBodyToResponsesBody(openAiBody, request.requestedModel, request.stream);
   const mergedInclude = Array.from(new Set([
     'reasoning.encrypted_content',
-    ...normalizeIncludeList(body.include),
+    ...normalizeIncludeEntries(body.include),
   ]));
   return {
     ...body,

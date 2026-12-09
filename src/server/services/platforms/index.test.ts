@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';

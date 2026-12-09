@@ -1,31 +1,11 @@
+import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
 import type { ProxyResourceOwner } from '../middleware/auth.js';
 import { getProxyFileByPublicIdForOwner, LOCAL_PROXY_FILE_ID_PREFIX } from './proxyFileStore.js';
 import { ensureBase64DataUrl } from '../transformers/shared/inputFile.js';
-import { summarizeConversationFileInputsInOpenAiBody } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import {
   isSupportedConversationFileMimeType,
   resolveConversationFileMimeType,
 } from '../../shared/conversationFileTypes.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
 
 function isSupportedMimeType(mimeType: string): boolean {
   return isSupportedConversationFileMimeType(mimeType);
@@ -317,8 +297,4 @@ export async function resolveResponsesBodyInputFiles(
   }
 
   return next;
-}
-
-export function hasNonImageFileInputInOpenAiBody(body: Record<string, unknown>): boolean {
-  return summarizeConversationFileInputsInOpenAiBody(body).hasDocument;
 }

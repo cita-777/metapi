@@ -17,7 +17,7 @@ export async function removeManualModelsFromAccount(
   modelNames: string[],
 ): Promise<{ deletedCount: number }> {
   const normalizedModelNames = Array.from(new Set(
-    modelNames.map((modelName) => String(modelName || '').trim()).filter((modelName) => modelName.length > 0),
+    modelNames.map((modelName) => modelName.trim()).filter((modelName) => modelName.length > 0),
   ));
 
   const deletedCount = await db.transaction(async (tx) => {
@@ -44,7 +44,7 @@ export async function removeManualModelsFromAccount(
       ))
       .run();
 
-    return result.changes ?? 0;
+    return result.changes;
   });
 
   if (deletedCount > 0) {

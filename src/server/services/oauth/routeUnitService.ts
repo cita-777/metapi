@@ -1,4 +1,5 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { errorMessage } from '../../shared/errors.js';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import * as routeRefreshWorkflow from '../routeRefreshWorkflow.js';
@@ -221,6 +222,14 @@ export async function listEnabledOauthRouteUnitsWithMembers(): Promise<Array<{
   }));
 }
 
+async function rebuildAfterRouteUnitRollback(unitId: number) {
+  try {
+    await routeRefreshWorkflow.rebuildRoutesOnly();
+  } catch (error) {
+    console.warn(`[oauth] 路由单元 ${unitId} 回滚后重建路由失败`, error);
+  }
+}
+
 export async function createOauthRouteUnit(input: {
   accountIds: number[];
   name: string;
@@ -230,7 +239,7 @@ export async function createOauthRouteUnit(input: {
   if (accountIds.length < 2) {
     throw new Error('oauth route unit requires at least 2 accounts');
   }
-  const name = String(input.name || '').trim();
+  const name = input.name.trim();
   if (!name) {
     throw new Error('oauth route unit name is required');
   }
@@ -297,7 +306,7 @@ export async function createOauthRouteUnit(input: {
       return inserted;
     });
   } catch (error) {
-    if ((error as Error)?.message === 'oauth route unit accounts already grouped' || isOauthRouteUnitAccountUniqueConflict(error)) {
+    if (errorMessage(error, '') === 'oauth route unit accounts already grouped' || isOauthRouteUnitAccountUniqueConflict(error)) {
       throw new Error('oauth route unit accounts already grouped');
     }
     throw error;
@@ -307,11 +316,7 @@ export async function createOauthRouteUnit(input: {
     await routeRefreshWorkflow.rebuildRoutesOnly();
   } catch (error) {
     await rollbackCreatedOauthRouteUnit(created.id);
-    try {
-      await routeRefreshWorkflow.rebuildRoutesOnly();
-    } catch {
-      // Best-effort restore to the pre-create routing shape before surfacing the original failure.
-    }
+    await rebuildAfterRouteUnitRollback(created.id);
     throw error;
   }
 
@@ -345,7 +350,7 @@ export async function updateOauthRouteUnit(input: {
     updatedAt: new Date().toISOString(),
   };
   if (input.name !== undefined) {
-    const nextName = String(input.name || '').trim();
+    const nextName = input.name.trim();
     if (!nextName) {
       throw new Error('oauth route unit name is required');
     }
@@ -421,11 +426,7 @@ export async function deleteOauthRouteUnit(routeUnitId: number) {
       members: existingMembers,
       channels: existingChannels,
     });
-    try {
-      await routeRefreshWorkflow.rebuildRoutesOnly();
-    } catch {
-      // Best-effort restore to the pre-delete routing shape before surfacing the original failure.
-    }
+    await rebuildAfterRouteUnitRollback(routeUnitId);
     throw error;
   }
   return { success: true as const };
@@ -464,24 +465,6 @@ export async function loadOauthRouteUnitSummariesByIds(routeUnitIds: number[]): 
   return result;
 }
 
-export async function loadOauthRouteUnitByAccountId(accountId: number): Promise<OAuthRouteUnitAccountParticipation | null> {
-  const result = await listOauthRouteUnitsByAccountIds([accountId]);
-  return result.get(accountId) || null;
-}
-
 export function getOauthRouteUnitStrategyLabel(strategy: OAuthRouteUnitStrategy): string {
   return strategy === 'stick_until_unavailable' ? '单个用到不可用再切' : '轮询';
-}
-
-export async function loadOauthRouteUnitMemberByChannelAndAccount(input: {
-  routeUnitId: number;
-  accountId: number;
-}) {
-  return await db.select()
-    .from(schema.oauthRouteUnitMembers)
-    .where(and(
-      eq(schema.oauthRouteUnitMembers.unitId, input.routeUnitId),
-      eq(schema.oauthRouteUnitMembers.accountId, input.accountId),
-    ))
-    .get();
 }

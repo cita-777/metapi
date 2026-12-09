@@ -1,7 +1,7 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
@@ -24,14 +24,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
     run: () => undefined,
   }),
 }));
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {

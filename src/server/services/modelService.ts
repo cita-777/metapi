@@ -1,4 +1,8 @@
+import { isSiteDisabled } from '../shared/siteStatus.js';
+import { withTimeout } from '../shared/async.js';
+import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { and, eq } from 'drizzle-orm';
+import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
@@ -11,7 +15,6 @@ import {
   isUsableAccountToken,
 } from './accountTokenService.js';
 import {
-  getCredentialModeFromExtraConfig,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
   requiresManagedAccountTokens,
@@ -27,7 +30,6 @@ import {
   syncPatternRouteChannelsAfterAffectedRouteChanges,
 } from './patternRouteChannelSyncService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { isCodexPlatform } from './oauth/codexAccount.js';
 import { buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
@@ -164,7 +166,7 @@ function getRefreshedOauthAccountFromError(error: unknown): ModelDiscoveryAccoun
 }
 
 function looksLikeHtmlJsonParseError(message: string): boolean {
-  const lowered = String(message || '').trim().toLowerCase();
+  const lowered = message.trim().toLowerCase();
   return (
     lowered.includes('unexpected token')
     && lowered.includes('not valid json')
@@ -173,7 +175,7 @@ function looksLikeHtmlJsonParseError(message: string): boolean {
 }
 
 function looksLikeShieldChallenge(message: string): boolean {
-  const lowered = String(message || '').trim().toLowerCase();
+  const lowered = message.trim().toLowerCase();
   return (
     lowered.includes('acw_sc__v2')
     || lowered.includes('var arg1')
@@ -193,9 +195,9 @@ function classifyModelDiscoveryError(message: string): ModelRefreshErrorCode {
 }
 
 function buildModelFailureMessage(code: ModelRefreshErrorCode, fallback?: string, platform?: string | null) {
-  const raw = String(fallback || '').trim();
+  const raw = fallback?.trim() ?? '';
   if (looksLikeHtmlJsonParseError(raw) || looksLikeShieldChallenge(raw)) {
-    const normalizedPlatform = String(platform || '').trim().toLowerCase();
+    const normalizedPlatform = platform?.trim().toLowerCase();
     if (normalizedPlatform === 'new-api' || normalizedPlatform === 'anyrouter') {
       return '模型获取失败：站点返回了防护页面，请在目标站点创建 API Key 后再同步模型';
     }
@@ -205,10 +207,6 @@ function buildModelFailureMessage(code: ModelRefreshErrorCode, fallback?: string
   if (code === 'unauthorized') return '模型获取失败，API Key 已无效';
   if (code === 'empty_models') return '模型获取失败：未获取到可用模型';
   return fallback || '模型获取失败';
-}
-
-function isSiteDisabled(status?: string | null): boolean {
-  return (status || 'active') === 'disabled';
 }
 
 function normalizeModels(models: string[]): string[] {
@@ -254,52 +252,6 @@ async function updateOauthModelDiscoveryState(input: {
     updatedAt: input.checkedAt,
   }).where(eq(schema.accounts.id, input.account.id)).run();
   return extraConfig;
-}
-
-function isExactModelPattern(modelPattern: string): boolean {
-  const normalized = modelPattern.trim();
-  if (!normalized) return false;
-  if (normalized.toLowerCase().startsWith('re:')) return false;
-  return !/[\*\?]/.test(normalized);
-}
-
-async function withTimeout<T>(
-  fn: () => Promise<T>,
-  timeoutMs: number,
-  timeoutMessage: string,
-  onLateSettlement?: () => void,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let timedOut = false;
-  let operation: Promise<T>;
-  try {
-    operation = Promise.resolve(fn());
-  } catch (error) {
-    operation = Promise.reject(error);
-  }
-  // A timeout does not cancel the underlying request. Give callers a hook to
-  // clean up resources written after the race has already rejected.
-  operation.then(
-    () => {
-      if (timedOut) onLateSettlement?.();
-    },
-    () => {
-      if (timedOut) onLateSettlement?.();
-    },
-  );
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          reject(new Error(timeoutMessage));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function buildAccountNotFoundRefreshResult(accountId: number): ModelRefreshAccountNotFoundResult {
@@ -379,7 +331,7 @@ function buildSuccessfulRefreshResult(input: {
 }
 
 function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
-  const message = ((error as { message?: string })?.message || '').toLowerCase();
+  const message = getErrorMessage(error, '').toLowerCase();
   return message.includes('http 401')
     || message.includes('unauthorized')
     || message.includes('unauthenticated');
@@ -459,7 +411,7 @@ export async function probeSiteModels(
     ))
     .all();
 
-  const scope = (options?.scope ?? (site.postRefreshProbeScope === 'all' ? 'all' : 'single')) as 'single' | 'all';
+  const scope = options?.scope ?? (site.postRefreshProbeScope === 'all' ? 'all' : 'single');
   const availableModels = modelRows.map((r) => r.modelName.trim()).filter((m) => m.length > 0);
   if (availableModels.length === 0) {
     return empty(scope, '该站点暂无已发现模型，请先刷新模型列表');
@@ -557,7 +509,7 @@ async function runPostRefreshProbeIfEnabled(params: {
   if (!params.site.postRefreshProbeEnabled) return undefined;
   if (params.discoveredModels.length === 0) return undefined;
 
-  const scope = (params.site.postRefreshProbeScope === 'all' ? 'all' : 'single') as 'single' | 'all';
+  const scope = params.site.postRefreshProbeScope === 'all' ? 'all' : 'single';
 
   // Determine which models to probe
   let modelsToProbe: string[];
@@ -648,7 +600,10 @@ export async function refreshModelsForAccount(
 ): Promise<ModelRefreshResult> {
   const previous = pendingAccountModelRefreshes.get(accountId);
   const current = (async () => {
-    await previous?.catch(() => undefined);
+    await previous?.catch((error) => {
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      console.warn(`[model-discovery] 账号 ${accountId} 的前次刷新失败`, getErrorMessage(cause));
+    });
     return refreshAccountModelAvailability(accountId, options);
   })();
   pendingAccountModelRefreshes.set(accountId, current);
@@ -823,7 +778,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = (err as { message?: string })?.message || 'codex model discovery failed';
+      const rawMessage = getErrorMessage(err, 'codex model discovery failed');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Codex 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -909,7 +864,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = (err as { message?: string })?.message || 'claude oauth model discovery failed';
+      const rawMessage = getErrorMessage(err, 'claude oauth model discovery failed');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Claude OAuth 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -954,7 +909,7 @@ async function refreshAccountModelAvailability(
           throw error;
         }
         const refreshed = await refreshOauthAccessTokenSingleflight(discoveryAccount.id);
-        if (!refreshed?.extraConfig) {
+        if (!refreshed.extraConfig) {
           throw error;
         }
         discoveryAccount = {
@@ -1008,7 +963,7 @@ async function refreshAccountModelAvailability(
         postProbeResult: geminiPostProbeResult,
       });
     } catch (err) {
-      const rawMessage = (err as { message?: string })?.message || 'gemini cli oauth validation failed';
+      const rawMessage = getErrorMessage(err, 'gemini cli oauth validation failed');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Gemini CLI 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -1095,7 +1050,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = (err as { message?: string })?.message || 'antigravity model discovery failed';
+      const rawMessage = getErrorMessage(err, 'antigravity model discovery failed');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Antigravity 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -1147,7 +1102,10 @@ async function refreshAccountModelAvailability(
       } else {
         discoveredApiToken = null;
       }
-    } catch { }
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      console.warn(`[model-discovery] 账号 ${account.id} 的 API 令牌发现或保存失败`, getErrorMessage(cause));
+    }
   }
 
   const usesManagedTokens = requiresManagedAccountTokens(account);
@@ -1184,7 +1142,7 @@ async function refreshAccountModelAvailability(
   try {
     aiBaseUrl = await requireSiteApiBaseUrl(site);
   } catch (err) {
-    const rawMessage = (err as { message?: string })?.message || '模型获取失败';
+    const rawMessage = getErrorMessage(err, '模型获取失败');
     const errorCode = classifyModelDiscoveryError(rawMessage);
     const errorMessage = rawMessage;
     await setAccountRuntimeHealth(account.id, {
@@ -1214,7 +1172,7 @@ async function refreshAccountModelAvailability(
   const attemptedCredentials = new Set<string>();
   const failureMessages: string[] = [];
   const recordFailure = (err: unknown) => {
-    const message = (err as { message?: string })?.message || String(err || '');
+    const message = getErrorMessage(err);
     if (message) failureMessages.push(message);
   };
 
@@ -1262,7 +1220,7 @@ async function refreshAccountModelAvailability(
             () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
-          () => clearModelContextLengthCache(credentialContextScope),
+          { onLateSettlement: () => clearModelContextLengthCache(credentialContextScope) },
         ),
       );
     } catch (err) {
@@ -1294,7 +1252,7 @@ async function refreshAccountModelAvailability(
             () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
-          () => clearModelContextLengthCache(tokenContextScope),
+          { onLateSettlement: () => clearModelContextLengthCache(tokenContextScope) },
         ),
       );
     } catch (err) {
@@ -1448,8 +1406,10 @@ export async function rebuildTokenRoutesFromAvailability(
   const disabledModelRows = await db.select().from(schema.siteDisabledModels).all();
   const disabledModelsBySite = new Map<number, Set<string>>();
   for (const row of disabledModelRows) {
-    if (!disabledModelsBySite.has(row.siteId)) disabledModelsBySite.set(row.siteId, new Set());
-    disabledModelsBySite.get(row.siteId)!.add(row.modelName.toLowerCase());
+    const disabled = disabledModelsBySite.get(row.siteId);
+    const model = row.modelName.toLowerCase();
+    if (disabled) disabled.add(model);
+    else disabledModelsBySite.set(row.siteId, new Set([model]));
   }
 
   function isModelDisabledForSite(siteId: number, modelName: string): boolean {
@@ -1519,9 +1479,11 @@ export async function rebuildTokenRoutesFromAvailability(
     if (!isModelAllowedByWhitelist(modelName)) return;
     if (isModelDisabledForSite(siteId, modelName)) return;
     if (blockedBrandRules.length > 0 && isModelBlockedByBrand(modelName, blockedBrandRules)) return;
-    if (!modelCandidates.has(modelName)) modelCandidates.set(modelName, new Map());
     const candidate = { accountId, tokenId, oauthRouteUnitId };
-    modelCandidates.get(modelName)!.set(buildCandidateKey(candidate), candidate);
+    const key = buildCandidateKey(candidate);
+    const candidates = modelCandidates.get(modelName);
+    if (candidates) candidates.set(key, candidate);
+    else modelCandidates.set(modelName, new Map([[key, candidate]]));
   };
 
   for (const row of usableTokenRows) {
@@ -1634,7 +1596,7 @@ export async function rebuildTokenRoutesFromAvailability(
       continue;
     }
     const modelPattern = (route.modelPattern || '').trim();
-    if (!modelPattern || !isExactModelPattern(modelPattern) || latestModelNames.has(modelPattern)) {
+    if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || latestModelNames.has(modelPattern)) {
       continue;
     }
 

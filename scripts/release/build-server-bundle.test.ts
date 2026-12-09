@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 import {
@@ -30,9 +30,16 @@ describe('server release bundle builder', () => {
   });
 
   it('requires native Linux builds unless inspection mode is explicit', () => {
-    expect(() => assertNativeBuildTarget('arm64', true)).not.toThrow();
-    if (process.platform !== 'linux') {
-      expect(() => assertNativeBuildTarget('arm64', false)).toThrow(/built on Linux/);
+    vi.stubEnv('METAPI_ALLOW_CROSS_ARCH_BUILD', '');
+    try {
+      const nativeArch = normalizeArch(process.arch);
+      const otherArch = nativeArch === 'arm64' ? 'amd64' : 'arm64';
+      expect(() => assertNativeBuildTarget(otherArch, true, 'darwin')).not.toThrow();
+      expect(() => assertNativeBuildTarget(nativeArch, false, 'darwin')).toThrow(/built on Linux/);
+      expect(() => assertNativeBuildTarget(nativeArch, false, 'linux')).not.toThrow();
+      expect(() => assertNativeBuildTarget(otherArch, false, 'linux')).toThrow(/native host architecture/);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

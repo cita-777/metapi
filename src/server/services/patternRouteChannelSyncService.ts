@@ -100,7 +100,7 @@ function isExactSourceRoute(route: RouteModeModelPattern): boolean {
 function normalizeAffectedRouteIds(routeIds: number[] | undefined): number[] {
   const normalized: number[] = [];
   for (const rawRouteId of routeIds || []) {
-    const routeId = Math.trunc(Number(rawRouteId));
+    const routeId = Math.trunc(rawRouteId);
     if (!Number.isFinite(routeId) || routeId <= 0 || normalized.includes(routeId)) continue;
     normalized.push(routeId);
   }
@@ -479,12 +479,6 @@ async function rebuildAllPatternRouteChannelsInternal(
   }
 
   return result;
-}
-
-export async function rebuildAllPatternRouteChannels(
-  options: RebuildPatternRouteOptions = {},
-): Promise<PatternRouteChannelSyncResult> {
-  return withPatternRouteMutation(() => rebuildAllPatternRouteChannelsInternal(options));
 }
 
 async function syncPatternRouteChannelsAfterAffectedRouteChangesInternal(

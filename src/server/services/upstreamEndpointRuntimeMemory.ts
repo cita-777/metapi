@@ -1,3 +1,4 @@
+import { isClaudeFamilyModel } from '../shared/modelBrand.js';
 import { createHash } from 'node:crypto';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { DownstreamFormat } from '../transformers/shared/normalized.js';
@@ -54,16 +55,6 @@ export const MODEL_KEY_HASH_SUFFIX_LENGTH = 8;
 
 const endpointRuntimeStates = new Map<string, EndpointRuntimeState>();
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isClaudeFamilyModel(modelName: string): boolean {
-  const normalized = asTrimmedString(modelName).toLowerCase();
-  if (!normalized) return false;
-  return normalized === 'claude' || normalized.startsWith('claude-') || normalized.includes('claude');
-}
-
 export function boundEndpointRuntimeModelKey(value: string): string {
   if (value.length <= MAX_ENDPOINT_RUNTIME_MODEL_KEY_LENGTH) {
     return value;
@@ -77,9 +68,9 @@ export function boundEndpointRuntimeModelKey(value: string): string {
   return `${prefix}-${hash}`;
 }
 
-function normalizeEndpointRuntimeModelKey(...values: Array<unknown>): string {
+function normalizeEndpointRuntimeModelKey(...values: Array<string | undefined>): string {
   for (const value of values) {
-    const normalized = asTrimmedString(value).toLowerCase();
+    const normalized = value?.trim().toLowerCase();
     if (normalized) return boundEndpointRuntimeModelKey(normalized);
   }
   return boundEndpointRuntimeModelKey('unknown-model');
@@ -99,8 +90,8 @@ export function buildEndpointCapabilityProfile(input?: {
   return {
     modelKey: normalizeEndpointRuntimeModelKey(input?.modelName, input?.requestedModelHint),
     preferMessagesForClaudeModel: (
-      isClaudeFamilyModel(asTrimmedString(input?.modelName))
-      || isClaudeFamilyModel(asTrimmedString(input?.requestedModelHint))
+      isClaudeFamilyModel(input?.modelName ?? '')
+      || isClaudeFamilyModel(input?.requestedModelHint ?? '')
     ),
     hasImageInput: conversationFileSummary?.hasImage === true,
     hasAudioInput: conversationFileSummary?.hasAudio === true,
@@ -143,9 +134,7 @@ function buildEndpointRuntimeStateKey(input: {
 
 function sweepEndpointRuntimeStates(nowMs = Date.now()): void {
   for (const [key, state] of endpointRuntimeStates.entries()) {
-    const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => (
-      typeof untilMs === 'number' && untilMs > nowMs
-    ));
+    const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => untilMs > nowMs);
     const preferredFresh = (
       !!state.preferredEndpoint
       && (state.preferredUpdatedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS) > nowMs
@@ -191,9 +180,7 @@ function maybeDeleteEndpointRuntimeState(key: string, nowMs = Date.now()): void 
   const state = endpointRuntimeStates.get(key);
   if (!state) return;
 
-  const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => (
-    typeof untilMs === 'number' && untilMs > nowMs
-  ));
+  const hasActiveBlock = Object.values(state.blockedUntilMsByEndpoint).some((untilMs) => untilMs > nowMs);
   const preferredFresh = (
     !!state.preferredEndpoint
     && (state.preferredUpdatedAtMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS) > nowMs

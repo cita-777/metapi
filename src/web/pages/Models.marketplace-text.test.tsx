@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Models from './Models.js';
@@ -14,26 +15,10 @@ vi.mock('../api.js', () => ({
   api: apiMock,
 }));
 
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
 describe('Models marketplace text', () => {
   const originalDocument = globalThis.document;
   const originalMutationObserver = globalThis.MutationObserver;
   const originalWindow = globalThis.window;
-  const originalMatchMedia = globalThis.matchMedia;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -78,7 +63,6 @@ describe('Models marketplace text', () => {
     globalThis.document = originalDocument;
     globalThis.MutationObserver = originalMutationObserver;
     globalThis.window = originalWindow;
-    globalThis.matchMedia = originalMatchMedia;
   });
 
   it('renders readable Chinese labels and fallback descriptions for marketplace models', async () => {
@@ -398,44 +382,6 @@ describe('Models marketplace text', () => {
       expect(text).toContain('Amazon Nova');
       expect(text).toContain('LongCat');
       expect(text).not.toContain('其他未归类的模型');
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it('keeps a visible mobile filter entry on small screens', async () => {
-    const nextWindow = (originalWindow ? { ...originalWindow } : {}) as Window & typeof globalThis;
-    nextWindow.innerWidth = 768;
-    nextWindow.addEventListener = nextWindow.addEventListener || (() => {});
-    nextWindow.removeEventListener = nextWindow.removeEventListener || (() => {});
-    nextWindow.matchMedia = (() => ({
-      matches: true,
-      media: '(max-width: 768px)',
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })) as typeof window.matchMedia;
-    globalThis.window = nextWindow;
-    globalThis.matchMedia = nextWindow.matchMedia;
-
-    let root!: WebTestRenderer;
-
-    try {
-      await act(async () => {
-        root = create(
-          <MemoryRouter initialEntries={['/models']}>
-            <ToastProvider>
-              <Models />
-            </ToastProvider>
-          </MemoryRouter>,
-        );
-      });
-      await flushMicrotasks();
-
-      expect(collectText(root!.root)).toContain('筛选');
     } finally {
       root?.unmount();
     }

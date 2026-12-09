@@ -2,13 +2,11 @@
 
 This document explains how to connect downstream clients to the Metapi proxy gateway.
 
-[Back to Documentation Center](./README.md)
-
 ---
 
 ## General Configuration {#通用配置}
 
-Metapi exposes standard OpenAI / Claude-compatible interfaces, and downstream clients typically only need to configure two items:
+Most downstream clients need only the proxy URL and an access key.
 
 | Configuration Item | Value |
 |--------|-----|
@@ -20,20 +18,33 @@ The model list is automatically fetched from `GET /v1/models`, with no manual co
 > [!TIP]
 > If you are unsure whether the client automatically appends `/v1`, try the root domain first, and if you get a 404, change it to the full path with `/v1`.
 
-## Supported Endpoints {#支持的接口}
+## Proxy endpoints {#支持的接口}
 
 | Endpoint | Method | Description |
 |------|------|------|
-| `/v1/responses` | POST | OpenAI Responses |
+| `/v1/responses` | POST / GET | Submit a Responses request. GET requires a WebSocket upgrade and otherwise returns 426 |
+| `/v1/responses/compact` | POST | Compact a Responses context |
 | `/v1/chat/completions` | POST | OpenAI Chat Completions |
 | `/v1/messages` | POST | Claude Messages |
-| `/v1/completions` | POST | OpenAI Completions (Legacy) |
-| `/v1/embeddings` | POST | Vector embeddings |
-| `/v1/files` | POST / GET | OpenAI Files upload and listing |
-| `/v1/files/:fileId` | GET / DELETE | OpenAI Files metadata retrieval and deletion |
-| `/v1/files/:fileId/content` | GET | OpenAI Files raw content retrieval |
-| `/v1/images/generations` | POST | Image generation |
-| `/v1/models` | GET | Model list |
+| `/v1/messages/count_tokens` | POST | Count input tokens for Claude Messages |
+| `/v1/completions` | POST | OpenAI Completions (legacy) |
+| `/v1/embeddings` | POST | Generate embeddings |
+| `/v1/rerank` | POST | Rerank documents by relevance |
+| `/v1/search` | POST | Search with a non-streaming request |
+| `/v1/files` | POST / GET | Upload or list files |
+| `/v1/files/:fileId` | GET / DELETE | Retrieve file metadata or delete a file |
+| `/v1/files/:fileId/content` | GET | Retrieve file content |
+| `/v1/images/generations` | POST | Generate images |
+| `/v1/images/edits` | POST | Edit images |
+| `/v1/images/variations` | POST | Reserved route. Always returns HTTP 400 because image variations are unsupported |
+| `/v1/videos` | POST | Create a video generation task |
+| `/v1/videos/:id` | GET / DELETE | Retrieve or delete a video task |
+| `/v1/models` | GET | List models visible to the client |
+| `/v1beta/models`, `/gemini/:geminiApiVersion/models` | GET | List Gemini models |
+| `/v1beta/models/*`, `/gemini/:geminiApiVersion/models/*` | POST | Gemini model actions such as `generateContent`, `streamGenerateContent`, and `countTokens` |
+| `/v1internal:generateContent`, `/v1internal:streamGenerateContent`, `/v1internal:countTokens` | POST | Gemini CLI generation, streaming, and token counting |
+
+The compatibility aliases `POST /chat/completions`, `POST /responses`, and `POST /responses/compact` map to their corresponding `/v1` endpoints.
 
 ### Image Generation {#图像生成}
 
@@ -71,9 +82,7 @@ The response maintains the standard `{ "created": ..., "data": [...] }` structur
 | Model Provider → OpenAI → API Address | `https://your-domain.com/v1` |
 | API Key | `PROXY_TOKEN` |
 
-> Note: Metapi now supports the standard OpenAI `/v1/files` file pipeline.\
-> If clients such as Cherry Studio and Open WebUI send PDF, Markdown, JSON, image, or audio attachments via the standard OpenAI Files + `Responses` / Chat file blocks, they can be forwarded through Metapi.\
-> If a particular client version still uses a private attachment protocol instead of the standard `/v1/files`, separate adaptation is still required.
+> Clients such as Cherry Studio and Open WebUI can upload PDFs, Markdown, JSON, images, or audio through OpenAI `/v1/files` and reference them in `Responses` or Chat requests. Clients with private attachment protocols require a separate integration.
 
 ### Cursor {#cursor}
 

@@ -1,16 +1,8 @@
+import '../../test-fixtures/isolatedDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
-const fetchMock = vi.fn();
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 describe('testRoutes proxy tester transport', () => {
   let app: FastifyInstance;

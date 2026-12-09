@@ -1,4 +1,5 @@
-import { act, create, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ModelTester from './ModelTester.js';
 import ConversationComposer from './model-tester/ConversationComposer.js';
@@ -21,9 +22,6 @@ function deferred<T>() {
   let reject!: (error: Error) => void;
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
-}
-function text(node: ReactTestInstance): string {
-  return node.children.map(child => typeof child === 'string' ? child : text(child)).join('');
 }
 describe('ModelTester request ownership', () => {
   let root: ReactTestRenderer | undefined;
@@ -49,7 +47,7 @@ describe('ModelTester request ownership', () => {
   afterEach(() => { act(() => root?.unmount()); vi.unstubAllGlobals(); });
   const composer = () => root!.root.findByType(ConversationComposer);
   const state = () => root!.root.findByProps({ className: 'pi-status' }).props['data-pi-state'];
-  const clear = () => root!.root.findAllByType('button').find(button => text(button) === '清除')!.props.onClick();
+  const clear = () => root!.root.findAllByType('button').find(button => collectText(button) === '清除')!.props.onClick();
   const mount = async () => { await act(async () => { root = create(<ModelTester />); }); };
   const send = async () => {
     await act(async () => { composer().props.onInputChange('hello again'); });
@@ -106,7 +104,7 @@ describe('ModelTester request ownership', () => {
     const file = deferred<{ data: string }>();
     apiMock.getProxyFileContentDataUrl.mockReturnValue(file.promise);
     await mount();
-    await act(async () => { root!.root.findAllByType('button').find(button => text(button) === '重试' && !button.props.disabled)!.props.onClick(); });
+    await act(async () => { root!.root.findAllByType('button').find(button => collectText(button) === '重试' && !button.props.disabled)!.props.onClick(); });
     expect(apiMock.getProxyFileContentDataUrl).toHaveBeenCalledWith('file-metapi-123');
     await act(async () => { await composer().props.onStop(); });
     await act(async () => { file.resolve({ data: 'data:text/plain;base64,aGVsbG8=' }); });

@@ -2,8 +2,6 @@
 
 本文档详细说明如何将不同类型的 AI 中转站、官方兼容入口和 OAuth 连接接入 Metapi。
 
-[返回文档中心](./README.md)
-
 ---
 
 ## 概述
@@ -12,13 +10,12 @@ Metapi 当前支持三类上游接入方式：
 
 1. **中转聚合平台** — New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API / CPA 等
 2. **官方 API 端点** — OpenAI / Claude (Anthropic) / Gemini (Google) 直连
-3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope / 无限星河等官方兼容入口，以及 Codex / Claude / Gemini CLI / Antigravity 的浏览器授权登录
+3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope / 无限星河等兼容入口，以及 provider 账号授权
 
 其中：
 
 - **平台类型** 决定协议适配和管理能力
 - **官方预设** 还是落在 `openai` / `claude` 这类平台上，但会自动带出官方地址和推荐模型
-- **OAuth 连接** 不在「站点管理」里手填账号密码，而是在「OAuth 管理」里单独授权
 
 每种接入方式略有不同，本文档按类型分别说明。
 
@@ -42,7 +39,7 @@ Metapi 当前支持三类上游接入方式：
 | 有后台面板的聚合站 | 站点管理 | 先加站点，再加账号 / Session |
 | 只有 Base URL + API Key 的兼容接口 | 站点管理 | 先加站点，再加 API Key |
 | 官方 Coding / API 兼容入口 | 站点管理 | 直接选择官方预设 |
-| Codex / Claude / Gemini CLI / Antigravity 的 provider 账号 | OAuth 管理 | 直接浏览器授权 |
+| Provider 账号 | [OAuth 管理](./oauth.md) | 浏览器授权 |
 
 ---
 
@@ -197,9 +194,9 @@ Veloera 基于 New API 架构，支持相同的凭证类型。特别注意：
 
 #### 账号凭证
 
-Sub2API 常见 JWT 短期会话机制，和传统 NewAPI 站点差异较大。按下面步骤进行添加：
+站点允许邮箱密码登录时，在账号管理中选择密码登录，填写该站点的邮箱和密码。上游返回 `refresh_token` 时，Metapi 可自动续期。若登录要求 TOTP 动态验证码，使用已登录的浏览器会话绑定。
 
-首先去中转站点 F12 打开如下界面：
+使用 Session 时，先在浏览器开发者工具中查看该站点的会话字段：
 
 ![Sub2API 认证字段示例](./screenshots/sub2api-auth-f12.png)
 
@@ -207,10 +204,9 @@ Sub2API 常见 JWT 短期会话机制，和传统 NewAPI 站点差异较大。�
 
 ![Sub2API Session 配置](./screenshots/sub2api-session-config.png)
 
-1. 在「凭证模式」里选择 Session 模式，分别粘贴 F12 界面中的 `auth_token`、`refresh_token`、`token_expires_at` 字段进行验证，无需配置用户 ID。
-2. 不要使用账号密码登录，Metapi 不支持代替 Sub2API 做登录
-3. Sub2API 通常为订阅制使用，不支持签到；如果你只关心代理调用，也可以直接改用 API Key 模式
-4. 若 `GET /v1/models` 为空，先确认该账号下已有可用用户 API Key，Metapi 会再尝试用它发现模型
+选择 Session 凭证模式，粘贴 `auth_token` 后验证。可选填 `refresh_token` 以启用自动续期，`token_expires_at` 为可选的毫秒时间戳。无需填写用户 ID。
+
+Sub2API 不支持签到。仅用于代理调用时可直接使用 API Key 模式。若 `GET /v1/models` 为空，确认该账号下已有可用的用户 API Key，Metapi 会尝试用它发现模型。
 
 ---
 
@@ -440,31 +436,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ## 🔐 OAuth 连接接入
 
-有些 provider 更适合在左侧菜单 **OAuth 管理** 里直接授权，而不是在「站点管理 → 账号管理」里手填凭证。
-
-### 当前推荐走 OAuth 的 provider
-
-| Provider | 对应平台 | 自动创建的站点名 | 适用说明 |
-|------|------|------|------|
-| Codex | `codex` | `ChatGPT Codex OAuth` | 直接授权 Codex 账号 |
-| Claude | `claude` | `Anthropic Claude OAuth` | 直接授权 Claude / Anthropic 账号 |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | 支持浏览器授权，可选 Project ID |
-| Antigravity | `antigravity` | `Google Antigravity OAuth` | 适合 Antigravity provider 登录 |
-
-#### 什么时候应该走 OAuth
-
-- 你接的不是一个普通面板站，而是 provider 自己的账号
-- 你不想手填 Cookie / Session / API Key
-- 你希望后续刷新、重绑也继续走 provider 官方授权流程
-
-#### 使用建议
-
-1. 进入左侧菜单 **OAuth 管理**
-2. 选择对应 provider 发起授权
-3. 如果是远程部署，按页面提示使用 SSH 隧道或手动回填 callback URL
-4. 授权成功后，Metapi 会自动创建或复用对应站点与连接
-
-完整流程见 [OAuth 管理](./oauth.md)。
+支持的 provider、凭证选择和授权步骤见 [OAuth 管理](./oauth.md)。
 
 ---
 
@@ -670,12 +642,7 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 
 ### 问题：什么时候不该再用账号管理，而应该去 OAuth 管理
 
-**原因：** 你接的不是普通面板站，而是 provider 自己的授权账号。
-
-**解决方法：**
-
-- Codex / Claude / Gemini CLI / Antigravity 这类连接直接去左侧 **OAuth 管理**
-- 不要在账号管理里反复尝试 Cookie / Session / API Key 兜底
+按[凭证类型与适用场景](./oauth.md#和普通站点-api-key-的区别)选择入口。
 
 ### 问题：签到失败
 
@@ -702,61 +669,20 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 
 ---
 
-## 📝 最佳实践
-
-### 1. 凭证选择建议
+## 凭证选择建议
 
 | 场景 | 推荐凭证类型 | 原因 |
 |------|-------------|------|
 | 个人站点，需要完整功能 | 用户名密码 / Access Token | 支持自动签到、账号令牌管理 |
 | 共享账号，只读权限 | Access Token | 避免密码泄露 |
 | 仅用于模型调用 | API Token | 最小权限原则 |
-| Provider 原生账号 | OAuth | 更适合后续刷新、重绑与统一管理 |
-
-### 2. 站点命名规范
-
-建议使用清晰的命名规则，便于管理：
-
-```text
-[平台类型] - [站点特征] - [用途]
-```
-
-示例：
-
-- `New API - 主站 - 生产环境`
-- `OneHub - 备用 - 测试`
-- `OpenAI - 官方 - 高优先级`
-- `CPA - 本地 - 调试`
-
-### 3. 代理配置策略
-
-- **国内访问 OpenAI / Claude / Gemini / 部分 OAuth provider：** 通常需要代理
-- **国内中转站：** 通常不需要代理
-- **海外中转站：** 根据网络情况选择
-- **远程 OAuth 部署：** 除了代理，还要考虑回调端口连通性
-
-### 4. 定期维护
-
-- **每周检查：** 账号健康状态、余额预警
-- **每月清理：** 禁用长期不可用的站点和账号
-- **凭证轮换：** 定期更新 Access Token 和 API Key
-- **官方预设站点：** 新增模型时记得补充推荐模型和 API 请求地址池
+| Provider 原生账号 | [OAuth](./oauth.md) | 由 provider 授权并刷新连接 |
 
 ---
 
 ## 🔗 相关文档
 
 - [配置说明](./configuration.md) — 环境变量与路由参数
-- [OAuth 管理](./oauth.md) — Codex / Claude / Gemini CLI / Antigravity 授权接入
+- [OAuth 管理](./oauth.md) — 账号授权与重绑
 - [客户端接入](./client-integration.md) — 下游应用配置
 - [常见问题](./faq.md) — 故障排查与优化建议
-
----
-
-## 💡 提示
-
-- 添加站点后，系统会自动发现可用模型并生成路由表，无需手动配置
-- 支持同时接入多个相同类型的站点（如多个 New API 实例）
-- 站点禁用后，关联的所有账号和路由通道会自动禁用
-- 删除站点会级联删除所有关联账号、Token 和路由配置，请谨慎操作
-- 如果你看到站点创建成功后的“官方预设”提示，请按它建议的下一步走，一般会更省事

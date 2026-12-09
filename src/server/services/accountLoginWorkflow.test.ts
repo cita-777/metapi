@@ -1,30 +1,20 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const login = vi.hoisted(() => vi.fn());
 vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ login, getApiToken: async () => null, getApiTokens: async () => [] }) }));
 vi.mock('./accountMutationWorkflow.js', () => ({ convergeAccountMutation: async () => {} }));
 let database: typeof import('../db/index.js');
 let workflow: typeof import('./accountLoginWorkflow.js');
-let directory: string;
 beforeAll(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'metapi-account-login-'));
-  vi.stubEnv('DB_TYPE', 'sqlite'); vi.stubEnv('DB_URL', ''); vi.stubEnv('DATA_DIR', directory);
-  await import('../db/migrate.js');
-  database = await import('../db/index.js');
+  database = await migrateTestDb();
   workflow = await import('./accountLoginWorkflow.js');
 });
 beforeEach(async () => {
   login.mockReset();
   await database.db.delete(database.schema.accounts).run();
   await database.db.delete(database.schema.sites).run();
-});
-afterAll(async () => {
-  await database?.closeDbConnections(); vi.unstubAllEnvs();
-  if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
 async function fixture() {

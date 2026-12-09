@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,7 +9,6 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
   let seedId = 0;
 
   const nextId = () => {
@@ -47,18 +44,10 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-route-cooldown-clear-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./tokens.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-
-    app = Fastify();
-    await app.register(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.tokensRoutes);
   });
 
   beforeEach(async () => {
@@ -69,11 +58,6 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
     seedId = 0;
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('clears cooldown and failure counters for a direct route', async () => {

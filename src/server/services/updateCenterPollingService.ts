@@ -1,3 +1,4 @@
+import { summarizeError } from '../shared/errors.js';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -7,7 +8,7 @@ import { sendNotification, type NotificationChannel } from './notifyService.js';
 import { loadUpdateCenterConfig } from './updateCenterConfigService.js';
 import { refreshUpdateCenterStatusCache } from './updateCenterStatusService.js';
 import { patchUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
-import type { UpdateReminderCandidate } from './updateCenterReminderService.js';
+import type { UpdateReminderCandidate } from '../shared/updateCenterReminder.js';
 import { parseReleaseVersion } from '../shared/stableVersion.js';
 
 const DEFAULT_UPDATE_CENTER_INTERVAL_MS = 15 * 60 * 1000;
@@ -35,13 +36,7 @@ async function saveDelivery(record: DeliveryRecord): Promise<void> {
   await upsertSetting(DELIVERY_KEY, record);
 }
 
-function summarizeError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || 'unknown update error');
-}
-
-function buildReminderEvent(candidate: UpdateReminderCandidate | null) {
-  if (!candidate) return null;
+function buildReminderEvent(candidate: UpdateReminderCandidate) {
   return {
     title: '发现 Metapi 新版本',
     message: `官方${parseReleaseVersion(candidate.tagName)?.channel === 'development' ? '开发版' : '正式版'} ${candidate.displayVersion} 已发布，可前往更新中心一键升级。`,
@@ -58,37 +53,35 @@ async function runSyncOnce(): Promise<void> {
     const { candidate, previousRuntime } = await refreshUpdateCenterStatusCache(checkedAt);
     if (candidate && candidate.candidateKey !== previousRuntime.lastNotifiedCandidateKey) {
       const event = buildReminderEvent(candidate);
-      if (event) {
-        // 同一候选的文案是稳定的；状态文件标记写入失败时复用已经落库的提醒。
-        const existing = await db.select({ id: schema.events.id }).from(schema.events).where(and(
-          eq(schema.events.relatedType, 'update_center'), eq(schema.events.title, event.title), eq(schema.events.message, event.message),
-        )).get();
-        if (!existing) await db.insert(schema.events).values({
-          type: 'status',
-          title: event.title,
-          message: event.message,
-          level: 'info',
-          relatedType: 'update_center',
-          createdAt: checkedAt,
-        }).run();
-        const recorded = await loadDelivery(candidate.candidateKey);
-        const retry = previousRuntime.pendingNotification;
-        const channels = recorded?.failedChannels
-          ?? (retry?.candidateKey === candidate.candidateKey ? retry.failedChannels : undefined);
-        const delivery = channels?.length === 0 ? null
-          : await sendNotification(event.title, event.message, 'info', { bypassThrottle: true, ...(channels ? { channels } : {}) });
-        const result: DeliveryRecord = { candidateKey: candidate.candidateKey, failedChannels: delivery?.failedChannels || [], checkedAt };
-        await saveDelivery(result);
-        if (result.failedChannels.length) {
-          await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: result.failedChannels } });
-          throw new Error(`update notification delivery failed: ${result.failedChannels.join(', ')}`);
-        }
-        await patchUpdateCenterRuntimeState({
-          pendingNotification: null,
-          lastNotifiedCandidateKey: candidate.candidateKey,
-          lastNotifiedAt: checkedAt,
-        });
+      // 同一候选的文案是稳定的；状态文件标记写入失败时复用已经落库的提醒。
+      const existing = await db.select({ id: schema.events.id }).from(schema.events).where(and(
+        eq(schema.events.relatedType, 'update_center'), eq(schema.events.title, event.title), eq(schema.events.message, event.message),
+      )).get();
+      if (!existing) await db.insert(schema.events).values({
+        type: 'status',
+        title: event.title,
+        message: event.message,
+        level: 'info',
+        relatedType: 'update_center',
+        createdAt: checkedAt,
+      }).run();
+      const recorded = await loadDelivery(candidate.candidateKey);
+      const retry = previousRuntime.pendingNotification;
+      const channels = recorded?.failedChannels
+        ?? (retry?.candidateKey === candidate.candidateKey ? retry.failedChannels : undefined);
+      const failedChannels = channels?.length === 0 ? []
+        : (await sendNotification(event.title, event.message, 'info', { bypassThrottle: true, ...(channels ? { channels } : {}) })).failedChannels;
+      const result: DeliveryRecord = { candidateKey: candidate.candidateKey, failedChannels, checkedAt };
+      await saveDelivery(result);
+      if (result.failedChannels.length) {
+        await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: result.failedChannels } });
+        throw new Error(`update notification delivery failed: ${result.failedChannels.join(', ')}`);
       }
+      await patchUpdateCenterRuntimeState({
+        pendingNotification: null,
+        lastNotifiedCandidateKey: candidate.candidateKey,
+        lastNotifiedAt: checkedAt,
+      });
     }
   } catch (error) {
     // Polling is fire-and-forget from the scheduler.  Persisting diagnostics
@@ -97,10 +90,10 @@ async function runSyncOnce(): Promise<void> {
     try {
       await patchUpdateCenterRuntimeState({
         lastCheckedAt: checkedAt,
-        lastCheckError: summarizeError(error),
+        lastCheckError: summarizeError(error, 'unknown update error'),
       });
-    } catch {
-      // The original check failure remains the observable outcome.
+    } catch (stateError) {
+      console.warn('[UpdateCenter] 检查失败且无法保存诊断', { error, stateError });
     }
   } finally {
     syncRunning = false;
@@ -115,7 +108,7 @@ export function startUpdateCenterPolling(intervalMs = DEFAULT_UPDATE_CENTER_INTE
   pollingTimer = setInterval(() => {
     void runSyncOnce();
   }, safeIntervalMs);
-  pollingTimer.unref?.();
+  pollingTimer.unref();
   void runSyncOnce();
   return { intervalMs: safeIntervalMs };
 }

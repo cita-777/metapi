@@ -333,29 +333,8 @@ async function proxyTestStreamRequest(
   });
 }
 
-export type ProxyTestJobResponse = {
-  jobId: string;
-  status: "pending" | "succeeded" | "failed" | "cancelled";
-  result?: unknown;
-  error?: unknown;
-  createdAt?: string;
-  updatedAt?: string;
-  expiresAt?: string;
-};
-
 export type SystemProxyTestRequest = {
   proxyUrl?: string;
-};
-
-export type SystemProxyTestResponse = {
-  success: true;
-  proxyUrl: string;
-  probeUrl: string;
-  finalUrl: string;
-  reachable: true;
-  ok: boolean;
-  statusCode: number;
-  latencyMs: number;
 };
 
 export type RuntimeRoutingWeightsPayload = {
@@ -884,14 +863,20 @@ export const api = {
     const result = await request<any>(`/api/accounts${buildQueryString(params)}`);
     return Array.isArray(result?.accounts) ? result.accounts : result;
   },
-  getAccountsSnapshot: (options?: { refresh?: boolean }) =>
-    request(
-      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
-    ) as Promise<{
+  getAccountsSnapshot: async (options?: { refresh?: boolean }) => {
+    const snapshot = await request<{
       generatedAt: string;
-      accounts: any[];
-      sites: any[];
-    }>,
+      accounts?: unknown;
+      sites?: unknown;
+    }>(
+      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
+    );
+    return {
+      ...snapshot,
+      accounts: Array.isArray(snapshot?.accounts) ? snapshot.accounts : [],
+      sites: Array.isArray(snapshot?.sites) ? snapshot.sites : [],
+    };
+  },
   addAccount: (data: any) =>
     request("/api/accounts", { method: "POST", body: JSON.stringify(data) }),
   loginAccount: (data: {
@@ -1265,7 +1250,7 @@ export const api = {
   ) =>
     request(`/api/oauth/connections/${accountId}/proxy`, {
       method: "PATCH",
-      body: JSON.stringify(data || {}),
+      body: JSON.stringify(data),
     }) as Promise<{ success: true }>,
   rebindOAuthConnection: (
     accountId: number,
@@ -1573,11 +1558,9 @@ export const api = {
       data: `data:${mimeType};base64,${base64}`,
     };
   },
-  testProxy: proxyTestRequest,
   proxyTest: proxyTestRequest,
   testChat: (data: TestChatRequestPayload) =>
     request("/api/test/chat", { method: "POST", body: JSON.stringify(data) }),
-  testProxyStream: proxyTestStreamRequest,
   proxyTestStream: proxyTestStreamRequest,
   testChatStream: async (
     data: TestChatRequestPayload,

@@ -22,9 +22,7 @@ export function createCodexWebsocketSessionStore(): CodexWebsocketSessionStore {
       const normalized = sessionId.trim();
       if (!normalized) return null;
       const existing = sessions.get(normalized) || null;
-      if (existing) {
-        sessions.delete(normalized);
-      }
+      sessions.delete(normalized);
       return existing;
     },
     list() {

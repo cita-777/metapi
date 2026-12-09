@@ -29,7 +29,6 @@ import {
 } from './helpers/routingProfiles.js';
 import { clearAuthSession } from '../authSession.js';
 import { clearAppInstallationState } from '../appLocalState.js';
-import { tr } from '../i18n.js';
 import { generateDownstreamSkKey } from './helpers/generateDownstreamSkKey.js';
 
 const PROXY_TOKEN_PREFIX = 'sk-';
@@ -304,7 +303,7 @@ function buildShorthandConnectionString(dialect: DbDialect, input: ShorthandConn
 }
 
 function inferUrlDialect(connectionString: string): 'mysql' | 'postgres' | null {
-  const normalized = (connectionString || '').trim().toLowerCase();
+  const normalized = connectionString.trim().toLowerCase();
   if (!normalized) return null;
   if (normalized.startsWith('mysql://')) return 'mysql';
   if (normalized.startsWith('postgres://') || normalized.startsWith('postgresql://')) return 'postgres';
@@ -996,45 +995,28 @@ export default function Settings() {
     }));
   };
 
-  const handleSaveBrandFilter = async () => {
-    setSavingBrandFilter(true);
-    try {
-      const res = await api.updateRuntimeSettings({ globalBlockedBrands: blockedBrands });
-      const resolved = Array.isArray(res?.globalBlockedBrands) ? res.globalBlockedBrands : blockedBrands;
-      setRuntime((prev) => ({ ...prev, globalBlockedBrands: resolved }));
-      setBlockedBrands(resolved);
-      toast.success('品牌屏蔽设置已保存');
-      try {
-        await api.rebuildRoutes(false);
-        toast.success('路由已重建');
-      } catch {
-        toast.error('品牌屏蔽已保存，但路由重建失败，请手动重建');
-      }
-    } catch (err: any) {
-      toast.error(err?.message || '保存品牌屏蔽设置失败');
-    } finally {
-      setSavingBrandFilter(false);
-    }
-  };
+  const saveModelFilter = async (field: 'globalBlockedBrands' | 'globalAllowedModels') => {
+    const { values, setValues, setSaving, label } = field === 'globalBlockedBrands'
+      ? { values: blockedBrands, setValues: setBlockedBrands, setSaving: setSavingBrandFilter, label: '品牌屏蔽' }
+      : { values: allowedModels, setValues: setAllowedModels, setSaving: setSavingAllowedModels, label: '模型白名单' };
 
-  const handleSaveAllowedModels = async () => {
-    setSavingAllowedModels(true);
+    setSaving(true);
     try {
-      const res = await api.updateRuntimeSettings({ globalAllowedModels: allowedModels });
-      const resolved = Array.isArray(res?.globalAllowedModels) ? res.globalAllowedModels : allowedModels;
-      setRuntime((prev) => ({ ...prev, globalAllowedModels: resolved }));
-      setAllowedModels(resolved);
-      toast.success('模型白名单设置已保存');
+      const result = await api.updateRuntimeSettings({ [field]: values });
+      const resolved = Array.isArray(result?.[field]) ? result[field] : values;
+      setRuntime((prev) => ({ ...prev, [field]: resolved }));
+      setValues(resolved);
+      toast.success(`${label}设置已保存`);
       try {
         await api.rebuildRoutes(false);
         toast.success('路由已重建');
       } catch {
-        toast.error('模型白名单已保存，但路由重建失败，请手动重建');
+        toast.error(`${label}已保存，但路由重建失败，请手动重建`);
       }
     } catch (err: any) {
-      toast.error(err?.message || '保存模型白名单设置失败');
+      toast.error(err?.message || `保存${label}设置失败`);
     } finally {
-      setSavingAllowedModels(false);
+      setSaving(false);
     }
   };
 
@@ -1547,7 +1529,7 @@ export default function Settings() {
                         size="sm"
                         data-testid={`payload-rule-protocol-${index + 1}`}
                         value={rule.protocol}
-                        onChange={(value) => updatePayloadVisualRule(rule.id, { protocol: String(value || '') })}
+                        onChange={(value) => updatePayloadVisualRule(rule.id, { protocol: value })}
                         options={PAYLOAD_RULE_PROTOCOL_OPTIONS}
                         placeholder="全部协议"
                       />
@@ -2198,7 +2180,7 @@ export default function Settings() {
               已屏蔽 {blockedBrands.length} 个品牌：{blockedBrands.join('、')}
             </div>
           )}
-          <button onClick={handleSaveBrandFilter} disabled={savingBrandFilter} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
+          <button onClick={() => saveModelFilter('globalBlockedBrands')} disabled={savingBrandFilter} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
             {savingBrandFilter ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存品牌屏蔽'}
           </button>
         </div>
@@ -2309,7 +2291,7 @@ export default function Settings() {
               </div>
             )}
           </div>
-          <button onClick={handleSaveAllowedModels} disabled={savingAllowedModels} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
+          <button onClick={() => saveModelFilter('globalAllowedModels')} disabled={savingAllowedModels} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
             {savingAllowedModels ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存模型白名单'}
           </button>
         </div>

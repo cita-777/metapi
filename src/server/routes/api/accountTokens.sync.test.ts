@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll, vi } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { mergeAccountExtraConfig } from '../../services/accountExtraConfig.js';
 
@@ -32,8 +30,6 @@ describe('account tokens sync routes with site status', () => {
   let schema: DbModule['schema'];
   let maskToken: AccountTokenServiceModule['maskToken'];
   let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
-  let dataDir = '';
-  let previousDataDir: string | undefined;
   let seedId = 0;
 
   const nextSeed = () => {
@@ -63,23 +59,16 @@ describe('account tokens sync routes with site status', () => {
   };
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-account-tokens-sync-'));
     vi.resetModules();
-    process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const accountTokenServiceModule = await import('../../services/accountTokenService.js');
     const routesModule = await import('./accountTokens.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     maskToken = accountTokenServiceModule.maskToken;
     ensureDefaultTokenForAccount = accountTokenServiceModule.ensureDefaultTokenForAccount;
 
-    app = Fastify();
-    await app.register(routesModule.accountTokensRoutes);
+    app = await createRouteApp(routesModule.accountTokensRoutes);
   });
 
   beforeEach(async () => {
@@ -98,16 +87,6 @@ describe('account tokens sync routes with site status', () => {
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (previousDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = previousDataDir;
-    }
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it.each([

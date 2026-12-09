@@ -95,7 +95,9 @@ describe('updateCenterPollingService', () => {
     mocks.loadConfig.mockResolvedValue({ enabled: false, channel: 'stable', autoCheck: false });
     mocks.patchRuntime.mockImplementation(async (patch: Record<string, unknown>) => ({ ...mocks.runtime, ...patch }));
     mocks.refreshStatus.mockResolvedValue(statusResult());
-    mocks.sendNotification.mockResolvedValue(undefined);
+    mocks.sendNotification.mockResolvedValue({
+      throttled: false, attempted: 1, succeeded: 1, failed: 0, failedChannels: [],
+    });
   });
 
   afterEach(() => {

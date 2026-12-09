@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const verifyTokenMock = vi.fn();
 const getModelsMock = vi.fn();
@@ -20,20 +18,12 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-api-site-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
@@ -50,11 +40,6 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('uses the configured ai endpoint for API key verification', async () => {

@@ -11,7 +11,7 @@ export function resolveAccountCredentialMode(account: any): 'session' | 'apikey'
 }
 
 export function parsePositiveInt(input: string | null): number {
-  const normalized = String(input || '').trim();
+  const normalized = (input || '').trim();
   if (!/^\d+$/.test(normalized)) return 0;
   const value = Number.parseInt(normalized, 10);
   if (!Number.isFinite(value) || value <= 0) return 0;

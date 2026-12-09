@@ -9,22 +9,26 @@ import {
   geminiThinkingConfigToReasoning,
 } from './index.js';
 import { extractGeminiUsage } from './usage.js';
-import { serializeGeminiAggregateResponse, extractResponseMetadata, geminiGenerateContentOutbound } from './outbound.js';
+import {
+  serializeGeminiGenerateContentAggregateResponse,
+  extractGeminiGenerateContentResponseMetadata,
+  geminiGenerateContentResponseBridge,
+} from './responseBridge.js';
 import { resolveGeminiThinkingConfigFromRequest } from './convert.js';
 import {
   parseGeminiStreamPayload,
   serializeAggregateJsonPayload,
   serializeAggregatePayload,
-} from './stream.js';
+} from './streamBridge.js';
 
 describe('geminiGenerateContentTransformer.inbound', () => {
   it('reuses the same gemini url resolver helpers across transformer layers', () => {
     expect(geminiGenerateContentTransformer.resolveBaseUrl).toBe(resolveGeminiNativeBaseUrl);
     expect(geminiGenerateContentTransformer.resolveModelsUrl).toBe(resolveGeminiModelsUrl);
     expect(geminiGenerateContentTransformer.resolveActionUrl).toBe(resolveGeminiGenerateContentUrl);
-    expect(geminiGenerateContentOutbound.resolveBaseUrl).toBe(resolveGeminiNativeBaseUrl);
-    expect(geminiGenerateContentOutbound.resolveModelsUrl).toBe(resolveGeminiModelsUrl);
-    expect(geminiGenerateContentOutbound.resolveActionUrl).toBe(resolveGeminiGenerateContentUrl);
+    expect(geminiGenerateContentResponseBridge.resolveBaseUrl).toBe(resolveGeminiNativeBaseUrl);
+    expect(geminiGenerateContentResponseBridge.resolveModelsUrl).toBe(resolveGeminiModelsUrl);
+    expect(geminiGenerateContentResponseBridge.resolveActionUrl).toBe(resolveGeminiGenerateContentUrl);
   });
 
   it('preserves base-url query params when resolving Gemini endpoints', () => {
@@ -482,7 +486,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       },
     });
 
-    const response = serializeGeminiAggregateResponse(state);
+    const response = serializeGeminiGenerateContentAggregateResponse(state);
     expect(response).toEqual({
       responseId: 'resp-1',
       modelVersion: 'gemini-2.5-pro',
@@ -510,7 +514,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       },
     });
 
-    expect(extractResponseMetadata(state)).toEqual({
+    expect(extractGeminiGenerateContentResponseMetadata(state)).toEqual({
       citations: [{ citations: [{ uri: 'https://example.com' }] }],
       groundingMetadata: [{ webSearchQueries: ['cat'] }],
       thoughtSignature: 'sig-1',
@@ -552,7 +556,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       ],
     });
 
-    expect(serializeGeminiAggregateResponse(state)).toEqual({
+    expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({
       responseId: 'resp-multi',
       modelVersion: 'gemini-2.5-pro',
       candidates: [
@@ -581,7 +585,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
   });
 
   it('merges preserved request semantics into extracted metadata when provided', () => {
-    const metadata = extractResponseMetadata(
+    const metadata = extractGeminiGenerateContentResponseMetadata(
       {
         candidates: [
           {
@@ -655,7 +659,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       },
     });
 
-    expect(serializeGeminiAggregateResponse(state)).toEqual({
+    expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({
       responseId: 'resp-tools',
       modelVersion: 'gemini-3-pro',
       candidates: [
@@ -688,7 +692,7 @@ describe('geminiGenerateContentTransformer.aggregator', () => {
       },
     });
 
-    expect(extractResponseMetadata(state, {
+    expect(extractGeminiGenerateContentResponseMetadata(state, {
       systemInstruction: { role: 'system', parts: [{ text: 'system prompt' }] },
       cachedContent: 'cached/tooling',
       safetySettings: [{ category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }],
@@ -1031,11 +1035,11 @@ describe('geminiGenerateContentTransformer.stream', () => {
       geminiGenerateContentTransformer.aggregator.apply(jsonState, payload);
     }
 
-    expect(serializeGeminiAggregateResponse(sseState)).toEqual(
-      serializeGeminiAggregateResponse(jsonState),
+    expect(serializeGeminiGenerateContentAggregateResponse(sseState)).toEqual(
+      serializeGeminiGenerateContentAggregateResponse(jsonState),
     );
-    expect(extractResponseMetadata(sseState)).toEqual(
-      extractResponseMetadata(jsonState),
+    expect(extractGeminiGenerateContentResponseMetadata(sseState)).toEqual(
+      extractGeminiGenerateContentResponseMetadata(jsonState),
     );
     expect(extractGeminiUsage(sseState)).toEqual(
       extractGeminiUsage(jsonState),
@@ -1093,8 +1097,8 @@ describe('geminiGenerateContentTransformer.stream', () => {
     geminiGenerateContentTransformer.stream.applyParsedPayloadToAggregate(sseState, parsedSse);
     geminiGenerateContentTransformer.stream.applyParsedPayloadToAggregate(jsonState, parsedJson);
 
-    expect(serializeGeminiAggregateResponse(sseState)).toEqual(
-      serializeGeminiAggregateResponse(jsonState),
+    expect(serializeGeminiGenerateContentAggregateResponse(sseState)).toEqual(
+      serializeGeminiGenerateContentAggregateResponse(jsonState),
     );
   });
 
@@ -1125,7 +1129,7 @@ describe('geminiGenerateContentTransformer.stream', () => {
     const ssePayload = serializeAggregatePayload(state, 'sse');
     const reparsedSse = parseGeminiStreamPayload(ssePayload, 'text/event-stream');
 
-    expect(jsonPayload).toEqual(serializeGeminiAggregateResponse(state));
+    expect(jsonPayload).toEqual(serializeGeminiGenerateContentAggregateResponse(state));
     expect(reparsedSse.events).toEqual([jsonPayload]);
   });
 });

@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
-import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import Sites from './Sites.js';
 
@@ -30,13 +30,6 @@ vi.mock('../components/Toast.js', () => ({
   useToast: () => toastMock,
 }));
 
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -45,14 +38,6 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
-}
-
-function collectText(node: any): string {
-  const children = node?.children || [];
-  return children.map((child: any) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
 }
 
 function findPrimarySiteUrlInput(root: ReactTestRenderer) {

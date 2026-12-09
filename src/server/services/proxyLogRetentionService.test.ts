@@ -1,46 +1,27 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
-type ConfigModule = typeof import('../config.js');
 type RetentionModule = typeof import('./proxyLogRetentionService.js');
 
 describe('proxyLogRetentionService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let config: ConfigModule['config'];
   let cleanupExpiredProxyLogs: RetentionModule['cleanupExpiredProxyLogs'];
   let getProxyLogRetentionCutoffUtc: RetentionModule['getProxyLogRetentionCutoffUtc'];
-  let dataDir = '';
-  let originalRetentionDays = 0;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-proxy-log-retention-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
-    const configModule = await import('../config.js');
+    ({ db, schema } = await migrateTestDb());
     const retentionModule = await import('./proxyLogRetentionService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
-    config = configModule.config;
     cleanupExpiredProxyLogs = retentionModule.cleanupExpiredProxyLogs;
     getProxyLogRetentionCutoffUtc = retentionModule.getProxyLogRetentionCutoffUtc;
-    originalRetentionDays = config.proxyLogRetentionDays;
   });
 
   beforeEach(async () => {
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(() => {
-    config.proxyLogRetentionDays = originalRetentionDays;
-    delete process.env.DATA_DIR;
   });
 
   async function seedAccount(platform = 'new-api') {
@@ -61,7 +42,7 @@ describe('proxyLogRetentionService', () => {
   }
 
   it('deletes proxy logs older than retention days', async () => {
-    config.proxyLogRetentionDays = 7;
+    withConfig({ proxyLogRetentionDays: 7 });
     const account = await seedAccount('new-api');
 
     await db.insert(schema.proxyLogs).values([
@@ -88,7 +69,7 @@ describe('proxyLogRetentionService', () => {
   });
 
   it('skips cleanup when retention is disabled', async () => {
-    config.proxyLogRetentionDays = 0;
+    withConfig({ proxyLogRetentionDays: 0 });
     const account = await seedAccount('new-api');
 
     await db.insert(schema.proxyLogs).values({

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { canonicalRequestFromOpenAiBody } from '../../canonical/openAiRequestBridge.js';
 import {
   buildGeminiGenerateContentRequestFromOpenAi,
   buildCanonicalRequestToGeminiGenerateContentBody,
@@ -146,7 +147,8 @@ describe('gemini generate-content request bridge', () => {
     const modelMessages = contents.filter((content) => content.role === 'model');
 
     expect(modelMessages).toHaveLength(2);
-    expect((modelMessages[0].parts as Array<Record<string, unknown>>).every((part) => 'text' in part)).toBe(true);
+    const textParts = modelMessages[0].parts as Array<Record<string, unknown>>;
+    expect(textParts.every((part) => 'text' in part && !('thoughtSignature' in part))).toBe(true);
     expect((modelMessages[1].parts as Array<Record<string, unknown>>).every((part) => 'functionCall' in part)).toBe(true);
     expect((modelMessages[1].parts as Array<Record<string, unknown>>)[0].thoughtSignature).toBe('sig_split_test');
   });
@@ -263,6 +265,71 @@ describe('gemini generate-content request bridge', () => {
     expect(functionResponseCount).toBe(2);
   });
 
+  it('does not inject thoughtSignature when thinking is not enabled', () => {
+    const result = buildGeminiGenerateContentRequestFromOpenAi({
+      body: {
+        model: 'gemini-2.5-flash',
+        messages: [
+          { role: 'user', content: 'Hello' },
+          {
+            role: 'assistant',
+            tool_calls: [
+              {
+                id: 'call_no_think',
+                type: 'function',
+                function: { name: 'Read', arguments: '{"path":"/x"}' },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_no_think', content: 'data' },
+        ],
+      },
+      modelName: 'gemini-2.5-flash',
+    }) as Record<string, unknown>;
+
+    const contents = result.contents as Array<Record<string, unknown>>;
+    const modelMsgs = contents.filter((c) => c.role === 'model');
+    const fcParts = modelMsgs
+      .flatMap((m) => (m.parts as Array<Record<string, unknown>>))
+      .filter((p) => 'functionCall' in p);
+
+    expect(fcParts.length).toBe(1);
+    // No thinking → no signature injected
+    expect(fcParts[0].thoughtSignature).toBeUndefined();
+  });
+
+  it('injects dummy signature for Gemini 3 tool history even without explicit thinking config', () => {
+    const result = buildGeminiGenerateContentRequestFromOpenAi({
+      body: {
+        model: 'gemini-3.5-flash',
+        messages: [
+          { role: 'user', content: 'List files.' },
+          {
+            role: 'assistant',
+            tool_calls: [
+              {
+                id: 'call_ls',
+                type: 'function',
+                function: { name: 'ls', arguments: '{"path":"/tmp"}' },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_ls', content: 'file1\nfile2' },
+        ],
+      },
+      modelName: 'gemini-3.5-flash',
+    }) as Record<string, unknown>;
+
+    const contents = result.contents as Array<Record<string, unknown>>;
+    const modelMsgs = contents.filter((c) => c.role === 'model');
+    const fcParts = modelMsgs
+      .flatMap((m) => (m.parts as Array<Record<string, unknown>>))
+      .filter((p) => 'functionCall' in p);
+
+    expect(fcParts).toHaveLength(1);
+    expect(fcParts[0].thoughtSignature).toEqual(expect.any(String));
+  });
+
   it('uses canonical tool-call names for Gemini functionResponse parts', () => {
     const body = buildCanonicalRequestToGeminiGenerateContentBody({
       operation: 'generate',
@@ -312,6 +379,47 @@ describe('gemini generate-content request bridge', () => {
             },
           },
         }],
+      },
+    ]);
+  });
+
+  it('maps OpenAI generic file blocks to Gemini inlineData parts', () => {
+    const canonical = canonicalRequestFromOpenAiBody({
+      surface: 'openai-chat',
+      body: {
+        model: 'gemini-2.5-pro',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'summarize this file' },
+              {
+                type: 'file',
+                file: {
+                  filename: 'brief.pdf',
+                  mime_type: 'application/pdf',
+                  file_data: 'JVBERi0xLjc=',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const request = buildCanonicalRequestToGeminiGenerateContentBody(canonical);
+    expect(request.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'summarize this file' },
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: 'JVBERi0xLjc=',
+            },
+          },
+        ],
       },
     ]);
   });

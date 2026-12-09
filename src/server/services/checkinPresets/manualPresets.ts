@@ -1,33 +1,22 @@
+import { isNonNegativeNumber } from '../../shared/numbers.js';
+import { isRecord } from '../../shared/values.js';
+import { isIsoTimestamp } from '../../shared/dateTime.js';
 import type { CheckinPresetDefinition, CheckinReply, CheckinStatusMatch } from './catalogue.js';
 
 type RecordValue = Record<string, unknown>;
 type ManualPresetDefinition = Extract<CheckinPresetDefinition, { automationMode: 'recognize_only' }>;
-
-function isRecord(value: unknown): value is RecordValue {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function successData({ status, body }: CheckinReply): RecordValue | null {
   if (!Number.isInteger(status) || status < 200 || status >= 300 || !isRecord(body) || body.code !== 0) return null;
   return isRecord(body.data) ? body.data : null;
 }
 
-function isAmount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
 function isCount(value: unknown): boolean {
-  return isAmount(value) && Number.isSafeInteger(value);
+  return isNonNegativeNumber(value) && Number.isSafeInteger(value);
 }
 
 function isDate(value: unknown): boolean {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
-
-function isTimestamp(value: unknown): boolean {
-  return typeof value === 'string'
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
-    && Number.isFinite(Date.parse(value));
 }
 
 // All recognised responses stay manual. A valid status never authorizes a claim for these families.
@@ -50,7 +39,7 @@ const matchAboutnbStatus = manualStatus((data) => (
   && typeof data.turnstile_enabled === 'boolean'
   && typeof data.timezone === 'string' && !!data.timezone.trim()
   && isDate(data.business_date)
-  && isTimestamp(data.next_reset_at)
+  && isIsoTimestamp(data.next_reset_at)
 ), (data) => !!data.enabled && !!data.normal_enabled && !!data.eligible && !!data.can_check_in && !data.checked_in_today);
 
 const matchMinikitesStatus = manualStatus((data) => (
@@ -59,11 +48,11 @@ const matchMinikitesStatus = manualStatus((data) => (
   && typeof data.checked_in_today === 'boolean'
   && typeof data.recharge_eligible === 'boolean'
   && typeof data.exhausted_today === 'boolean'
-  && isAmount(data.today_reward)
+  && isNonNegativeNumber(data.today_reward)
   && isCount(data.reward_validity_days)
   && isCount(data.recharge_window_days)
   && isDate(data.checkin_date)
-  && isTimestamp(data.next_available_at)
+  && isIsoTimestamp(data.next_available_at)
 ), (data) => !!data.enabled && !!data.recharge_eligible && !data.exhausted_today && !data.checked_in_today);
 
 const matchHiyoStatus = manualStatus((data) => (
@@ -72,16 +61,16 @@ const matchHiyoStatus = manualStatus((data) => (
   && typeof data.daily_available === 'boolean'
   && typeof data.can_claim === 'boolean'
   && typeof data.tokens_met === 'boolean'
-  && isAmount(data.amount_min) && isAmount(data.amount_max) && data.amount_min <= data.amount_max
+  && isNonNegativeNumber(data.amount_min) && isNonNegativeNumber(data.amount_max) && data.amount_min <= data.amount_max
   && isCount(data.bonus_available)
   && isCount(data.bonus_earned_today)
   && isCount(data.bonus_claimed_today)
-  && isAmount(data.spend_per_extra)
-  && isAmount(data.today_spend)
-  && isAmount(data.spend_to_next_bonus)
+  && isNonNegativeNumber(data.spend_per_extra)
+  && isNonNegativeNumber(data.today_spend)
+  && isNonNegativeNumber(data.spend_to_next_bonus)
   && typeof data.min_tokens === 'number' && Number.isSafeInteger(data.min_tokens)
   && isCount(data.today_tokens)
-  && (isTimestamp(data.next_reset_at) || (!data.enabled && data.next_reset_at === ''))
+  && (isIsoTimestamp(data.next_reset_at) || (!data.enabled && data.next_reset_at === ''))
 ), (data) => !!data.enabled && !!data.can_claim);
 
 const youdaoStates = new Set(['available', 'done', 'too_new', 'bind_email', 'unavailable']);
@@ -92,10 +81,10 @@ const matchYoudaoStatus = manualStatus((data) => (
   && isCount(data.seconds_until_reset)
   && typeof data.needs_captcha === 'boolean'
   && typeof data.needs_email === 'boolean'
-  && (data.today_amount === null || isAmount(data.today_amount))
-  && isRecord(data.stats) && isCount(data.stats.total_days) && isAmount(data.stats.total_amount) && isCount(data.stats.streak)
+  && (data.today_amount === null || isNonNegativeNumber(data.today_amount))
+  && isRecord(data.stats) && isCount(data.stats.total_days) && isNonNegativeNumber(data.stats.total_amount) && isCount(data.stats.streak)
   && typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month)
-  && isAmount(data.month_amount)
+  && isNonNegativeNumber(data.month_amount)
   && Array.isArray(data.records)
 ), (data) => data.status === 'available' || data.status === 'bind_email');
 

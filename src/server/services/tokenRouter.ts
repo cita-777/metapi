@@ -1,4 +1,9 @@
-﻿import { and, eq, inArray, isNull } from 'drizzle-orm';
+﻿import assert from 'node:assert/strict';
+import { asFiniteNumber } from '../shared/numbers.js';
+import { isRecord } from '../shared/values.js';
+import { isExplicitGroupRoute } from './routeGroupSources.js';
+import { isSiteDisabled } from '../shared/siteStatus.js';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import {
@@ -25,9 +30,7 @@ import {
 } from './oauth/routeUnitService.js';
 import {
   isExactTokenRouteModelPattern,
-  isTokenRouteRegexPattern,
   matchesTokenRouteModelPattern,
-  parseTokenRouteRegexPattern,
 } from '../../shared/tokenRoutePatterns.js';
 import {
   normalizeTokenRouteMode,
@@ -386,16 +389,8 @@ function isContributionCloseToBest(value: number, bestValue: number, ratio = STA
   return value >= (bestValue * ratio);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function readFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 function readFiniteInteger(value: unknown): number | null {
-  const normalized = readFiniteNumber(value);
+  const normalized = asFiniteNumber(value, null);
   return normalized == null ? null : Math.trunc(normalized);
 }
 
@@ -437,7 +432,7 @@ function getRecentOutcomeSnapshot(state: SiteRuntimeHealthState | null | undefin
   if (!state) {
     return buildRecentOutcomeSnapshot(0, 0);
   }
-  const updatedAtMs = Math.max(0, readFiniteInteger(state.recentWindowUpdatedAtMs) ?? state.lastUpdatedAtMs ?? nowMs);
+  const updatedAtMs = state.recentWindowUpdatedAtMs;
   const elapsedMs = Math.max(0, nowMs - updatedAtMs);
   return buildRecentOutcomeSnapshot(
     decayRecentOutcomeCount(state.recentSuccessCount, elapsedMs),
@@ -578,12 +573,12 @@ function hydrateSiteRuntimeHealthState(raw: unknown): SiteRuntimeHealthState | n
   const lastUpdatedAtMs = readFiniteInteger(raw.lastUpdatedAtMs) ?? Date.now();
   const recentWindowUpdatedAtMs = readFiniteInteger(raw.recentWindowUpdatedAtMs) ?? lastUpdatedAtMs;
   return {
-    penaltyScore: Math.max(0, readFiniteNumber(raw.penaltyScore) ?? 0),
-    latencyEmaMs: readFiniteNumber(raw.latencyEmaMs),
+    penaltyScore: Math.max(0, asFiniteNumber(raw.penaltyScore, null) ?? 0),
+    latencyEmaMs: asFiniteNumber(raw.latencyEmaMs, null),
     transientFailureStreak: Math.max(0, readFiniteInteger(raw.transientFailureStreak) ?? 0),
     lastTransientFailureAtMs: readNullableTimestamp(raw.lastTransientFailureAtMs),
-    recentSuccessCount: Math.max(0, readFiniteNumber(raw.recentSuccessCount) ?? 0),
-    recentFailureCount: Math.max(0, readFiniteNumber(raw.recentFailureCount) ?? 0),
+    recentSuccessCount: Math.max(0, asFiniteNumber(raw.recentSuccessCount, null) ?? 0),
+    recentFailureCount: Math.max(0, asFiniteNumber(raw.recentFailureCount, null) ?? 0),
     recentWindowUpdatedAtMs: Math.max(0, recentWindowUpdatedAtMs),
     breakerLevel: Math.max(0, readFiniteInteger(raw.breakerLevel) ?? 0),
     breakerUntilMs: readNullableTimestamp(raw.breakerUntilMs),
@@ -949,13 +944,12 @@ function clearRuntimeHealthStatesForChannels(rows: Array<{
     }
 
     const resolvedModelName = normalizeChannelSourceModel(row.sourceModel)
-      || (isExactRouteModelPattern(row.routeModelPattern) ? row.routeModelPattern.trim() : '');
+      || (isExactTokenRouteModelPattern(row.routeModelPattern) ? row.routeModelPattern.trim() : '');
     const modelKey = normalizeModelAlias(resolvedModelName);
     if (!modelKey) continue;
-    if (!modelKeysBySiteId.has(row.siteId)) {
-      modelKeysBySiteId.set(row.siteId, new Set());
-    }
-    modelKeysBySiteId.get(row.siteId)!.add(modelKey);
+    const keys = modelKeysBySiteId.get(row.siteId);
+    if (keys) keys.add(modelKey);
+    else modelKeysBySiteId.set(row.siteId, new Set([modelKey]));
   }
 
   for (const [siteId, modelKeys] of modelKeysBySiteId.entries()) {
@@ -972,25 +966,6 @@ function clearRuntimeHealthStatesForChannels(rows: Array<{
   }
 
   return changed;
-}
-
-export function getSiteRuntimeHealthMultiplier(siteId: number, nowMs = Date.now()): number {
-  const state = siteRuntimeHealthStates.get(siteId);
-  return getRuntimeHealthMultiplier(state, nowMs);
-}
-
-export function isSiteRuntimeBreakerOpen(siteId: number, nowMs = Date.now()): boolean {
-  const state = siteRuntimeHealthStates.get(siteId);
-  return isRuntimeHealthBreakerOpen(state, nowMs);
-}
-
-export function filterSiteRuntimeBrokenCandidates<T extends { site: { id: number } }>(
-  candidates: T[],
-  nowMs = Date.now(),
-): T[] {
-  if (candidates.length <= 1) return candidates;
-  const healthy = candidates.filter((candidate) => !isSiteRuntimeBreakerOpen(candidate.site.id, nowMs));
-  return healthy.length > 0 ? healthy : candidates;
 }
 
 function buildRuntimeBreakerReason(details: SiteRuntimeHealthDetails): string {
@@ -1072,7 +1047,7 @@ let routeCacheSnapshot: RouteCacheSnapshot = {
 const routeMatchCache = new Map<number, RouteMatchCacheSnapshot>();
 
 function resolveTokenRouterCacheTtlMs(): number {
-  const raw = Math.trunc(config.tokenRouterCacheTtlMs || 0);
+  const raw = Math.trunc(config.tokenRouterCacheTtlMs);
   return Math.max(100, raw);
 }
 
@@ -1089,7 +1064,7 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     .where(eq(schema.tokenRoutes.enabled, true))
     .all();
   const explicitGroupRouteIds = rawRoutes
-    .filter((route) => normalizeRouteMode(route.routeMode) === 'explicit_group')
+    .filter((route) => normalizeTokenRouteMode(route.routeMode) === 'explicit_group')
     .map((route) => route.id);
   const sourceRows = explicitGroupRouteIds.length > 0
     ? await db.select().from(schema.routeGroupSources)
@@ -1098,14 +1073,13 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     : [];
   const sourceIdsByRouteId = new Map<number, number[]>();
   for (const row of sourceRows) {
-    if (!sourceIdsByRouteId.has(row.groupRouteId)) {
-      sourceIdsByRouteId.set(row.groupRouteId, []);
-    }
-    sourceIdsByRouteId.get(row.groupRouteId)!.push(row.sourceRouteId);
+    const sourceIds = sourceIdsByRouteId.get(row.groupRouteId);
+    if (sourceIds) sourceIds.push(row.sourceRouteId);
+    else sourceIdsByRouteId.set(row.groupRouteId, [row.sourceRouteId]);
   }
   const routes = rawRoutes.map((route) => ({
     ...route,
-    routeMode: normalizeRouteMode(route.routeMode),
+    routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
   routeCacheSnapshot = {
@@ -1132,14 +1106,14 @@ async function loadRouteMatch(route: RouteRow, nowMs = Date.now()): Promise<Rout
     ? enabledRoutes.filter((item) => (
       routeIds.includes(item.id)
       && !isExplicitGroupRoute(item)
-      && isExactRouteModelPattern(item.modelPattern)
+      && isExactTokenRouteModelPattern(item.modelPattern)
     ))
     : enabledRoutes.filter((item) => routeIds.includes(item.id));
   const enabledSourceRouteIds = enabledSourceRoutes.map((item) => item.id);
   const fallbackSourceModelByRouteId = new Map<number, string>(
     enabledSourceRoutes
-      .filter((item) => isExactRouteModelPattern(item.modelPattern))
-      .map((item) => [item.id, (item.modelPattern || '').trim()]),
+      .filter((item) => isExactTokenRouteModelPattern(item.modelPattern))
+      .map((item) => [item.id, item.modelPattern.trim()]),
   );
   const channels = enabledSourceRouteIds.length > 0
     ? await db
@@ -1238,9 +1212,6 @@ export function invalidateTokenRouterCache(): void {
   stableFirstObservationSiteCooldownByKey.clear();
 }
 
-function isSiteDisabled(status?: string | null): boolean {
-  return (status || 'active') === 'disabled';
-}
 
 export function isChannelRecentlyFailed(
   channel: FailureAwareChannel,
@@ -1305,28 +1276,8 @@ type CostSignal = {
   source: 'observed' | 'configured' | 'catalog' | 'fallback';
 };
 
-export function isRegexModelPattern(pattern: string): boolean {
-  return isTokenRouteRegexPattern(pattern);
-}
-
-export function parseRegexModelPattern(pattern: string): { test(value: string): boolean } | null {
-  return parseTokenRouteRegexPattern(pattern).regex;
-}
-
 export function matchesModelPattern(model: string, pattern: string): boolean {
   return matchesTokenRouteModelPattern(model, pattern);
-}
-
-function isExactRouteModelPattern(pattern: string): boolean {
-  return isExactTokenRouteModelPattern(pattern);
-}
-
-function normalizeRouteMode(routeMode: string | null | undefined): RouteMode {
-  return normalizeTokenRouteMode(routeMode);
-}
-
-function isExplicitGroupRoute(route: Pick<RouteRow, 'routeMode'> | Pick<typeof schema.tokenRoutes.$inferSelect, 'routeMode'>): boolean {
-  return normalizeRouteMode(route.routeMode) === 'explicit_group';
 }
 
 function normalizeRouteDisplayName(displayName: string | null | undefined): string {
@@ -1338,20 +1289,13 @@ function isRouteDisplayNameMatch(model: string, displayName: string | null | und
   return !!alias && alias === model;
 }
 
-function matchesRouteRequestModel(model: string, route: RouteRow): boolean {
-  if (isExplicitGroupRoute(route)) {
-    return isRouteDisplayNameMatch(model, route.displayName);
-  }
-  return matchesModelPattern(model, route.modelPattern) || isRouteDisplayNameMatch(model, route.displayName);
-}
-
 function getExposedModelNameForRoute(route: RouteRow): string {
   return normalizeRouteDisplayName(route.displayName) || route.modelPattern;
 }
 
 function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayName'>): boolean {
   const displayName = normalizeRouteDisplayName(route.displayName);
-  const modelPattern = (route.modelPattern || '').trim();
+  const modelPattern = route.modelPattern.trim();
   return !!displayName && displayName !== modelPattern;
 }
 
@@ -1360,17 +1304,17 @@ function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
     routes
       .filter((route) => (
         !isExplicitGroupRoute(route)
-        && isExactRouteModelPattern(route.modelPattern)
+        && isExactTokenRouteModelPattern(route.modelPattern)
         && !!normalizeRouteDisplayName(route.displayName)
       ))
-      .map((route) => (route.modelPattern || '').trim().toLowerCase())
+      .map((route) => route.modelPattern.trim().toLowerCase())
       .filter(Boolean),
   );
   const coveringGroups = routes.filter((route) => (
     route.enabled
     && (
       (isExplicitGroupRoute(route) && normalizeRouteDisplayName(route.displayName).length > 0 && route.sourceRouteIds.length > 0)
-      || (!isExplicitGroupRoute(route) && !isExactRouteModelPattern(route.modelPattern) && hasCustomDisplayName(route))
+      || (!isExplicitGroupRoute(route) && !isExactTokenRouteModelPattern(route.modelPattern) && hasCustomDisplayName(route))
     )
   ));
 
@@ -1380,10 +1324,10 @@ function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
     if (isExplicitGroupRoute(route)) {
       return normalizeRouteDisplayName(route.displayName).length > 0;
     }
-    if (!isExactRouteModelPattern(route.modelPattern)) return true;
+    if (!isExactTokenRouteModelPattern(route.modelPattern)) return true;
     if (hasCustomDisplayName(route)) return true;
 
-    const exactModel = (route.modelPattern || '').trim();
+    const exactModel = route.modelPattern.trim();
     if (!exactModel) return true;
 
     return !coveringGroups.some((groupRoute) => {
@@ -1409,7 +1353,7 @@ function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
 }
 
 export function normalizeModelAlias(modelName: string): string {
-  const normalized = (modelName || '').trim().toLowerCase();
+  const normalized = modelName.trim().toLowerCase();
   if (!normalized) return '';
   const slashIndex = normalized.lastIndexOf('/');
   if (slashIndex >= 0 && slashIndex < normalized.length - 1) {
@@ -1434,9 +1378,7 @@ function channelSupportsRequestedModel(channelSourceModel: string | null | undef
 }
 
 function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: DownstreamRoutingPolicy): boolean {
-  const supportedPatterns = Array.isArray(policy.supportedModels)
-    ? policy.supportedModels
-    : [];
+  const supportedPatterns = policy.supportedModels;
   const hasSupportedPatterns = supportedPatterns.length > 0;
   const hasAllowedRoutes = policy.allowedRouteIds.length > 0;
   if (!hasSupportedPatterns && !hasAllowedRoutes) return policy.denyAllWhenEmpty === true ? false : true;
@@ -1541,7 +1483,7 @@ function compareStableFirstCandidateOrder(left: RouteChannelCandidate, right: Ro
   const usedOrder = compareNullableTimeAsc(left.channel.lastUsedAt, right.channel.lastUsedAt);
   if (usedOrder !== 0) return usedOrder;
 
-  return (left.channel.id ?? 0) - (right.channel.id ?? 0);
+  return left.channel.id - right.channel.id;
 }
 
 function resolveChannelRuntimeLoadMultiplier(snapshot: ProxyChannelLoadSnapshot): number {
@@ -1587,7 +1529,7 @@ function resolveEffectiveUnitCost(candidate: RouteChannelCandidate, modelName: s
     accountId: candidate.account.id,
     modelName,
   });
-  if (typeof catalogCost === 'number' && Number.isFinite(catalogCost) && catalogCost > 0) {
+  if (catalogCost != null) {
     return {
       unitCost: Math.max(catalogCost, MIN_EFFECTIVE_UNIT_COST),
       source: 'catalog',
@@ -1618,16 +1560,17 @@ function buildSiteHistoricalHealthMetrics(candidates: RouteChannelCandidate[]): 
 
   for (const candidate of candidates) {
     const siteId = candidate.site.id;
-    if (!totals.has(siteId)) {
-      totals.set(siteId, {
+    let target = totals.get(siteId);
+    if (!target) {
+      target = {
         totalCalls: 0,
         successCount: 0,
         failCount: 0,
         totalLatencyMs: 0,
         latencySamples: 0,
-      });
+      };
+      totals.set(siteId, target);
     }
-    const target = totals.get(siteId)!;
     const successCount = Math.max(0, candidate.channel.successCount ?? 0);
     const failCount = Math.max(0, candidate.channel.failCount ?? 0);
     target.successCount += successCount;
@@ -1713,11 +1656,11 @@ function buildStableFirstPoolPlan(
   for (const [siteId, leader] of leaderBySiteId.entries()) {
     const healthDetails = getSiteRuntimeHealthDetails(siteId, resolveModelName(leader), nowMs);
     const historical = historicalBySiteId.get(siteId);
-    const historicalTotalCalls = historical?.totalCalls ?? 0;
-    const effectiveSuccessRate = resolveStableFirstSuccessRate(healthDetails, historical?.successRate);
+    assert(historical);
+    const effectiveSuccessRate = resolveStableFirstSuccessRate(healthDetails, historical.successRate);
     const trusted = (
       healthDetails.recentConfidence >= STABLE_FIRST_TRUSTED_RECENT_CONFIDENCE
-      || historicalTotalCalls >= STABLE_FIRST_TRUSTED_HISTORICAL_CALLS
+      || historical.totalCalls >= STABLE_FIRST_TRUSTED_HISTORICAL_CALLS
     );
     siteStateById.set(siteId, {
       siteId,
@@ -1738,18 +1681,14 @@ function buildStableFirstPoolPlan(
 
   const primarySiteIds = new Set<number>();
   const observationSiteIds = new Set<number>();
-  const bestRate = leaderPool[0]?.effectiveSuccessRate ?? 0;
+  const bestRate = leaderPool[0].effectiveSuccessRate;
   const thresholdRate = bestRate > 0
     ? (bestRate * STABLE_FIRST_PRIMARY_SUCCESS_RATE_RATIO)
     : 0;
 
   for (const state of allSiteStates) {
-    const inPrimary = leaderPool.length === 0
-      ? true
-      : (
-        leaderPool.some((leaderState) => leaderState.siteId === state.siteId)
-        && state.effectiveSuccessRate >= thresholdRate
-      );
+    const inPrimary = leaderPool.some((leaderState) => leaderState.siteId === state.siteId)
+      && state.effectiveSuccessRate >= thresholdRate;
     if (inPrimary) {
       primarySiteIds.add(state.siteId);
       continue;
@@ -1760,7 +1699,7 @@ function buildStableFirstPoolPlan(
       : '观察池：近期样本不足，仅灰度真实流量会命中';
   }
 
-  if (primarySiteIds.size <= 0 && allSiteStates.length > 0) {
+  if (primarySiteIds.size <= 0) {
     primarySiteIds.add(allSiteStates[0].siteId);
     observationSiteIds.delete(allSiteStates[0].siteId);
   }
@@ -1876,7 +1815,7 @@ export class TokenRouter {
     excludeChannelIds: number[] = [],
   ): Promise<SelectedChannel | null> {
     if (!isModelAllowedByDownstreamPolicy(requestedModel, downstreamPolicy)) return null;
-    const normalizedPreferredChannelId = Math.trunc(preferredChannelId || 0);
+    const normalizedPreferredChannelId = Math.trunc(preferredChannelId);
     if (normalizedPreferredChannelId <= 0) return null;
     await ensureSiteRuntimeHealthStateLoaded();
 
@@ -1997,6 +1936,11 @@ export class TokenRouter {
     const available: RouteChannelCandidate[] = [];
     const candidates: RouteDecisionCandidate[] = [];
     const candidateMap = new Map<number, RouteDecisionCandidate>();
+    function getDecisionCandidate(channelId: number) {
+      const candidate = candidateMap.get(channelId);
+      assert(candidate);
+      return candidate;
+    }
 
     for (const row of match.channels) {
       const reasonParts = this.getCandidateEligibilityReasons(row, {
@@ -2057,8 +2001,7 @@ export class TokenRouter {
       const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawOrdered, runtimeModelResolver, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
-          const target = candidateMap.get(item.candidate.channel.id);
-          if (!target) continue;
+          const target = getDecisionCandidate(item.candidate.channel.id);
           target.reason = item.reason;
         }
         const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
@@ -2070,8 +2013,7 @@ export class TokenRouter {
       let selected: RouteChannelCandidate | null = null;
 
       for (let index = 0; index < ordered.length; index += 1) {
-        const target = candidateMap.get(ordered[index].channel.id);
-        if (!target || !target.eligible) continue;
+        const target = getDecisionCandidate(ordered[index].channel.id);
         target.probability = index === 0 ? 100 : 0;
         target.reason = index === 0
           ? `轮询命中（全局第 1 / ${ordered.length} 位，忽略优先级）`
@@ -2094,10 +2036,8 @@ export class TokenRouter {
         };
       }
 
-      const selectedChannel = candidateMap.get(selected.channel.id);
-      const selectedLabel = selectedChannel
-        ? `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`
-        : `channel-${selected.channel.id}`;
+      const selectedChannel = getDecisionCandidate(selected.channel.id);
+      const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
       const actualModel = resolveActualModelForSelectedChannel(
         requestedModel,
         match.route,
@@ -2128,8 +2068,7 @@ export class TokenRouter {
       const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
-          const target = candidateMap.get(item.candidate.channel.id);
-          if (!target) continue;
+          const target = getDecisionCandidate(item.candidate.channel.id);
           target.reason = item.reason;
         }
       }
@@ -2138,8 +2077,7 @@ export class TokenRouter {
       const avoided = breakerFiltered.candidates.filter((row) => !filteredCandidates.some((item) => item.channel.id === row.channel.id));
       if (avoided.length > 0) {
         for (const row of avoided) {
-          const target = candidateMap.get(row.channel.id);
-          if (!target) continue;
+          const target = getDecisionCandidate(row.channel.id);
           target.avoidedByRecentFailure = true;
           target.reason = `最近失败，优先避让（${resolveFailureBackoffSec(row.channel.failCount)} 秒窗口）`;
         }
@@ -2190,8 +2128,7 @@ export class TokenRouter {
         };
 
       for (const detail of primaryWeighted.details) {
-        const target = candidateMap.get(detail.candidate.channel.id);
-        if (!target) continue;
+        const target = getDecisionCandidate(detail.candidate.channel.id);
         target.probability = Number((detail.probability * (useObservationNow ? 0 : 100)).toFixed(2));
         if (target.eligible && !target.avoidedByRecentFailure) {
           target.reason = useObservationNow
@@ -2200,11 +2137,11 @@ export class TokenRouter {
         }
       }
       for (const detail of observationWeighted.details) {
-        const target = candidateMap.get(detail.candidate.channel.id);
-        if (!target) continue;
+        const target = getDecisionCandidate(detail.candidate.channel.id);
         target.probability = Number((detail.probability * (useObservationNow ? 100 : 0)).toFixed(2));
         if (target.eligible && !target.avoidedByRecentFailure) {
           const siteState = poolPlan.siteStateById.get(detail.candidate.site.id);
+          assert(siteState);
           const observationWindowPrefix = useObservationNow
             ? (poolPlan.primaryCandidates.length > 0
               ? '本次命中灰度真实请求'
@@ -2213,7 +2150,7 @@ export class TokenRouter {
               ? '当前已到灰度窗口，但观察站点仍在冷却'
               : `当前还需 ${remainingPrimaryRequestsBeforeObservation} 次主池请求`);
           target.reason = poolPlan.observationSiteIds.has(detail.candidate.site.id)
-            ? `${siteState?.observationReason || '观察池'}；${observationWindowPrefix}；${detail.reason}`
+            ? `${siteState.observationReason || '观察池'}；${observationWindowPrefix}；${detail.reason}`
             : `观察池：${observationWindowPrefix}；${detail.reason}`;
         }
       }
@@ -2264,10 +2201,8 @@ export class TokenRouter {
       }
       summary.push(summaryParts.join('，'));
 
-      const selectedChannel = candidateMap.get(weighted.selected.channel.id);
-      const selectedLabel = selectedChannel
-        ? `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`
-        : `channel-${weighted.selected.channel.id}`;
+      const selectedChannel = getDecisionCandidate(weighted.selected.channel.id);
+      const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
       const actualModel = resolveActualModelForSelectedChannel(
         requestedModel,
         match.route,
@@ -2296,23 +2231,21 @@ export class TokenRouter {
     const availableByPriority = new Map<number, RouteChannelCandidate[]>();
     for (const row of available) {
       const priority = row.channel.priority ?? 0;
-      if (!availableByPriority.has(priority)) availableByPriority.set(priority, []);
-      availableByPriority.get(priority)!.push(row);
+      const layer = availableByPriority.get(priority);
+      if (layer) layer.push(row);
+      else availableByPriority.set(priority, [row]);
     }
 
-    const sortedPriorities = Array.from(availableByPriority.keys()).sort((a, b) => a - b);
+    const sortedLayers = [...availableByPriority].sort(([a], [b]) => a - b);
     let selected: RouteChannelCandidate | null = null;
     let selectedPriority = 0;
 
-    for (const priority of sortedPriorities) {
-      const rawLayer = availableByPriority.get(priority) ?? [];
-      if (rawLayer.length === 0) continue;
+    for (const [priority, rawLayer] of sortedLayers) {
 
       const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
-          const target = candidateMap.get(item.candidate.channel.id);
-          if (!target) continue;
+          const target = getDecisionCandidate(item.candidate.channel.id);
           target.reason = item.reason;
         }
       }
@@ -2321,8 +2254,7 @@ export class TokenRouter {
       const avoided = breakerFiltered.candidates.filter((row) => !filteredLayer.some((item) => item.channel.id === row.channel.id));
       if (avoided.length > 0) {
         for (const row of avoided) {
-          const target = candidateMap.get(row.channel.id);
-          if (!target) continue;
+          const target = getDecisionCandidate(row.channel.id);
           target.avoidedByRecentFailure = true;
           target.reason = `最近失败，优先避让（${resolveFailureBackoffSec(row.channel.failCount)} 秒窗口）`;
         }
@@ -2336,8 +2268,7 @@ export class TokenRouter {
         'weighted',
       );
       for (const detail of weighted.details) {
-        const target = candidateMap.get(detail.candidate.channel.id);
-        if (!target) continue;
+        const target = getDecisionCandidate(detail.candidate.channel.id);
         target.probability = Number((detail.probability * 100).toFixed(2));
         if (target.eligible && !target.avoidedByRecentFailure) {
           target.reason = detail.reason;
@@ -2374,10 +2305,8 @@ export class TokenRouter {
       };
     }
 
-    const selectedChannel = candidateMap.get(selected.channel.id);
-    const selectedLabel = selectedChannel
-      ? `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`
-      : `channel-${selected.channel.id}`;
+    const selectedChannel = getDecisionCandidate(selected.channel.id);
+    const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
     const actualModel = resolveActualModelForSelectedChannel(
       requestedModel,
       match.route,
@@ -2898,13 +2827,13 @@ export class TokenRouter {
     const layers = new Map<number, typeof available>();
     for (const candidate of available) {
       const priority = candidate.channel.priority ?? 0;
-      if (!layers.has(priority)) layers.set(priority, []);
-      layers.get(priority)!.push(candidate);
+      const layer = layers.get(priority);
+      if (layer) layer.push(candidate);
+      else layers.set(priority, [candidate]);
     }
 
-    const sortedPriorities = Array.from(layers.keys()).sort((a, b) => a - b);
-    for (const priority of sortedPriorities) {
-      const rawLayer = layers.get(priority) ?? [];
+    const sortedLayers = [...layers].sort(([a], [b]) => a - b);
+    for (const [, rawLayer] of sortedLayers) {
       const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
       const candidates = filterRecentlyFailedCandidates(breakerFiltered.candidates, nowMs);
       const selected = this.weightedRandomSelect(
@@ -2992,10 +2921,7 @@ export class TokenRouter {
   private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy): Promise<RouteMatch | null> {
     let routes = await loadEnabledRoutes();
 
-    const supportedPatterns = Array.isArray(downstreamPolicy.supportedModels)
-      ? downstreamPolicy.supportedModels
-      : [];
-    const matchedSupportedPattern = supportedPatterns.some((pattern) => matchesModelPattern(model, pattern));
+    const matchedSupportedPattern = downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern));
 
     if (downstreamPolicy.allowedRouteIds.length > 0 && !matchedSupportedPattern) {
       const allowSet = new Set(downstreamPolicy.allowedRouteIds);
@@ -3005,8 +2931,8 @@ export class TokenRouter {
     const matchedRoute = routes.find((route) => isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
       || routes.find((route) => (
         !isExplicitGroupRoute(route)
-        && isExactRouteModelPattern(route.modelPattern)
-        && (route.modelPattern || '').trim() === model
+        && isExactTokenRouteModelPattern(route.modelPattern)
+        && route.modelPattern.trim() === model
       ))
       || routes.find((route) => !isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
       || routes.find((route) => !isExplicitGroupRoute(route) && matchesModelPattern(model, route.modelPattern));
@@ -3034,7 +2960,7 @@ export class TokenRouter {
   private resolveRouteUnitMemberTokenValue(candidate: {
     account: typeof schema.accounts.$inferSelect;
   }): string | null {
-    const oauthAccessToken = candidate.account.accessToken?.trim();
+    const oauthAccessToken = candidate.account.accessToken.trim();
     if (oauthAccessToken) return oauthAccessToken;
     const apiToken = candidate.account.apiToken?.trim();
     return apiToken || null;
@@ -3216,12 +3142,12 @@ export class TokenRouter {
     if (candidate.channel.tokenId) {
       if (!candidate.token) return null;
       if (!isUsableAccountToken(candidate.token)) return null;
-      const token = candidate.token.token?.trim();
+      const token = candidate.token.token.trim();
       return token ? token : null;
     }
 
     if (getOauthInfoFromAccount(candidate.account)) {
-      const accessToken = candidate.account.accessToken?.trim();
+      const accessToken = candidate.account.accessToken.trim();
       if (accessToken) return accessToken;
       return null;
     }
@@ -3238,21 +3164,11 @@ export class TokenRouter {
   ): string | null {
     if (!downstreamPolicy) return null;
 
-    const excludedSiteIds = Array.isArray(downstreamPolicy.excludedSiteIds)
-      ? downstreamPolicy.excludedSiteIds
-      : [];
-    if (excludedSiteIds.includes(candidate.site.id)) {
+    if (downstreamPolicy.excludedSiteIds.includes(candidate.site.id)) {
       return '站点已被下游密钥排除';
     }
 
-    const excludedCredentialRefs = Array.isArray(downstreamPolicy.excludedCredentialRefs)
-      ? downstreamPolicy.excludedCredentialRefs
-      : [];
-    if (excludedCredentialRefs.length <= 0) {
-      return null;
-    }
-
-    for (const ref of excludedCredentialRefs) {
+    for (const ref of downstreamPolicy.excludedCredentialRefs) {
       if (ref.kind === 'account_token') {
         if (
           candidate.channel.tokenId === ref.tokenId
@@ -3350,7 +3266,7 @@ export class TokenRouter {
       const usedOrder = compareNullableTimeAsc(left.channel.lastUsedAt, right.channel.lastUsedAt);
       if (usedOrder !== 0) return usedOrder;
 
-      return (left.channel.id ?? 0) - (right.channel.id ?? 0);
+      return left.channel.id - right.channel.id;
     });
   }
 
@@ -3383,12 +3299,12 @@ export class TokenRouter {
     stableSiteLeaderIndices: number[],
   ): number[] {
     return [...stableSiteLeaderIndices].sort((leftIndex, rightIndex) => {
-      const leftSiteId = candidates[leftIndex]?.site.id ?? 0;
-      const rightSiteId = candidates[rightIndex]?.site.id ?? 0;
+      const leftSiteId = candidates[leftIndex].site.id;
+      const rightSiteId = candidates[rightIndex].site.id;
       const orderDiff = this.getStableFirstSiteOrder(candidates, leftSiteId)
         - this.getStableFirstSiteOrder(candidates, rightSiteId);
       if (orderDiff !== 0) return orderDiff;
-      return (candidates[leftIndex]?.channel.id ?? 0) - (candidates[rightIndex]?.channel.id ?? 0);
+      return candidates[leftIndex].channel.id - candidates[rightIndex].channel.id;
     });
   }
 
@@ -3506,8 +3422,8 @@ export class TokenRouter {
   ): WeightedSelectionResult {
     if (candidates.length === 0) {
       return {
-        selected: null as RouteChannelCandidate | null,
-        details: [] as Array<{ candidate: RouteChannelCandidate; probability: number; reason: string }>,
+        selected: null,
+        details: [],
         stableSiteCount: 0,
       };
     }
@@ -3529,7 +3445,7 @@ export class TokenRouter {
     ));
 
     const valueScores = candidates.map((c, i) => {
-      const unitCost = effectiveCosts[i]?.unitCost || 1;
+      const unitCost = effectiveCosts[i].unitCost;
       const balance = c.account.balance || 0;
       const totalUsed = (c.channel.successCount ?? 0) + (c.channel.failCount ?? 0);
       const recentUsage = Math.max(totalUsed, 1);
@@ -3553,15 +3469,21 @@ export class TokenRouter {
       siteChannelCounts.set(candidate.site.id, (siteChannelCounts.get(candidate.site.id) || 0) + 1);
     }
     const siteHistoricalHealthMetrics = buildSiteHistoricalHealthMetrics(candidates);
+    const getSiteMetrics = (siteId: number) => {
+      const siteChannels = siteChannelCounts.get(siteId);
+      const siteHistoricalHealth = siteHistoricalHealthMetrics.get(siteId);
+      assert(siteChannels && siteHistoricalHealth);
+      return { siteChannels, siteHistoricalHealth };
+    };
 
     const contributions = candidates.map((candidate, i) => {
-      const siteChannels = Math.max(1, siteChannelCounts.get(candidate.site.id) || 1);
-      const runtimeMultiplier = runtimeHealthDetails[i]?.combinedMultiplier ?? 1;
+      const { siteChannels, siteHistoricalHealth } = getSiteMetrics(candidate.site.id);
+      const runtimeMultiplier = runtimeHealthDetails[i].combinedMultiplier;
       const runtimeLoadMultiplier = resolveChannelRuntimeLoadMultiplier(channelLoadSnapshots[i]);
       if (selectionMode === 'stable_first') {
         const recentSuccessRate = resolveStableFirstSuccessRate(
           runtimeHealthDetails[i],
-          siteHistoricalHealthMetrics.get(candidate.site.id)?.successRate,
+          siteHistoricalHealth.successRate,
         );
         let contribution = Math.max(1e-4, recentSuccessRate ** 2);
         contribution *= runtimeMultiplier;
@@ -3576,8 +3498,8 @@ export class TokenRouter {
           ? downstreamSiteMultiplier
           : 1;
       const siteGlobalWeight =
-        (Number.isFinite(candidate.site.globalWeight) && (candidate.site.globalWeight || 0) > 0)
-          ? (candidate.site.globalWeight as number)
+        (candidate.site.globalWeight != null && Number.isFinite(candidate.site.globalWeight) && candidate.site.globalWeight > 0)
+          ? candidate.site.globalWeight
           : 1;
       const combinedSiteWeight = siteGlobalWeight * normalizedDownstreamSiteMultiplier;
       if (combinedSiteWeight > 0 && Number.isFinite(combinedSiteWeight)) {
@@ -3585,13 +3507,13 @@ export class TokenRouter {
       }
 
       contribution *= runtimeMultiplier;
-      contribution *= siteHistoricalHealthMetrics.get(candidate.site.id)?.multiplier ?? 1;
+      contribution *= siteHistoricalHealth.multiplier;
       contribution *= runtimeLoadMultiplier;
 
       // If upstream price is unknown and we are using fallback unit cost,
       // apply an explicit penalty so raising fallback cost meaningfully lowers probability.
-      if (effectiveCosts[i]?.source === 'fallback') {
-        contribution *= 1 / Math.max(1, effectiveCosts[i]?.unitCost || 1);
+      if (effectiveCosts[i].source === 'fallback') {
+        contribution *= 1 / Math.max(1, effectiveCosts[i].unitCost);
       }
 
       return contribution;
@@ -3606,39 +3528,37 @@ export class TokenRouter {
         }
         return this.compareStableFirstCandidates(candidates[leftIndex], candidates[rightIndex]);
       });
-    const rankByIndex = new Map<number, number>();
+    const rankByIndex: number[] = [];
     rankedIndices.forEach((candidateIndex, rank) => {
-      rankByIndex.set(candidateIndex, rank + 1);
+      rankByIndex[candidateIndex] = rank + 1;
     });
     const stableSiteLeaderIndices = selectionMode === 'stable_first'
       ? this.getStableFirstSiteLeaderIndices(candidates, contributions, rankedIndices)
       : [];
-    const stableSiteIds = new Set(stableSiteLeaderIndices.map((index) => candidates[index]?.site.id).filter((siteId) => typeof siteId === 'number'));
     const details = candidates.map((candidate, i) => {
       const probability = totalContribution > 0 ? contributions[i] / totalContribution : 0;
       const weight = candidate.channel.weight ?? 10;
       const cost = effectiveCosts[i];
-      const costSourceText = cost?.source === 'observed'
+      const costSourceText = cost.source === 'observed'
         ? '实测'
-        : (cost?.source === 'configured' ? '配置' : (cost?.source === 'catalog' ? '目录' : '默认'));
-      const siteChannels = Math.max(1, siteChannelCounts.get(candidate.site.id) || 1);
+        : (cost.source === 'configured' ? '配置' : (cost.source === 'catalog' ? '目录' : '默认'));
+      const { siteChannels, siteHistoricalHealth } = getSiteMetrics(candidate.site.id);
       const downstreamSiteMultiplier = downstreamPolicy.siteWeightMultipliers[candidate.site.id] ?? 1;
       const normalizedDownstreamSiteMultiplier =
         (Number.isFinite(downstreamSiteMultiplier) && downstreamSiteMultiplier > 0)
           ? downstreamSiteMultiplier
           : 1;
       const siteGlobalWeight =
-        (Number.isFinite(candidate.site.globalWeight) && (candidate.site.globalWeight || 0) > 0)
-          ? (candidate.site.globalWeight as number)
+        (candidate.site.globalWeight != null && Number.isFinite(candidate.site.globalWeight) && candidate.site.globalWeight > 0)
+          ? candidate.site.globalWeight
           : 1;
       const combinedSiteWeight = siteGlobalWeight * normalizedDownstreamSiteMultiplier;
       const siteRuntimeDetail = runtimeHealthDetails[i];
-      const siteHistoricalHealth = siteHistoricalHealthMetrics.get(candidate.site.id);
-      const siteHistoricalMultiplier = siteHistoricalHealth?.multiplier ?? 1;
-      const historicalSuccessRateText = siteHistoricalHealth?.successRate == null
+      const siteHistoricalMultiplier = siteHistoricalHealth.multiplier;
+      const historicalSuccessRateText = siteHistoricalHealth.successRate == null
         ? '—'
         : `${(siteHistoricalHealth.successRate * 100).toFixed(1)}%`;
-      const historicalLatencyText = siteHistoricalHealth?.avgLatencyMs == null
+      const historicalLatencyText = siteHistoricalHealth.avgLatencyMs == null
         ? '—'
         : `${siteHistoricalHealth.avgLatencyMs}ms`;
       const channelRuntimeLoad = channelLoadSnapshots[i];
@@ -3647,14 +3567,14 @@ export class TokenRouter {
         : `${siteRuntimeDetail.globalMultiplier.toFixed(2)}`;
       const runtimeLoadText = formatChannelRuntimeLoad(channelRuntimeLoad);
       const recentSuccessRateText = `${(siteRuntimeDetail.recentSuccessRate * 100).toFixed(1)}%`;
-      const stableFirstSuccessRate = resolveStableFirstSuccessRate(siteRuntimeDetail, siteHistoricalHealth?.successRate);
+      const stableFirstSuccessRate = resolveStableFirstSuccessRate(siteRuntimeDetail, siteHistoricalHealth.successRate);
       const stableFirstSuccessRateText = `${(stableFirstSuccessRate * 100).toFixed(1)}%`;
       const stableSiteOrder = this.getStableFirstSiteOrder(candidates, candidate.site.id);
       const reasonPrefix = selectionMode === 'stable_first'
         ? (
           candidates.length === 1
             ? '稳定优先（唯一可用候选'
-            : `稳定优先（综合评分第 ${rankByIndex.get(i) ?? 1} / ${candidates.length}`
+            : `稳定优先（综合评分第 ${rankByIndex[i]} / ${candidates.length}`
         )
         : (
           candidates.length === 1
@@ -3671,13 +3591,13 @@ export class TokenRouter {
           ? `${reasonPrefix}，近期成功率=${recentSuccessRateText}（样本=${siteRuntimeDetail.recentSampleCount.toFixed(2)}，置信=${siteRuntimeDetail.recentConfidence.toFixed(2)}），回退成功率=${historicalSuccessRateText}，综合近期成功率=${stableFirstSuccessRateText}，运行时健康=${runtimeHealthText}，会话负载=${runtimeLoadText}，同站点通道=${siteChannels}${stablePoolText}，评分占比≈${(probability * 100).toFixed(1)}%）`
           : (
             candidates.length === 1
-              ? `${reasonPrefix}，W=${weight}，成本=${costSourceText}:${(cost?.unitCost || 1).toFixed(6)}，站点权重=${siteGlobalWeight.toFixed(2)}x下游倍率=${normalizedDownstreamSiteMultiplier.toFixed(2)}=${combinedSiteWeight.toFixed(2)}，运行时健康=${runtimeHealthText}，会话负载=${runtimeLoadText}，历史健康=${siteHistoricalMultiplier.toFixed(2)}（成功率=${historicalSuccessRateText}，均延迟=${historicalLatencyText}，样本=${siteHistoricalHealth?.totalCalls ?? 0}），同站点通道=${siteChannels}，概率≈${(probability * 100).toFixed(1)}%）`
-              : `按权重随机（W=${weight}，成本=${costSourceText}:${(cost?.unitCost || 1).toFixed(6)}，站点权重=${siteGlobalWeight.toFixed(2)}x下游倍率=${normalizedDownstreamSiteMultiplier.toFixed(2)}=${combinedSiteWeight.toFixed(2)}，运行时健康=${runtimeHealthText}，会话负载=${runtimeLoadText}，历史健康=${siteHistoricalMultiplier.toFixed(2)}（成功率=${historicalSuccessRateText}，均延迟=${historicalLatencyText}，样本=${siteHistoricalHealth?.totalCalls ?? 0}），同站点通道=${siteChannels}，概率≈${(probability * 100).toFixed(1)}%）`
+              ? `${reasonPrefix}，W=${weight}，成本=${costSourceText}:${cost.unitCost.toFixed(6)}，站点权重=${siteGlobalWeight.toFixed(2)}x下游倍率=${normalizedDownstreamSiteMultiplier.toFixed(2)}=${combinedSiteWeight.toFixed(2)}，运行时健康=${runtimeHealthText}，会话负载=${runtimeLoadText}，历史健康=${siteHistoricalMultiplier.toFixed(2)}（成功率=${historicalSuccessRateText}，均延迟=${historicalLatencyText}，样本=${siteHistoricalHealth.totalCalls}），同站点通道=${siteChannels}，概率≈${(probability * 100).toFixed(1)}%）`
+              : `按权重随机（W=${weight}，成本=${costSourceText}:${cost.unitCost.toFixed(6)}，站点权重=${siteGlobalWeight.toFixed(2)}x下游倍率=${normalizedDownstreamSiteMultiplier.toFixed(2)}=${combinedSiteWeight.toFixed(2)}，运行时健康=${runtimeHealthText}，会话负载=${runtimeLoadText}，历史健康=${siteHistoricalMultiplier.toFixed(2)}（成功率=${historicalSuccessRateText}，均延迟=${historicalLatencyText}，样本=${siteHistoricalHealth.totalCalls}），同站点通道=${siteChannels}，概率≈${(probability * 100).toFixed(1)}%）`
           ),
       };
     });
 
-    let selected = candidates[rankedIndices[0] ?? 0];
+    let selected: RouteChannelCandidate;
     if (selectionMode === 'weighted') {
       let rand = Math.random() * totalContribution;
       selected = candidates[candidates.length - 1];
@@ -3694,13 +3614,13 @@ export class TokenRouter {
         contributions,
         rankedIndices,
         stableFirstRotationKey,
-      ) ?? selected;
+      );
     }
 
     return {
       selected,
       details,
-      stableSiteCount: stableSiteIds.size,
+      stableSiteCount: stableSiteLeaderIndices.length,
     };
   }
 
@@ -3714,17 +3634,17 @@ export class TokenRouter {
     const siteLeaderIndices: number[] = [];
     const seenSiteIds = new Set<number>();
     for (const index of rankedIndices) {
-      const siteId = candidates[index]?.site.id;
-      if (!Number.isFinite(siteId) || seenSiteIds.has(siteId)) continue;
+      const siteId = candidates[index].site.id;
+      if (seenSiteIds.has(siteId)) continue;
       seenSiteIds.add(siteId);
       siteLeaderIndices.push(index);
     }
 
     if (siteLeaderIndices.length <= 1) return siteLeaderIndices;
 
-    const bestContribution = contributions[siteLeaderIndices[0] ?? rankedIndices[0] ?? 0] ?? 0;
+    const bestContribution = contributions[siteLeaderIndices[0]];
     const stableSiteLeaderIndices = siteLeaderIndices.filter((index) => (
-      isContributionCloseToBest(contributions[index] ?? 0, bestContribution)
+      isContributionCloseToBest(contributions[index], bestContribution)
     ));
 
     return stableSiteLeaderIndices.length > 0 ? stableSiteLeaderIndices : siteLeaderIndices;
@@ -3735,25 +3655,20 @@ export class TokenRouter {
     contributions: number[],
     rankedIndices: number[],
     stableFirstRotationKey?: string,
-  ): RouteChannelCandidate | null {
+  ): RouteChannelCandidate {
     const stableSiteLeaderIndices = this.getStableFirstSiteLeaderIndices(candidates, contributions, rankedIndices);
-    if (stableSiteLeaderIndices.length <= 0) return candidates[rankedIndices[0] ?? 0] ?? null;
 
     const orderedSiteLeaderIndices = this.getStableFirstOrderedSiteLeaderIndices(candidates, stableSiteLeaderIndices);
     const lastSelectedSiteId = stableFirstRotationKey
       ? stableFirstLastSelectedSiteByKey.get(stableFirstRotationKey)
       : undefined;
     const lastSelectedIndex = typeof lastSelectedSiteId === 'number'
-      ? orderedSiteLeaderIndices.findIndex((index) => candidates[index]?.site.id === lastSelectedSiteId)
+      ? orderedSiteLeaderIndices.findIndex((index) => candidates[index].site.id === lastSelectedSiteId)
       : -1;
     const selectedSiteLeader = orderedSiteLeaderIndices[lastSelectedIndex >= 0
       ? ((lastSelectedIndex + 1) % orderedSiteLeaderIndices.length)
       : 0];
-    if (selectedSiteLeader == null) return candidates[rankedIndices[0] ?? 0] ?? null;
-
-    const selectedSiteId = candidates[selectedSiteLeader]?.site.id;
-    const topSiteCandidateIndex = rankedIndices.find((index) => candidates[index]?.site.id === selectedSiteId);
-    return topSiteCandidateIndex == null ? (candidates[selectedSiteLeader] ?? null) : (candidates[topSiteCandidateIndex] ?? null);
+    return candidates[selectedSiteLeader];
   }
 }
 
@@ -3764,4 +3679,3 @@ export const __tokenRouterTestUtils = {
   getStableFirstRotationCacheSize: () => stableFirstLastSelectedSiteByKey.size,
   rememberStableFirstSiteSelectionForKey,
 };
-

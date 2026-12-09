@@ -1,3 +1,4 @@
+import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { saveRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
@@ -7,17 +8,10 @@ import { ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContrac
 export { ROUTE_DECISION_REFRESH_TASK_TYPE };
 export const ROUTE_DECISION_REFRESH_DEDUPE_KEY = 'refresh-route-decision-snapshots';
 
-function isExactModelPattern(modelPattern: string): boolean {
-  const normalized = modelPattern.trim();
-  if (!normalized) return false;
-  if (normalized.toLowerCase().startsWith('re:')) return false;
-  return !/[\*\?]/.test(normalized);
-}
-
 function normalizeModels(models: string[]): string[] {
   return Array.from(new Set(
     models
-      .map((model) => String(model || '').trim())
+      .map((model) => model.trim())
       .filter(Boolean),
   ));
 }
@@ -48,12 +42,12 @@ export async function refreshAllRouteDecisionSnapshots(options: RefreshOptions =
 
   const exactModels = normalizeModels(
     routes
-      .filter((route) => isExactModelPattern(route.modelPattern))
+      .filter((route) => isExactTokenRouteModelPattern(route.modelPattern))
       .map((route) => route.modelPattern),
   );
   const wildcardRouteIds = normalizeRouteIds(
     routes
-      .filter((route) => !isExactModelPattern(route.modelPattern))
+      .filter((route) => !isExactTokenRouteModelPattern(route.modelPattern))
       .map((route) => route.id),
   );
   const refreshedKeys = options.refreshPricingCatalog ? new Set<string>() : undefined;
@@ -63,7 +57,7 @@ export async function refreshAllRouteDecisionSnapshots(options: RefreshOptions =
   for (const [index, model] of exactModels.entries()) {
     options.onProgress?.(`刷新精确模型概率 ${index + 1}/${exactModels.length}：${model}`);
     const matchingRoutes = routes.filter((route) => (
-      isExactModelPattern(route.modelPattern) && matchesModelPattern(model, route.modelPattern)
+      isExactTokenRouteModelPattern(route.modelPattern) && matchesModelPattern(model, route.modelPattern)
     ));
     const snapshotWrites: Array<{ routeId: number; snapshot: unknown }> = [];
     for (const route of matchingRoutes) {

@@ -83,7 +83,6 @@ export default function AddChannelModal({
         delete next[account.id];
         return next;
       }
-      const tokens = candidateView.tokenOptionsByAccountId[account.id] || [];
       return {
         ...prev,
         [account.id]: {
@@ -189,9 +188,9 @@ export default function AddChannelModal({
           ) : (
             <>
               {filteredAccounts.map((account) => {
-                const isSelected = !!selectedAccounts[account.id];
-                const tokens = candidateView.tokenOptionsByAccountId[account.id] || [];
                 const selection = selectedAccounts[account.id];
+                const isSelected = !!selection;
+                const tokens = candidateView.tokenOptionsByAccountId[account.id] || [];
                 const isExisting = existingChannelAccountIds?.has(account.id);
                 const tokenBinding = describeTokenBinding(tokens, selection?.tokenId || 0);
 
@@ -226,7 +225,7 @@ export default function AddChannelModal({
                         <ModernSelect
                           size="sm"
                           value={(() => {
-                            if (!selection?.tokenId) return '0';
+                            if (!selection.tokenId) return '0';
                             return `${selection.tokenId}::${selection.sourceModel || ''}`;
                           })()}
                           onChange={(nextValue) => {

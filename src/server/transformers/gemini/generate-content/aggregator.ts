@@ -1,20 +1,5 @@
+import { isRecord, cloneJsonValue } from '../../../shared/values.js';
 type GeminiRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is GeminiRecord {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
 
 function stableSerialize(value: unknown): string {
   return JSON.stringify(value);
@@ -57,8 +42,7 @@ function mergeJsonRecords(existing: GeminiRecord, incoming: GeminiRecord): Gemin
   return merged;
 }
 
-function pushUniqueJson(target: GeminiRecord[], incoming: unknown): void {
-  if (!isRecord(incoming)) return;
+function pushUniqueJson(target: GeminiRecord[], incoming: GeminiRecord): void {
   const serialized = stableSerialize(incoming);
   if (target.some((item) => stableSerialize(item) === serialized)) return;
   target.push(cloneJsonValue(incoming));
@@ -73,8 +57,7 @@ function partComparableShape(value: GeminiRecord & { text: string }): string {
   return stableSerialize(rest);
 }
 
-function appendPart(target: GeminiRecord[], incoming: unknown): void {
-  if (!isRecord(incoming)) return;
+function appendPart(target: GeminiRecord[], incoming: GeminiRecord): void {
   const next = cloneJsonValue(incoming);
   if (isTextPart(next)) {
     for (let index = target.length - 1; index >= 0; index -= 1) {
@@ -207,21 +190,17 @@ export function applyGeminiGenerateContentAggregate(
     for (const candidate of candidates) {
       if (!isRecord(candidate)) continue;
       const candidateAggregate = ensureCandidateAggregate(state, candidate.index);
-      if (candidate.groundingMetadata !== undefined) {
+      if (isRecord(candidate.groundingMetadata)) {
         pushUniqueJson(state.groundingMetadata, candidate.groundingMetadata);
-        if (isRecord(candidate.groundingMetadata)) {
-          candidateAggregate.groundingMetadata = candidateAggregate.groundingMetadata
-            ? mergeJsonRecords(candidateAggregate.groundingMetadata, candidate.groundingMetadata)
-            : cloneJsonValue(candidate.groundingMetadata);
-        }
+        candidateAggregate.groundingMetadata = candidateAggregate.groundingMetadata
+          ? mergeJsonRecords(candidateAggregate.groundingMetadata, candidate.groundingMetadata)
+          : cloneJsonValue(candidate.groundingMetadata);
       }
-      if (candidate.citationMetadata !== undefined) {
+      if (isRecord(candidate.citationMetadata)) {
         pushUniqueJson(state.citations, candidate.citationMetadata);
-        if (isRecord(candidate.citationMetadata)) {
-          candidateAggregate.citationMetadata = candidateAggregate.citationMetadata
-            ? mergeJsonRecords(candidateAggregate.citationMetadata, candidate.citationMetadata)
-            : cloneJsonValue(candidate.citationMetadata);
-        }
+        candidateAggregate.citationMetadata = candidateAggregate.citationMetadata
+          ? mergeJsonRecords(candidateAggregate.citationMetadata, candidate.citationMetadata)
+          : cloneJsonValue(candidate.citationMetadata);
       }
       if (typeof candidate.finishReason === 'string' && candidate.finishReason.trim()) {
         state.finishReason = candidate.finishReason.trim();

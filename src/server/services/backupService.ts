@@ -1,8 +1,10 @@
+import { errorMessage } from '../shared/errors.js';
+import { isRecord, maskSecret } from '../shared/values.js';
+import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import { asc, eq } from 'drizzle-orm';
 import cron from 'node-cron';
 import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
-import { upsertSetting } from '../db/upsertSetting.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
@@ -256,10 +258,6 @@ const DIRECT_API_PLATFORMS = new Set([
   'gemini-cli',
   'antigravity',
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function asString(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -540,8 +538,8 @@ async function collectCurrentRuntimeStateSnapshot(): Promise<RuntimeStateSnapsho
       lastUsedAt: row.lastUsedAt ?? null,
       lastSelectedAt: row.lastSelectedAt ?? null,
       lastFailAt: row.lastFailAt ?? null,
-      consecutiveFailCount: row.consecutiveFailCount ?? 0,
-      cooldownLevel: row.cooldownLevel ?? 0,
+      consecutiveFailCount: row.consecutiveFailCount,
+      cooldownLevel: row.cooldownLevel,
       cooldownUntil: row.cooldownUntil ?? null,
     });
   }
@@ -1128,27 +1126,8 @@ function buildPreferencesSectionFromRefBackup(data: RawBackupData): PreferencesB
   return { settings };
 }
 
-function parseSettingValue(raw: string | null): unknown {
-  if (raw === null || raw === undefined) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function stringifySettingValue(value: unknown): string {
-  return JSON.stringify(value);
-}
-
 function isValidBackupExportType(value: unknown): value is BackupExportType {
   return value === 'all' || value === 'accounts' || value === 'preferences';
-}
-
-function maskSecret(value: string): string {
-  if (!value) return '';
-  if (value.length <= 4) return '****';
-  return `${value.slice(0, 2)}****${value.slice(-2)}`;
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -1196,7 +1175,7 @@ function toBackupWebdavConfigView(config: BackupWebdavConfig): BackupWebdavConfi
     autoSyncEnabled: config.autoSyncEnabled,
     autoSyncCron: config.autoSyncCron,
     hasPassword: config.password.length > 0,
-    passwordMasked: maskSecret(config.password),
+    passwordMasked: maskSecret(config.password, 2),
   };
 }
 
@@ -1656,7 +1635,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       }).run();
     }
 
-    for (const row of section.routeGroupSources || []) {
+    for (const row of section.routeGroupSources) {
       await tx.insert(schema.routeGroupSources).values({
         id: row.id,
         groupRouteId: row.groupRouteId,
@@ -1803,7 +1782,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         }).run();
         const downstreamApiKeyId = requireInsertedRowId(
           insertedKey,
-          `failed to import downstream api key: ${maskSecret(normalizedKey)}`,
+          `failed to import downstream api key: ${maskSecret(normalizedKey, 2)}`,
         );
         downstreamApiKeyIdByKey.set(normalizedKey, downstreamApiKeyId);
       }
@@ -1950,9 +1929,7 @@ export async function saveBackupWebdavConfig(input: Partial<BackupWebdavConfig> 
     username: input.username !== undefined ? asString(input.username) : existing.username,
     password: input.clearPassword
       ? ''
-      : (input.password !== undefined
-        ? String(input.password)
-        : existing.password),
+      : (input.password ?? existing.password),
     exportType: isValidBackupExportType(input.exportType) ? input.exportType : existing.exportType,
     autoSyncEnabled: input.autoSyncEnabled !== undefined ? input.autoSyncEnabled === true : existing.autoSyncEnabled,
     autoSyncCron: typeof input.autoSyncCron === 'string' && input.autoSyncCron.trim()
@@ -2016,7 +1993,7 @@ export async function exportBackupToWebdav(type?: BackupExportType) {
     const previousState = await loadBackupWebdavState();
     await writeBackupWebdavState({
       lastSyncAt: previousState.lastSyncAt,
-      lastError: error?.message || 'WebDAV 导出失败',
+      lastError: errorMessage(error, 'WebDAV 导出失败'),
     });
     throw error;
   }
@@ -2067,7 +2044,7 @@ export async function importBackupFromWebdav() {
     const previousState = await loadBackupWebdavState();
     await writeBackupWebdavState({
       lastSyncAt: previousState.lastSyncAt,
-      lastError: error?.message || 'WebDAV 导入失败',
+      lastError: errorMessage(error, 'WebDAV 导入失败'),
     });
     throw error;
   }
@@ -2081,13 +2058,13 @@ export async function reloadBackupWebdavScheduler() {
   try {
     validateBackupWebdavConfig(config);
   } catch (error: any) {
-    console.warn(`[backup/webdav] invalid config: ${error?.message || 'unknown error'}`);
+    console.warn(`[backup/webdav] invalid config: ${errorMessage(error, 'unknown error')}`);
     return;
   }
 
   backupWebdavTask = cron.schedule(config.autoSyncCron, () => {
     void exportBackupToWebdav(config.exportType).catch((error) => {
-      console.warn(`[backup/webdav] auto sync failed: ${(error as Error)?.message || 'unknown error'}`);
+      console.warn(`[backup/webdav] auto sync failed: ${errorMessage(error, 'unknown error')}`);
     });
   });
 }

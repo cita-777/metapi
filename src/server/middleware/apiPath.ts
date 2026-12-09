@@ -29,7 +29,7 @@ export function isOriginFormTarget(rawUrl: string | undefined): boolean {
  * collapse duplicate slashes and resolve dot segments.
  */
 export function normalizeRequestPath(rawUrl: string | undefined): string {
-  let path = String(rawUrl || '/');
+  let path = rawUrl || '/';
   const queryIndex = path.search(/[?#]/);
   if (queryIndex >= 0) path = path.slice(0, queryIndex);
 

@@ -4,9 +4,7 @@ import {
   buildNormalizedFinalToOpenAiChatChunks,
   buildNormalizedFinalToOpenAiChatPayload,
   normalizeOpenAiChatFinalToNormalized,
-  openAiChatResponseBridge,
 } from './responseBridge.js';
-import { openAiChatOutbound } from './outbound.js';
 
 describe('openai chat response bridge', () => {
   it('normalizes final chat payloads into normalized responses', () => {
@@ -211,9 +209,5 @@ describe('openai chat response bridge', () => {
         { index: 1, finish_reason: 'stop' },
       ],
     });
-  });
-
-  it('keeps the outbound facade pointed at the response bridge object', () => {
-    expect(openAiChatOutbound).toBe(openAiChatResponseBridge);
   });
 });

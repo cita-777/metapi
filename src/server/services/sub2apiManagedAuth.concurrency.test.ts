@@ -1,8 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -19,10 +17,7 @@ const server = createServer((_req, res) => {
 let url = '';
 
 beforeAll(async () => {
-  vi.stubEnv('DB_TYPE', 'sqlite'); vi.stubEnv('DB_URL', '');
-  vi.stubEnv('DATA_DIR', mkdtempSync(join(tmpdir(), 'metapi-refresh-cas-')));
-  await import('../db/migrate.js');
-  ({ db, schema } = await import('../db/index.js'));
+  ({ db, schema } = await migrateTestDb());
   ({ refreshSub2ApiManagedSession: refresh } = await import('./sub2apiManagedAuth.js'));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -30,7 +25,7 @@ beforeAll(async () => {
   url = `http://127.0.0.1:${address.port}`;
 });
 beforeEach(async () => { onRefresh = async () => {}; await db.delete(schema.accounts).run(); await db.delete(schema.sites).run(); });
-afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); vi.unstubAllEnvs(); });
+afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
 async function fixture() {
   const site = await db.insert(schema.sites).values({ name: 'local refresh fixture', url, platform: 'sub2api' }).returning().get();

@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
 
 export interface CheckinResult {
@@ -35,6 +34,10 @@ export interface BalanceInfo {
   todayIncome?: number;
   todayQuotaConsumption?: number;
   subscriptionSummary?: SubscriptionSummary;
+}
+
+export function emptyBalance(): BalanceInfo {
+  return { balance: 0, used: 0, quota: 0 };
 }
 
 export interface LoginResult {
@@ -82,6 +85,10 @@ export interface ApiTokenInfo {
   key: string;
   enabled?: boolean;
   tokenGroup?: string | null;
+}
+
+export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
+  return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
 }
 
 export interface SiteAnnouncement {
@@ -152,7 +159,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     // 2. Try as API key (for /v1/models)
     try {
       const models = await this.getModels(baseUrl, token);
-      if (models && models.length > 0) {
+      if (models.length > 0) {
         return { tokenType: 'apikey', models };
       }
     } catch {}
@@ -280,7 +287,6 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   }
 
   protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
-    const { fetch } = await import('undici');
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -295,10 +301,5 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }
     return res.json() as Promise<T>;
-  }
-
-  protected buildNoticeSourceKey(content: string): string {
-    const normalized = (content || '').trim();
-    return `notice:${createHash('sha1').update(normalized).digest('hex')}`;
   }
 }

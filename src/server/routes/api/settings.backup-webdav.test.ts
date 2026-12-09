@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,30 +9,17 @@ describe('settings backup webdav api', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-backup-webdav-'));
-    process.env.DATA_DIR = dataDir;
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const settingsRoutesModule = await import('./settings.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.settings).run();
     await db.delete(schema.events).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('saves and returns masked webdav config', async () => {

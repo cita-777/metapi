@@ -53,7 +53,7 @@ export function startProxyLogRetentionService(): void {
 
   void runCleanup();
   retentionTimer = setInterval(() => { void runCleanup(); }, intervalMs);
-  retentionTimer.unref?.();
+  retentionTimer.unref();
 }
 
 export function stopProxyLogRetentionService(): void {

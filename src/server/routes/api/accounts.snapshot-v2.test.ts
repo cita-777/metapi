@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from "fastify";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   formatLocalDate,
   formatUtcSqlDateTime,
@@ -14,26 +13,16 @@ describe("accounts snapshot v2", () => {
   let app: FastifyInstance;
   let db: DbModule["db"];
   let schema: DbModule["schema"];
-  let dataDir = "";
-  let previousDataDir: string | undefined;
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
-    dataDir = mkdtempSync(join(tmpdir(), "metapi-accounts-snapshot-v2-"));
-    process.env.DATA_DIR = dataDir;
-
-    await import("../../db/migrate.js");
-    const dbModule = await import("../../db/index.js");
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import("./accounts.js");
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
-    await db.delete(schema.adminSnapshots).run();
+    await resetSnapshots();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.routeChannels).run();
@@ -43,16 +32,6 @@ describe("accounts snapshot v2", () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (previousDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = previousDataDir;
-    }
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it("returns accounts and sites in one snapshot payload", async () => {
@@ -114,7 +93,10 @@ describe("accounts snapshot v2", () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.headers["x-accounts-snapshot-cache"]).toBeTruthy();
+    expect(response.headers["x-accounts-snapshot-cache"]).toBe("miss");
+    const cached = await app.inject({ method: "GET", url: "/api/accounts" });
+    expect(cached.headers["x-accounts-snapshot-cache"]).toBe("hit");
+    expect(cached.json()).toEqual(response.json());
     const body = response.json() as {
       generatedAt: string;
       accounts: Array<{

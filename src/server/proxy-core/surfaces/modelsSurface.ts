@@ -4,8 +4,7 @@ import {
 } from '../../services/modelContextLengthCache.js';
 
 function isSearchPseudoModel(modelName: string): boolean {
-  const normalized = (modelName || '').trim().toLowerCase();
-  if (!normalized) return false;
+  const normalized = modelName.trim().toLowerCase();
   return normalized === '__search' || /^__.+_search$/.test(normalized);
 }
 
@@ -33,12 +32,12 @@ type ModelsSurfaceInput = {
 function resolveModelContextLength(
   modelName: string,
   selectedAccountId?: number | null,
-  candidates?: Array<{ accountId?: number | null; eligible?: boolean; sourceModel?: string }>,
+  candidates: Array<{ accountId?: number | null; eligible?: boolean; sourceModel?: string }> = [],
 ): number {
-  const eligibleCandidates = (Array.isArray(candidates) ? candidates : [])
-    .filter((candidate) => candidate?.eligible !== false)
+  const eligibleCandidates = candidates
+    .filter((candidate) => candidate.eligible !== false)
     .filter((candidate): candidate is { accountId: number; eligible?: boolean; sourceModel?: string } => (
-      typeof candidate?.accountId === 'number' && candidate.accountId > 0
+      typeof candidate.accountId === 'number' && candidate.accountId > 0
     ));
 
   if (eligibleCandidates.length > 0) {
@@ -65,7 +64,7 @@ input: ModelsSurfaceInput,
 ): Promise<Array<{
   id: string;
   selectedAccountId?: number | null;
-  actualModel?: string;
+  actualModel: string;
   candidates?: Array<{ accountId?: number | null; eligible?: boolean; sourceModel?: string }>;
 }>> {
   const deduped = Array.from(new Set(await input.tokenRouter.getAvailableModels()))
@@ -74,7 +73,7 @@ input: ModelsSurfaceInput,
   const allowed: Array<{
     id: string;
     selectedAccountId?: number | null;
-    actualModel?: string;
+    actualModel: string;
     candidates?: Array<{ accountId?: number | null; eligible?: boolean; sourceModel?: string }>;
   }> = [];
   for (const modelName of deduped) {
@@ -86,9 +85,7 @@ input: ModelsSurfaceInput,
       allowed.push({
         id: modelName,
         selectedAccountId: decision.selectedAccountId,
-        actualModel: typeof decision.actualModel === 'string' && decision.actualModel.trim()
-          ? decision.actualModel.trim()
-          : modelName,
+        actualModel: decision.actualModel?.trim() || modelName,
         candidates: decision.candidates,
       });
     }
@@ -118,7 +115,7 @@ export async function listModelsSurface(input: ModelsSurfaceInput) {
         type: 'model' as const,
         display_name: model.id,
         created_at: now.toISOString(),
-        context_length: resolveModelContextLength(model.actualModel || model.id, model.selectedAccountId, model.candidates),
+        context_length: resolveModelContextLength(model.actualModel, model.selectedAccountId, model.candidates),
       });
     }
     return {
@@ -136,7 +133,7 @@ export async function listModelsSurface(input: ModelsSurfaceInput) {
       object: 'model' as const,
       created: Math.floor(now.getTime() / 1000),
       owned_by: 'metapi',
-      context_length: resolveModelContextLength(model.actualModel || model.id, model.selectedAccountId, model.candidates),
+      context_length: resolveModelContextLength(model.actualModel, model.selectedAccountId, model.candidates),
     })),
   };
 }

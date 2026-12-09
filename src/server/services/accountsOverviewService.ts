@@ -1,3 +1,4 @@
+import { isNonEmptyString } from "../shared/values.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import {
@@ -45,19 +46,15 @@ const accountsSnapshotPersistence =
     key: "all",
   });
 
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function resolveStoredCredentialMode(
+export function resolveStoredCredentialMode(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCredentialMode {
   const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
   if (fromConfig && fromConfig !== "auto") return fromConfig;
-  return hasSessionTokenValue(account.accessToken) ? "session" : "apikey";
+  return isNonEmptyString(account.accessToken) ? "session" : "apikey";
 }
 
-function buildCapabilitiesFromCredentialMode(
+export function buildCapabilitiesFromCredentialMode(
   credentialMode: AccountCredentialMode,
   hasSessionToken: boolean,
   oauthIdentity?:
@@ -88,13 +85,13 @@ function buildCapabilitiesFromCredentialMode(
   };
 }
 
-function buildCapabilitiesForAccount(
+export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
   return buildCapabilitiesFromCredentialMode(
     credentialMode,
-    hasSessionTokenValue(account.accessToken),
+    isNonEmptyString(account.accessToken),
     account,
   );
 }

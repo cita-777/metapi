@@ -1,4 +1,8 @@
-﻿import { FastifyInstance } from 'fastify';
+﻿import { isSiteDisabled } from '../../shared/siteStatus.js';
+import { withTimeout } from '../../shared/async.js';
+import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
+import { asNonEmptyString } from '../../shared/values.js';
+import { FastifyInstance } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
@@ -16,7 +20,11 @@ import {
   setDefaultToken,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
-import { getCredentialModeFromExtraConfig, getProxyUrlFromExtraConfig, resolvePlatformUserId } from '../../services/accountExtraConfig.js';
+import {
+  getProxyUrlFromExtraConfig,
+  resolvePlatformUserId,
+  isApiKeyConnection,
+} from '../../services/accountExtraConfig.js';
 import { startBackgroundTask } from '../../services/backgroundTaskService.js';
 import { withAccountProxyOverride } from '../../services/siteProxy.js';
 import { type ModelRefreshResult } from '../../services/modelService.js';
@@ -115,22 +123,6 @@ function buildTokenSyncTaskDetailMessage(results: SyncExecutionResult[]): string
   return segments.join('\n');
 }
 
-function isSiteDisabled(status?: string | null): boolean {
-  return (status || 'active') === 'disabled';
-}
-
-function isApiKeyConnection(account: typeof schema.accounts.$inferSelect): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
-  return !(account.accessToken || '').trim();
-}
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
 function parseOptionalBoolean(value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value;
   if (typeof value !== 'string') return undefined;
@@ -138,19 +130,6 @@ function parseOptionalBoolean(value: unknown): boolean | undefined {
   if (normalized === 'true' || normalized === '1') return true;
   if (normalized === 'false' || normalized === '0') return false;
   return undefined;
-}
-
-function parsePositiveInteger(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    const normalized = Math.trunc(value);
-    return normalized > 0 ? normalized : undefined;
-  }
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const normalized = Number.parseInt(trimmed, 10);
-  if (Number.isNaN(normalized) || normalized <= 0) return undefined;
-  return normalized;
 }
 
 function parseExpiredTime(value: unknown): number | undefined {
@@ -171,27 +150,6 @@ function parseExpiredTime(value: unknown): number | undefined {
   if (!Number.isFinite(parsedMs)) return undefined;
   const seconds = Math.trunc(parsedMs / 1000);
   return seconds > 0 ? seconds : undefined;
-}
-
-function normalizeBatchIds(input: unknown): number[] {
-  if (!Array.isArray(input)) return [];
-  return input
-    .map((item) => Number.parseInt(String(item), 10))
-    .filter((id) => Number.isFinite(id) && id > 0);
-}
-
-async function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
@@ -599,14 +557,14 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         account.accessToken,
         platformUserId,
         {
-          name: asTrimmedString(body.name),
-          group: asTrimmedString(body.group),
+          name: asNonEmptyString(body.name),
+          group: asNonEmptyString(body.group),
           unlimitedQuota,
           remainQuota,
           expiredTime,
-          allowIps: asTrimmedString(body.allowIps),
+          allowIps: asNonEmptyString(body.allowIps),
           modelLimitsEnabled,
-          modelLimits: asTrimmedString(body.modelLimits),
+          modelLimits: asNonEmptyString(body.modelLimits),
         },
       ),
     );
@@ -696,7 +654,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
+    const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: 'ids is required' });

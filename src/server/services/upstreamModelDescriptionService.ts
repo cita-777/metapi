@@ -1,4 +1,4 @@
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 
 const UPSTREAM_MODELS_TIMEOUT_MS = 8_000;
 const UPSTREAM_MODELS_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -68,9 +68,8 @@ function getUpstreamModelUrls(): string[] {
 }
 
 async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
-  const { fetch } = await import('undici');
   const controller = new AbortController();
-  let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+  const timeoutHandle = setTimeout(() => {
     controller.abort();
   }, UPSTREAM_MODELS_TIMEOUT_MS);
 
@@ -98,10 +97,7 @@ async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unkn
     }
     throw error;
   } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = null;
-    }
+    clearTimeout(timeoutHandle);
   }
 }
 
@@ -119,7 +115,9 @@ export async function getUpstreamModelDescriptionsCached(): Promise<Map<string, 
         fetched = mapped;
         break;
       }
-    } catch {}
+    } catch (error) {
+      console.warn('[model-descriptions] 获取上游模型描述失败', error);
+    }
   }
 
   descriptionCache = {

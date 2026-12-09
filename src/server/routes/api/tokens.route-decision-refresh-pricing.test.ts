@@ -1,21 +1,15 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, afterAll, vi } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
 
 type DbModule = typeof import('../../db/index.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
 type ModelPricingServiceModule = typeof import('../../services/modelPricingService.js');
-type ConfigModule = typeof import('../../config.js');
 
-const { fetchMock, withSiteProxyRequestInitMock } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
+const { withSiteProxyRequestInitMock } = vi.hoisted(() => ({
   withSiteProxyRequestInitMock: vi.fn(),
-}));
-
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
 }));
 
 vi.mock('../../services/siteProxy.js', () => ({
@@ -41,32 +35,17 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
   let schema: DbModule['schema'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let fetchModelPricingCatalog: ModelPricingServiceModule['fetchModelPricingCatalog'];
-  let config: ConfigModule['config'];
-  let originalRoutingWeights: typeof config.routingWeights;
-  let originalRoutingFallbackUnitCost: number;
-  let dataDir = '';
   let pricingPhase: 'old' | 'new' = 'old';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-route-decision-refresh-pricing-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./tokens.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     const modelPricingServiceModule = await import('../../services/modelPricingService.js');
-    const configModule = await import('../../config.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     fetchModelPricingCatalog = modelPricingServiceModule.fetchModelPricingCatalog;
-    config = configModule.config;
-    originalRoutingWeights = { ...config.routingWeights };
-    originalRoutingFallbackUnitCost = config.routingFallbackUnitCost;
 
-    app = Fastify();
-    await app.register(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.tokensRoutes);
   });
 
   beforeEach(async () => {
@@ -103,22 +82,20 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
     await db.delete(schema.sites).run();
     invalidateTokenRouterCache();
 
-    config.routingWeights = {
-      baseWeightFactor: 0.35,
-      valueScoreFactor: 0.65,
-      costWeight: 1,
-      balanceWeight: 0,
-      usageWeight: 0,
-    };
-    config.routingFallbackUnitCost = 100;
+    withConfig({
+      routingWeights: {
+        baseWeightFactor: 0.35,
+        valueScoreFactor: 0.65,
+        costWeight: 1,
+        balanceWeight: 0,
+        usageWeight: 0,
+      },
+      routingFallbackUnitCost: 100,
+    });
   });
 
   afterAll(async () => {
-    await app.close();
-    config.routingWeights = { ...originalRoutingWeights };
-    config.routingFallbackUnitCost = originalRoutingFallbackUnitCost;
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('forces pricing catalog refresh before recomputing exact-route probabilities', async () => {

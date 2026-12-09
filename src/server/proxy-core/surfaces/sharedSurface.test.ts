@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 
@@ -73,7 +74,7 @@ vi.mock('../../services/siteProxy.js', () => ({
   withSiteRecordProxyRequestInit: (...args: unknown[]) => withSiteRecordProxyRequestInitMock(...args),
 }));
 
-vi.mock('../../services/runtimeDispatch.js', () => ({
+vi.mock('../executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
 }));
 
@@ -340,14 +341,14 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');
     insertProxyLogMock.mockResolvedValue(undefined);
 
-    const { writeSurfaceProxyLog } = await import('./sharedSurface.js');
+    const { writeSurfaceProxyLog } = await import('../proxyAccounting.js');
     await writeSurfaceProxyLog({
       warningScope: 'chat',
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33 },
-        actualModel: 'upstream-model',
       },
+      modelActual: 'upstream-model',
       modelRequested: 'gpt-5.2',
       status: 'failed',
       httpStatus: 502,
@@ -861,11 +862,7 @@ describe('selectSurfaceChannelForAttempt', () => {
   });
 
   it('updates the recover context with the refreshed failure response when oauth refresh retry still fails', async () => {
-    const refreshedResponse = {
-      ok: false,
-      status: 403,
-      text: vi.fn().mockResolvedValue('account mismatch'),
-    };
+    const refreshedResponse = new Response('account mismatch', { status: 403 });
     const ctx = {
       request: {
         endpoint: 'responses' as const,
@@ -911,6 +908,44 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(ctx.request.headers).toEqual({ authorization: 'Bearer new-access-token' });
     expect(ctx.response).toBe(refreshedResponse);
     expect(ctx.rawErrText).toBe('account mismatch');
+  });
+
+  it('渠道成功统计写入失败时记录告警，成功日志照常写入', async () => {
+    resolveProxyUsageWithSelfLogFallbackMock.mockImplementation(async (input: { parsedUsage: unknown }) => ({
+      ...(input.parsedUsage as object),
+      recoveredFromSelfLog: false,
+      estimatedCostFromQuota: 0,
+      selfLogBillingMeta: null,
+      usageSource: 'upstream',
+    }));
+    resolveProxyLogBillingMock.mockResolvedValue({ estimatedCost: 0.1, billingDetails: null });
+    const failure = new Error('route stats unavailable');
+    recordSuccessMock.mockRejectedValueOnce(failure);
+    const logSuccess = vi.fn().mockResolvedValue(undefined);
+
+    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
+    await recordSurfaceSuccess({
+      selected: {
+        channel: { id: 11, routeId: 22 },
+        account: { id: 33, username: 'user' },
+        site: { id: 44, url: 'https://upstream.example.com', name: 'Upstream' },
+        tokenValue: 'token',
+        tokenName: 'default',
+        actualModel: 'upstream-model',
+      },
+      requestedModel: 'gpt-5.2',
+      modelName: 'upstream-model',
+      parsedUsage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      requestStartedAtMs: 1000,
+      latencyMs: 250,
+      retryCount: 0,
+      logSuccess,
+    });
+
+    expect(logSuccess).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(consoleWarnMock).toHaveBeenCalledWith('[proxy/shared] failed to record channel success', failure);
+    });
   });
 
   it('records shared success bookkeeping with usage fallback, billing, and success logging', async () => {

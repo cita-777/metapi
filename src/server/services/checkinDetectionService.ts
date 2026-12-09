@@ -124,7 +124,9 @@ async function detectAndSave(
     // Persistence precedes notification; a failed notification must not undo a detection decision.
     try {
       await sendNotification('签到检测需要处理', `${site.name}：${checkinDetectionLabels[detection.state]}`, 'warning');
-    } catch { /* Keep the persisted state even when notification delivery fails. */ }
+    } catch (error) {
+      console.warn(`[checkin] 站点 #${site.id} 的检测通知发送失败`, error instanceof Error ? error.name : typeof error);
+    }
   }
   return { success: true, detection };
 }

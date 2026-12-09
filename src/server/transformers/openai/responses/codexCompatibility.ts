@@ -1,11 +1,4 @@
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
+import { asTrimmedString, isNonNullObject } from '../../../shared/values.js';
 export const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
 
 function extractTextValue(content: Record<string, unknown>): string {
@@ -52,7 +45,7 @@ function splitExtractedSystemContent(content: unknown): {
         continue;
       }
 
-      if (!isRecord(item)) {
+      if (!isNonNullObject(item)) {
         remainingItems.push(item);
         continue;
       }
@@ -72,7 +65,7 @@ function splitExtractedSystemContent(content: unknown): {
     };
   }
 
-  if (!isRecord(content)) return { extractedTexts: [] };
+  if (!isNonNullObject(content)) return { extractedTexts: [] };
 
   const textValue = extractTextValue(content).trim();
   if (textValue && isTextOnlyContentRecord(content)) {
@@ -94,7 +87,7 @@ function extractSystemMessagesToInstructions(
   const remainingInput: unknown[] = [];
 
   for (const item of body.input) {
-    if (!isRecord(item)) {
+    if (!isNonNullObject(item)) {
       remainingInput.push(item);
       continue;
     }

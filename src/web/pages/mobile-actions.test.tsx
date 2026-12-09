@@ -1,28 +1,25 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { installStylesheet, renderDom } from '../test-utils/renderer.js';
+import CenteredModal from '../components/CenteredModal.js';
+import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 
-function findRuleValue(source: string, selector: string, property: string): number | null {
-  const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = source.match(new RegExp(`${escapedSelector}\\s*\\{[^}]*${property}:\\s*([^;]+)`, 'm'));
-  if (!match) return null;
-  const rawValue = match[1].trim();
-  const directNumber = rawValue.match(/^(\d+)$/);
-  if (directNumber) return Number(directNumber[1]);
-  const variableName = rawValue.match(/^var\((--[^)]+)\)$/);
-  if (!variableName) return null;
-  const variableMatch = source.match(new RegExp(`${variableName[1]}:\\s*(\\d+)`, 'm'));
-  return variableMatch ? Number(variableMatch[1]) : null;
+const stylesheet = readFileSync('src/web/index.css', 'utf8');
+
+function zIndex(element: Element) {
+  const value = getComputedStyle(element).zIndex;
+  const variable = /^var\((--[\w-]+)\)$/.exec(value);
+  return Number.parseInt(variable ? getComputedStyle(document.documentElement).getPropertyValue(variable[1]) : value, 10);
 }
 
-describe('Mobile actions bar styles', () => {
-  it('keeps overlay layers above the mobile batch bar', () => {
-    const css = readFileSync(resolve(process.cwd(), 'src/web/index.css'), 'utf8');
-    const batchBarZIndex = findRuleValue(css, '.mobile-actions-bar', 'z-index');
-    const modalBackdropZIndex = findRuleValue(css, '.modal-backdrop', 'z-index');
-
-    expect(batchBarZIndex).not.toBeNull();
-    expect(modalBackdropZIndex).not.toBeNull();
-    expect(modalBackdropZIndex!).toBeGreaterThan(batchBarZIndex!);
-  });
+it('弹窗遮罩显示在手机批量操作栏上方', async () => {
+  installStylesheet(stylesheet);
+  const page = await renderDom(<>
+    <ResponsiveBatchActionBar isMobile info="已选 1 项"><button>批量删除</button></ResponsiveBatchActionBar>
+    <CenteredModal open title="确认删除" onClose={vi.fn()}>删除选中的项目？</CenteredModal>
+  </>);
+  const bar = page.querySelector('.mobile-actions-bar')!;
+  const backdrop = document.querySelector('.modal-backdrop')!;
+  expect(zIndex(backdrop)).toBeGreaterThan(zIndex(bar));
 });

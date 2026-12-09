@@ -5,10 +5,10 @@ import {
   createGeminiGenerateContentAggregateState,
 } from './aggregator.js';
 import {
-  extractTransformerMetadata,
-  extractResponseMetadata,
-  serializeGeminiAggregateResponse,
-} from './outbound.js';
+  extractGeminiGenerateContentTransformerMetadata,
+  extractGeminiGenerateContentResponseMetadata,
+  serializeGeminiGenerateContentAggregateResponse,
+} from './responseBridge.js';
 import { extractGeminiUsage } from './usage.js';
 
 describe('Gemini aggregate/outbound/usage', () => {
@@ -79,7 +79,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     ]);
 
-    expect(serializeGeminiAggregateResponse(state)).toEqual({
+    expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({
       responseId: 'resp-coalesce',
       modelVersion: 'gemini-3.1-pro-preview',
       candidates: [
@@ -157,7 +157,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     });
 
-    const metadata = extractResponseMetadata(state, {
+    const metadata = extractGeminiGenerateContentResponseMetadata(state, {
       systemInstruction: { role: 'system', parts: [{ text: 'stay concise' }] },
       cachedContent: 'cached/item-1',
       safetySettings: [{ category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_LOW_AND_ABOVE' }],
@@ -267,7 +267,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     });
 
-    const metadata = extractTransformerMetadata(state, {
+    const metadata = extractGeminiGenerateContentTransformerMetadata(state, {
       cachedContent: 'cached/item-1',
       safetySettings: [{ category: 'SAFE', threshold: 'BLOCK_NONE' }],
       toolConfig: { functionCallingConfig: { mode: 'ANY' } },
@@ -362,8 +362,8 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     ]);
 
-    const response = serializeGeminiAggregateResponse(state);
-    const metadata = extractResponseMetadata(state);
+    const response = serializeGeminiGenerateContentAggregateResponse(state);
+    const metadata = extractGeminiGenerateContentResponseMetadata(state);
 
     expect(response.candidates).toEqual([
       {
@@ -473,7 +473,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     ]);
 
-    expect(serializeGeminiAggregateResponse(state)).toEqual({
+    expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({
       responseId: 'resp-multi-tools',
       modelVersion: 'gemini-3.1-pro-preview',
       candidates: [
@@ -550,7 +550,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     ]);
 
-    const metadata = extractResponseMetadata(state);
+    const metadata = extractGeminiGenerateContentResponseMetadata(state);
 
     expect(metadata.thoughtSignature).toBe('sig-answer-final');
     expect(metadata.thoughtSignatures).toEqual([
@@ -571,7 +571,7 @@ describe('Gemini aggregate/outbound/usage', () => {
       },
     });
 
-    const serialized = serializeGeminiAggregateResponse(state);
+    const serialized = serializeGeminiGenerateContentAggregateResponse(state);
 
     expect(extractGeminiUsage(state)).toEqual({
       promptTokens: 20,
@@ -655,9 +655,9 @@ describe('Gemini aggregate/outbound/usage', () => {
       tools: [{ googleSearch: {} }, { codeExecution: {} }],
     };
 
-    const fromState = extractResponseMetadata(state, requestPayload);
-    const serialized = serializeGeminiAggregateResponse(state);
-    const fromSerialized = extractResponseMetadata(serialized, requestPayload);
+    const fromState = extractGeminiGenerateContentResponseMetadata(state, requestPayload);
+    const serialized = serializeGeminiGenerateContentAggregateResponse(state);
+    const fromSerialized = extractGeminiGenerateContentResponseMetadata(serialized, requestPayload);
 
     expect(fromSerialized).toEqual(fromState);
   });

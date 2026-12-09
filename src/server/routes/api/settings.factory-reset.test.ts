@@ -1,39 +1,26 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 type ConfigModule = typeof import('../../config.js');
-type ServiceModule = typeof import('../../services/factoryResetService.js');
 
 describe('settings factory reset api', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let config: ConfigModule['config'];
-  let FACTORY_RESET_ADMIN_TOKEN: ServiceModule['FACTORY_RESET_ADMIN_TOKEN'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-factory-reset-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const configModule = await import('../../config.js');
-    const serviceModule = await import('../../services/factoryResetService.js');
     const settingsRoutesModule = await import('./settings.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     config = configModule.config;
-    FACTORY_RESET_ADMIN_TOKEN = serviceModule.FACTORY_RESET_ADMIN_TOKEN;
 
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(async () => {
@@ -51,16 +38,13 @@ describe('settings factory reset api', () => {
     await db.delete(schema.events).run();
     await db.delete(schema.settings).run();
 
-    config.authToken = 'before-reset-token';
-    config.dbType = 'sqlite';
-    config.dbUrl = '';
-    config.dbSsl = true;
-    config.systemProxyUrl = 'http://127.0.0.1:7890';
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
+    withConfig({
+      authToken: 'before-reset-token',
+      dbType: 'sqlite',
+      dbUrl: '',
+      dbSsl: true,
+      systemProxyUrl: 'http://127.0.0.1:7890',
+    });
   });
 
   it('clears business data while preserving infrastructure settings', async () => {

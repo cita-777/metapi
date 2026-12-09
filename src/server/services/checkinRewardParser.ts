@@ -1,16 +1,7 @@
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const parsed = Number(trimmed);
-  if (Number.isFinite(parsed)) return parsed;
-  return null;
-}
-
+import { parseFiniteNumber } from '../shared/numbers.js';
 export function parseCheckinRewardAmount(value: unknown): number {
-  const numeric = toFiniteNumber(value);
-  if (numeric != null) {
+  const numeric = parseFiniteNumber(value);
+  if (numeric !== undefined) {
     return numeric > 0 ? numeric : 0;
   }
 

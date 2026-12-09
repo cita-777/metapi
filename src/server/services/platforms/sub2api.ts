@@ -1,5 +1,9 @@
+import { fetch } from 'undici';
+import { parsePositiveInteger } from '../../shared/numbers.js';
+import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
 import {
   ApiTokenInfo,
+  selectApiTokenKey,
   BasePlatformAdapter,
   CheckinResult,
   BalanceInfo,
@@ -10,17 +14,13 @@ import {
   type SiteAnnouncement,
   UserInfo,
 } from './base.js';
-import { stripTrailingSlashes } from '../urlNormalization.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { sub2ApiPrimaryUrlCandidates } from '../sub2apiPrimaryUrl.js';
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
   setModelContextLengths,
 } from '../modelContextLengthCache.js';
-
-function normalizeBaseUrl(baseUrl: string): string {
-  return stripTrailingSlashes(baseUrl || '');
-}
 
 type Sub2ApiLoginSession = {
   accessToken: string;
@@ -93,15 +93,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return Math.round(value * 1_000_000) / 1_000_000;
   }
 
-  private parsePositiveInteger(raw: unknown): number | undefined {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.trunc(raw);
-    if (typeof raw === 'string') {
-      const parsed = Number.parseInt(raw.trim(), 10);
-      if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-    }
-    return undefined;
-  }
-
   private parseNonNegativeInteger(raw: unknown): number | undefined {
     if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.trunc(raw);
     if (typeof raw === 'string') {
@@ -124,26 +115,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return undefined;
   }
 
-  private parseDateTime(raw: unknown): string | undefined {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-      const ms = raw > 10_000_000_000 ? raw : raw * 1000;
-      return new Date(ms).toISOString();
-    }
-    if (typeof raw !== 'string') return undefined;
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric) && numeric > 0) {
-      const ms = numeric > 10_000_000_000 ? numeric : numeric * 1000;
-      return new Date(ms).toISOString();
-    }
-
-    const parsed = Date.parse(trimmed);
-    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-    return undefined;
-  }
-
   private parseSubscriptionItem(raw: unknown): SubscriptionPlanSummary | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
@@ -154,10 +125,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     const normalized: SubscriptionPlanSummary = {};
 
-    const id = this.parsePositiveInteger(item.id);
+    const id = parsePositiveInteger(item.id);
     if (id) normalized.id = id;
 
-    const groupId = this.parsePositiveInteger(item.group_id ?? item.groupId ?? group?.id);
+    const groupId = parsePositiveInteger(item.group_id ?? item.groupId ?? group?.id);
     if (groupId) normalized.groupId = groupId;
 
     const groupNameCandidates = [
@@ -180,7 +151,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       normalized.status = item.status.trim();
     }
 
-    const expiresAt = this.parseDateTime(
+    const expiresAt = parseTimestampOrIsoDateTime(
       item.expires_at
       ?? item.expiresAt
       ?? item.expired_at
@@ -508,7 +479,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private resolveModelEndpoints(baseUrl: string): string[] {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     if (!normalizedBase) return [];
     if (/\/models$/i.test(normalizedBase)) return [normalizedBase];
     if (/\/antigravity$/i.test(normalizedBase)) {
@@ -529,7 +500,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private resolveManagementBaseUrl(baseUrl: string): string {
-    let normalizedBase = normalizeBaseUrl(baseUrl);
+    let normalizedBase = stripTrailingSlashes(baseUrl);
     if (!normalizedBase) return normalizedBase;
 
     const suffixes = [
@@ -547,7 +518,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       changed = false;
       for (const suffix of suffixes) {
         if (!normalizedBase.toLowerCase().endsWith(suffix)) continue;
-        const trimmed = normalizeBaseUrl(normalizedBase.slice(0, -suffix.length));
+        const trimmed = stripTrailingSlashes(normalizedBase.slice(0, -suffix.length));
         if (!trimmed || trimmed === normalizedBase) continue;
         normalizedBase = trimmed;
         changed = true;
@@ -611,7 +582,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   async detect(url: string): Promise<boolean> {
-    return (url || '').toLowerCase().includes('sub2api') || !!await this.detectPrimaryUrl(url);
+    return url.toLowerCase().includes('sub2api') || !!await this.detectPrimaryUrl(url);
   }
 
   async detectPrimaryUrl(url: string): Promise<string | undefined> {
@@ -629,14 +600,13 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private async probePrimaryUrls(candidates: [string, string]): Promise<string | undefined> {
-    const { fetch } = await import('undici');
     const signal = AbortSignal.timeout(5000);
     const bases = [...new Set(candidates)].filter(Boolean);
-    const matches = await Promise.all(bases.map((base) => this.probePrimaryUrl(base, fetch, signal)));
+    const matches = await Promise.all(bases.map((base) => this.probePrimaryUrl(base, signal)));
     return bases.find((_, index) => matches[index]);
   }
 
-  private async probePrimaryUrl(base: string, fetch: typeof import('undici').fetch, signal: AbortSignal): Promise<boolean> {
+  private async probePrimaryUrl(base: string, signal: AbortSignal): Promise<boolean> {
     const probeEndpoint = async (path: string) => {
       try {
         return await fetch(`${base}${path}`, {
@@ -786,12 +756,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     username: string,
     password: string,
   ): Promise<LoginResult> {
-    const identifier = (username || '').trim();
+    const identifier = username.trim();
     if (!identifier || !password) {
       return { success: false, message: '请输入 Sub2API 站点的邮箱和密码' };
     }
 
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const endpoint = '/api/v1/auth/login';
 
     let session: Sub2ApiLoginSession | null = null;
@@ -903,7 +873,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const user = body.user && typeof body.user === 'object' && !Array.isArray(body.user)
       ? body.user as Record<string, unknown>
       : null;
-    const platformUserId = user ? this.parsePositiveInteger(user.id) : undefined;
+    const platformUserId = user ? parsePositiveInteger(user.id) : undefined;
     const displayName = user
       ? this.getDisplayName(
         typeof user.username === 'string' ? user.username : '',
@@ -947,7 +917,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private describeSub2ApiLoginFailure(message: string, reason?: string): string {
-    const text = (message || '').trim();
+    const text = message.trim();
     const reasonText = (reason || '').trim();
     const suffix = reasonText ? ` (${reasonText})` : '';
     const lowered = text.toLowerCase();
@@ -984,7 +954,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
   // --- Balance ---
   async getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const [user, subscriptionSummary] = await Promise.all([
       this.fetchAuthMe(normalizedBase, accessToken),
       this.fetchSubscriptionSummary(normalizedBase, accessToken),
@@ -1006,7 +976,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     _platformUserId?: number,
     contextSourceScope?: string,
   ): Promise<string[]> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const directModels = await this.fetchModelsByToken(normalizedBase, apiToken, contextSourceScope);
     if (directModels.length > 0) return directModels;
 
@@ -1028,7 +998,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   override async getSiteAnnouncements(baseUrl: string, accessToken: string): Promise<SiteAnnouncement[]> {
     try {
       const endpoint = '/api/v1/announcements?page=1&page_size=100';
-      const res = await this.fetchJson<any>(`${normalizeBaseUrl(baseUrl)}${endpoint}`, {
+      const res = await this.fetchJson<any>(`${stripTrailingSlashes(baseUrl)}${endpoint}`, {
         headers: this.buildAuthHeader(accessToken),
       });
       const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
@@ -1061,29 +1031,25 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
-    try {
-      const keys = await this.listApiKeys(normalizeBaseUrl(baseUrl), accessToken);
-      return keys.map((item) => {
-        const tokenInfo: ApiTokenInfo = {
-          name: item.name,
-          key: item.key,
-          enabled: item.enabled,
-        };
-        if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
-        return tokenInfo;
-      });
-    } catch {
-      return [];
-    }
+    const keys = await this.listApiKeys(stripTrailingSlashes(baseUrl), accessToken);
+    return keys.map((item) => {
+      const tokenInfo: ApiTokenInfo = {
+        name: item.name,
+        key: item.key,
+        enabled: item.enabled,
+      };
+      if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
+      return tokenInfo;
+    });
   }
 
   override async getApiToken(baseUrl: string, accessToken: string): Promise<string | null> {
     const tokens = await this.getApiTokens(baseUrl, accessToken);
-    return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+    return selectApiTokenKey(tokens);
   }
 
   override async getUserGroups(baseUrl: string, accessToken: string): Promise<string[]> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const directGroups = await this.listGroups(normalizedBase, accessToken);
     if (directGroups.length > 0) return directGroups;
 
@@ -1099,7 +1065,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     _platformUserId?: number,
     options?: CreateApiTokenOptions,
   ): Promise<boolean> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const payload: Record<string, unknown> = {
       name: (options?.name || '').trim() || 'metapi',
     };
@@ -1143,14 +1109,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const targetKey = this.normalizeTokenKeyForCompare(tokenKey);
     if (!targetKey) return false;
 
-    const normalizedBase = normalizeBaseUrl(baseUrl);
-    let tokenId: number | null = null;
-    try {
-      const items = await this.listApiKeys(normalizedBase, accessToken);
-      tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id || null;
-    } catch {
-      return false;
-    }
+    const normalizedBase = stripTrailingSlashes(baseUrl);
+    const items = await this.listApiKeys(normalizedBase, accessToken);
+    const tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id;
 
     // Upstream key already absent means local deletion is safe.
     if (!tokenId) return true;

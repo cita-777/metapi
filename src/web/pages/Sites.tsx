@@ -28,7 +28,7 @@ import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js';
 import { tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
-import { shouldIgnoreRowSelectionClick } from './helpers/rowSelection.js';
+import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -93,6 +93,11 @@ type SiteRow = {
   }>;
 };
 
+function removeFormRow<T>(rows: T[], index: number, emptyRow: () => T): T[] {
+  const remaining = rows.filter((_, itemIndex) => itemIndex !== index);
+  return remaining.length > 0 ? remaining : [emptyRow()];
+}
+
 function hasConfiguredCustomHeaders(customHeaders?: string | null): boolean {
   return typeof customHeaders === 'string' && customHeaders.trim().length > 0;
 }
@@ -115,7 +120,7 @@ function formatUsd(value?: number | null): string {
 }
 
 function resolveSiteCreatedSessionLabel(platform?: string | null): string {
-  const normalized = String(platform || '').trim().toLowerCase();
+  const normalized = (platform || '').trim().toLowerCase();
   if (normalized === 'codex') return '添加 OAuth 连接';
   return '添加账号（用户名密码登录）';
 }
@@ -443,7 +448,7 @@ export default function Sites() {
     : [];
   const hasNamedCheckinPreset = isNamedCheckinPreset(form.checkinPreset);
   const samePlatform = sitePlatform === editedSite?.platform?.trim().toLowerCase();
-  const siteIdentityUnchanged = samePlatform && form.url.trim() === editedSite?.url;
+  const siteIdentityUnchanged = samePlatform && form.url.trim() === editedSite.url;
   const supportsCheckinPresets = sitePlatform === 'sub2api' || checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
   const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
     && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
@@ -774,7 +779,9 @@ export default function Sites() {
               }),
             ]).catch(() => {}).finally(() => setProbeCompleted(true));
           }
-        } catch { /* ignore parse errors */ }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) console.error('处理站点探测事件失败', error);
+        }
       };
 
       while (true) {
@@ -928,13 +935,10 @@ export default function Sites() {
   };
 
   const removeCustomHeaderRow = (index: number) => {
-    setForm((prev) => {
-      const nextHeaders = prev.customHeaders.filter((_, itemIndex) => itemIndex !== index);
-      return {
-        ...prev,
-        customHeaders: nextHeaders.length > 0 ? nextHeaders : [emptySiteCustomHeader()],
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      customHeaders: removeFormRow(prev.customHeaders, index, emptySiteCustomHeader),
+    }));
   };
 
   const updateApiEndpointRow = (index: number, patch: Partial<SiteApiEndpointField>) => {
@@ -956,13 +960,10 @@ export default function Sites() {
   };
 
   const removeApiEndpointRow = (index: number) => {
-    setForm((prev) => {
-      const nextEndpoints = prev.apiEndpoints.filter((_, itemIndex) => itemIndex !== index);
-      return {
-        ...prev,
-        apiEndpoints: nextEndpoints.length > 0 ? nextEndpoints : [createEmptyApiEndpointRow()],
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      apiEndpoints: removeFormRow(prev.apiEndpoints, index, createEmptyApiEndpointRow),
+    }));
   };
 
   const moveApiEndpointRow = (index: number, direction: 'up' | 'down') => {
@@ -1148,12 +1149,9 @@ export default function Sites() {
     ));
   };
 
-  const toggleSelectAllVisible = (checked: boolean) => {
-    if (!checked) {
-      setSelectedSiteIds((current) => current.filter((id) => !sortedSites.some((site) => site.id === id)));
-      return;
-    }
-    setSelectedSiteIds((current) => Array.from(new Set([...current, ...sortedSites.map((site) => site.id)])));
+  const selectVisibleSites = (checked: boolean) => {
+    const visibleIds = sortedSites.map((site) => site.id);
+    setSelectedSiteIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
   const toggleSiteDetails = (siteId: number) => {
@@ -1240,7 +1238,7 @@ export default function Sites() {
               <button
                 type="button"
                 data-testid="sites-mobile-select-all"
-                onClick={() => toggleSelectAllVisible(!allVisibleSitesSelected)}
+                onClick={() => selectVisibleSites(!allVisibleSitesSelected)}
                 className="btn btn-ghost"
                 style={{ border: '1px solid var(--color-border)' }}
               >
@@ -1292,7 +1290,7 @@ export default function Sites() {
             <button
               type="button"
               onClick={() => {
-                toggleSelectAllVisible(!allVisibleSitesSelected);
+                selectVisibleSites(!allVisibleSitesSelected);
                 setShowMobileTools(false);
               }}
               className="btn btn-ghost"
@@ -1349,7 +1347,7 @@ export default function Sites() {
         onConfirm={confirmDelete}
         title="确认删除站点"
         confirmText="确认删除"
-        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && deleting === deleteConfirm?.siteId)}
+        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && deleting === deleteConfirm.siteId)}
         description={deleteConfirm?.mode === 'single'
           ? <>确定要删除站点 <strong>{deleteConfirm.siteName || `#${deleteConfirm.siteId}`}</strong> 吗？</>
           : <>确定要删除选中的 <strong>{deleteConfirm?.count || 0}</strong> 个站点吗？</>}
@@ -2346,7 +2344,7 @@ export default function Sites() {
                     <input
                       type="checkbox"
                       checked={allVisibleSitesSelected}
-                      onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+                      onChange={(e) => selectVisibleSites(e.target.checked)}
                     />
                   </th>
                   <th>名称</th>

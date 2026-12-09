@@ -19,7 +19,7 @@ export function parseBatchApiKeys(input: unknown): string[] {
 }
 
 export function buildBatchApiKeyConnectionName(baseName: string | null | undefined, index: number, total: number): string {
-  const normalized = String(baseName || '').trim();
+  const normalized = baseName?.trim() ?? '';
   if (!normalized) return '';
   if (total <= 1) return normalized;
   return `${normalized} #${index + 1}`;

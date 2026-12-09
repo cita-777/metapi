@@ -1,3 +1,4 @@
+import { fetch } from 'undici';
 import {
   StandardApiProviderAdapterBase,
   normalizePlatformBaseUrl,
@@ -10,7 +11,7 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
   protected override checkinUnsupportedMessage = 'CLIProxyAPI does not support checkin';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
 
     if (/:8317(\/|$)/.test(normalized)) {
       return true;
@@ -22,7 +23,6 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
 
     try {
       const base = normalizePlatformBaseUrl(url);
-      const { fetch } = await import('undici');
       const res = await fetch(`${base}/v0/management/openai-compatibility`, {
         method: 'GET',
         signal: AbortSignal.timeout(5000),

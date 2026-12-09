@@ -1,9 +1,5 @@
 # ❓ 常见问题（FAQ）
 
-[返回文档中心](./README.md)
-
----
-
 <a id="account-auth-guide"></a>
 
 ## 账号认证方式与兼容性（Session / API Key / OAuth）
@@ -17,14 +13,13 @@
 | **Access Token（系统访问令牌）** | 稳定、适合长期使用、适合多账号 | 标准 New API / One API / OneHub / DoneHub / Veloera 等面板站 |
 | **Cookie（浏览器登录态）** | 兼容性强，但更容易过期 | Access Token 不可用、AnyRouter 一类魔改站点、特殊兜底场景 |
 | **API Key** | 最简单，适合代理调用 | OpenAI / Claude / Gemini 兼容入口、CPA、各类官方预设 |
-| **OAuth** | 不手填普通凭证，走浏览器授权 | Codex、Claude、Gemini CLI、Antigravity |
+| **OAuth** | 浏览器授权 | [支持的 provider](./oauth.md#当前支持的-provider) |
 
 结论：
 
 1. 面板型站点优先 **Access Token**
 2. Access Token 拿不到时再考虑 **Cookie**
 3. 兼容接口、CPA、官方预设优先 **API Key**
-4. Provider 原生授权优先 **OAuth**
 
 ### Q: 在 Metapi 里怎么切换认证方式？
 
@@ -42,14 +37,7 @@
 
 ### Q: 什么情况下应该直接走 OAuth？
 
-**A:** 当你接的不是一个普通面板站，而是 provider 自己的账号授权时：
-
-- Codex
-- Claude
-- Gemini CLI
-- Antigravity
-
-这时不要再把它当成“账号管理里的一条普通 Session”去处理，直接看 [OAuth 管理](/oauth)。
+**A:** 见 [OAuth 管理 → 和普通站点 / API Key 的区别](./oauth.md#和普通站点-api-key-的区别)。
 
 ### Q: AnyRouter 这类魔改站点为什么更容易报错？
 
@@ -65,14 +53,7 @@
 
 ### Q: Sub2API 站点怎么处理？
 
-**A:** Sub2API 常见 JWT 短期会话机制，和传统 NewAPI 站点差异较大。当前建议：
-
-1. 在「凭证模式」里选择 Session 模式，分别粘贴 F12 界面中的 `auth_token`、`refresh_token`、`token_expires_at` 字段进行验证，无需配置用户 ID
-2. 站点允许邮箱密码登录时，也可在账号管理选择密码登录。站点若返回 refresh token，Metapi 会托管会话续期
-3. Sub2API 通常为订阅制使用，不支持签到；如果你只关心代理调用，也可以直接改用 API Key 模式
-4. 若 `GET /v1/models` 为空，先确认该账号下已有可用用户 API Key，Metapi 会再尝试用它发现模型
-
-详细操作说明见 [上游接入](/upstream-integration)。
+**A:** 邮箱密码登录、Session 绑定与 API Key 的使用条件见[上游接入 → Sub2API](./upstream-integration.md#sub2api)。
 
 ## 部署相关
 
@@ -169,7 +150,7 @@ docker compose up -d
 
 ### Q: 如何限制不同项目/团队的用量
 
-**A:** 在管理后台 **设置 → 下游 API Key** 中为每个项目创建独立的 Key，可单独配置：
+**A:** 在管理后台 **控制台 → 下游密钥** 为每个项目创建独立的 Key，可单独配置：
 
 - 费用上限（MaxCost）和请求上限（MaxRequests）
 - 模型白名单（限制可用模型，支持通配符和正则）
@@ -230,4 +211,3 @@ docker compose up -d
 - [搜索已有 Issue](https://github.com/cita-777/metapi/issues?q=is%3Aissue) — 看看是否有人遇到过相同问题
 - [提交新 Issue](https://github.com/cita-777/metapi/issues/new) — 报告 Bug 或提出功能建议
 - [参与讨论](https://github.com/cita-777/metapi/discussions) — 使用疑问、经验分享
-- [文档中心](./README.md) — 查看所有文档

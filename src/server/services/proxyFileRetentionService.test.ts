@@ -1,57 +1,31 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type StoreModule = typeof import('./proxyFileStore.js');
 type RetentionModule = typeof import('./proxyFileRetentionService.js');
-type ConfigModule = typeof import('../config.js');
 
 describe('proxyFileRetentionService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let store: StoreModule;
   let retention: RetentionModule;
-  let config: ConfigModule['config'];
-  let dataDir = '';
-  let originalRetentionDays = 0;
-  let originalPruneIntervalMinutes = 0;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-proxy-file-retention-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const storeModule = await import('./proxyFileStore.js');
     const retentionModule = await import('./proxyFileRetentionService.js');
-    const configModule = await import('../config.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     store = storeModule;
     retention = retentionModule;
-    config = configModule.config;
-    originalRetentionDays = config.proxyFileRetentionDays;
-    originalPruneIntervalMinutes = config.proxyFileRetentionPruneIntervalMinutes;
   });
 
   beforeEach(async () => {
-    config.proxyFileRetentionDays = originalRetentionDays;
-    config.proxyFileRetentionPruneIntervalMinutes = originalPruneIntervalMinutes;
     await db.delete(schema.proxyFiles).run();
   });
 
-  afterAll(async () => {
-    config.proxyFileRetentionDays = originalRetentionDays;
-    config.proxyFileRetentionPruneIntervalMinutes = originalPruneIntervalMinutes;
-    const dbModule = await import('../db/index.js');
-    await dbModule.closeDbConnections();
-    delete process.env.DATA_DIR;
-  });
-
   it('returns disabled when proxy file retention is turned off', async () => {
-    config.proxyFileRetentionDays = 0;
+    withConfig({ proxyFileRetentionDays: 0 });
 
     const result = await retention.cleanupExpiredProxyFiles(Date.parse('2026-03-20T00:00:00Z'));
 
@@ -64,7 +38,7 @@ describe('proxyFileRetentionService', () => {
   });
 
   it('purges files older than the configured retention window', async () => {
-    config.proxyFileRetentionDays = 7;
+    withConfig({ proxyFileRetentionDays: 7 });
 
     await db.insert(schema.proxyFiles).values([
       {

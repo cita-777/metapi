@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   SiteAnnouncementContent,
@@ -7,11 +8,8 @@ import {
   resolveSiteAnnouncementTimeZone,
 } from './siteAnnouncementPresentation.js';
 
-const hasDomSanitizerSupport = typeof DOMParser === 'function' && typeof Node !== 'undefined';
-const itWithDomSupport = hasDomSanitizerSupport ? it : it.skip;
-
 describe('siteAnnouncementPresentation helpers', () => {
-  itWithDomSupport('renders sanitized html notices with safe links', () => {
+  it('renders sanitized html notices with safe links', () => {
     const markup = renderToStaticMarkup(
       <SiteAnnouncementContent
         content={[
@@ -33,7 +31,7 @@ describe('siteAnnouncementPresentation helpers', () => {
     expect(markup).toContain('rel="noopener noreferrer"');
   });
 
-  itWithDomSupport('renders markdown notices as structured content', () => {
+  it('renders markdown notices as structured content', () => {
     const markup = renderToStaticMarkup(
       <SiteAnnouncementContent
         content={[
@@ -66,6 +64,13 @@ describe('siteAnnouncementPresentation helpers', () => {
   });
 
   it('reads the browser timezone when available', () => {
-    expect(readClientTimeZone()).toBeTruthy();
+    const options = new Intl.DateTimeFormat().resolvedOptions();
+    const resolvedOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ ...options, timeZone: 'Pacific/Auckland' });
+    try {
+      expect(readClientTimeZone()).toBe('Pacific/Auckland');
+    } finally {
+      resolvedOptions.mockRestore();
+    }
   });
 });

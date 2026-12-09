@@ -1,3 +1,5 @@
+import { extractAntigravityModelIds } from './platforms/antigravity.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { schema } from '../db/index.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
@@ -24,7 +26,6 @@ function normalizeDiscoveredModels(models: string[]): string[] {
   const seen = new Set<string>();
 
   for (const rawModel of models) {
-    if (typeof rawModel !== 'string') continue;
     const modelName = rawModel.trim();
     if (!modelName) continue;
 
@@ -37,12 +38,8 @@ function normalizeDiscoveredModels(models: string[]): string[] {
   return normalizedModels;
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
-  return (baseUrl || '').replace(/\/+$/, '');
-}
-
 function buildCodexModelsEndpoint(baseUrl: string): string {
-  const normalized = normalizeBaseUrl(baseUrl);
+  const normalized = stripTrailingSlashes(baseUrl);
   return `${normalized}/models?client_version=${encodeURIComponent('1.0.0')}`;
 }
 
@@ -83,27 +80,6 @@ function extractClaudeModelIds(payload: unknown): string[] {
   });
 }
 
-function extractAntigravityModelIds(payload: unknown): string[] {
-  if (!payload || typeof payload !== 'object') return [];
-  const record = payload as { models?: unknown };
-  if (record.models && typeof record.models === 'object' && !Array.isArray(record.models)) {
-    return Object.keys(record.models).map((name) => name.trim()).filter(Boolean);
-  }
-  if (!Array.isArray(record.models)) return [];
-  return record.models.flatMap((item) => {
-    if (typeof item === 'string') {
-      const trimmed = item.trim();
-      return trimmed ? [trimmed] : [];
-    }
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-    const value = item as { id?: unknown; name?: unknown };
-    const id = typeof value.id === 'string'
-      ? value.id.trim()
-      : (typeof value.name === 'string' ? value.name.trim() : '');
-    return id ? [id] : [];
-  });
-}
-
 function buildAntigravityDiscoveryBaseUrls(siteUrl: string): string[] {
   const seen = new Set<string>();
   return [
@@ -112,7 +88,7 @@ function buildAntigravityDiscoveryBaseUrls(siteUrl: string): string[] {
     ANTIGRAVITY_DAILY_UPSTREAM_BASE_URL,
     ANTIGRAVITY_SANDBOX_DAILY_UPSTREAM_BASE_URL,
   ].flatMap((candidate) => {
-    const normalized = normalizeBaseUrl(candidate);
+    const normalized = stripTrailingSlashes(candidate);
     if (!normalized || seen.has(normalized)) return [];
     seen.add(normalized);
     return [normalized];
@@ -123,7 +99,7 @@ export async function discoverCodexModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
 }): Promise<string[]> {
-  const accessToken = (input.account.accessToken || '').trim();
+  const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('codex oauth access token missing');
   }
@@ -155,13 +131,13 @@ export async function discoverClaudeModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
 }): Promise<string[]> {
-  const accessToken = (input.account.accessToken || '').trim();
+  const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('claude oauth access token missing');
   }
   const payload = await runWithSiteApiEndpointPool(input.site, async (target) => {
     const response = await fetch(
-      `${target.baseUrl.replace(/\/+$/, '')}/v1/models`,
+      `${stripTrailingSlashes(target.baseUrl)}/v1/models`,
       withSiteRecordProxyRequestInit(input.site, {
         method: 'GET',
         headers: {
@@ -184,7 +160,7 @@ export async function validateGeminiCliOauthConnection(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
 }): Promise<void> {
-  const accessToken = (input.account.accessToken || '').trim();
+  const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('gemini cli oauth access token missing');
   }
@@ -219,7 +195,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
 }): Promise<string[]> {
-  const accessToken = (input.account.accessToken || '').trim();
+  const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('antigravity oauth access token missing');
   }
@@ -229,7 +205,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
   const requestBody = projectId ? { project: projectId } : {};
   return runWithSiteApiEndpointPool(input.site, async (target) => {
     let lastError = '';
-    const selectedBaseUrl = normalizeBaseUrl(target.baseUrl || ANTIGRAVITY_UPSTREAM_BASE_URL) || ANTIGRAVITY_UPSTREAM_BASE_URL;
+    const selectedBaseUrl = stripTrailingSlashes(target.baseUrl) || ANTIGRAVITY_UPSTREAM_BASE_URL;
     const discoveryBaseUrls = target.endpointId
       ? [selectedBaseUrl]
       : buildAntigravityDiscoveryBaseUrls(selectedBaseUrl);

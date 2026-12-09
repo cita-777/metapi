@@ -1,12 +1,10 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq, inArray } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
-type ConfigModule = typeof import('../config.js');
 
 describe('TokenRouter runtime cache', () => {
   let db: DbModule['db'];
@@ -15,28 +13,14 @@ describe('TokenRouter runtime cache', () => {
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let isChannelRecentlyFailed: TokenRouterModule['isChannelRecentlyFailed'];
   let resetSiteRuntimeHealthState: TokenRouterModule['resetSiteRuntimeHealthState'];
-  let config: ConfigModule['config'];
-  let dataDir = '';
-  let originalCacheTtlMs = 0;
-  let originalFailureCooldownMaxSec = 0;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-token-router-cache-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const tokenRouterModule = await import('./tokenRouter.js');
-    const configModule = await import('../config.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     TokenRouter = tokenRouterModule.TokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     isChannelRecentlyFailed = tokenRouterModule.isChannelRecentlyFailed;
     resetSiteRuntimeHealthState = tokenRouterModule.resetSiteRuntimeHealthState;
-    config = configModule.config;
-    originalCacheTtlMs = config.tokenRouterCacheTtlMs;
-    originalFailureCooldownMaxSec = config.tokenRouterFailureCooldownMaxSec;
   });
 
   beforeEach(async () => {
@@ -46,18 +30,14 @@ describe('TokenRouter runtime cache', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-    config.tokenRouterCacheTtlMs = 60_000;
-    config.tokenRouterFailureCooldownMaxSec = originalFailureCooldownMaxSec;
+    withConfig({ tokenRouterCacheTtlMs: 60_000 });
     invalidateTokenRouterCache();
     resetSiteRuntimeHealthState();
   });
 
   afterAll(() => {
-    config.tokenRouterCacheTtlMs = originalCacheTtlMs;
-    config.tokenRouterFailureCooldownMaxSec = originalFailureCooldownMaxSec;
     invalidateTokenRouterCache();
     resetSiteRuntimeHealthState();
-    delete process.env.DATA_DIR;
   });
 
   it('keeps route snapshot inside TTL until explicit invalidation', async () => {
@@ -182,7 +162,7 @@ describe('TokenRouter runtime cache', () => {
   });
 
   it('caps generic failure cooldowns at the configured maximum', async () => {
-    config.tokenRouterFailureCooldownMaxSec = 20;
+    withConfig({ tokenRouterFailureCooldownMaxSec: 20 });
 
     const site = await db.insert(schema.sites).values({
       name: 'capped-cooldown-site',

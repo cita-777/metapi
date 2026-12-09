@@ -1,3 +1,4 @@
+import { useRowLoading } from '../components/useRowLoading.js';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
@@ -39,7 +40,7 @@ function levelLabel(level: string) {
 }
 
 function eventStatusLabel(row: ProgramEvent) {
-  const text = `${row.title || ''} ${row.message || ''}`.toLowerCase();
+  const text = `${row.title} ${row.message || ''}`.toLowerCase();
 
   const parseCount = (pattern: RegExp): number | undefined => {
     const match = text.match(pattern);
@@ -96,7 +97,7 @@ export default function ProgramLogs() {
   const [refreshing, setRefreshing] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const [rowLoading, setRowLoading] = useState<Record<number, boolean>>({});
+  const { rowLoading, withRowLoading } = useRowLoading();
   const [showFilters, setShowFilters] = useState(false);
   const isMobile = useIsMobile();
   const toast = useToast();
@@ -133,15 +134,6 @@ export default function ProgramLogs() {
   }, [filterType, onlyUnread]);
 
   const visibleRows = useMemo(() => events, [events]);
-
-  const withRowLoading = async (id: number, fn: () => Promise<void>) => {
-    setRowLoading((prev) => ({ ...prev, [id]: true }));
-    try {
-      await fn();
-    } finally {
-      setRowLoading((prev) => ({ ...prev, [id]: false }));
-    }
-  };
 
   const markOneRead = async (id: number) => {
     await withRowLoading(id, async () => {

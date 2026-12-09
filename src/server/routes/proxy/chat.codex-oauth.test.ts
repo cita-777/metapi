@@ -1,7 +1,7 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
@@ -22,14 +22,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
 }));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -79,6 +71,7 @@ vi.mock('../../db/index.js', () => ({
     select: () => ({
       from: () => ({
         where: () => ({
+          get: async () => undefined,
           orderBy: () => ({
             all: async () => [],
           }),
@@ -99,6 +92,7 @@ vi.mock('../../db/index.js', () => ({
   hasProxyLogStreamTimingColumns: async () => false,
   schema: {
     proxyLogs: {},
+    accounts: { id: {} },
     siteApiEndpoints: {
       id: {},
       siteId: {},

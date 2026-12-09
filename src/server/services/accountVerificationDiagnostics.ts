@@ -1,4 +1,5 @@
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import { isRecord } from '../shared/values.js';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 
 /**
  * Failure categories surfaced by the account verification route.
@@ -60,17 +61,11 @@ export interface AccountVerificationDiagnosticResult {
 
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 2_500;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 function resolveUserIdFailureReason(
   message: string,
   hasProvidedUserId: boolean,
 ): Exclude<AccountVerificationFailureReason, 'shield-blocked' | null> | null {
-  const lowered = String(message || '')
-    .trim()
-    .toLowerCase();
+  const lowered = message.trim().toLowerCase();
   if (!lowered) return null;
 
   if (
@@ -110,20 +105,19 @@ export function parseAccountVerificationFailureReason(
     skipRawShieldDetection?: boolean;
   },
 ): AccountVerificationFailureReason {
-  const text = bodyText || '';
-  const normalizedContentType = (contentType || '').toLowerCase();
+  const normalizedContentType = contentType.toLowerCase();
   const skipRawShieldDetection = options.skipRawShieldDetection === true;
 
   if (
     !skipRawShieldDetection &&
     normalizedContentType.includes('text/html') &&
-    /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)
+    /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(bodyText)
   ) {
     return 'shield-blocked';
   }
 
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = JSON.parse(bodyText);
     const message = isRecord(parsed) && typeof parsed.message === 'string'
       ? parsed.message
       : '';
@@ -217,25 +211,14 @@ export async function diagnoseAccountVerificationFailure(
 ): Promise<AccountVerificationDiagnosticResult> {
   const result = createEmptyResult();
   const hasProvidedUserId = options.platformUserId !== undefined;
-  const timeoutMs = Number.isFinite(options.timeoutMs) && (options.timeoutMs || 0) > 0
-    ? Math.max(1, Math.trunc(options.timeoutMs as number))
+  const timeoutMs = options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? Math.max(1, Math.trunc(options.timeoutMs))
     : DEFAULT_DIAGNOSTIC_TIMEOUT_MS;
 
   const endpoint = options.baseUrl;
   result.endpoint = endpoint;
   const requestBaseUrl = endpoint.replace(/\/+$/, '');
-  let fetchImpl = options.fetchImpl;
-  if (!fetchImpl) {
-    try {
-      const undici = await import('undici');
-      fetchImpl = async (url, init) => undici.fetch(url, init);
-    } catch {
-      result.sawNetworkError = true;
-      result.timedOut = true;
-      result.retryable = true;
-      return result;
-    }
-  }
+  const fetchImpl = options.fetchImpl ?? fetch;
 
   const headerVariants = buildAccountVerificationHeaderVariants(
     options.accessToken,

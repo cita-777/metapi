@@ -1,8 +1,9 @@
+import { asNullableString, asRecordOrEmpty } from '../shared/values.js';
 import { normalizePending } from '../../../scripts/runtime/runtime-state.mjs';
-import { withRuntimeFileLockAsync, readRuntimeJsonAsync, writeJsonAtomicAsync, patchRuntimeStateAsync, readPendingAsync, writePendingAsync, removePendingAsync } from '../../../scripts/runtime/runtime-state-async.mjs';
+import { readRuntimeJsonAsync, patchRuntimeStateAsync, readPendingAsync, writePendingAsync, removePendingAsync } from '../../../scripts/runtime/runtime-state-async.mjs';
 import { lstat, mkdir } from 'node:fs/promises';
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 import { config } from '../config.js';
 import { parseReleaseVersion, type UpdateCenterVersionCandidate, type UpdateCenterVersionSource } from './updateCenterVersionService.js';
@@ -98,12 +99,10 @@ function configuredDataDir(): string {
 /** Resolve the runtime root without creating it. */
 export function resolveUpdateCenterRuntimeDir(input?: string | { runtimeDir?: string }): string {
   const requested = typeof input === 'string' ? input : input?.runtimeDir;
-  const configured = (requested ?? process.env.UPDATE_CENTER_RUNTIME_DIR ?? config.updateCenterRuntimeDir ?? '').trim();
+  const configured = (requested ?? process.env.UPDATE_CENTER_RUNTIME_DIR ?? config.updateCenterRuntimeDir).trim();
   const raw = configured || join(configuredDataDir(), 'runtime');
   return isAbsolute(raw) ? resolve(raw) : resolve(process.cwd(), raw);
 }
-
-export const getUpdateCenterRuntimeDir = resolveUpdateCenterRuntimeDir;
 
 /**
  * Compose opts into persistence through the env flag.  A marker file is also
@@ -128,26 +127,12 @@ export function isUpdateCenterRuntimePersistent(runtimeDir = resolveUpdateCenter
   }
 }
 
-export const hasPersistentUpdateCenterRuntime = isUpdateCenterRuntimePersistent;
-
 export function getUpdateCenterRuntimeStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
   return join(runtimeDir, UPDATE_CENTER_RUNTIME_STATE_FILE);
 }
 
 export function getUpdateCenterPendingStatePath(runtimeDir = resolveUpdateCenterRuntimeDir()): string {
   return join(runtimeDir, UPDATE_CENTER_PENDING_STATE_FILE);
-}
-
-function asRecord(input: unknown): Record<string, unknown> {
-  return input && typeof input === 'object' && !Array.isArray(input)
-    ? input as Record<string, unknown>
-    : {};
-}
-
-function nullableString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.trim();
-  return normalized || null;
 }
 
 function booleanValue(value: unknown, fallback: boolean): boolean {
@@ -177,7 +162,7 @@ function normalizeVersionList(input: unknown): string[] {
   const seen = new Set<string>();
   const versions: string[] = [];
   for (const item of input) {
-    const value = nullableString(item);
+    const value = asNullableString(item);
     if (!value || seen.has(value)) continue;
     seen.add(value);
     versions.push(value);
@@ -186,11 +171,11 @@ function normalizeVersionList(input: unknown): string[] {
 }
 
 function normalizeCandidate(input: unknown): UpdateCenterVersionCandidate | null {
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   const source = record.source === 'github-release' ? 'github-release' : null;
-  const rawVersion = nullableString(record.rawVersion);
-  const normalizedVersion = nullableString(record.normalizedVersion);
-  const tagName = nullableString(record.tagName);
+  const rawVersion = asNullableString(record.rawVersion);
+  const normalizedVersion = asNullableString(record.normalizedVersion);
+  const tagName = asNullableString(record.tagName);
   const version = parseReleaseVersion(normalizedVersion);
   if (!source || !rawVersion || !version || tagName !== `v${version.normalized}`) return null;
   if ((record.channel !== undefined && record.channel !== version.channel)
@@ -198,9 +183,9 @@ function normalizeCandidate(input: unknown): UpdateCenterVersionCandidate | null
   const assets = Array.isArray(record.assets)
     ? record.assets
       .map((asset) => {
-        const value = asRecord(asset);
-        const name = nullableString(value.name);
-        const downloadUrl = nullableString(value.downloadUrl);
+        const value = asRecordOrEmpty(asset);
+        const name = asNullableString(value.name);
+        const downloadUrl = asNullableString(value.downloadUrl);
         if (!name || !downloadUrl) return null;
         return {
           name,
@@ -208,7 +193,7 @@ function normalizeCandidate(input: unknown): UpdateCenterVersionCandidate | null
           size: typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0
             ? Math.trunc(value.size)
             : null,
-          contentType: nullableString(value.contentType),
+          contentType: asNullableString(value.contentType),
         };
       })
       .filter((asset): asset is NonNullable<typeof asset> => !!asset)
@@ -219,24 +204,24 @@ function normalizeCandidate(input: unknown): UpdateCenterVersionCandidate | null
     prerelease: version.channel === 'development',
     rawVersion,
     normalizedVersion: version.normalized,
-    url: nullableString(record.url),
+    url: asNullableString(record.url),
     tagName,
     digest: null,
-    displayVersion: nullableString(record.displayVersion) || version.normalized,
-    publishedAt: nullableString(record.publishedAt),
+    displayVersion: asNullableString(record.displayVersion) || version.normalized,
+    publishedAt: asNullableString(record.publishedAt),
     assets,
   };
 }
 
 function normalizeStatusSnapshot(input: unknown): UpdateCenterStatusSnapshot | null {
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   if (Object.keys(record).length === 0) return null;
-  const capabilityRecord = asRecord(record.capability);
+  const capabilityRecord = asRecordOrEmpty(record.capability);
   const capability = Object.prototype.hasOwnProperty.call(record, 'capability')
     ? {
       supported: booleanValue(capabilityRecord.supported, false),
-      mode: nullableString(capabilityRecord.mode) || 'unsupported',
-      reason: nullableString(capabilityRecord.reason),
+      mode: asNullableString(capabilityRecord.mode) || 'unsupported',
+      reason: asNullableString(capabilityRecord.reason),
     }
     : undefined;
   return {
@@ -270,7 +255,7 @@ export function getDefaultUpdateCenterRuntimeState(): UpdateCenterRuntimeState {
 }
 
 function normalizePendingNotification(input: unknown): UpdateCenterRuntimeState['pendingNotification'] {
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   if (typeof record.candidateKey !== 'string' || !Array.isArray(record.failedChannels)) return null;
   const channels = record.failedChannels.filter((value): value is 'webhook' | 'bark' | 'serverchan' | 'telegram' | 'smtp' =>
     ['webhook', 'bark', 'serverchan', 'telegram', 'smtp'].includes(value));
@@ -279,7 +264,7 @@ function normalizePendingNotification(input: unknown): UpdateCenterRuntimeState[
 
 export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterRuntimeState {
   const defaults = getDefaultUpdateCenterRuntimeState();
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   const source = record.lastResolvedSource === 'github-release' ? 'github-release' : null;
   return {
     schemaVersion: typeof record.schemaVersion === 'number' && Number.isFinite(record.schemaVersion)
@@ -288,45 +273,33 @@ export function normalizeUpdateCenterRuntimeState(input: unknown): UpdateCenterR
     ...(record.startupBlocked === true ? { startupBlocked: true } : {}),
     ...(record.pendingNotification === undefined ? {} : { pendingNotification: normalizePendingNotification(record.pendingNotification) }),
     updateState: stateValue(record.updateState),
-    currentVersion: nullableString(record.currentVersion),
-    previousVersion: nullableString(record.previousVersion),
+    currentVersion: asNullableString(record.currentVersion),
+    previousVersion: asNullableString(record.previousVersion),
     installedVersions: normalizeVersionList(record.installedVersions),
     restartPending: booleanValue(record.restartPending, defaults.restartPending),
-    taskId: nullableString(record.taskId),
-    lastError: nullableString(record.lastError),
-    updatedAt: nullableString(record.updatedAt),
-    lastCheckedAt: nullableString(record.lastCheckedAt),
-    lastCheckError: nullableString(record.lastCheckError),
+    taskId: asNullableString(record.taskId),
+    lastError: asNullableString(record.lastError),
+    updatedAt: asNullableString(record.updatedAt),
+    lastCheckedAt: asNullableString(record.lastCheckedAt),
+    lastCheckError: asNullableString(record.lastCheckError),
     lastResolvedSource: source,
-    lastResolvedDisplayVersion: nullableString(record.lastResolvedDisplayVersion),
-    lastResolvedCandidateKey: nullableString(record.lastResolvedCandidateKey),
-    lastNotifiedCandidateKey: nullableString(record.lastNotifiedCandidateKey),
-    lastNotifiedAt: nullableString(record.lastNotifiedAt),
+    lastResolvedDisplayVersion: asNullableString(record.lastResolvedDisplayVersion),
+    lastResolvedCandidateKey: asNullableString(record.lastResolvedCandidateKey),
+    lastNotifiedCandidateKey: asNullableString(record.lastNotifiedCandidateKey),
+    lastNotifiedAt: asNullableString(record.lastNotifiedAt),
     statusSnapshot: Object.prototype.hasOwnProperty.call(record, 'statusSnapshot')
       ? normalizeStatusSnapshot(record.statusSnapshot)
       : defaults.statusSnapshot,
   };
 }
 
-/** 只读观察使用原子快照；写入、损坏清理和读改写事务通过与 Runner 互通的异步文件锁。 */
-export async function writeUpdateCenterJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await withRuntimeFileLockAsync(dirname(path), path.endsWith('pending.json') ? 'pending' : 'state', () => writeJsonAtomicAsync(path, value));
-}
 export async function loadUpdateCenterRuntimeState(runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
   return normalizeUpdateCenterRuntimeState(await readRuntimeJsonAsync(getUpdateCenterRuntimeStatePath(root)));
 }
-export async function saveUpdateCenterRuntimeState(input: unknown, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
-  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  const next = normalizeUpdateCenterRuntimeState(input);
-  await withRuntimeFileLockAsync(root, 'state', () => writeJsonAtomicAsync(getUpdateCenterRuntimeStatePath(root), next));
-  return next;
-}
 export async function patchUpdateCenterRuntimeState(patch: Partial<UpdateCenterRuntimeState>, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
   return normalizeUpdateCenterRuntimeState(await patchRuntimeStateAsync(resolveUpdateCenterRuntimeDir(runtimeDir), patch));
 }
-export function normalizeUpdateCenterPendingState(input: unknown): UpdateCenterPendingState | null { return normalizePending(input); }
 export async function loadUpdateCenterPendingState(runtimeDir?: string): Promise<UpdateCenterPendingState | null> {
   return readPendingAsync(resolveUpdateCenterRuntimeDir(runtimeDir));
 }
@@ -343,7 +316,7 @@ function readReleaseManifestVersion(releasePath: string): string | null {
     const details = lstatSync(manifestPath);
     if (!details.isFile() || details.isSymbolicLink()) return null;
     const payload = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: unknown };
-    return parseReleaseVersion(nullableString(payload.version))?.normalized || null;
+    return parseReleaseVersion(asNullableString(payload.version))?.normalized || null;
   } catch {
     return null;
   }

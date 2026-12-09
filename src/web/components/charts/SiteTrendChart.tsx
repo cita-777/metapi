@@ -1,3 +1,4 @@
+import MetricToggle from './MetricToggle.js';
 import React, { useMemo, useState } from 'react';
 import { VChart } from '@visactor/react-vchart';
 
@@ -47,7 +48,6 @@ export default function SiteTrendChart({ data, loading }: SiteTrendChartProps) {
   /* ---------- data transform ---------- */
 
   const flatData = useMemo(() => {
-    if (!data || data.length === 0) return [];
     return data.flatMap((d) =>
       Object.entries(d.sites).map(([site, v]) => ({
         date: d.date,
@@ -72,11 +72,11 @@ export default function SiteTrendChart({ data, loading }: SiteTrendChartProps) {
 
   /* ---------- empty state ---------- */
 
-  if (!data || data.length === 0 || flatData.length === 0) {
+  if (flatData.length === 0) {
     return (
       <div style={containerStyle}>
         <div style={headerStyle}>
-          <MetricToggle metric={metric} onChange={setMetric} />
+          <MetricToggle options={METRIC_OPTIONS} metric={metric} onChange={setMetric} />
         </div>
         <div className="empty-state" style={{ padding: 48 }}>
           <div className="empty-state-title">暂无趋势数据</div>
@@ -167,40 +167,11 @@ export default function SiteTrendChart({ data, loading }: SiteTrendChartProps) {
   return (
     <div style={containerStyle}>
       <div style={headerStyle}>
-        <MetricToggle metric={metric} onChange={setMetric} />
+        <MetricToggle options={METRIC_OPTIONS} metric={metric} onChange={setMetric} />
       </div>
       <div style={{ width: '100%', height: 320 }}>
         <VChart spec={spec as any} style={{ width: '100%', height: '100%' }} />
       </div>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/*  Sub-components                                                     */
-/* ------------------------------------------------------------------ */
-
-function MetricToggle({
-  metric,
-  onChange,
-}: {
-  metric: Metric;
-  onChange: (m: Metric) => void;
-}) {
-  return (
-    <div style={toggleGroupStyle}>
-      {METRIC_OPTIONS.map((opt) => (
-        <button
-          key={opt.key}
-          onClick={() => onChange(opt.key)}
-          style={{
-            ...toggleBtnBase,
-            ...(metric === opt.key ? toggleBtnActive : toggleBtnInactive),
-          }}
-        >
-          {opt.label}
-        </button>
-      ))}
     </div>
   );
 }
@@ -222,32 +193,4 @@ const headerStyle: React.CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   marginBottom: 16,
-};
-
-const toggleGroupStyle: React.CSSProperties = {
-  display: 'inline-flex',
-  gap: 0,
-  borderRadius: 'var(--radius-sm)',
-  border: '1px solid var(--color-border)',
-  overflow: 'hidden',
-};
-
-const toggleBtnBase: React.CSSProperties = {
-  padding: '6px 16px',
-  fontSize: 13,
-  fontWeight: 500,
-  cursor: 'pointer',
-  border: 'none',
-  transition: 'all 0.2s ease',
-  fontFamily: 'inherit',
-};
-
-const toggleBtnActive: React.CSSProperties = {
-  background: 'var(--color-primary)',
-  color: '#ffffff',
-};
-
-const toggleBtnInactive: React.CSSProperties = {
-  background: 'var(--color-bg-card)',
-  color: 'var(--color-text-secondary)',
 };

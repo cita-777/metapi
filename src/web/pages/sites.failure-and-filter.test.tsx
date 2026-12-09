@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Sites from './Sites.js';
 import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
@@ -11,12 +12,8 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({ api: apiMock }));
 vi.mock('../components/Toast.js', () => ({ useToast: () => toastMock }));
 
-function text(node: ReactTestInstance): string {
-  return node.children.map((child) => typeof child === 'string' ? child : text(child)).join('');
-}
-
 function button(root: ReactTestRenderer, label: string) {
-  return root.root.find((node) => node.type === 'button' && text(node).trim() === label);
+  return root.root.find((node) => node.type === 'button' && collectText(node).trim() === label);
 }
 
 async function renderPage() {
@@ -54,7 +51,7 @@ describe('Sites failures and enabled filter', () => {
       expect(toastMock.error).toHaveBeenCalled();
       expect(toastMock.success).not.toHaveBeenCalled();
       expect(root.root.findByProps({ placeholder: '站点名称' }).props.value).toBe('Unknown');
-      expect(text(root.root)).not.toContain('添加账号（用户名密码登录）');
+      expect(collectText(root.root)).not.toContain('添加账号（用户名密码登录）');
     } finally { act(() => root.unmount()); }
   });
 
@@ -79,13 +76,13 @@ describe('Sites failures and enabled filter', () => {
     try {
       act(() => root.root.findByProps({ 'data-testid': 'site-select-2' }).props.onChange({ target: { checked: true } }));
       act(() => root.root.findByType(EnabledOnlyToggle).props.onChange(true));
-      expect(text(root.root)).toContain('active-site');
-      expect(text(root.root)).not.toContain('disabled-site');
+      expect(collectText(root.root)).toContain('active-site');
+      expect(collectText(root.root)).not.toContain('disabled-site');
       expect(root.root.findAllByProps({ 'data-testid': 'sites-batch-enable-system-proxy' })).toHaveLength(0);
       act(() => root.unmount());
       root = await renderPage();
       expect(root.root.findByType(EnabledOnlyToggle).props.checked).toBe(true);
-      expect(text(root.root)).not.toContain('disabled-site');
+      expect(collectText(root.root)).not.toContain('disabled-site');
     } finally { act(() => root.unmount()); }
   });
 });

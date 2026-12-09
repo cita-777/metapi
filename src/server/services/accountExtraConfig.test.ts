@@ -1,3 +1,4 @@
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildStoredSub2ApiSubscriptionSummary,
@@ -17,7 +18,6 @@ import {
   requiresManagedAccountTokens,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { config } from '../config.js';
 
 describe('accountExtraConfig', () => {
   it('reads platformUserId from extra config when present', () => {
@@ -126,22 +126,17 @@ describe('accountExtraConfig', () => {
   });
 
   it('resolves account proxy url from custom override before system proxy', () => {
-    const previousSystemProxyUrl = config.systemProxyUrl;
-    try {
-      config.systemProxyUrl = 'http://127.0.0.1:7890';
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        proxyUrl: 'http://account-proxy:8080',
-        useSystemProxy: true,
-      }))).toBe('http://account-proxy:8080');
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        useSystemProxy: true,
-      }))).toBe('http://127.0.0.1:7890');
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        useSystemProxy: false,
-      }))).toBeNull();
-    } finally {
-      config.systemProxyUrl = previousSystemProxyUrl;
-    }
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      proxyUrl: 'http://account-proxy:8080',
+      useSystemProxy: true,
+    }))).toBe('http://account-proxy:8080');
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      useSystemProxy: true,
+    }))).toBe('http://127.0.0.1:7890');
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      useSystemProxy: false,
+    }))).toBeNull();
   });
 
   it('treats auto-mode api token connections as direct-account routable', () => {

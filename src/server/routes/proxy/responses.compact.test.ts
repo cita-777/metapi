@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 

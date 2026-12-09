@@ -4,13 +4,13 @@ import { listModelsSurface } from './modelsSurface.js';
 import {
   buildAccountModelContextLengthScope,
   clearModelContextLengthCache,
-  setModelContextLength,
+  setModelContextLengths,
 } from '../../services/modelContextLengthCache.js';
 
 describe('listModelsSurface', () => {
   it('returns OpenAI list shape and hides models without a resolvable channel', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('routable-model', 128000, buildAccountModelContextLengthScope(11));
+    setModelContextLengths(new Map([['routable-model', 128000]]), buildAccountModelContextLengthScope(11));
 
     const result = await listModelsSurface({
       downstreamPolicy: { type: 'all' },
@@ -44,7 +44,7 @@ describe('listModelsSurface', () => {
 
   it('returns Claude list shape when requested', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('claude-opus-4-6', 200000, buildAccountModelContextLengthScope(22));
+    setModelContextLengths(new Map([['claude-opus-4-6', 200000]]), buildAccountModelContextLengthScope(22));
 
     const result = await listModelsSurface({
       downstreamPolicy: { type: 'all' },
@@ -76,8 +76,8 @@ describe('listModelsSurface', () => {
 
   it('uses the most conservative context length across eligible routing candidates', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('shared-model', 200000, buildAccountModelContextLengthScope(41));
-    setModelContextLength('shared-model', 128000, buildAccountModelContextLengthScope(42));
+    setModelContextLengths(new Map([['shared-model', 200000]]), buildAccountModelContextLengthScope(41));
+    setModelContextLengths(new Map([['shared-model', 128000]]), buildAccountModelContextLengthScope(42));
 
     const result = await listModelsSurface({
       downstreamPolicy: { type: 'all' },
@@ -114,7 +114,7 @@ describe('listModelsSurface', () => {
 
   it('looks up context length using each candidate source model for display-name routes', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('gpt-4.1', 128000, buildAccountModelContextLengthScope(51));
+    setModelContextLengths(new Map([['gpt-4.1', 128000]]), buildAccountModelContextLengthScope(51));
 
     const result = await listModelsSurface({
       downstreamPolicy: { type: 'all' },
@@ -137,7 +137,7 @@ describe('listModelsSurface', () => {
 
   it('uses the selected actual model when resolving mapped context length', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('claude-opus-4-5', 200000, buildAccountModelContextLengthScope(44));
+    setModelContextLengths(new Map([['claude-opus-4-5', 200000]]), buildAccountModelContextLengthScope(44));
 
     const result = await listModelsSurface({
       downstreamPolicy: { type: 'all' },
@@ -160,7 +160,7 @@ describe('listModelsSurface', () => {
 
   it('applies downstream policy filtering before selection checks and refreshes once when the first read is empty', async () => {
     clearModelContextLengthCache();
-    setModelContextLength('allowed-model', 64000, buildAccountModelContextLengthScope(33));
+    setModelContextLengths(new Map([['allowed-model', 64000]]), buildAccountModelContextLengthScope(33));
 
     const getAvailableModels = vi.fn()
       .mockResolvedValueOnce(['blocked-model'])

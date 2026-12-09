@@ -1,5 +1,5 @@
 function normalizeReason(reason: string): string {
-  return (reason || '').trim().toLowerCase();
+  return reason.trim().toLowerCase();
 }
 
 export function resolveLoginErrorMessage(status: number, reason: string): string {

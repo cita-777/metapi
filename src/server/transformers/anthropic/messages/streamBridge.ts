@@ -1,5 +1,9 @@
+import assert from 'node:assert/strict';
+import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { ensureClaudeStartEvents, serializeSse } from '../../shared/streamEvents.js';
 import {
   createClaudeDownstreamContext,
+  toClaudeStopReason,
   createStreamTransformContext,
   normalizeStopReason,
   normalizeUpstreamStreamEvent,
@@ -9,7 +13,7 @@ import {
   type NormalizedStreamEvent,
   type StreamTransformContext,
 } from '../../shared/normalized.js';
-import { decodeAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
+import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
 import { type AnthropicExtendedStreamEvent } from './aggregator.js';
 
 type AnthropicStreamPayload = Record<string, unknown>;
@@ -49,56 +53,21 @@ export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
   'error',
 ]);
 
-function isRecord(value: unknown): value is AnthropicStreamPayload {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function serializeSse(event: string, payload: Record<string, unknown>): string {
-  return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
-
-function cleanAnthropicReasoningSignature(value: unknown): string | null {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (!raw) return null;
-  const decoded = decodeAnthropicReasoningSignature(raw);
-  if (decoded) return decoded;
-  if (raw.startsWith('metapi:')) return null;
-  return raw;
-}
-
 function buildAnthropicFinalContentBlocks(
   normalizedFinal: NormalizedFinalResponse,
 ): AnthropicStreamPayload[] {
   const anthropicNormalized = normalizedFinal as AnthropicMessagesNormalizedFinalResponse;
-  if (Array.isArray(anthropicNormalized.nativeContent) && anthropicNormalized.nativeContent.length > 0) {
-    return anthropicNormalized.nativeContent
-      .filter((block): block is AnthropicStreamPayload => isRecord(block))
-      .map((block) => {
-        const cloned = cloneJsonValue(block);
-        const blockType = asTrimmedString(cloned.type).toLowerCase();
-        if (blockType === 'thinking') {
-          const signature = cleanAnthropicReasoningSignature(cloned.signature);
-          if (signature) cloned.signature = signature;
-          else delete cloned.signature;
-        }
-        return cloned;
-      });
+  if (anthropicNormalized.nativeContent?.length) {
+    return anthropicNormalized.nativeContent.map((block) => {
+      const cloned = cloneJsonValue(block);
+      const blockType = asTrimmedString(cloned.type).toLowerCase();
+      if (blockType === 'thinking') {
+        const signature = cleanAnthropicReasoningSignature(cloned.signature);
+        if (signature) cloned.signature = signature;
+        else delete cloned.signature;
+      }
+      return cloned;
+    });
   }
 
   const contentBlocks: AnthropicStreamPayload[] = [];
@@ -106,7 +75,7 @@ function buildAnthropicFinalContentBlocks(
   if (normalizedFinal.reasoningContent || cleanSignature) {
     const thinkingBlock: AnthropicStreamPayload = {
       type: 'thinking',
-      thinking: normalizedFinal.reasoningContent || '',
+      thinking: normalizedFinal.reasoningContent,
     };
     if (cleanSignature) thinkingBlock.signature = cleanSignature;
     contentBlocks.push(thinkingBlock);
@@ -123,23 +92,19 @@ function buildAnthropicFinalContentBlocks(
       text: normalizedFinal.content,
     });
   }
-  if (Array.isArray(normalizedFinal.toolCalls)) {
-    for (let index = 0; index < normalizedFinal.toolCalls.length; index += 1) {
-      const toolCall = normalizedFinal.toolCalls[index];
-      contentBlocks.push({
-        type: 'tool_use',
-        id: toolCall.id || `toolu_${index}`,
-        name: toolCall.name || `tool_${index}`,
-        input: (() => {
-          const rawArguments = toolCall.arguments || '';
-          try {
-            return rawArguments ? JSON.parse(rawArguments) : {};
-          } catch {
-            return { value: rawArguments };
-          }
-        })(),
-      });
-    }
+  for (const [index, toolCall] of normalizedFinal.toolCalls.entries()) {
+    contentBlocks.push({
+      type: 'tool_use',
+      id: toolCall.id || `toolu_${index}`,
+      name: toolCall.name || `tool_${index}`,
+      input: (() => {
+        try {
+          return toolCall.arguments ? JSON.parse(toolCall.arguments) : {};
+        } catch {
+          return { value: toolCall.arguments };
+        }
+      })(),
+    });
   }
 
   if (contentBlocks.length <= 0) {
@@ -154,11 +119,7 @@ function buildAnthropicFinalContentBlocks(
 function serializeToolInputDelta(input: unknown): string | null {
   if (input === undefined) return null;
   if (typeof input === 'string') return input;
-  try {
-    return JSON.stringify(input);
-  } catch {
-    return JSON.stringify({});
-  }
+  return JSON.stringify(input);
 }
 
 export function isAnthropicRawSseEventName(value: unknown): value is string {
@@ -221,40 +182,8 @@ export function syncAnthropicRawStreamStateFromEvent(
   }
 }
 
-function buildClaudeMessageId(sourceId: string): string {
-  if (sourceId.startsWith('msg_')) return sourceId;
-  const sanitized = sourceId.replace(/[^A-Za-z0-9_-]/g, '_');
-  return `msg_${sanitized || Date.now()}`;
-}
-
-function ensureClaudeStartEvents(
-  streamContext: StreamTransformContext,
-  context: ExtendedClaudeDownstreamContext,
-): string[] {
-  if (context.messageStarted) return [];
-  context.messageStarted = true;
-  return [
-    serializeSse('message_start', {
-      type: 'message_start',
-      message: {
-        id: buildClaudeMessageId(streamContext.id),
-        type: 'message',
-        role: 'assistant',
-        model: streamContext.model,
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: {
-          input_tokens: 0,
-          output_tokens: 0,
-        },
-      },
-    }),
-  ];
-}
-
 function closeTextBlock(context: ExtendedClaudeDownstreamContext): string[] {
-  if (context.textBlockIndex === null || context.textBlockIndex === undefined) return [];
+  if (context.textBlockIndex === null) return [];
   const index = context.textBlockIndex;
   context.textBlockIndex = null;
   context.textSourceIndex = null;
@@ -343,11 +272,7 @@ function emitPendingSignatureAsThinkingBlock(
   context: ExtendedClaudeDownstreamContext,
 ): string[] {
   if (!context.pendingSignature) return [];
-  const signature = context.pendingSignature;
-  const events = [
-    ...ensureThinkingBlockStart(context),
-  ];
-  context.pendingSignature = signature;
+  const events = ensureThinkingBlockStart(context);
   events.push(...emitPendingSignature(context));
   events.push(...closeThinkingBlock(context));
   return events;
@@ -371,12 +296,11 @@ function allocateContentIndex(
   context: ExtendedClaudeDownstreamContext,
   preferredIndex?: number | null,
 ): number {
-  const normalizedPreferred = normalizeBlockIndex(preferredIndex);
-  if (normalizedPreferred !== null) {
-    if (context.nextContentBlockIndex <= normalizedPreferred) {
-      context.nextContentBlockIndex = normalizedPreferred + 1;
+  if (preferredIndex != null) {
+    if (context.nextContentBlockIndex <= preferredIndex) {
+      context.nextContentBlockIndex = preferredIndex + 1;
     }
-    return normalizedPreferred;
+    return preferredIndex;
   }
 
   const index = context.nextContentBlockIndex;
@@ -388,10 +312,10 @@ function ensureTextBlockStart(
   context: ExtendedClaudeDownstreamContext,
   preferredIndex?: number | null,
 ): string[] {
-  if (context.textBlockIndex !== null && context.textBlockIndex !== undefined) return [];
+  if (context.textBlockIndex !== null) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.textBlockIndex = index;
-  context.textSourceIndex = normalizeBlockIndex(preferredIndex) ?? index;
+  context.textSourceIndex = index;
   context.contentBlockStarted = true;
   return [
     serializeSse('content_block_start', {
@@ -412,7 +336,7 @@ function ensureThinkingBlockStart(
   if (context.thinkingBlockIndex !== null && context.thinkingBlockIndex !== undefined) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.thinkingBlockIndex = index;
-  context.thinkingSourceIndex = normalizeBlockIndex(preferredIndex) ?? index;
+  context.thinkingSourceIndex = index;
   return [
     serializeSse('content_block_start', {
       type: 'content_block_start',
@@ -433,7 +357,7 @@ function ensureRedactedBlockStart(
   if (context.redactedBlockIndex !== null && context.redactedBlockIndex !== undefined) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.redactedBlockIndex = index;
-  context.redactedSourceIndex = normalizeBlockIndex(preferredIndex) ?? index;
+  context.redactedSourceIndex = index;
   return [
     serializeSse('content_block_start', {
       type: 'content_block_start',
@@ -485,20 +409,6 @@ function ensureToolBlockStart(
   return { events, contentIndex: state.contentIndex };
 }
 
-function ensureExplicitToolBlockStart(
-  context: ExtendedClaudeDownstreamContext,
-  sourceIndex?: number | null,
-): string[] {
-  const toolSlot = normalizeBlockIndex(sourceIndex) ?? 0;
-  const state = context.toolBlocks[toolSlot];
-  const toolDelta: NonNullable<AnthropicExtendedStreamEvent['toolCallDeltas']>[number] = {
-    index: toolSlot,
-    id: state?.id,
-    name: state?.name,
-  };
-  return ensureToolBlockStart(context, toolDelta).events;
-}
-
 function closePreviousToolBlockIfNeeded(
   context: ExtendedClaudeDownstreamContext,
   toolSlot: number,
@@ -515,9 +425,7 @@ function isMatchingBlockIndex(
   contentIndex: number | null | undefined,
   sourceIndex: number | null | undefined,
 ): boolean {
-  if (sourceIndex !== null && sourceIndex !== undefined) return sourceIndex === targetIndex;
-  if (contentIndex !== null && contentIndex !== undefined) return contentIndex === targetIndex;
-  return false;
+  return (sourceIndex ?? contentIndex) === targetIndex;
 }
 
 function handleExplicitBlockStart(
@@ -544,12 +452,13 @@ function handleExplicitBlockStart(
   }
 
   if (kind === 'tool_use') {
+    const toolSlot = sourceIndex ?? 0;
     return [
       ...closeRedactedBlock(context),
       ...closeTextBlock(context),
       ...closeThinkingBlock(context),
-      ...closePreviousToolBlockIfNeeded(context, normalizeBlockIndex(sourceIndex) ?? 0),
-      ...ensureExplicitToolBlockStart(context, sourceIndex),
+      ...closePreviousToolBlockIfNeeded(context, toolSlot),
+      ...ensureToolBlockStart(context, { index: toolSlot }).events,
     ];
   }
 
@@ -755,13 +664,6 @@ export function serializeAnthropicUpstreamFinalAsStream(
   return serializeAnthropicFinalAsStream(normalizedFinal, streamContext, downstreamContext);
 }
 
-function toClaudeStopReason(finishReason: string | null | undefined): string {
-  const normalized = normalizeStopReason(finishReason);
-  if (normalized === 'length') return 'max_tokens';
-  if (normalized === 'tool_calls') return 'tool_use';
-  return 'end_turn';
-}
-
 function asUntouchedString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
@@ -830,7 +732,7 @@ function normalizeAnthropicRawEvent(
           },
         },
         toolCallDeltas: [{
-          index: typeof index === 'number' ? index : 0,
+          index: index ?? 0,
           id: asTrimmedString(contentBlock.id) || undefined,
           name: asTrimmedString(contentBlock.name) || undefined,
         }],
@@ -975,7 +877,7 @@ export const anthropicMessagesStream = {
       event.role === 'assistant'
       || !!event.contentDelta
       || !!event.reasoningDelta
-      || (Array.isArray(event.toolCallDeltas) && event.toolCallDeltas.length > 0)
+      || event.toolCallDeltas?.length
       || !!anthropicEvent.anthropic
       || !!event.finishReason
       || !!event.done
@@ -988,8 +890,7 @@ export const anthropicMessagesStream = {
       events.push(...handleExplicitBlockStart(startBlock.kind, normalizedStartIndex, context));
     }
 
-    const signatureDelta = anthropicEvent.anthropic?.signatureDelta
-      ?? (typeof event.reasoningSignature === 'string' ? event.reasoningSignature : undefined);
+    const signatureDelta = anthropicEvent.anthropic?.signatureDelta ?? event.reasoningSignature;
     const cleanSignatureDelta = cleanAnthropicReasoningSignature(signatureDelta);
     if (cleanSignatureDelta) {
       bufferPendingSignature(context, cleanSignatureDelta);
@@ -1011,9 +912,10 @@ export const anthropicMessagesStream = {
       events.push(...closeToolBlocks(context));
       events.push(...closeTextBlock(context));
       events.push(...ensureThinkingBlockStart(context, normalizedStartIndex));
+      assert(context.thinkingBlockIndex != null);
       events.push(serializeSse('content_block_delta', {
         type: 'content_block_delta',
-        index: context.thinkingBlockIndex ?? 0,
+        index: context.thinkingBlockIndex,
         delta: {
           type: 'thinking_delta',
           thinking: event.reasoningDelta,
@@ -1021,7 +923,7 @@ export const anthropicMessagesStream = {
       }));
     }
 
-    if (Array.isArray(event.toolCallDeltas) && event.toolCallDeltas.length > 0) {
+    if (event.toolCallDeltas?.length) {
       events.push(...closeRedactedBlock(context));
       events.push(...closeTextBlock(context));
       events.push(...closeThinkingBlock(context));
@@ -1050,9 +952,10 @@ export const anthropicMessagesStream = {
       events.push(...closeToolBlocks(context));
       events.push(...closeThinkingBlock(context));
       events.push(...ensureTextBlockStart(context, normalizedStartIndex));
+      assert(context.textBlockIndex !== null);
       events.push(serializeSse('content_block_delta', {
         type: 'content_block_delta',
-        index: context.textBlockIndex ?? 0,
+        index: context.textBlockIndex,
         delta: {
           type: 'text_delta',
           text: event.contentDelta,
@@ -1082,7 +985,8 @@ export const anthropicMessagesStream = {
         matchingToolBlock.open = false;
         if (typeof context.activeToolSlot === 'number') {
           const activeState = context.toolBlocks[context.activeToolSlot];
-          if (activeState?.contentIndex === matchingToolBlock.contentIndex) {
+          assert(activeState);
+          if (activeState.contentIndex === matchingToolBlock.contentIndex) {
             context.activeToolSlot = null;
           }
         }

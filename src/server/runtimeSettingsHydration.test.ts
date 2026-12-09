@@ -1,13 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { withConfig } from './test-fixtures/withConfig.js';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { config } from './config.js';
 import { applyRuntimeSettings } from './runtimeSettingsHydration.js';
 
-const originalConfig = structuredClone(config);
-
-afterEach(() => {
-  Object.assign(config, structuredClone(originalConfig));
-});
+beforeEach(() => withConfig(structuredClone(config)));
 
 describe('applyRuntimeSettings', () => {
   it('hydrates persisted runtime settings that should survive restarts', () => {

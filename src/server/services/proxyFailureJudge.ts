@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/values.js';
 import { config } from '../config.js';
 import { pullSseDataEvents } from './proxyUsageParser.js';
 
@@ -14,7 +15,7 @@ type UsageSummary = {
 
 function normalizeKeywords(values: string[]): string[] {
   return values
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .map((item) => item.trim())
     .filter((item) => item.length > 0)
     .map((item) => item.toLowerCase());
 }
@@ -27,10 +28,6 @@ function toNonNegativeInt(value: unknown): number {
 
 function hasNonEmptyString(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length > 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function hasToolCallLike(value: unknown): boolean {
@@ -132,8 +129,7 @@ function hasCompletionContentFromPayload(payload: unknown): boolean {
   return false;
 }
 
-function detectHasUpstreamOutput(rawText: string): boolean {
-  const text = typeof rawText === 'string' ? rawText : '';
+function detectHasUpstreamOutput(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
 
@@ -174,8 +170,8 @@ export function detectProxyFailure(input: {
   completionTokens?: number;
   totalTokens?: number;
 }): FailureResult | null {
-  const rawText = typeof input.rawText === 'string' ? input.rawText : '';
-  const keywords = normalizeKeywords(config.proxyErrorKeywords || []);
+  const { rawText } = input;
+  const keywords = normalizeKeywords(config.proxyErrorKeywords);
   if (keywords.length > 0) {
     const normalizedText = rawText.toLowerCase();
     const matched = keywords.find((keyword) => normalizedText.includes(keyword));

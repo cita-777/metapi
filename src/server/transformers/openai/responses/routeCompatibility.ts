@@ -54,7 +54,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
         rawErrText: ctx.rawErrText,
         body: ctx.request.body,
       })) {
-        const normalizedSitePlatform = String(input.sitePlatform || '').trim().toLowerCase();
+        const normalizedSitePlatform = input.sitePlatform?.trim().toLowerCase();
         const compatibilityBodies = buildResponsesCompatibilityBodies(ctx.request.body, {
           sitePlatform: input.sitePlatform,
         });

@@ -5,9 +5,9 @@ export type NotificationThrottleState = {
 
 export function createNotificationSignature(title: string, message: string, level: string): string {
   return [
-    (level || '').trim().toLowerCase(),
-    (title || '').trim(),
-    (message || '').trim(),
+    level.trim().toLowerCase(),
+    title.trim(),
+    message.trim(),
   ].join('||');
 }
 
@@ -29,7 +29,6 @@ export function evaluateNotificationThrottle(
 
   if (nowMs - current.lastSentAtMs < cooldownMs) {
     current.suppressedCount += 1;
-    state.set(signature, current);
     return { shouldSend: false, mergedCount: 0 };
   }
 

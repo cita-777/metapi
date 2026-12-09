@@ -1,3 +1,4 @@
+import { asTrimmedString } from './values.js';
 import { compareReleaseVersions, parseReleaseVersion } from './stableVersion.js';
 
 export type UpdateVersionCandidateLike = {
@@ -15,17 +16,13 @@ export type UpdateReminderCandidate = {
   digest: null;
 };
 
-function normalizeString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 export function normalizeStableVersion(value?: string | null): string {
-  return parseReleaseVersion(normalizeString(value))?.normalized || '';
+  return parseReleaseVersion(asTrimmedString(value))?.normalized || '';
 }
 
 export function compareStableVersions(left?: string | null, right?: string | null): number | null {
-  const leftSemVer = parseReleaseVersion(normalizeString(left));
-  const rightSemVer = parseReleaseVersion(normalizeString(right));
+  const leftSemVer = parseReleaseVersion(asTrimmedString(left));
+  const rightSemVer = parseReleaseVersion(asTrimmedString(right));
   if (!leftSemVer || !rightSemVer) return null;
   return compareReleaseVersions(leftSemVer, rightSemVer);
 }
@@ -34,7 +31,7 @@ export function buildUpdateReminderCandidateKey(
   _source: 'github-release' = 'github-release',
   candidate: { tagName?: string | null },
 ): string {
-  const tagName = normalizeString(candidate.tagName);
+  const tagName = asTrimmedString(candidate.tagName);
   return tagName ? `github-release:${tagName}` : '';
 }
 
@@ -44,8 +41,8 @@ export function resolveUpdateReminderCandidate(input: {
   githubRelease?: UpdateVersionCandidateLike | null;
 }): UpdateReminderCandidate | null {
   const release = input.latestRelease || input.githubRelease;
-  const version = normalizeString(release?.normalizedVersion);
-  const tagName = normalizeString(release?.tagName || version);
+  const version = asTrimmedString(release?.normalizedVersion);
+  const tagName = asTrimmedString(release?.tagName || version);
   if (!version || !tagName) return null;
 
   const comparison = compareStableVersions(input.currentVersion, version);
@@ -55,7 +52,7 @@ export function resolveUpdateReminderCandidate(input: {
     source: 'github-release',
     kind: 'new-version',
     candidateKey: buildUpdateReminderCandidateKey('github-release', { tagName }),
-    displayVersion: normalizeString(release?.displayVersion || version),
+    displayVersion: asTrimmedString(release?.displayVersion || version),
     tagName,
     digest: null,
   };

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPayloadParser } from './payloadParser.js';
 
 const authChangePayloadSchema = z.object({
   oldToken: z.string().optional(),
@@ -20,12 +21,7 @@ const oauthManualCallbackPayloadSchema = z.object({
   callbackUrl: z.string().optional(),
 }).passthrough();
 
-const oauthConnectionRebindPayloadSchema = z.object({
-  proxyUrl: z.union([z.string(), z.null()]).optional(),
-  useSystemProxy: z.boolean().optional(),
-}).passthrough();
-
-const oauthConnectionProxyUpdatePayloadSchema = z.object({
+const oauthConnectionProxyPayloadSchema = z.object({
   proxyUrl: z.union([z.string(), z.null()]).optional(),
   useSystemProxy: z.boolean().optional(),
 }).passthrough();
@@ -82,8 +78,8 @@ const updateCenterRollbackPayloadSchema = z.object({
 
 export type AuthChangePayload = z.output<typeof authChangePayloadSchema>;
 export type MonitorConfigPayload = z.output<typeof monitorConfigPayloadSchema>;
-export type OauthConnectionRebindPayload = z.output<typeof oauthConnectionRebindPayloadSchema>;
-export type OauthConnectionProxyUpdatePayload = z.output<typeof oauthConnectionProxyUpdatePayloadSchema>;
+export type OauthConnectionRebindPayload = z.output<typeof oauthConnectionProxyPayloadSchema>;
+export type OauthConnectionProxyUpdatePayload = z.output<typeof oauthConnectionProxyPayloadSchema>;
 export type OauthImportPayload = z.output<typeof oauthImportPayloadSchema>;
 export type OauthManualCallbackPayload = z.output<typeof oauthManualCallbackPayloadSchema>;
 export type OauthQuotaBatchRefreshPayload = z.output<typeof oauthQuotaBatchRefreshPayloadSchema>;
@@ -95,13 +91,9 @@ export type UpdateCenterCheckPayload = z.output<typeof updateCenterCheckPayloadS
 export type UpdateCenterDeployPayload = z.output<typeof updateCenterDeployPayloadSchema>;
 export type UpdateCenterRollbackPayload = z.output<typeof updateCenterRollbackPayloadSchema>;
 
-function normalizeSupportRoutePayloadInput(input: unknown): unknown {
-  return input === undefined ? {} : input;
-}
-
 function formatSupportRoutePayloadError(error: z.ZodError): string {
   const firstIssue = error.issues[0];
-  if (firstIssue?.code === 'unrecognized_keys') {
+  if (firstIssue.code === 'unrecognized_keys') {
     const keys = firstIssue.keys;
     const removedKey = keys.find((key) => [
       'source',
@@ -116,7 +108,7 @@ function formatSupportRoutePayloadError(error: z.ZodError): string {
     const firstUnknownKey = keys[0];
     if (firstUnknownKey) return `字段 ${firstUnknownKey} 不受支持。`;
   }
-  const [firstPath] = firstIssue?.path ?? [];
+  const [firstPath] = firstIssue.path;
   if (!firstPath) {
     return '请求体必须是对象';
   }
@@ -169,7 +161,7 @@ function formatSupportRoutePayloadError(error: z.ZodError): string {
     return 'Invalid autoCheck. Expected boolean.';
   }
   if (firstPath === 'source' || firstPath === 'targetDigest') {
-    return `字段 ${String(firstPath)} 已移除，请使用官方 Release 版本。`;
+    return `字段 ${firstPath} 已移除，请使用官方 Release 版本。`;
   }
   if (firstPath === 'targetVersion') {
     return 'Invalid targetVersion. Expected string.';
@@ -181,89 +173,19 @@ function formatSupportRoutePayloadError(error: z.ZodError): string {
   return 'Invalid support route payload.';
 }
 
-function parseSupportRoutePayload<T extends z.ZodTypeAny>(
-  schema: T,
-  input: unknown,
-): { success: true; data: z.output<T> } | { success: false; error: string } {
-  const result = schema.safeParse(normalizeSupportRoutePayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSupportRoutePayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+const parserOptions = { formatError: formatSupportRoutePayloadError };
 
-export function parseAuthChangePayload(input: unknown):
-{ success: true; data: AuthChangePayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(authChangePayloadSchema, input);
-}
-
-export function parseMonitorConfigPayload(input: unknown):
-{ success: true; data: MonitorConfigPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(monitorConfigPayloadSchema, input);
-}
-
-export function parseOauthStartPayload(input: unknown):
-{ success: true; data: OauthStartPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthStartPayloadSchema, input);
-}
-
-export function parseOauthManualCallbackPayload(input: unknown):
-{ success: true; data: OauthManualCallbackPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthManualCallbackPayloadSchema, input);
-}
-
-export function parseOauthConnectionRebindPayload(input: unknown):
-{ success: true; data: OauthConnectionRebindPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthConnectionRebindPayloadSchema, input);
-}
-
-export function parseOauthConnectionProxyUpdatePayload(input: unknown):
-{ success: true; data: OauthConnectionProxyUpdatePayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthConnectionProxyUpdatePayloadSchema, input);
-}
-
-export function parseOauthQuotaBatchRefreshPayload(input: unknown):
-{ success: true; data: OauthQuotaBatchRefreshPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthQuotaBatchRefreshPayloadSchema, input);
-}
-
-export function parseOauthImportPayload(input: unknown):
-{ success: true; data: OauthImportPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthImportPayloadSchema, input);
-}
-
-export function parseOauthRouteUnitCreatePayload(input: unknown):
-{ success: true; data: OauthRouteUnitCreatePayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthRouteUnitCreatePayloadSchema, input);
-}
-
-export function parseOauthRouteUnitUpdatePayload(input: unknown):
-{ success: true; data: OauthRouteUnitUpdatePayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(oauthRouteUnitUpdatePayloadSchema, input);
-}
-
-export function parseUpdateCenterConfigPayload(input: unknown):
-{ success: true; data: UpdateCenterConfigPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(updateCenterConfigPayloadSchema, input);
-}
-
-export function parseUpdateCenterCheckPayload(input: unknown):
-{ success: true; data: UpdateCenterCheckPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(updateCenterCheckPayloadSchema, input);
-}
-
-export function parseUpdateCenterDeployPayload(input: unknown):
-{ success: true; data: UpdateCenterDeployPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(updateCenterDeployPayloadSchema, input);
-}
-
-export function parseUpdateCenterRollbackPayload(input: unknown):
-{ success: true; data: UpdateCenterRollbackPayload } | { success: false; error: string } {
-  return parseSupportRoutePayload(updateCenterRollbackPayloadSchema, input);
-}
+export const parseAuthChangePayload = createPayloadParser(authChangePayloadSchema, parserOptions);
+export const parseMonitorConfigPayload = createPayloadParser(monitorConfigPayloadSchema, parserOptions);
+export const parseOauthStartPayload = createPayloadParser(oauthStartPayloadSchema, parserOptions);
+export const parseOauthManualCallbackPayload = createPayloadParser(oauthManualCallbackPayloadSchema, parserOptions);
+export const parseOauthConnectionRebindPayload = createPayloadParser(oauthConnectionProxyPayloadSchema, parserOptions);
+export const parseOauthConnectionProxyUpdatePayload = createPayloadParser(oauthConnectionProxyPayloadSchema, parserOptions);
+export const parseOauthQuotaBatchRefreshPayload = createPayloadParser(oauthQuotaBatchRefreshPayloadSchema, parserOptions);
+export const parseOauthImportPayload = createPayloadParser(oauthImportPayloadSchema, parserOptions);
+export const parseOauthRouteUnitCreatePayload = createPayloadParser(oauthRouteUnitCreatePayloadSchema, parserOptions);
+export const parseOauthRouteUnitUpdatePayload = createPayloadParser(oauthRouteUnitUpdatePayloadSchema, parserOptions);
+export const parseUpdateCenterConfigPayload = createPayloadParser(updateCenterConfigPayloadSchema, parserOptions);
+export const parseUpdateCenterCheckPayload = createPayloadParser(updateCenterCheckPayloadSchema, parserOptions);
+export const parseUpdateCenterDeployPayload = createPayloadParser(updateCenterDeployPayloadSchema, parserOptions);
+export const parseUpdateCenterRollbackPayload = createPayloadParser(updateCenterRollbackPayloadSchema, parserOptions);

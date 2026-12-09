@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 const syncSiteAnnouncementsMock = vi.fn();
@@ -17,29 +15,18 @@ describe('site announcements routes', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let closeDbConnections: DbModule['closeDbConnections'] | undefined;
   let getBackgroundTask: ((taskId: string) => { id: string; status: string } | null) | null = null;
   let resetBackgroundTasks: (() => void) | null = null;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-announcements-routes-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./siteAnnouncements.js');
     const eventsModule = await import('./events.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
-    closeDbConnections = dbModule.closeDbConnections;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
 
-    app = Fastify();
-    await app.register(routesModule.siteAnnouncementsRoutes);
-    await app.register(eventsModule.eventsRoutes);
+    app = await createRouteApp(routesModule.siteAnnouncementsRoutes, eventsModule.eventsRoutes);
   });
 
   beforeEach(async () => {
@@ -53,17 +40,7 @@ describe('site announcements routes', () => {
 
   afterAll(async () => {
     if (app) {
-      await app.close();
     }
-    if (typeof closeDbConnections === 'function') {
-      await closeDbConnections();
-    }
-    if (dataDir) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {}
-    }
-    delete process.env.DATA_DIR;
   });
 
   it('lists announcements with site and unread filters', async () => {

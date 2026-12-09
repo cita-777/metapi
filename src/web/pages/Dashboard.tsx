@@ -1,3 +1,4 @@
+import { formatDateTimeInputValue, pad2 } from "../dateTime.js";
 import { PiStatus } from "../components/PiMascot.js";
 import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
 import { dashboardPiStatus } from "./helpers/piStatus.js";
@@ -6,7 +7,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api.js";
 import { useToast } from "../components/Toast.js";
 import { useIsMobile } from "../components/useIsMobile.js";
-import { formatCompactTokenMetric } from "../numberFormat.js";
+import { formatCompactTokenMetric, toFiniteNumber } from "../numberFormat.js";
 
 const ModelAnalysisPanel = lazy(
   () => import("../components/ModelAnalysisPanel.js"),
@@ -25,16 +26,6 @@ function getGreeting(): string {
   if (hour < 13) return "👋 中午好";
   if (hour < 18) return "🌤️ 下午好";
   return "🌙 晚上好";
-}
-
-function safeNumber(value: unknown): number {
-  if (
-    typeof value !== "number" ||
-    Number.isNaN(value) ||
-    !Number.isFinite(value)
-  )
-    return 0;
-  return value;
 }
 
 function ChartFallback({ height = 280 }: { height?: number }) {
@@ -129,14 +120,6 @@ function getAvailabilityColor(value: number | null | undefined): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function padDateTimeSegment(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-function formatDateTimeRouteValue(value: Date): string {
-  return `${value.getFullYear()}-${padDateTimeSegment(value.getMonth() + 1)}-${padDateTimeSegment(value.getDate())}T${padDateTimeSegment(value.getHours())}:${padDateTimeSegment(value.getMinutes())}`;
-}
-
 function buildSiteLogsRoute(
   siteId: number,
   range?: { from: Date; to: Date },
@@ -144,8 +127,8 @@ function buildSiteLogsRoute(
   const params = new URLSearchParams();
   params.set("siteId", String(siteId));
   if (range) {
-    params.set("from", formatDateTimeRouteValue(range.from));
-    params.set("to", formatDateTimeRouteValue(range.to));
+    params.set("from", formatDateTimeInputValue(range.from));
+    params.set("to", formatDateTimeInputValue(range.to));
   }
   return `/logs?${params.toString()}`;
 }
@@ -205,7 +188,7 @@ function formatAvailabilityBucketLabel(bucket: SiteAvailabilityBucket): string {
     parseAvailabilityBucketStart(bucket.startUtc) ||
     parseAvailabilityBucketLabel(bucket.label);
   if (!parsed) return bucket.label;
-  return `${parsed.getFullYear()}-${padDateTimeSegment(parsed.getMonth() + 1)}-${padDateTimeSegment(parsed.getDate())} ${padDateTimeSegment(parsed.getHours())}:${padDateTimeSegment(parsed.getMinutes())}:${padDateTimeSegment(parsed.getSeconds())}`;
+  return `${formatDateTimeInputValue(parsed).replace("T", " ")}:${pad2(parsed.getSeconds())}`;
 }
 
 function buildAvailabilityBucketLogsRoute(
@@ -246,7 +229,7 @@ export default function Dashboard({
   const [trendDays, setTrendDays] = useState(7);
   const [showInactiveSites, setShowInactiveSites] = useState(false);
   const toast = useToast();
-  const normalizedAdminName = (adminName || "").trim() || "\u7ba1\u7406\u5458";
+  const normalizedAdminName = adminName.trim() || "\u7ba1\u7406\u5458";
 
   const snapshotGeneratedAt = data?.generatedAt;
   const snapshotFresh = useSnapshotFreshness(snapshotGeneratedAt);
@@ -311,10 +294,9 @@ export default function Dashboard({
           trendDays,
           forceRefresh ? { refresh: true } : undefined,
         );
-        setSiteDistribution(snapshot.distribution || []);
-        setSiteTrend(snapshot.trend || []);
-        const siteRows = Array.isArray(snapshot.sites) ? snapshot.sites : [];
-        setSites(siteRows.filter((site: any) => site?.status !== "disabled"));
+        setSiteDistribution(snapshot.distribution);
+        setSiteTrend(snapshot.trend);
+        setSites(snapshot.sites.filter((site: any) => site?.status !== "disabled"));
         setSiteSpeedStates({});
       } catch (err) {
         console.error("Failed to load site stats:", err);
@@ -537,23 +519,23 @@ export default function Dashboard({
     );
   }
 
-  const totalBalance = safeNumber(data?.totalBalance);
-  const totalUsed = safeNumber(data?.totalUsed || 0);
-  const todaySpend = safeNumber(data?.todaySpend || 0);
-  const todayReward = safeNumber(data?.todayReward || 0);
-  const activeAccounts = safeNumber(data?.activeAccounts);
-  const totalAccounts = safeNumber(data?.totalAccounts);
-  const todaySuccess = safeNumber(data?.todayCheckin?.success);
-  const todayTotal = safeNumber(data?.todayCheckin?.total);
-  const proxy24hSuccess = safeNumber(data?.proxy24h?.success);
-  const proxy24hTotal = safeNumber(data?.proxy24h?.total);
-  const totalTokens = safeNumber(data?.proxy24h?.totalTokens);
+  const totalBalance = toFiniteNumber(data?.totalBalance);
+  const totalUsed = toFiniteNumber(data?.totalUsed || 0);
+  const todaySpend = toFiniteNumber(data?.todaySpend || 0);
+  const todayReward = toFiniteNumber(data?.todayReward || 0);
+  const activeAccounts = toFiniteNumber(data?.activeAccounts);
+  const totalAccounts = toFiniteNumber(data?.totalAccounts);
+  const todaySuccess = toFiniteNumber(data?.todayCheckin?.success);
+  const todayTotal = toFiniteNumber(data?.todayCheckin?.total);
+  const proxy24hSuccess = toFiniteNumber(data?.proxy24h?.success);
+  const proxy24hTotal = toFiniteNumber(data?.proxy24h?.total);
+  const totalTokens = toFiniteNumber(data?.proxy24h?.totalTokens);
   const performanceWindowSeconds = Math.max(
     1,
-    safeNumber(data?.performance?.windowSeconds) || 60,
+    toFiniteNumber(data?.performance?.windowSeconds) || 60,
   );
-  const requestsPerMinute = safeNumber(data?.performance?.requestsPerMinute);
-  const tokensPerMinute = safeNumber(data?.performance?.tokensPerMinute);
+  const requestsPerMinute = toFiniteNumber(data?.performance?.requestsPerMinute);
+  const tokensPerMinute = toFiniteNumber(data?.performance?.tokensPerMinute);
   const rawSiteAvailability: SiteAvailabilitySummary[] = Array.isArray(
     insightsData?.siteAvailability,
   )
@@ -561,10 +543,8 @@ export default function Dashboard({
     : [];
   const activeSites = rawSiteAvailability
     .filter((s) => s.totalRequests > 0)
-    .sort((a, b) => (b.totalRequests || 0) - (a.totalRequests || 0));
-  const inactiveSites = rawSiteAvailability.filter(
-    (s) => !s.totalRequests || s.totalRequests === 0,
-  );
+    .sort((a, b) => b.totalRequests - a.totalRequests);
+  const inactiveSites = rawSiteAvailability.filter((s) => !s.totalRequests);
   const siteAvailability = showInactiveSites
     ? [...activeSites, ...inactiveSites]
     : activeSites;

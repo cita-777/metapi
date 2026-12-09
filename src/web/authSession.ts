@@ -1,20 +1,10 @@
+import { resolveStorage, type RemovableStorage, type StorageLike } from './browser.js';
+
 const AUTH_TOKEN_STORAGE_KEY = 'auth_token';
 const AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY = 'auth_token_expires_at';
 export const AUTH_SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
 
-type StorageLike = {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
-};
-
-function resolveStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage) return storage;
-  if (typeof localStorage !== 'undefined') return localStorage;
-  return null;
-}
-
-export function clearAuthSession(storage?: StorageLike | null): void {
+export function clearAuthSession(storage?: RemovableStorage | null): void {
   const target = resolveStorage(storage);
   if (!target) return;
   target.removeItem(AUTH_TOKEN_STORAGE_KEY);
@@ -30,7 +20,7 @@ export function persistAuthSession(
   const target = resolveStorage(storage);
   if (!target) return;
 
-  const cleanToken = (token || '').trim();
+  const cleanToken = token.trim();
   if (!cleanToken) {
     clearAuthSession(target);
     return;

@@ -1,5 +1,5 @@
 import { exactTextMatch } from '../db/textComparison.js';
-import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, max } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { SiteCreatePayload, SiteUpdatePayload } from '../contracts/siteRoutePayloads.js';
@@ -257,7 +257,9 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
       relatedType: 'site',
       createdAt: formatUtcSqlDateTime(new Date()),
     }).run());
-  } catch { /* Status changes do not depend on event logging. */ }
+  } catch (error) {
+    console.warn(`[SiteConfig] 站点 #${siteId} 的状态事件写入失败`, error instanceof Error ? error.name : typeof error);
+  }
 }
 
 export async function deleteSiteConfiguration(id: number) {

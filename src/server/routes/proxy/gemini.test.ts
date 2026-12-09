@@ -1,10 +1,11 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
-const fetchMock = vi.fn();
 const fetchModelPricingCatalogMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const refreshOauthAccessTokenSingleflightMock = vi.fn();
@@ -50,14 +51,6 @@ function createDbSelectChain() {
     get: (...args: unknown[]) => dbSelectGetMock(...args),
   };
 }
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/modelPricingService.js', () => ({
   fetchModelPricingCatalog: (...args: unknown[]) => fetchModelPricingCatalogMock(...args),
@@ -161,7 +154,7 @@ function readWorkspaceFile(relativePath: string): string {
 
 describe('gemini transformer-owned path parsing', () => {
   it('keeps apiVersion and modelActionPath parsing in transformer helpers', async () => {
-    const geminiRoute = readWorkspaceFile('src/server/routes/proxy/gemini.ts');
+    const geminiRoute = readWorkspaceFile('src/server/proxy-core/surfaces/geminiSurface.ts');
 
     expect(geminiRoute).not.toContain('function resolveGeminiApiVersion(');
     expect(geminiRoute).not.toContain('function extractGeminiModelActionPath(');
@@ -231,7 +224,7 @@ describe('gemini native proxy routes', () => {
       ok: true,
       source: 'global',
       token: 'sk-managed-gemini',
-      policy: {},
+      policy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
     });
     fetchModelPricingCatalogMock.mockResolvedValue(null);
     refreshModelsAndRebuildRoutesMock.mockResolvedValue(undefined);

@@ -1,13 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import SiteCreatedModal from './SiteCreatedModal.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 describe('SiteCreatedModal', () => {
   it('uses the shared centered modal shell and close button instead of a native dialog skin', async () => {

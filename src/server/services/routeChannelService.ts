@@ -81,18 +81,15 @@ async function insertCandidatesInTransaction(
   tx: typeof db,
   routeId: number,
   candidates: RouteChannelInsertCandidate[],
-  options: { ignoreManualOverridesForPriority?: boolean } = {},
 ): Promise<{ created: number; skipped: number; errors: string[] }> {
   const existingChannels = await tx.select().from(schema.routeChannels)
     .where(eq(schema.routeChannels.routeId, routeId))
     .all();
   const existingPairs = new Set(existingChannels.map(channelPairKey));
-  let nextPriority = existingChannels
-    .filter((channel) => !options.ignoreManualOverridesForPriority || channel.manualOverride !== true)
-    .reduce(
+  let nextPriority = existingChannels.reduce(
     (max, channel) => Math.max(max, normalizePriority(channel.priority)),
     -1,
-    ) + 1;
+  ) + 1;
   let created = 0;
   let skipped = 0;
   const errors: string[] = [];
@@ -149,31 +146,6 @@ export async function insertRouteChannelsWithAllocatedPriorities(input: {
     insertCandidatesInTransaction(tx as typeof db, input.routeId, input.candidates)
   )) as Promise<{ created: number; skipped: number; errors: string[] }>);
   if (result.created > 0) await finishRouteChannelMutation([input.routeId]);
-  return result;
-}
-
-export async function replaceAutomaticRouteChannels(input: {
-  routeId: number;
-  candidates: RouteChannelInsertCandidate[];
-}): Promise<{ removedChannels: number; createdChannels: number }> {
-  const result = await withRouteChannelMutation<{ removedChannels: number; createdChannels: number }>(() => db.transaction(async (tx) => {
-    const removableChannels = await tx.select().from(schema.routeChannels)
-      .where(eq(schema.routeChannels.routeId, input.routeId))
-      .all();
-    const automaticChannels = removableChannels.filter((channel) => channel.manualOverride === false);
-    for (const channel of automaticChannels) {
-      await tx.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).run();
-    }
-    const inserted = await insertCandidatesInTransaction(tx as typeof db, input.routeId, input.candidates, {
-      // 重建自动通道时，手工通道的优先级不应挤占自动通道的 P0/P1 层。
-      ignoreManualOverridesForPriority: true,
-    });
-    return {
-      removedChannels: automaticChannels.length,
-      createdChannels: inserted.created,
-    };
-  }) as Promise<{ removedChannels: number; createdChannels: number }>);
-  await finishRouteChannelMutation([input.routeId]);
   return result;
 }
 
@@ -239,8 +211,4 @@ export async function updateRouteChannelPriorities(
   }) as Promise<typeof schema.routeChannels.$inferSelect[]>);
   await finishRouteChannelMutation(Array.from(new Set(result.map((channel) => channel.routeId))));
   return result;
-}
-
-export function resetRouteChannelMutationStateForTests(): void {
-  routeChannelMutationTail = Promise.resolve();
 }

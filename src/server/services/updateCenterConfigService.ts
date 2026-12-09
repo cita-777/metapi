@@ -1,3 +1,4 @@
+import { asRecordOrEmpty } from '../shared/values.js';
 import { eq } from 'drizzle-orm';
 
 import { db, schema } from '../db/index.js';
@@ -18,7 +19,6 @@ export type UpdateCenterConfig = {
 
 /** Current configuration key. The legacy deployment key is read-only compatibility data. */
 export const UPDATE_CENTER_CONFIG_SETTING_KEY = 'update_center_config_v2';
-export const UPDATE_CENTER_CONFIG_V2_SETTING_KEY = UPDATE_CENTER_CONFIG_SETTING_KEY;
 export const LEGACY_UPDATE_CENTER_CONFIG_SETTING_KEY = 'update_center_k3s_config_v1';
 
 export function getDefaultUpdateCenterConfig(): UpdateCenterConfig {
@@ -27,12 +27,6 @@ export function getDefaultUpdateCenterConfig(): UpdateCenterConfig {
     channel: 'stable',
     autoCheck: false,
   };
-}
-
-function asRecord(input: unknown): Record<string, unknown> {
-  return input && typeof input === 'object' && !Array.isArray(input)
-    ? input as Record<string, unknown>
-    : {};
 }
 
 function normalizeBoolean(value: unknown, fallback: boolean): boolean {
@@ -45,7 +39,7 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
  */
 export function normalizeUpdateCenterConfig(input: unknown): UpdateCenterConfig {
   const defaults = getDefaultUpdateCenterConfig();
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   return {
     enabled: normalizeBoolean(record.enabled, defaults.enabled),
     channel: record.channel === 'development' ? 'development' : 'stable',
@@ -55,7 +49,7 @@ export function normalizeUpdateCenterConfig(input: unknown): UpdateCenterConfig 
 
 function migrateLegacyConfig(input: unknown): UpdateCenterConfig {
   const defaults = getDefaultUpdateCenterConfig();
-  const record = asRecord(input);
+  const record = asRecordOrEmpty(input);
   // Keep the user's release-check preference, but never inherit enabled=true
   // from the removed external deployment path.
   return {

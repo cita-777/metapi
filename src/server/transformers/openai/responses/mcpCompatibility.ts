@@ -1,23 +1,4 @@
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
-
+import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 const RESPONSES_MCP_COMPAT_MARKER = 'responses_mcp_item';
 const RESPONSES_MCP_COMPAT_PREFIX = 'metapi_mcp_item__';
 

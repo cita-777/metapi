@@ -1,19 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { config } from '../config.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { detectProxyFailure } from './proxyFailureJudge.js';
 
 describe('detectProxyFailure (empty content)', () => {
-  const originalEmptyFail = config.proxyEmptyContentFailEnabled;
-  const originalKeywords = Array.isArray(config.proxyErrorKeywords) ? [...config.proxyErrorKeywords] : config.proxyErrorKeywords;
-
-  afterEach(() => {
-    config.proxyEmptyContentFailEnabled = originalEmptyFail;
-    config.proxyErrorKeywords = originalKeywords as any;
-  });
+  beforeEach(() => withConfig({ proxyEmptyContentFailEnabled: true }));
 
   it('flags empty assistant content even when total tokens > 0', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = JSON.stringify({
       id: 'chatcmpl_empty',
       object: 'chat.completion',
@@ -34,8 +26,6 @@ describe('detectProxyFailure (empty content)', () => {
   });
 
   it('does not flag when output exists even if usage is missing', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = JSON.stringify({
       id: 'chatcmpl_has_output',
       object: 'chat.completion',
@@ -55,8 +45,6 @@ describe('detectProxyFailure (empty content)', () => {
   });
 
   it('does not treat tool call payloads as empty content', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = JSON.stringify({
       id: 'resp_tool',
       object: 'response',
@@ -80,8 +68,6 @@ describe('detectProxyFailure (empty content)', () => {
   });
 
   it('flags empty SSE streams that contain no content deltas', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = [
       'data: {"id":"evt_1","choices":[{"delta":{}}]}',
       '',
@@ -99,8 +85,6 @@ describe('detectProxyFailure (empty content)', () => {
   });
 
   it('treats DONE-only SSE as no output and flags failure', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = [
       'data: [DONE]',
       '',
@@ -116,8 +100,6 @@ describe('detectProxyFailure (empty content)', () => {
   });
 
   it('truncates fractional token counts before empty-content detection', () => {
-    config.proxyEmptyContentFailEnabled = true;
-
     const rawText = JSON.stringify({
       id: 'chatcmpl_fractional_empty',
       object: 'chat.completion',

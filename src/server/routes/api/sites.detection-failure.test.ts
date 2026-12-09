@@ -1,33 +1,17 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../services/siteDetector.js', () => ({ detectSite: vi.fn(async () => null) }));
 
 describe('unrecognized site errors', () => {
   let app: FastifyInstance;
   let database: typeof import('../../db/index.js');
-  let dataDir: string;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-detect-failure-'));
-    vi.stubEnv('DATA_DIR', dataDir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../../db/migrate.js');
-    database = await import('../../db/index.js');
+    database = await migrateTestDb();
     const { sitesRoutes } = await import('./sites.js');
-    app = Fastify();
-    await app.register(sitesRoutes);
-  });
-
-  afterAll(async () => {
-    await app?.close();
-    await database?.closeDbConnections();
-    vi.unstubAllEnvs();
-    rmSync(dataDir, { recursive: true, force: true });
+    app = await createRouteApp(sitesRoutes);
   });
 
   it.each(['/api/sites', '/api/sites/detect'])('returns a client error instead of success from %s', async (url) => {

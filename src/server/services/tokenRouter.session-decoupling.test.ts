@@ -1,7 +1,5 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
@@ -11,17 +9,10 @@ describe('TokenRouter session decoupling', () => {
   let schema: DbModule['schema'];
   let TokenRouter: TokenRouterModule['TokenRouter'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-token-router-session-decoupling-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const tokenRouterModule = await import('./tokenRouter.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     TokenRouter = tokenRouterModule.TokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
   });
@@ -39,7 +30,6 @@ describe('TokenRouter session decoupling', () => {
 
   afterAll(() => {
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('keeps explicit token-bound channels routable when account session is expired', async () => {

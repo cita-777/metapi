@@ -1,10 +1,6 @@
 # 🛠️ Admin API {#🛠️-管理-api}
 
-**Note: The following content is intended for users with some technical experience; otherwise, please skip this page!!!**
-
 This document explains how to directly call the Metapi admin backend's `/api/*` API to manage sites and accounts with scripts.
-
-[Back to documentation maintenance page](./README.md)
 
 [Back to documentation home](/)
 

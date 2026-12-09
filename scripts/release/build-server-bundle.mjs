@@ -29,10 +29,10 @@ function parseArgs(argv) {
   return options;
 }
 
-function assertNativeBuildTarget(arch, allowCrossArch) {
+function assertNativeBuildTarget(arch, allowCrossArch, platform = process.platform) {
   const explicitlyAllowed = allowCrossArch || ['1', 'true', 'yes', 'on'].includes(String(process.env.METAPI_ALLOW_CROSS_ARCH_BUILD || '').trim().toLowerCase());
   if (explicitlyAllowed) return;
-  if (process.platform !== 'linux') {
+  if (platform !== 'linux') {
     throw new Error('server release bundles must be built on Linux; pass --allow-cross-arch only for inspection builds');
   }
   const hostArch = normalizeArch(process.arch);

@@ -1,5 +1,7 @@
+import { asTrimmedString, isRecord, parseJsonOrValue, cloneJsonValue } from '../../../shared/values.js';
+import { buildClaudeMessageId } from '../../shared/streamEvents.js';
 import { normalizeUpstreamFinalResponse, toClaudeStopReason, type NormalizedFinalResponse } from '../../shared/normalized.js';
-import { decodeAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
+import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
 import { toAnthropicUsagePayload } from './usage.js';
 
 type AnthropicRecord = Record<string, unknown>;
@@ -10,54 +12,9 @@ export type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse &
   usagePayload?: AnthropicRecord;
 };
 
-function isRecord(value: unknown): value is AnthropicRecord {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function parseJsonLike(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return {};
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return { value: raw };
-  }
-}
-
-function buildClaudeMessageId(sourceId: string): string {
-  if (sourceId.startsWith('msg_')) return sourceId;
-  const sanitized = sourceId.replace(/[^A-Za-z0-9_-]/g, '_');
-  return `msg_${sanitized || Date.now()}`;
-}
-
-function cleanAnthropicReasoningSignature(value: unknown): string | null {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (!raw) return null;
-  const decoded = decodeAnthropicReasoningSignature(raw);
-  if (decoded) return decoded;
-  if (raw.startsWith('metapi:')) return null;
-  return raw;
-}
-
 function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Record<string, unknown>> {
   const anthropicNormalized = normalized as AnthropicMessagesNormalizedFinalResponse;
-  if (Array.isArray(anthropicNormalized.nativeContent) && anthropicNormalized.nativeContent.length > 0) {
+  if (anthropicNormalized.nativeContent?.length) {
     return anthropicNormalized.nativeContent.map((block) => {
       const cloned = cloneJsonValue(block);
       const blockType = asTrimmedString(cloned.type).toLowerCase();
@@ -75,7 +32,7 @@ function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Recor
   if (normalized.reasoningContent || cleanSignature) {
     const thinkingBlock: Record<string, unknown> = {
       type: 'thinking',
-      thinking: normalized.reasoningContent || '',
+      thinking: normalized.reasoningContent,
     };
     if (cleanSignature) {
       thinkingBlock.signature = cleanSignature;
@@ -94,14 +51,12 @@ function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Recor
       text: normalized.content,
     });
   }
-  const toolCalls = Array.isArray(normalized.toolCalls) ? normalized.toolCalls : [];
-  for (let index = 0; index < toolCalls.length; index += 1) {
-    const toolCall = toolCalls[index];
+  for (const [index, toolCall] of normalized.toolCalls.entries()) {
     contentBlocks.push({
       type: 'tool_use',
       id: toolCall.id || `toolu_${index}`,
       name: toolCall.name || `tool_${index}`,
-      input: parseJsonLike(toolCall.arguments || ''),
+      input: parseJsonOrValue(toolCall.arguments),
     });
   }
   return contentBlocks.length > 0
@@ -166,7 +121,7 @@ function extractAnthropicContentFromResponsesPayload(payload: unknown): Anthropi
         type: 'tool_use',
         id: toolUseId,
         name: asTrimmedString(outputItem.name) || 'tool',
-        input: parseJsonLike(typeof outputItem.arguments === 'string' ? outputItem.arguments : ''),
+        input: parseJsonOrValue(typeof outputItem.arguments === 'string' ? outputItem.arguments : ''),
       });
       continue;
     }
@@ -269,5 +224,3 @@ export const anthropicMessagesResponseBridge = {
   normalizeFinal: normalizeAnthropicMessagesFinalToNormalized,
   serializeFinal: buildNormalizedFinalToAnthropicMessagesBody,
 };
-
-export const anthropicMessagesOutbound = anthropicMessagesResponseBridge;

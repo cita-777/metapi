@@ -22,7 +22,7 @@ function containsHttpStatus(message: string | null | undefined, status: number):
 
 export function isTokenExpiredError(input: { status?: number; message?: string | null }): boolean {
   const rawMessage = input.message || '';
-  const text = (input.message || '').toLowerCase();
+  const text = rawMessage.toLowerCase();
   if (isEndpointDispatchDeniedMessage(rawMessage)) return false;
 
   // NewAPI-like sites may return this when session context is missing for an action,
@@ -56,7 +56,7 @@ export function isTokenExpiredError(input: { status?: number; message?: string |
 }
 
 export function appendSessionTokenRebindHint(message?: string | null): string {
-  const raw = String(message || '').trim();
+  const raw = message?.trim() ?? '';
   if (!raw) return raw;
   if (raw.includes(SESSION_TOKEN_REBIND_HINT)) return raw;
 
@@ -70,4 +70,18 @@ export function appendSessionTokenRebindHint(message?: string | null): string {
   if (!looksLikeInvalidAccessToken) return raw;
 
   return `${raw}，${SESSION_TOKEN_REBIND_HINT}`;
+}
+
+export function isUnsupportedCheckinMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.toLowerCase();
+  return (
+    text.includes('invalid url (post /api/user/checkin)') ||
+    (text.includes('http 404') && text.includes('/api/user/checkin')) ||
+    text.includes('checkin endpoint not found') ||
+    text.includes('check-in is not supported') ||
+    text.includes('checkin is not supported') ||
+    text.includes('does not support checkin') ||
+    text.includes('not support checkin')
+  );
 }

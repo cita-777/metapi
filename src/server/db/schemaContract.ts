@@ -1,6 +1,6 @@
+import { splitMigrationStatements } from './schemaSql.js';
 import Database from 'better-sqlite3';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -107,13 +107,6 @@ function resolveMigrationFiles(migrationsFolder: string): string[] {
   return readdirSync(migrationsFolder)
     .filter((entry) => entry.endsWith('.sql'))
     .sort((left, right) => left.localeCompare(right, 'en'));
-}
-
-function splitMigrationStatements(sqlText: string): string[] {
-  return sqlText
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
 }
 
 function applySqliteMigrations(sqlite: Database.Database, migrationsFolder: string): void {
@@ -272,10 +265,3 @@ export function writeSchemaContractFile(outputPath = resolveGeneratedSchemaContr
   writeFileSync(outputPath, `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
   return contract;
 }
-
-export const __schemaContractTestUtils = {
-  splitMigrationStatements,
-  normalizeDefaultValue,
-  normalizeLogicalType,
-  resolveMigrationsFolder,
-};

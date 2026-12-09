@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../../../shared/values.js';
 import { canonicalRequestFromOpenAiBody } from '../../canonical/openAiRequestBridge.js';
 import { isCanonicalFunctionTool, isCanonicalNamedToolChoice } from '../../canonical/tools.js';
 import type { CanonicalContentPart, CanonicalRequestEnvelope } from '../../canonical/types.js';
@@ -8,14 +9,6 @@ import {
   reasoningEffortToGeminiThinkingConfig,
   resolveGeminiThinkingConfigFromRequest,
 } from './convert.js';
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function parseJsonString(raw: string): unknown {
   const trimmed = raw.trim();
@@ -165,9 +158,8 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
   modelName: string;
   instructions?: string;
 }) {
-  const request: Record<string, unknown> = {
-    contents: [],
-  };
+  const contents: Array<Record<string, unknown>> = [];
+  const request: Record<string, unknown> = { contents };
 
   const messages = Array.isArray(input.body.messages) ? input.body.messages : [];
   const toolNameById = new Map<string, string>();
@@ -220,20 +212,17 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
       const toolCallId = asTrimmedString(message.tool_call_id);
       const name = toolNameById.get(toolCallId) || 'unknown';
       const result = normalizeFunctionResponseResult(message.content);
-      request.contents = [
-        ...(Array.isArray(request.contents) ? request.contents : []),
-        {
-          role: 'user',
-          parts: [{
-            functionResponse: {
-              name,
-              response: {
-                result,
-              },
+      contents.push({
+        role: 'user',
+        parts: [{
+          functionResponse: {
+            name,
+            response: {
+              result,
             },
-          }],
-        },
-      ];
+          },
+        }],
+      });
       continue;
     }
 
@@ -272,19 +261,15 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
 
     const geminiRole = role === 'assistant' ? 'model' : 'user';
     const hasSigned = fcParts.some((part) => 'thoughtSignature' in part);
-    if (hasSigned && textParts.length > 0 && fcParts.length > 0) {
-      request.contents = [
-        ...(Array.isArray(request.contents) ? request.contents : []),
+    if (hasSigned && textParts.length > 0) {
+      contents.push(
         { role: geminiRole, parts: textParts },
         { role: geminiRole, parts: fcParts },
-      ];
+      );
     } else {
       const allParts = [...textParts, ...fcParts];
       if (allParts.length <= 0) continue;
-      request.contents = [
-        ...(Array.isArray(request.contents) ? request.contents : []),
-        { role: geminiRole, parts: allParts },
-      ];
+      contents.push({ role: geminiRole, parts: allParts });
     }
   }
 
@@ -336,7 +321,7 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
 
 function canonicalPartToGeminiPart(
   part: CanonicalContentPart,
-  toolNameById?: ReadonlyMap<string, string>,
+  toolNameById: ReadonlyMap<string, string>,
 ): Record<string, unknown> | null {
   if (part.type === 'text') {
     return {
@@ -403,7 +388,7 @@ function canonicalPartToGeminiPart(
     const response = part.resultJson ?? parseJsonString(part.resultText ?? '');
     return {
       functionResponse: {
-        name: toolNameById?.get(part.toolCallId) || 'unknown',
+        name: toolNameById.get(part.toolCallId) || 'unknown',
         response: {
           result: response,
         },
@@ -483,7 +468,7 @@ export function buildCanonicalRequestToGeminiGenerateContentBody(
     payload.generationConfig = generationConfig;
   }
 
-  if (Array.isArray(request.tools) && request.tools.length > 0) {
+  if (request.tools?.length) {
     const functionTools = request.tools.filter(isCanonicalFunctionTool);
     if (functionTools.length > 0) {
       payload.tools = [{

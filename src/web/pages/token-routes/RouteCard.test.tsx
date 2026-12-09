@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText } from '../../test-utils/renderer.js';
 import { SortableContext } from '@dnd-kit/sortable';
 
 const sortableState = vi.hoisted(() => ({
@@ -26,13 +27,6 @@ import RouteCard from './RouteCard.js';
 import type { RouteChannel, RouteSummaryRow } from './types.js';
 import { getRouteRoutingStrategyDescription } from './routingStrategy.js';
 import { translateOnlyRectSortingStrategy } from './sortingStrategies.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 afterEach(() => {
   sortableState.activeId = null;

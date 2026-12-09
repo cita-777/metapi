@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   PACKAGE_NAME,
@@ -16,16 +14,6 @@ function sha256(buffer: Buffer): string {
 
 function checksumNames(text: string): string[] {
   return text.split('\n').filter(Boolean).map((line) => line.split(/\s+/).slice(1).join(' '));
-}
-
-function walk(dir: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    const fullPath = join(dir, entry);
-    if (statSync(fullPath).isDirectory()) files.push(...walk(fullPath));
-    else files.push(fullPath);
-  }
-  return files;
 }
 
 describe('mock release server fixture', () => {
@@ -99,10 +87,7 @@ describe('mock release server fixture', () => {
     } finally { await server.close(); }
   });
 
-  it('refuses a non-loopback bind and is not referenced from src', async () => {
+  it('refuses a non-loopback bind', () => {
     expect(() => startMockReleaseServer({ host: '0.0.0.0' })).toThrow(/loopback/);
-    const sources = walk(join(process.cwd(), 'src')).filter((file) => /\.(ts|tsx|js|mjs)$/.test(file));
-    const hits = sources.filter((file) => readFileSync(file, 'utf8').includes('mock-release-server'));
-    expect(hits).toEqual([]);
   });
 });

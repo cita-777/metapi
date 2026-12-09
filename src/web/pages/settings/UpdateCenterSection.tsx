@@ -317,7 +317,7 @@ export default function UpdateCenterSection() {
   const visibleTaskStatus = hasTask ? taskStatus || status?.updateState || runningTask?.status || 'idle' : null;
   const installedVersions = Array.isArray(status?.installedVersions) ? status.installedVersions : [];
   const configDirty = config.channel !== status?.config.channel;
-  const canUpdate = !working && !saving && !configDirty && !!status?.canUpdate && updateState.canDeploy;
+  const canUpdate = !working && !saving && !configDirty && status.canUpdate && updateState.canDeploy;
   const canRollback = !working && !!status?.canRollback;
   const piStatus = updatePiStatus(status, { readError: statusReadError, checking, working, taskStatus: visibleTaskStatus });
 

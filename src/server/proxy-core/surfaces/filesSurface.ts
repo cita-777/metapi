@@ -62,7 +62,7 @@ export async function filesProxyRoute(app: FastifyInstance) {
     }
 
     const fileEntry = formData.get('file');
-    if (!fileEntry || typeof fileEntry !== 'object' || typeof (fileEntry as File).arrayBuffer !== 'function') {
+    if (fileEntry === null || typeof fileEntry === 'string') {
       return invalidRequest(reply, 'file field is required');
     }
 

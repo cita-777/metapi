@@ -4,7 +4,7 @@ export class OpenAiAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'openai';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
     return normalized.includes('api.openai.com');
   }
 

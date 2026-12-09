@@ -15,7 +15,7 @@ type StartupEndpoints = {
 };
 
 function resolveDisplayHost(host: string): string {
-  const trimmed = (host || '').trim();
+  const trimmed = host.trim();
   if (!trimmed || trimmed === '0.0.0.0' || trimmed === '::') return '127.0.0.1';
   return trimmed;
 }

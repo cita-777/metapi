@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
 import { minimatch } from 'minimatch';
 
 export type PayloadRuleModel = {
@@ -35,28 +36,8 @@ type PayloadRulesParseFailure = {
 
 export type PayloadRulesParseResult = PayloadRulesParseSuccess | PayloadRulesParseFailure;
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJsonValue(item)]),
-    ) as T;
-  }
-  return value;
-}
-
 function toPathSegments(path: string): string[] {
-  const normalized = asTrimmedString(path).replace(/^\.+/, '');
+  const normalized = path.trim().replace(/^\.+/, '');
   return normalized
     .split('.')
     .map((segment) => segment.trim())
@@ -200,7 +181,7 @@ function normalizePayloadFilterRules(value: unknown): PayloadFilterRule[] {
 
 function modelRuleMatches(rule: PayloadRuleModel, protocol: string, candidates: string[]): boolean {
   if (!rule.name || candidates.length <= 0) return false;
-  const ruleProtocol = asTrimmedString(rule.protocol).toLowerCase();
+  const ruleProtocol = rule.protocol?.trim().toLowerCase();
   if (ruleProtocol && protocol && ruleProtocol !== protocol) return false;
   return candidates.some((candidate) => minimatch(candidate, rule.name, { nocase: true }));
 }
@@ -311,7 +292,7 @@ function validatePayloadValueRuleSectionInput(value: unknown, section: string, r
     }
 
     for (const [path, rawValue] of Object.entries(item.params)) {
-      if (!asTrimmedString(path)) {
+      if (!path.trim()) {
         return `Payload 规则 ${section} 第 ${index + 1} 条包含空参数路径`;
       }
       if (!raw) continue;
@@ -410,7 +391,7 @@ export function applyPayloadRules(input: {
 }): Record<string, unknown> {
   const candidates = Array.from(new Set(
     [input.modelName, input.requestedModel]
-      .map((value) => asTrimmedString(value))
+      .map((value) => value?.trim() ?? '')
       .filter((value) => value.length > 0),
   ));
   if (candidates.length <= 0) return input.payload;
@@ -423,7 +404,7 @@ export function applyPayloadRules(input: {
     || rules.filter.length > 0;
   if (!hasAnyRules) return input.payload;
 
-  const protocol = asTrimmedString(input.protocol).toLowerCase();
+  const protocol = input.protocol?.trim().toLowerCase() ?? '';
   const original = cloneJsonValue(input.payload);
   const output = cloneJsonValue(input.payload);
   const appliedDefaults = new Set<string>();
@@ -431,7 +412,7 @@ export function applyPayloadRules(input: {
   for (const rule of rules.default) {
     if (!rulesMatch(rule.models, protocol, candidates)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = asTrimmedString(path);
+      const normalizedPath = path.trim();
       if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
       setPath(output, normalizedPath, value);
       appliedDefaults.add(normalizedPath);
@@ -441,7 +422,7 @@ export function applyPayloadRules(input: {
   for (const rule of rules.defaultRaw) {
     if (!rulesMatch(rule.models, protocol, candidates)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = asTrimmedString(path);
+      const normalizedPath = path.trim();
       if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
       const parsed = parseRawRuleValue(value);
       if (parsed === undefined) continue;
@@ -453,7 +434,7 @@ export function applyPayloadRules(input: {
   for (const rule of rules.override) {
     if (!rulesMatch(rule.models, protocol, candidates)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = asTrimmedString(path);
+      const normalizedPath = path.trim();
       if (!normalizedPath) continue;
       setPath(output, normalizedPath, value);
     }
@@ -462,7 +443,7 @@ export function applyPayloadRules(input: {
   for (const rule of rules.overrideRaw) {
     if (!rulesMatch(rule.models, protocol, candidates)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
-      const normalizedPath = asTrimmedString(path);
+      const normalizedPath = path.trim();
       if (!normalizedPath) continue;
       const parsed = parseRawRuleValue(value);
       if (parsed === undefined) continue;
@@ -473,7 +454,7 @@ export function applyPayloadRules(input: {
   for (const rule of rules.filter) {
     if (!rulesMatch(rule.models, protocol, candidates)) continue;
     for (const path of rule.params) {
-      const normalizedPath = asTrimmedString(path);
+      const normalizedPath = path.trim();
       if (!normalizedPath) continue;
       deletePath(output, normalizedPath);
     }

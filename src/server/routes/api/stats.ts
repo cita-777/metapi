@@ -1,10 +1,11 @@
-﻿import { FastifyInstance } from "fastify";
+﻿import { isRecord, parseQueryFlag } from "../../shared/values.js";
+import { toRoundedMicroNumber } from "../../services/statsShared.js";
+import { FastifyInstance } from "fastify";
 import { db, schema } from "../../db/index.js";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { config } from "../../config.js";
 import { refreshModelsForAccount } from "../../services/modelService.js";
 import * as routeRefreshWorkflow from "../../services/routeRefreshWorkflow.js";
-import { buildModelAnalysis } from "../../services/modelAnalysisService.js";
 import {
   fetchModelPricingCatalog,
 } from "../../services/modelPricingService.js";
@@ -15,13 +16,10 @@ import {
 } from "../../services/modelAvailabilityProbeService.js";
 import { getUpstreamModelDescriptionsCached } from "../../services/upstreamModelDescriptionService.js";
 import {
-  getBackgroundTask,
   getRunningTaskByDedupeKey,
   startBackgroundTask,
   waitForBackgroundTaskCompletion,
 } from "../../services/backgroundTaskService.js";
-import { parseCheckinRewardAmount } from "../../services/checkinRewardParser.js";
-import { estimateRewardWithTodayIncomeFallback } from "../../services/todayIncomeRewardService.js";
 import {
   getProxyLogBaseSelectFields,
   parseProxyLogBillingDetails,
@@ -35,14 +33,9 @@ import { parseProxyLogMessageMeta } from "../../services/proxyLogMessage.js";
 import { requiresManagedAccountTokens } from "../../services/accountExtraConfig.js";
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from "../../services/accountTokenService.js";
 import {
-  formatLocalDateTime,
   formatUtcSqlDateTime,
-  getLocalDayRangeUtc,
   getLocalRangeStartDayKey,
   getLocalRangeStartUtc,
-  parseStoredUtcDateTime,
-  type StoredUtcDateTimeInput,
-  toLocalDayKeyFromStoredUtc,
 } from "../../services/localTimeService.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import {
@@ -53,12 +46,6 @@ import { getSiteStatsSnapshot } from "../../services/siteStatsSnapshotService.js
 import {
   runUsageAggregationProjectionPass,
 } from "../../services/usageAggregationService.js";
-
-function parseBooleanFlag(raw?: string): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
-}
 
 function normalizeDashboardView(raw?: string) {
   const normalized = (raw || "").trim().toLowerCase();
@@ -74,10 +61,6 @@ function normalizeProxyLogsView(raw?: string) {
     return normalized;
   }
   return "full";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 const MODELS_MARKETPLACE_BASE_TTL_MS = 15_000;
@@ -121,19 +104,6 @@ function writeModelsMarketplaceCache(
     expiresAt: Date.now() + ttl,
     models,
   });
-}
-
-function proxyCostSqlExpression() {
-  return sql<number>`
-    coalesce(
-      ${schema.proxyLogs.estimatedCost},
-      case
-        when lower(coalesce(${schema.sites.platform}, 'new-api')) = 'veloera'
-          then coalesce(${schema.proxyLogs.totalTokens}, 0) / 1000000.0
-        else coalesce(${schema.proxyLogs.totalTokens}, 0) / 500000.0
-      end
-    )
-  `;
 }
 
 type ProxyLogStatusFilter = "all" | "success" | "failed";
@@ -283,10 +253,6 @@ function buildProxyLogWhereClause(params: {
   return conditions.length === 1 ? conditions[0] : and(...conditions);
 }
 
-function toRoundedMicroNumber(value: number | null | undefined): number {
-  return Math.round(Number(value || 0) * 1_000_000) / 1_000_000;
-}
-
 function normalizeNullableText(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -399,174 +365,6 @@ function buildProxyLogClientOptions(
   ];
 }
 
-const SITE_AVAILABILITY_BUCKET_COUNT = 24;
-const SITE_AVAILABILITY_BUCKET_MS = 60 * 60 * 1000;
-
-type SiteAvailabilitySiteRow = {
-  id: number;
-  name: string;
-  url: string | null;
-  platform: string | null;
-  sortOrder: number | null;
-  isPinned: boolean | null;
-};
-
-type SiteAvailabilityLogRow = {
-  siteId: number | null;
-  createdAt: StoredUtcDateTimeInput;
-  status: string | null;
-  latencyMs: number | null;
-};
-
-type SiteAvailabilityBucketAccumulator = {
-  startUtc: string;
-  label: string;
-  totalRequests: number;
-  successCount: number;
-  failedCount: number;
-  latencyTotalMs: number;
-  latencyCount: number;
-};
-
-function roundPercent(value: number | null): number | null {
-  if (value == null || !Number.isFinite(value)) return null;
-  return Math.round(value * 10) / 10;
-}
-
-function buildSiteAvailabilitySummaries(
-  sites: SiteAvailabilitySiteRow[],
-  logs: SiteAvailabilityLogRow[],
-  now = new Date(),
-) {
-  const endLocal = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-    now.getHours(),
-    0,
-    0,
-    0,
-  );
-  const startLocal = new Date(
-    endLocal.getTime() -
-      (SITE_AVAILABILITY_BUCKET_COUNT - 1) * SITE_AVAILABILITY_BUCKET_MS,
-  );
-  const startMs = startLocal.getTime();
-  const rangeMs = SITE_AVAILABILITY_BUCKET_COUNT * SITE_AVAILABILITY_BUCKET_MS;
-
-  const createBucketTemplate = (): SiteAvailabilityBucketAccumulator[] =>
-    Array.from({ length: SITE_AVAILABILITY_BUCKET_COUNT }, (_, index) => {
-      const bucketStart = new Date(
-        startMs + index * SITE_AVAILABILITY_BUCKET_MS,
-      );
-      return {
-        startUtc: bucketStart.toISOString(),
-        label: formatLocalDateTime(bucketStart),
-        totalRequests: 0,
-        successCount: 0,
-        failedCount: 0,
-        latencyTotalMs: 0,
-        latencyCount: 0,
-      };
-    });
-
-  const siteMap = new Map<
-    number,
-    {
-      site: SiteAvailabilitySiteRow;
-      totalRequests: number;
-      successCount: number;
-      failedCount: number;
-      latencyTotalMs: number;
-      latencyCount: number;
-      buckets: SiteAvailabilityBucketAccumulator[];
-    }
-  >();
-
-  for (const site of sites) {
-    siteMap.set(site.id, {
-      site,
-      totalRequests: 0,
-      successCount: 0,
-      failedCount: 0,
-      latencyTotalMs: 0,
-      latencyCount: 0,
-      buckets: createBucketTemplate(),
-    });
-  }
-
-  for (const log of logs) {
-    if (log.siteId == null) continue;
-    const target = siteMap.get(log.siteId);
-    if (!target) continue;
-
-    const parsed = parseStoredUtcDateTime(log.createdAt);
-    if (!parsed) continue;
-    const timestampMs = parsed.getTime();
-    const diffMs = timestampMs - startMs;
-    if (diffMs < 0 || diffMs >= rangeMs) continue;
-
-    const bucketIndex = Math.floor(diffMs / SITE_AVAILABILITY_BUCKET_MS);
-    const bucket = target.buckets[bucketIndex];
-    const isSuccess = (log.status || "").trim().toLowerCase() === "success";
-
-    target.totalRequests += 1;
-    bucket.totalRequests += 1;
-    if (isSuccess) {
-      target.successCount += 1;
-      bucket.successCount += 1;
-    } else {
-      target.failedCount += 1;
-      bucket.failedCount += 1;
-    }
-
-    const latencyMs = Number(log.latencyMs);
-    if (Number.isFinite(latencyMs) && latencyMs >= 0) {
-      target.latencyTotalMs += latencyMs;
-      target.latencyCount += 1;
-      bucket.latencyTotalMs += latencyMs;
-      bucket.latencyCount += 1;
-    }
-  }
-
-  return sites.map((site) => {
-    const aggregate = siteMap.get(site.id)!;
-    return {
-      siteId: site.id,
-      siteName: site.name,
-      siteUrl: site.url,
-      platform: site.platform,
-      totalRequests: aggregate.totalRequests,
-      successCount: aggregate.successCount,
-      failedCount: aggregate.failedCount,
-      availabilityPercent:
-        aggregate.totalRequests > 0
-          ? roundPercent(
-              (aggregate.successCount / aggregate.totalRequests) * 100,
-            )
-          : null,
-      averageLatencyMs:
-        aggregate.latencyCount > 0
-          ? Math.round(aggregate.latencyTotalMs / aggregate.latencyCount)
-          : null,
-      buckets: aggregate.buckets.map((bucket) => ({
-        startUtc: bucket.startUtc,
-        label: bucket.label,
-        totalRequests: bucket.totalRequests,
-        successCount: bucket.successCount,
-        failedCount: bucket.failedCount,
-        availabilityPercent:
-          bucket.totalRequests > 0
-            ? roundPercent((bucket.successCount / bucket.totalRequests) * 100)
-            : null,
-        averageLatencyMs:
-          bucket.latencyCount > 0
-            ? Math.round(bucket.latencyTotalMs / bucket.latencyCount)
-            : null,
-      })),
-    };
-  });
-}
 
 function mapProxyLogRow(
   row: {
@@ -623,35 +421,13 @@ function mapProxyLogRow(
   };
 }
 
-function buildProxyLogModelAnalysisSelectFields() {
-  return {
-    createdAt: schema.proxyLogs.createdAt,
-    modelActual: schema.proxyLogs.modelActual,
-    modelRequested: schema.proxyLogs.modelRequested,
-    status: schema.proxyLogs.status,
-    latencyMs: schema.proxyLogs.latencyMs,
-    totalTokens: schema.proxyLogs.totalTokens,
-    estimatedCost: schema.proxyLogs.estimatedCost,
-  };
-}
-
-function buildProxyLogSiteTrendSelectFields() {
-  return {
-    createdAt: schema.proxyLogs.createdAt,
-    estimatedCost: schema.proxyLogs.estimatedCost,
-    totalTokens: schema.proxyLogs.totalTokens,
-  };
-}
-
 export async function statsRoutes(app: FastifyInstance) {
   const proxyLogBaseFields = getProxyLogBaseSelectFields();
-  const proxyLogModelAnalysisFields = buildProxyLogModelAnalysisSelectFields();
-  const proxyLogSiteTrendFields = buildProxyLogSiteTrendSelectFields();
 
   app.get<{ Querystring: { refresh?: string; view?: string } }>(
     "/api/stats/dashboard",
     async (request, reply) => {
-      const forceRefresh = parseBooleanFlag(request.query.refresh);
+      const forceRefresh = parseQueryFlag(request.query.refresh);
       const view = normalizeDashboardView(request.query.view);
       if (view === "summary") {
         const snapshot = await getDashboardSummarySnapshot({ forceRefresh });
@@ -1060,8 +836,8 @@ export async function statsRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { refresh?: string; includePricing?: string } }>(
     "/api/models/marketplace",
     async (request) => {
-      const refreshRequested = parseBooleanFlag(request.query.refresh);
-      const includePricing = parseBooleanFlag(request.query.includePricing);
+      const refreshRequested = parseQueryFlag(request.query.refresh);
+      const includePricing = parseQueryFlag(request.query.includePricing);
 
       let refreshQueued = false;
       let refreshReused = false;
@@ -1959,7 +1735,7 @@ export async function statsRoutes(app: FastifyInstance) {
     async (request) => {
       const snapshot = await getSiteStatsSnapshot({
         days: request.query.days ? parseInt(request.query.days, 10) : 7,
-        forceRefresh: parseBooleanFlag(request.query.refresh),
+        forceRefresh: parseQueryFlag(request.query.refresh),
       });
       return { distribution: snapshot.payload.distribution };
     },
@@ -1971,7 +1747,7 @@ export async function statsRoutes(app: FastifyInstance) {
     async (request) => {
       const snapshot = await getSiteStatsSnapshot({
         days: request.query.days ? parseInt(request.query.days, 10) : 7,
-        forceRefresh: parseBooleanFlag(request.query.refresh),
+        forceRefresh: parseQueryFlag(request.query.refresh),
       });
       return { trend: snapshot.payload.trend };
     },

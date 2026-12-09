@@ -52,7 +52,7 @@ export function createRateLimitGuard(options: RateLimitOptions) {
     const key = getRateLimitKey(options.bucket, request);
     const current = rateLimitStore.get(key);
 
-    if (!current || current.resetAt <= nowMs) {
+    if (!current) {
       rateLimitStore.set(key, {
         count: 1,
         resetAt: nowMs + options.windowMs,
@@ -70,6 +70,5 @@ export function createRateLimitGuard(options: RateLimitOptions) {
     }
 
     current.count += 1;
-    rateLimitStore.set(key, current);
   };
 }

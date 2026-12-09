@@ -1,3 +1,4 @@
+import { pad2 } from '../../dateTime.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import DownstreamKeyTrendChart from './DownstreamKeyTrendChart.js';
@@ -11,10 +12,6 @@ vi.mock('@visactor/react-vchart', () => ({
     return null;
   },
 }));
-
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
 
 function formatExpectedAxisLabel(raw: string, bucketSeconds: number): string {
   const parsed = new Date(raw);

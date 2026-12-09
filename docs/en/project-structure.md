@@ -12,10 +12,12 @@ metapi/
 ├── docker/               # Dockerfile、Compose 与部署模板
 ├── docs/                 # VitePress 文档、截图、Logo 与社区规范
 ├── drizzle/              # Drizzle SQL 迁移与 meta 快照
-├── scripts/              # 开发脚本、桌面打包钩子、一次性 codemod
+├── scripts/              # 品牌资源、文档、开发与发布脚本
 ├── src/
+│   ├── brand/            # π 角色定义与渲染
 │   ├── desktop/          # Electron 主进程与桌面运行时
-│   ├── server/           # Fastify 服务、数据库、代理路由与业务服务
+│   ├── server/           # Fastify 服务、数据库与代理编排
+│   ├── shared/           # 前后端共用的契约和纯函数
 │   └── web/              # React 管理后台
 ├── tmp/                  # 临时调试文件（已 gitignore）
 ├── restart.bat           # Windows 快捷重启入口，转发到 scripts/dev/restart.bat
@@ -36,8 +38,10 @@ src/server/
 ├── config.ts             # 环境变量解析与 Fastify 配置
 ├── desktop.ts            # 桌面模式下的静态资源与公开路由适配
 ├── nativeModuleGuard.ts  # better-sqlite3 ABI 兼容检查
+├── contracts/            # 管理 API 请求载荷的校验与类型
 ├── db/                   # schema、连接、迁移、兼容列修复
 ├── middleware/           # 认证等通用中间件
+├── proxy-core/           # 代理请求编排、重试、运行时与结算
 ├── routes/
 │   ├── api/              # 管理端 API（sites / accounts / tokens / settings ...）
 │   └── proxy/            # OpenAI / Claude / Gemini 兼容代理入口
@@ -47,7 +51,7 @@ src/server/
 ```
 
 - New admin interfaces should preferably go in `routes/api/`.
-- Compatibility proxy logic for new `/v1/*`, multimodal, files, video, and similar should go in `routes/proxy/`.
+- Register new `/v1/*` routes in `routes/proxy/`, parse the request there, and delegate orchestration to `proxy-core/`. The `executeEndpointFlow()` function in `src/server/proxy-core/orchestration/endpointFlow.ts` handles endpoint fallback.
 - Protocol format conversion or cross-protocol shared normalization should preferably go in `transformers/`, not in route files.
 
 ### `src/web` {#src-web}
@@ -82,21 +86,24 @@ src/desktop/
 
 ```text
 scripts/
-├── dev/                  # 本地开发脚本（run-server.ts / restart.bat / db-smoke.ts）
+├── brand/                # 生成品牌资源与官网标题字体
 ├── desktop/              # Electron 打包钩子（afterPack / afterSign）
+├── dev/                  # 本地开发脚本（run-server.ts / restart.bat / db-smoke.ts）
+├── docs/                 # 准备中文页面、翻译与结构校验
 ├── release/               # Linux 服务器 Release Bundle 构建
-├── runtime/               # Docker 稳定 Runner 与其测试
-└── codemods/             # 一次性仓库级重构脚本
+└── runtime/               # Docker 稳定 Runner 与其测试
 ```
 
 ```text
 docs/
 ├── .vitepress/           # 文档站导航与主题配置
 ├── community/            # 社区贡献规范
-├── engineering/          # 仓库级工程规则、harness 与漂移治理说明
+├── en/                   # 发布到根路径的英文译文
+├── engineering/          # 工程漂移检查与已知技术债
+├── logos/                # 文档与 README 使用的 Logo 素材
 ├── public/               # 文档站公开静态资源
-├── logos/                # 可编辑 Logo 源文件与草稿
 ├── screenshots/          # 文档截图
+├── zh/                   # 中文首页与构建前生成的中文文档
 └── *.md                  # 面向用户和维护者的文档页面
 ```
 

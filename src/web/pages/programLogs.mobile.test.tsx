@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import ProgramLogs from './ProgramLogs.js';
@@ -21,27 +22,12 @@ vi.mock('../components/useIsMobile.js', () => ({
   useIsMobile: () => true,
 }));
 
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
 function findButtonByText(root: ReactTestInstance, text: string): ReactTestInstance {
   return root.find((node) => (
     node.type === 'button'
     && typeof node.props.onClick === 'function'
     && collectText(node).includes(text)
   ));
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
 }
 
 describe('ProgramLogs mobile layout', () => {

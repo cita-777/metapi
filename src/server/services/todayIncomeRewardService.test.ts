@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   estimateRewardWithTodayIncomeFallback,
-  getTodayIncomeDelta,
   getTodayIncomeValue,
   updateTodayIncomeSnapshot,
 } from './todayIncomeRewardService.js';
@@ -15,11 +14,9 @@ describe('today income reward service', () => {
 
     const first = updateTodayIncomeSnapshot(null, 12, now);
     expect(getTodayIncomeValue(first, day)).toBe(12);
-    expect(getTodayIncomeDelta(first, day)).toBe(0);
 
     const second = updateTodayIncomeSnapshot(first, 15.5, later);
     expect(getTodayIncomeValue(second, day)).toBe(15.5);
-    expect(getTodayIncomeDelta(second, day)).toBe(3.5);
   });
 
   it('resets baseline on day change', () => {
@@ -30,10 +27,9 @@ describe('today income reward service', () => {
     const day1 = updateTodayIncomeSnapshot(null, 10, firstAt);
     const day2 = updateTodayIncomeSnapshot(day1, 4, secondAt);
 
+    expect(JSON.parse(day2!).todayIncomeSnapshot.baseline).toBe(4);
     expect(getTodayIncomeValue(day2, firstDay)).toBe(0);
     expect(getTodayIncomeValue(day2, secondDay)).toBe(4);
-    expect(getTodayIncomeDelta(day2, firstDay)).toBe(0);
-    expect(getTodayIncomeDelta(day2, secondDay)).toBe(0);
   });
 
   it('falls back to today income value only when parsed rewards are missing', () => {
@@ -75,7 +71,6 @@ describe('today income reward service', () => {
     };
 
     expect(getTodayIncomeValue(extraConfig, day)).toBeCloseTo(10.2, 6);
-    expect(getTodayIncomeDelta(extraConfig, day)).toBeCloseTo(2.2, 6);
   });
 
   it('preserves missing extraConfig when income is invalid', () => {

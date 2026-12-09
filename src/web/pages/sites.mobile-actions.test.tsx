@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Sites from './Sites.js';
@@ -19,13 +20,6 @@ vi.mock('../components/useIsMobile.js', () => ({
   useIsMobile: () => true,
 }));
 
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
 describe('Sites mobile actions', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -34,6 +28,7 @@ describe('Sites mobile actions', () => {
         id: 1,
         name: 'Site A',
         url: 'https://a.example.com',
+        apiEndpoints: [{ url: 'https://api.a.example.com', enabled: true }],
         platform: 'new-api',
         status: 'active',
         useSystemProxy: false,
@@ -77,14 +72,14 @@ describe('Sites mobile actions', () => {
         selectAllButton.props.onClick();
       });
       await flushMicrotasks();
-      expect(Array.isArray(selectAllButton.children) ? selectAllButton.children.join('') : '').toContain('取消全选');
+      expect(collectText(selectAllButton)).toContain('取消全选');
 
       const clearVisibleButton = root.root.find((node) => node.props['data-testid'] === 'sites-mobile-select-all');
       await act(async () => {
         clearVisibleButton.props.onClick();
       });
       await flushMicrotasks();
-      expect(Array.isArray(clearVisibleButton.children) ? clearVisibleButton.children.join('') : '').toContain('全选可见项');
+      expect(collectText(clearVisibleButton)).toContain('全选可见项');
 
       const reselectVisibleButton = root.root.find((node) => node.props['data-testid'] === 'sites-mobile-select-all');
       await act(async () => {
@@ -103,8 +98,15 @@ describe('Sites mobile actions', () => {
         action: 'enableSystemProxy',
       });
 
-      const primaryLink = root.root.find((node) => node.type === 'a' && node.props.href === 'https://a.example.com');
-      expect(primaryLink.props.target).toBe('_blank');
+      const cards = root.root.findAllByProps({ className: 'mobile-card' });
+      expect(cards).toHaveLength(2);
+      const linkProps = { href: 'https://a.example.com' };
+      const card = cards.find((item) => item.findAllByProps(linkProps).length > 0)!;
+      expect(card.findByProps(linkProps).props.target).toBe('_blank');
+      const details = card.find((node) => node.type === 'button' && collectText(node) === '详情');
+      await act(async () => { details.props.onClick(); });
+      const endpointField = card.findByProps({ label: 'API 请求地址' });
+      expect(collectText(endpointField)).toContain('https://api.a.example.com');
     } finally {
       root?.unmount();
     }

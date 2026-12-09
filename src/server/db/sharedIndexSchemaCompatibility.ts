@@ -1,3 +1,4 @@
+import { normalizeSchemaErrorMessage } from './schemaSql.js';
 export type SharedIndexSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface SharedIndexSchemaInspector {
@@ -16,13 +17,6 @@ type SharedIndexCompatibilitySpec = {
 // runtimeSchemaBootstrap. This legacy hook is intentionally empty so startup
 // does not maintain a second static source of index SQL.
 export const SHARED_INDEX_COMPATIBILITY_SPECS: SharedIndexCompatibilitySpec[] = [];
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
 
 function isDuplicateSchemaError(error: unknown): boolean {
   const lowered = normalizeSchemaErrorMessage(error).toLowerCase();

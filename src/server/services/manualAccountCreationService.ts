@@ -1,3 +1,5 @@
+import { withTimeout } from '../shared/async.js';
+import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
@@ -13,7 +15,7 @@ import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 
-const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
+export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
 type AccountInitializationParams = {
   accountId: number;
@@ -46,31 +48,11 @@ export type CreateManualAccountResult = {
   message?: string;
 };
 
-async function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function buildAccountVerifyTimeoutMessage(): string {
+export function buildAccountVerifyTimeoutMessage(): string {
   return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
 }
 
-async function getNextAccountSortOrder(): Promise<number> {
-  const rows = await db.select({ sortOrder: schema.accounts.sortOrder }).from(schema.accounts).all();
-  const max = rows.reduce((currentMax, row) => Math.max(currentMax, row.sortOrder || 0), -1);
-  return max + 1;
-}
-
-async function getModelsWithSiteApiEndpointPool(
+export async function getModelsWithSiteApiEndpointPool(
   site: typeof schema.sites.$inferSelect,
   adapter: NonNullable<ReturnType<typeof getAdapter>>,
   accessToken: string,
@@ -112,10 +94,11 @@ async function initializeAccountInBackground({
   let fetchedUpstreamTokens: Array<{ name?: string | null; key?: string | null; enabled?: boolean | null; tokenGroup?: string | null }> = [];
   if (tokenType === 'session' && accessToken) {
     try {
-      const syncedTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
-      summary.syncedTokenCount = Array.isArray(syncedTokens) ? syncedTokens.length : 0;
-      fetchedUpstreamTokens = Array.isArray(syncedTokens) ? syncedTokens : [];
-    } catch {}
+      fetchedUpstreamTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
+      summary.syncedTokenCount = fetchedUpstreamTokens.length;
+    } catch (error) {
+      console.warn(`[AccountInit] 账号 #${accountId} 的令牌列表读取失败`, error instanceof Error ? error.name : typeof error);
+    }
   }
 
   const convergence = await convergeAccountMutation({
@@ -187,9 +170,7 @@ async function createManualAccountWithProxy({
         rawAccessToken,
         body.platformUserId,
       );
-      verifiedModels = Array.isArray(models)
-        ? models.filter((item) => typeof item === 'string' && item.trim().length > 0)
-        : [];
+      verifiedModels = models.filter((item) => typeof item === 'string' && item.trim().length > 0);
       if (verifiedModels.length === 0) {
         const error = new Error('API Key 验证失败：未获取到可用模型');
         (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
@@ -220,7 +201,7 @@ async function createManualAccountWithProxy({
 
     if (tokenType === 'session') {
       if (!username && verifyResult.userInfo?.username) username = String(verifyResult.userInfo.username).trim();
-      if (!apiToken && verifyResult.apiToken) apiToken = String(verifyResult.apiToken).trim();
+      if (!apiToken && verifyResult.apiToken) apiToken = verifyResult.apiToken.trim();
     } else if (tokenType === 'apikey') {
       accessToken = '';
       if (!apiToken) apiToken = rawAccessToken;
@@ -236,7 +217,7 @@ async function createManualAccountWithProxy({
   if (resolvedPlatformUserId) {
     extraConfigPatch.platformUserId = resolvedPlatformUserId;
   }
-  if ((site.platform || '').toLowerCase() === 'sub2api') {
+  if (site.platform.toLowerCase() === 'sub2api') {
     const managedRefreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
     const managedTokenExpiresAt = typeof body.tokenExpiresAt === 'number'
       ? Math.trunc(body.tokenExpiresAt)

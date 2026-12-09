@@ -89,7 +89,7 @@ function normalizeHeadersValue(value: HeadersLike): Record<string, unknown> | nu
 }
 
 function normalizeLimit(rawLimit: number | undefined): number {
-  const parsed = Number(rawLimit || 20);
+  const parsed = rawLimit || 20;
   if (!Number.isFinite(parsed)) return 20;
   return Math.max(1, Math.min(200, Math.trunc(parsed)));
 }
@@ -104,9 +104,9 @@ function getCaptureOptions(): ProxyDebugCaptureOptions {
     captureHeaders: config.proxyDebugCaptureHeaders,
     captureBodies: config.proxyDebugCaptureBodies,
     captureStreamChunks: config.proxyDebugCaptureStreamChunks,
-    targetSessionId: (config.proxyDebugTargetSessionId || '').trim(),
-    targetClientKind: (config.proxyDebugTargetClientKind || '').trim(),
-    targetModel: (config.proxyDebugTargetModel || '').trim(),
+    targetSessionId: config.proxyDebugTargetSessionId.trim(),
+    targetClientKind: config.proxyDebugTargetClientKind.trim(),
+    targetModel: config.proxyDebugTargetModel.trim(),
     retentionHours: Math.max(1, Math.trunc(config.proxyDebugRetentionHours || 24)),
     maxBodyBytes: Math.max(1024, Math.trunc(config.proxyDebugMaxBodyBytes || 262_144)),
   };
@@ -118,10 +118,6 @@ function serializeHeaders(value: HeadersLike, maxBytes: number): string | null {
 
 export function normalizeProxyDebugResponseHeaders(value: HeadersLike): Record<string, unknown> | null {
   return normalizeHeadersValue(value);
-}
-
-export function getProxyDebugCaptureOptions(): ProxyDebugCaptureOptions {
-  return getCaptureOptions();
 }
 
 export function shouldTraceProxyDebugRequest(input: {
@@ -150,7 +146,7 @@ export function shouldTraceProxyDebugRequest(input: {
 }
 
 export async function deleteExpiredProxyDebugTraces(retentionHours = config.proxyDebugRetentionHours): Promise<number> {
-  const normalizedRetentionHours = Math.max(1, Math.trunc(Number(retentionHours || 24)));
+  const normalizedRetentionHours = Math.max(1, Math.trunc(retentionHours || 24));
   const cutoff = formatUtcSqlDateTime(new Date(Date.now() - (normalizedRetentionHours * 60 * 60 * 1000)));
   const result = await db
     .delete(schema.proxyDebugTraces)
@@ -388,26 +384,4 @@ export async function getProxyDebugTraceDetail(traceId: number) {
     trace,
     attempts,
   };
-}
-
-export async function findLatestProxyDebugTrace(input: {
-  sessionId?: string | null;
-  clientKind?: string | null;
-  requestedModel?: string | null;
-}) {
-  const conditions = [
-    input.sessionId ? eq(schema.proxyDebugTraces.sessionId, input.sessionId) : null,
-    input.clientKind ? eq(schema.proxyDebugTraces.clientKind, input.clientKind) : null,
-    input.requestedModel ? eq(schema.proxyDebugTraces.requestedModel, input.requestedModel) : null,
-  ].filter((condition): condition is NonNullable<typeof condition> => condition !== null);
-
-  let query = db.select().from(schema.proxyDebugTraces);
-  if (conditions.length === 1) {
-    query = query.where(conditions[0]) as typeof query;
-  } else if (conditions.length > 1) {
-    query = query.where(and(...conditions)) as typeof query;
-  }
-  return await query
-    .orderBy(desc(schema.proxyDebugTraces.createdAt), desc(schema.proxyDebugTraces.id))
-    .get();
 }

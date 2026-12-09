@@ -1,8 +1,5 @@
+import { isRecord } from '../../shared/values.js';
 import type { CliProfileDefinition } from './types.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function isGeminiCliPath(path: string): boolean {
   const normalizedPath = path.trim().toLowerCase();

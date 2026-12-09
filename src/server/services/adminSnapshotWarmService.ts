@@ -1,3 +1,4 @@
+import { errorMessage } from '../shared/errors.js';
 import { getAccountsSnapshot } from "./accountsOverviewService.js";
 import { deleteExpiredAdminSnapshots } from "./adminSnapshotStore.js";
 import {
@@ -50,11 +51,7 @@ async function runAdminSnapshotWarmPass() {
   for (const result of settled) {
     if (result.status === "rejected") {
       console.warn(
-        `[AdminSnapshotWarm] Failed to refresh snapshot: ${
-          result.reason instanceof Error
-            ? result.reason.message
-            : String(result.reason || "unknown error")
-        }`,
+        `[AdminSnapshotWarm] Failed to refresh snapshot: ${errorMessage(result.reason || "unknown error")}`,
       );
     }
   }
@@ -92,9 +89,4 @@ export async function stopAdminSnapshotWarmScheduler() {
   if (adminSnapshotWarmInFlight) {
     await adminSnapshotWarmInFlight;
   }
-}
-
-export async function __resetAdminSnapshotWarmSchedulerForTests() {
-  await stopAdminSnapshotWarmScheduler();
-  completedWarmPassCount = 0;
 }

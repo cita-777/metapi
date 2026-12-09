@@ -1,22 +1,24 @@
+import { resolveRouteTitle } from '../token-routes/utils.js';
+import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
+import {
+  parseTagText,
+  normalizeTags,
+  uniqStrings,
+  uniqIds,
+  isGroupRouteOption,
+  tagChipStyle,
+  buildExcludedCredentialRefKey,
+  normalizeExcludedSiteIds,
+  normalizeExcludedCredentialRefs,
+  type DownstreamExcludedCredentialRef,
+  type RouteSelectorItem,
+} from './keyOptions.js';
 import { formInputStyle } from '../../components/formStyles.js';
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import CenteredModal from '../../components/CenteredModal.js';
 import { generateDownstreamSkKey } from '../helpers/generateDownstreamSkKey.js';
 
 const PROXY_TOKEN_PREFIX = 'sk-';
-
-export type DownstreamExcludedCredentialRef =
-  | {
-    kind: 'account_token';
-    siteId: number;
-    accountId: number;
-    tokenId: number;
-  }
-  | {
-    kind: 'default_api_key';
-    siteId: number;
-    accountId: number;
-  };
 
 export type DownstreamKeyEditorForm = {
   name: string;
@@ -49,111 +51,6 @@ export type DownstreamCredentialOption = {
   label: string;
   detail: string;
 };
-
-type RouteSelectorItem = {
-  id: number;
-  modelPattern: string;
-  displayName?: string | null;
-  enabled: boolean;
-};
-
-function parseTagText(value: string): string[] {
-  return value
-    .split(/[\r\n,，]+/g)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function normalizeTags(values: string[]): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of values) {
-    const value = String(raw || '').trim();
-    if (!value) continue;
-    const normalized = value.slice(0, 32);
-    const dedupeKey = normalized.toLowerCase();
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    result.push(normalized);
-    if (result.length >= 20) break;
-  }
-  return result;
-}
-
-function uniqStrings(values: string[]): string[] {
-  return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))];
-}
-
-function uniqIds(values: number[]): number[] {
-  return [...new Set(values.map((value) => Number(value)).filter((value) => Number.isFinite(value) && value > 0).map((value) => Math.trunc(value)))];
-}
-
-function isExactModelPattern(modelPattern: string): boolean {
-  const normalized = modelPattern.trim();
-  if (!normalized) return false;
-  if (normalized.toLowerCase().startsWith('re:')) return false;
-  return !/[\*\?]/.test(normalized);
-}
-
-function isGroupRouteOption(route: RouteSelectorItem): boolean {
-  return !isExactModelPattern(route.modelPattern);
-}
-
-function routeTitle(route: RouteSelectorItem): string {
-  const displayName = (route.displayName || '').trim();
-  return displayName || route.modelPattern;
-}
-
-function tagChipStyle(kind: 'normal' | 'accent' = 'normal'): React.CSSProperties {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 6,
-    padding: '2px 8px',
-    borderRadius: 999,
-    fontSize: 11,
-    border: '1px solid var(--color-border-light)',
-    color: kind === 'accent' ? 'var(--color-primary)' : 'var(--color-text-secondary)',
-    background: kind === 'accent'
-      ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
-      : 'var(--color-bg-card)',
-  };
-}
-
-function buildExcludedCredentialRefKey(ref: DownstreamExcludedCredentialRef): string {
-  return ref.kind === 'account_token'
-    ? `${ref.kind}:${ref.siteId}:${ref.accountId}:${ref.tokenId}`
-    : `${ref.kind}:${ref.siteId}:${ref.accountId}`;
-}
-
-function normalizeExcludedSiteIds(values: number[]): number[] {
-  return uniqIds(values).sort((left, right) => left - right);
-}
-
-function normalizeExcludedCredentialRefs(values: DownstreamExcludedCredentialRef[]): DownstreamExcludedCredentialRef[] {
-  const deduped = new Map<string, DownstreamExcludedCredentialRef>();
-  for (const value of values) {
-    if (!value || !Number.isFinite(value.siteId) || !Number.isFinite(value.accountId)) continue;
-    if (value.kind === 'account_token') {
-      if (!Number.isFinite(value.tokenId)) continue;
-      const normalized: DownstreamExcludedCredentialRef = {
-        kind: 'account_token',
-        siteId: Math.trunc(value.siteId),
-        accountId: Math.trunc(value.accountId),
-        tokenId: Math.trunc(value.tokenId),
-      };
-      deduped.set(buildExcludedCredentialRefKey(normalized), normalized);
-      continue;
-    }
-    const normalized: DownstreamExcludedCredentialRef = {
-      kind: 'default_api_key',
-      siteId: Math.trunc(value.siteId),
-      accountId: Math.trunc(value.accountId),
-    };
-    deduped.set(buildExcludedCredentialRefKey(normalized), normalized);
-  }
-  return Array.from(deduped.values()).sort((left, right) => buildExcludedCredentialRefKey(left).localeCompare(buildExcludedCredentialRefKey(right)));
-}
 
 export function TagInput({
   tags,
@@ -285,7 +182,7 @@ export default function DownstreamKeyEditorModal({
   }, [open]);
 
   const exactModels = useMemo(
-    () => uniqStrings(routeOptions.filter((item) => isExactModelPattern(item.modelPattern)).map((item) => item.modelPattern)).sort((a, b) => a.localeCompare(b)),
+    () => uniqStrings(routeOptions.filter((item) => isExactTokenRouteModelPattern(item.modelPattern)).map((item) => item.modelPattern)).sort((a, b) => a.localeCompare(b)),
     [routeOptions],
   );
   const groupRouteOptions = useMemo(
@@ -311,7 +208,7 @@ export default function DownstreamKeyEditorModal({
     const keyword = groupSearch.trim().toLowerCase();
     if (!keyword) return groupRouteOptions;
     return groupRouteOptions.filter((route) => {
-      const title = routeTitle(route).toLowerCase();
+      const title = resolveRouteTitle(route).toLowerCase();
       return title.includes(keyword) || route.modelPattern.toLowerCase().includes(keyword);
     });
   }, [groupRouteOptions, groupSearch]);
@@ -532,7 +429,7 @@ export default function DownstreamKeyEditorModal({
                         />
                         <div style={{ minWidth: 0 }}>
                           <div style={{ color: 'var(--color-text-primary)', fontSize: 13, fontWeight: 600 }}>
-                            {routeTitle(route)}
+                            {resolveRouteTitle(route)}
                             {!route.enabled ? <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--color-danger)' }}>已禁用</span> : null}
                           </div>
                           <code style={{ display: 'block', marginTop: 4, fontSize: 11, color: 'var(--color-text-muted)' }}>{route.modelPattern}</code>

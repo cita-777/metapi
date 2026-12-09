@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const formatUtcSqlDateTimeMock = vi.fn();
@@ -50,7 +51,7 @@ vi.mock('../../services/proxyLogStore.js', () => ({
   insertProxyLog: (...args: unknown[]) => insertProxyLogMock(...args),
 }));
 
-vi.mock('../../services/runtimeDispatch.js', () => ({
+vi.mock('../executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: vi.fn(),
 }));
 

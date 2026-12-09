@@ -1,12 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { globSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 
-const chartFiles = [
-  'src/web/components/charts/SiteDistributionChart.tsx',
-  'src/web/components/charts/SiteTrendChart.tsx',
-  'src/web/components/ModelAnalysisPanel.tsx',
-];
+const chartFiles = globSync('src/web/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}', {
+  exclude: ['**/*.test.*', '**/*.d.ts', '**/test-utils/**'],
+})
+  .map((path) => ({ path, source: readFileSync(path, 'utf8') }))
+  .filter(({ source }) => ts.preProcessFile(source, true, true).importedFiles
+    .some(({ fileName }) => fileName.startsWith('@visactor/')));
 
 describe('VChart compatibility guards', () => {
   it('loads the real VChart package through the test module pipeline', async () => {
@@ -14,8 +15,7 @@ describe('VChart compatibility guards', () => {
     expect(charts.VChart).toBeDefined();
   }, 60_000);
 
-  it.each(chartFiles)('%s should not use function formatter syntax', (filePath) => {
-    const content = readFileSync(resolve(process.cwd(), filePath), 'utf8');
-    expect(content).not.toMatch(/formatter\s*:\s*\(/);
+  it.each(chartFiles)('$path should not use function formatter syntax', ({ source }) => {
+    expect(source).not.toMatch(/formatter\s*:\s*\(/);
   });
 });

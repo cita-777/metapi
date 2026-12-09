@@ -111,20 +111,6 @@ export function toLocalDayStartUtcFromStoredUtc(raw: StoredUtcDateTimeInput): st
   return formatUtcSqlDateTime(localMidnight(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
 }
 
-export function getLocalDayKeyRangeUtc(dayKey: string): {
-  startUtc: string;
-  endUtc: string;
-} | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dayKey || '').trim());
-  if (!match) return null;
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  if (![year, monthIndex, day].every(Number.isInteger)) return null;
-
-  return localDayRange(year, monthIndex, day);
-}
-
 export function getLocalDayRangeUtc(now = new Date()): {
   localDay: string;
   startUtc: string;
@@ -154,16 +140,4 @@ export function getLocalHourRangeStartUtc(hours: number, now = new Date()): stri
   const localAnchor = getLocalHourAnchor(now);
   const start = new Date(localAnchor.getTime() - (normalizedHours - 1) * HOUR_MS);
   return formatUtcSqlDateTime(start);
-}
-
-export function getUtcHourRangeFromStoredStart(hourStartUtc: string): {
-  startUtc: string;
-  endUtc: string;
-} | null {
-  const parsed = parseStoredUtcDateTime(hourStartUtc);
-  if (!parsed) return null;
-  return {
-    startUtc: formatUtcSqlDateTime(parsed),
-    endUtc: formatUtcSqlDateTime(new Date(parsed.getTime() + HOUR_MS)),
-  };
 }

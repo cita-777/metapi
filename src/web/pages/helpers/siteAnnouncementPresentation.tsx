@@ -1,3 +1,4 @@
+import { escapeHtml } from '../../valueHelpers.js';
 import { marked } from 'marked';
 import { formatDateTimeLocal } from './checkinLogTime.js';
 
@@ -37,17 +38,8 @@ const ALLOWED_TAGS = new Set([
   'ul',
 ]);
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function normalizeLineEndings(value: string): string {
-  return String(value || '').replace(/\r\n?/g, '\n');
+  return value.replace(/\r\n?/g, '\n');
 }
 
 function isLikelyHtml(content: string): boolean {
@@ -60,7 +52,7 @@ function isLikelyMarkdown(content: string): boolean {
 }
 
 function sanitizeUrl(raw: string | null | undefined, allowDataImage = false): string | null {
-  const value = String(raw || '').trim();
+  const value = raw?.trim() || '';
   if (!value) return null;
   if (value.startsWith('#') || value.startsWith('/')) return value;
   if (allowDataImage && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value)) return value;
@@ -117,8 +109,8 @@ function isMarkdownListLine(line: string, ordered: boolean): boolean {
 function consumeMarkdownList(lines: string[], startIndex: number, ordered: boolean) {
   const items: string[] = [];
   let index = startIndex;
-  while (index < lines.length && isMarkdownListLine(lines[index] || '', ordered)) {
-    const line = lines[index] || '';
+  while (index < lines.length && isMarkdownListLine(lines[index], ordered)) {
+    const line = lines[index];
     const item = ordered
       ? line.replace(/^\s*\d+\.\s+/, '')
       : line.replace(/^\s*[-*+]\s+/, '');
@@ -135,8 +127,8 @@ function consumeMarkdownList(lines: string[], startIndex: number, ordered: boole
 function consumeMarkdownQuote(lines: string[], startIndex: number) {
   const parts: string[] = [];
   let index = startIndex;
-  while (index < lines.length && /^\s*>\s?/.test(lines[index] || '')) {
-    parts.push((lines[index] || '').replace(/^\s*>\s?/, ''));
+  while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+    parts.push(lines[index].replace(/^\s*>\s?/, ''));
     index += 1;
   }
   return {
@@ -146,13 +138,13 @@ function consumeMarkdownQuote(lines: string[], startIndex: number) {
 }
 
 function consumeMarkdownFence(lines: string[], startIndex: number) {
-  const firstLine = String(lines[startIndex] || '');
+  const firstLine = lines[startIndex];
   const marker = firstLine.startsWith('~~~') ? '~~~' : '```';
   const language = firstLine.slice(marker.length).trim().toLowerCase();
   const codeLines: string[] = [];
   let index = startIndex + 1;
-  while (index < lines.length && !String(lines[index] || '').startsWith(marker)) {
-    codeLines.push(String(lines[index] || ''));
+  while (index < lines.length && !lines[index].startsWith(marker)) {
+    codeLines.push(lines[index]);
     index += 1;
   }
   if (index < lines.length) index += 1;
@@ -167,7 +159,7 @@ function consumeMarkdownParagraph(lines: string[], startIndex: number) {
   const parts: string[] = [];
   let index = startIndex;
   while (index < lines.length) {
-    const line = String(lines[index] || '');
+    const line = lines[index];
     const trimmed = line.trim();
     if (!trimmed) break;
     if (/^#{1,6}\s+/.test(trimmed)) break;
@@ -192,7 +184,7 @@ function renderMarkdown(content: string): string {
   let index = 0;
 
   while (index < lines.length) {
-    const rawLine = String(lines[index] || '');
+    const rawLine = lines[index];
     const line = rawLine.trim();
     if (!line) {
       index += 1;
@@ -290,13 +282,13 @@ function sanitizeNode(node: Node): string {
     const title = element.getAttribute('title');
     if (title) attrs.push(` title="${escapeHtml(title)}"`);
   } else if (tag === 'code') {
-    const className = String(element.getAttribute('class') || '').trim();
+    const className = element.getAttribute('class')?.trim() || '';
     if (/^language-[a-z0-9_-]+$/i.test(className)) {
       attrs.push(` class="${escapeHtml(className)}"`);
     }
   } else if (tag === 'td' || tag === 'th') {
-    const colspan = Number.parseInt(String(element.getAttribute('colspan') || ''), 10);
-    const rowspan = Number.parseInt(String(element.getAttribute('rowspan') || ''), 10);
+    const colspan = Number.parseInt(element.getAttribute('colspan') || '', 10);
+    const rowspan = Number.parseInt(element.getAttribute('rowspan') || '', 10);
     if (Number.isFinite(colspan) && colspan > 1) attrs.push(` colspan="${colspan}"`);
     if (Number.isFinite(rowspan) && rowspan > 1) attrs.push(` rowspan="${rowspan}"`);
   }
@@ -324,7 +316,7 @@ function renderPlainText(content: string): string {
     .filter(Boolean);
 
   if (paragraphs.length === 0) {
-    return `<p>${escapeHtml(String(content || '').trim())}</p>`;
+    return `<p>${escapeHtml(content.trim())}</p>`;
   }
 
   return paragraphs
@@ -344,10 +336,10 @@ export function resolveSiteAnnouncementTimeZone(
   clientTimeZone?: string | null,
   serverTimeZone?: string | null,
 ): string | undefined {
-  const client = String(clientTimeZone || '').trim();
+  const client = clientTimeZone?.trim();
   if (client) return client;
 
-  const server = String(serverTimeZone || '').trim();
+  const server = serverTimeZone?.trim();
   return server || undefined;
 }
 
@@ -359,7 +351,7 @@ export function formatSiteAnnouncementSeenAt(
 }
 
 export function renderSiteAnnouncementHtml(content: string): string {
-  const raw = String(content || '').trim();
+  const raw = content.trim();
   if (!raw) return '<p>-</p>';
 
   if (isLikelyHtml(raw)) {

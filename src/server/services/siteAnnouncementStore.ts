@@ -1,3 +1,4 @@
+import { isNonNullObject } from '../shared/values.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 
@@ -41,15 +42,6 @@ type ToastFallbackLogger = Pick<Console, 'warn'>;
 
 const POSTGRES_TOAST_CORRUPTION_PATTERN = /missing chunk number \d+ for toast value \d+ in pg_toast_\d+/i;
 
-function readErrorProperty(value: unknown, property: string): unknown {
-  if (!value || typeof value !== 'object') return undefined;
-  try {
-    return (value as Record<string, unknown>)[property];
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Drizzle wraps the native PostgreSQL error, so inspect a small, cycle-safe
  * cause chain.  The exact PostgreSQL TOAST diagnostic is required; a generic
@@ -67,20 +59,18 @@ export function isPostgresToastCorruptionError(error: unknown): boolean {
       messages.push(current);
       continue;
     }
-    if (!current || typeof current !== 'object') continue;
+    if (!isNonNullObject(current)) continue;
 
     if (seen.has(current)) continue;
     seen.add(current);
 
-    const message = readErrorProperty(current, 'message');
+    const { message, detail, code } = current;
     if (typeof message === 'string') messages.push(message);
-    const detail = readErrorProperty(current, 'detail');
     if (typeof detail === 'string') messages.push(detail);
-    const code = readErrorProperty(current, 'code');
     if (typeof code === 'string' && code.trim()) codes.push(code.trim().toUpperCase());
 
     for (const property of ['cause', 'originalError', 'error']) {
-      const nested = readErrorProperty(current, property);
+      const nested = current[property];
       if (nested && nested !== current) queue.push(nested);
     }
   }
@@ -140,10 +130,10 @@ export async function loadRowsWithPostgresToastFallback<T extends { id: number }
 
 function buildFilters(filters: SiteAnnouncementListFilters): any[] {
   const conditions: any[] = [];
-  if (Number.isFinite(filters.siteId) && (filters.siteId || 0) > 0) {
-    conditions.push(eq(schema.siteAnnouncements.siteId, filters.siteId as number));
+  if (filters.siteId !== undefined && Number.isFinite(filters.siteId) && filters.siteId > 0) {
+    conditions.push(eq(schema.siteAnnouncements.siteId, filters.siteId));
   }
-  const platform = String(filters.platform || '').trim();
+  const platform = filters.platform?.trim();
   if (platform) {
     conditions.push(eq(schema.siteAnnouncements.platform, platform));
   }
@@ -166,7 +156,7 @@ async function loadAnnouncementIds(filters: SiteAnnouncementListFilters): Promis
     : base.orderBy(desc(schema.siteAnnouncements.firstSeenAt));
   const rows = await query.all();
   return rows
-    .map((row) => Number(row.id))
+    .map((row) => row.id)
     .filter((id) => Number.isFinite(id) && id > 0);
 }
 

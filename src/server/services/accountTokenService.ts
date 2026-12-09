@@ -1,7 +1,7 @@
 ﻿import { and, eq, ne } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
-import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
+import { isApiKeyConnection } from './accountExtraConfig.js';
 
 type UpstreamApiToken = {
   name?: string | null;
@@ -19,12 +19,8 @@ export type AccountTokenValueStatus =
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
 
 export function normalizeTokenForDisplay(token?: string | null, platform?: string | null): string {
-  if (!token) return '';
-  const value = token.trim();
+  const value = token?.trim();
   if (!value) return '';
-  if (platform !== undefined) {
-    // Keep the parameter for route-level compatibility; display rule is now global.
-  }
   if (!value.toLowerCase().startsWith('sk-')) {
     return `sk-${value}`;
   }
@@ -34,14 +30,10 @@ export function normalizeTokenForDisplay(token?: string | null, platform?: strin
 export function maskToken(token?: string | null, platform?: string | null): string {
   const value = normalizeTokenForDisplay(token, platform);
   if (!value) return '';
-  if (value.toLowerCase().startsWith('sk-')) {
-    if (value.length <= 7) return 'sk-***';
-    const visibleMiddle = value.slice(3, Math.min(6, value.length));
-    if (value.length <= 12) return `sk-${visibleMiddle}***${value.slice(-2)}`;
-    return `sk-${visibleMiddle}***${value.slice(-4)}`;
-  }
-  if (value.length <= 10) return `${value.slice(0, 2)}***${value.slice(-2)}`;
-  return `${value.slice(0, 4)}***${value.slice(-4)}`;
+  if (value.length <= 7) return 'sk-***';
+  const visibleMiddle = value.slice(3, 6);
+  if (value.length <= 12) return `sk-${visibleMiddle}***${value.slice(-2)}`;
+  return `sk-${visibleMiddle}***${value.slice(-4)}`;
 }
 
 function normalizeTokenName(name: string | null | undefined, fallbackIndex = 1): string {
@@ -73,27 +65,16 @@ function matchesMaskedTokenValue(
   const normalizedMasked = normalizeMaskedTokenForCompare(maskedToken);
   if (!normalizedFull || !normalizedMasked) return false;
 
-  if (!isMaskedTokenValue(normalizedMasked)) {
-    return normalizedFull === normalizedMasked;
-  }
-
-  const firstMaskIndex = normalizedMasked.search(/[\*]/);
-  const lastMaskIndex = Math.max(
-    normalizedMasked.lastIndexOf('*'),
-    normalizedMasked.lastIndexOf('•'),
-  );
-  if (firstMaskIndex < 0 || lastMaskIndex < firstMaskIndex) {
-    return normalizedFull === normalizedMasked;
-  }
+  const firstMaskIndex = normalizedMasked.indexOf('*');
+  if (firstMaskIndex < 0) return normalizedFull === normalizedMasked;
+  const lastMaskIndex = normalizedMasked.lastIndexOf('*');
 
   const prefix = normalizedMasked.slice(0, firstMaskIndex);
   const suffix = normalizedMasked.slice(lastMaskIndex + 1);
   const visiblePrefix = prefix.replace(/^sk-/i, '');
   if (!visiblePrefix && !suffix) return false;
   if (normalizedFull.length < prefix.length + suffix.length) return false;
-  if (prefix && !normalizedFull.startsWith(prefix)) return false;
-  if (suffix && !normalizedFull.endsWith(suffix)) return false;
-  return true;
+  return normalizedFull.startsWith(prefix) && normalizedFull.endsWith(suffix);
 }
 
 function normalizeTokenValueStatus(value: string | null | undefined): AccountTokenValueStatus {
@@ -163,12 +144,6 @@ async function updateAccountApiToken(accountId: number, tokenValue: string | nul
     .set({ apiToken: tokenValue || null, updatedAt: new Date().toISOString() })
     .where(eq(schema.accounts.id, accountId))
     .run();
-}
-
-function isApiKeyConnection(account: typeof schema.accounts.$inferSelect): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
-  return normalizeTokenValue(account.accessToken) === null;
 }
 
 export async function getPreferredAccountToken(accountId: number) {

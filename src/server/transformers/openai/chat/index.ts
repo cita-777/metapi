@@ -103,6 +103,5 @@ export const openAiChatTransformer = {
   },
 };
 
-export type OpenAiChatTransformer = typeof openAiChatTransformer;
 export type OpenAiChatParsedRequest = OpenAiChatParsedRequestModel;
 export type OpenAiChatRequestEnvelope = OpenAiChatRequestEnvelopeModel;

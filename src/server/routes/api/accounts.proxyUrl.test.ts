@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   login: vi.fn(), verifyToken: vi.fn(), getModels: vi.fn(), getApiTokens: vi.fn(), getApiToken: vi.fn(),
@@ -26,21 +24,16 @@ describe('account creation proxy configuration', () => {
   let app: FastifyInstance;
   let database: typeof import('../../db/index.js');
   let proxy: typeof import('../../services/siteProxy.js');
-  let dataDir: string;
   let siteId: number;
   let requestId = 0;
   const proxyUrl = 'http://127.0.0.1:17991';
   const siteProxy = { proxyUrl: 'http://127.0.0.1:17992' };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-account-proxy-'));
-    vi.stubEnv('DATA_DIR', dataDir); vi.stubEnv('DB_TYPE', 'sqlite'); vi.stubEnv('DB_URL', '');
-    await import('../../db/migrate.js');
-    database = await import('../../db/index.js');
+    database = await migrateTestDb();
     proxy = await import('../../services/siteProxy.js');
     const { accountsRoutes } = await import('./accounts.js');
-    app = Fastify();
-    await app.register(accountsRoutes);
+    app = await createRouteApp(accountsRoutes);
   });
 
   beforeEach(async () => {
@@ -54,11 +47,6 @@ describe('account creation proxy configuration', () => {
     mocks.background.mockReturnValue({ task: { id: 'proxy-init-task' } });
     mocks.converge.mockResolvedValue({ refreshedBalance: true, refreshedModels: true, rebuiltRoutes: true });
     mocks.getApiTokens.mockResolvedValue([]); mocks.getApiToken.mockResolvedValue(null);
-  });
-
-  afterAll(async () => {
-    await app?.close(); await database?.closeDbConnections();
-    vi.unstubAllEnvs(); rmSync(dataDir, { recursive: true, force: true });
   });
 
   function request(url: string, payload: Record<string, unknown>) {

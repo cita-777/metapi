@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearSnapshotCache,
   readSnapshotCache,
@@ -6,21 +6,7 @@ import {
 } from "./snapshotCacheService.js";
 
 describe("snapshotCacheService", () => {
-  let previousVitestEnv: string | undefined;
-
-  beforeEach(() => {
-    previousVitestEnv = process.env.VITEST;
-    delete process.env.VITEST;
-    clearSnapshotCache();
-  });
-
-  afterEach(() => {
-    if (previousVitestEnv === undefined) {
-      delete process.env.VITEST;
-    } else {
-      process.env.VITEST = previousVitestEnv;
-    }
-  });
+  beforeEach(() => clearSnapshotCache());
 
   it("degrades persistence read and write failures without breaking the read path", async () => {
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});

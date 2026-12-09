@@ -1,8 +1,8 @@
+import { createTempDir } from '../test-fixtures/tempDir.js';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -78,7 +78,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('accepts an already-synced sqlite schema with an empty drizzle journal', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-'));
+    const dataDir = createTempDir('metapi-migrate-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -110,7 +110,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers from duplicate-column errors for single-statement migrations', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-'));
+    const dataDir = createTempDir('metapi-migrate-recover-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -125,7 +125,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -168,7 +168,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers when duplicate-column message appears only in error cause', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-cause-'));
+    const dataDir = createTempDir('metapi-migrate-recover-cause-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -183,7 +183,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-cause-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-cause-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -229,7 +229,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('updates only the latest matching migration record when reconciling stale timestamps', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-rowid-reconcile-'));
+    const dataDir = createTempDir('metapi-migrate-rowid-reconcile-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -266,7 +266,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers duplicate-column errors when the failed SQL contains quoted literals', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-quoted-'));
+    const dataDir = createTempDir('metapi-migrate-recover-quoted-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -281,7 +281,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-quoted-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-quoted-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -324,7 +324,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers duplicate-column errors inside multi-statement migrations by replaying the full migration', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-multi-'));
+    const dataDir = createTempDir('metapi-migrate-recover-multi-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -339,7 +339,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-multi-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-multi-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -389,7 +389,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('replays missing migrations before marking a duplicate-column migration as applied', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-partial-journal-'));
+    const dataDir = createTempDir('metapi-migrate-partial-journal-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -446,7 +446,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers sequential duplicate-column migrations when a legacy sqlite schema predates the drizzle journal', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-legacy-schema-'));
+    const dataDir = createTempDir('metapi-migrate-legacy-schema-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -487,7 +487,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('reconciles stale migration timestamps when the latest migration hash already exists', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-stale-timestamp-'));
+    const dataDir = createTempDir('metapi-migrate-stale-timestamp-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -527,7 +527,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('deduplicates legacy duplicate sites before applying the oauth site unique index', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-duplicate-sites-'));
+    const dataDir = createTempDir('metapi-migrate-duplicate-sites-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -607,7 +607,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('fails fast when duplicate-column recovery exceeds the retry budget', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-retry-budget-'));
+    const dataDir = createTempDir('metapi-migrate-retry-budget-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 

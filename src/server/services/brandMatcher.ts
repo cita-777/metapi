@@ -9,7 +9,7 @@ const CANONICAL_BRAND_BY_KEY = new Map(
 const KNOWN_BRAND_LIST = Array.from(KNOWN_BRANDS);
 
 function normalizeBrandKey(value: string): string {
-  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 export function getAllBrandNames(): string[] {

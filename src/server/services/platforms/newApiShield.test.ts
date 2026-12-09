@@ -1,5 +1,10 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../siteProxy.js', () => ({
+  withSiteProxyRequestInit: (_url: string, init: RequestInit) => init,
+}));
 
 const vmCalls: string[] = [];
 vi.mock('node:vm', async (importOriginal) => {
@@ -25,6 +30,7 @@ const CHALLENGE_ACW = '699dbedad126579b6bc0ebb91eaae8d7af3548b5';
 const MARKER = '__metapiShieldTestMarker';
 
 afterEach(() => {
+  fetchMock.mockReset();
   vmCalls.length = 0;
   delete (globalThis as Record<string, unknown>)[MARKER];
 });
@@ -32,12 +38,10 @@ afterEach(() => {
 describe('new-api shield challenge solver', () => {
   it('solves the challenge by parsing data only, without node:vm', () => {
     expect(solveNewApiAcwScV2(CHALLENGE_HTML)).toBe(CHALLENGE_ACW);
-    const adapter = new NewApiAdapter() as unknown as { solveAcwScV2(html: string): string | null };
-    expect(adapter.solveAcwScV2(CHALLENGE_HTML)).toBe(CHALLENGE_ACW);
     expect(vmCalls).toEqual([]);
   });
 
-  it('does not run upstream-supplied script from the challenge page', () => {
+  it('does not run upstream-supplied script from the challenge page', async () => {
     // Replace the page's helper functions with script that would leave a marker if executed.
     const marker = `globalThis.${MARKER}=true;`;
     const tampered = CHALLENGE_HTML
@@ -46,8 +50,13 @@ describe('new-api shield challenge solver', () => {
     expect(tampered).not.toBe(CHALLENGE_HTML);
 
     solveNewApiAcwScV2(tampered);
-    const adapter = new NewApiAdapter() as unknown as { solveAcwScV2(html: string): string | null };
-    adapter.solveAcwScV2(tampered);
+    fetchMock.mockResolvedValueOnce(new Response(tampered, {
+      headers: { 'content-type': 'text/html', 'set-cookie': 'cdn_sec_tc=fixture' },
+    }));
+    await expect(new NewApiAdapter().login('https://fixture.example', 'user', 'pass')).resolves.toEqual({
+      success: false, message: 'shield challenge blocked login',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     expect((globalThis as Record<string, unknown>)[MARKER]).toBeUndefined();
     expect(vmCalls).toEqual([]);

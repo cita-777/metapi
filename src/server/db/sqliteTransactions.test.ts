@@ -1,27 +1,18 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { dataDir as directory, openTestDb } from '../test-fixtures/tempDb.js';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let database: typeof import('./index.js');
-let directory: string;
 const barrier = () => Promise.withResolvers<void>();
 
 beforeAll(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'metapi-sqlite-transactions-'));
-  vi.stubEnv('DB_TYPE', 'sqlite');
   vi.stubEnv('DB_URL', join(directory, 'transactions.db'));
-  vi.stubEnv('DATA_DIR', directory);
-  database = await import('./index.js');
+  database = await openTestDb();
   await database.db.run(sql`CREATE TABLE transaction_probe (value TEXT NOT NULL)`);
 });
 beforeEach(async () => { await database.db.run(sql`DELETE FROM transaction_probe`); });
-afterAll(async () => {
-  await database?.closeDbConnections();
-  vi.unstubAllEnvs();
-  if (directory) rmSync(directory, { recursive: true, force: true });
-});
+afterAll(() => vi.unstubAllEnvs());
 
 async function values() {
   return await database.db.all(sql`SELECT value FROM transaction_probe ORDER BY rowid`);

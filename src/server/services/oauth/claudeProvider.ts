@@ -1,6 +1,8 @@
+import { asNonEmptyString } from '../../shared/values.js';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
+import { parseTokenExpiresAt } from './providerPayload.js';
 import { createPkceChallenge } from './sessionStore.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
@@ -36,44 +38,25 @@ type ClaudeTokenResponse = {
   };
 };
 
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function parseExpiresAt(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Date.now() + Math.trunc(value) * 1000;
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Date.now() + parsed * 1000;
-    }
-  }
-  return undefined;
-}
-
 function parseClaudeTokenPayload(payload: unknown) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('claude token exchange returned invalid payload');
   }
   const body = payload as ClaudeTokenResponse;
-  const accessToken = asTrimmedString(body.access_token);
+  const accessToken = asNonEmptyString(body.access_token);
   if (!accessToken) {
     throw new Error('claude token exchange response missing access token');
   }
   return {
     accessToken,
-    refreshToken: asTrimmedString(body.refresh_token),
-    tokenExpiresAt: parseExpiresAt(body.expires_in),
-    email: asTrimmedString(body.account?.email_address),
-    accountId: asTrimmedString(body.account?.uuid),
-    accountKey: asTrimmedString(body.account?.uuid) || asTrimmedString(body.account?.email_address),
+    refreshToken: asNonEmptyString(body.refresh_token),
+    tokenExpiresAt: parseTokenExpiresAt(body.expires_in),
+    email: asNonEmptyString(body.account?.email_address),
+    accountId: asNonEmptyString(body.account?.uuid),
+    accountKey: asNonEmptyString(body.account?.uuid) || asNonEmptyString(body.account?.email_address),
     providerData: {
-      organizationId: asTrimmedString(body.organization?.uuid),
-      organizationName: asTrimmedString(body.organization?.name),
+      organizationId: asNonEmptyString(body.organization?.uuid),
+      organizationName: asNonEmptyString(body.organization?.name),
     },
   };
 }

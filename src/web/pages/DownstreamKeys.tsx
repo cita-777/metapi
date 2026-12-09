@@ -1,3 +1,21 @@
+import { toggleSelectAllVisible } from './helpers/rowSelection.js';
+import { useRowLoading } from '../components/useRowLoading.js';
+import { formatDateTimeInputValue } from '../dateTime.js';
+import { copyToClipboard } from '../browser.js';
+import { resolveRouteTitle as routeTitle } from './token-routes/utils.js';
+import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import {
+  parseTagText,
+  normalizeTags,
+  uniqStrings,
+  uniqIds,
+  isGroupRouteOption,
+  tagChipStyle,
+  normalizeExcludedSiteIds,
+  normalizeExcludedCredentialRefs,
+  type DownstreamExcludedCredentialRef,
+  type RouteSelectorItem,
+} from './downstream-keys/keyOptions.js';
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import CenteredModal from '../components/CenteredModal.js';
@@ -8,11 +26,9 @@ import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js'
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { useIsMobile } from '../components/useIsMobile.js';
-import { tr } from '../i18n.js';
 import DownstreamKeyEditorModal, {
   TagInput,
   type DownstreamCredentialOption,
-  type DownstreamExcludedCredentialRef,
   type DownstreamKeyEditorForm,
   type DownstreamSiteOption,
 } from './downstream-keys/DownstreamKeyEditorModal.js';
@@ -56,13 +72,6 @@ type ManagedItem = SummaryItem & {
   key?: string;
 };
 
-type RouteSelectorItem = {
-  id: number;
-  modelPattern: string;
-  displayName?: string | null;
-  enabled: boolean;
-};
-
 type DeleteConfirmState =
   | null
   | { mode: 'single'; item: ManagedItem }
@@ -81,95 +90,14 @@ function toDateTimeLocal(isoString: string | null | undefined): string {
   if (!isoString) return '';
   const ts = Date.parse(isoString);
   if (!Number.isFinite(ts)) return '';
-  const date = new Date(ts);
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, '0');
-  const dd = String(date.getDate()).padStart(2, '0');
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mi = String(date.getMinutes()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
-}
-
-function isExactModelPattern(modelPattern: string): boolean {
-  const normalized = modelPattern.trim();
-  if (!normalized) return false;
-  if (normalized.toLowerCase().startsWith('re:')) return false;
-  return !/[\*\?]/.test(normalized);
-}
-
-function routeTitle(route: RouteSelectorItem): string {
-  const displayName = (route.displayName || '').trim();
-  return displayName || route.modelPattern;
-}
-
-function isGroupRouteOption(route: RouteSelectorItem): boolean {
-  return !isExactModelPattern(route.modelPattern);
-}
-
-function uniqStrings(values: string[]): string[] {
-  return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))];
-}
-
-function normalizeTags(values: string[]): string[] {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of values) {
-    const value = String(raw || '').trim();
-    if (!value) continue;
-    const normalized = value.slice(0, 32);
-    const dedupeKey = normalized.toLowerCase();
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-    result.push(normalized);
-    if (result.length >= 20) break;
-  }
-  return result;
-}
-
-function uniqIds(values: number[]): number[] {
-  return [...new Set(values.map((value) => Number(value)).filter((value) => Number.isFinite(value) && value > 0).map((value) => Math.trunc(value)))];
-}
-
-function buildExcludedCredentialRefKey(ref: DownstreamExcludedCredentialRef): string {
-  return ref.kind === 'account_token'
-    ? `${ref.kind}:${ref.siteId}:${ref.accountId}:${ref.tokenId}`
-    : `${ref.kind}:${ref.siteId}:${ref.accountId}`;
-}
-
-function normalizeExcludedSiteIds(values: number[]): number[] {
-  return uniqIds(values).sort((left, right) => left - right);
-}
-
-function normalizeExcludedCredentialRefs(values: DownstreamExcludedCredentialRef[]): DownstreamExcludedCredentialRef[] {
-  const deduped = new Map<string, DownstreamExcludedCredentialRef>();
-  for (const value of values) {
-    if (!value || !Number.isFinite(value.siteId) || !Number.isFinite(value.accountId)) continue;
-    if (value.kind === 'account_token') {
-      if (!Number.isFinite(value.tokenId)) continue;
-      const normalized: DownstreamExcludedCredentialRef = {
-        kind: 'account_token',
-        siteId: Math.trunc(value.siteId),
-        accountId: Math.trunc(value.accountId),
-        tokenId: Math.trunc(value.tokenId),
-      };
-      deduped.set(buildExcludedCredentialRefKey(normalized), normalized);
-      continue;
-    }
-    const normalized: DownstreamExcludedCredentialRef = {
-      kind: 'default_api_key',
-      siteId: Math.trunc(value.siteId),
-      accountId: Math.trunc(value.accountId),
-    };
-    deduped.set(buildExcludedCredentialRefKey(normalized), normalized);
-  }
-  return Array.from(deduped.values()).sort((left, right) => buildExcludedCredentialRefKey(left).localeCompare(buildExcludedCredentialRefKey(right)));
+  return formatDateTimeInputValue(new Date(ts));
 }
 
 function buildDefaultRouteSelections(routeOptions: RouteSelectorItem[]): { selectedModels: string[]; selectedGroupRouteIds: number[] } {
   return {
     selectedModels: uniqStrings(
       routeOptions
-        .filter((item) => isExactModelPattern(item.modelPattern))
+        .filter((item) => isExactTokenRouteModelPattern(item.modelPattern))
         .map((item) => item.modelPattern),
     ).sort((a, b) => a.localeCompare(b)),
     selectedGroupRouteIds: uniqIds(
@@ -178,10 +106,6 @@ function buildDefaultRouteSelections(routeOptions: RouteSelectorItem[]): { selec
         .map((item) => item.id),
     ),
   };
-}
-
-function parseTagText(value: string): string[] {
-  return normalizeTags(value.split(/[\r\n,，]+/g));
 }
 
 function parseInlineRegex(value: string): RegExp | null {
@@ -216,46 +140,13 @@ function splitSearchInput(value: string): { textSearch: string; inlineTags: stri
   if (!raw) return { textSearch: '', inlineTags: [] };
   if (parseInlineRegex(raw)) return { textSearch: raw, inlineTags: [] };
 
-  const parts = raw.split(/[\r\n,，]+/g).map((item) => item.trim()).filter(Boolean);
+  const parts = parseTagText(raw).map((item) => item.trim()).filter(Boolean);
   if (parts.length <= 1) return { textSearch: raw, inlineTags: [] };
 
   return {
     textSearch: '',
     inlineTags: normalizeTags(parts),
   };
-}
-
-function tagChipStyle(kind: 'normal' | 'accent' = 'normal'): React.CSSProperties {
-  return {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 6,
-    padding: '2px 8px',
-    borderRadius: 999,
-    fontSize: 11,
-    border: '1px solid var(--color-border-light)',
-    color: kind === 'accent' ? 'var(--color-primary)' : 'var(--color-text-secondary)',
-    background: kind === 'accent'
-      ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
-      : 'var(--color-bg-card)',
-  };
-}
-
-async function copyToClipboard(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  textarea.style.left = '-9999px';
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  document.execCommand('copy');
-  document.body.removeChild(textarea);
 }
 
 function DownstreamKeyCopyIconButton({ fullKey }: { fullKey: string | undefined }) {
@@ -341,7 +232,7 @@ function buildEditorForm(
     key: item?.key || '',
     description: item?.description || '',
     groupName: item?.groupName || '',
-    tags: normalizeTags(Array.isArray(item?.tags) ? item!.tags : []),
+    tags: normalizeTags(item?.tags ?? []),
     maxCost: item?.maxCost === null || item?.maxCost === undefined ? '' : String(item.maxCost),
     maxRequests: item?.maxRequests === null || item?.maxRequests === undefined ? '' : String(item.maxRequests),
     expiresAt: toDateTimeLocal(item?.expiresAt),
@@ -349,26 +240,9 @@ function buildEditorForm(
     selectedModels: uniqStrings(selectedModels),
     selectedGroupRouteIds: uniqIds(selectedGroupRouteIds),
     siteWeightMultipliersText: JSON.stringify(item?.siteWeightMultipliers || {}, null, 2),
-    excludedSiteIds: normalizeExcludedSiteIds(Array.isArray(item?.excludedSiteIds) ? item.excludedSiteIds : []),
-    excludedCredentialRefs: normalizeExcludedCredentialRefs(Array.isArray(item?.excludedCredentialRefs) ? item.excludedCredentialRefs : []),
+    excludedSiteIds: normalizeExcludedSiteIds(item?.excludedSiteIds ?? []),
+    excludedCredentialRefs: normalizeExcludedCredentialRefs(item?.excludedCredentialRefs ?? []),
   };
-}
-
-function summarizeModelLimit(models: string[]): string {
-  if (!Array.isArray(models) || models.length === 0) return '未授权模型';
-  if (models.length === 1) return models[0];
-  return `${models[0]} +${models.length - 1}`;
-}
-
-function summarizeRouteLimit(routeIds: number[], routeMap: Map<number, RouteSelectorItem>): string {
-  if (!Array.isArray(routeIds) || routeIds.length === 0) return '未授权群组';
-  const names = routeIds
-    .map((id) => routeMap.get(id))
-    .filter(Boolean)
-    .map((item) => routeTitle(item!));
-  if (names.length === 0) return `${routeIds.length} 个群组`;
-  if (names.length === 1) return names[0];
-  return `${names[0]} +${names.length - 1}`;
 }
 
 function summarizeSiteWeightMultipliers(weights: Record<number, number> | undefined): string {
@@ -379,23 +253,23 @@ function summarizeSiteWeightMultipliers(weights: Record<number, number> | undefi
 }
 
 function summarizeTags(tags: string[]): string {
-  if (!Array.isArray(tags) || tags.length === 0) return '无标签';
+  if (tags.length === 0) return '无标签';
   if (tags.length === 1) return tags[0];
   return `${tags[0]} +${tags.length - 1}`;
 }
 
 function summarizeModelSelection(models: string[]): string {
-  if (!Array.isArray(models) || models.length === 0) return '全部模型';
+  if (models.length === 0) return '全部模型';
   if (models.length === 1) return models[0];
   return `${models[0]} +${models.length - 1}`;
 }
 
 function summarizeRouteSelection(routeIds: number[], routeMap: Map<number, RouteSelectorItem>): string {
-  if (!Array.isArray(routeIds) || routeIds.length === 0) return '全部群组';
+  if (routeIds.length === 0) return '全部群组';
   const names = routeIds
     .map((id) => routeMap.get(id))
-    .filter(Boolean)
-    .map((item) => routeTitle(item!));
+    .filter((item) => item !== undefined)
+    .map(routeTitle);
   if (names.length === 0) return `${routeIds.length} 个群组`;
   if (names.length === 1) return names[0];
   return `${names[0]} +${names.length - 1}`;
@@ -484,7 +358,7 @@ export default function DownstreamKeys() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [batchActionLoading, setBatchActionLoading] = useState(false);
-  const [rowLoading, setRowLoading] = useState<Record<string, boolean>>({});
+  const { rowLoading, withRowLoading } = useRowLoading();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editorForm, setEditorForm] = useState<DownstreamKeyEditorForm>(() => buildEditorForm());
@@ -540,9 +414,7 @@ export default function DownstreamKeys() {
         api.getAccountTokens(),
       ]);
 
-      const accountRows = Array.isArray(accountsSnapshotRes?.accounts)
-        ? accountsSnapshotRes.accounts
-        : [];
+      const accountRows = accountsSnapshotRes.accounts;
       const tokenRows = Array.isArray(tokensRes) ? tokensRes : [];
 
       const siteMap = new Map<number, { siteId: number; siteName: string; accountIds: Set<number> }>();
@@ -656,7 +528,7 @@ export default function DownstreamKeys() {
   );
 
   const tagSuggestions = useMemo(
-    () => uniqStrings(managedItems.flatMap((item) => item.tags || [])).sort((a, b) => a.localeCompare(b)),
+    () => uniqStrings(managedItems.flatMap((item) => item.tags)).sort((a, b) => a.localeCompare(b)),
     [managedItems],
   );
 
@@ -682,7 +554,7 @@ export default function DownstreamKeys() {
     if (groupFilter === '__ungrouped__' && item.groupName) return false;
     if (groupFilter !== '__all__' && groupFilter !== '__ungrouped__' && item.groupName !== groupFilter) return false;
     if (activeTagFilters.length > 0) {
-      const itemTags = new Set((item.tags || []).map((tag) => tag.toLowerCase()));
+      const itemTags = new Set(item.tags.map((tag) => tag.toLowerCase()));
       const matches = tagMatchMode === 'all'
         ? activeTagFilters.every((tag) => itemTags.has(tag.toLowerCase()))
         : activeTagFilters.some((tag) => itemTags.has(tag.toLowerCase()));
@@ -694,9 +566,9 @@ export default function DownstreamKeys() {
       item.description || '',
       item.keyMasked,
       item.groupName || '',
-      ...(item.tags || []),
-      ...(item.supportedModels || []),
-      ...((item.allowedRouteIds || []).map((id) => routeTitle(routeMap.get(id) || { id, modelPattern: String(id), enabled: true } as RouteSelectorItem))),
+      ...item.tags,
+      ...item.supportedModels,
+      ...item.allowedRouteIds.map((id) => routeTitle(routeMap.get(id) || { modelPattern: String(id) })),
     ].join(' ');
     return searchMatcher(haystack);
   }).sort((a, b) => {
@@ -733,9 +605,9 @@ export default function DownstreamKeys() {
   ], []);
 
   const totals = useMemo(() => visibleItems.reduce((acc, item) => {
-    acc.tokens += Number(item.rangeUsage?.totalTokens || 0);
-    acc.requests += Number(item.rangeUsage?.totalRequests || 0);
-    acc.cost += Number(item.rangeUsage?.totalCost || 0);
+    acc.tokens += item.rangeUsage.totalTokens;
+    acc.requests += item.rangeUsage.totalRequests;
+    acc.cost += item.rangeUsage.totalCost;
     if (item.enabled) acc.enabled += 1;
     return acc;
   }, { tokens: 0, requests: 0, cost: 0, enabled: 0 }), [visibleItems]);
@@ -798,15 +670,6 @@ export default function DownstreamKeys() {
     setCreateDefaultsPending(false);
     setCreateRouteSelectionTouched(false);
     setEditorForm(buildEditorForm());
-  };
-
-  const withRowLoading = async (key: string, action: () => Promise<void>) => {
-    setRowLoading((prev) => ({ ...prev, [key]: true }));
-    try {
-      await action();
-    } finally {
-      setRowLoading((prev) => ({ ...prev, [key]: false }));
-    }
   };
 
   const saveKey = async () => {
@@ -894,12 +757,8 @@ export default function DownstreamKeys() {
     setSelectedIds((current) => checked ? uniqIds([...current, id]) : current.filter((item) => item !== id));
   };
 
-  const toggleSelectAllVisible = (checked: boolean) => {
-    if (!checked) {
-      setSelectedIds((current) => current.filter((id) => !visibleIds.includes(id)));
-      return;
-    }
-    setSelectedIds((current) => uniqIds([...current, ...visibleIds]));
+  const selectVisibleKeys = (checked: boolean) => {
+    setSelectedIds((current) => toggleSelectAllVisible(current, visibleIds, checked, uniqIds));
   };
 
   const batchRun = async (label: string, ids: number[]) => {
@@ -984,7 +843,8 @@ export default function DownstreamKeys() {
   const addTagFilter = (raw: string) => {
     const text = raw.trim();
     if (!text || parseInlineRegex(text)) return;
-    const next = normalizeTags([...selectedTags, ...parseTagText(text)]);
+    const tags = normalizeTags(parseTagText(text));
+    const next = normalizeTags([...selectedTags, ...tags]);
     setSelectedTags(next);
   };
 
@@ -1025,7 +885,7 @@ export default function DownstreamKeys() {
           <ModernSelect value={status} onChange={(value) => setStatus((value as Status) || 'all')} options={statusOptions} />
         </div>
         <div style={{ minWidth: 170 }}>
-          <ModernSelect value={groupFilter} onChange={(value) => setGroupFilter(String(value || '__all__'))} options={groupFilterOptions} />
+          <ModernSelect value={groupFilter} onChange={(value) => setGroupFilter(value || '__all__')} options={groupFilterOptions} />
         </div>
         <button className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => { setSearchInput(''); setStatus('all'); setGroupFilter('__all__'); setSelectedTags([]); setTagMatchMode('any'); }}>
           重置筛选
@@ -1143,7 +1003,7 @@ export default function DownstreamKeys() {
                 <button
                   className="btn btn-ghost"
                   style={{ border: '1px solid var(--color-border)' }}
-                  onClick={() => toggleSelectAllVisible(!allVisibleSelected)}
+                  onClick={() => selectVisibleKeys(!allVisibleSelected)}
                 >
                   {allVisibleSelected ? '取消全选' : '全选可见'}
                 </button>
@@ -1211,12 +1071,12 @@ export default function DownstreamKeys() {
                   />
                   {row.description ? <MobileField label="备注" value={row.description} stacked /> : null}
                   <MobileField label="主分组" value={row.groupName || '未分组'} />
-                  <MobileField label="标签" value={summarizeTags(row.tags || [])} stacked />
-                  <MobileField label="模型" value={summarizeModelSelection(row.supportedModels || [])} stacked />
-                  <MobileField label="群组" value={summarizeRouteSelection(row.allowedRouteIds || [], routeMap)} stacked />
-                  <MobileField label="倍率" value={summarizeSiteWeightMultipliers(row.siteWeightMultipliers || {})} stacked />
+                  <MobileField label="标签" value={summarizeTags(row.tags)} stacked />
+                  <MobileField label="模型" value={summarizeModelSelection(row.supportedModels)} stacked />
+                  <MobileField label="群组" value={summarizeRouteSelection(row.allowedRouteIds, routeMap)} stacked />
+                  <MobileField label="倍率" value={summarizeSiteWeightMultipliers(row.siteWeightMultipliers)} stacked />
                   <MobileField label="额度" value={`${row.maxRequests == null ? '不限' : row.maxRequests.toLocaleString()} / ${row.maxCost == null ? '成本不限' : formatMoney(row.maxCost)}`} stacked />
-                  <MobileField label="用量" value={`${(row.rangeUsage?.totalRequests || 0).toLocaleString()} 请求 · ${formatCompactTokens(row.rangeUsage?.totalTokens || 0)}`} stacked />
+                  <MobileField label="用量" value={`${row.rangeUsage.totalRequests.toLocaleString()} 请求 · ${formatCompactTokens(row.rangeUsage.totalTokens)}`} stacked />
                   <MobileField label="最近使用" value={formatIso(row.lastUsedAt)} stacked />
                 </MobileCard>
               );
@@ -1228,7 +1088,7 @@ export default function DownstreamKeys() {
               <thead>
                 <tr>
                   <th style={{ width: 42 }}>
-                    <input type="checkbox" checked={allVisibleSelected} onChange={(e) => toggleSelectAllVisible(e.target.checked)} />
+                    <input type="checkbox" checked={allVisibleSelected} onChange={(e) => selectVisibleKeys(e.target.checked)} />
                   </th>
                   <th>密钥信息</th>
                   <th>授权范围</th>
@@ -1263,15 +1123,15 @@ export default function DownstreamKeys() {
                           <span className={`badge ${row.groupName ? 'badge-info' : 'badge-muted'}`} style={{ fontSize: 11 }}>
                             {row.groupName ? `主分组 · ${row.groupName}` : '未分组'}
                           </span>
-                          <TagChips tags={row.tags || []} maxVisible={3} />
+                          <TagChips tags={row.tags} maxVisible={3} />
                         </div>
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>模型：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeModelSelection(row.supportedModels || [])}</span></div>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>群组：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeRouteSelection(row.allowedRouteIds || [], routeMap)}</span></div>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>标签：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeTags(row.tags || [])}</span></div>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>倍率：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeSiteWeightMultipliers(row.siteWeightMultipliers || {})}</span></div>
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>模型：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeModelSelection(row.supportedModels)}</span></div>
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>群组：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeRouteSelection(row.allowedRouteIds, routeMap)}</span></div>
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>标签：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeTags(row.tags)}</span></div>
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>倍率：<span style={{ color: 'var(--color-text-primary)' }}>{summarizeSiteWeightMultipliers(row.siteWeightMultipliers)}</span></div>
                         </div>
                       </td>
                       <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
@@ -1280,9 +1140,9 @@ export default function DownstreamKeys() {
                         <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{row.expiresAt ? `到期 ${formatIso(row.expiresAt)}` : '永久有效'}</div>
                       </td>
                       <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                        <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatCompactTokens(row.rangeUsage?.totalTokens || 0)}</div>
-                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{(row.rangeUsage?.totalRequests || 0).toLocaleString()} 请求</div>
-                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{row.rangeUsage?.successRate == null ? '--' : `成功率 ${row.rangeUsage.successRate}%`}</div>
+                        <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatCompactTokens(row.rangeUsage.totalTokens)}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{row.rangeUsage.totalRequests.toLocaleString()} 请求</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 4 }}>{row.rangeUsage.successRate == null ? '--' : `成功率 ${row.rangeUsage.successRate}%`}</div>
                       </td>
                       <td style={{ color: 'var(--color-text-muted)' }}>{formatIso(row.lastUsedAt)}</td>
                       <td onClick={(e) => e.stopPropagation()}>
@@ -1354,7 +1214,7 @@ export default function DownstreamKeys() {
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>主分组操作</div>
             <ModernSelect
               value={batchMetadataForm.groupOperation}
-              onChange={(value) => setBatchMetadataForm((prev) => ({ ...prev, groupOperation: String(value) as BatchMetadataForm['groupOperation'] }))}
+              onChange={(value) => setBatchMetadataForm((prev) => ({ ...prev, groupOperation: value as BatchMetadataForm['groupOperation'] }))}
               options={[
                 { value: 'keep', label: '不改动主分组' },
                 { value: 'set', label: '统一设为主分组' },
@@ -1374,7 +1234,7 @@ export default function DownstreamKeys() {
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>标签操作</div>
             <ModernSelect
               value={batchMetadataForm.tagOperation}
-              onChange={(value) => setBatchMetadataForm((prev) => ({ ...prev, tagOperation: String(value) as BatchMetadataForm['tagOperation'] }))}
+              onChange={(value) => setBatchMetadataForm((prev) => ({ ...prev, tagOperation: value as BatchMetadataForm['tagOperation'] }))}
               options={[
                 { value: 'keep', label: '不改动标签' },
                 { value: 'append', label: '追加标签' },

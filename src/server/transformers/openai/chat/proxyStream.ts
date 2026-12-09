@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { type DownstreamFormat, type ParsedSseEvent } from '../../shared/normalized.js';
@@ -84,7 +85,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
   };
 
   const hasMeaningfulChatAggregateOutput = (): boolean => {
-    if (input.downstreamFormat !== 'openai' || !chatAggregateState) return false;
+    if (!chatAggregateState) return false;
     for (const choice of chatAggregateState.choices.values()) {
       if (choice.content.length > 0) return true;
       if (choice.reasoning.length > 0) return true;
@@ -95,10 +96,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   const hasMeaningfulNormalizedFinalOutput = (): boolean => {
     if (!terminalNormalizedFinal) return false;
-    const choices = Array.isArray(terminalNormalizedFinal.choices)
-      ? terminalNormalizedFinal.choices
-      : [];
-    if (choices.some((choice) => (
+    if (terminalNormalizedFinal.choices?.some((choice) => (
       choice.content.length > 0
       || choice.reasoningContent.length > 0
       || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
@@ -201,8 +199,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     }
 
     if (
-      input.downstreamFormat === 'openai'
-      && terminalResult.status !== 'failed'
+      terminalResult.status !== 'failed'
       && chatAggregateState
       && chatAggregateState.choices.size > 0
     ) {
@@ -219,10 +216,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
             finishReason: 'stop',
             toolCalls: [],
           }),
-        ).slice(-1)[0];
-        if (terminalChunk) {
-          emitLines([`data: ${JSON.stringify(terminalChunk)}\n\n`], { meaningful: true });
-        }
+        ).at(-1);
+        assert(terminalChunk);
+        emitLines([`data: ${JSON.stringify(terminalChunk)}\n\n`], { meaningful: true });
       }
     }
 
@@ -263,15 +259,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     }
 
     if (parsedPayload && typeof parsedPayload === 'object') {
-      const payloadType = typeof (parsedPayload as Record<string, unknown>).type === 'string'
-        ? String((parsedPayload as Record<string, unknown>).type)
-        : '';
+      const payloadType = (parsedPayload as Record<string, unknown>).type;
       const isFailurePayload = payloadType === 'response.failed' || payloadType === 'error';
       if (isFailurePayload) {
         markFailed(parsedPayload);
       }
       const normalizedEvent = downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
-      if (input.downstreamFormat === 'openai' && chatAggregateState) {
+      if (chatAggregateState) {
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }
       emitLines(
@@ -301,9 +295,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         input.onParsedPayload?.(payload);
       }
       if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const payloadType = typeof (payload as Record<string, unknown>).type === 'string'
-          ? String((payload as Record<string, unknown>).type)
-          : '';
+        const payloadType = (payload as Record<string, unknown>).type;
         if (payloadType === 'response.failed' || payloadType === 'error') {
           markFailed(payload);
         }

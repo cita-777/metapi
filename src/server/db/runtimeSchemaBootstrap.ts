@@ -1,3 +1,4 @@
+import { normalizeSchemaErrorMessage, splitSqlStatements } from './schemaSql.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
@@ -34,13 +35,6 @@ export interface RuntimeSchemaConnectionInput {
   dialect: RuntimeSchemaDialect;
   connectionString: string;
   ssl?: boolean;
-}
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
 }
 
 function isExistingSchemaObjectError(error: unknown): boolean {
@@ -140,18 +134,6 @@ function createLegacySchemaInspector(client: RuntimeSchemaClient): LegacySchemaC
       await client.execute(sqlText);
     },
   };
-}
-
-function splitSqlStatements(sqlText: string): string[] {
-  const withoutCommentLines = sqlText
-    .split(/\r?\n/g)
-    .filter((line) => !line.trim().startsWith('--'))
-    .join('\n');
-
-  return withoutCommentLines
-    .split(/;\s*(?:\r?\n|$)/g)
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
 }
 
 function readSchemaContract(): SchemaContract {

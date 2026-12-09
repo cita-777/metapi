@@ -1,12 +1,12 @@
+import { withTimeout } from '../shared/async.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { buildOauthProviderHeaders } from './oauth/service.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from './siteProxy.js';
-import { dispatchRuntimeRequest } from './runtimeDispatch.js';
-import {
-  buildUpstreamEndpointRequest,
-  resolveUpstreamEndpointCandidates,
-  type UpstreamEndpoint,
-} from './upstreamEndpointRuntime.js';
+import { readRuntimeResponseText } from '../proxy-core/executors/types.js';
+import { dispatchRuntimeRequest } from '../proxy-core/executors/runtimeExecutor.js';
+import { buildUpstreamEndpointRequest } from './upstreamRequestBuilder.js';
+import { resolveUpstreamEndpointCandidates } from './upstreamEndpointDerivation.js';
+import { type UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../proxy-core/orchestration/endpointFlow.js';
 import type { schema } from '../db/index.js';
 
@@ -45,7 +45,7 @@ const DEFINITE_UNSUPPORTED_PATTERNS = [
 ];
 
 function isLikelyConversationModel(modelName: string): boolean {
-  const normalized = String(modelName || '').trim();
+  const normalized = modelName.trim();
   if (!normalized) return false;
   if (normalized.startsWith('__')) return false;
   return !NON_CONVERSATION_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
@@ -53,7 +53,7 @@ function isLikelyConversationModel(modelName: string): boolean {
 
 function classifyUnsupportedFailure(status: number, rawErrorText: string): boolean {
   if (![400, 403, 404, 422].includes(status)) return false;
-  const normalized = String(rawErrorText || '').trim();
+  const normalized = rawErrorText.trim();
   if (!normalized) return false;
   return DEFINITE_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(normalized));
 }
@@ -70,21 +70,6 @@ function buildProbeBody(modelName: string): Record<string, unknown> {
     max_tokens: 8,
     stream: false,
   };
-}
-
-async function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function resolveRemainingTimeoutMs(deadlineAtMs: number, timeoutLabel: string): number {
@@ -111,11 +96,7 @@ export async function probeRuntimeModel(input: {
   }
 
   const oauth = getOauthInfoFromAccount(input.account);
-  const tokenValue = String(
-    input.tokenValue
-    || (oauth ? input.account.accessToken : input.account.apiToken)
-    || '',
-  ).trim();
+  const tokenValue = (input.tokenValue || (oauth ? input.account.accessToken : input.account.apiToken))?.trim();
   if (!tokenValue) {
     return {
       status: 'inconclusive',
@@ -141,7 +122,7 @@ export async function probeRuntimeModel(input: {
         deadlineAtMs,
         `runtime model probe candidate resolution timeout (${Math.round(input.timeoutMs / 1000)}s)`,
       ),
-      `runtime model probe candidate resolution timeout (${Math.round(input.timeoutMs / 1000)}s)`,
+      `runtime model probe candidate resolution timeout (${Math.round(input.timeoutMs / 1000)}s)`, { unref: true },
     );
     if (endpointCandidates.length <= 0) {
       return {
@@ -165,7 +146,7 @@ export async function probeRuntimeModel(input: {
     const abortTimer = setTimeout(() => {
       abortController.abort(new Error(`runtime model probe timeout (${Math.round(input.timeoutMs / 1000)}s)`));
     }, remainingExecutionTimeoutMs);
-    abortTimer.unref?.();
+    abortTimer.unref();
 
     const buildRequest = (endpoint: UpstreamEndpoint): BuiltEndpointRequest => {
       const request = buildUpstreamEndpointRequest({
@@ -186,7 +167,7 @@ export async function probeRuntimeModel(input: {
         endpoint,
         path: request.path,
         headers: request.headers,
-        body: request.body as Record<string, unknown>,
+        body: request.body,
         runtime: request.runtime,
       };
     };
@@ -226,7 +207,9 @@ export async function probeRuntimeModel(input: {
     const latencyMs = Date.now() - startedAt;
 
     if (result.ok) {
-      await result.upstream.text().catch(() => undefined);
+      await readRuntimeResponseText(result.upstream, { strict: true }).catch((error) => {
+        console.warn('[runtime-model-probe] 读取探测成功响应的正文失败', error);
+      });
       return {
         status: 'supported',
         latencyMs,
@@ -234,11 +217,11 @@ export async function probeRuntimeModel(input: {
       };
     }
 
-    const rawErrorText = String(result.rawErrText || result.errText || '').trim();
+    const rawErrorText = (result.rawErrText || result.errText).trim();
     return {
-      status: classifyUnsupportedFailure(result.status || 0, rawErrorText) ? 'unsupported' : 'inconclusive',
+      status: classifyUnsupportedFailure(result.status, rawErrorText) ? 'unsupported' : 'inconclusive',
       latencyMs,
-      reason: rawErrorText || `probe failed with status ${result.status || 0}`,
+      reason: rawErrorText || `probe failed with status ${result.status}`,
     };
   } catch (error) {
     return {
