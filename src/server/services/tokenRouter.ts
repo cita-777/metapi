@@ -253,6 +253,7 @@ let siteRuntimeHealthLoaded = false;
 let siteRuntimeHealthLoadPromise: Promise<void> | null = null;
 let siteRuntimeHealthSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let siteRuntimeHealthPersistInFlight: Promise<void> | null = null;
+let siteRuntimeHealthPersistPending = false;
 
 const STABLE_FIRST_PRIMARY_SUCCESS_RATE_RATIO = 0.92;
 const STABLE_FIRST_TRUSTED_RECENT_CONFIDENCE = 0.5;
@@ -803,23 +804,34 @@ function buildSiteRuntimeHealthPersistencePayload(nowMs = Date.now()): SiteRunti
 }
 
 async function persistSiteRuntimeHealthState(): Promise<void> {
-  if (siteRuntimeHealthPersistInFlight) {
-    await siteRuntimeHealthPersistInFlight;
-    return;
+  const inFlight = siteRuntimeHealthPersistInFlight;
+  if (inFlight) {
+    if (!siteRuntimeHealthPersistPending) return inFlight;
+    // 前一次写入的错误由它的调用方接收，排队的变更仍需落库。
+    return inFlight.then(persistSiteRuntimeHealthState, persistSiteRuntimeHealthState);
   }
-  const persistTask = (async () => {
-    const payload = buildSiteRuntimeHealthPersistencePayload();
-    await upsertSetting(SITE_RUNTIME_HEALTH_SETTING_KEY, payload);
-  })();
-  siteRuntimeHealthPersistInFlight = persistTask.finally(() => {
+  if (!siteRuntimeHealthPersistPending) return;
+
+  const payload = buildSiteRuntimeHealthPersistencePayload();
+  const persistTask = upsertSetting(SITE_RUNTIME_HEALTH_SETTING_KEY, payload);
+  siteRuntimeHealthPersistPending = false;
+  siteRuntimeHealthPersistInFlight = persistTask;
+  try {
+    await persistTask;
+  } catch (error) {
+    if (siteRuntimeHealthPersistInFlight === persistTask) {
+      siteRuntimeHealthPersistPending = true;
+    }
+    throw error;
+  } finally {
     if (siteRuntimeHealthPersistInFlight === persistTask) {
       siteRuntimeHealthPersistInFlight = null;
     }
-  });
-  await siteRuntimeHealthPersistInFlight;
+  }
 }
 
 function scheduleSiteRuntimeHealthPersistence(): void {
+  siteRuntimeHealthPersistPending = true;
   if (siteRuntimeHealthSaveTimer) return;
   siteRuntimeHealthSaveTimer = setTimeout(() => {
     siteRuntimeHealthSaveTimer = null;
@@ -921,18 +933,15 @@ export function resetSiteRuntimeHealthState(): void {
     siteRuntimeHealthSaveTimer = null;
   }
   siteRuntimeHealthPersistInFlight = null;
+  siteRuntimeHealthPersistPending = false;
 }
 
-export async function flushSiteRuntimeHealthPersistence(): Promise<void> {
+export function flushSiteRuntimeHealthPersistence(): Promise<void> {
   if (siteRuntimeHealthSaveTimer) {
     clearTimeout(siteRuntimeHealthSaveTimer);
     siteRuntimeHealthSaveTimer = null;
-    await persistSiteRuntimeHealthState();
-    return;
   }
-  if (siteRuntimeHealthPersistInFlight) {
-    await siteRuntimeHealthPersistInFlight;
-  }
+  return persistSiteRuntimeHealthState();
 }
 
 function clearRuntimeHealthStatesForChannels(rows: Array<{
@@ -2642,7 +2651,8 @@ export class TokenRouter {
     }).where(inArray(schema.routeChannels.id, normalizedChannelIds)).run();
 
     if (clearRuntimeHealthStatesForChannels(runtimeHealthRows)) {
-      await persistSiteRuntimeHealthState();
+      siteRuntimeHealthPersistPending = true;
+      await flushSiteRuntimeHealthPersistence();
     }
 
     invalidateTokenRouterCache();
