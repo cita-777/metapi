@@ -1,3 +1,5 @@
+import { formatDateTimeInputValue } from "../dateTime.js";
+import { copyToClipboard } from "../browser.js";
 import React, {
   useDeferredValue,
   useEffect,
@@ -21,6 +23,7 @@ import {
   type ProxyLogUsageSource,
 } from "../api.js";
 import { useToast } from "../components/Toast.js";
+import { showOperationResult } from "./helpers/operationFeedback.js";
 import { ModelBadge } from "../components/BrandIcon.js";
 import CenteredModal from "../components/CenteredModal.js";
 import MobileDrawer from "../components/MobileDrawer.js";
@@ -248,24 +251,6 @@ function DetailDisclosureCard({
   );
 }
 
-async function copyTextToClipboard(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  textarea.style.left = "-9999px";
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  document.execCommand("copy");
-  document.body.removeChild(textarea);
-}
-
 function formatLatency(ms: number) {
   if (ms >= 1000) {
     return `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)}s`;
@@ -400,14 +385,6 @@ function buildBillingProcessLines(log: ProxyLogRenderItem) {
   lines.push(parts.join(" + "));
 
   return lines;
-}
-
-function padDateTimeSegment(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function formatDateTimeInputValue(value: Date) {
-  return `${value.getFullYear()}-${padDateTimeSegment(value.getMonth() + 1)}-${padDateTimeSegment(value.getDate())}T${padDateTimeSegment(value.getHours())}:${padDateTimeSegment(value.getMinutes())}`;
 }
 
 function normalizeRoutePage(raw: string | null): number {
@@ -958,8 +935,8 @@ export default function ProxyLogs() {
   const siteIdByName = useMemo(() => {
     const index = new Map<string, number>();
     for (const site of sites) {
-      const siteName = String(site?.name || "").trim();
-      const siteId = Number(site?.id);
+      const siteName = site.name.trim();
+      const siteId = site.id;
       if (
         !siteName ||
         !Number.isFinite(siteId) ||
@@ -996,8 +973,8 @@ export default function ProxyLogs() {
         };
         const data = await api.getProxyLogsQuery(params);
         if (seq !== loadSeq.current) return;
-        setLogs(Array.isArray(data.items) ? data.items : []);
-        setTotal(Number(data.total || 0));
+        setLogs(data.items);
+        setTotal(data.total);
       } catch (e: any) {
         if (seq !== loadSeq.current) return;
         if (!silent) toast.error(e.message || "加载日志失败");
@@ -1039,17 +1016,13 @@ export default function ProxyLogs() {
           ...(forceRefresh ? { refresh: 1 } : {}),
         });
         if (seq !== metaLoadSeq.current) return;
-        setSummary(data.summary || EMPTY_SUMMARY);
-        setClientOptions(
-          Array.isArray(data.clientOptions) ? data.clientOptions : [],
-        );
-        const normalized: ProxyLogSiteFilterOption[] = (
-          Array.isArray(data.sites) ? data.sites : []
-        )
-          .map((site: any) => ({
-            id: Number(site?.id || 0),
-            name: String(site?.name || "").trim() || `站点 #${site?.id ?? ""}`,
-            status: typeof site?.status === "string" ? site.status : null,
+        setSummary(data.summary);
+        setClientOptions(data.clientOptions);
+        const normalized: ProxyLogSiteFilterOption[] = data.sites
+          .map((site) => ({
+            id: site.id,
+            name: site.name.trim() || `站点 #${site.id}`,
+            status: site.status ?? null,
           }))
           .filter((site: ProxyLogSiteFilterOption) => site.id > 0)
           .sort(
@@ -1162,7 +1135,6 @@ export default function ProxyLogs() {
       options?: {
         force?: boolean;
         suppressToast?: boolean;
-        preserveVisibleData?: boolean;
       },
     ) => {
       const existing = debugDetailByIdRef.current[id];
@@ -1171,7 +1143,7 @@ export default function ProxyLogs() {
 
       debugDetailInFlightRef.current.add(id);
 
-      if (!options?.preserveVisibleData || !existing?.data) {
+      if (!existing?.data) {
         setDebugDetailById((current) => ({
           ...current,
           [id]: { loading: true },
@@ -1218,11 +1190,10 @@ export default function ProxyLogs() {
         await loadDebugTraceDetail(nextSelectedDebugTraceId, {
           force: true,
           suppressToast: true,
-          preserveVisibleData: showDebugTraceDetailModal,
         });
       }
     },
-    [loadDebugTraceDetail, showDebugTraceDetailModal],
+    [loadDebugTraceDetail],
   );
 
   const loadDebugTraceList = useCallback(
@@ -1236,10 +1207,7 @@ export default function ProxyLogs() {
         const traceResponse = await api.getProxyDebugTraces({
           limit: TRACE_TABLE_LIMIT,
         });
-        const items = Array.isArray(traceResponse?.items)
-          ? traceResponse.items
-          : [];
-        await syncDebugTraceItems(items, {
+        await syncDebugTraceItems(traceResponse.items, {
           refreshSelectedDetail: options?.refreshSelectedDetail,
         });
       } catch (error: any) {
@@ -1264,10 +1232,7 @@ export default function ProxyLogs() {
         applyLoadedDebugSettings(normalizeProxyDebugSettings(runtimeSettings), {
           syncDraft: true,
         });
-        const items = Array.isArray(traceResponse?.items)
-          ? traceResponse.items
-          : [];
-        await syncDebugTraceItems(items, { refreshSelectedDetail: true });
+        await syncDebugTraceItems(traceResponse.items, { refreshSelectedDetail: true });
       } catch (error: any) {
         toast.error(error?.message || "加载代理调试面板失败");
       } finally {
@@ -1321,7 +1286,7 @@ export default function ProxyLogs() {
           setShowDebugSettingsModal(false);
         }
         if (options?.successMessage) {
-          toast.success(options.successMessage);
+          showOperationResult(toast, updated, options.successMessage);
         }
         await loadDebugTraceList({
           silent: true,
@@ -1392,7 +1357,7 @@ export default function ProxyLogs() {
         return;
       }
       try {
-        await copyTextToClipboard(normalized.raw);
+        await copyToClipboard(normalized.raw);
         toast.success(`已复制${label}`);
       } catch (error: any) {
         toast.error(error?.message || `复制${label}失败`);
@@ -2647,7 +2612,7 @@ export default function ProxyLogs() {
                   <div className="mobile-inline-meta-row">
                     <SiteBadgeLink
                       siteId={siteIdByName.get(
-                        String(log.siteName || "").trim(),
+                        (log.siteName || "").trim(),
                       )}
                       siteName={log.siteName}
                       badgeStyle={{ fontSize: 11 }}
@@ -2733,7 +2698,7 @@ export default function ProxyLogs() {
                         value={
                           <SiteBadgeLink
                             siteId={siteIdByName.get(
-                              String(log.siteName || "").trim(),
+                              (log.siteName || "").trim(),
                             )}
                             siteName={log.siteName}
                             badgeStyle={{ fontSize: 11 }}
@@ -2969,7 +2934,7 @@ export default function ProxyLogs() {
                       >
                         <SiteBadgeLink
                           siteId={siteIdByName.get(
-                            String(log.siteName || "").trim(),
+                            (log.siteName || "").trim(),
                           )}
                           siteName={log.siteName}
                           badgeStyle={{ fontSize: 11 }}

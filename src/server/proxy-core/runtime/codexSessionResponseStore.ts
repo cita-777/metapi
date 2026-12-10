@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { extractResponsesTerminalResponseId } from '../../transformers/openai/responses/continuation.js';
 import { config } from '../../config.js';
 
 const MAX_CODEX_SESSION_RESPONSE_IDS = 10_000;
@@ -82,7 +84,7 @@ function normalizeSessionId(sessionId: string): string {
 function getCodexSessionResponseTtlMs(): number {
   return Math.max(
     MIN_CODEX_SESSION_RESPONSE_TTL_MS,
-    Math.trunc(config.proxyStickySessionTtlMs || 0),
+    config.proxyStickySessionTtlMs,
   );
 }
 
@@ -97,15 +99,6 @@ function sweepExpiredSessionResponseIds(nowMs = Date.now()): void {
   }
 }
 
-function touchSessionResponseEntry(sessionId: string, nowMs = Date.now()): void {
-  for (const key of getSessionStoreKeys(sessionId)) {
-    const entry = codexSessionResponseIds.get(key);
-    if (!entry) continue;
-    entry.updatedAtMs = nowMs;
-    codexSessionResponseIds.set(key, entry);
-  }
-}
-
 export function buildCodexSessionResponseStoreKey(input: {
   sessionId: string;
   siteId?: number | null;
@@ -115,9 +108,9 @@ export function buildCodexSessionResponseStoreKey(input: {
   const normalizedSessionId = normalizeSessionId(input.sessionId);
   if (!normalizedSessionId) return '';
   const parts = [
-    Number.isFinite(input.siteId as number) && Number(input.siteId) > 0 ? `site:${Math.trunc(Number(input.siteId))}` : '',
-    Number.isFinite(input.accountId as number) && Number(input.accountId) > 0 ? `account:${Math.trunc(Number(input.accountId))}` : '',
-    Number.isFinite(input.channelId as number) && Number(input.channelId) > 0 ? `channel:${Math.trunc(Number(input.channelId))}` : '',
+    input.siteId != null && Number.isFinite(input.siteId) && input.siteId > 0 ? `site:${Math.trunc(input.siteId)}` : '',
+    input.accountId != null && Number.isFinite(input.accountId) && input.accountId > 0 ? `account:${Math.trunc(input.accountId)}` : '',
+    input.channelId != null && Number.isFinite(input.channelId) && input.channelId > 0 ? `channel:${Math.trunc(input.channelId)}` : '',
     buildScopedSessionSegment(normalizedSessionId),
   ].filter(Boolean);
   return parts.join('|');
@@ -131,7 +124,11 @@ export function getCodexSessionResponseId(sessionId: string): string | null {
 
   const direct = codexSessionResponseIds.get(normalized);
   if (direct) {
-    touchSessionResponseEntry(normalized, nowMs);
+    direct.updatedAtMs = nowMs;
+    for (const fallbackKey of getFallbackSessionStoreKeys(normalized)) {
+      const fallback = codexSessionResponseIds.get(fallbackKey);
+      if (fallback) fallback.updatedAtMs = nowMs;
+    }
     return direct.responseId;
   }
 
@@ -139,7 +136,7 @@ export function getCodexSessionResponseId(sessionId: string): string | null {
     const fallback = codexSessionResponseIds.get(fallbackKey);
     if (fallback) {
       reconcileScopedSessionFallback(fallbackKey);
-      touchSessionResponseEntry(fallbackKey, nowMs);
+      fallback.updatedAtMs = nowMs;
       return fallback.responseId;
     }
   }
@@ -154,12 +151,8 @@ export function setCodexSessionResponseId(sessionId: string, responseId: string)
   const normalizedResponseId = responseId.trim();
   if (!normalizedSessionId || !normalizedResponseId) return;
 
-  const keysToWrite = new Set<string>(getSessionStoreKeys(normalizedSessionId));
-
-  for (const key of keysToWrite) {
-    if (codexSessionResponseIds.has(key)) {
-      codexSessionResponseIds.delete(key);
-    }
+  for (const key of getSessionStoreKeys(normalizedSessionId)) {
+    codexSessionResponseIds.delete(key);
     codexSessionResponseIds.set(key, {
       responseId: normalizedResponseId,
       updatedAtMs: nowMs,
@@ -168,7 +161,7 @@ export function setCodexSessionResponseId(sessionId: string, responseId: string)
 
   while (codexSessionResponseIds.size > MAX_CODEX_SESSION_RESPONSE_IDS) {
     const oldestKey = codexSessionResponseIds.keys().next().value;
-    if (!oldestKey) break;
+    assert(oldestKey !== undefined);
     codexSessionResponseIds.delete(oldestKey);
   }
 }
@@ -183,4 +176,10 @@ export function clearCodexSessionResponseId(sessionId: string): void {
 
 export function resetCodexSessionResponseStore(): void {
   codexSessionResponseIds.clear();
+}
+
+export function rememberCodexSessionResponseId(sessionId: string, payload: unknown): void {
+  const responseId = extractResponsesTerminalResponseId(payload);
+  if (!responseId) return;
+  setCodexSessionResponseId(sessionId, responseId);
 }

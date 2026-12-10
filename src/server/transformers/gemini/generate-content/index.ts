@@ -1,3 +1,4 @@
+import { asTrimmedString } from '../../../shared/values.js';
 import type { CanonicalRequestEnvelope } from '../../canonical/types.js';
 import type { ProtocolBuildContext, ProtocolParseContext } from '../../contracts.js';
 import {
@@ -10,10 +11,6 @@ export {
   resolveGeminiModelsUrl,
   resolveGeminiNativeBaseUrl,
 } from './urlResolver.js';
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 export function resolveGeminiProxyApiVersion(params: { geminiApiVersion?: unknown } | null | undefined): string {
   return (typeof params?.geminiApiVersion === 'string' ? params.geminiApiVersion.trim() : '') || 'v1beta';
@@ -102,7 +99,6 @@ export const geminiGenerateContentTransformer = {
 
 export {
   geminiGenerateContentInbound,
-  geminiGenerateContentResponseBridge as geminiGenerateContentOutbound,
   geminiGenerateContentStream,
   createGeminiGenerateContentAggregateState,
   applyGeminiGenerateContentAggregate,

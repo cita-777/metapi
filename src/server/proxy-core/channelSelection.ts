@@ -1,3 +1,4 @@
+import { throwIfRequestTerminated } from './logicalRequestLifecycle.js';
 import * as routeRefreshWorkflow from '../services/routeRefreshWorkflow.js';
 import { proxyChannelCoordinator } from '../services/proxyChannelCoordinator.js';
 import { canRetryProxyChannel } from '../services/proxyChannelRetry.js';
@@ -89,15 +90,18 @@ export async function selectProxyChannelForAttempt(input: {
   stickySessionKey?: string | null;
   forcedChannelId?: number | null;
 }): Promise<SelectedChannel> {
+  throwIfRequestTerminated();
   const normalizedForcedChannelId = normalizeForcedChannelId(input.forcedChannelId);
   if (normalizedForcedChannelId !== null) {
     if (input.retryCount > 0) return null;
-    return await tokenRouter.selectPreferredChannel(
+    const forced = await tokenRouter.selectPreferredChannel(
       input.requestedModel,
       normalizedForcedChannelId,
       input.downstreamPolicy,
       input.excludeChannelIds,
     );
+    throwIfRequestTerminated();
+    return forced;
   }
 
   let selected: SelectedChannel = null;
@@ -154,5 +158,6 @@ export async function selectProxyChannelForAttempt(input: {
     selected = await tokenRouter.selectChannel(input.requestedModel, input.downstreamPolicy);
   }
 
+  throwIfRequestTerminated();
   return selected;
 }

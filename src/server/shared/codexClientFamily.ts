@@ -1,3 +1,4 @@
+import { getHeaderValues } from './headers.js';
 type CodexOfficialClientRule = {
   clientAppId: string;
   clientAppName: string;
@@ -77,50 +78,15 @@ function normalizeHeaderValue(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function headerValueToStrings(value: unknown): string[] {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed ? [trimmed] : [];
-  }
-
-  if (!Array.isArray(value)) return [];
-
-  const values: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (trimmed) values.push(trimmed);
-  }
-  return values;
-}
-
-function getHeaderValues(
-  headers: Record<string, unknown> | undefined,
-  targetKey: string,
-): string[] {
-  if (!headers) return [];
-  const normalizedTarget = normalizeHeaderValue(targetKey);
-  const values: string[] = [];
-  for (const [rawKey, rawValue] of Object.entries(headers)) {
-    if (normalizeHeaderValue(rawKey) !== normalizedTarget) continue;
-    values.push(...headerValueToStrings(rawValue));
-  }
-  return values;
-}
-
 function matchesCodexClientPrefixes(
-  value: string | string[] | null | undefined,
+  values: string[],
   prefixes: readonly string[],
 ): boolean {
-  const normalizedValues = Array.isArray(value)
-    ? value.map((item) => normalizeHeaderValue(item)).filter(Boolean)
-    : (typeof value === 'string' ? [normalizeHeaderValue(value)] : []).filter(Boolean);
-  if (normalizedValues.length <= 0) return false;
+  const normalizedValues = values.map(normalizeHeaderValue);
 
   return normalizedValues.some((normalizedValue) => prefixes.some((prefix) => {
     const normalizedPrefix = normalizeHeaderValue(prefix);
-    return !!normalizedPrefix
-      && (normalizedValue.startsWith(normalizedPrefix) || normalizedValue.includes(normalizedPrefix));
+    return normalizedValue.includes(normalizedPrefix);
   }));
 }
 

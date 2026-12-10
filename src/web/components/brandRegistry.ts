@@ -32,7 +32,7 @@ const LEGACY_ICON_ALIASES: Record<string, string> = {
 };
 
 function normalizeInput(value: string): string {
-  return String(value || '').trim().toLowerCase();
+  return value.trim().toLowerCase();
 }
 
 const FALLBACK_COLORS = [

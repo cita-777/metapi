@@ -1,3 +1,5 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -6,7 +8,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { config } from '../../config.js';
 import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const selectPreferredChannelMock = vi.fn();
@@ -30,14 +31,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
     run: () => undefined,
   }),
 }));
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -302,8 +295,6 @@ function createClientSocketForPath(path: string, headers: Record<string, string>
 }
 
 describe('responses websocket transport', () => {
-  const originalCodexResponsesWebsocketBeta = config.codexResponsesWebsocketBeta;
-  const originalCodexUpstreamWebsocketEnabled = config.codexUpstreamWebsocketEnabled;
   let app: FastifyInstance;
   let baseUrl: string;
   let upstreamServer: WebSocketServer;
@@ -393,9 +384,10 @@ describe('responses websocket transport', () => {
     upstreamConnectionCount = 0;
     upstreamUpgradeHeaders = {};
     upstreamRequests = [];
-    (config as any).codexResponsesWebsocketBeta = originalCodexResponsesWebsocketBeta;
-    (config as any).codexUpstreamWebsocketEnabled = true;
-    (config as any).openAiServiceTierRules = undefined;
+    withConfig({
+      codexUpstreamWebsocketEnabled: true,
+      openAiServiceTierRules: undefined,
+    });
     rejectedUpgradeStatus = 426;
     rejectedUpgradeStatusText = 'Upgrade Required';
     rejectedUpgradeBody = 'Upgrade Required';
@@ -440,7 +432,6 @@ describe('responses websocket transport', () => {
   });
 
   afterAll(async () => {
-    (config as any).codexUpstreamWebsocketEnabled = originalCodexUpstreamWebsocketEnabled;
     for (const socket of trackedClientSockets) {
       try {
         socket.terminate();
@@ -651,7 +642,7 @@ describe('responses websocket transport', () => {
   });
 
   it('reuses one upstream codex websocket session across sequential websocket turns', async () => {
-    (config as any).codexResponsesWebsocketBeta = 'responses_websockets=2099-01-01';
+    withConfig({ codexResponsesWebsocketBeta: 'responses_websockets=2099-01-01' });
     const selectedChannel = createSelectedChannel({
       siteUrl: upstreamSiteUrl,
     });
@@ -1421,7 +1412,7 @@ describe('responses websocket transport', () => {
   });
 
   it('rejects websocket turns whose model is blocked by the downstream key policy before channel selection', async () => {
-    authorizeDownstreamTokenMock.mockResolvedValueOnce({
+    authorizeDownstreamTokenMock.mockResolvedValue({
       ok: true,
       source: 'managed',
       token: 'sk-managed-denied',
@@ -1558,7 +1549,7 @@ describe('responses websocket transport', () => {
   });
 
   it('applies service_tier policy to websocket frames before upstream dispatch', async () => {
-    (config as any).openAiServiceTierRules = [{
+    config.openAiServiceTierRules = [{
       action: 'filter',
       tiers: ['priority'],
       platforms: ['openai'],
@@ -1593,11 +1584,11 @@ describe('responses websocket transport', () => {
     const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
     const forwardedBody = JSON.parse(String(options.body));
     expect(forwardedBody.service_tier).toBeUndefined();
-    (config as any).openAiServiceTierRules = undefined;
+    config.openAiServiceTierRules = undefined;
   });
 
   it('blocks websocket service_tier before upstream dispatch', async () => {
-    (config as any).openAiServiceTierRules = [{
+    config.openAiServiceTierRules = [{
       action: 'block',
       tiers: ['priority'],
       platforms: ['openai'],
@@ -1627,7 +1618,7 @@ describe('responses websocket transport', () => {
     expect(message.status).toBe(400);
     expect(message.error.message).toContain('service_tier');
     expect(fetchMock).not.toHaveBeenCalled();
-    (config as any).openAiServiceTierRules = undefined;
+    config.openAiServiceTierRules = undefined;
   });
 
   it('keeps streamed output items for follow-up turns when the terminal HTTP fallback payload has an empty output array', async () => {
@@ -1948,7 +1939,7 @@ describe('responses websocket transport', () => {
   });
 
   it('falls back to the HTTP responses route when codex upstream websocket is globally disabled', async () => {
-    (config as any).codexUpstreamWebsocketEnabled = false;
+    config.codexUpstreamWebsocketEnabled = false;
 
     fetchMock
       .mockResolvedValueOnce(createSseResponse([

@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -11,18 +9,11 @@ describe('rebuildTokenRoutesFromAvailability', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let rebuildTokenRoutesFromAvailability: ModelServiceModule['rebuildTokenRoutesFromAvailability'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-model-service-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const modelService = await import('./modelService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     rebuildTokenRoutesFromAvailability = modelService.rebuildTokenRoutesFromAvailability;
   });
 
@@ -36,10 +27,6 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
   });
 
   it('creates an exact route with an account-direct channel for apikey model availability', async () => {
@@ -333,6 +320,33 @@ describe('rebuildTokenRoutesFromAvailability', () => {
 
     const wildcardRouteAfter = await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, wildcardRoute.id)).get();
     expect(wildcardRouteAfter).toBeDefined();
+  });
+
+  it('preserves mapped aliases and manual exact channels through discovery rebuilds', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'manual-source', url: 'https://manual.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', status: 'active',
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'manual', token: 'sk-manual', enabled: true,
+    }).returning().get();
+    const alias = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'public-alias', modelMapping: '{"public-alias":"actual-model"}',
+    }).returning().get();
+    const manual = await db.insert(schema.tokenRoutes).values({ modelPattern: 'manual-model' }).returning().get();
+    const channel = await db.insert(schema.routeChannels).values({
+      routeId: manual.id, accountId: account.id, tokenId: token.id,
+      sourceModel: 'manual-model', manualOverride: true,
+    }).returning().get();
+
+    await rebuildTokenRoutesFromAvailability();
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, alias.id)).get()).toMatchObject({ modelMapping: alias.modelMapping });
+    expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get()).toMatchObject({ routeId: manual.id, manualOverride: true });
+    await db.update(schema.routeChannels).set({ enabled: false }).where(eq(schema.routeChannels.id, channel.id)).run();
+    await rebuildTokenRoutesFromAvailability();
+    expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false });
   });
 
   it('removes stale pattern-group channels when automatic rebuild deletes exact routes', async () => {

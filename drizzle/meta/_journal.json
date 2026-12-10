@@ -218,6 +218,34 @@
       "when": 1796231699190,
       "tag": "0030_checkin_reward_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1796626227908,
+      "tag": "0031_past_masque",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1796626306784,
+      "tag": "0032_mushy_lilith",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796626476724,
+      "tag": "0033_even_genesis",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796628999713,
+      "tag": "0034_equal_elektra",
+      "breakpoints": true
     }
   ]
 }

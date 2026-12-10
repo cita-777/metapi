@@ -1,17 +1,27 @@
-import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
+import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
+import { errorMessage as getErrorMessage } from '../../shared/errors.js';
+import { getCurrentRequestLifecycle, requestCanRetry, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
+import type { FastifyRequest } from 'fastify';
+import { recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
+import {
+  resolveAttemptBilling,
+  resolveSurfaceUsage,
+  runProxyBestEffort,
+  writeSurfaceProxyLog,
+  ZERO_PROXY_TOKENS,
+  type AttemptBillingInput,
+  type SurfaceProxyLog,
+} from '../proxyAccounting.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import type { SiteProxyConfigLike } from '../../services/siteProxy.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
-import { resolveProxyUsageWithSelfLogFallback } from '../../services/proxyUsageFallbackService.js';
 import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { composeProxyLogMessage } from '../../services/proxyLogMessage.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
-import { insertProxyLog } from '../../services/proxyLogStore.js';
-import { dispatchRuntimeRequest } from '../../services/runtimeDispatch.js';
+import { dispatchRuntimeRequest } from '../executors/runtimeExecutor.js';
 import type { BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { recordOauthQuotaHeadersSnapshot, recordOauthQuotaResetHint } from '../../services/oauth/quota.js';
@@ -25,30 +35,28 @@ type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
 type SurfaceWarningScope = 'chat' | 'responses' | 'rerank';
 
 type SurfaceSelectedChannel = {
+  sourceSnapshot?: ProxySourceSnapshot;
   channel: { routeId: number | null; id: number };
-  account: { id: number; username?: string | null };
+  account: { id: number; username?: string | null; identityRevision?: number };
   site: { name?: string | null };
   actualModel?: string | null;
 };
 
-type SurfaceFailureResponse = {
-  action: 'respond';
-  status: number;
-  payload: {
-    error: {
-      message: string;
-      type: 'upstream_error';
-    };
-  };
-};
+export function finalizeRetryAsUpstreamFailure(status: number, message: string) {
+  return { action: 'respond', status, payload: { error: { message, type: 'upstream_error' } } } as const;
+}
 
-type SurfaceFailureOutcome =
-  | { action: 'retry' }
-  | SurfaceFailureResponse;
+export function finalizeRetryAsExecutionFailure(message: string) {
+  return finalizeRetryAsUpstreamFailure(502, `Upstream error: ${message}`);
+}
+
+type SurfaceFailureOutcome = { action: 'retry' } | ReturnType<typeof finalizeRetryAsUpstreamFailure>;
 
 type SurfaceOauthRefreshSelectedChannel = {
+  sourceSnapshot?: ProxySourceSnapshot;
   account: {
     id: number;
+    identityRevision?: number;
     accessToken?: string | null;
     extraConfig?: string | null;
   };
@@ -130,7 +138,7 @@ export function buildSurfaceStickySessionKey(input: {
 
 export function getSurfaceStickyPreferredChannelId(stickySessionKey?: string | null): number | null {
   if (!stickySessionKey) return null;
-  return proxyChannelCoordinator.getStickyChannelId(stickySessionKey) ?? null;
+  return proxyChannelCoordinator.getStickyChannelId(stickySessionKey);
 }
 
 export function bindSurfaceStickyChannel(input: {
@@ -211,12 +219,14 @@ export function getSurfaceRequestFailure(error: unknown): {
   status: number;
   message: string;
   isSiteConcurrencyBusy: boolean;
+  attemptTimedOut: boolean;
 } {
   const endpointError = error as {
     name?: unknown;
     status?: unknown;
     rawErrText?: unknown;
     siteConcurrencyTimeout?: unknown;
+    attemptTimedOut?: unknown;
   } | null;
   const isEndpointError = (
     error instanceof SiteApiEndpointRequestError
@@ -232,76 +242,8 @@ export function getSurfaceRequestFailure(error: unknown): {
     status,
     message,
     isSiteConcurrencyBusy: endpointError?.siteConcurrencyTimeout === true,
+    attemptTimedOut: isEndpointError && endpointError?.attemptTimedOut === true,
   };
-}
-
-export async function writeSurfaceProxyLog(input: {
-  warningScope: string;
-  selected: {
-    channel: { routeId: number | null; id: number | null };
-    account: { id: number | null };
-    actualModel?: string | null;
-  };
-  modelRequested: string;
-  status: string;
-  httpStatus: number;
-  isStream?: boolean | null;
-  firstByteLatencyMs?: number | null;
-  latencyMs: number;
-  errorMessage: string | null;
-  retryCount: number;
-  downstreamPath: string;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  totalTokens?: number | null;
-  estimatedCost?: number;
-  billingDetails?: unknown;
-  upstreamPath?: string | null;
-  usageSource?: 'upstream' | 'self-log' | 'unknown' | null;
-  clientContext?: DownstreamClientContext | null;
-  downstreamApiKeyId?: number | null;
-}): Promise<void> {
-  try {
-    const createdAt = formatUtcSqlDateTime(new Date());
-    const normalizedErrorMessage = composeProxyLogMessage({
-      clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'
-        ? input.clientContext.clientKind
-        : null,
-      sessionId: input.clientContext?.sessionId || null,
-      traceHint: input.clientContext?.traceHint || null,
-      downstreamPath: input.downstreamPath,
-      upstreamPath: input.upstreamPath || null,
-      usageSource: input.usageSource || null,
-      errorMessage: input.errorMessage,
-    });
-    await insertProxyLog({
-      routeId: input.selected.channel.routeId,
-      channelId: input.selected.channel.id,
-      accountId: input.selected.account.id,
-      downstreamApiKeyId: input.downstreamApiKeyId ?? null,
-      modelRequested: input.modelRequested,
-      modelActual: input.selected.actualModel ?? null,
-      status: input.status,
-      httpStatus: input.httpStatus,
-      isStream: input.isStream ?? null,
-      firstByteLatencyMs: input.firstByteLatencyMs ?? null,
-      latencyMs: input.latencyMs,
-      promptTokens: input.promptTokens ?? null,
-      completionTokens: input.completionTokens ?? null,
-      totalTokens: input.totalTokens ?? null,
-      estimatedCost: input.estimatedCost ?? 0,
-      billingDetails: input.billingDetails ?? null,
-      clientFamily: input.clientContext?.clientKind || null,
-      clientAppId: input.clientContext?.clientAppId || null,
-      clientAppName: input.clientContext?.clientAppName || null,
-      clientConfidence: input.clientContext?.clientConfidence || null,
-      errorMessage: normalizedErrorMessage,
-      retryCount: input.retryCount,
-      createdAt,
-    });
-  } catch (error) {
-    console.warn(`[proxy/${input.warningScope}] failed to write proxy log`, error);
-  }
 }
 
 export function createSurfaceDispatchRequest(input: {
@@ -346,17 +288,24 @@ export async function trySurfaceOauthRefreshRecovery<TRequest extends BuiltEndpo
   targetUrl?: string;
 } | null> {
   try {
-    const refreshed = await refreshOauthAccessTokenSingleflight(input.selected.account.id);
+    throwIfRequestTerminated();
+    const revision = input.selected.sourceSnapshot?.accountIdentityRevision ?? input.selected.account.identityRevision;
+    const refreshed = await refreshOauthAccessTokenSingleflight(input.selected.account.id, revision);
+    throwIfRequestTerminated();
+    if (revision !== undefined && refreshed.identityRevision !== revision) return null;
     input.selected.tokenValue = refreshed.accessToken;
     input.selected.account = {
       ...input.selected.account,
       accessToken: refreshed.accessToken,
-      extraConfig: refreshed.extraConfig ?? input.selected.account.extraConfig,
+      extraConfig: refreshed.extraConfig,
     };
 
     const refreshedRequest = input.buildRequest(input.ctx.request.endpoint);
     const refreshedTargetUrl = buildUpstreamUrl(input.siteUrl, refreshedRequest.path);
     const refreshedResponse = await input.dispatchRequest(refreshedRequest, refreshedTargetUrl);
+    if (input.ctx.response !== refreshedResponse && !input.ctx.response.bodyUsed) {
+      await input.ctx.response.body?.cancel().catch(() => undefined);
+    }
     if (refreshedResponse.ok) {
       return {
         upstream: refreshedResponse,
@@ -372,12 +321,151 @@ export async function trySurfaceOauthRefreshRecovery<TRequest extends BuiltEndpo
       const failureBody = await readRuntimeResponseText(refreshedResponse).catch(() => '');
       input.ctx.rawErrText = failureBody.trim() || 'unknown error';
     }
-  } catch {
-    return null;
+  } catch (error) {
+    throwIfRequestTerminated();
+    console.warn('[proxy/shared] OAuth refresh recovery failed', error);
   }
 
   return null;
 }
+
+export function handleSurfaceStreamReadError(error: unknown, headersSent: boolean) {
+  if (!headersSent && requestCanRetry()) throw error;
+  return { status: 'failed' as const, errorMessage: getErrorMessage(error, 'upstream stream interrupted') };
+}
+
+type RouteAttempt = {
+  selected: NonNullable<SelectedChannel>;
+  requestedModel: string;
+  modelName: string;
+  request: FastifyRequest;
+  requestStartedAtMs: number;
+  retryCount: number;
+} & (
+  | { surface: 'videos' }
+  | {
+    surface: 'completions' | 'embeddings' | 'images' | 'search';
+    downstreamPath: string;
+    clientContext: DownstreamClientContext;
+    downstreamApiKeyId: number | null;
+    isStream: boolean;
+  }
+);
+
+type AttemptLogEntry = Pick<SurfaceProxyLog,
+  'status' | 'httpStatus' | 'latencyMs' | 'firstByteLatencyMs' | 'attemptTimedOut' | 'errorMessage'
+  | 'promptTokens' | 'completionTokens' | 'totalTokens' | 'estimatedCost' | 'billingDetails' | 'usageSource'
+>;
+
+function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, entry: AttemptLogEntry) {
+  // 这些接口在发起日志写入后即可响应；Gemini 单独等待日志落库。
+  void writeSurfaceProxyLog({
+    warningScope: attempt.surface,
+    selected: attempt.selected,
+    modelRequested: attempt.requestedModel,
+    modelActual: attempt.modelName,
+    downstreamPath: attempt.downstreamPath,
+    clientContext: attempt.clientContext,
+    downstreamApiKeyId: attempt.downstreamApiKeyId,
+    isStream: attempt.isStream,
+    retryCount: attempt.retryCount,
+    ...ZERO_PROXY_TOKENS,
+    ...entry,
+  });
+}
+
+/** 上游流中断后，仍须结算已实际收到的用量；没有用量的失败只记尝试日志。 */
+export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, 'status' | 'errorMessage'> & {
+  selected: SurfaceSuccessSelectedChannel;
+  modelActual: string;
+  requestStartedAtMs: number;
+  upstreamHeaders?: { get(name: string): string | null };
+  parsedUsage: SurfaceUsageSummary;
+  upstreamUsagePresent: boolean;
+  recordDownstreamCost: (cost: number) => void | Promise<void>;
+  failure?: string;
+}) {
+  if (input.failure !== undefined && !input.upstreamUsagePresent) {
+    await writeSurfaceProxyLog({ ...input, status: 'failed', errorMessage: input.failure, usageSource: 'unknown' });
+    return;
+  }
+  await recordSurfaceSuccess({
+    ...input,
+    requestedModel: input.modelRequested,
+    modelName: input.modelActual,
+    outcome: { status: input.failure === undefined ? 'success' : 'failed', httpStatus: input.httpStatus, errorMessage: input.failure ?? null },
+    logSuccess: (entry) => writeSurfaceProxyLog({ ...input, ...entry }),
+    bestEffortMetrics: { warningScope: input.warningScope, errorLabel: `[proxy/${input.warningScope}] failed to resolve billing` },
+  });
+}
+
+export async function recordProxyAttemptSuccess(input: RouteAttempt & AttemptBillingInput & {
+  httpStatus: number;
+  latencyMs: number;
+  firstByteLatencyMs?: number | null;
+}) {
+  const billing = await resolveAttemptBilling(input);
+  const { surface, selected, latencyMs, modelName, request } = input;
+  await runProxyBestEffort(surface, 'record channel success', () =>
+    tokenRouter.recordSuccess(selected.channel.id, latencyMs, billing.estimatedCost, modelName, selected.account.id, selected.sourceSnapshot));
+
+  if (surface === 'images') {
+    await runProxyBestEffort(surface, 'record downstream cost usage', () => recordDownstreamCostUsage(request, billing.estimatedCost));
+  } else {
+    recordDownstreamCostUsage(request, billing.estimatedCost);
+  }
+  if (input.surface !== 'videos') {
+    writeAttemptLog(input, {
+      status: 'success',
+      httpStatus: input.httpStatus,
+      latencyMs,
+      firstByteLatencyMs: input.firstByteLatencyMs,
+      errorMessage: null,
+      ...billing,
+    });
+  }
+}
+
+export async function recordProxyAttemptFailure(input: RouteAttempt & {
+  httpStatus: number;
+  errorText: string;
+  firstByteLatencyMs?: number | null;
+  latencyMs?: number;
+  stream?: { parsedUsage: SurfaceUsageSummary; upstreamUsagePresent: boolean };
+  malformedResponse?: boolean;
+  attemptTimedOut?: boolean;
+}) {
+  const { surface, selected, httpStatus, errorText, modelName } = input;
+  const label = input.malformedResponse ? 'record malformed upstream response' : 'record channel failure';
+  await runProxyBestEffort(surface, label, () => tokenRouter.recordFailure(selected.channel.id, {
+    status: input.stream ? 502 : httpStatus, errorText, modelName,
+  }, selected.account.id, selected.sourceSnapshot));
+  if (input.surface === 'completions' && input.stream) {
+    await recordMeteredSurfaceOutcome({
+      ...input, ...input.stream,
+      warningScope: surface, modelRequested: input.requestedModel, modelActual: modelName,
+      latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs, failure: errorText,
+      recordDownstreamCost: (cost) => recordDownstreamCostUsage(input.request, cost),
+    });
+    return;
+  }
+  if (input.surface !== 'videos') {
+    writeAttemptLog(input, {
+      status: 'failed',
+      httpStatus,
+      errorMessage: errorText,
+      estimatedCost: 0,
+      attemptTimedOut: input.attemptTimedOut,
+      firstByteLatencyMs: input.firstByteLatencyMs,
+      latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs,
+      ...(surface === 'completions' || surface === 'embeddings' ? { billingDetails: null } : {}),
+    });
+  }
+}
+
+type SurfaceLogEntry = Omit<SurfaceProxyLog,
+  'warningScope' | 'selected' | 'modelActual' | 'clientContext' | 'downstreamApiKeyId' | 'downstreamPath'
+> & { selected: SurfaceSelectedChannel };
 
 export async function recordSurfaceSuccess(input: {
   selected: SurfaceSuccessSelectedChannel;
@@ -389,30 +477,16 @@ export async function recordSurfaceSuccess(input: {
   requestStartedAtMs: number;
   isStream?: boolean | null;
   firstByteLatencyMs?: number | null;
+  attemptTimedOut?: boolean;
   latencyMs: number;
   retryCount: number;
   upstreamPath?: string | null;
-  logSuccess: (args: {
-    selected: SurfaceSelectedChannel;
-    modelRequested: string;
-    status: string;
-    httpStatus: number;
-    isStream?: boolean | null;
-    firstByteLatencyMs?: number | null;
-    latencyMs: number;
-    errorMessage: string | null;
-    retryCount: number;
-    promptTokens?: number | null;
-    completionTokens?: number | null;
-    totalTokens?: number | null;
-    usageSource?: 'upstream' | 'self-log' | 'unknown';
-    estimatedCost?: number;
-    billingDetails?: unknown;
-    upstreamPath?: string | null;
-  }) => Promise<void>;
-  recordDownstreamCost?: (estimatedCost: number) => void;
+  outcome?: { status: 'success' | 'failed' | 'retried'; httpStatus: number; errorMessage: string | null };
+  logSuccess: (args: SurfaceLogEntry) => Promise<void>;
+  recordDownstreamCost?: (estimatedCost: number) => void | Promise<void>;
   bestEffortMetrics?: {
     errorLabel: string;
+    warningScope?: string;
   };
 }): Promise<{
   resolvedUsage: SurfaceResolvedUsageSummary;
@@ -434,25 +508,11 @@ export async function recordSurfaceSuccess(input: {
     usageSource: hasUpstreamUsage ? 'upstream' : 'unknown',
   };
   let estimatedCost = 0;
+  let billingResolved = false;
   let billingDetails: unknown = null;
 
   try {
-    resolvedUsage = await resolveProxyUsageWithSelfLogFallback({
-      site: input.selected.site,
-      account: input.selected.account,
-      tokenValue: input.selected.tokenValue,
-      tokenName: input.selected.tokenName,
-      modelName: input.modelName,
-      requestStartedAtMs: input.requestStartedAtMs,
-      requestEndedAtMs: input.requestStartedAtMs + input.latencyMs,
-      localLatencyMs: input.latencyMs,
-      upstreamUsagePresent: hasUpstreamUsage,
-      usage: {
-        promptTokens: input.parsedUsage.promptTokens,
-        completionTokens: input.parsedUsage.completionTokens,
-        totalTokens: input.parsedUsage.totalTokens,
-      },
-    });
+    resolvedUsage = await resolveSurfaceUsage(input, hasUpstreamUsage);
     const billing = await resolveProxyLogBilling({
       site: input.selected.site,
       account: input.selected.account,
@@ -461,6 +521,7 @@ export async function recordSurfaceSuccess(input: {
       resolvedUsage,
     });
     estimatedCost = billing.estimatedCost;
+    billingResolved = true;
     billingDetails = billing.billingDetails;
   } catch (error) {
     if (!input.bestEffortMetrics) {
@@ -469,13 +530,17 @@ export async function recordSurfaceSuccess(input: {
     console.error(input.bestEffortMetrics.errorLabel, error);
   }
 
-  tokenRouter.recordSuccess(
-    input.selected.channel.id,
-    input.latencyMs,
-    estimatedCost,
-    input.modelName,
-  );
-  input.recordDownstreamCost?.(estimatedCost);
+  if ((!input.outcome || input.outcome.status === 'success') && !getCurrentRequestLifecycle()?.signal.aborted) {
+    await runProxyBestEffort(input.bestEffortMetrics?.warningScope ?? 'shared', 'record channel success', () =>
+      tokenRouter.recordSuccess(input.selected.channel.id, input.latencyMs, estimatedCost, input.modelName,
+        input.selected.account.id, input.selected.sourceSnapshot));
+  }
+  if (input.bestEffortMetrics && input.recordDownstreamCost) {
+    await runProxyBestEffort(input.bestEffortMetrics.warningScope ?? 'shared', 'record downstream cost usage',
+      () => input.recordDownstreamCost?.(estimatedCost));
+  } else {
+    await input.recordDownstreamCost?.(estimatedCost);
+  }
   const logTokens = resolvedUsage.usageSource === 'unknown'
     ? {
       promptTokens: null,
@@ -490,25 +555,27 @@ export async function recordSurfaceSuccess(input: {
   await input.logSuccess({
     selected: input.selected,
     modelRequested: input.requestedModel,
-    status: 'success',
-    httpStatus: 200,
+    status: input.outcome?.status ?? 'success',
+    httpStatus: input.outcome?.httpStatus ?? 200,
     isStream: input.isStream ?? null,
     firstByteLatencyMs: input.firstByteLatencyMs ?? null,
     latencyMs: input.latencyMs,
-    errorMessage: null,
+    errorMessage: input.outcome?.errorMessage ?? null,
     retryCount: input.retryCount,
     promptTokens: logTokens.promptTokens,
     completionTokens: logTokens.completionTokens,
     totalTokens: logTokens.totalTokens,
     usageSource: resolvedUsage.usageSource,
-    estimatedCost,
+    estimatedCost: billingResolved ? estimatedCost : undefined,
     billingDetails,
     upstreamPath: input.upstreamPath,
+    attemptTimedOut: input.attemptTimedOut,
   });
 
-  if (input.upstreamHeaders) {
+  if (input.upstreamHeaders && (!input.selected.sourceSnapshot || input.selected.sourceSnapshot.credentialType === 'oauth')) {
     void recordOauthQuotaHeadersSnapshot({
       accountId: input.selected.account.id,
+      expectedIdentityRevision: input.selected.sourceSnapshot?.accountIdentityRevision ?? input.selected.account.identityRevision,
       headers: input.upstreamHeaders,
     }).catch((error) => {
       console.warn('[proxy/shared] failed to record oauth quota headers', error);
@@ -529,58 +596,22 @@ export function createSurfaceFailureToolkit(input: {
   clientContext?: DownstreamClientContext | null;
   downstreamApiKeyId?: number | null;
 }) {
-  const log = async (args: {
-    selected: SurfaceSelectedChannel;
-    modelRequested: string;
-    status: string;
-    httpStatus: number;
-    isStream?: boolean | null;
-    firstByteLatencyMs?: number | null;
-    latencyMs: number;
-    errorMessage: string | null;
-    retryCount: number;
-    promptTokens?: number | null;
-    completionTokens?: number | null;
-    totalTokens?: number | null;
-    usageSource?: 'upstream' | 'self-log' | 'unknown';
-    estimatedCost?: number;
-    billingDetails?: unknown;
-    upstreamPath?: string | null;
-  }) => {
-    await writeSurfaceProxyLog({
-      warningScope: input.warningScope,
-      selected: args.selected,
-      modelRequested: args.modelRequested,
-      status: args.status,
-      httpStatus: args.httpStatus,
-      isStream: args.isStream ?? null,
-      firstByteLatencyMs: args.firstByteLatencyMs ?? null,
-      latencyMs: args.latencyMs,
-      errorMessage: args.errorMessage,
-      retryCount: args.retryCount,
-      downstreamPath: input.downstreamPath,
-      promptTokens: args.promptTokens,
-      completionTokens: args.completionTokens,
-      totalTokens: args.totalTokens,
-      usageSource: args.usageSource,
-      estimatedCost: args.estimatedCost,
-      billingDetails: args.billingDetails,
-      upstreamPath: args.upstreamPath,
-      clientContext: input.clientContext,
-      downstreamApiKeyId: input.downstreamApiKeyId,
-    });
-  };
+  const log = (args: SurfaceLogEntry) => writeSurfaceProxyLog({
+    ...args,
+    modelActual: args.selected.actualModel ?? null,
+    warningScope: input.warningScope,
+    downstreamPath: input.downstreamPath,
+    clientContext: input.clientContext,
+    downstreamApiKeyId: input.downstreamApiKeyId ?? null,
+    billingDetails: args.billingDetails ?? null,
+  });
 
-  const maybeRetry = (retryCount: number) => retryCount < input.maxRetries
+  const maybeRetry = (retryCount: number) => requestCanRetry() && retryCount < input.maxRetries
     ? { action: 'retry' as const }
     : null;
 
   const runBestEffort = (label: string, fn: () => Promise<unknown>) => {
-    void Promise.resolve()
-      .then(fn)
-      .catch((error) => {
-        console.warn(`[proxy/${input.warningScope}] failed to ${label}`, error);
-      });
+    void Promise.resolve().then(() => runProxyBestEffort(input.warningScope, label, fn));
   };
 
   return {
@@ -594,6 +625,7 @@ export function createSurfaceFailureToolkit(input: {
       rawErrText?: string | null;
       isStream?: boolean | null;
       firstByteLatencyMs?: number | null;
+      attemptTimedOut?: boolean;
       latencyMs: number;
       retryCount: number;
     }): Promise<SurfaceFailureOutcome> {
@@ -602,7 +634,7 @@ export function createSurfaceFailureToolkit(input: {
         status: args.status,
         errorText: rawErrText,
         modelName: args.modelName,
-      });
+      }, args.selected.account.id, args.selected.sourceSnapshot);
       await log({
         selected: args.selected,
         modelRequested: args.requestedModel,
@@ -610,12 +642,14 @@ export function createSurfaceFailureToolkit(input: {
         httpStatus: args.status,
         isStream: args.isStream ?? null,
         firstByteLatencyMs: args.firstByteLatencyMs ?? null,
+        attemptTimedOut: args.attemptTimedOut,
         latencyMs: args.latencyMs,
         errorMessage: args.errText,
         retryCount: args.retryCount,
       });
       runBestEffort('record oauth quota reset hint', () => recordOauthQuotaResetHint({
         accountId: args.selected.account.id,
+        expectedIdentityRevision: args.selected.sourceSnapshot?.accountIdentityRevision ?? args.selected.account.identityRevision,
         statusCode: args.status,
         errorText: rawErrText,
       }));
@@ -623,6 +657,7 @@ export function createSurfaceFailureToolkit(input: {
       if (isTokenExpiredError({ status: args.status, message: args.errText })) {
         runBestEffort('report token expired', () => reportTokenExpired({
           accountId: args.selected.account.id,
+          expectedIdentityRevision: args.selected.sourceSnapshot?.accountIdentityRevision ?? args.selected.account.identityRevision,
           username: args.selected.account.username,
           siteName: args.selected.site.name,
           detail: `HTTP ${args.status}`,
@@ -639,16 +674,7 @@ export function createSurfaceFailureToolkit(input: {
         reason: `upstream returned HTTP ${args.status}`,
       }));
 
-      return {
-        action: 'respond',
-        status: args.status,
-        payload: {
-          error: {
-            message: args.errText,
-            type: 'upstream_error',
-          },
-        },
-      };
+      return finalizeRetryAsUpstreamFailure(args.status, args.errText);
     },
 
     async handleDetectedFailure(args: {
@@ -658,6 +684,7 @@ export function createSurfaceFailureToolkit(input: {
       failure: { status: number; reason: string };
       isStream?: boolean | null;
       firstByteLatencyMs?: number | null;
+      attemptTimedOut?: boolean;
       latencyMs: number;
       retryCount: number;
       promptTokens?: number | null;
@@ -669,7 +696,7 @@ export function createSurfaceFailureToolkit(input: {
         status: args.failure.status,
         errorText: args.failure.reason,
         modelName: args.modelName,
-      });
+      }, args.selected.account.id, args.selected.sourceSnapshot);
       await log({
         selected: args.selected,
         modelRequested: args.requestedModel,
@@ -677,6 +704,7 @@ export function createSurfaceFailureToolkit(input: {
         httpStatus: args.failure.status,
         isStream: args.isStream ?? null,
         firstByteLatencyMs: args.firstByteLatencyMs ?? null,
+        attemptTimedOut: args.attemptTimedOut,
         latencyMs: args.latencyMs,
         errorMessage: args.failure.reason,
         retryCount: args.retryCount,
@@ -696,16 +724,7 @@ export function createSurfaceFailureToolkit(input: {
         reason: args.failure.reason,
       }));
 
-      return {
-        action: 'respond',
-        status: args.failure.status,
-        payload: {
-          error: {
-            message: args.failure.reason,
-            type: 'upstream_error',
-          },
-        },
-      };
+      return finalizeRetryAsUpstreamFailure(args.failure.status, args.failure.reason);
     },
 
     async handleExecutionError(args: {
@@ -715,13 +734,14 @@ export function createSurfaceFailureToolkit(input: {
       errorMessage: string;
       isStream?: boolean | null;
       firstByteLatencyMs?: number | null;
+      attemptTimedOut?: boolean;
       latencyMs: number;
       retryCount: number;
     }): Promise<SurfaceFailureOutcome> {
       await tokenRouter.recordFailure(args.selected.channel.id, {
         errorText: args.errorMessage,
         modelName: args.modelName,
-      });
+      }, args.selected.account.id, args.selected.sourceSnapshot);
       await log({
         selected: args.selected,
         modelRequested: args.requestedModel,
@@ -729,6 +749,7 @@ export function createSurfaceFailureToolkit(input: {
         httpStatus: 0,
         isStream: args.isStream ?? null,
         firstByteLatencyMs: args.firstByteLatencyMs ?? null,
+        attemptTimedOut: args.attemptTimedOut,
         latencyMs: args.latencyMs,
         errorMessage: args.errorMessage,
         retryCount: args.retryCount,
@@ -742,61 +763,42 @@ export function createSurfaceFailureToolkit(input: {
         reason: args.errorMessage || 'network failure',
       }));
 
-      return {
-        action: 'respond',
-        status: 502,
-        payload: {
-          error: {
-            message: `Upstream error: ${args.errorMessage || 'network failure'}`,
-            type: 'upstream_error',
-          },
-        },
-      };
+      return finalizeRetryAsExecutionFailure(args.errorMessage || 'network failure');
     },
 
     async recordStreamFailure(args: {
-      selected: SurfaceSelectedChannel;
+      selected: SurfaceSuccessSelectedChannel;
       requestedModel: string;
       modelName: string;
       errorMessage: string | null;
-      isStream?: boolean | null;
-      firstByteLatencyMs?: number | null;
       latencyMs: number;
       retryCount: number;
-      promptTokens?: number | null;
-      completionTokens?: number | null;
-      totalTokens?: number | null;
-      upstreamPath?: string | null;
-      httpStatus?: number;
-      runtimeFailureStatus?: number | null;
+      runtimeFailureStatus?: number;
+      requestStartedAtMs: number;
+      upstreamPath: string;
+      firstByteLatencyMs: number | null;
+      parsedUsage: SurfaceUsageSummary;
+      upstreamUsagePresent: boolean;
+      upstreamHeaders?: { get(name: string): string | null };
+      recordDownstreamCost: (cost: number) => void;
     }) {
-      const errorMessage = args.errorMessage || 'stream processing failed';
-      if (typeof args.runtimeFailureStatus === 'number') {
-        await tokenRouter.recordFailure(args.selected.channel.id, {
-          status: args.runtimeFailureStatus,
-          errorText: errorMessage,
-          modelName: args.modelName,
-        });
-      } else {
-        await tokenRouter.recordFailure(args.selected.channel.id, {
-          errorText: errorMessage,
-          modelName: args.modelName,
-        });
-      }
-      await log({
-        selected: args.selected,
+      const failure = args.errorMessage || 'stream processing failed';
+      await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
+        tokenRouter.recordFailure(args.selected.channel.id, {
+          ...(args.runtimeFailureStatus !== undefined ? { status: args.runtimeFailureStatus } : {}),
+          errorText: failure, modelName: args.modelName,
+        }, args.selected.account.id, args.selected.sourceSnapshot));
+      await recordMeteredSurfaceOutcome({
+        ...args,
+        warningScope: input.warningScope,
+        downstreamPath: input.downstreamPath,
+        clientContext: input.clientContext,
+        downstreamApiKeyId: input.downstreamApiKeyId ?? null,
         modelRequested: args.requestedModel,
-        status: 'failed',
-        httpStatus: args.httpStatus ?? 200,
-        isStream: args.isStream ?? null,
-        firstByteLatencyMs: args.firstByteLatencyMs ?? null,
-        latencyMs: args.latencyMs,
-        errorMessage,
-        retryCount: args.retryCount,
-        promptTokens: args.promptTokens,
-        completionTokens: args.completionTokens,
-        totalTokens: args.totalTokens,
-        upstreamPath: args.upstreamPath,
+        modelActual: args.modelName,
+        failure,
+        isStream: true,
+        httpStatus: 200,
       });
     },
   };

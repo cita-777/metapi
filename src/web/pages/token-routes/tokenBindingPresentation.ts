@@ -110,7 +110,7 @@ export function describeTokenBinding(
     ? options.find((option) => option.id === activeTokenId) || null
     : null;
   const connectionMode = context.connectionMode || 'session';
-  const accountName = String(context.accountName || '').trim() || '当前连接';
+  const accountName = context.accountName?.trim() || '当前连接';
 
   if (!activeTokenId) {
     if (connectionMode === 'apikey' || connectionMode === 'oauth') {

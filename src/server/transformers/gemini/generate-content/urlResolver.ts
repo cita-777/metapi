@@ -1,5 +1,5 @@
 function normalizePathname(pathname: string): string {
-  let normalized = pathname || '';
+  let normalized = pathname;
   while (normalized.endsWith('/')) {
     normalized = normalized.slice(0, -1);
   }
@@ -7,14 +7,13 @@ function normalizePathname(pathname: string): string {
 }
 
 function splitBaseUrl(baseUrl: string): { path: string; query: string } {
-  const raw = baseUrl || '';
-  const queryIndex = raw.indexOf('?');
+  const queryIndex = baseUrl.indexOf('?');
   if (queryIndex < 0) {
-    return { path: normalizePathname(raw), query: '' };
+    return { path: normalizePathname(baseUrl), query: '' };
   }
   return {
-    path: normalizePathname(raw.slice(0, queryIndex)),
-    query: raw.slice(queryIndex + 1),
+    path: normalizePathname(baseUrl.slice(0, queryIndex)),
+    query: baseUrl.slice(queryIndex + 1),
   };
 }
 

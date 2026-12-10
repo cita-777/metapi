@@ -50,5 +50,7 @@ export function recordDownstreamCostUsage(
 ): void {
   const authContext = getProxyAuthContext(request);
   if (!authContext || authContext.keyId === null) return;
-  void recordManagedKeyCostUsage(authContext.keyId, estimatedCost);
+  void recordManagedKeyCostUsage(authContext.keyId, estimatedCost).catch((error) => {
+    console.warn('[proxy] failed to record downstream cost usage', error);
+  });
 }

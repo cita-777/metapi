@@ -1,6 +1,9 @@
-﻿import Database from 'better-sqlite3';
+﻿import { getTableColumns, getTableName } from 'drizzle-orm';
+import { asTrimmedString } from '../shared/values.js';
+import { parseSettingValue } from '../db/upsertSetting.js';
 import currentSchemaContract from '../db/generated/schemaContract.json' with { type: 'json' };
 import { db, schema } from '../db/index.js';
+import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import {
   createRuntimeSchemaClient,
   ensureRuntimeDatabaseSchema,
@@ -24,31 +27,22 @@ export interface NormalizedDatabaseMigrationInput {
   ssl: boolean;
 }
 
+// 父表先于子表写入；覆盖时按相反顺序删除。调试跟踪和管理视图缓存不属于可迁移的业务数据。
+const migrationTables = [
+  'sites', 'siteApiEndpoints', 'siteAnnouncements', 'siteDisabledModels',
+  'accounts', 'accountTokens', 'checkinLogs', 'modelAvailability', 'tokenModelAvailability',
+  'tokenRoutes', 'routeGroupSources', 'oauthRouteUnits', 'oauthRouteUnitMembers', 'routeChannels',
+  'downstreamApiKeys', 'proxyLogs', 'proxyVideoTasks', 'proxyFiles', 'events',
+  'resourceIdentityOperations', 'siteDayUsage', 'siteHourUsage', 'modelDayUsage',
+  'insightDayUsage', 'analyticsProjectionCheckpoints',
+] as const satisfies readonly (keyof typeof schema)[];
+
+type MigrationTable = (typeof migrationTables)[number];
 type BackupSnapshot = {
   version: string;
   timestamp: number;
-  accounts: {
-    sites: Array<Record<string, unknown>>;
-    siteApiEndpoints: Array<Record<string, unknown>>;
-    siteAnnouncements: Array<Record<string, unknown>>;
-    siteDisabledModels: Array<Record<string, unknown>>;
-    accounts: Array<Record<string, unknown>>;
-    accountTokens: Array<Record<string, unknown>>;
-    checkinLogs: Array<Record<string, unknown>>;
-    modelAvailability: Array<Record<string, unknown>>;
-    tokenModelAvailability: Array<Record<string, unknown>>;
-    tokenRoutes: Array<Record<string, unknown>>;
-    routeChannels: Array<Record<string, unknown>>;
-    routeGroupSources: Array<Record<string, unknown>>;
-    proxyLogs: Array<Record<string, unknown>>;
-    proxyVideoTasks: Array<Record<string, unknown>>;
-    proxyFiles: Array<Record<string, unknown>>;
-    downstreamApiKeys: Array<Record<string, unknown>>;
-    events: Array<Record<string, unknown>>;
-  };
-  preferences: {
-    settings: Array<{ key: string; value: unknown }>;
-  };
+  accounts: Partial<Record<MigrationTable, Array<Record<string, unknown>>>>;
+  preferences: { settings: Array<{ key: string; value: unknown }> };
 };
 
 export interface DatabaseMigrationSummary {
@@ -57,26 +51,7 @@ export interface DatabaseMigrationSummary {
   overwrite: boolean;
   version: string;
   timestamp: number;
-  rows: {
-    sites: number;
-    siteApiEndpoints: number;
-    siteAnnouncements: number;
-    siteDisabledModels: number;
-    accounts: number;
-    accountTokens: number;
-    tokenRoutes: number;
-    routeChannels: number;
-    routeGroupSources: number;
-    checkinLogs: number;
-    modelAvailability: number;
-    tokenModelAvailability: number;
-    proxyLogs: number;
-    proxyVideoTasks: number;
-    proxyFiles: number;
-    downstreamApiKeys: number;
-    events: number;
-    settings: number;
-  };
+  rows: Record<MigrationTable | 'settings', number>;
 }
 
 type SqlClient = RuntimeSchemaClient;
@@ -100,10 +75,6 @@ type SchemaContractShape = {
 type LogicalColumnTypeShape = string | null;
 const schemaContract = currentSchemaContract as SchemaContractShape;
 
-function asString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function asBoolean(value: unknown, fallback: boolean): boolean {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'number') return value !== 0;
@@ -113,17 +84,6 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
     if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
   }
   return fallback;
-}
-
-function asNumber(value: unknown, fallback: number | null = null): number | null {
-  if (value === null || value === undefined) return fallback;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : fallback;
-}
-
-function asNullableString(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  return String(value);
 }
 
 function getColumnLogicalType(
@@ -145,15 +105,15 @@ function serializeColumnValue(
   column: string,
   value: unknown,
   contract: SchemaContractShape = schemaContract,
-): string | null {
-  if (getColumnLogicalType(table, column, contract) === 'json') {
-    return serializeJsonColumnValue(value);
+): unknown {
+  if (value == null) return null;
+  switch (getColumnLogicalType(table, column, contract)) {
+    case 'json': return serializeJsonColumnValue(value);
+    case 'boolean': return asBoolean(value, false);
+    case 'integer':
+    case 'real': return Number(value);
+    default: return String(value);
   }
-  return asNullableString(value);
-}
-
-function toJsonString(value: unknown): string {
-  return JSON.stringify(value ?? null);
 }
 
 function assertDialectUrl(dialect: MigrationDialect, connectionString: string): void {
@@ -198,13 +158,13 @@ function normalizeSqliteTarget(raw: string): string {
 }
 
 export function normalizeMigrationInput(input: DatabaseMigrationInput): NormalizedDatabaseMigrationInput {
-  const rawDialect = asString(input.dialect).toLowerCase();
+  const rawDialect = asTrimmedString(input.dialect).toLowerCase();
   if (!DIALECTS.includes(rawDialect as MigrationDialect)) {
     throw new Error('数据库方言无效，仅支持 sqlite/mysql/postgres');
   }
 
   const dialect = rawDialect as MigrationDialect;
-  let connectionString = asString(input.connectionString);
+  let connectionString = asTrimmedString(input.connectionString);
   if (!connectionString) {
     throw new Error('数据库连接串不能为空');
   }
@@ -238,43 +198,28 @@ function quoteIdent(dialect: MigrationDialect, identifier: string): string {
   return dialect === 'mysql' ? `\`${identifier}\`` : `"${identifier}"`;
 }
 
-function parseSettingValue(raw: string | null): unknown {
-  if (raw === null || raw === undefined) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
-}
-
 async function toBackupSnapshot(): Promise<BackupSnapshot> {
-  const settingsRows = await db.select().from(schema.settings).all() as SettingRow[];
-  return {
-    version: 'live-db-snapshot',
-    timestamp: Date.now(),
-    accounts: {
-      sites: await db.select().from(schema.sites).all() as Array<Record<string, unknown>>,
-      siteApiEndpoints: await db.select().from(schema.siteApiEndpoints).all() as Array<Record<string, unknown>>,
-      siteAnnouncements: await db.select().from(schema.siteAnnouncements).all() as Array<Record<string, unknown>>,
-      siteDisabledModels: await db.select().from(schema.siteDisabledModels).all() as Array<Record<string, unknown>>,
-      accounts: await db.select().from(schema.accounts).all() as Array<Record<string, unknown>>,
-      accountTokens: await db.select().from(schema.accountTokens).all() as Array<Record<string, unknown>>,
-      checkinLogs: await db.select().from(schema.checkinLogs).all() as Array<Record<string, unknown>>,
-      modelAvailability: await db.select().from(schema.modelAvailability).all() as Array<Record<string, unknown>>,
-      tokenModelAvailability: await db.select().from(schema.tokenModelAvailability).all() as Array<Record<string, unknown>>,
-      tokenRoutes: await db.select().from(schema.tokenRoutes).all() as Array<Record<string, unknown>>,
-      routeChannels: await db.select().from(schema.routeChannels).all() as Array<Record<string, unknown>>,
-      routeGroupSources: await db.select().from(schema.routeGroupSources).all() as Array<Record<string, unknown>>,
-      proxyLogs: await db.select().from(schema.proxyLogs).all() as Array<Record<string, unknown>>,
-      proxyVideoTasks: await db.select().from(schema.proxyVideoTasks).all() as Array<Record<string, unknown>>,
-      proxyFiles: await db.select().from(schema.proxyFiles).all() as Array<Record<string, unknown>>,
-      downstreamApiKeys: await db.select().from(schema.downstreamApiKeys).all() as Array<Record<string, unknown>>,
-      events: await db.select().from(schema.events).all() as Array<Record<string, unknown>>,
-    },
-    preferences: {
-      settings: settingsRows.map((row) => ({ key: row.key, value: parseSettingValue(row.value) })),
-    },
-  };
+  return db.transaction(async (tx: typeof db) => {
+    const accounts: BackupSnapshot['accounts'] = {};
+    for (const key of migrationTables) {
+      accounts[key] = await tx.select().from(schema[key]).all();
+    }
+    // 已清理的日志不会复制到目标库，其自增序列可能从仍保留的最大 ID 继续。
+    const lastRetainedLogId = (accounts.proxyLogs ?? []).reduce((max, row) => Math.max(max, Number(row.id)), 0);
+    for (const checkpoint of accounts.analyticsProjectionCheckpoints ?? []) {
+      checkpoint.lastProxyLogId = Math.min(Number(checkpoint.lastProxyLogId), lastRetainedLogId);
+      if (Number(checkpoint.recomputeFromId) > lastRetainedLogId) checkpoint.recomputeFromId = null;
+    }
+    const settingsRows: SettingRow[] = await tx.select().from(schema.settings).all();
+    return {
+      version: 'live-db-snapshot',
+      timestamp: Date.now(),
+      accounts,
+      preferences: {
+        settings: settingsRows.map((row) => ({ key: row.key, value: parseSettingValue(row.value) })),
+      },
+    };
+  }, { isolationLevel: 'repeatable read' });
 }
 
 async function createClient(input: NormalizedDatabaseMigrationInput): Promise<SqlClient> {
@@ -282,35 +227,16 @@ async function createClient(input: NormalizedDatabaseMigrationInput): Promise<Sq
 }
 
 async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
-  const siteCount = await client.queryScalar(`SELECT COUNT(*) FROM ${quoteIdent(client.dialect, 'sites')}`);
-  const settingCount = await client.queryScalar(`SELECT COUNT(*) FROM ${quoteIdent(client.dialect, 'settings')}`);
-  if (!overwrite && (siteCount > 0 || settingCount > 0)) {
-    throw new Error('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
+  if (overwrite) return;
+  for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
+    const hasRows = await client.queryScalar(`SELECT 1 FROM ${quoteIdent(client.dialect, table)} LIMIT 1`);
+    if (hasRows) throw new Error('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   }
 }
 
 async function clearTargetData(client: SqlClient): Promise<void> {
-  const tables = [
-    'route_channels',
-    'route_group_sources',
-    'token_model_availability',
-    'model_availability',
-    'checkin_logs',
-    'proxy_logs',
-    'proxy_video_tasks',
-    'proxy_files',
-    'account_tokens',
-    'accounts',
-    'site_announcements',
-    'site_disabled_models',
-    'site_api_endpoints',
-    'token_routes',
-    'sites',
-    'downstream_api_keys',
-    'events',
-    'settings',
-  ];
-  for (const table of tables) {
+  const tables = migrationTables.map((key) => getTableName(schema[key])).reverse();
+  for (const table of ['admin_snapshots', ...tables, 'settings']) {
     await client.execute(`DELETE FROM ${quoteIdent(client.dialect, table)}`);
   }
 }
@@ -320,395 +246,21 @@ function buildStatements(
   contract: SchemaContractShape = schemaContract,
 ): InsertStatement[] {
   const statements: InsertStatement[] = [];
-
-  for (const row of snapshot.accounts.sites) {
-    statements.push({
-      table: 'sites',
-      columns: ['id', 'name', 'url', 'external_checkin_url', 'platform', 'proxy_url', 'use_system_proxy', 'custom_headers', 'custom_headers_override_request_headers', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.name),
-        asNullableString(row.url),
-        asNullableString(row.externalCheckinUrl),
-        asNullableString(row.platform),
-        asNullableString(row.proxyUrl),
-        asBoolean(row.useSystemProxy, false),
-        serializeColumnValue('sites', 'custom_headers', row.customHeaders, contract),
-        asBoolean(row.customHeadersOverrideRequestHeaders, false),
-        asNullableString(row.status) ?? 'active',
-        asBoolean(row.isPinned, false),
-        asNumber(row.sortOrder, 0),
-        asNumber(row.globalWeight, 1),
-        asNullableString(row.apiKey),
-        asBoolean(row.postRefreshProbeEnabled, false),
-        asNullableString(row.postRefreshProbeModel) ?? '',
-        asNullableString(row.postRefreshProbeScope) ?? 'single',
-        asNumber(row.postRefreshProbeLatencyThresholdMs, 0),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.siteApiEndpoints || []) {
-    statements.push({
-      table: 'site_api_endpoints',
-      columns: [
-        'id',
-        'site_id',
-        'url',
-        'enabled',
-        'sort_order',
-        'cooldown_until',
-        'last_selected_at',
-        'last_failed_at',
-        'last_failure_reason',
-        'created_at',
-        'updated_at',
-      ],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.siteId, 0),
-        asNullableString(row.url),
-        asBoolean(row.enabled, true),
-        asNumber(row.sortOrder, 0),
-        asNullableString(row.cooldownUntil),
-        asNullableString(row.lastSelectedAt),
-        asNullableString(row.lastFailedAt),
-        asNullableString(row.lastFailureReason),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.siteDisabledModels) {
-    statements.push({
-      table: 'site_disabled_models',
-      columns: ['id', 'site_id', 'model_name', 'created_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.siteId, 0),
-        asNullableString(row.modelName),
-        asNullableString(row.createdAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.siteAnnouncements || []) {
-    statements.push({
-      table: 'site_announcements',
-      columns: [
-        'id',
-        'site_id',
-        'platform',
-        'source_key',
-        'title',
-        'content',
-        'level',
-        'source_url',
-        'starts_at',
-        'ends_at',
-        'upstream_created_at',
-        'upstream_updated_at',
-        'first_seen_at',
-        'last_seen_at',
-        'read_at',
-        'dismissed_at',
-        'raw_payload',
-      ],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.siteId, 0),
-        asNullableString(row.platform),
-        asNullableString(row.sourceKey),
-        asNullableString(row.title),
-        asNullableString(row.content),
-        asNullableString(row.level) ?? 'info',
-        asNullableString(row.sourceUrl),
-        asNullableString(row.startsAt),
-        asNullableString(row.endsAt),
-        asNullableString(row.upstreamCreatedAt),
-        asNullableString(row.upstreamUpdatedAt),
-        asNullableString(row.firstSeenAt),
-        asNullableString(row.lastSeenAt),
-        asNullableString(row.readAt),
-        asNullableString(row.dismissedAt),
-        asNullableString(row.rawPayload),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.accounts) {
-    statements.push({
-      table: 'accounts',
-      columns: ['id', 'site_id', 'username', 'access_token', 'api_token', 'balance', 'balance_used', 'quota', 'unit_cost', 'value_score', 'status', 'is_pinned', 'sort_order', 'checkin_enabled', 'last_checkin_at', 'last_balance_refresh', 'extra_config', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.siteId, 0),
-        asNullableString(row.username),
-        asNullableString(row.accessToken),
-        asNullableString(row.apiToken),
-        asNumber(row.balance, 0),
-        asNumber(row.balanceUsed, 0),
-        asNumber(row.quota, 0),
-        asNumber(row.unitCost, null),
-        asNumber(row.valueScore, 0),
-        asNullableString(row.status) ?? 'active',
-        asBoolean(row.isPinned, false),
-        asNumber(row.sortOrder, 0),
-        asBoolean(row.checkinEnabled, true),
-        asNullableString(row.lastCheckinAt),
-        asNullableString(row.lastBalanceRefresh),
-        serializeColumnValue('accounts', 'extra_config', row.extraConfig, contract),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.accountTokens) {
-    statements.push({
-      table: 'account_tokens',
-      columns: ['id', 'account_id', 'name', 'token', 'token_group', 'value_status', 'source', 'enabled', 'is_default', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.accountId, 0),
-        asNullableString(row.name),
-        asNullableString(row.token),
-        asNullableString(row.tokenGroup),
-        asNullableString((row as { valueStatus?: unknown }).valueStatus) ?? 'ready',
-        asNullableString(row.source) ?? 'manual',
-        asBoolean(row.enabled, true),
-        asBoolean(row.isDefault, false),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.checkinLogs) {
-    statements.push({
-      table: 'checkin_logs',
-      columns: ['id', 'account_id', 'status', 'message', 'reward', 'created_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.accountId, 0),
-        asNullableString(row.status) ?? 'success',
-        asNullableString(row.message),
-        asNullableString(row.reward),
-        asNullableString(row.createdAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.modelAvailability) {
-    statements.push({
-      table: 'model_availability',
-      columns: ['id', 'account_id', 'model_name', 'available', 'latency_ms', 'checked_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.accountId, 0),
-        asNullableString(row.modelName),
-        asBoolean(row.available, false),
-        asNumber(row.latencyMs, null),
-        asNullableString(row.checkedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.tokenModelAvailability) {
-    statements.push({
-      table: 'token_model_availability',
-      columns: ['id', 'token_id', 'model_name', 'available', 'latency_ms', 'checked_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.tokenId, 0),
-        asNullableString(row.modelName),
-        asBoolean(row.available, false),
-        asNumber(row.latencyMs, null),
-        asNullableString(row.checkedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.tokenRoutes) {
-    statements.push({
-      table: 'token_routes',
-      columns: ['id', 'model_pattern', 'display_name', 'display_icon', 'model_mapping', 'route_mode', 'decision_snapshot', 'decision_refreshed_at', 'routing_strategy', 'enabled', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.modelPattern),
-        asNullableString(row.displayName),
-        asNullableString(row.displayIcon),
-        serializeColumnValue('token_routes', 'model_mapping', row.modelMapping, contract),
-        asNullableString(row.routeMode) ?? 'pattern',
-        serializeColumnValue('token_routes', 'decision_snapshot', row.decisionSnapshot, contract),
-        asNullableString(row.decisionRefreshedAt),
-        asNullableString(row.routingStrategy),
-        asBoolean(row.enabled, true),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.routeChannels) {
-    statements.push({
-      table: 'route_channels',
-      columns: ['id', 'route_id', 'account_id', 'token_id', 'source_model', 'priority', 'weight', 'enabled', 'manual_override', 'success_count', 'fail_count', 'total_latency_ms', 'total_cost', 'last_used_at', 'last_selected_at', 'last_fail_at', 'consecutive_fail_count', 'cooldown_level', 'cooldown_until'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.routeId, 0),
-        asNumber(row.accountId, 0),
-        asNumber(row.tokenId, null),
-        asNullableString(row.sourceModel),
-        asNumber(row.priority, 0),
-        asNumber(row.weight, 10),
-        asBoolean(row.enabled, true),
-        asBoolean(row.manualOverride, false),
-        asNumber(row.successCount, 0),
-        asNumber(row.failCount, 0),
-        asNumber(row.totalLatencyMs, 0),
-        asNumber(row.totalCost, 0),
-        asNullableString(row.lastUsedAt),
-        asNullableString(row.lastSelectedAt),
-        asNullableString(row.lastFailAt),
-        asNumber(row.consecutiveFailCount, 0),
-        asNumber(row.cooldownLevel, 0),
-        asNullableString(row.cooldownUntil),
-      ],
-    });
-  }
-
-  for (const row of (snapshot.accounts.routeGroupSources || [])) {
-    statements.push({
-      table: 'route_group_sources',
-      columns: ['id', 'group_route_id', 'source_route_id'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.groupRouteId, 0),
-        asNumber(row.sourceRouteId, 0),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.proxyLogs) {
-    statements.push({
-      table: 'proxy_logs',
-      columns: ['id', 'route_id', 'channel_id', 'account_id', 'downstream_api_key_id', 'model_requested', 'model_actual', 'status', 'http_status', 'latency_ms', 'prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost', 'billing_details', 'error_message', 'retry_count', 'created_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNumber(row.routeId, null),
-        asNumber(row.channelId, null),
-        asNumber(row.accountId, null),
-        asNumber((row as any).downstreamApiKeyId ?? (row as any).downstream_api_key_id, null),
-        asNullableString(row.modelRequested),
-        asNullableString(row.modelActual),
-        asNullableString(row.status),
-        asNumber(row.httpStatus, null),
-        asNumber(row.latencyMs, null),
-        asNumber(row.promptTokens, null),
-        asNumber(row.completionTokens, null),
-        asNumber(row.totalTokens, null),
-        asNumber(row.estimatedCost, null),
-        serializeColumnValue('proxy_logs', 'billing_details', row.billingDetails, contract),
-        asNullableString(row.errorMessage),
-        asNumber(row.retryCount, 0),
-        asNullableString(row.createdAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.proxyVideoTasks) {
-    statements.push({
-      table: 'proxy_video_tasks',
-      columns: ['id', 'public_id', 'upstream_video_id', 'site_url', 'token_value', 'requested_model', 'actual_model', 'channel_id', 'account_id', 'status_snapshot', 'upstream_response_meta', 'last_upstream_status', 'last_polled_at', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.publicId),
-        asNullableString(row.upstreamVideoId),
-        asNullableString(row.siteUrl),
-        asNullableString(row.tokenValue),
-        asNullableString(row.requestedModel),
-        asNullableString(row.actualModel),
-        asNumber(row.channelId, null),
-        asNumber(row.accountId, null),
-        serializeColumnValue('proxy_video_tasks', 'status_snapshot', row.statusSnapshot, contract),
-        serializeColumnValue('proxy_video_tasks', 'upstream_response_meta', row.upstreamResponseMeta, contract),
-        asNumber(row.lastUpstreamStatus, null),
-        asNullableString(row.lastPolledAt),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.proxyFiles) {
-    statements.push({
-      table: 'proxy_files',
-      columns: ['id', 'public_id', 'owner_type', 'owner_id', 'filename', 'mime_type', 'purpose', 'byte_size', 'sha256', 'content_base64', 'created_at', 'updated_at', 'deleted_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.publicId),
-        asNullableString(row.ownerType),
-        asNullableString(row.ownerId),
-        asNullableString(row.filename),
-        asNullableString(row.mimeType),
-        asNullableString(row.purpose),
-        asNumber(row.byteSize, 0),
-        asNullableString(row.sha256),
-        asNullableString(row.contentBase64),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-        asNullableString(row.deletedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.downstreamApiKeys) {
-    statements.push({
-      table: 'downstream_api_keys',
-      columns: ['id', 'name', 'key', 'description', 'enabled', 'expires_at', 'max_cost', 'used_cost', 'max_requests', 'used_requests', 'supported_models', 'allowed_route_ids', 'site_weight_multipliers', 'excluded_site_ids', 'excluded_credential_refs', 'last_used_at', 'created_at', 'updated_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.name),
-        asNullableString(row.key),
-        asNullableString(row.description),
-        asBoolean(row.enabled, true),
-        asNullableString(row.expiresAt),
-        asNumber(row.maxCost, null),
-        asNumber(row.usedCost, 0),
-        asNumber(row.maxRequests, null),
-        asNumber(row.usedRequests, 0),
-        serializeColumnValue('downstream_api_keys', 'supported_models', row.supportedModels, contract),
-        serializeColumnValue('downstream_api_keys', 'allowed_route_ids', row.allowedRouteIds, contract),
-        serializeColumnValue('downstream_api_keys', 'site_weight_multipliers', row.siteWeightMultipliers, contract),
-        serializeColumnValue('downstream_api_keys', 'excluded_site_ids', row.excludedSiteIds, contract),
-        serializeColumnValue('downstream_api_keys', 'excluded_credential_refs', row.excludedCredentialRefs, contract),
-        asNullableString(row.lastUsedAt),
-        asNullableString(row.createdAt),
-        asNullableString(row.updatedAt),
-      ],
-    });
-  }
-
-  for (const row of snapshot.accounts.events) {
-    statements.push({
-      table: 'events',
-      columns: ['id', 'type', 'title', 'message', 'level', 'read', 'related_id', 'related_type', 'created_at'],
-      values: [
-        asNumber(row.id, 0),
-        asNullableString(row.type),
-        asNullableString(row.title),
-        asNullableString(row.message),
-        asNullableString(row.level) ?? 'info',
-        asBoolean(row.read, false),
-        asNumber(row.relatedId, null),
-        asNullableString(row.relatedType),
-        asNullableString(row.createdAt),
-      ],
-    });
+  for (const key of migrationTables) {
+    const table = getTableName(schema[key]);
+    const fields = Object.entries(getTableColumns(schema[key]));
+    for (const row of snapshot.accounts[key] ?? []) {
+      const statement: InsertStatement = { table, columns: [], values: [] };
+      for (const [field, { name }] of fields) {
+        const value = field in row ? row[field] : row[name];
+        if (value === undefined) continue;
+        statement.columns.push(name);
+        // 已迁移的统计游标和日桶必须配套，源进程持有的租约仅对源库有效。
+        const lease = key === 'analyticsProjectionCheckpoints' && name.startsWith('lease_');
+        statement.values.push(lease ? null : serializeColumnValue(table, name, value, contract));
+      }
+      statements.push(statement);
+    }
   }
 
   for (const row of snapshot.preferences.settings) {
@@ -718,7 +270,7 @@ function buildStatements(
     statements.push({
       table: 'settings',
       columns: ['key', 'value'],
-      values: [row.key, toJsonString(row.value)],
+      values: [row.key, JSON.stringify(row.value ?? null)],
     });
   }
 
@@ -747,32 +299,6 @@ async function insertAllRows(client: SqlClient, statements: InsertStatement[]): 
     await client.execute(sqlText, params);
   }
 }
-
-async function syncPostgresSequences(client: SqlClient): Promise<void> {
-  if (client.dialect !== 'postgres') return;
-  const tables = [
-    'sites',
-    'site_api_endpoints',
-    'site_announcements',
-    'site_disabled_models',
-    'accounts',
-    'account_tokens',
-    'checkin_logs',
-    'model_availability',
-    'token_model_availability',
-    'token_routes',
-    'route_channels',
-    'route_group_sources',
-    'proxy_logs',
-    'proxy_video_tasks',
-    'proxy_files',
-    'downstream_api_keys',
-    'events',
-  ];
-  for (const table of tables) {
-      await client.execute(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), COALESCE((SELECT MAX(id) FROM "${table}"), 1), TRUE)`);
-    }
-  }
 
 export async function bootstrapRuntimeDatabaseSchema(input: Pick<NormalizedDatabaseMigrationInput, 'dialect' | 'connectionString' | 'ssl'>): Promise<void> {
   const client = await createClient({
@@ -803,7 +329,9 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
         await clearTargetData(client);
       }
       await insertAllRows(client, buildStatements(snapshot));
-      await syncPostgresSequences(client);
+      if (client.dialect === 'postgres') {
+        await advanceRestoredPostgresSequences(migrationTables.map((key) => schema[key]), (statement) => client.execute(statement));
+      }
       await client.commit();
     } catch (error) {
       await client.rollback();
@@ -819,26 +347,10 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
     overwrite: normalized.overwrite,
     version: snapshot.version,
     timestamp: snapshot.timestamp,
-    rows: {
-      sites: snapshot.accounts.sites.length,
-      siteApiEndpoints: snapshot.accounts.siteApiEndpoints.length,
-      siteAnnouncements: snapshot.accounts.siteAnnouncements.length,
-      siteDisabledModels: snapshot.accounts.siteDisabledModels.length,
-      accounts: snapshot.accounts.accounts.length,
-      accountTokens: snapshot.accounts.accountTokens.length,
-      tokenRoutes: snapshot.accounts.tokenRoutes.length,
-      routeChannels: snapshot.accounts.routeChannels.length,
-      checkinLogs: snapshot.accounts.checkinLogs.length,
-      modelAvailability: snapshot.accounts.modelAvailability.length,
-      tokenModelAvailability: snapshot.accounts.tokenModelAvailability.length,
-      proxyLogs: snapshot.accounts.proxyLogs.length,
-      proxyVideoTasks: snapshot.accounts.proxyVideoTasks.length,
-      proxyFiles: snapshot.accounts.proxyFiles.length,
-      downstreamApiKeys: snapshot.accounts.downstreamApiKeys.length,
-      events: snapshot.accounts.events.length,
-      settings: snapshot.preferences.settings.length,
-      routeGroupSources: snapshot.accounts.routeGroupSources.length,
-    },
+    rows: Object.fromEntries([
+      ...migrationTables.map((key) => [key, snapshot.accounts[key]?.length ?? 0]),
+      ['settings', snapshot.preferences.settings.length],
+    ]) as DatabaseMigrationSummary['rows'],
   };
 }
 

@@ -1,3 +1,4 @@
+import { isNonNullObject } from '../../../shared/values.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { type ParsedSseEvent } from '../../shared/normalized.js';
 import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, serializeConvertedResponsesEvents } from './aggregator.js';
@@ -42,14 +43,6 @@ type ResponsesProxyStreamSessionInput = {
   writeRaw: (chunk: string) => void;
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function hasMeaningfulAggregateOutput(state: ReturnType<typeof createOpenAiResponsesAggregateState>): boolean {
   return state.outputItems.some((item) => hasMeaningfulResponsesOutputItem(item));
 }
@@ -64,7 +57,7 @@ function shouldFailEmptyResponsesCompletion(input: {
   };
 }): boolean {
   if (!config.proxyEmptyContentFailEnabled) return false;
-  const responsePayload = isRecord(input.payload) && isRecord(input.payload.response)
+  const responsePayload = isNonNullObject(input.payload) && isNonNullObject(input.payload.response)
     ? input.payload.response
     : null;
   if (hasMeaningfulAggregateOutput(input.state)) return false;
@@ -73,14 +66,14 @@ function shouldFailEmptyResponsesCompletion(input: {
 }
 
 function getResponsesStreamFailureMessage(payload: unknown, fallback = 'upstream stream failed'): string {
-  if (isRecord(payload)) {
-    if (isRecord(payload.error) && typeof payload.error.message === 'string' && payload.error.message.trim()) {
+  if (isNonNullObject(payload)) {
+    if (isNonNullObject(payload.error) && typeof payload.error.message === 'string' && payload.error.message.trim()) {
       return payload.error.message.trim();
     }
     if (typeof payload.message === 'string' && payload.message.trim()) {
       return payload.message.trim();
     }
-    if (isRecord(payload.response) && isRecord(payload.response.error) && typeof payload.response.error.message === 'string' && payload.response.error.message.trim()) {
+    if (isNonNullObject(payload.response) && isNonNullObject(payload.response.error) && typeof payload.response.error.message === 'string' && payload.response.error.message.trim()) {
       return payload.response.error.message.trim();
     }
   }
@@ -158,11 +151,11 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       parsedPayload = null;
     }
 
-    if (isRecord(parsedPayload)) {
+    if (isNonNullObject(parsedPayload)) {
       input.onParsedPayload?.(parsedPayload);
     }
 
-    const payloadType = (isRecord(parsedPayload) && typeof parsedPayload.type === 'string')
+    const payloadType = (isNonNullObject(parsedPayload) && typeof parsedPayload.type === 'string')
       ? parsedPayload.type
       : '';
     const isFailureEvent = (
@@ -177,7 +170,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
     }
     const isIncompleteEvent = eventBlock.event === 'response.incomplete' || payloadType === 'response.incomplete';
 
-    if (isRecord(parsedPayload)) {
+    if (isNonNullObject(parsedPayload)) {
       const normalizedEvent = openAiResponsesStream.normalizeEvent(parsedPayload, streamContext, input.modelName);
       let convertedLines = serializeConvertedResponsesEvents({
         state: responsesState,
@@ -229,7 +222,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
         input.onParsedPayload?.(payload);
       }
 
-      const payloadType = (isRecord(payload) && typeof payload.type === 'string')
+      const payloadType = (isNonNullObject(payload) && typeof payload.type === 'string')
         ? payload.type
         : '';
       if (payloadType === 'error' || payloadType === 'response.failed') {

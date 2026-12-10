@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import SiteAnnouncements from './SiteAnnouncements.js';
@@ -28,21 +29,6 @@ vi.mock('./helpers/siteAnnouncementPresentation.js', async () => {
     readClientTimeZone: () => 'Asia/Shanghai',
   };
 });
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
-function collectText(node: any): string {
-  const children = node?.children || [];
-  return children.map((child: any) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 describe('SiteAnnouncements page', () => {
   beforeEach(() => {

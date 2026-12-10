@@ -1,8 +1,10 @@
+import { z } from 'zod';
+import { operationsQuerySchema, queryCheckinLogs } from '../../services/operationsRecordService.js';
+import { saveRuntimeSettings } from '../../services/runtimeSettingsService.js';
+import { getRequestClientIp } from '../../middleware/auth.js';
 import { FastifyInstance } from 'fastify';
 import { config } from '../../config.js';
-import { upsertSetting } from '../../db/upsertSetting.js';
 import { checkinAccount, checkinAll } from '../../services/checkinService.js';
-import { updateCheckinSchedule } from '../../services/checkinScheduler.js';
 import { startBackgroundTask, summarizeCheckinResults } from '../../services/backgroundTaskService.js';
 import { listCheckinLogs } from '../../services/checkinLogService.js';
 
@@ -58,12 +60,15 @@ function buildCheckinTaskDetailMessage(results: any[]): string {
 
 export async function checkinRoutes(app: FastifyInstance) {
   // Trigger check-in for all accounts
-  app.post('/api/checkin/trigger', async (_, reply) => {
+  app.post('/api/checkin/trigger', async (request, reply) => {
+    const parsed = z.object({ accountIds: z.array(z.number().int().positive()).min(1).max(500).optional() }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ success: false, message: '签到账号范围无效，最多 500 项' });
+    const accountIds = parsed.data.accountIds ? [...new Set(parsed.data.accountIds)].sort((a, b) => a - b) : undefined;
     const { task, reused } = startBackgroundTask(
       {
         type: 'checkin',
         title: '全部账号签到',
-        dedupeKey: 'checkin-all',
+        dedupeKey: accountIds ? `checkin:${accountIds.join(',')}` : 'checkin-all',
         notifyOnFailure: true,
         successTitle: (currentTask) => {
           const summary = (currentTask.result as any)?.summary;
@@ -83,7 +88,7 @@ export async function checkinRoutes(app: FastifyInstance) {
         failureMessage: (currentTask) => `全部账号签到任务失败：${currentTask.error || 'unknown error'}`,
       },
       async () => {
-        const results = await checkinAll({ scheduleMode: config.checkinScheduleMode });
+        const results = await checkinAll({ accountIds, scheduleMode: config.checkinScheduleMode });
         return {
           summary: summarizeCheckinResults(results),
           total: results.length,
@@ -112,7 +117,12 @@ export async function checkinRoutes(app: FastifyInstance) {
   });
 
   // Get check-in logs
-  app.get<{ Querystring: { limit?: string; offset?: string; accountId?: string } }>('/api/checkin/logs', async (request) => {
+  app.get<{ Querystring: { limit?: string; offset?: string; accountId?: string; view?: string } }>('/api/checkin/logs', async (request, reply) => {
+    if (request.query.view === 'query') {
+      const parsed = operationsQuerySchema.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ success: false, message: '签到查询参数无效' });
+      return queryCheckinLogs(parsed.data);
+    }
     const limit = parseInt(request.query.limit || '50', 10);
     const offset = parseInt(request.query.offset || '0', 10);
     const accountId = request.query.accountId ? parseInt(request.query.accountId, 10) : undefined;
@@ -130,17 +140,12 @@ export async function checkinRoutes(app: FastifyInstance) {
         ? Math.trunc(nextIntervalHours)
         : undefined;
 
-      updateCheckinSchedule({
-        mode: nextMode,
-        cronExpr: nextCron,
-        intervalHours: normalizedIntervalHours,
-      });
-
-      await upsertSetting('checkin_schedule_mode', nextMode);
-      if (nextCron !== undefined) await upsertSetting('checkin_cron', nextCron);
-      if (normalizedIntervalHours !== undefined) {
-        await upsertSetting('checkin_interval_hours', normalizedIntervalHours);
-      }
+      const saved = await saveRuntimeSettings({
+        checkinScheduleMode: nextMode,
+        checkinCron: nextCron,
+        checkinIntervalHours: normalizedIntervalHours,
+      }, getRequestClientIp(request));
+      if (!saved.success) return { error: saved.message };
       return {
         success: true,
         mode: nextMode,

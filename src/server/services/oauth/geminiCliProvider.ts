@@ -1,6 +1,16 @@
+import { asNonEmptyString } from '../../shared/values.js';
+import { sleep } from '../../shared/async.js';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
+import {
+  extractCodeAssistDefaultTierId,
+  extractCodeAssistProjectId,
+  parseTokenExpiresAt,
+  type GoogleOAuthTokenPayload,
+  type LoadCodeAssistPayload,
+  type OnboardUserPayload,
+} from './providerPayload.js';
 import type { OAuthProviderDefinition } from './providers.js';
 
 export const GEMINI_CLI_OAUTH_PROVIDER = 'gemini-cli';
@@ -43,77 +53,12 @@ const GEMINI_CLI_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.profile',
 ];
 
-type GeminiOAuthTokenPayload = {
-  access_token?: unknown;
-  refresh_token?: unknown;
-  token_type?: unknown;
-  expires_in?: unknown;
-  scope?: unknown;
-  expiry?: unknown;
-};
-
-type GeminiLoadCodeAssistPayload = {
-  cloudaicompanionProject?: unknown;
-  allowedTiers?: unknown;
-};
-
-type GeminiOnboardUserPayload = {
-  done?: unknown;
-  response?: unknown;
-};
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function parseExpiresAt(payload: GeminiOAuthTokenPayload): number | undefined {
-  if (typeof payload.expires_in === 'number' && Number.isFinite(payload.expires_in) && payload.expires_in > 0) {
-    return Date.now() + Math.trunc(payload.expires_in) * 1000;
-  }
-  if (typeof payload.expires_in === 'string') {
-    const parsed = Number.parseInt(payload.expires_in.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Date.now() + parsed * 1000;
-    }
-  }
-  if (typeof payload.expiry === 'string') {
-    const parsed = Date.parse(payload.expiry);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 function buildGeminiCliMetadata() {
   return {
     ideType: 'IDE_UNSPECIFIED',
     platform: 'PLATFORM_UNSPECIFIED',
     pluginType: 'GEMINI',
   };
-}
-
-function extractGeminiProjectId(value: unknown): string | undefined {
-  if (typeof value === 'string') {
-    return asTrimmedString(value);
-  }
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return asTrimmedString((value as { id?: unknown }).id);
-  }
-  return undefined;
-}
-
-function extractGeminiDefaultTierId(payload: GeminiLoadCodeAssistPayload): string {
-  const allowedTiers = Array.isArray(payload.allowedTiers) ? payload.allowedTiers : [];
-  for (const rawTier of allowedTiers) {
-    if (!rawTier || typeof rawTier !== 'object' || Array.isArray(rawTier)) continue;
-    const tier = rawTier as { id?: unknown; isDefault?: unknown };
-    if (tier.isDefault === true) {
-      const tierId = asTrimmedString(tier.id);
-      if (tierId) return tierId;
-    }
-  }
-  return 'legacy-tier';
 }
 
 function isGeminiFreeUserProject(input: {
@@ -138,14 +83,10 @@ function extractGeminiServiceErrorMessage(raw: string): string {
     const parsed = JSON.parse(trimmed) as {
       error?: { message?: unknown };
     };
-    return asTrimmedString(parsed.error?.message) || trimmed;
+    return asNonEmptyString(parsed.error?.message) || trimmed;
   } catch {
     return trimmed;
   }
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function postGeminiToken(
@@ -164,18 +105,18 @@ async function postGeminiToken(
     const text = await response.text().catch(() => '');
     throw new Error(text || `gemini token exchange failed with status ${response.status}`);
   }
-  const payload = await response.json() as GeminiOAuthTokenPayload;
-  const accessToken = asTrimmedString(payload.access_token);
+  const payload = await response.json() as GoogleOAuthTokenPayload;
+  const accessToken = asNonEmptyString(payload.access_token);
   if (!accessToken) {
     throw new Error('gemini token exchange response missing access token');
   }
   return {
     accessToken,
-    refreshToken: asTrimmedString(payload.refresh_token),
-    tokenExpiresAt: parseExpiresAt(payload),
+    refreshToken: asNonEmptyString(payload.refresh_token),
+    tokenExpiresAt: parseTokenExpiresAt(payload.expires_in, payload.expiry),
     providerData: {
-      tokenType: asTrimmedString(payload.token_type),
-      scope: asTrimmedString(payload.scope),
+      tokenType: asNonEmptyString(payload.token_type),
+      scope: asNonEmptyString(payload.scope),
     },
   };
 }
@@ -192,7 +133,7 @@ async function fetchGeminiUserEmail(
   }));
   if (!response.ok) return undefined;
   const payload = await response.json() as { email?: unknown };
-  return asTrimmedString(payload.email);
+  return asNonEmptyString(payload.email);
 }
 
 async function callGeminiCliInternalApi<T>(
@@ -235,7 +176,7 @@ async function fetchGcpProjects(accessToken: string, proxyUrl?: string | null): 
   }
   const payload = await response.json() as { projects?: Array<{ projectId?: unknown }> };
   return (payload.projects || [])
-    .map((project) => asTrimmedString(project.projectId))
+    .map((project) => asNonEmptyString(project.projectId))
     .filter((projectId): projectId is string => !!projectId);
 }
 
@@ -257,7 +198,7 @@ async function checkCloudAIAPIEnabled(
   );
   if (checkResponse.ok) {
     const payload = await checkResponse.json() as { state?: unknown };
-    const state = asTrimmedString(payload.state);
+    const state = asNonEmptyString(payload.state);
     if ((state || '').toUpperCase() === 'ENABLED') {
       return;
     }
@@ -295,7 +236,7 @@ async function performGeminiCliSetup(
   const trimmedRequest = requestedProjectId.trim();
   const explicitProject = !!trimmedRequest;
   const metadata = buildGeminiCliMetadata();
-  const loadResponse = await callGeminiCliInternalApi<GeminiLoadCodeAssistPayload>(
+  const loadResponse = await callGeminiCliInternalApi<LoadCodeAssistPayload>(
     accessToken,
     'loadCodeAssist',
     explicitProject
@@ -307,12 +248,12 @@ async function performGeminiCliSetup(
     proxyUrl,
   );
 
-  const tierId = extractGeminiDefaultTierId(loadResponse);
-  let projectId = trimmedRequest || extractGeminiProjectId(loadResponse.cloudaicompanionProject) || '';
+  const tierId = extractCodeAssistDefaultTierId(loadResponse);
+  let projectId = trimmedRequest || extractCodeAssistProjectId(loadResponse) || '';
 
   if (!projectId) {
     for (let attempt = 0; attempt < GEMINI_CLI_AUTO_ONBOARD_MAX_ATTEMPTS; attempt += 1) {
-      const onboardResponse = await callGeminiCliInternalApi<GeminiOnboardUserPayload>(
+      const onboardResponse = await callGeminiCliInternalApi<OnboardUserPayload>(
         accessToken,
         'onboardUser',
         {
@@ -322,14 +263,7 @@ async function performGeminiCliSetup(
         proxyUrl,
       );
       if (onboardResponse.done === true) {
-        const response = (
-          onboardResponse.response
-          && typeof onboardResponse.response === 'object'
-          && !Array.isArray(onboardResponse.response)
-        )
-          ? onboardResponse.response as { cloudaicompanionProject?: unknown }
-          : undefined;
-        projectId = extractGeminiProjectId(response?.cloudaicompanionProject) || '';
+        projectId = extractCodeAssistProjectId(onboardResponse.response) || '';
         break;
       }
       if ((attempt + 1) < GEMINI_CLI_AUTO_ONBOARD_MAX_ATTEMPTS) {
@@ -344,7 +278,7 @@ async function performGeminiCliSetup(
 
   let finalProjectId = projectId;
   for (let attempt = 0; attempt < GEMINI_CLI_ONBOARD_MAX_ATTEMPTS; attempt += 1) {
-    const onboardResponse = await callGeminiCliInternalApi<GeminiOnboardUserPayload>(
+    const onboardResponse = await callGeminiCliInternalApi<OnboardUserPayload>(
       accessToken,
       'onboardUser',
       {
@@ -355,14 +289,7 @@ async function performGeminiCliSetup(
       proxyUrl,
     );
     if (onboardResponse.done === true) {
-      const response = (
-        onboardResponse.response
-        && typeof onboardResponse.response === 'object'
-        && !Array.isArray(onboardResponse.response)
-      )
-        ? onboardResponse.response as { cloudaicompanionProject?: unknown }
-        : undefined;
-      const responseProjectId = extractGeminiProjectId(response?.cloudaicompanionProject) || '';
+      const responseProjectId = extractCodeAssistProjectId(onboardResponse.response) || '';
       if (responseProjectId) {
         if (explicitProject && !isSameGeminiProjectId(responseProjectId, projectId)) {
           finalProjectId = isGeminiFreeUserProject({ requestedProjectId: projectId, tierId })
@@ -390,7 +317,7 @@ async function ensureGeminiProjectAndOnboard(
   requestedProjectId?: string,
   proxyUrl?: string | null,
 ): Promise<string> {
-  const explicitProject = asTrimmedString(requestedProjectId);
+  const explicitProject = asNonEmptyString(requestedProjectId);
   if (explicitProject) {
     return performGeminiCliSetup(accessToken, explicitProject, proxyUrl);
   }

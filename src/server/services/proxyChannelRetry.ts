@@ -1,7 +1,8 @@
 import { config } from '../config.js';
+import { getCurrentRequestLifecycle, requestCanRetry } from '../proxy-core/logicalRequestLifecycle.js';
 
 export function getProxyMaxChannelAttempts(): number {
-  const attempts = Math.trunc(config.proxyMaxChannelAttempts || 0);
+  const attempts = Math.trunc(getCurrentRequestLifecycle()?.maxChannelAttempts ?? config.proxyMaxChannelAttempts);
   return attempts > 0 ? attempts : 1;
 }
 
@@ -10,5 +11,5 @@ export function getProxyMaxChannelRetries(): number {
 }
 
 export function canRetryProxyChannel(retryCount: number): boolean {
-  return retryCount < getProxyMaxChannelRetries();
+  return requestCanRetry() && retryCount < getProxyMaxChannelRetries();
 }

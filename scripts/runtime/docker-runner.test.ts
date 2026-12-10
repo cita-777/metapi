@@ -146,9 +146,9 @@ describe('docker runner', () => {
 
     bootstrapRuntime(runtime, bootstrap);
 
-    await expect(readFile(lockPath, 'utf8')).resolves.toContain('active-update');
-    const runnerSource = await readFile(new URL('./docker-runner.mjs', import.meta.url), 'utf8');
-    expect(runnerSource).not.toMatch(/rmSync\(\s*join\(runtime,\s*['"]\.update\.lock['"]\s*\)/);
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toEqual({
+      taskId: 'active-update', pid: process.pid, token: 'active-token',
+    });
   });
 
   it('bootstraps an empty runtime and replaces an invalid existing release', async () => {

@@ -1,11 +1,4 @@
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
+import { asTrimmedString, isRecord } from '../../../shared/values.js';
 const RESPONSES_TOOL_OUTPUT_TYPES = new Set([
   'function_call_output',
   'custom_tool_call_output',

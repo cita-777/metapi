@@ -1,7 +1,9 @@
-﻿import { and, eq, ne } from 'drizzle-orm';
+import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
+import { and, eq, ne } from 'drizzle-orm';
+import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
-import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
+import { isApiKeyConnection } from './accountExtraConfig.js';
 
 type UpstreamApiToken = {
   name?: string | null;
@@ -19,12 +21,8 @@ export type AccountTokenValueStatus =
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
 
 export function normalizeTokenForDisplay(token?: string | null, platform?: string | null): string {
-  if (!token) return '';
-  const value = token.trim();
+  const value = token?.trim();
   if (!value) return '';
-  if (platform !== undefined) {
-    // Keep the parameter for route-level compatibility; display rule is now global.
-  }
   if (!value.toLowerCase().startsWith('sk-')) {
     return `sk-${value}`;
   }
@@ -34,14 +32,10 @@ export function normalizeTokenForDisplay(token?: string | null, platform?: strin
 export function maskToken(token?: string | null, platform?: string | null): string {
   const value = normalizeTokenForDisplay(token, platform);
   if (!value) return '';
-  if (value.toLowerCase().startsWith('sk-')) {
-    if (value.length <= 7) return 'sk-***';
-    const visibleMiddle = value.slice(3, Math.min(6, value.length));
-    if (value.length <= 12) return `sk-${visibleMiddle}***${value.slice(-2)}`;
-    return `sk-${visibleMiddle}***${value.slice(-4)}`;
-  }
-  if (value.length <= 10) return `${value.slice(0, 2)}***${value.slice(-2)}`;
-  return `${value.slice(0, 4)}***${value.slice(-4)}`;
+  if (value.length <= 7) return 'sk-***';
+  const visibleMiddle = value.slice(3, 6);
+  if (value.length <= 12) return `sk-${visibleMiddle}***${value.slice(-2)}`;
+  return `sk-${visibleMiddle}***${value.slice(-4)}`;
 }
 
 function normalizeTokenName(name: string | null | undefined, fallbackIndex = 1): string {
@@ -73,27 +67,16 @@ function matchesMaskedTokenValue(
   const normalizedMasked = normalizeMaskedTokenForCompare(maskedToken);
   if (!normalizedFull || !normalizedMasked) return false;
 
-  if (!isMaskedTokenValue(normalizedMasked)) {
-    return normalizedFull === normalizedMasked;
-  }
-
-  const firstMaskIndex = normalizedMasked.search(/[\*]/);
-  const lastMaskIndex = Math.max(
-    normalizedMasked.lastIndexOf('*'),
-    normalizedMasked.lastIndexOf('•'),
-  );
-  if (firstMaskIndex < 0 || lastMaskIndex < firstMaskIndex) {
-    return normalizedFull === normalizedMasked;
-  }
+  const firstMaskIndex = normalizedMasked.indexOf('*');
+  if (firstMaskIndex < 0) return normalizedFull === normalizedMasked;
+  const lastMaskIndex = normalizedMasked.lastIndexOf('*');
 
   const prefix = normalizedMasked.slice(0, firstMaskIndex);
   const suffix = normalizedMasked.slice(lastMaskIndex + 1);
   const visiblePrefix = prefix.replace(/^sk-/i, '');
   if (!visiblePrefix && !suffix) return false;
   if (normalizedFull.length < prefix.length + suffix.length) return false;
-  if (prefix && !normalizedFull.startsWith(prefix)) return false;
-  if (suffix && !normalizedFull.endsWith(suffix)) return false;
-  return true;
+  return normalizedFull.startsWith(prefix) && normalizedFull.endsWith(suffix);
 }
 
 function normalizeTokenValueStatus(value: string | null | undefined): AccountTokenValueStatus {
@@ -132,7 +115,7 @@ export function isMaskedPendingAccountToken(token: Pick<AccountTokenRow, 'token'
 
 export function isUsableAccountToken(token: AccountTokenRow | null | undefined): boolean {
   if (!token) return false;
-  return token.enabled === true && isReadyAccountToken(token);
+  return token.identityStatus !== 'quarantined' && token.enabled === true && isReadyAccountToken(token);
 }
 
 function normalizeTokenGroup(value: string | null | undefined, tokenName?: string | null): string | null {
@@ -158,36 +141,34 @@ function sameTokenGroup(
   return normalizeTokenGroup(leftGroup, leftName) === normalizeTokenGroup(rightGroup, rightName);
 }
 
-async function updateAccountApiToken(accountId: number, tokenValue: string | null) {
-  await db.update(schema.accounts)
+async function updateAccountApiToken(accountId: number, tokenValue: string | null, database = db) {
+  await database.update(schema.accounts)
     .set({ apiToken: tokenValue || null, updatedAt: new Date().toISOString() })
     .where(eq(schema.accounts.id, accountId))
     .run();
 }
 
-function isApiKeyConnection(account: typeof schema.accounts.$inferSelect): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
-  return normalizeTokenValue(account.accessToken) === null;
-}
-
 export async function getPreferredAccountToken(accountId: number) {
+  const owner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+  if (!owner) return null;
   const tokens = await db.select()
     .from(schema.accountTokens)
     .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.enabled, true)))
     .all();
 
-  const usableTokens = tokens.filter(isUsableAccountToken);
+  const usableTokens = tokens.filter((token) => isUsableAccountToken(token) && isAccountTokenCurrentIdentity(token, owner));
   if (usableTokens.length === 0) return null;
 
   const preferred = usableTokens.find((t) => t.isDefault) || usableTokens[0];
   return preferred;
 }
 
-export async function ensureDefaultTokenForAccount(
+async function ensureDefaultTokenForAccountInTransaction(
   accountId: number,
   tokenValue: string,
-  options?: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null },
+  options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null } | undefined,
+  database: typeof db,
+  owner: typeof schema.accounts.$inferSelect,
 ): Promise<number | null> {
   const normalizedToken = normalizeTokenValue(tokenValue);
   if (!normalizedToken) return null;
@@ -195,16 +176,18 @@ export async function ensureDefaultTokenForAccount(
   const tokenGroup = normalizeTokenGroup(options?.tokenGroup, options?.name) || 'default';
 
   const now = new Date().toISOString();
-  const tokens = await db.select()
+  const tokens = await database.select()
     .from(schema.accountTokens)
     .where(eq(schema.accountTokens.accountId, accountId))
     .all();
 
-  let target = tokens.find((t) => t.token === normalizedToken) || null;
+  const currentTokens = tokens.filter((token) => isAccountTokenCurrentIdentity(token, owner));
+  let target = currentTokens.find((t) => t.token === normalizedToken) || null;
   if (!target) {
-    const inserted = await db.insert(schema.accountTokens)
+    const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
+        accountIdentityRevision: owner.identityRevision,
         name: normalizeTokenName(options?.name, tokens.length + 1),
         token: normalizedToken,
         tokenGroup,
@@ -218,11 +201,11 @@ export async function ensureDefaultTokenForAccount(
       .run();
     const insertedId = getInsertedRowId(inserted);
     target = insertedId != null
-      ? (await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, insertedId)).get()) ?? null
+      ? (await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, insertedId)).get()) ?? null
       : null;
     if (!target) return null;
   } else {
-    await db.update(schema.accountTokens)
+    await database.update(schema.accountTokens)
       .set({
         // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
         tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
@@ -236,71 +219,74 @@ export async function ensureDefaultTokenForAccount(
       .run();
   }
 
-  await db.update(schema.accountTokens)
+  if (!(options?.enabled ?? target.enabled)) {
+    const preferred = await repairDefaultTokenForDatabase(accountId, database);
+    return preferred?.id ?? null;
+  }
+
+  await database.update(schema.accountTokens)
     .set({ isDefault: false, updatedAt: now })
     .where(and(eq(schema.accountTokens.accountId, accountId), ne(schema.accountTokens.id, target.id)))
     .run();
 
-  await updateAccountApiToken(accountId, normalizedToken);
+  await updateAccountApiToken(accountId, normalizedToken, database);
   return target.id;
 }
 
 export async function setDefaultToken(tokenId: number): Promise<boolean> {
   const target = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
-  if (!target || !isUsableAccountToken(target)) return false;
-
-  const now = new Date().toISOString();
-  await db.update(schema.accountTokens)
-    .set({ isDefault: false, updatedAt: now })
-    .where(eq(schema.accountTokens.accountId, target.accountId))
-    .run();
-
-  await db.update(schema.accountTokens)
-    .set({ isDefault: true, enabled: true, updatedAt: now })
-    .where(eq(schema.accountTokens.id, tokenId))
-    .run();
-
-  await updateAccountApiToken(target.accountId, target.token);
-  return true;
+  if (!target) return false;
+  return withTokenOwnerTransaction(target.accountId, target.accountIdentityRevision, async (database, owner) => {
+    const current = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
+    if (!current || !isUsableAccountToken(current) || !isAccountTokenCurrentIdentity(current, owner)) return false;
+    const now = new Date().toISOString();
+    await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, owner.id)).run();
+    await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, tokenId)).run();
+    await updateAccountApiToken(owner.id, current.token, database);
+    return true;
+  });
 }
 
-export async function repairDefaultToken(accountId: number) {
-  const tokens = await db.select()
+export async function repairDefaultTokenForDatabase(accountId: number, database: typeof db) {
+  const tokens = await database.select()
     .from(schema.accountTokens)
     .where(eq(schema.accountTokens.accountId, accountId))
     .all();
 
-  const enabled = tokens.filter(isUsableAccountToken);
+  const owner = await database.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+  if (!owner) return null;
+  const enabled = tokens.filter((token) => isUsableAccountToken(token) && isAccountTokenCurrentIdentity(token, owner));
   if (enabled.length === 0) {
-    await updateAccountApiToken(accountId, null);
+    await database.update(schema.accountTokens).set({ isDefault: false }).where(eq(schema.accountTokens.accountId, accountId)).run();
+    await updateAccountApiToken(accountId, null, database);
     return null;
   }
 
   const currentDefault = enabled.find((t) => t.isDefault) || enabled[0];
   const now = new Date().toISOString();
 
-  await db.update(schema.accountTokens)
+  await database.update(schema.accountTokens)
     .set({ isDefault: false, updatedAt: now })
     .where(eq(schema.accountTokens.accountId, accountId))
     .run();
 
-  await db.update(schema.accountTokens)
+  await database.update(schema.accountTokens)
     .set({ isDefault: true, enabled: true, updatedAt: now })
     .where(eq(schema.accountTokens.id, currentDefault.id))
     .run();
 
-  await updateAccountApiToken(accountId, currentDefault.token);
+  await updateAccountApiToken(accountId, currentDefault.token, database);
   return currentDefault;
 }
 
-export async function syncTokensFromUpstream(accountId: number, upstreamTokens: UpstreamApiToken[]) {
+async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }) {
   const now = new Date().toISOString();
-  const existing = await db.select()
+  const existing = await database.select()
     .from(schema.accountTokens)
-    .where(eq(schema.accountTokens.accountId, accountId))
+    .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, owner.identityRevision), eq(schema.accountTokens.identityStatus, 'active')))
     .all();
 
-  let created = 0;
+  const createdTokenIds: number[] = [];
   let updated = 0;
   let maskedPending = 0;
   const pendingTokenIds: number[] = [];
@@ -322,7 +308,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
     ));
     if (byToken) {
       const nextEnabled = byToken.enabled ?? enabled;
-      await db.update(schema.accountTokens)
+      await database.update(schema.accountTokens)
         .set({
           name: tokenName,
           tokenGroup,
@@ -364,7 +350,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
         && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
       ));
 
-      await db.update(schema.accountTokens)
+      await database.update(schema.accountTokens)
         .set({
           name: tokenName,
           tokenGroup,
@@ -384,7 +370,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
 
       if (staleMaskedPlaceholders.length > 0) {
         for (const placeholder of staleMaskedPlaceholders) {
-          await db.delete(schema.accountTokens)
+          await database.delete(schema.accountTokens)
             .where(eq(schema.accountTokens.id, placeholder.id))
             .run();
         }
@@ -408,7 +394,7 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
 
     if (matchingPlaceholder) {
       const nextEnabled = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY ? enabled : false;
-      await db.update(schema.accountTokens)
+      await database.update(schema.accountTokens)
         .set({
           name: tokenName,
           token: tokenValue,
@@ -437,15 +423,17 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       continue;
     }
 
-    const inserted = await db.insert(schema.accountTokens)
+    const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
+        accountIdentityRevision: owner.identityRevision,
         name: tokenName,
         token: tokenValue,
         tokenGroup,
         valueStatus: nextValueStatus,
         source: 'sync',
-        enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY ? enabled : false,
+        ...(newTokenOptions ? { modelAllowlist: newTokenOptions.modelAllowlist } : {}),
+        enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY ? (newTokenOptions?.enabled ?? enabled) : false,
         isDefault: false,
         createdAt: now,
         updatedAt: now,
@@ -453,11 +441,11 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
       .run();
     const insertedId = getInsertedRowId(inserted);
     if (insertedId == null) continue;
-    const createdRow = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, insertedId)).get();
+    const createdRow = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, insertedId)).get();
     if (!createdRow) continue;
 
     existing.push(createdRow);
-    created++;
+    createdTokenIds.push(createdRow.id);
     index++;
     if (nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING) {
       maskedPending++;
@@ -465,10 +453,11 @@ export async function syncTokensFromUpstream(accountId: number, upstreamTokens: 
     }
   }
 
-  const repaired = await repairDefaultToken(accountId);
+  const repaired = await repairDefaultTokenForDatabase(accountId, database);
 
   return {
-    created,
+    created: createdTokenIds.length,
+    ...(newTokenOptions ? { createdTokenIds } : {}),
     updated,
     maskedPending,
     pendingTokenIds,
@@ -493,6 +482,7 @@ export async function listTokensWithRelations(accountId?: number) {
     const { token, ...tokenMeta } = row.account_tokens;
     return {
       ...tokenMeta,
+      modelAllowlist: readAccountTokenModelAllowlist(tokenMeta.modelAllowlist),
       valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
       tokenMasked: maskToken(token, row.sites.platform),
       account: {
@@ -508,4 +498,18 @@ export async function listTokensWithRelations(accountId?: number) {
       },
     };
     });
+}
+
+export { withTokenOwnerTransaction };
+
+export function ensureDefaultTokenForAccount(accountId: number, tokenValue: string, options?: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; expectedIdentityRevision?: number }): Promise<number | null> {
+  return withTokenOwnerTransaction(accountId, options?.expectedIdentityRevision, (database, owner) => ensureDefaultTokenForAccountInTransaction(accountId, tokenValue, options, database, owner));
+}
+
+export function repairDefaultToken(accountId: number) {
+  return withTokenOwnerTransaction(accountId, undefined, (database) => repairDefaultTokenForDatabase(accountId, database));
+}
+
+export function syncTokensFromUpstream(accountId: number, upstreamTokens: UpstreamApiToken[], expectedIdentityRevision?: number, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }) {
+  return withTokenOwnerTransaction(accountId, expectedIdentityRevision, (database, owner) => syncTokensFromUpstreamInTransaction(accountId, upstreamTokens, database, owner, newTokenOptions));
 }

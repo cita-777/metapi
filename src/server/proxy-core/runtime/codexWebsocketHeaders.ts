@@ -1,18 +1,10 @@
+import { getRawStringHeader } from '../../shared/headers.js';
 import { config } from '../../config.js';
-
-function getHeaderValue(headers: Record<string, string>, key: string): string {
-  const expected = key.trim().toLowerCase();
-  for (const [candidateKey, candidateValue] of Object.entries(headers)) {
-    if (candidateKey.trim().toLowerCase() !== expected) continue;
-    return candidateValue;
-  }
-  return '';
-}
 
 export function buildCodexWebsocketHandshakeHeaders(headers: Record<string, string>): Record<string, string> {
   const next = { ...headers };
-  const websocketBeta = (config.codexResponsesWebsocketBeta || '').trim() || 'responses_websockets=2026-02-06';
-  const openAiBeta = getHeaderValue(next, 'openai-beta').trim();
+  const websocketBeta = config.codexResponsesWebsocketBeta;
+  const openAiBeta = getRawStringHeader(next, 'openai-beta').trim();
   if (!openAiBeta) {
     next['OpenAI-Beta'] = websocketBeta;
     return next;

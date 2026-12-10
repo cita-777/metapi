@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
-import { ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContract.js';
 import TokenRoutes from './TokenRoutes.js';
 
 const { apiMock, getBrandMock } = vi.hoisted(() => ({
@@ -33,26 +33,12 @@ vi.mock('../components/BrandIcon.js', () => ({
   normalizeBrandIconKey: (icon: string) => icon,
 }));
 
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
 function findButtonByText(root: ReactTestInstance, text: string): ReactTestInstance {
   return root.find((node) => (
     node.type === 'button'
     && typeof node.props.onClick === 'function'
     && collectText(node).includes(text)
   ));
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
 }
 
 describe('TokenRoutes refresh decision action', () => {
@@ -172,7 +158,7 @@ describe('TokenRoutes refresh decision action', () => {
         tasks: [
           {
             id: 'task-restore',
-            type: ROUTE_DECISION_REFRESH_TASK_TYPE,
+            type: 'route-decision.refresh',
             status: 'running',
           },
         ],

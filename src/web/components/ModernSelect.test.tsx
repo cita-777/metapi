@@ -1,27 +1,14 @@
+import { isObject } from '../valueHelpers.js';
 import { describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act } from 'react-test-renderer';
+import { collectText, renderWithAct } from '../test-utils/renderer.js';
 import ModernSelect from './ModernSelect.js';
-
-function collectText(node: ReturnType<typeof create>['root']): string {
-  return node.findAll(() => true)
-    .flatMap((instance) => instance.children)
-    .filter((child): child is string => typeof child === 'string')
-    .join('');
-}
-
-function collectInstanceText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectInstanceText(child);
-  }).join('');
-}
 
 describe('ModernSelect', () => {
   it('preserves the field name and selects with the keyboard while skipping disabled options', async () => {
     const onChange = vi.fn();
     const focus = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <ModernSelect
         id="release-channel"
         aria-label="更新通道"
@@ -34,7 +21,7 @@ describe('ModernSelect', () => {
           { value: 'development', label: '开发版' },
         ]}
       />,
-      { createNodeMock: (element) => element.props.role === 'combobox' ? { focus } : null },
+      { createNodeMock: (element) => isObject(element.props) && element.props.role === 'combobox' ? { focus } : null },
     );
     try {
       const trigger = root.root.findByProps({ role: 'combobox' });
@@ -62,12 +49,12 @@ describe('ModernSelect', () => {
   it('cancels keyboard navigation with Escape or Tab without committing a new selection', async () => {
     const onChange = vi.fn();
     const focus = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <ModernSelect value="stable" onChange={onChange} options={[
         { value: 'stable', label: '正式版' },
         { value: 'development', label: '开发版' },
       ]} />,
-      { createNodeMock: (element) => element.props.role === 'combobox' ? { focus } : null },
+      { createNodeMock: (element) => isObject(element.props) && element.props.role === 'combobox' ? { focus } : null },
     );
     try {
       const trigger = root.root.findByProps({ role: 'combobox' });
@@ -90,7 +77,7 @@ describe('ModernSelect', () => {
 
   it('selects a filtered result from the search input and removes closed search from the tab order', async () => {
     const onChange = vi.fn();
-    const root = create(<ModernSelect searchable value="" onChange={onChange} options={[
+    const root = renderWithAct(<ModernSelect searchable value="" onChange={onChange} options={[
       { value: 'retired', label: '旧预设', description: 'daily', disabled: true },
       { value: 'daily', label: '每日签到', description: 'daily' },
       { value: 'manual', label: '手动签到' },
@@ -121,13 +108,13 @@ describe('ModernSelect', () => {
 
   it('keeps an unavailable saved value visible and cannot change while the control is disabled', async () => {
     const onChange = vi.fn();
-    const root = create(<ModernSelect disabled value="removed" onChange={onChange} options={[
+    const root = renderWithAct(<ModernSelect disabled value="removed" onChange={onChange} options={[
       { value: 'removed', label: '已删除预设（当前值）', disabled: true },
       { value: 'auto', label: '自动选择' },
     ]} />);
     try {
       const trigger = root.root.findByProps({ role: 'combobox' });
-      expect(collectInstanceText(trigger)).toContain('已删除预设（当前值）');
+      expect(collectText(trigger)).toContain('已删除预设（当前值）');
       expect(trigger.props.disabled).toBe(true);
       await act(async () => {
         trigger.props.onClick();
@@ -141,7 +128,7 @@ describe('ModernSelect', () => {
 
   it('leaves composition keys to the input method before accepting a searched option', async () => {
     const onChange = vi.fn();
-    const root = create(<ModernSelect searchable value="daily" onChange={onChange} options={[
+    const root = renderWithAct(<ModernSelect searchable value="daily" onChange={onChange} options={[
       { value: 'daily', label: '每日签到' },
       { value: 'manual', label: '手动签到' },
     ]} />);
@@ -173,7 +160,7 @@ describe('ModernSelect', () => {
   it('closes an open search when disabled and clears the query before re-enabling', async () => {
     const onChange = vi.fn();
     const options = [{ value: 'daily', label: '每日签到' }, { value: 'manual', label: '手动签到' }];
-    const root = create(<ModernSelect searchable value="daily" onChange={onChange} options={options} />);
+    const root = renderWithAct(<ModernSelect searchable value="daily" onChange={onChange} options={options} />);
     try {
       const trigger = root.root.findByProps({ role: 'combobox' });
       const input = root.root.findByType('input');
@@ -195,7 +182,7 @@ describe('ModernSelect', () => {
   });
 
   it('renders icon nodes for the selected option', () => {
-    const root = create(
+    const root = renderWithAct(
       <ModernSelect
         value="nvidia"
         onChange={() => {}}
@@ -215,7 +202,7 @@ describe('ModernSelect', () => {
   });
 
   it('filters searchable options by label and description keywords', async () => {
-    const root = create(
+    const root = renderWithAct(
       <ModernSelect
         searchable
         searchPlaceholder="筛选站点"
@@ -253,7 +240,7 @@ describe('ModernSelect', () => {
       && typeof node.props.className === 'string'
       && node.props.className.includes('modern-select-option')
     ));
-    expect(optionButtons.map((node) => collectInstanceText(node))).toEqual(['Beta Relay (codex)https://beta.example.com']);
+    expect(optionButtons.map((node) => collectText(node))).toEqual(['Beta Relay (codex)https://beta.example.com']);
 
     await act(async () => {
       searchInput.props.onChange({ target: { value: 'third.example.com' } });
@@ -264,6 +251,6 @@ describe('ModernSelect', () => {
       && typeof node.props.className === 'string'
       && node.props.className.includes('modern-select-option')
     ));
-    expect(optionButtons.map((node) => collectInstanceText(node))).toEqual(['Gamma APIhttps://third.example.com']);
+    expect(optionButtons.map((node) => collectText(node))).toEqual(['Gamma APIhttps://third.example.com']);
   });
 });

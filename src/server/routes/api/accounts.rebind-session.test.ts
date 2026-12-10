@@ -1,16 +1,21 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const verifyTokenMock = vi.fn();
+const convergeAccountMutationMock = vi.fn();
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
     verifyToken: (...args: unknown[]) => verifyTokenMock(...args),
   }),
+}));
+
+// 重绑之后的余额、模型和路由收敛由 accountMutationWorkflow 自己的测试覆盖，这里只检查路由请求了收敛。
+vi.mock('../../services/accountMutationWorkflow.js', () => ({
+  convergeAccountMutation: (...args: unknown[]) => convergeAccountMutationMock(...args),
+  rebuildRoutesBestEffort: vi.fn(),
 }));
 
 type DbModule = typeof import('../../db/index.js');
@@ -19,24 +24,17 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-rebind-session-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
+    convergeAccountMutationMock.mockReset();
 
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
@@ -49,9 +47,13 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     await db.delete(schema.sites).run();
   });
 
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
+  it.each(['PUT', 'POST'] as const)('rejects an old editor revision before a %s credential update', async (method) => {
+    const site = await db.insert(schema.sites).values({ name: 'revision', url: 'https://revision.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'current', identityRevision: 2 }).returning().get();
+    const response = await app.inject({ method, url: `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : '?view=management'}`, payload: { accessToken: 'late', expectedIdentityRevision: 1 } });
+    expect(response.statusCode).toBe(409);
+    expect(verifyTokenMock).not.toHaveBeenCalled();
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).accessToken).toBe('current');
   });
 
   it('rejects rebinding when token is not verified as session', async () => {
@@ -175,7 +177,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
     const body = response.json() as { success?: boolean; apiTokenFound?: boolean };
     expect(body.success).toBe(true);
     expect(body.apiTokenFound).toBe(true);
@@ -185,6 +187,16 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(latest?.apiToken).toBe('sk-rebound-token');
     expect(latest?.username).toBe('linuxdo_1002');
     expect(latest?.status).toBe('active');
+    expect(convergeAccountMutationMock).toHaveBeenCalledWith({
+      accountId: account.id,
+      expectedIdentityRevision: account.identityRevision + 1,
+      preferredApiToken: 'sk-rebound-token',
+      defaultTokenSource: 'sync',
+      refreshBalance: true,
+      refreshModels: true,
+      rebuildRoutes: true,
+      continueOnError: true,
+    });
   });
 
   it('persists the verified upstream user id instead of stale stored or guessed ids', async () => {
@@ -195,7 +207,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       extraConfig: JSON.stringify({ platformUserId: 123 }),
     }).returning().get();
     const response = await app.inject({ method: 'POST', url: `/api/accounts/${account.id}/rebind-session`, payload: { accessToken: 'new' } });
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(JSON.parse(stored.extraConfig).platformUserId).toBe(5566);
   });
@@ -235,7 +247,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {
@@ -280,7 +292,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {
@@ -320,7 +332,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     const parsedExtra = JSON.parse(String(latest?.extraConfig || '{}')) as {

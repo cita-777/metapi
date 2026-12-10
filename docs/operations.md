@@ -1,9 +1,5 @@
 # 🔧 运维手册
 
-[返回文档中心](./README.md)
-
----
-
 ## 数据备份
 
 ### 方式一：目录备份（SQLite / Desktop，推荐）
@@ -125,36 +121,20 @@ npm run dev
 
 ### 重点关注的日志
 
-| 关键词 | 含义 | 处理方式 |
+| 记录位置 | 日志片段 | 排查方法 |
 |--------|------|----------|
-| `auth failed` | 上游站点鉴权失败 | 检查账号凭证是否过期，系统会自动尝试重登录 |
-| `no available channel` | 路由无可用通道 | 检查 Token 是否同步、通道是否被冷却；可在路由页查看冷却状态 |
-| `channel cooling` | 通道进入冷却期 | 通道在请求失败后自动冷却 10 分钟，期间不会被路由选中；无需干预，会自动恢复 |
-| `upstream 429` | 上游限流 | 该上游站点触发了速率限制；路由引擎会自动切换其他通道，冷却期后重试 |
-| `upstream 5xx` | 上游服务器错误 | 上游站点临时不可用，路由引擎会自动故障转移到其他通道 |
-| `notify failed` | 通知发送失败 | 检查 [通知渠道配置](./configuration.md#通知渠道详细说明) |
-| `checkin failed` | 签到失败 | 检查账号状态和站点连通性 |
-| `balance refresh failed` | 余额刷新失败 | 检查账号凭证，可能需要重新登录 |
-| `proxy timeout` | 代理请求超时 | 上游响应过慢；检查网络延迟或考虑切换其他通道 |
-| `token expired` | Token 过期 | 系统会自动尝试续签；若反复出现，手动刷新 Token |
+| 服务端日志 | `[Scheduler] Check-in error:` | 定时签到任务抛出异常。查看附带的错误详情和后台签到记录 |
+| 服务端日志 | `[Scheduler] Balance refresh error:` | 定时余额刷新任务抛出异常。查看错误详情，在账号管理中重试 |
+| 服务端日志 | `[post-refresh-probe] route rebuild failed` | 模型探测后的路由重建失败。在路由页重建并验证模型列表 |
+| 程序日志 | `No available channels after retries` | 按记录中的模型检查路由是否有可用通道、关联凭证是否有效 |
+| 程序日志 | `checkin failed (cloudflare challenge)` | 上游要求浏览器验证。查看该账号的签到记录 |
+| 程序日志 | `Token 已失效` | 按日志中的站点与账号更新凭证 |
 
 ## 健康检查
 
 ### 手动检查
 
-```bash
-# 检查服务是否响应
-curl -sS http://localhost:4000/v1/models \
-  -H "Authorization: Bearer <PROXY_TOKEN>" | head -5
-
-# 检查特定模型可用性
-curl -sS http://localhost:4000/v1/chat/completions \
-  -H "Authorization: Bearer <PROXY_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}'
-```
-
-以上示例默认服务端部署监听 `localhost:4000`。Desktop 内置后端默认监听 `0.0.0.0:4000`；本机排查通常可直接使用 `127.0.0.1:4000`，如果显式设置了 `METAPI_DESKTOP_SERVER_PORT`，则按日志里的实际端口访问；局域网排查改用当前机器的实际 IP。
+按[客户端接入 → 快速自检](./client-integration.md#快速自检)检查模型列表和对话。默认本机地址为 `http://127.0.0.1:4000`；桌面版改过端口时，以日志中的 `METAPI_DESKTOP_SERVER_PORT` 实际值为准。
 
 ### 自动化监控建议
 

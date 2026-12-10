@@ -1,0 +1,294 @@
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import Fastify from 'fastify';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { completionsProxyRoute } from './completions.js';
+import { embeddingsProxyRoute } from './embeddings.js';
+import { imagesProxyRoute } from './images.js';
+import { searchProxyRoute } from './search.js';
+import { videosProxyRoute } from './videos.js';
+import { geminiProxyRoute } from '../../proxy-core/surfaces/geminiSurface.js';
+
+const mocks = vi.hoisted(() => ({
+  select: vi.fn(), success: vi.fn(), failure: vi.fn(),
+  log: vi.fn(), resolveUsage: vi.fn(), bill: vi.fn(), estimate: vi.fn(), charge: vi.fn(),
+}));
+vi.mock('../../services/tokenRouter.js', () => ({
+  tokenRouter: { selectPreferredChannel: mocks.select, recordSuccess: mocks.success, recordFailure: mocks.failure },
+}));
+vi.mock('../../services/proxyLogStore.js', () => ({ insertProxyLog: mocks.log }));
+vi.mock('../../services/proxyUsageFallbackService.js', () => ({ resolveProxyUsageWithSelfLogFallback: mocks.resolveUsage }));
+vi.mock('../../services/proxyBilling.js', () => ({ resolveProxyLogBilling: mocks.bill }));
+vi.mock('../../services/modelPricingService.js', () => ({ estimateProxyCost: mocks.estimate }));
+vi.mock('../../services/downstreamPolicyService.js', () => ({
+  ensureModelAllowedForDownstreamKey: () => true, getDownstreamRoutingPolicy: () => ({}), recordDownstreamCostUsage: mocks.charge,
+}));
+vi.mock('../../middleware/auth.js', () => ({ getProxyAuthContext: () => ({ keyId: 41 }) }));
+vi.mock('../../services/proxyVideoTaskStore.js', () => ({ saveProxyVideoTask: () => ({ publicId: 'public-id' }) }));
+vi.mock('../../services/alertService.js', () => ({ reportProxyAllFailed: vi.fn(), reportTokenExpired: vi.fn() }));
+vi.mock('../../services/routeRefreshWorkflow.js', () => ({ refreshModelsAndRebuildRoutes: vi.fn() }));
+vi.mock('../../services/siteApiEndpointService.js', async (load) => ({
+  ...await load<typeof import('../../services/siteApiEndpointService.js')>(),
+  runWithSiteApiEndpointPool: (site: { url: string }, run: (target: { baseUrl: string }) => unknown) => run({ baseUrl: site.url }),
+}));
+vi.mock('../../services/proxyDebugTraceStore.js', async (load) => ({
+  ...await load<typeof import('../../services/proxyDebugTraceStore.js')>(),
+  startProxyDebugTraceSession: () => null,
+}));
+vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
+
+const sourceSnapshot = {
+  version: 1, siteId: 44, platform: 'gemini', siteName: 'site', credentialType: 'apikey',
+  provider: null, accountId: 33, accountIdentityRevision: 7, tokenId: null, tokenRevision: null,
+} as const;
+const selected = {
+  sourceSnapshot,
+  channel: { id: 11, routeId: 22 }, account: { id: 33 },
+  site: { id: 44, name: 'site', url: 'https://proxy.example', platform: 'gemini' },
+  tokenName: 'key', tokenValue: 'test-token', actualModel: 'mapped',
+};
+const zero = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+const parsed = { promptTokens: 4, completionTokens: 2, totalTokens: 6 };
+const resolved = { promptTokens: 9, completionTokens: 3, totalTokens: 12 };
+const billingDetails = { source: 'catalog' };
+const geminiPath = '/v1beta/models/requested:generateContent';
+const geminiUpstreamPath = '/v1beta/models/mapped:generateContent';
+const cases = [
+  { scope: 'completions', path: '/v1/completions', cost: 0.75, status: 200 },
+  { scope: 'embeddings', path: '/v1/embeddings', cost: 0.75, status: 201 },
+  { scope: 'images', path: '/v1/images/generations', cost: 0.25, status: 201 },
+  { scope: 'images', path: '/v1/images/edits', cost: 0.25, status: 201 },
+  { scope: 'search', path: '/v1/search', cost: 0, status: 201 },
+  { scope: 'videos', path: '/v1/videos', cost: 0.25, status: 201 },
+  { scope: 'gemini', path: geminiPath, cost: 0.75, status: 201 },
+];
+const metered = cases.slice(0, 2);
+const app = Fastify();
+const headers = {
+  'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': '11',
+  'x-openai-client-user-agent': 'Test Client',
+};
+const payload = { model: 'requested', prompt: 'hello', query: 'hello', contents: [{ parts: [{ text: 'hello' }] }] };
+const successBody = {
+  id: 'video-id', data: [{ url: 'https://image.example' }], choices: [{ text: 'ok' }],
+  usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+};
+const geminiBody = {
+  candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] } }],
+  usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
+};
+
+function inject(path: string, stream = false) {
+  return app.inject({ method: 'POST', url: path, headers, payload: { ...payload, stream } });
+}
+
+describe('代理接口的日志、用量与路由记账', () => {
+  beforeAll(async () => {
+    for (const route of [completionsProxyRoute, embeddingsProxyRoute, imagesProxyRoute, searchProxyRoute, videosProxyRoute, geminiProxyRoute]) {
+      await app.register(route);
+    }
+  });
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.select.mockResolvedValue(selected);
+    mocks.resolveUsage.mockResolvedValue({ ...resolved, usageSource: 'self-log' });
+    mocks.bill.mockResolvedValue({ estimatedCost: 0.75, billingDetails });
+    mocks.estimate.mockResolvedValue(0.25);
+  });
+  afterEach(() => vi.restoreAllMocks());
+  afterAll(() => app.close());
+
+  it.each(cases)('$path 成功时记录用量、费用、状态码和客户端字段', async ({ scope, path, cost, status }) => {
+    fetchMock.mockResolvedValue(Response.json(scope === 'gemini' ? geminiBody : successBody, { status: 201 }));
+    const response = await inject(path);
+    expect(response.statusCode).toBe(status);
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), cost, 'mapped', 33, sourceSnapshot);
+    expect(mocks.failure).not.toHaveBeenCalled();
+    const usesBilling = scope === 'completions' || scope === 'embeddings' || scope === 'gemini';
+    if (usesBilling) {
+      expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith({
+        site: selected.site, account: selected.account, tokenValue: selected.tokenValue, tokenName: selected.tokenName,
+        modelName: 'mapped', requestStartedAtMs: expect.any(Number), requestEndedAtMs: expect.any(Number),
+        localLatencyMs: mocks.success.mock.calls[0][1], usage: parsed,
+        ...(scope === 'gemini' ? { upstreamUsagePresent: true } : {}),
+      });
+      expect(mocks.bill).toHaveBeenCalledExactlyOnceWith({
+        site: selected.site, account: selected.account, modelName: 'mapped',
+        parsedUsage: expect.objectContaining(parsed), resolvedUsage: { ...resolved, usageSource: 'self-log' },
+      });
+    } else {
+      expect(mocks.resolveUsage).not.toHaveBeenCalled();
+      expect(mocks.bill).not.toHaveBeenCalled();
+    }
+    if (scope === 'images' || scope === 'videos') {
+      expect(mocks.estimate).toHaveBeenCalledExactlyOnceWith({ site: selected.site, account: selected.account, modelName: 'mapped', ...zero });
+    } else {
+      expect(mocks.estimate).not.toHaveBeenCalled();
+    }
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: path }), cost);
+    if (scope === 'videos') {
+      expect(mocks.log).not.toHaveBeenCalled();
+      return;
+    }
+    const prefix = '[downstream:' + path + ']';
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith({
+      routeId: 22, channelId: 11, accountId: 33, modelRequested: 'requested', modelActual: 'mapped',
+      downstreamApiKeyId: 41, sourceSnapshot, accessTypeSnapshot: 'account', terminationReason: 'completed',
+      status: 'success', httpStatus: status, isStream: false, firstByteLatencyMs: expect.any(Number),
+      latencyMs: mocks.success.mock.calls[0][1], retryCount: 0, createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\d /),
+      ...(usesBilling ? { ...resolved, billingDetails } : zero), estimatedCost: cost,
+      clientFamily: 'generic', clientAppId: 'test client', clientAppName: 'Test Client', clientConfidence: 'exact',
+      errorMessage: prefix + (scope === 'gemini' ? ' [upstream:' + geminiUpstreamPath + ']' : '') + (usesBilling ? ' [usage:self-log]' : ''),
+    });
+  });
+
+  it.each(cases)('$path 保留下游失败响应、失败参数和缺省计费字段', async ({ scope, path }) => {
+    mocks.select.mockResolvedValue({ ...selected, actualModel: '' });
+    fetchMock.mockResolvedValue(new Response('bad request', { status: 422 }));
+    const response = await inject(path);
+    expect(response.statusCode).toBe(422);
+    if (scope === 'gemini') expect(response.body).toBe('bad request');
+    else expect(response.json()).toEqual({ error: { message: 'bad request', type: 'upstream_error' } });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, {
+      status: 422, errorText: 'bad request', ...(scope === 'gemini' ? {} : { modelName: 'requested' }),
+    }, 33, sourceSnapshot);
+    expect(mocks.bill).not.toHaveBeenCalled();
+    expect(mocks.charge).not.toHaveBeenCalled();
+    if (scope === 'videos') {
+      expect(mocks.log).not.toHaveBeenCalled();
+      return;
+    }
+    const [log] = mocks.log.mock.calls[0];
+    expect(log).toMatchObject({
+      ...(scope === 'gemini' ? { promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null } : { ...zero, estimatedCost: 0 }),
+      modelActual: 'requested', httpStatus: 422, firstByteLatencyMs: expect.any(Number),
+      sourceSnapshot, accessTypeSnapshot: 'account', terminationReason: 'upstream_error',
+      status: 'failed', errorMessage: '[downstream:' + path + '] ' + (scope === 'gemini' ? '[upstream:' + geminiPath + '] [usage:unknown] ' : '') + 'bad request',
+    });
+    if (scope === 'completions' || scope === 'embeddings') expect(log.billingDetails).toBeNull();
+    else expect(log).not.toHaveProperty('billingDetails');
+  });
+
+  it.each(cases.filter(({ scope }) => scope !== 'gemini'))('$path 网络异常使用接口原有的提示且记账失败只告警', async ({ scope, path }) => {
+    fetchMock.mockRejectedValue(new Error());
+    const error = new Error('router unavailable');
+    mocks.failure.mockRejectedValue(error);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await inject(path);
+    const detail = scope === 'search' ? 'network error' : 'network failure';
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toEqual({ error: {
+      message: scope === 'images' ? 'Upstream transport error' : 'Upstream error: ' + detail, type: 'upstream_error',
+    } });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: detail, modelName: 'mapped' }, 33, sourceSnapshot);
+    expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to record channel failure', error);
+    if (scope !== 'videos') {
+      expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        status: 'failed', httpStatus: 0, firstByteLatencyMs: null, errorMessage: '[downstream:' + path + '] ' + detail,
+      }));
+    }
+  });
+
+  it.each(cases)('$path 成功记账或写日志异常仍保留上游成功结果', async ({ scope, path, status }) => {
+    const error = new Error('write failed');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.success.mockRejectedValue(error);
+    mocks.log.mockRejectedValue(error);
+    fetchMock.mockResolvedValue(Response.json(scope === 'gemini' ? geminiBody : successBody, { status: 201 }));
+    expect((await inject(path)).statusCode).toBe(status);
+    expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to record channel success', error);
+    if (scope !== 'videos') expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to write proxy log', error);
+    expect(mocks.failure).not.toHaveBeenCalled();
+  });
+
+  it.each(cases.filter(({ scope }) => scope !== 'videos'))('$path 保持写日志与发送响应的先后关系', async ({ scope, path }) => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    mocks.log.mockImplementation(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    fetchMock.mockResolvedValue(Response.json(scope === 'gemini' ? geminiBody : successBody));
+    let replied = false;
+    const response = inject(path).then(() => { replied = true; });
+    try {
+      await started.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(replied).toBe(scope !== 'gemini');
+    } finally {
+      pending.resolve();
+      await response;
+    }
+  });
+
+  it.each(metered)('$path 未知用量保留零与来源，计费异常走失败路径', async ({ path }) => {
+    mocks.resolveUsage.mockResolvedValue({ ...zero, usageSource: 'unknown' });
+    fetchMock.mockImplementation(() => Response.json({ choices: [{ text: 'ok' }] }));
+    await inject(path);
+    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
+      ...zero, errorMessage: '[downstream:' + path + '] [usage:unknown]',
+    }));
+    mocks.bill.mockRejectedValue(new Error('billing unavailable'));
+    expect((await inject(path)).statusCode).toBe(502);
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: 'billing unavailable', modelName: 'mapped' }, 33, sourceSnapshot);
+  });
+
+  it('Completions 流中断后只结算已观察的 usage，保留已经发出的响应', async () => {
+    const sse = 'data: ' + JSON.stringify(successBody) + '\n\n';
+    fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(sse)); },
+      pull(controller) { controller.error(new Error('stream interrupted')); },
+    })));
+    const response = await inject('/v1/completions', true);
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toBe(sse);
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ...resolved, status: 'failed', terminationReason: 'upstream_error', isStream: true, httpStatus: 200, estimatedCost: 0.75,
+    })));
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: '/v1/completions' }), 0.75);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('流式 Completions 从 SSE 提取用量并固定成功状态码', async () => {
+    const sse = 'data: ' + JSON.stringify(successBody) + '\n\ndata: [DONE]\n\n';
+    fetchMock.mockResolvedValue(new Response(sse, { status: 201 }));
+    const response = await inject('/v1/completions', true);
+    expect(response.body).toBe(sse);
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ...resolved, httpStatus: 200, isStream: true, firstByteLatencyMs: expect.any(Number), estimatedCost: 0.75,
+    })));
+    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ usage: parsed }));
+  });
+
+  it.each(cases.filter(({ scope }) => scope === 'images' || scope === 'videos'))('$path 估价异常遵循各自的失败策略', async ({ scope, path }) => {
+    const error = new Error('cost unavailable');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.estimate.mockRejectedValue(error);
+    fetchMock.mockResolvedValue(Response.json(successBody));
+    if (scope === 'videos') {
+      expect((await inject(path)).statusCode).toBe(502);
+      expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: error.message, modelName: 'mapped' }, 33, sourceSnapshot);
+    } else {
+      mocks.charge.mockImplementation(() => { throw error; });
+      expect((await inject(path)).statusCode).toBe(200);
+      expect(warn).toHaveBeenCalledWith('[proxy/images] failed to estimate proxy cost', error);
+      expect(warn).toHaveBeenCalledWith('[proxy/images] failed to record downstream cost usage', error);
+      expect(mocks.success).toHaveBeenCalledExactlyOnceWith(11, expect.any(Number), 0, 'mapped', 33, sourceSnapshot);
+      expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ estimatedCost: 0 }));
+    }
+  });
+
+  it.each(['/v1/images/generations', '/v1/images/edits'])('%s 畸形成功响应记为 502', async (path) => {
+    const error = new Error('write failed');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.failure.mockRejectedValue(error);
+    fetchMock.mockResolvedValue(Response.json({ data: [] }));
+    const response = await inject(path);
+    const detail = 'Upstream image response did not include data';
+    expect(response.statusCode).toBe(502);
+    expect(response.json().error.message).toBe(detail);
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: detail, modelName: 'mapped' }, 33, sourceSnapshot);
+    expect(warn).toHaveBeenCalledWith('[proxy/images] failed to record malformed upstream response', error);
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...zero, httpStatus: 502, estimatedCost: 0 }));
+  });
+});

@@ -2,8 +2,7 @@ export function normalizeLogCleanupRetentionDays(value: unknown, fallback = 30):
   const parsed = Number(value);
   if (Number.isFinite(parsed) && parsed >= 1) return Math.trunc(parsed);
 
-  const fallbackParsed = Number(fallback);
-  if (Number.isFinite(fallbackParsed) && fallbackParsed >= 1) return Math.trunc(fallbackParsed);
+  if (Number.isFinite(fallback) && fallback >= 1) return Math.trunc(fallback);
 
   return 30;
 }

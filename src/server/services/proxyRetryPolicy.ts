@@ -1,3 +1,5 @@
+import { requestCanRetry } from '../proxy-core/logicalRequestLifecycle.js';
+
 const MODEL_UNSUPPORTED_PATTERNS: RegExp[] = [
   /当前\s*api\s*不支持所选模型/i,
   /不支持所选模型/i,
@@ -85,6 +87,7 @@ function matchesAnyPattern(patterns: RegExp[], rawMessage?: string | null): bool
 }
 
 export function shouldRetryProxyRequest(status: number, upstreamErrorText?: string | null): boolean {
+  if (!requestCanRetry()) return false;
   if (status >= 500) return true;
   if (status === 408 || status === 409 || status === 425 || status === 429) return true;
   if (status === 401 || status === 403) return true;
@@ -96,6 +99,7 @@ export function shouldRetryProxyRequest(status: number, upstreamErrorText?: stri
 }
 
 export function shouldAbortSameSiteEndpointFallback(status: number, upstreamErrorText?: string | null): boolean {
+  if (!requestCanRetry()) return true;
   if (status < 500 && status !== 408 && status !== 429) {
     return false;
   }

@@ -1,11 +1,4 @@
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
+import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
 function splitBase64DataUrl(value: string): { mimeType: string; data: string } | null {
   const match = /^data:([^;,]+);base64,(.+)$/i.exec(value.trim());
   if (!match) return null;
@@ -99,7 +92,7 @@ export function normalizeInputFileBlock(item: Record<string, unknown>): Normaliz
   }
 
   if (type === 'file') {
-    const file = isRecord(item.file) ? item.file : item;
+    const file = isNonNullObject(item.file) ? item.file : item;
     const selectedSource = normalizeFileSourceSelection(
       asTrimmedString(file.file_data ?? item.file_data),
       asTrimmedString(file.file_url ?? item.file_url),

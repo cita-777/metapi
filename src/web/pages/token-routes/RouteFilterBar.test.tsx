@@ -1,4 +1,5 @@
-import { act, create } from 'react-test-renderer';
+import { renderWithAct } from '../../test-utils/renderer.js';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RouteFilterBar from './RouteFilterBar.js';
 
@@ -34,7 +35,7 @@ describe('RouteFilterBar', () => {
   });
 
   it('uses the shared collapse presence wrapper while expanded', () => {
-    const root = create(renderBar(false));
+    const root = renderWithAct(renderBar(false));
 
     const presence = root.root.find((node) => (
       node.type === 'div'
@@ -51,7 +52,7 @@ describe('RouteFilterBar', () => {
   });
 
   it('keeps the collapse wrapper mounted while collapsed so expand can animate from existing layout', () => {
-    const root = create(renderBar(true));
+    const root = renderWithAct(renderBar(true));
     const presence = root.root.find((node) => (
       node.type === 'div'
       && String(node.props.className || '').includes('route-filter-bar-presence')
@@ -61,7 +62,7 @@ describe('RouteFilterBar', () => {
 
   it('keeps expanded controls mounted briefly while closing, then removes them after the collapse window', () => {
     vi.useFakeTimers();
-    const root = create(renderBar(false));
+    const root = renderWithAct(renderBar(false));
 
     act(() => {
       root.update(renderBar(true));
@@ -100,7 +101,7 @@ describe('RouteFilterBar', () => {
       cancelAnimationFrame: vi.fn(),
     });
 
-    const root = create(renderBar(true));
+    const root = renderWithAct(renderBar(true));
 
     act(() => {
       root.update(renderBar(false));

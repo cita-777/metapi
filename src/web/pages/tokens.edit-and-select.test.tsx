@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
 import { TokensPanel } from './Tokens.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -23,23 +24,6 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children
-    .map((child) => {
-      if (typeof child === 'string') return child;
-      return collectText(child);
-    })
-    .join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 function buildRoot() {
   return create(
@@ -111,6 +95,7 @@ describe('Tokens edit modal and row selection', () => {
     apiMock.getAccountTokens.mockResolvedValue([
       {
         id: 22,
+        revision: 4,
         name: 'focus-token',
         tokenMasked: 'sk-focus****',
         valueStatus: 'ready',
@@ -188,7 +173,7 @@ describe('Tokens edit modal and row selection', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.updateAccountToken).toHaveBeenCalledWith(22, expect.objectContaining({ group: 'default' }));
+      expect(apiMock.updateAccountToken).toHaveBeenCalledWith(22, expect.objectContaining({ group: 'default', accountId: 1, expectedRevision: 4 }));
     } finally {
       root?.unmount();
     }
@@ -215,6 +200,7 @@ describe('Tokens edit modal and row selection', () => {
       });
       await flushMicrotasks();
 
+      expect(tokenRow.findByProps({ 'data-testid': 'token-select-22' }).props.checked).toBe(true);
       expect(collectText(root.root)).toContain('已选 1 项');
 
       const copyButton = root.root

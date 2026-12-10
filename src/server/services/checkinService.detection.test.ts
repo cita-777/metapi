@@ -1,8 +1,6 @@
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,7 +22,6 @@ function json(res: ServerResponse, body: unknown, status = 200) {
 }
 
 describe('check-in detection through real SQLite, HTTP and management routes', { timeout: 20_000 }, () => {
-  let dir: string;
   let database: typeof import('../db/index.js');
   let checkinAccount: typeof import('./checkinService.js').checkinAccount;
   let catalogue: typeof import('./checkinPresets/catalogue.js');
@@ -37,16 +34,10 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply(res, req.url!, req.method!, req.headers.authorization);
   });
   beforeAll(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'metapi-detection-'));
-    vi.stubEnv('DATA_DIR', dir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../db/migrate.js');
-    database = await import('../db/index.js');
+    database = await migrateTestDb();
     ({ checkinAccount } = await import('./checkinService.js'));
     catalogue = await import('./checkinPresets/catalogue.js');
-    app = Fastify();
-    await app.register((await import('../routes/api/sites.js')).sitesRoutes);
+    app = await createRouteApp((await import('../routes/api/sites.js')).sitesRoutes);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('localhost server unavailable');
@@ -64,11 +55,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     await database.db.delete(database.schema.sites).run();
   });
   afterAll(async () => {
-    await app?.close();
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-    await database?.closeDbConnections();
-    vi.unstubAllEnvs();
-    if (dir) await rm(dir, { recursive: true, force: true });
   });
   async function seed(setting = 'auto', extraConfig?: string, token = 'fixture-session') {
     const { db, schema } = database;
@@ -532,14 +519,14 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it.each(['disabled', 'replaced-token'])('does not cache results after the probing account is %s', async (change) => {
+  it.each([{ status: 'disabled' }, { accessToken: 'replacement' }, { identityRevision: 2 }])('does not cache results after the probing account changes by %j', async (change) => {
     const { site, account } = await seed();
     let changed = false;
     reply = (res) => {
       if (changed) { json(res, { message: 'Cloudflare challenge' }, 403); return; }
       changed = true;
       void database.db.update(database.schema.accounts)
-        .set(change === 'disabled' ? { status: 'disabled' } : { accessToken: 'replacement' })
+        .set(change)
         .where(eq(database.schema.accounts.id, account.id)).run()
         .then(() => json(res, { message: 'Cloudflare challenge' }, 403));
     };
@@ -578,7 +565,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
 
   it.each(['cron', 'interval'] as const)('does not submit scheduled %s claims after opting out', async (scheduleMode) => {
-    const { site, account } = await seed(proId);
+    const { account } = await seed(proId);
     await database.db.update(database.schema.accounts).set({ checkinEnabled: false }).where(eq(database.schema.accounts.id, account.id)).run();
     reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
     await checkinAccount(account.id, { scheduleMode });

@@ -1,11 +1,11 @@
-﻿import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
+﻿import React, { Suspense, lazy, useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
 import { ToastProvider, useToast } from './components/Toast.js';
 import SearchModal from './components/SearchModal.js';
 import NotificationPanel from './components/NotificationPanel.js';
 import TooltipLayer from './components/TooltipLayer.js';
-import { api } from './api.js';
-import { clearAuthSession, hasValidAuthSession, persistAuthSession } from './authSession.js';
+import { api, ApiError } from './api.js';
+import { clearAuthSession, getAuthSession, isCurrentAuthSession, persistAuthSession, subscribeAuthSession, type AuthSession } from './authSession.js';
 import {
   FIRST_USE_DOC_REMINDER_KEY,
   LEGACY_THEME_STORAGE_KEY,
@@ -148,35 +148,20 @@ export function Login({ onLogin, t }: { onLogin: (token: string) => void; t: (te
   ];
 
   const handleLogin = async () => {
-    if (!token) return;
+    if (!token.trim() || loading) return;
+    const session = getAuthSession();
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/settings/auth/info', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        onLogin(token);
-      } else {
-        let reason = '';
-        try {
-          const text = await res.text();
-          if (text) {
-            try {
-              const parsed = JSON.parse(text) as { message?: unknown; error?: unknown };
-              if (typeof parsed.message === 'string') reason = parsed.message;
-              else if (typeof parsed.error === 'string') reason = parsed.error;
-              else reason = text;
-            } catch {
-              reason = text;
-            }
-          }
-        } catch { }
-        setError(t(resolveLoginErrorMessage(res.status, reason)));
-        setLoading(false);
-      }
-    } catch {
-      setError(t('无法连接到服务器'));
+      await api.validateAuthToken(token);
+      if (isCurrentAuthSession(session)) onLogin(token.trim());
+    } catch (cause) {
+      if (!isCurrentAuthSession(session)) return;
+      const message = cause instanceof ApiError
+        ? resolveLoginErrorMessage(cause.status, cause.message)
+        : '无法连接到服务器';
+      setError(t(message));
+    } finally {
       setLoading(false);
     }
   };
@@ -451,9 +436,9 @@ function RouteLoadingFallback() {
   );
 }
 
-function AppShell() {
+function AppShell({ session }: { session: AuthSession }) {
   const { language, toggleLanguage, t } = useI18n();
-  const [authed, setAuthed] = useState(() => hasValidAuthSession(localStorage));
+  const authed = !!session.token;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -476,7 +461,7 @@ function AppShell() {
   const resolvedTheme: 'light' | 'dark' = themeMode === 'system'
     ? (systemPrefersDark ? 'dark' : 'light')
     : themeMode;
-  const rawDisplayName = (userProfile.name || '').trim();
+  const rawDisplayName = userProfile.name.trim();
   const displayName = rawDisplayName ? (rawDisplayName === '管理员' ? t('管理员') : rawDisplayName) : t('管理员');
   const resolvedThemeLabel = resolvedTheme === 'dark' ? t('深色') : t('浅色');
   const avatarUrl = buildDicebearAvatarUrl(userProfile.avatarStyle, userProfile.avatarSeed);
@@ -582,18 +567,12 @@ function AppShell() {
   }, [authed, toast]);
 
   useEffect(() => {
-    if (!authed) return;
-
-    const check = () => {
-      if (hasValidAuthSession(localStorage)) return;
-      setAuthed(false);
-      toast.info(t('会话已过期，请重新登录'));
-    };
-
-    check();
-    const timer = setInterval(check, 60_000);
-    return () => clearInterval(timer);
-  }, [authed, toast]);
+    if (session.expiresAt === null) return;
+    const timer = setTimeout(() => {
+      if (!getAuthSession().token) toast.info(t('会话已过期，请重新登录'));
+    }, Math.max(0, session.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [session, toast, t]);
 
   useEffect(() => {
     if (!authed) return;
@@ -638,7 +617,6 @@ function AppShell() {
   if (!authed) {
     return <Login t={t} onLogin={(token) => {
       persistAuthSession(localStorage, token);
-      setAuthed(true);
     }} />;
   }
 
@@ -770,7 +748,6 @@ function AppShell() {
                 </button>
                 <button onClick={() => {
                   clearAuthSession(localStorage);
-                  setAuthed(false);
                 }} className="user-dropdown-item danger">
                   <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
                   {t('退出登录')}
@@ -897,10 +874,11 @@ function AppShell() {
 }
 
 export default function App() {
+  const session = useSyncExternalStore(subscribeAuthSession, getAuthSession, getAuthSession);
   return (
     <I18nProvider>
       <ToastProvider>
-        <AppShell />
+        <AppShell key={session.generation} session={session} />
         <TooltipLayer />
       </ToastProvider>
     </I18nProvider>

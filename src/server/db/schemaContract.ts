@@ -1,6 +1,6 @@
+import { splitMigrationStatements } from './schemaSql.js';
 import Database from 'better-sqlite3';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -109,20 +109,15 @@ function resolveMigrationFiles(migrationsFolder: string): string[] {
     .sort((left, right) => left.localeCompare(right, 'en'));
 }
 
-function splitMigrationStatements(sqlText: string): string[] {
-  return sqlText
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-}
-
-function applySqliteMigrations(sqlite: Database.Database, migrationsFolder: string): void {
+function applySqliteMigrations(sqlite: Database.Database, migrationsFolder: string, throughMigration?: string): void {
   for (const migrationFile of resolveMigrationFiles(migrationsFolder)) {
     const sqlText = readFileSync(join(migrationsFolder, migrationFile), 'utf8');
     for (const statement of splitMigrationStatements(sqlText)) {
       sqlite.exec(statement);
     }
+    if (migrationFile === throughMigration) return;
   }
+  if (throughMigration) throw new Error(`Missing schema baseline migration: ${throughMigration}`);
 }
 
 function normalizeDefaultValue(defaultValue: string | null): string | null {
@@ -245,12 +240,15 @@ function readForeignKeys(sqlite: Database.Database, tables: Record<string, Schem
   return foreignKeys;
 }
 
-export function buildSchemaContractFromSqliteMigrations(migrationsFolder = resolveMigrationsFolder()): SchemaContract {
+export function buildSchemaContractFromSqliteMigrations(
+  migrationsFolder = resolveMigrationsFolder(),
+  throughMigration?: string,
+): SchemaContract {
   const sqlite = new Database(':memory:');
   sqlite.pragma('foreign_keys = ON');
 
   try {
-    applySqliteMigrations(sqlite, migrationsFolder);
+    applySqliteMigrations(sqlite, migrationsFolder, throughMigration);
     const tables = readTables(sqlite);
     const { indexes, uniques } = readIndexes(sqlite, tables);
     const foreignKeys = readForeignKeys(sqlite, tables);
@@ -272,10 +270,3 @@ export function writeSchemaContractFile(outputPath = resolveGeneratedSchemaContr
   writeFileSync(outputPath, `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
   return contract;
 }
-
-export const __schemaContractTestUtils = {
-  splitMigrationStatements,
-  normalizeDefaultValue,
-  normalizeLogicalType,
-  resolveMigrationsFolder,
-};

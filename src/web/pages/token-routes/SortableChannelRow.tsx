@@ -1,3 +1,4 @@
+import { getRouteUnitStrategyLabel } from './routingStrategy.js';
 import { useState, type CSSProperties } from 'react';
 import ModernSelect from '../../components/ModernSelect.js';
 import type { SortableChannelRowProps } from './types.js';
@@ -8,10 +9,6 @@ import {
   resolveTokenBindingConnectionMode,
 } from './tokenBindingPresentation.js';
 import { getChannelDecisionState, getPriorityTagStyle, getProbabilityColor } from './utils.js';
-
-function getRouteUnitStrategyLabel(strategy: string | null | undefined): string {
-  return strategy === 'stick_until_unavailable' ? '单个用到不可用再切' : '轮询';
-}
 
 function formatRouteUnitMemberLabel(member: { accountId: number; username: string | null; siteName: string | null }): string {
   const accountLabel = member.username?.trim() || `account-${member.accountId}`;
@@ -293,7 +290,7 @@ export function SortableChannelRow({
                 <div style={{ width: '100%' }}>
                   <ModernSelect
                     size="sm"
-                    value={String(activeTokenId || 0)}
+                    value={String(activeTokenId)}
                     onChange={(nextValue) => onTokenDraftChange(channel.id, Number.parseInt(nextValue, 10) || 0)}
                     disabled={isUpdatingToken}
                     options={[
@@ -528,7 +525,7 @@ export function SortableChannelRow({
             <div style={{ minWidth: 220, flex: 1 }}>
               <ModernSelect
                 size="sm"
-                value={String(activeTokenId || 0)}
+                value={String(activeTokenId)}
                 onChange={(nextValue) => onTokenDraftChange(channel.id, Number.parseInt(nextValue, 10) || 0)}
                 disabled={isUpdatingToken}
                 options={[
@@ -571,7 +568,7 @@ export function SortableChannelRow({
               <button
                 onClick={onSiteBlockModel}
                 className="btn btn-link btn-link-warning"
-                data-tooltip={suppressTooltips ? undefined : `将此模型加入站点「${channel.site?.name || '未知'}」的禁用列表，rebuild 后该站点的此模型通道将不再生成`}
+                data-tooltip={suppressTooltips ? undefined : `将此模型加入站点「${channel.site.name || '未知'}」的禁用列表，rebuild 后该站点的此模型通道将不再生成`}
               >
                 站点屏蔽
               </button>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -18,12 +19,8 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({ api: apiMock }));
 vi.mock('../components/Toast.js', () => ({ useToast: () => toastMock }));
 
-function text(node: ReactTestInstance): string {
-  return node.children.map((child) => typeof child === 'string' ? child : text(child)).join('');
-}
-
 function button(root: ReactTestRenderer, label: string) {
-  return root.root.find((node) => node.type === 'button' && text(node).trim() === label);
+  return root.root.find((node) => node.type === 'button' && collectText(node).trim() === label);
 }
 
 async function renderPage(entry = '/accounts?create=1&siteId=10') {
@@ -58,7 +55,7 @@ describe('Accounts connection proxy and enabled filter', () => {
         root.root.findByType('textarea').props.onChange({ target: { value: 'fixture-token' } });
         root.root.findByType(AccountProxyField).props.onChange('  http://localhost:7890  ');
       });
-      const verifyButton = root.root.find((node) => node.type === 'button' && text(node).includes('验证') && !text(node).includes('添加'));
+      const verifyButton = root.root.find((node) => node.type === 'button' && collectText(node).includes('验证') && !collectText(node).includes('添加'));
       await act(async () => { await verifyButton.props.onClick(); });
       await act(async () => { await button(root, '添加连接').props.onClick(); });
       expect(apiMock.verifyToken).toHaveBeenCalledWith(expect.objectContaining({ siteId: 10, proxyUrl: 'http://localhost:7890', credentialMode: mode }));
@@ -91,7 +88,7 @@ describe('Accounts connection proxy and enabled filter', () => {
         root.root.findByType('textarea').props.onChange({ target: { value: 'fixture-token' } });
         root.root.findByType(AccountProxyField).props.onChange('http://localhost:7890');
       });
-      const verifyButton = root.root.find((node) => node.type === 'button' && text(node).includes('验证 Token'));
+      const verifyButton = root.root.find((node) => node.type === 'button' && collectText(node).includes('验证 Token'));
       act(() => { void verifyButton.props.onClick(); });
       act(() => root.root.findByType(AccountProxyField).props.onChange('http://localhost:7891'));
       await act(async () => { resolveVerification({ success: true, tokenType: 'session' }); });
@@ -112,15 +109,15 @@ describe('Accounts connection proxy and enabled filter', () => {
     try {
       act(() => root.root.findByProps({ 'data-testid': 'account-select-2' }).props.onChange({ target: { checked: true } }));
       act(() => root.root.findByType(EnabledOnlyToggle).props.onChange(true));
-      expect(text(root.root)).toContain('active-user');
-      expect(text(root.root)).toContain('expired-user');
-      expect(text(root.root)).not.toContain('disabled-user');
-      expect(text(root.root)).not.toContain('disabled-site-user');
+      expect(collectText(root.root)).toContain('active-user');
+      expect(collectText(root.root)).toContain('expired-user');
+      expect(collectText(root.root)).not.toContain('disabled-user');
+      expect(collectText(root.root)).not.toContain('disabled-site-user');
       expect(root.root.findAllByProps({ 'data-testid': 'accounts-batch-refresh-balance' })).toHaveLength(0);
       act(() => root.unmount());
       root = await renderPage('/accounts');
       expect(root.root.findByType(EnabledOnlyToggle).props.checked).toBe(true);
-      expect(text(root.root)).not.toContain('disabled-user');
+      expect(collectText(root.root)).not.toContain('disabled-user');
     } finally { act(() => root.unmount()); }
   });
 });

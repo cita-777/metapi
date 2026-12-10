@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
 
 type DbModule = typeof import('../../db/index.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
@@ -12,22 +10,14 @@ describe('route decision snapshots', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-route-decision-snapshot-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./tokens.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
 
-    app = Fastify();
-    await app.register(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.tokensRoutes);
   });
 
   beforeEach(async () => {
@@ -41,9 +31,7 @@ describe('route decision snapshots', () => {
   });
 
   afterAll(async () => {
-    await app.close();
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('persists exact-route decision snapshots and exposes them from getRoutes', async () => {

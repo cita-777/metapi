@@ -1,9 +1,8 @@
 import { formInputStyle } from './formStyles.js';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useToast } from './Toast.js';
-import { persistAuthSession } from '../authSession.js';
 import { useAnimatedVisibility } from './useAnimatedVisibility.js';
 
 export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -44,7 +43,6 @@ export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClo
       const res = await api.changeAuthToken(oldToken, newToken);
       if (res.success) {
         toast.success('Token 已更新，请使用新 Token 重新登录');
-        persistAuthSession(localStorage, newToken);
         onClose();
         setOldToken('');
         setNewToken('');

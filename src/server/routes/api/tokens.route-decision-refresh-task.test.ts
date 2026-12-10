@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { waitForBackgroundTaskToReachTerminalState } from '../../test-fixtures/backgroundTaskTestUtils.js';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,28 +9,20 @@ type TokenRouterModule = typeof import('../../services/tokenRouter.js');
 
 describe('POST /api/routes/decision/refresh', () => {
   let app: FastifyInstance;
-  let previousDataDir: string | undefined;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let tokenRouter: TokenRouterModule['tokenRouter'];
   let getBackgroundTask: BackgroundTaskModule['getBackgroundTask'];
   let resetBackgroundTasks: BackgroundTaskModule['__resetBackgroundTasksForTests'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
     vi.resetModules();
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-route-decision-refresh-task-'));
-    process.env.DATA_DIR = dataDir;
 
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./tokens.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     tokenRouter = tokenRouterModule.tokenRouter;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
@@ -40,8 +30,7 @@ describe('POST /api/routes/decision/refresh', () => {
     vi.spyOn(tokenRouter, 'refreshPricingReferenceCostsForRoute').mockResolvedValue(undefined);
     vi.spyOn(tokenRouter, 'refreshRouteWidePricingReferenceCosts').mockResolvedValue(undefined);
 
-    app = Fastify();
-    await app.register(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.tokensRoutes);
   });
 
   beforeEach(async () => {
@@ -57,19 +46,8 @@ describe('POST /api/routes/decision/refresh', () => {
   });
 
   afterAll(async () => {
-    await app.close();
     invalidateTokenRouterCache();
     vi.restoreAllMocks();
-    if (dataDir) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {}
-    }
-    if (previousDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = previousDataDir;
-    }
     vi.resetModules();
   });
 

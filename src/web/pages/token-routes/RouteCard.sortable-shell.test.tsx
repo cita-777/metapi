@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, renderWithAct } from '../../test-utils/renderer.js';
 
 vi.mock('@dnd-kit/sortable', async () => {
   const actual = await vi.importActual<typeof import('@dnd-kit/sortable')>('@dnd-kit/sortable');
@@ -19,13 +19,6 @@ vi.mock('@dnd-kit/sortable', async () => {
 
 import RouteCard from './RouteCard.js';
 import type { RouteChannel, RouteSummaryRow } from './types.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 function buildRoute(overrides: Partial<RouteSummaryRow> = {}): RouteSummaryRow {
   return {
@@ -66,7 +59,7 @@ function buildChannel(overrides: Partial<RouteChannel> = {}): RouteChannel {
 
 describe('RouteCard sortable shell', () => {
   it('applies sortable transform to the outer channel shell instead of the inner row card', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}

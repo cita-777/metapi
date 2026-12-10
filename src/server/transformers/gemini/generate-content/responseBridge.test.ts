@@ -3,10 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   extractGeminiGenerateContentResponseMetadata,
   extractGeminiGenerateContentTransformerMetadata,
-  geminiGenerateContentResponseBridge,
   serializeGeminiGenerateContentAggregateResponse,
 } from './responseBridge.js';
-import { geminiGenerateContentOutbound } from './outbound.js';
 
 describe('gemini generate-content response bridge', () => {
   it('serializes aggregate responses with usage metadata', () => {
@@ -90,9 +88,5 @@ describe('gemini generate-content response bridge', () => {
         totalTokenCount: 14,
       },
     });
-  });
-
-  it('keeps the outbound facade pointed at the response bridge object', () => {
-    expect(geminiGenerateContentOutbound).toBe(geminiGenerateContentResponseBridge);
   });
 });

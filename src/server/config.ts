@@ -67,6 +67,13 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
   const dataDir = env.DATA_DIR || './data';
 
   return {
+    workspaceName: (env.WORKSPACE_NAME || 'Metapi').trim() || 'Metapi',
+    checkinEnabled: parseBoolean(env.CHECKIN_ENABLED, true),
+    defaultRoutePreset: 'balanced' as 'balanced' | 'stable' | 'cost',
+    notifyEnabled: parseBoolean(env.NOTIFY_ENABLED, true),
+    notifyErrors: parseBoolean(env.NOTIFY_ERRORS, true),
+    notifyBalance: parseBoolean(env.NOTIFY_BALANCE, false),
+    notifyBalanceThresholdUsd: Math.max(0, parseNumber(env.NOTIFY_BALANCE_THRESHOLD_USD, 1)),
     authToken: env.AUTH_TOKEN || 'change-me-admin-token',
     proxyToken: env.PROXY_TOKEN || 'change-me-proxy-sk-token',
     codexClientId: parseOptionalSecret(env.CODEX_CLIENT_ID) || DEFAULT_CODEX_CLIENT_ID,
@@ -128,6 +135,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     ) ?? TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
     tokenRouterCacheTtlMs: Math.max(100, Math.trunc(parseNumber(env.TOKEN_ROUTER_CACHE_TTL_MS, 1_500))),
     proxyMaxChannelAttempts: Math.max(1, Math.trunc(parseNumber(env.PROXY_MAX_CHANNEL_ATTEMPTS, 3))),
+    proxyRequestTimeoutSec: Math.max(0, parseNumber(env.PROXY_REQUEST_TIMEOUT_SEC, 0)),
+    proxyGlobalConcurrencyLimit: Math.max(0, Math.trunc(parseNumber(env.PROXY_GLOBAL_CONCURRENCY_LIMIT, 0))),
     proxyStickySessionEnabled: parseBoolean(env.PROXY_STICKY_SESSION_ENABLED, true),
     proxyStickySessionTtlMs: Math.max(30_000, Math.trunc(parseNumber(env.PROXY_STICKY_SESSION_TTL_MS, 30 * 60 * 1000))),
     proxySessionChannelConcurrencyLimit: Math.max(0, Math.trunc(parseNumber(env.PROXY_SESSION_CHANNEL_CONCURRENCY_LIMIT, 2))),

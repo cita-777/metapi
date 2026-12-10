@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const { deleteApiTokenMock } = vi.hoisted(() => ({
@@ -21,20 +19,14 @@ describe('account token batch routes', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-account-tokens-batch-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    const dbModule = await migrateTestDb();
     const routesModule = await import('./accountTokens.js');
     db = dbModule.db;
     schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountTokensRoutes);
+    app = await createRouteApp(routesModule.accountTokensRoutes);
   });
 
   beforeEach(async () => {
@@ -78,11 +70,6 @@ describe('account token batch routes', () => {
     ]).run();
   });
 
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
-  });
-
   it('enables selected account tokens and reports failures', async () => {
     const response = await app.inject({
       method: 'POST',
@@ -104,6 +91,26 @@ describe('account token batch routes', () => {
 
     const rows = await db.select().from(schema.accountTokens).all();
     expect(rows.every((row) => row.enabled === true)).toBe(true);
+  });
+
+  it('keeps old-identity tokens disabled through batch and individual management commands', async () => {
+    await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, 1)).run();
+    await db.update(schema.accountTokens).set({ identityStatus: 'quarantined' }).where(eq(schema.accountTokens.id, 1)).run();
+    const batch = await app.inject({
+      method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2], action: 'enable' },
+    });
+    expect(batch.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1 }, { id: 2 }] });
+    for (const id of [1, 2]) {
+      const updated = await app.inject({ method: 'PUT', url: `/api/account-tokens/${id}`, payload: { enabled: true } });
+      expect(updated.statusCode).toBe(409);
+      const selected = await app.inject({ method: 'POST', url: `/api/account-tokens/${id}/default` });
+      expect(selected.statusCode).toBe(409);
+    }
+    const deleted = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleteApiTokenMock).not.toHaveBeenCalled();
+    const remaining = await db.select().from(schema.accountTokens).all();
+    expect(remaining).toMatchObject([{ id: 2, enabled: false }]);
   });
 
   it('rejects enabling masked_pending placeholders until they are completed', async () => {

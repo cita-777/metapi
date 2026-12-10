@@ -8,13 +8,15 @@ import {
 
 function buildDelayedResponse(bodyText: string, delayMs: number, status = 200): Response {
   const encoder = new TextEncoder();
+  let timer: ReturnType<typeof setTimeout>;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      setTimeout(() => {
+      timer = setTimeout(() => {
         controller.enqueue(encoder.encode(bodyText));
         controller.close();
       }, delayMs);
     },
+    cancel() { clearTimeout(timer); },
   });
   return new Response(body, {
     status,

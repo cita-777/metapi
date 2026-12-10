@@ -1,19 +1,35 @@
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+// @vitest-environment jsdom
+import { act, createRef } from 'react';
+import { expect, it, vi } from 'vitest';
+import { renderDom } from '../test-utils/renderer.js';
+import ConversationComposer from './model-tester/ConversationComposer.js';
 
-describe('ModelTester conversation composer extraction', () => {
-  it('delegates the conversation attachment and send composer to a dedicated model-tester component', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/web/pages/ModelTester.tsx'), 'utf8').replace(/\r\n/g, '\n');
+it('可按文件名移除指定附件，输入法确认时按回车不会发送', async () => {
+  const remove = vi.fn();
+  const send = vi.fn();
+  const composer = await renderDom(
+    <ConversationComposer
+      isMobile={false} sending={false} customRequestMode={false} canSend
+      conversationFileCapability={{ supported: true }} conversationFileSupported
+      conversationFileAccept="text/plain" conversationFileHint="" conversationFileInputRef={createRef()}
+      conversationFiles={['a', 'b'].map((id) => ({
+        localId: id, name: `${id}.txt`, dataUrl: 'data:text/plain,abc', mimeType: 'text/plain', status: 'pending',
+      }))}
+      input="你好" inputBaseStyle={{}} onInputChange={vi.fn()} onFilesChange={vi.fn()}
+      onRemoveConversationFile={remove} onSend={send} onStop={vi.fn()}
+    />,
+  );
+  const removeButton = composer.querySelector<HTMLButtonElement>('button[aria-label="移除附件 b.txt"]');
+  expect(removeButton).not.toBeNull();
+  await act(async () => removeButton!.click());
+  expect(remove).toHaveBeenCalledWith('b');
 
-    expect(source).toContain("import ConversationComposer from './model-tester/ConversationComposer.js'");
-    expect(source).not.toContain('添加文件');
-  });
-
-  it('keeps accessibility and IME safeguards inside the dedicated composer component', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/web/pages/model-tester/ConversationComposer.tsx'), 'utf8').replace(/\r\n/g, '\n');
-
-    expect(source).toContain('aria-label={`移除附件');
-    expect(source).toContain('event.nativeEvent.isComposing');
-  });
+  const input = composer.querySelector('textarea')!;
+  const enter = (isComposing: boolean) => input.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', bubbles: true, cancelable: true, isComposing,
+  }));
+  expect(enter(true)).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+  expect(enter(false)).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
 });

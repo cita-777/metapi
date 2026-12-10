@@ -1,3 +1,4 @@
+import { isExplicitGroupRoute } from '../helpers/routeListVisibility.js';
 import { Fragment, memo, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -32,17 +33,17 @@ import type {
   MissingTokenGroupRouteSiteActionItem,
   RouteRoutingStrategy,
 } from './types.js';
-import type { RouteCandidateView, RouteTokenOption } from '../helpers/routeModelCandidatesIndex.js';
+import type { RouteCandidateView } from '../helpers/routeModelCandidatesIndex.js';
 import { SortableChannelRow } from './SortableChannelRow.js';
 import {
   getRouteRoutingStrategyLabel,
+  getRouteUnitStrategyLabel,
   getRouteRoutingStrategyDescription,
   getRouteRoutingStrategyHint,
   normalizeRouteRoutingStrategyValue,
 } from './routingStrategy.js';
 import {
   isRouteExactModel,
-  isExplicitGroupRoute,
   resolveRouteTitle,
   resolveRouteIcon,
 } from './utils.js';
@@ -53,7 +54,6 @@ import {
   buildPriorityRailNodeStyle,
   buildPriorityRailSections,
   createPriorityRailNewLayerId,
-  isPriorityRailNewLayerId,
 } from './priorityRail.js';
 import { translateOnlyRectSortingStrategy } from './sortingStrategies.js';
 
@@ -100,10 +100,6 @@ type RouteCardProps = {
   expandedSourceGroupMap: Record<string, boolean>;
   onToggleSourceGroup: (groupKey: string) => void;
 };
-
-function getRouteUnitStrategyLabel(strategy: string | null | undefined): string {
-  return strategy === 'stick_until_unavailable' ? '单个用到不可用再切' : '轮询';
-}
 
 function collectRouteUnits(channels: RouteChannel[] | undefined): RouteChannelRouteUnit[] {
   if (!Array.isArray(channels) || channels.length === 0) return [];
@@ -1162,7 +1158,7 @@ function RouteCardInner({
             onDragCancel={clearDragState}
             onDragEnd={handleDragEnd}
           >
-            <SortableContext items={(channels || []).map((channel) => channel.id)} strategy={translateOnlyRectSortingStrategy}>
+            <SortableContext items={channels.map((channel) => channel.id)} strategy={translateOnlyRectSortingStrategy}>
               <div
                 data-testid="route-channel-sortable-list"
                 style={{ display: 'flex', flexDirection: 'column', gap: compact ? 8 : 4 }}

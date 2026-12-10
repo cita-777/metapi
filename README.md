@@ -2,322 +2,348 @@
 
 <img src="docs/logos/logo-full.png" alt="Metapi" width="280">
 
-**中转站的中转站 — 将分散的 AI 中转站聚合为一个统一网关**
+**A relay for relays — aggregate scattered AI relay stations into one unified gateway**
 
 <p>
-把你在各处注册的 New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API 等站点，
+Bring together all your New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API sites
 <br>
-汇聚成 <strong>一个 API Key、一个入口</strong>，自动发现模型、智能路由、成本最优。
+into <strong>one API Key, one endpoint</strong>, with automatic model discovery, smart routing, and cost optimization.
 </p>
 
+<p align="center">
+  <a href="https://linux.do/t/topic/1671489" alt="LINUX DO">
+    <img src="https://shorturl.at/ggSqS" alt="LINUX DO">
+  </a>
+</p>
 
 <p align="center">
 <a href="https://github.com/cita-777/metapi/releases">
   <img alt="GitHub Release" src="https://img.shields.io/github/v/release/cita-777/metapi?label=Release&logo=github&style=flat">
-</a><a href="https://github.com/cita-777/metapi/stargazers">
+</a><!--
+--><a href="https://github.com/cita-777/metapi/stargazers">
   <img alt="GitHub Stars" src="https://img.shields.io/github/stars/cita-777/metapi?style=flat&logo=github&label=Stars">
-</a><a href="https://github.com/cita-777/metapi/graphs/contributors">
+</a><!--
+--><a href="https://github.com/cita-777/metapi/graphs/contributors">
   <img alt="Contributors" src="https://img.shields.io/github/contributors/cita-777/metapi?style=flat">
-</a><a href="https://atomgit.com/cita-777/metapi">
-  <img alt="AtomGit Stars" src="https://atomgit.com/cita-777/metapi/star/badge.svg">
-</a><a href="https://deepwiki.com/cita-777/metapi">
-  <img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg">
-</a><a href="https://hub.docker.com/r/1467078763/metapi">
+</a><!--
+--><a href="https://deepwiki.com/cita-777/metapi">
+  <img alt="Ask DeepWiki" src="docs/badges/deepwiki.svg">
+</a><!--
+--><a href="https://hub.docker.com/r/1467078763/metapi">
   <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/1467078763/metapi?style=flat&logo=docker&label=Docker%20Pulls">
-</a><a href="https://hub.docker.com/r/1467078763/metapi">
+</a><!--
+--><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
-</a><img alt="Node.js" src="https://img.shields.io/badge/Node.js-22.15%2B-339933?logo=node.js&style=flat"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&style=flat"><a href="https://zeabur.com/templates/DOX5PR">
+</a><!--
+--><img alt="Node.js" src="https://img.shields.io/badge/Node.js-25.0.0%2B-339933?logo=node.js&style=flat"><!--
+--><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
+</p>
+
+<p align="center">
+<a href="https://zeabur.com/templates/DOX5PR">
   <img alt="Deploy on Zeabur" src="https://zeabur.com/button.svg" height="28">
-</a><a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
+</a><!--
+--><a href="https://render.com/deploy?repo=https://github.com/cita-777/metapi">
   <img alt="Deploy to Render" src="https://render.com/images/deploy-to-render-button.svg" height="28">
 </a>
-<a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
+<!--
+--><a href="https://zop.dev/zopday/app/deploy?image=1467078763/metapi:latest&port=4000">
   <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
 </a>
 </p>
 
 <p align="center">
-  <a href="README.md"><strong>中文</strong></a> |
-  <a href="README_EN.md">English</a>
+  <a href="README.md"><strong>English</strong></a> |
+  <a href="README_CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://metapi.cita777.me"><strong>📚 在线文档</strong></a> ·
-  <a href="https://metapi.cita777.me/getting-started">快速上手</a> ·
-  <a href="https://metapi.cita777.me/deployment">部署指南</a> ·
-  <a href="https://metapi.cita777.me/configuration">配置说明</a> ·
-  <a href="https://metapi.cita777.me/client-integration">客户端接入</a> ·
-  <a href="https://metapi.cita777.me/faq">常见问题</a>
+  <a href="https://metapi.cita777.me"><strong>Docs</strong></a> ·
+  <a href="https://metapi.cita777.me/getting-started">Quick Start</a> ·
+  <a href="https://metapi.cita777.me/deployment">Deployment</a> ·
+  <a href="https://metapi.cita777.me/configuration">Configuration</a> ·
+  <a href="https://metapi.cita777.me/client-integration">Client Integration</a> ·
+  <a href="https://metapi.cita777.me/faq">FAQ</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 </div>
 
 ---
 
-## 🌐 在线体验
+## 🌐 Live Demo
 
-> 无需部署，直接体验 Metapi 的完整功能：
+> Try Metapi without deploying — full-featured demo instance:
 
-|                        |                                                            |
-| ---------------------- | ---------------------------------------------------------- |
-| 🔗**体验地址**   | [metapi-t9od.onrender.com](https://metapi-t9od.onrender.com/) |
-| 🔑**管理员令牌** | `123456`                                                 |
+| | |
+|---|---|
+| 🔗 **Demo URL** | [metapi-t9od.onrender.com](https://metapi-t9od.onrender.com/) |
+| 🔑 **Admin Token** | `123456` |
 
-> **⚠️ 安全提示**：体验站为公共环境，**请勿填入你的 API Key、账号密码或站点信息**。数据随时可能被清空。
+> **⚠️ Security Notice**: This is a public demo. **Do NOT enter any real API keys, credentials, or site information.** Data may be reset at any time.
 
-> **ℹ️ 说明**：体验站使用 Render 免费方案 + OpenRouter 免费模型（仅 `:free` 后缀的模型可用）。
+> **ℹ️ Note**: Demo runs on Render free tier + OpenRouter free models (only `:free` suffixed models available). First visit may take 30-60s to wake up.
 
 ---
 
-## 📖 介绍
+## About
 
-现在 AI 生态里有越来越多基于 New API / One API 系列的聚合中转站，要管理多个站点的余额、模型列表和 API 密钥，往往既分散又费时。
+The AI ecosystem is seeing a growing number of aggregation relay stations based on New API / One API and similar projects. Managing balances, model lists, and API keys across multiple sites is scattered and time-consuming.
 
-**Metapi** 作为这些中转站之上的**元聚合层（Meta-Aggregation Layer）**，把多个站点统一到 **一个入口（可按项目配置多个下游 API Key）**——下游所有工具（Cursor、Claude Code、Codex、Open WebUI 等）即可无感接入全部模型。当前支持的上游范围已经不止传统聚合面板，还包括：
+**Metapi** acts as the **Meta-Aggregation Layer** on top of these relay stations, unifying multiple sites into **one endpoint (with configurable per-project downstream API Keys)** — all downstream tools (Cursor, Claude Code, Codex, Open WebUI, etc.) can seamlessly access all models. Supported upstream connections include:
 
-- 聚合面板： [New API](https://github.com/QuantumNous/new-api)、[One API](https://github.com/songquanpeng/one-api)、[OneHub](https://github.com/MartialBE/one-hub)、[DoneHub](https://github.com/deanxv/done-hub)、[Veloera](https://github.com/Veloera/Veloera)、[AnyRouter](https://anyrouter.top)、[Sub2API](https://github.com/Wei-Shaw/sub2api)
-- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OrcaRouter](https://www.orcarouter.ai)、[Cheaper Inference](https://cheaperinference.com)
-- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference
-- OAuth 连接：Codex、Claude、Gemini CLI、Antigravity
+- Aggregation panels: [New API](https://github.com/QuantumNous/new-api), [One API](https://github.com/songquanpeng/one-api), [OneHub](https://github.com/MartialBE/one-hub), [DoneHub](https://github.com/deanxv/done-hub), [Veloera](https://github.com/Veloera/Veloera), [AnyRouter](https://anyrouter.top), and [Sub2API](https://github.com/Wei-Shaw/sub2api).
+- Compatible endpoints: OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OrcaRouter](https://www.orcarouter.ai), and [Cheaper Inference](https://cheaperinference.com).
+- Official presets: Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot (Kimi), MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, and Cheaper Inference.
+- OAuth connections: Codex, Claude, Gemini CLI, and Antigravity.
 
-详细接法见 [上游接入](./docs/upstream-integration.md) 与 [OAuth 管理](./docs/oauth.md)。
+For setup details, see [Upstream Integration](./docs/en/upstream-integration.md) and [OAuth Management](./docs/en/oauth.md).
 
-| 痛点                                  | Metapi 怎么解决                                                        |
-| ------------------------------------- | ---------------------------------------------------------------------- |
-| 🔑 每个站点一个 Key，下游工具配置一堆 | **统一代理入口 + 可选多下游 Key 策略**，模型自动聚合到 `/v1/*` |
-| 💸 不知道哪个站点用某个模型最便宜     | **智能路由** 自动按成本、余额、使用率选最优通道                  |
-| 🔄 某个站点挂了，手动切换好麻烦       | **自动故障转移**，一个通道失败自动冷却并切到下一个               |
-| 📊 余额分散在各处，不知道还剩多少     | **集中看板** 一目了然，余额不足自动告警                          |
-| ✅ 每天得去各站签到领额度             | **自动签到** 定时执行，奖励自动追踪                              |
-| 🤷 不知道哪个站有什么模型             | **自动模型发现**，上游新增模型零配置出现在你的模型列表里         |
+| Pain Point | How Metapi Solves It |
+| --- | --- |
+| One key per site, tedious client config | **Unified proxy endpoint + optional per-project downstream keys** — all site models auto-aggregated under `/v1/*` |
+| No idea which site offers the cheapest model | **Smart routing** auto-selects the optimal channel by cost, balance, and usage |
+| Site goes down, manual switching is a hassle | **Auto-failover** — failed channels cool down and traffic shifts automatically |
+| Balances scattered everywhere | **Centralized dashboard** — at-a-glance overview with low-balance alerts |
+| Daily check-ins across sites | **Auto check-in** — scheduled execution with reward tracking |
+| Don't know which site has which models | **Auto model discovery** — new upstream models appear with zero config |
 
 ---
 
 <a id="sponsors"></a>
-## ❤️ 赞助商
 
-感谢所有赞助者对本项目的支持，这些支持助力项目长期的功能更新与维护。也感谢每一位用户、贡献者和社区伙伴的使用、反馈、测试、分享与贡献。
+<details>
+<summary>❤️ Sponsors</summary>
+
+Thank you to all our sponsors for supporting the project's long-term feature development and maintenance. We are also grateful to every user, contributor, and community member for using, testing, sharing, and improving Metapi.
 
 <div>
   <p>
     <a href="https://www.ipwo.net/?ref=githubmetapi">
-      <img src="docs/sponsors/ipwo.png" alt="IPWO 住宅代理" width="100%">
+      <img src="docs/sponsors/ipwo.png" alt="IPWO Residential Proxies" width="100%">
     </a>
   </p>
   <p>
-    IPWO 覆盖 195+ 地区动态住宅代理、静态住宅代理和不限量住宅代理，支持 HTTP、HTTPS 及 SOCKS5 协议，适用于 AI 开发者及 API 应用的多地区网络访问。可用于 AI 模型调用、API 访问、自动化及数据采集等场景。支持免费测试，专属折扣码：<code>0205</code>，欢迎通过<a href="https://www.ipwo.net/?ref=githubmetapi">专属链接</a>体验。
+    IPWO covers 195+ regions with dynamic residential proxies, static residential proxies, and unlimited residential proxies supporting HTTP, HTTPS, and SOCKS5 protocols. Built for AI developers and API applications requiring multi-region network access, ideal for AI model calls, API access, automation, and data scraping. Free testing available with exclusive promo code: <code>0205</code>. Welcome to explore via the <a href="https://www.ipwo.net/?ref=githubmetapi">exclusive link</a>.
   </p>
   <p>
     <a href="https://www.infistar.cc/register?aff=JK4FA3JK&ref_source=link">
-      <img src="docs/sponsors/infistar-banner.png" alt="Infistar.cc 无限星河" width="100%">
+      <img src="docs/sponsors/infistar-banner.png" alt="Infistar.cc" width="100%">
     </a>
   </p>
   <p>
-    感谢 <a href="https://www.infistar.cc/register?aff=JK4FA3JK&ref_source=link">Infistar.cc 无限星河</a> 赞助本项目，为 Metapi 智能路由补充稳定上游：<br>
-    ⚡ 稳定高效的模型通道：价格低至官方渠道 1 折，模型倍率公开透明，多节点冗余保障，有效降低限流、429 与断连影响。<br>
-    🧠 主流模型一站式接入：一个 API Key 即可调用 Claude、ChatGPT、Gemini、Kimi、GLM、DeepSeek 等主流模型。<br>
-    🔀 契合 Metapi 智能路由：可作为 OpenAI、Claude、Gemini 兼容上游接入，配合 Metapi 的模型自动发现、成本优选与故障转移，为 Cursor、Claude Code、Codex、Open WebUI 等工具提供稳定模型服务。<br>
-    🎁 Metapi 用户专属福利：通过<a href="https://www.infistar.cc/register?aff=JK4FA3JK&ref_source=link">专属推广链接</a>注册即可领取 5 美元等值测试额度 / 首充专属优惠，快速添加上游并开始调用。
+    Thank you to <a href="https://www.infistar.cc/register?aff=JK4FA3JK&ref_source=link">Infistar.cc</a> for sponsoring Metapi and providing another upstream option for smart routing:<br>
+    ⚡ Stable, efficient model channels: prices as low as 10% of official rates, transparent model multipliers, and redundant nodes to reduce the impact of rate limits, 429 errors, and disconnections.<br>
+    🧠 Access to major models in one place: use one API Key for Claude, ChatGPT, Gemini, Kimi, GLM, DeepSeek, and more.<br>
+    🔀 Works with Metapi smart routing: connect it as an OpenAI-, Claude-, or Gemini-compatible upstream and use model discovery, cost-based selection, and failover with Cursor, Claude Code, Codex, Open WebUI, and other tools.<br>
+    🎁 Metapi user offer: register through the <a href="https://www.infistar.cc/register?aff=JK4FA3JK&ref_source=link">referral link</a> for USD 5 in trial credits / an exclusive first top-up offer, then add the upstream and start making requests.
   </p>
 </div>
 
+</details>
+
 ---
 
-## 🖼️ 界面预览
+## Screenshots
 
 <table>
   <tr>
     <td align="center">
       <img src="docs/screenshots/dashboard.png" alt="dashboard" style="width:100%;height:auto;"/>
-      <div><b>仪表盘</b> — 余额分布、消费趋势、系统概览</div>
+      <div><b>Dashboard</b> — Balance distribution, spending trends, system overview</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/model-marketplace.png" alt="model-marketplace" style="width:100%;height:auto;"/>
-      <div><b>模型广场</b> — 跨站模型覆盖、定价对比、实测指标</div>
+      <div><b>Model Marketplace</b> — Cross-site model coverage, pricing comparison, measured metrics</div>
     </td>
   </tr>
   <tr>
     <td align="center">
       <img src="docs/screenshots/routes.png" alt="routes" style="width:100%;height:auto;"/>
-      <div><b>智能路由</b> — 多通道概率分配、成本优先选路</div>
+      <div><b>Smart Routing</b> — Multi-channel probability distribution, cost-priority routing</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/accounts.png" alt="accounts" style="width:100%;height:auto;"/>
-      <div><b>账号管理</b> — 多站点多账号、健康状态追踪</div>
+      <div><b>Account Management</b> — Multi-site multi-account, health state tracking</div>
     </td>
   </tr>
   <tr>
     <td align="center">
       <img src="docs/screenshots/sites.png" alt="sites" style="width:100%;height:auto;"/>
-      <div><b>站点管理</b> — 上游站点配置与状态一览</div>
+      <div><b>Site Management</b> — Upstream site configuration and status overview</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/tokens.png" alt="tokens" style="width:100%;height:auto;"/>
-      <div><b>令牌管理</b> — API Token 生命周期管理</div>
+      <div><b>Token Management</b> — API Token lifecycle management</div>
     </td>
   </tr>
   <tr>
     <td align="center">
       <img src="docs/screenshots/playground.png" alt="playground" style="width:100%;height:auto;"/>
-      <div><b>模型操练场</b> — 在线交互式模型测试</div>
+      <div><b>Model Playground</b> — Interactive online model testing</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/checkin.png" alt="checkin" style="width:100%;height:auto;"/>
-      <div><b>签到记录</b> — 自动签到状态与奖励追踪</div>
+      <div><b>Check-in Log</b> — Auto check-in status and reward tracking</div>
     </td>
   </tr>
   <tr>
     <td align="center">
       <img src="docs/screenshots/proxy-logs.png" alt="proxy-logs" style="width:100%;height:auto;"/>
-      <div><b>使用日志</b> — 代理请求日志与成本明细</div>
+      <div><b>Usage Logs</b> — Proxy request logs and cost breakdown</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/monitor.png" alt="monitor" style="width:100%;height:auto;"/>
-      <div><b>可用性监控</b> — 通道健康度实时监测</div>
+      <div><b>Availability Monitor</b> — Channel health real-time monitoring</div>
     </td>
   </tr>
   <tr>
     <td align="center">
       <img src="docs/screenshots/settings.png" alt="settings" style="width:100%;height:auto;"/>
-      <div><b>系统设置</b> — 全局参数与安全配置</div>
+      <div><b>System Settings</b> — Global parameters and security configuration</div>
     </td>
     <td align="center">
       <img src="docs/screenshots/notification-settings.png" alt="notification-settings" style="width:100%;height:auto;"/>
-      <div><b>通知设置</b> — 多渠道告警与推送配置</div>
+      <div><b>Notification Settings</b> — Multi-channel alert and push configuration</div>
     </td>
   </tr>
 </table>
 
 ---
 
-## 🏛️ 架构概览
+## Architecture Overview
 
-<div align="center">
-  <img src="docs/screenshots/metapi-architecture.png" alt="Metapi: Federated AI Model Aggregation Gateway Architecture" style="max-width: 100%; height: auto;" />
-</div>
+**Downstream Clients** (Cursor · Claude Code · Codex · Open WebUI · Cherry Studio, etc.)
+&emsp;↓ &ensp;`Authorization: Bearer <PROXY_TOKEN>`
+**Metapi Gateway**
+&emsp;• Unified `/v1` proxy for core OpenAI / Claude-compatible endpoints (Responses, Chat Completions, Messages, Completions, Embeddings, Images, Models)
+&emsp;• Smart Routing Engine — weighted selection by cost, balance, and availability; auto-cooldown & retry on failure
+&emsp;• Model Discovery — auto-aggregates all upstream models with zero config
+&emsp;• Format Conversion — transparent bidirectional OpenAI ⇄ Claude conversion
+&emsp;• Auto Check-in · Balance Management · Alerts & Notifications · Data Dashboard
+&emsp;↓
+**Upstream Platforms** (New API · One API · OneHub · DoneHub · Veloera · AnyRouter · Sub2API …)
 
 ---
 
-## ✨ 核心功能
+## Features
 
-### 🌐 统一代理网关
+### Unified Proxy Gateway
 
-- 兼容 **OpenAI** 与 **Claude** 下游格式，对接所有主流客户端
-- 支持 Responses / Chat Completions / Messages / Completions（Legacy）/ Embeddings / Images / Models，以及标准 `/v1/files` 文件接口
-- 完整的 SSE 流式传输支持，自动格式转换（OpenAI ⇄ Claude）
+- Compatible with **OpenAI** and **Claude** downstream formats, works with all mainstream clients
+- Supports Responses / Chat Completions / Messages / Completions (Legacy) / Embeddings / Images / Models, plus standard `/v1/files`
+- Full SSE streaming support with automatic format conversion (OpenAI <-> Claude)
 
-### 🧠 智能路由引擎
+### Smart Routing Engine
 
-- 自动发现所有上游站点的可用模型，**零配置**生成路由表
-- 四级成本信号：**实测成本 → 账号配置成本 → 目录参考价 → 默认兜底**
-- 多通道概率分摊，基于成本（40%）、余额（30%）、使用率（30%）加权分配
-- 失败通道自动冷却与避让（默认 10 分钟冷却期）
-- 请求失败自动重试，自动切换其他可用通道
-- 路由决策可视化解释，每次选择透明可审计
+- Auto-discovers all available models from upstream sites — **zero-config** route table generation
+- Four-tier cost signal: **measured cost -> account-configured cost -> catalog reference price -> default fallback**
+- Multi-channel probabilistic distribution weighted by cost (40%), balance (30%), and usage (30%)
+- Failed channels auto-cool down (default 10-minute cooldown)
+- Auto-retry on failure with automatic channel switching
+- Routing decisions are visually explainable — every choice is transparent and auditable
 
 <div align="center">
   <img src="docs/screenshots/routes.png" alt="smart-routing-detail" width="700"/>
-  <p><sub>智能路由配置界面 — 支持精确匹配、通配符、概率分配等多种路由策略</sub></p>
+  <p><sub>Smart Routing UI — supports exact match, wildcards, probability distribution, and more routing strategies</sub></p>
 </div>
 
-### 📡 多平台聚合管理
+### Multi-Platform Aggregation
 
-| 平台                | 适配器        | 说明                 |
-| ------------------- | ------------- | -------------------- |
-| **New API**   | `new-api`   | 新一代大模型网关     |
-| **One API**   | `one-api`   | 经典 OpenAI 接口聚合 |
-| **OneHub**    | `onehub`    | One API 增强分支     |
-| **DoneHub**   | `done-hub`  | OneHub 增强分支      |
-| **Veloera**   | `veloera`   | API 网关平台         |
-| **AnyRouter** | `anyrouter` | 通用路由平台         |
-| **Sub2API**   | `sub2api`   | 订阅制中转平台       |
-| **OrcaRouter** | `orcarouter` | 官方 OpenAI 兼容网关 |
-| **Cheaper Inference** | `cheaperinference` | 官方 OpenAI 兼容网关 |
+| Platform | Adapter | Description |
+| --- | --- | --- |
+| **New API** | `new-api` | Next-gen LLM gateway |
+| **One API** | `one-api` | Classic OpenAI API aggregation |
+| **OneHub** | `onehub` | Enhanced One API fork |
+| **DoneHub** | `done-hub` | Enhanced OneHub fork |
+| **Veloera** | `veloera` | API gateway platform |
+| **AnyRouter** | `anyrouter` | Universal routing platform |
+| **Sub2API** | `sub2api` | Subscription-based relay |
+| **OrcaRouter** | `orcarouter` | Official OpenAI-compatible gateway |
+| **Cheaper Inference** | `cheaperinference` | Official OpenAI-compatible gateway |
 
-各平台适配器覆盖模型枚举、代理接入等通用能力；余额查询和 Token 管理仅在上游提供相应接口的平台可用（OrcaRouter、Cheaper Inference 目前不提供这两项能力）；登录、签到、用户信息等能力按平台而异。
+Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter and Cheaper Inference currently do not); login, check-in, and user-info flows vary by platform.
 
-### 👥 账号与 Token 管理
+### Account & Token Management
 
-- **多站点多账号**：每个站点可添加多个账号，每个账号可持有多个 API Token
-- **健康状态追踪**：`healthy` / `unhealthy` / `degraded` / `disabled` 四级状态机
-- **凭证加密存储**：所有敏感凭证均加密保存在本地数据库中
-- **自动续签**：Token 过期时自动重新登录获取新凭证
-- **站点联动**：禁用站点自动级联禁用所有关联账号
+- **Multi-site, multi-account**: Each site supports multiple accounts, each account can hold multiple API tokens
+- **Health tracking**: `healthy` / `unhealthy` / `degraded` / `disabled` four-state machine
+- **Encrypted credential storage**: All sensitive credentials are encrypted in the local database
+- **Auto-renewal**: Tokens are automatically re-authenticated when expired
+- **Cascading control**: Disabling a site automatically disables all associated accounts
 
-### 🏪 模型广场
+### Model Marketplace
 
-- 跨站点模型覆盖总览：哪些模型可用、多少账号覆盖、各站定价对比
-- 延迟、成功率等实测指标展示
-- 上游模型目录缓存与品牌分类（OpenAI、Anthropic、Google、DeepSeek 等）
-- 交互式模型测试器，在线验证模型可用性
+- Cross-site model coverage overview: which models are available, how many accounts cover them, pricing comparison
+- Latency, success rate, and other measured metrics
+- Upstream model catalog caching with brand classification (OpenAI, Anthropic, Google, DeepSeek, etc.)
+- Interactive model tester for online verification
 
 <div align="center">
   <img src="docs/screenshots/model-marketplace.png" alt="model-marketplace-detail" width="700"/>
-  <p><sub>模型广场 — 一站式浏览所有可用模型的覆盖率、定价和性能指标</sub></p>
+  <p><sub>Model Marketplace — browse all available models' coverage, pricing, and performance metrics in one place</sub></p>
 </div>
 
-### ✅ 自动签到
+### Auto Check-in
 
-- Cron 定时执行（默认每日 08:00）
-- 智能解析奖励金额，签到失败自动通知
-- 按账号启用/禁用控制
-- Sub2API 支持 GET-only 签到预设检测，也可手动选择预设。自动预设先查询状态，每次最多提交一次领取；人工预设不提交领取。ChatflowsAI 按北京时间中午 12:00 重置。
-- 余额类奖励会单独核对，未确认的奖励不计入余额收益。需要人工操作的账号会出现在每天最多一次的签到提醒中。
-- 完整签到日志与历史查询
-- 并发锁防止重复签到
+- Cron-scheduled automatic check-in (default: daily at 08:00)
+- Smart reward parsing with failure notifications
+- Per-account execution with enable/disable control
+- Full check-in logging with history queries
+- Concurrency locking to prevent duplicate check-ins
 
-### 💰 余额管理
+### Balance Management
 
-- 定时余额刷新（默认每小时），批量更新所有活跃账号
-- 收入追踪：每日/累计收入与消费趋势分析
-- 余额兜底估算：API 不可用时通过代理日志推算余额变动
-- 凭证过期自动重新登录
+- Scheduled balance refresh (default: every hour), batch updates for all active accounts
+- Income tracking: daily/cumulative income with spending trend analysis
+- Balance fallback estimation: infer balance changes from proxy logs when API is unavailable
+- Auto re-login on credential expiry
 
-### 🔔 告警通知
+### Alerts & Notifications
 
-支持五种通知渠道：
+Five notification channels supported:
 
-| 渠道                   | 说明              |
-| ---------------------- | ----------------- |
-| **Webhook**      | 自定义 HTTP 推送  |
-| **Bark**         | iOS 推送通知      |
-| **Server酱**     | 微信通知          |
-| **Telegram Bot** | Telegram 消息通知 |
-| **SMTP 邮件**    | 标准邮件通知      |
+| Channel | Description |
+| --- | --- |
+| **Webhook** | Custom HTTP push |
+| **Bark** | iOS push notifications |
+| **ServerChan** | WeChat notifications |
+| **Telegram Bot** | Telegram message notifications |
+| **SMTP Email** | Standard email notifications |
 
-告警场景：余额不足预警、站点/账号异常、签到失败、代理请求失败、Token 过期提醒、每日摘要报告。告警冷却机制（默认 300 秒）防止重复通知。
+Alert scenarios: low balance warning, site/account anomalies, check-in failures, proxy request failures, token expiry reminders, daily summary reports. Alert cooldown mechanism (default: 300 seconds) prevents duplicate notifications.
 
-### 📊 数据看板
+### Data Dashboard
 
-- 站点余额饼图、每日消费趋势图
-- 全局搜索（站点、账号、模型）
-- 系统事件日志、代理请求日志（模型、状态、延迟、Token 用量、成本估算）
+- Site balance pie chart, daily spending trend graphs
+- Global search (sites, accounts, models)
+- System event logs, proxy request logs (model, status, latency, token usage, cost estimation)
 
 <div align="center">
   <img src="docs/screenshots/dashboard.png" alt="dashboard-detail" width="700"/>
-  <p><sub>数据看板 — 余额分布、消费趋势、系统健康状态一目了然</sub></p>
+  <p><sub>Data Dashboard — balance distribution, spending trends, system health at a glance</sub></p>
 </div>
 
-### 🎮 模型操练场
+### Model Playground
 
-- 交互式聊天测试，即时验证模型可用性与响应质量
-- 选择任意路由模型，对比不同通道输出
-- 流式 / 非流式双模式测试
+- Interactive chat testing to instantly verify model availability and response quality
+- Select any routed model to compare outputs across different channels
+- Streaming / non-streaming dual mode testing
 
 <div align="center">
   <img src="docs/screenshots/playground.png" alt="playground-detail" width="700"/>
-  <p><sub>模型操练场 — 在线交互测试，验证模型可用性与响应质量</sub></p>
+  <p><sub>Model Playground — interactive online testing, verify model availability and response quality</sub></p>
 </div>
 
-### 📦 轻量部署
+### Lightweight Deployment
 
-- **单 Docker 容器**，默认本地数据目录部署，支持外接 MySQL / PostgreSQL 运行时数据库
-- Docker 镜像与服务器 Release Bundle 支持 `amd64`、`arm64` 两种架构
-- 数据完整导入导出，迁移无忧
+- **Single Docker container** with a default local data directory, plus optional external MySQL / PostgreSQL runtime DB
+- Docker images and server Release Bundles support `amd64` and `arm64` deployments
+- Full data import/export for worry-free migration
 
 ---
 
-## 🚀 快速开始
+## Quick Start
 
 <a href="https://zeabur.com/templates/DOX5PR">
   <img alt="Deploy on Zeabur" src="https://zeabur.com/button.svg" height="28">
@@ -329,7 +355,7 @@
   <img alt="Deploy on ZopDay" src="https://zop.dev/deploytozopday-inkhard.svg" height="28">
 </a>
 
-### Docker Compose（推荐）
+### Docker Compose (Recommended)
 
 ```bash
 mkdir metapi && cd metapi
@@ -356,16 +382,16 @@ services:
     restart: unless-stopped
 EOF
 
-# 设置 Token 并启动
-# AUTH_TOKEN = 管理后台登录令牌（登录时输入此值）
+# Set tokens and start
+# AUTH_TOKEN = Admin panel login token (enter this value when logging in)
 export AUTH_TOKEN=your-admin-token
-# PROXY_TOKEN = 下游客户端调用 /v1/* 的 Token
+# PROXY_TOKEN = Token for downstream clients to call /v1/*
 export PROXY_TOKEN=your-proxy-sk-token
 docker compose up -d
 ```
 
 <details>
-<summary><strong>一行 Docker 命令</strong></summary>
+<summary><strong>One-line Docker command</strong></summary>
 
 ```bash
 docker run -d --name metapi \
@@ -382,134 +408,123 @@ docker run -d --name metapi \
 
 </details>
 
-启动后访问 `http://localhost:4000`，用 `AUTH_TOKEN` 登录即可。
+After starting, visit `http://localhost:4000` and log in with your `AUTH_TOKEN`!
 
 > [!NOTE]
-> Docker 镜像与服务器 Release Bundle 支持 `amd64`、`arm64` 服务端部署。
-> 设置页的更新中心依赖持久化 `/app/runtime` 卷，支持下载、原子切换和失败回滚。
+> Docker images and server Release Bundles support `amd64` and `arm64` server deployments.
+> The in-app updater requires a persistent `/app/runtime` volume for atomic switching and rollback.
 
 <!-- markdownlint-disable-next-line MD028 -->
 > [!IMPORTANT]
-> 请务必修改 `AUTH_TOKEN` 和 `PROXY_TOKEN`，不要使用默认值。数据存储在 `./data` 目录，升级不会丢失。
+> Make sure to change `AUTH_TOKEN` and `PROXY_TOKEN` — do not use default values. Data is stored in the `./data` directory and persists across upgrades.
 
 > [!TIP]
-> 初始管理员令牌即启动时配置的 `AUTH_TOKEN`。
-> 若在 Compose 外运行且未显式设置 `AUTH_TOKEN`，默认为 `change-me-admin-token`（仅用于本地调试）。
-> 桌面安装包首次启动也属于这类场景：如果你没有额外注入 `AUTH_TOKEN`，默认管理员令牌同样是 `change-me-admin-token`。
-> 如果在「设置」面板中修改了管理员令牌，后续登录请使用新令牌。
+> The initial admin token is the `AUTH_TOKEN` configured at startup.
+> If running outside Compose without explicitly setting `AUTH_TOKEN`, the default is `change-me-admin-token` (for local debugging only).
+> If you change the admin token in the Settings panel, use the new token for subsequent logins.
 
-Docker Compose、桌面安装包、反向代理、升级与数据库选项等详见 [部署指南](https://metapi.cita777.me/deployment)。
-
-📖 **[环境变量与配置](https://metapi.cita777.me/configuration)** · **[客户端接入指南](https://metapi.cita777.me/client-integration)** · **[常见问题](https://metapi.cita777.me/faq)**
+For installation and upgrades, see the [Deployment Guide](https://metapi.cita777.me/deployment).
 
 ---
 
-## 🏗️ 技术栈
+## Documentation
 
-| 层                   | 技术                                                              |
-| -------------------- | ----------------------------------------------------------------- |
-| **后端框架**   | [Fastify](https://fastify.dev) — 高性能 Node.js 后端框架            |
-| **前端框架**   | [React 18](https://react.dev) + [Vite](https://vitejs.dev)              |
-| **语言**       | [TypeScript](https://www.typescriptlang.org) — 端到端类型安全       |
-| **样式**       | [Tailwind CSS v4](https://tailwindcss.com) — 原子化样式框架         |
-| **数据库**     | SQLite / MySQL / PostgreSQL +[Drizzle ORM](https://orm.drizzle.team) |
-| **数据可视化** | [VChart](https://visactor.io/vchart) (@visactor/react-vchart)        |
-| **定时任务**   | [node-cron](https://github.com/node-cron/node-cron)                  |
-| **容器化**     | Docker (Debian slim) + Docker Compose                             |
-| **测试**       | [Vitest](https://vitest.dev)                                         |
+- [Docs home](https://metapi.cita777.me/) · [Quick start](https://metapi.cita777.me/getting-started) · [FAQ](https://metapi.cita777.me/faq)
+- [Environment variables and settings](https://metapi.cita777.me/configuration) · [Console → Downstream Keys](https://metapi.cita777.me/configuration#_3-管理后台「下游密钥」)
+- [Proxy endpoints and client setup](https://metapi.cita777.me/client-integration) · [Operations](https://metapi.cita777.me/operations)
+- [Building and maintaining the docs](https://metapi.cita777.me/README)
 
 ---
 
-## 🛠️ 本地开发
+## Tech Stack
 
-```bash
-# 安装依赖
-npm install
-
-# 数据库迁移
-npm run db:migrate
-
-# 启动开发环境（前后端热更新）
-npm run dev
-```
-
-```bash
-npm run build          # 构建前端 + 后端
-npm run build:web      # 仅构建前端（Vite）
-npm run build:server   # 仅构建后端（TypeScript）
-npm run dist:desktop:mac:intel # 构建 mac Intel (x64) 桌面安装包
-npm test               # 运行全部测试
-npm run test:watch     # 监听模式
-npm run db:generate    # 生成 Drizzle 迁移文件
-```
+| Layer | Technology |
+| --- | --- |
+| **Backend** | [Fastify](https://fastify.dev) — High-performance Node.js framework |
+| **Frontend** | [React 18](https://react.dev) + [Vite](https://vitejs.dev) |
+| **Language** | [TypeScript](https://www.typescriptlang.org) — End-to-end type safety |
+| **Styling** | [Tailwind CSS v4](https://tailwindcss.com) — Utility-first CSS framework |
+| **Database** | SQLite / MySQL / PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) |
+| **Charts** | [VChart](https://visactor.io/vchart) (@visactor/react-vchart) |
+| **Scheduling** | [node-cron](https://github.com/node-cron/node-cron) |
+| **Containerization** | Docker (Debian slim) + Docker Compose |
+| **Testing** | [Vitest](https://vitest.dev) |
 
 ---
 
-## 🔗 相关项目
+## Local Development
 
-### 上游兼容平台
-
-| 项目                                            | 说明                                    |
-| ----------------------------------------------- | --------------------------------------- |
-| [New API](https://github.com/QuantumNous/new-api)  | 新一代大模型网关，Metapi 的主要上游之一 |
-| [One API](https://github.com/songquanpeng/one-api) | 经典 OpenAI 接口聚合管理                |
-| [OneHub](https://github.com/MartialBE/one-hub)     | One API 增强分支                        |
-| [DoneHub](https://github.com/deanxv/done-hub)      | OneHub 增强分支                         |
-| [Veloera](https://github.com/Veloera/Veloera)      | API 网关平台                            |
-
-### 参考和使用的项目
-
-| 项目                                                 | 说明                                                      |
-| ---------------------------------------------------- | --------------------------------------------------------- |
-| [All API Hub](https://github.com/qixing-jk/all-api-hub) | 浏览器扩展版 — 一站式管理中转站账号，Metapi 最初灵感来源 |
-| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | LLM 模型元数据库，用于模型描述参考                        |
-| [New API](https://github.com/QuantumNous/new-api)       | 平台适配器参考实现                                        |
+[Set up the development environment and run builds and tests](CONTRIBUTING.md).
 
 ---
 
-## 🔒 数据与隐私
+## Related Projects
 
-Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均存储在你自己的部署环境中，不会向任何第三方发送数据。代理请求仅在你的服务器与上游站点之间直连传输。
+### Compatible Upstream Platforms
 
----
+| Project | Description |
+| --- | --- |
+| [New API](https://github.com/QuantumNous/new-api) | Next-gen LLM gateway, one of Metapi's primary upstreams |
+| [One API](https://github.com/songquanpeng/one-api) | Classic OpenAI API aggregation |
+| [OneHub](https://github.com/MartialBE/one-hub) | Enhanced One API fork |
+| [DoneHub](https://github.com/deanxv/done-hub) | Enhanced OneHub fork |
+| [Veloera](https://github.com/Veloera/Veloera) | API gateway platform |
 
-## 🤝 贡献
+### Referenced & Used Projects
 
-欢迎各种形式的贡献！
-
-- 🐛 报告 Bug — [提交 Issue](https://github.com/cita-777/metapi/issues)
-- 💡 功能建议 — [发起讨论](https://github.com/cita-777/metapi/issues)
-- 🔧 代码贡献 — [提交 Pull Request](https://github.com/cita-777/metapi/pulls)
-- 📝 贡献指南 — [CONTRIBUTING.md](CONTRIBUTING.md)
-- 📜 行为准则 — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-
----
-
-## 🛡️ 安全
-
-如发现安全问题，请参考 [SECURITY.md](SECURITY.md) 使用非公开方式报告。
+| Project | Description |
+| --- | --- |
+| [All API Hub](https://github.com/qixing-jk/all-api-hub) | Browser extension — all-in-one relay account manager, Metapi's original inspiration |
+| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | LLM model metadata library, used for model description reference |
+| [New API](https://github.com/QuantumNous/new-api) | Platform adapter reference implementation |
 
 ---
 
-## 📜 License
+## Data & Privacy
+
+Metapi is fully self-hosted. All data (accounts, tokens, routes, logs) stays in your own deployment environment. No data is sent to any third party. Proxy requests are transmitted directly between your server and upstream sites only.
+
+---
+
+## Contributing
+
+All forms of contribution are welcome!
+
+- Report bugs — [Submit an Issue](https://github.com/cita-777/metapi/issues)
+- Feature suggestions — [Start a Discussion](https://github.com/cita-777/metapi/discussions)
+- Code contributions — [Submit a Pull Request](https://github.com/cita-777/metapi/pulls)
+- Contributing guide — [CONTRIBUTING.md](CONTRIBUTING.md)
+- Code of conduct — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+
+---
+
+## Security
+
+If you discover a security issue, please refer to [SECURITY.md](SECURITY.md) and report it privately.
+
+---
+
+## License
 
 [MIT](LICENSE)
 
 ---
 
-## 🙏 致谢
+## Thanks
 
-感谢所有为 Metapi 提交代码、反馈问题、提供思路和实测数据的朋友。这个项目的很多能力，都是在社区的真实使用和反复打磨中慢慢长出来的。
+Thanks to everyone who has contributed code, bug reports, ideas, and real-world feedback to Metapi. A lot of the product polish in this project came directly from community usage and iteration.
 
-特别感谢所有贡献者：
+Special thanks to all contributors:
 
+<!-- metapi-contributors:start -->
 <a href="https://github.com/cita-777/metapi/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=cita-777/metapi" alt="Contributors" />
 </a>
+<!-- metapi-contributors:end -->
 
 ---
 
-## ⭐ Star History
+## Star History
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=cita-777/metapi&type=date&legend=top-left&v=2)](https://star-history.dera.page/#cita-777/metapi&type=date&legend=top-left)
 
@@ -517,8 +532,8 @@ Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均�
 
 <div align="center">
 
-**⭐ 如果 Metapi 对你有帮助，给个 Star 就是最大的支持！**
+**If Metapi helps you, a Star is the best support!**
 
-`<sub>`Built with ❤️ by the AI community`</sub>`
+<sub>Built with love by the AI community</sub>
 
 </div>

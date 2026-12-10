@@ -1,10 +1,10 @@
+import { renderWithAct } from '../test-utils/renderer.js';
 import { describe, expect, it } from 'vitest';
-import { create } from 'react-test-renderer';
 import ResponsiveFormGrid from './ResponsiveFormGrid.js';
 
 describe('ResponsiveFormGrid', () => {
   it('applies the shared responsive grid class contract', () => {
-    const root = create(
+    const root = renderWithAct(
       <ResponsiveFormGrid columns={3}>
         <div>Field A</div>
         <div>Field B</div>

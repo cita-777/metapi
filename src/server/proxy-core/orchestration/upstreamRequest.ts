@@ -1,18 +1,12 @@
+import { isNonNullObject, isRecord } from '../../shared/values.js';
+import { collapseWhitespace, extractHtmlTitle } from '../../shared/html.js';
 export type UpstreamEndpoint = 'chat' | 'messages' | 'responses';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function collapseWhitespace(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
 
 function extractJsonErrorMessage(rawText: string): string {
   try {
     const parsed = JSON.parse(rawText) as unknown;
     const root = isRecord(parsed) ? parsed : null;
-    const error = (root && isRecord(root.error)) ? root.error : root;
+    const error = (root && isNonNullObject(root.error)) ? root.error : root;
     if (!error) return '';
 
     const message = typeof error.message === 'string' ? collapseWhitespace(error.message) : '';
@@ -26,15 +20,9 @@ function extractJsonErrorMessage(rawText: string): string {
   }
 }
 
-function extractHtmlTitle(rawText: string): string {
-  const match = rawText.match(/<title[^>]*>([^<>]*)<\/title>/i);
-  if (!match?.[1]) return '';
-  return collapseWhitespace(match[1]);
-}
-
 function extractCloudflareHtmlSummary(rawText: string, status: number): string {
   if (!/cloudflare/i.test(rawText)) return '';
-  const title = extractHtmlTitle(rawText);
+  const title = extractHtmlTitle(rawText, 'text');
   const codeMatch = (
     title.match(/\b(\d{3,4})\s*:\s*([^\|<]+)/i)
     || rawText.match(/Error code\s*(\d{3,4})/i)
@@ -54,7 +42,7 @@ function extractHtmlSummary(rawText: string, status: number): string {
   const cloudflareSummary = extractCloudflareHtmlSummary(rawText, status);
   if (cloudflareSummary) return cloudflareSummary;
 
-  const title = extractHtmlTitle(rawText);
+  const title = extractHtmlTitle(rawText, 'text');
   if (title) return title;
 
   const heading = rawText.match(/<h1[^>]*>([^<>]*)<\/h1>/i)?.[1] || '';
@@ -75,8 +63,8 @@ function joinPath(basePath: string, requestPath: string): string {
   const base = basePath.replace(/\/+$/, '');
   const path = requestPath.startsWith('/') ? requestPath : `/${requestPath}`;
 
-  if (!base || base === '/') return path || '/';
-  if (!path || path === '/') return base;
+  if (!base) return path;
+  if (path === '/') return base;
   return `${base}${path}`;
 }
 
@@ -85,7 +73,7 @@ export function summarizeUpstreamError(status: number, rawErrorText: string): st
     ? `Upstream returned HTTP ${status}`
     : 'Upstream request failed';
 
-  const raw = typeof rawErrorText === 'string' ? rawErrorText.trim() : '';
+  const raw = rawErrorText.trim();
   if (!raw) return statusPrefix;
 
   const jsonMessage = extractJsonErrorMessage(raw);
@@ -101,8 +89,8 @@ export function summarizeUpstreamError(status: number, rawErrorText: string): st
 }
 
 export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
-  const baseRaw = typeof siteUrl === 'string' ? siteUrl.trim() : '';
-  const pathRaw = typeof requestPath === 'string' ? requestPath.trim() : '';
+  const baseRaw = siteUrl.trim();
+  const pathRaw = requestPath.trim();
   const fallbackBase = baseRaw.replace(/\/+$/, '');
   const requestHashIndex = pathRaw.indexOf('#');
   const requestHash = requestHashIndex >= 0 ? pathRaw.slice(requestHashIndex) : '';
@@ -112,12 +100,12 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
   let path = (requestQueryIndex >= 0 ? pathWithQuery.slice(0, requestQueryIndex) : pathWithQuery);
   path = path.startsWith('/') ? path : `/${path}`;
 
-  const stripVersionPrefix = (baseVersion?: string) => {
+  const stripVersionPrefix = (baseVersion: string) => {
     const requestVersionMatch = path.match(/^\/(v\d+(?:beta)?)(?=\/|$)/i);
     if (!requestVersionMatch) return;
     const requestVersion = requestVersionMatch[1];
     const normalizedRequestVersion = requestVersion.toLowerCase();
-    const normalizedBaseVersion = baseVersion?.toLowerCase();
+    const normalizedBaseVersion = baseVersion.toLowerCase();
     // Compatibility endpoints conventionally receive a /v1 request prefix,
     // while native Gemini paths use /v1beta and must remain intact when the
     // configured base is a different API version.
@@ -125,8 +113,8 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
     path = path.slice(requestVersion.length + 1) || '/';
   };
 
-  if (!fallbackBase) return path || '/';
-  if (!path || path === '/') return fallbackBase;
+  if (!fallbackBase) return path;
+  if (path === '/') return fallbackBase;
 
   try {
     const parsed = new URL(baseRaw);
@@ -144,10 +132,8 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
       }
     }
     const baseVersionMatch = basePath.match(/\/(?:api\/)?(v\d+(?:beta)?)$/i);
-    const baseHasVersionSuffix = !!baseVersionMatch;
-    if (baseHasVersionSuffix) {
-      const baseVersion = baseVersionMatch?.[1] || 'v1';
-      stripVersionPrefix(baseVersion);
+    if (baseVersionMatch) {
+      stripVersionPrefix(baseVersionMatch[1]);
     }
 
     const joinedPath = joinPath(basePath, path);
@@ -159,10 +145,8 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
     return `${formatUrlOrigin(parsed)}${joinedPath}${query ? `?${query}` : ''}${requestHash || parsed.hash}`;
   } catch {
     const baseVersionMatch = fallbackBase.match(/\/(?:api\/)?(v\d+(?:beta)?)$/i);
-    const baseHasVersionSuffix = !!baseVersionMatch;
-    if (baseHasVersionSuffix) {
-      const baseVersion = baseVersionMatch?.[1] || 'v1';
-      stripVersionPrefix(baseVersion);
+    if (baseVersionMatch) {
+      stripVersionPrefix(baseVersionMatch[1]);
     }
 
     const query = requestQuery ? `?${requestQuery}` : '';

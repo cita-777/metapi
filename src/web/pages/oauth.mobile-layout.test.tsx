@@ -1,19 +1,41 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { act } from 'react';
+import { expect, it, vi } from 'vitest';
+import { buttonByText, installStylesheet, renderPage, resizeViewport } from '../test-utils/renderer.js';
+import OAuthManagement from './OAuthManagement.js';
 
-describe('OAuthManagement mobile layout', () => {
-  it('uses class-based mobile wrappers for trigger rows and connection actions', () => {
-    const pageSource = readFileSync(resolve(process.cwd(), 'src/web/pages/OAuthManagement.tsx'), 'utf8');
-    const cssSource = readFileSync(resolve(process.cwd(), 'src/web/index.css'), 'utf8');
+const stylesheet = readFileSync('src/web/index.css', 'utf8');
 
-    expect(pageSource).toContain('className="mobile-filter-row oauth-mobile-trigger-row"');
-    expect(pageSource).toContain('className="mobile-card-actions oauth-mobile-actions"');
-    expect(pageSource).toContain('className="oauth-row-actions"');
-    expect(cssSource).toContain('.oauth-row-actions');
-    expect(cssSource).toContain('.oauth-mobile-trigger-row');
-    expect(cssSource).toContain('.oauth-toolbar-actions');
-    expect(pageSource).toContain('className="oauth-table-scroll" role="region" aria-label="OAuth 连接表格" tabIndex={0}');
-    expect(cssSource).toMatch(/\.oauth-table-scroll\s*\{[^}]*overflow-x:\s*auto/);
-  });
+vi.mock('../api.js', () => ({
+  api: {
+    getOAuthProviders: async () => ({ providers: [] }),
+    getOAuthConnections: async () => ({ items: [{
+      accountId: 7, provider: 'codex', email: 'demo@example.com', modelCount: 2, status: 'healthy',
+    }] }),
+  },
+}));
+
+it('桌面连接表可以聚焦和横向滚动，手机卡片保留连接操作和筛选入口', async () => {
+  installStylesheet(stylesheet);
+  const page = await renderPage(<OAuthManagement />);
+  const region = page.querySelector<HTMLElement>('[role="region"][aria-label="OAuth 连接表格"]')!;
+  expect(region.tabIndex).toBe(0);
+  region.focus();
+  expect(document.activeElement).toBe(region);
+  expect(getComputedStyle(region).overflowX).toBe('auto');
+  const row = region.querySelector('tbody tr')!;
+  expect(row.textContent).toContain('demo@example.com');
+  expect(getComputedStyle(buttonByText(row, '刷新额度').parentElement!).flexWrap).toBe('wrap');
+  expect(getComputedStyle(buttonByText(page, '列设置').closest('.oauth-toolbar-actions')!).flexWrap).toBe('wrap');
+
+  await resizeViewport(390);
+  expect(page.querySelector('table')).toBeNull();
+  const card = page.querySelector('.mobile-card')!;
+  expect(card.textContent).toContain('demo@example.com');
+  expect(buttonByText(card, '刷新额度').disabled).toBe(false);
+  const trigger = buttonByText(page, '筛选与操作');
+  expect(buttonByText(trigger.parentElement!, '新建 OAuth 连接').disabled).toBe(false);
+  await act(async () => trigger.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('OAuth 筛选与操作');
 });

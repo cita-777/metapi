@@ -1,5 +1,6 @@
+import { splitMigrationStatements, splitSqlStatements } from './schemaSql.js';
 import Database from 'better-sqlite3';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 import { tmpdir } from 'node:os';
 import pg from 'pg';
@@ -66,36 +67,6 @@ type SqliteForeignKeyRow = {
   on_delete: string;
 };
 
-type MySqlColumnRow = {
-  table_name: string;
-  column_name: string;
-  data_type: string;
-  column_type: string;
-  is_nullable: 'YES' | 'NO';
-  column_default: string | null;
-};
-
-type MySqlPrimaryKeyRow = {
-  table_name: string;
-  column_name: string;
-};
-
-type MySqlIndexRow = {
-  table_name: string;
-  index_name: string;
-  column_name: string;
-  non_unique: number;
-};
-
-type MySqlForeignKeyRow = {
-  table_name: string;
-  constraint_name: string;
-  column_name: string;
-  referenced_table_name: string;
-  referenced_column_name: string;
-  delete_rule: string | null;
-};
-
 type PostgresColumnRow = {
   table_name: string;
   column_name: string;
@@ -138,25 +109,6 @@ export function readMySqlField<T>(row: Record<string, unknown>, field: string): 
 
   const matchedKey = Object.keys(row).find((key) => key.toLowerCase() === field.toLowerCase());
   return matchedKey ? row[matchedKey] as T : undefined;
-}
-
-function splitMigrationStatements(sqlText: string): string[] {
-  return sqlText
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-}
-
-function splitSqlStatements(sqlText: string): string[] {
-  const withoutCommentLines = sqlText
-    .split(/\r?\n/g)
-    .filter((line) => !line.trim().startsWith('--'))
-    .join('\n');
-
-  return withoutCommentLines
-    .split(/;\s*(?:\r?\n|$)/g)
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
 }
 
 function hasBalancedParentheses(value: string): boolean {
@@ -438,7 +390,7 @@ async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<S
       };
     }
 
-    const tables = Object.fromEntries(tableNames.map((tableName) => [tableName, tableMap.get(tableName)!]));
+    const tables = Object.fromEntries(tableMap);
 
     const [indexRows] = await connection.query(`
       SELECT
@@ -590,7 +542,7 @@ async function introspectPostgresSchema(input: SchemaIntrospectionInput): Promis
       };
     }
 
-    const tables = Object.fromEntries(tableNames.map((tableName) => [tableName, tableMap.get(tableName)!]));
+    const tables = Object.fromEntries(tableMap);
 
     const indexResult = await client.query(`
       SELECT

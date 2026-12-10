@@ -1,3 +1,4 @@
+import { isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
   createGeminiGenerateContentAggregateState,
@@ -35,7 +36,7 @@ function parseSsePayloads(buffer: string): ParsedSsePayloads {
 
   while (cursor < buffer.length) {
     const boundaryMatch = /\r?\n\r?\n/.exec(buffer.slice(cursor));
-    if (!boundaryMatch || typeof boundaryMatch.index !== 'number') break;
+    if (!boundaryMatch) break;
 
     const boundary = cursor + boundaryMatch.index;
     const block = buffer.slice(cursor, boundary);
@@ -67,10 +68,6 @@ function parseSsePayloads(buffer: string): ParsedSsePayloads {
     lines,
     rest: buffer.slice(cursor),
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function parseJsonArrayPayload(payload: unknown): unknown[] {

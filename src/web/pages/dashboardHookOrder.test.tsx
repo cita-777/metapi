@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { act, create } from 'react-test-renderer';
 import { ToastProvider } from '../components/Toast.js';
 import Dashboard from './Dashboard.js';
-import { installDashboardSnapshotCompat } from './testApiCompat.js';
+import { installDashboardSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {

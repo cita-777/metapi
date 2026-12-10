@@ -1,14 +1,12 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../../db/index.js');
 type ProxyRouterModule = typeof import('./router.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
 type TokensRoutesModule = typeof import('../api/tokens.js');
-type ConfigModule = typeof import('../../config.js');
 
 describe('/v1/models route', () => {
   let db: DbModule['db'];
@@ -16,35 +14,23 @@ describe('/v1/models route', () => {
   let proxyRoutes: ProxyRouterModule['proxyRoutes'];
   let tokensRoutes: TokensRoutesModule['tokensRoutes'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let config: ConfigModule['config'];
   let app: FastifyInstance;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-models-route-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const proxyRouterModule = await import('./router.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     const tokensRoutesModule = await import('../api/tokens.js');
-    const configModule = await import('../../config.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     proxyRoutes = proxyRouterModule.proxyRoutes;
     tokensRoutes = tokensRoutesModule.tokensRoutes;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
-    config = configModule.config;
-    config.proxyToken = 'sk-global-proxy-token';
 
-    app = Fastify();
-    await app.register(tokensRoutes);
-    await app.register(proxyRoutes);
+    app = await createRouteApp(tokensRoutes, proxyRoutes);
   });
 
   beforeEach(async () => {
+    withConfig({ proxyToken: 'sk-global-proxy-token' });
     invalidateTokenRouterCache();
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.tokenRoutes).run();
@@ -54,11 +40,6 @@ describe('/v1/models route', () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
     await db.delete(schema.downstreamApiKeys).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('hides models that have no routable channel even if model availability contains them', async () => {

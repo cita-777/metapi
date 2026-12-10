@@ -29,7 +29,7 @@ export function isOriginFormTarget(rawUrl: string | undefined): boolean {
  * collapse duplicate slashes and resolve dot segments.
  */
 export function normalizeRequestPath(rawUrl: string | undefined): string {
-  let path = String(rawUrl || '/');
+  let path = rawUrl || '/';
   const queryIndex = path.search(/[?#]/);
   if (queryIndex >= 0) path = path.slice(0, queryIndex);
 
@@ -62,7 +62,12 @@ export function isApiPath(path: string): boolean {
 }
 
 export function isProxyApiPath(path: string): boolean {
-  return hasPrefix(path, '/v1');
+  return hasPrefix(path, '/v1')
+    || hasPrefix(path, '/v1beta')
+    || hasPrefix(path, '/gemini')
+    || path.startsWith('/v1internal:')
+    || hasPrefix(path, '/chat/completions')
+    || hasPrefix(path, '/responses');
 }
 
 /**

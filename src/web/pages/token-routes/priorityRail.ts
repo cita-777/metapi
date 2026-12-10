@@ -1,16 +1,11 @@
+import { toFiniteNumber } from '../../numberFormat.js';
 import type { CSSProperties } from 'react';
-import type { PriorityRailDragTarget, PriorityRailSection } from './types.js';
+import type { PriorityRailSection } from './types.js';
 import { getPriorityTagStyle } from './utils.js';
 
 type PriorityRailChannelLike = {
   id: number;
-  priority: number;
-};
-
-type BuildPriorityRailDragTargetsOptions = {
-  activeChannelId: number;
-  hoveredPriority: number | null;
-  showNewLayerTarget: boolean;
+  priority: number | null;
 };
 
 export const PRIORITY_RAIL_NEW_LAYER_PREFIX = 'priority-rail:new-layer:';
@@ -34,8 +29,8 @@ export function buildPriorityRailSections(
 ): PriorityRailSection[] {
   const grouped = new Map<number, number[]>();
 
-  for (const channel of channels || []) {
-    const priority = Number.isFinite(channel.priority) ? channel.priority : 0;
+  for (const channel of channels) {
+    const priority = toFiniteNumber(channel.priority);
     if (!grouped.has(priority)) grouped.set(priority, []);
     grouped.get(priority)!.push(channel.id);
   }
@@ -50,34 +45,12 @@ export function buildPriorityRailSections(
 }
 
 function normalizePriorityRailChannels<T extends PriorityRailChannelLike>(channels: T[]): T[] {
-  return [...(channels || [])].sort((a, b) => {
-    const priorityA = Number.isFinite(a.priority) ? a.priority : 0;
-    const priorityB = Number.isFinite(b.priority) ? b.priority : 0;
+  return [...channels].sort((a, b) => {
+    const priorityA = toFiniteNumber(a.priority);
+    const priorityB = toFiniteNumber(b.priority);
     if (priorityA === priorityB) return a.id - b.id;
     return priorityA - priorityB;
   });
-}
-
-export function buildPriorityRailDragTargets(
-  sections: PriorityRailSection[],
-  options: BuildPriorityRailDragTargetsOptions,
-): PriorityRailDragTarget[] {
-  const targets: PriorityRailDragTarget[] = sections.map((section) => ({
-    kind: 'existing_layer',
-    priority: section.priority,
-    highlighted: section.priority === options.hoveredPriority,
-  }));
-
-  if (options.showNewLayerTarget) {
-    const highestPriority = sections.reduce((max, section) => Math.max(max, section.priority), -1);
-    targets.push({
-      kind: 'new_layer',
-      priority: highestPriority + 1,
-      highlighted: false,
-    });
-  }
-
-  return targets;
 }
 
 export function applyPriorityRailDrop<T extends PriorityRailChannelLike>(
@@ -96,7 +69,7 @@ export function applyPriorityRailDrop<T extends PriorityRailChannelLike>(
 
     return normalizePriorityRailChannels(
       normalized.map((channel) => {
-        const priority = Number.isFinite(channel.priority) ? channel.priority : 0;
+        const priority = toFiniteNumber(channel.priority);
         if (channel.id === activeId) return { ...channel, priority: targetPriority };
         if (channel.id !== activeId && priority > afterPriority) {
           return { ...channel, priority: priority + 1 };
@@ -109,7 +82,7 @@ export function applyPriorityRailDrop<T extends PriorityRailChannelLike>(
   const targetChannel = normalized.find((channel) => channel.id === Number(overId));
   if (!targetChannel || targetChannel.id === activeId) return normalized;
 
-  const targetPriority = Number.isFinite(targetChannel.priority) ? targetChannel.priority : 0;
+  const targetPriority = toFiniteNumber(targetChannel.priority);
 
   return normalizePriorityRailChannels(
     normalized.map((channel) => (

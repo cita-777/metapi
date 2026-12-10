@@ -1,3 +1,5 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,7 +7,6 @@ import { config } from '../../config.js';
 import { resetCodexHttpSessionQueue } from '../../proxy-core/runtime/codexHttpSessionQueue.js';
 import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const selectPreferredChannelMock = vi.fn();
@@ -23,10 +24,6 @@ const refreshOauthAccessTokenSingleflightMock = vi.fn();
 const recordOauthQuotaHeadersSnapshotMock = vi.fn<(input: unknown) => Promise<void>>(async (_input) => undefined);
 const recordOauthQuotaResetHintMock = vi.fn<(input: unknown) => Promise<void>>(async (_input) => undefined);
 const insertedProxyLogs: Record<string, unknown>[] = [];
-const originalProxyEmptyContentFailEnabled = config.proxyEmptyContentFailEnabled;
-const originalProxyStickySessionEnabled = config.proxyStickySessionEnabled;
-const originalProxySessionChannelConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
-const originalProxySessionChannelQueueWaitMs = config.proxySessionChannelQueueWaitMs;
 const dbInsertMock = vi.fn((_arg?: any) => ({
   values: (values: Record<string, unknown>) => {
     insertedProxyLogs.push(values);
@@ -37,14 +34,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
 }));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -186,11 +175,10 @@ describe('responses proxy codex oauth refresh', () => {
   beforeEach(() => {
     resetCodexHttpSessionQueue();
     resetCodexSessionResponseStore();
-    config.proxyEmptyContentFailEnabled = false;
-    config.proxyStickySessionEnabled = originalProxyStickySessionEnabled;
-    config.proxySessionChannelConcurrencyLimit = originalProxySessionChannelConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalProxySessionChannelQueueWaitMs;
-    (config as any).openAiServiceTierRules = undefined;
+    withConfig({
+      proxyEmptyContentFailEnabled: false,
+      openAiServiceTierRules: undefined,
+    });
     fetchMock.mockReset();
     selectChannelMock.mockReset();
     selectNextChannelMock.mockReset();
@@ -207,21 +195,22 @@ describe('responses proxy codex oauth refresh', () => {
     dbInsertMock.mockClear();
     insertedProxyLogs.length = 0;
 
+    const extraConfig = JSON.stringify({
+      credentialMode: 'session',
+      oauth: {
+        provider: 'codex',
+        accountId: 'chatgpt-account-123',
+        email: 'codex-user@example.com',
+        planType: 'plus',
+      },
+    });
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
       site: { name: 'codex-site', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex' },
       account: {
         id: 33,
         username: 'codex-user@example.com',
-        extraConfig: JSON.stringify({
-          credentialMode: 'session',
-          oauth: {
-            provider: 'codex',
-            accountId: 'chatgpt-account-123',
-            email: 'codex-user@example.com',
-            planType: 'plus',
-          },
-        }),
+        extraConfig,
       },
       tokenName: 'default',
       tokenValue: 'expired-access-token',
@@ -234,14 +223,11 @@ describe('responses proxy codex oauth refresh', () => {
       accessToken: 'fresh-access-token',
       accountId: 33,
       accountKey: 'chatgpt-account-123',
+      extraConfig,
     });
   });
 
   afterAll(async () => {
-    config.proxyEmptyContentFailEnabled = originalProxyEmptyContentFailEnabled;
-    config.proxyStickySessionEnabled = originalProxyStickySessionEnabled;
-    config.proxySessionChannelConcurrencyLimit = originalProxySessionChannelConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalProxySessionChannelQueueWaitMs;
     if (app) {
       await app.close();
     }
@@ -281,7 +267,7 @@ describe('responses proxy codex oauth refresh', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
@@ -334,7 +320,7 @@ describe('responses proxy codex oauth refresh', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
     expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
@@ -481,7 +467,7 @@ describe('responses proxy codex oauth refresh', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
@@ -763,7 +749,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('filters HTTP service_tier by selected account policy before forwarding upstream', async () => {
-    (config as any).openAiServiceTierRules = [{
+    config.openAiServiceTierRules = [{
       action: 'filter',
       tiers: ['priority'],
       platforms: ['codex'],
@@ -799,7 +785,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('blocks HTTP service_tier by selected account policy without touching upstream', async () => {
-    (config as any).openAiServiceTierRules = [{
+    config.openAiServiceTierRules = [{
       action: 'block',
       tiers: ['priority'],
       platforms: ['codex'],
@@ -1191,9 +1177,11 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('does not gate codex responses requests without a downstream session id behind the session lease queue', async () => {
-    config.proxyStickySessionEnabled = true;
-    config.proxySessionChannelConcurrencyLimit = 1;
-    config.proxySessionChannelQueueWaitMs = 20;
+    withConfig({
+      proxyStickySessionEnabled: true,
+      proxySessionChannelConcurrencyLimit: 1,
+      proxySessionChannelQueueWaitMs: 20,
+    });
 
     const firstUpstream = createDeferred<Response>();
     fetchMock
@@ -1333,7 +1321,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('rebinds sticky channels after websocket transport fast-path successes', async () => {
-    config.proxyStickySessionEnabled = true;
+    withConfig({ proxyStickySessionEnabled: true });
 
     const selected = {
       channel: { id: 11, routeId: 22 },

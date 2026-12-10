@@ -1,9 +1,10 @@
+import assert from 'node:assert/strict';
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Response } from 'undici';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
 import {
-  asTrimmedString,
   materializeErrorResponse,
   performFetch,
   readRuntimeResponseText,
@@ -22,8 +23,8 @@ function antigravityRequestType(modelName: string): 'image_gen' | 'agent' {
 function generateAntigravityProjectId(): string {
   const adjectives = ['useful', 'bright', 'swift', 'calm', 'bold'];
   const nouns = ['signal', 'river', 'rocket', 'forest', 'bridge'];
-  const adjective = adjectives[Math.floor(Math.random() * adjectives.length)] || 'useful';
-  const noun = nouns[Math.floor(Math.random() * nouns.length)] || 'signal';
+  const adjective = adjectives[Math.floor(Math.random() * adjectives.length)];
+  const noun = nouns[Math.floor(Math.random() * nouns.length)];
   const suffix = Math.floor(100000 + Math.random() * 900000);
   return `${adjective}-${noun}-${suffix}`;
 }
@@ -135,10 +136,6 @@ function antigravityNoCapacityRetryDelay(attempt: number): number {
   return Math.min((attempt + 1) * 250, 2000);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function unwrapAntigravityAggregatePayload(payload: unknown): unknown {
   if (!isRecord(payload)) return payload;
   return payload.response !== undefined ? payload.response : payload;
@@ -204,7 +201,7 @@ async function waitMs(ms: number): Promise<void> {
 
 export const antigravityExecutor: RuntimeExecutor = {
   async dispatch(input: RuntimeDispatchInput) {
-    const modelName = asTrimmedString(input.request.runtime?.modelName) || asTrimmedString(input.request.body.model);
+    const modelName = input.request.runtime?.modelName?.trim() || asTrimmedString(input.request.body.model);
     const runtimeBody = buildAntigravityRuntimeBody(
       input.request.body,
       modelName,
@@ -246,7 +243,7 @@ export const antigravityExecutor: RuntimeExecutor = {
         }
 
         const errorResponse = await materializeErrorResponse(response);
-        const errorText = await errorResponse.text().catch(() => '');
+        const errorText = await readRuntimeResponseText(errorResponse);
         lastResponse = new Response(errorText, {
           status: errorResponse.status,
           headers: errorResponse.headers,
@@ -270,17 +267,7 @@ export const antigravityExecutor: RuntimeExecutor = {
       }
     }
 
-    if (lastResponse) return lastResponse;
-
-    const fallbackResponse = await performFetch(input, withRequestBody(input.request, runtimeBody, {
-      Authorization: input.request.headers.Authorization || input.request.headers.authorization || '',
-      'Content-Type': 'application/json',
-      Accept: useStreamEndpoint ? 'text/event-stream' : 'application/json',
-      'User-Agent': 'antigravity/1.19.6 darwin/arm64',
-    }));
-    if (fallbackResponse.ok) {
-      return materializeAntigravitySuccessResponse(fallbackResponse, aggregateStreamResponse);
-    }
-    return fallbackResponse;
+    assert(lastResponse);
+    return lastResponse;
   },
 };

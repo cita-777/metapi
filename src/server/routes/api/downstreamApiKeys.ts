@@ -1,3 +1,5 @@
+import { parseDistinctBatchIds } from '../../shared/numbers.js';
+import { errorMessage } from '../../shared/errors.js';
 import { FastifyInstance } from 'fastify';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db, hasProxyLogDownstreamApiKeyIdColumn, runtimeDbDialect, schema } from '../../db/index.js';
@@ -7,9 +9,9 @@ import {
   listDownstreamApiKeys,
   normalizeDownstreamApiKeyPayload,
   toDownstreamApiKeyPolicyView,
+  toMaskedDownstreamApiKeyView,
   toPersistenceJson,
 } from '../../services/downstreamApiKeyService.js';
-import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
 import type { DownstreamExcludedCredentialRef } from '../../services/downstreamPolicyTypes.js';
 import {
   readDownstreamApiKeyTrendBuckets,
@@ -69,20 +71,6 @@ function looksLikeUniqueViolation(error: unknown): boolean {
       || code === 'SQLITE_CONSTRAINT_UNIQUE'
       || (message.includes('UNIQUE constraint failed') && message.includes('downstream_api_keys.key'));
   });
-}
-
-function normalizeBatchIds(raw: unknown): number[] {
-  const values = Array.isArray(raw) ? raw : [];
-  const ids: number[] = [];
-  for (const item of values) {
-    const parsed = Number(item);
-    if (!Number.isFinite(parsed)) continue;
-    const id = Math.trunc(parsed);
-    if (id <= 0 || ids.includes(id)) continue;
-    ids.push(id);
-    if (ids.length >= 500) break;
-  }
-  return ids;
 }
 
 type DownstreamKeyRange = DownstreamKeyTrendRange;
@@ -240,7 +228,15 @@ async function validatePolicyReferences(input: {
 }
 
 export async function downstreamApiKeysRoutes(app: FastifyInstance) {
-  app.get<{ Querystring: { range?: string; status?: string; search?: string; group?: string; tags?: string | string[]; tagMatch?: string } }>('/api/downstream-keys/summary', async (request) => {
+  app.get<{ Params: { id: string } }>('/api/downstream-keys/:id/value', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ message: '密钥 ID 无效' });
+    const item = await getDownstreamApiKeyById(id);
+    if (!item) return reply.code(404).send({ message: '密钥不存在' });
+    reply.header('Cache-Control', 'no-store');
+    return { success: true, key: item.key };
+  });
+  app.get<{ Querystring: { range?: string; status?: string; search?: string; group?: string; tags?: string | string[]; tagMatch?: string; view?: string } }>('/api/downstream-keys/summary', async (request) => {
     const range = normalizeDownstreamKeyRange(request.query?.range);
     const status = normalizeDownstreamKeyStatus(request.query?.status);
     const search = normalizeSearchQuery(request.query?.search);
@@ -356,7 +352,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
           ? Math.round((usage.successRequests / usage.totalRequests) * 1000) / 10
           : null;
         return {
-          ...key,
+          ...(request.query.view === 'management' ? toMaskedDownstreamApiKeyView(key) : key),
           rangeUsage: {
             totalRequests: usage.totalRequests,
             successRequests: usage.successRequests,
@@ -370,13 +366,14 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get<{ Params: { id: string } }>('/api/downstream-keys/:id/overview', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { view?: string } }>('/api/downstream-keys/:id/overview', async (request, reply) => {
     const id = parseRouteId(request.params.id);
     if (!id) {
       return reply.code(400).send({ success: false, message: 'id 无效' });
     }
 
-    const item = await getDownstreamApiKeyById(id);
+    const stored = await getDownstreamApiKeyById(id);
+    const item = request.query.view === "management" && stored ? toMaskedDownstreamApiKeyView(stored) : stored;
     if (!item) {
       return reply.code(404).send({ success: false, message: 'API key 不存在' });
     }
@@ -464,14 +461,19 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get('/api/downstream-keys', async () => {
+  app.get<{ Querystring: { view?: string } }>('/api/downstream-keys', async (request, reply) => {
+    const items = await listDownstreamApiKeys();
+    if (request.query.view === 'management') {
+      reply.header('Cache-Control', 'no-store');
+      return { success: true, items: items.map(toMaskedDownstreamApiKeyView) };
+    }
     return {
       success: true,
-      items: await listDownstreamApiKeys(),
+      items,
     };
   });
 
-  app.post<{ Body: unknown }>('/api/downstream-keys', async (request, reply) => {
+  app.post<{ Body: unknown; Querystring: { view?: string } }>('/api/downstream-keys', async (request, reply) => {
     const parsedBody = parseDownstreamApiKeyPayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ success: false, message: parsedBody.error });
@@ -482,7 +484,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     try {
       normalized = normalizeDownstreamApiKeyPayload(body);
     } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: (error as Error)?.message || '参数无效' });
+      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
     }
 
     if (!normalized.name) {
@@ -536,17 +538,17 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
 
       return {
         success: true,
-        item: toDownstreamApiKeyPolicyView(inserted),
+        item: request.query.view === 'management' ? toMaskedDownstreamApiKeyView(toDownstreamApiKeyPolicyView(inserted)) : toDownstreamApiKeyPolicyView(inserted),
       };
     } catch (error: unknown) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
       }
-      return reply.code(500).send({ success: false, message: (error as Error)?.message || '创建失败' });
+      return reply.code(500).send({ success: false, message: errorMessage(error, '创建失败') });
     }
   });
 
-  app.put<{ Params: { id: string }; Body: unknown }>('/api/downstream-keys/:id', async (request, reply) => {
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/downstream-keys/:id', async (request, reply) => {
     const parsedBody = parseDownstreamApiKeyPayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ success: false, message: parsedBody.error });
@@ -587,7 +589,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         excludedCredentialRefs: hasOwn('excludedCredentialRefs') ? body.excludedCredentialRefs : existingView.excludedCredentialRefs,
       });
     } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: (error as Error)?.message || '参数无效' });
+      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
     }
 
     if (!normalized.name) {
@@ -632,17 +634,17 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       const updated = await getDownstreamApiKeyById(id);
       return {
         success: true,
-        item: updated,
+        item: request.query.view === 'management' && updated ? toMaskedDownstreamApiKeyView(updated) : updated,
       };
     } catch (error: unknown) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
       }
-      return reply.code(500).send({ success: false, message: (error as Error)?.message || '更新失败' });
+      return reply.code(500).send({ success: false, message: errorMessage(error, '更新失败') });
     }
   });
 
-  app.post<{ Params: { id: string } }>('/api/downstream-keys/:id/reset-usage', async (request, reply) => {
+  app.post<{ Params: { id: string }; Querystring: { view?: string } }>('/api/downstream-keys/:id/reset-usage', async (request, reply) => {
     const id = parseRouteId(request.params.id);
     if (!id) {
       return reply.code(400).send({ success: false, message: 'id 无效' });
@@ -659,10 +661,8 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       updatedAt: new Date().toISOString(),
     }).where(eq(schema.downstreamApiKeys.id, id)).run();
 
-    return {
-      success: true,
-      item: await getDownstreamApiKeyById(id),
-    };
+    const item = await getDownstreamApiKeyById(id);
+    return { success: true, item: request.query.view === 'management' && item ? toMaskedDownstreamApiKeyView(item) : item };
   });
 
   app.delete<{ Params: { id: string } }>('/api/downstream-keys/:id', async (request, reply) => {
@@ -690,7 +690,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     }
 
     const body = parsedBody.data;
-    const ids = normalizeBatchIds(body.ids);
+    const ids = parseDistinctBatchIds(body.ids);
     const action = String(body.action || '').trim();
     if (ids.length === 0) {
       return reply.code(400).send({ success: false, message: 'ids is required' });

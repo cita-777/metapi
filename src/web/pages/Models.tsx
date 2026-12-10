@@ -176,9 +176,9 @@ export default function Models() {
   const siteIdByName = useMemo(() => {
     const index = new Map<string, number>();
     for (const model of data.models) {
-      for (const source of model.pricingSources || []) {
-        const siteName = String(source.siteName || '').trim();
-        const siteId = Number(source.siteId);
+      for (const source of model.pricingSources) {
+        const siteName = source.siteName.trim();
+        const siteId = source.siteId;
         if (!siteName || !Number.isFinite(siteId) || siteId <= 0 || index.has(siteName)) continue;
         index.set(siteName, Math.trunc(siteId));
       }

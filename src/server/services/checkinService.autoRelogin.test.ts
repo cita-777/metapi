@@ -25,7 +25,7 @@ vi.mock('../db/index.js', () => {
   };
 
   const insertChain = {
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
     values: (...args: unknown[]) => {
       insertValuesMock(...args);
       return insertChain;
@@ -33,7 +33,7 @@ vi.mock('../db/index.js', () => {
   };
 
   const updateWhereChain = {
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
   };
 
   const updateSetChain = {
@@ -53,7 +53,7 @@ vi.mock('../db/index.js', () => {
       }),
     },
     schema: {
-      accounts: { id: 'id', siteId: 'siteId', checkinEnabled: 'checkinEnabled', status: 'status', extraConfig: 'extraConfig' },
+      accounts: { identityRevision: 'identityRevision', id: 'id', siteId: 'siteId', checkinEnabled: 'checkinEnabled', status: 'status', extraConfig: 'extraConfig' },
       sites: { id: 'id' },
       checkinLogs: {},
       events: {},
@@ -90,7 +90,7 @@ describe('checkinService auto relogin', () => {
     refreshBalanceMock.mockReset();
     decryptPasswordMock.mockReset();
     selectAllMock.mockReset();
-    selectGetMock.mockReset();
+    selectGetMock.mockReset().mockImplementation(() => selectAllMock()?.[0]?.accounts);
     insertValuesMock.mockReset();
     updateSetMock.mockReset();
   });
@@ -515,7 +515,7 @@ describe('checkinService auto relogin', () => {
     expect(notifyMock).not.toHaveBeenCalled();
   });
 
-  it('skips account updates when unsupported checkin responses do not change account state', async () => {
+  it('only records runtime health when unsupported checkin leaves account state unchanged', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -544,7 +544,11 @@ describe('checkinService auto relogin', () => {
 
     expect(result.success).toBe(true);
     expect(result.status).toBe('skipped');
-    expect(updateSetMock).not.toHaveBeenCalled();
+    expect(updateSetMock).toHaveBeenCalledOnce();
+    expect(updateSetMock).toHaveBeenCalledWith({
+      extraConfig: expect.stringContaining('站点不支持签到接口'),
+      updatedAt: expect.any(String),
+    });
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('skipped');
   });
@@ -694,7 +698,7 @@ describe('checkinService auto relogin', () => {
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
       extraConfig: expect.stringContaining('"reason":"站点不支持签到接口"'),
     }));
-    expect(refreshBalanceMock).toHaveBeenCalledWith(24);
+    expect(refreshBalanceMock).toHaveBeenCalledWith(24, undefined);
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
     expect(notifyMock).not.toHaveBeenCalled();
   });

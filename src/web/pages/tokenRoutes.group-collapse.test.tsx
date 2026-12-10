@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import TokenRoutes from './TokenRoutes.js';
@@ -32,14 +33,6 @@ vi.mock('../components/BrandIcon.js', () => ({
   hashColor: () => 'linear-gradient(135deg,#4f46e5,#818cf8)',
   normalizeBrandIconKey: (icon: string) => icon,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  const children = node.children || [];
-  return children.map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 function findButtonByText(root: ReactTestInstance, text: string): ReactTestInstance {
   return root.find((node) => (
@@ -81,13 +74,6 @@ function findCheckboxByLabelText(root: ReactTestInstance, text: string): ReactTe
     && !!node.parent
     && collectText(node.parent).includes(text)
   ));
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
 }
 
 describe('TokenRoutes grouped source models', () => {

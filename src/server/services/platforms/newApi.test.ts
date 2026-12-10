@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -795,6 +796,7 @@ describe('NewApiAdapter', () => {
     const checkin = await adapter.checkin(baseUrl, COOKIE_SHIELDED_TOKEN);
 
     expect(balance).toEqual({
+      currency: 'USD',
       quota: 8.4,
       used: 2.4,
       balance: 6,

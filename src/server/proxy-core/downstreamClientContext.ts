@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/values.js';
 import { detectCliProfile } from './cliProfiles/registry.js';
 import type {
   CliProfileClientConfidence,
@@ -42,10 +43,6 @@ type DownstreamResolvedClientApp = {
   clientAppName: string;
   clientConfidence: DownstreamClientConfidence;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function normalizeHeaderValues(value: unknown): string[] {
   if (typeof value === 'string') {

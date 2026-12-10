@@ -18,6 +18,9 @@ export function readDatabaseCompatibility(root) {
   return result;
 }
 
+/**
+ * @param {{ root: string, version: string, arch: string, artifactName?: string | null, artifactSha256?: string | null }} input
+ */
 export function releaseMetadata({ root, version, arch, artifactName = null, artifactSha256 = null }) {
   const parsed = parseReleaseVersion(version);
   if (!parsed) throw new Error(`Invalid release version: ${version}`);

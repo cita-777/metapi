@@ -1,0 +1,1 @@
+ALTER TABLE `checkin_logs` ADD `identity_snapshot` text;

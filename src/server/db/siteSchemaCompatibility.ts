@@ -1,3 +1,4 @@
+import { executeAddColumn, normalizeSchemaErrorMessage } from './schemaSql.js';
 export type SiteSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface SiteSchemaInspector {
@@ -135,20 +136,6 @@ export const SITE_TABLE_COMPATIBILITY_SPECS: SiteTableCompatibilitySpec[] = [
   },
 ];
 
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column')
-    || lowered.includes('already exists')
-    || lowered.includes('duplicate column name');
-}
-
 function isExistingSchemaObjectError(error: unknown): boolean {
   const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
   return lowered.includes('duplicate column')
@@ -156,16 +143,6 @@ function isExistingSchemaObjectError(error: unknown): boolean {
     || lowered.includes('duplicate column name')
     || lowered.includes('duplicate key name')
     || (lowered.includes('relation') && lowered.includes('already exists'));
-}
-
-async function executeAddColumn(inspector: SiteSchemaInspector, sqlText: string): Promise<void> {
-  try {
-    await inspector.execute(sqlText);
-  } catch (error) {
-    if (!isDuplicateColumnError(error)) {
-      throw error;
-    }
-  }
 }
 
 async function executeCreateSchemaObject(inspector: SiteSchemaInspector, sqlText: string): Promise<void> {

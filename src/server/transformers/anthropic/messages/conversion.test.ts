@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  convertAnthropicToolsToOpenAi,
   convertOpenAiBodyToAnthropicMessagesBody,
   convertOpenAiToolChoiceToAnthropic,
   convertOpenAiToolsToAnthropic,
@@ -10,7 +9,6 @@ import {
 import { anthropicMessagesInbound } from './inbound.js';
 import { anthropicMessagesTransformer } from './index.js';
 import { extractAnthropicUsage, extractAnthropicUsageMetadata } from './usage.js';
-import { applyAnthropicMessagesAggregateEvent, createAnthropicMessagesAggregateState } from './aggregator.js';
 
 describe('sanitizeAnthropicMessagesBody', () => {
   it('drops top_p when temperature is present and normalizes adaptive thinking', () => {
@@ -38,14 +36,6 @@ describe('sanitizeAnthropicMessagesBody', () => {
     ])).toEqual([
       { type: 'web_search_20250305', max_results: 3, name: 'web_search' },
       { type: 'web_search_20250305', name: 'web_search' },
-    ]);
-
-    expect(convertAnthropicToolsToOpenAi([
-      { type: 'web_search_20250305', max_uses: 2 },
-      { name: 'lookup_weather', input_schema: { type: 'object' } },
-    ])).toEqual([
-      { type: 'web_search', max_uses: 2, name: 'web_search' },
-      { name: 'lookup_weather', input_schema: { type: 'object' } },
     ]);
   });
 
@@ -1004,151 +994,5 @@ describe('extractAnthropicUsage', () => {
       ephemeral1hInputTokens: 3,
       promptTokensIncludingCache: 120,
     });
-  });
-});
-
-describe('applyAnthropicMessagesAggregateEvent', () => {
-  it('tracks text, reasoning, redacted thinking, and tool call arguments', () => {
-    const state = createAnthropicMessagesAggregateState();
-
-    applyAnthropicMessagesAggregateEvent(state, { reasoningDelta: 'think-1' });
-    applyAnthropicMessagesAggregateEvent(state, { contentDelta: 'answer-1' });
-    applyAnthropicMessagesAggregateEvent(state, {
-      toolCallDeltas: [{ index: 0, id: 'call_1', name: 'lookup', argumentsDelta: '{"city":"par' }],
-    });
-    applyAnthropicMessagesAggregateEvent(state, {
-      toolCallDeltas: [{ index: 0, argumentsDelta: 'is"}' }],
-    });
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        redactedThinkingData: 'cipher',
-      },
-    } as any);
-
-    expect(state.reasoning).toEqual(['think-1']);
-    expect(state.text).toEqual(['answer-1']);
-    expect(state.redactedReasoning).toEqual(['cipher']);
-    expect(state.toolCalls[0]).toEqual({
-      id: 'call_1',
-      name: 'lookup',
-      arguments: '{"city":"paris"}',
-    });
-  });
-
-  it('buffers signature until the thinking block closes and records lifecycle markers', () => {
-    const state = createAnthropicMessagesAggregateState();
-
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        signatureDelta: 'sig-buffered',
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        startBlock: {
-          kind: 'thinking',
-          index: 2,
-        },
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, { reasoningDelta: 'deliberating' });
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        stopBlockIndex: 2,
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        startBlock: {
-          kind: 'redacted_thinking',
-          index: 3,
-        },
-        redactedThinkingData: 'cipher-2',
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        stopBlockIndex: 3,
-      },
-    } as any);
-
-    expect(state.pendingSignature).toBeNull();
-    expect(state.signatures).toEqual(['sig-buffered']);
-    expect(state.blockLifecycle).toEqual([
-      { kind: 'thinking', phase: 'start', index: 2 },
-      { kind: 'thinking', phase: 'stop', index: 2 },
-      { kind: 'redacted_thinking', phase: 'start', index: 3 },
-      { kind: 'redacted_thinking', phase: 'stop', index: 3 },
-    ]);
-    expect(state.redactedReasoning).toEqual(['cipher-2']);
-  });
-
-  it('flushes pending signatures and closes open thinking/redacted blocks on finish', () => {
-    const state = createAnthropicMessagesAggregateState();
-
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        signatureDelta: 'sig-finish',
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        startBlock: {
-          kind: 'thinking',
-          index: 4,
-        },
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        startBlock: {
-          kind: 'redacted_thinking',
-          index: 5,
-        },
-        redactedThinkingData: 'cipher-finish',
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      finishReason: 'stop',
-      done: true,
-    });
-
-    expect(state.pendingSignature).toBeNull();
-    expect(state.signatures).toEqual(['sig-finish']);
-    expect(state.blockLifecycle).toEqual([
-      { kind: 'thinking', phase: 'start', index: 4 },
-      { kind: 'thinking', phase: 'stop', index: 4 },
-      { kind: 'redacted_thinking', phase: 'start', index: 5 },
-      { kind: 'redacted_thinking', phase: 'stop', index: 5 },
-    ]);
-    expect(state.finishReason).toBe('stop');
-  });
-
-  it('creates a synthetic thinking lifecycle when a buffered signature is flushed on finish', () => {
-    const state = createAnthropicMessagesAggregateState();
-
-    applyAnthropicMessagesAggregateEvent(state, {
-      anthropic: {
-        signatureDelta: 'sig-only',
-      },
-    } as any);
-    applyAnthropicMessagesAggregateEvent(state, {
-      finishReason: 'stop',
-      done: true,
-    });
-
-    expect(state.pendingSignature).toBeNull();
-    expect(state.signatures).toEqual(['sig-only']);
-    expect(state.contentBlocks).toEqual([
-      {
-        type: 'thinking',
-        thinking: '',
-        signature: 'sig-only',
-      },
-    ]);
-    expect(state.blockLifecycle).toEqual([
-      { kind: 'thinking', phase: 'start' },
-      { kind: 'thinking', phase: 'stop' },
-    ]);
   });
 });

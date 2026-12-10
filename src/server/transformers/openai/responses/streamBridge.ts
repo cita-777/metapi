@@ -1,3 +1,4 @@
+import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
   createStreamTransformContext,
   normalizeUpstreamStreamEvent,
@@ -6,11 +7,8 @@ import {
   type StreamTransformContext,
 } from '../../shared/normalized.js';
 import {
-  completeResponsesStream,
   createOpenAiResponsesAggregateState,
-  failResponsesStream,
   serializeConvertedResponsesEvents,
-  type OpenAiResponsesAggregateState,
 } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiResponsesPayload,
@@ -18,32 +16,12 @@ import {
   type ResponsesUsageSummary,
 } from './responseBridge.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function cloneJson<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJson(item)) as T;
-  }
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, cloneJson(item)]),
-    ) as T;
-  }
-  return value;
-}
-
 function hasNonEmptyString(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
 function hasMeaningfulContentPart(part: unknown): boolean {
-  if (!isRecord(part)) return false;
+  if (!isNonNullObject(part)) return false;
   const partType = asTrimmedString(part.type).toLowerCase();
   if (partType === 'output_text' || partType === 'text') {
     return hasNonEmptyString(part.text);
@@ -52,7 +30,7 @@ function hasMeaningfulContentPart(part: unknown): boolean {
 }
 
 export function hasMeaningfulResponsesOutputItem(item: unknown): boolean {
-  if (!isRecord(item)) return false;
+  if (!isNonNullObject(item)) return false;
   const itemType = asTrimmedString(item.type).toLowerCase();
   if (itemType === 'message') {
     return Array.isArray(item.content) && item.content.some((part) => hasMeaningfulContentPart(part));
@@ -67,7 +45,7 @@ export function hasMeaningfulResponsesOutputItem(item: unknown): boolean {
 }
 
 export function hasMeaningfulResponsesPayloadOutput(payload: unknown): boolean {
-  if (!isRecord(payload)) return false;
+  if (!isNonNullObject(payload)) return false;
   if (hasNonEmptyString(payload.output_text)) return true;
   return Array.isArray(payload.output) && payload.output.some((item) => hasMeaningfulResponsesOutputItem(item));
 }
@@ -77,7 +55,7 @@ export function preserveMeaningfulResponsesTerminalPayload(
   eventType: 'response.completed' | 'response.incomplete',
   payload: Record<string, unknown>,
 ): string[] {
-  const responsePayload = isRecord(payload.response) ? payload.response : null;
+  const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
   if (!responsePayload || !hasMeaningfulResponsesPayloadOutput(responsePayload)) {
     return lines;
   }
@@ -92,18 +70,19 @@ export function preserveMeaningfulResponsesTerminalPayload(
       continue;
     }
 
-    let parsedPayload: unknown = null;
+    let parsedPayload: unknown;
     try {
       parsedPayload = JSON.parse(event.data);
-    } catch {
+    } catch (error) {
+      console.warn('[responses] 无法解析待补全的事件，保留原始 SSE 数据', error);
       nextLines.push(`${event.event ? `event: ${event.event}\n` : ''}data: ${event.data}\n\n`);
       continue;
     }
 
     if (
-      isRecord(parsedPayload)
+      isNonNullObject(parsedPayload)
       && asTrimmedString(parsedPayload.type) === eventType
-      && isRecord(parsedPayload.response)
+      && isNonNullObject(parsedPayload.response)
       && !hasMeaningfulResponsesPayloadOutput(parsedPayload.response)
     ) {
       replaced = true;
@@ -145,23 +124,23 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
     usage,
     serializationMode: 'response',
   });
-  const payloadType = (isRecord(payload) && typeof payload.type === 'string')
+  const payloadType = (isNonNullObject(payload) && typeof payload.type === 'string')
     ? payload.type
     : '';
-  const payloadStatus = isRecord(payload) && typeof payload.status === 'string'
+  const payloadStatus = isNonNullObject(payload) && typeof payload.status === 'string'
     ? payload.status
     : '';
   const isFailedPayload = payloadType === 'response.failed' || payloadStatus === 'failed';
   const isIncompletePayload = payloadType === 'response.incomplete' || payloadStatus === 'incomplete';
   const terminalStatus = isFailedPayload ? 'failed' : (isIncompletePayload ? 'incomplete' : 'completed');
-  const upstreamTerminalResponse = isRecord(payload) && isRecord(payload.response)
-    ? cloneJson(payload.response)
+  const upstreamTerminalResponse = isNonNullObject(payload) && isNonNullObject(payload.response)
+    ? cloneJsonValue(payload.response)
     : null;
   const terminalResponsePayload = upstreamTerminalResponse
     ? {
       ...streamPayload,
       ...upstreamTerminalResponse,
-      ...(Array.isArray(upstreamTerminalResponse.output) ? { output: cloneJson(upstreamTerminalResponse.output) } : {}),
+      ...(Array.isArray(upstreamTerminalResponse.output) ? { output: cloneJsonValue(upstreamTerminalResponse.output) } : {}),
       ...(typeof upstreamTerminalResponse.output_text === 'string'
         ? { output_text: upstreamTerminalResponse.output_text }
         : {}),
@@ -194,8 +173,8 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
   const outputItems = Array.isArray(terminalResponsePayload.output) ? terminalResponsePayload.output : [];
   for (let outputIndex = 0; outputIndex < outputItems.length; outputIndex += 1) {
     const item = outputItems[outputIndex];
-    if (!isRecord(item)) continue;
-    const eventItem = cloneJson(item);
+    if (!isNonNullObject(item)) continue;
+    const eventItem = cloneJsonValue(item);
     const itemStatus = asTrimmedString(eventItem.status).toLowerCase();
     if ((!itemStatus || itemStatus === 'in_progress') && terminalStatus !== 'completed') {
       eventItem.status = terminalStatus;
@@ -224,8 +203,8 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
         responsesPayload: {
           type: terminalEventType,
           response: terminalResponsePayload,
-        ...(terminalEventType === 'response.failed' && isRecord(payload) && payload.error !== undefined
-          ? { error: cloneJson(payload.error) }
+        ...(terminalEventType === 'response.failed' && isNonNullObject(payload) && payload.error !== undefined
+          ? { error: cloneJsonValue(payload.error) }
           : {}),
       },
     },
@@ -278,11 +257,11 @@ export const openAiResponsesStream = {
   },
   normalizeEvent(payload: unknown, context: StreamTransformContext, modelName: string): OpenAiResponsesStreamEvent {
     const normalized = normalizeUpstreamStreamEvent(payload, context, modelName) as OpenAiResponsesStreamEvent;
-    if (isRecord(payload) && typeof payload.type === 'string' && payload.type.startsWith('response.')) {
+    if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type.startsWith('response.')) {
       normalized.responsesEventType = payload.type;
       normalized.responsesPayload = payload;
     }
-    if (isRecord(payload) && isRecord(payload.usage)) {
+    if (isNonNullObject(payload) && isNonNullObject(payload.usage)) {
       normalized.usagePayload = payload.usage;
     }
     return normalized;
@@ -290,16 +269,4 @@ export const openAiResponsesStream = {
   pullSseEvents(buffer: string) {
     return pullSseEventsWithDone(buffer);
   },
-};
-
-export type ResponsesStreamState = OpenAiResponsesAggregateState;
-
-export function createResponsesStreamState(modelName: string): ResponsesStreamState {
-  return createOpenAiResponsesAggregateState(modelName);
-}
-
-export {
-  completeResponsesStream,
-  failResponsesStream,
-  serializeConvertedResponsesEvents,
 };

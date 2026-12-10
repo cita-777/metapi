@@ -1,8 +1,5 @@
+import { isRecord } from '../../../shared/values.js';
 import { TextDecoder, TextEncoder } from 'node:util';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 export function wrapGeminiCliRequest(input: {
   modelName: string;

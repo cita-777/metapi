@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { VChart } from '@visactor/react-vchart';
 import { InlineBrandIcon } from './BrandIcon.js';
-import { formatCompactTokenMetric } from '../numberFormat.js';
+import { formatCompactTokenMetric, toFiniteNumber } from '../numberFormat.js';
 import { useThemeLabelColor } from './useThemeLabelColor.js';
 import { tr } from '../i18n.js';
 
@@ -33,20 +33,15 @@ const tabs: Array<{ key: TabKey; label: string; icon: string }> = [
   { key: 'rank', label: '排行榜', icon: '🏆' },
 ];
 
-function toSafeNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
-  return value;
-}
-
 function formatCurrency(value: number): string {
-  const n = toSafeNumber(value);
+  const n = toFiniteNumber(value);
   if (n >= 1000) return `$${n.toFixed(2)}`;
   if (n >= 1) return `$${n.toFixed(3)}`;
   return `$${n.toFixed(6)}`;
 }
 
 function formatPercent(value: number): string {
-  return `${toSafeNumber(value).toFixed(1)}%`;
+  return `${toFiniteNumber(value).toFixed(1)}%`;
 }
 
 function EmptyBlock() {
@@ -64,9 +59,9 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   const labelColor = useThemeLabelColor();
 
   const totals = {
-    spend: toSafeNumber(data?.totals?.spend),
-    calls: toSafeNumber(data?.totals?.calls),
-    tokens: toSafeNumber(data?.totals?.tokens),
+    spend: toFiniteNumber(data?.totals?.spend),
+    calls: toFiniteNumber(data?.totals?.calls),
+    tokens: toFiniteNumber(data?.totals?.tokens),
   };
 
   const spendDistribution = (data?.spendDistribution || []).slice(0, 10);
@@ -81,11 +76,11 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   const hasData = totals.calls > 0
     || spendDistribution.length > 0
-    || spendTrend.some((item) => toSafeNumber(item.spend) > 0);
+    || spendTrend.some((item) => toFiniteNumber(item.spend) > 0);
 
   const spendBarSpec = useMemo(() => ({
     type: 'bar' as const,
-    data: [{ id: 'data', values: spendDistribution.map(d => ({ model: d.model.length > 25 ? d.model.slice(0, 25) + '...' : d.model, value: toSafeNumber(d.spend) })).reverse() }],
+    data: [{ id: 'data', values: spendDistribution.map(d => ({ model: d.model.length > 25 ? d.model.slice(0, 25) + '...' : d.model, value: toFiniteNumber(d.spend) })).reverse() }],
     xField: 'value', yField: 'model', direction: 'horizontal' as const,
     bar: { style: { cornerRadius: [0, 6, 6, 0], fill: { gradient: 'linear' as const, x0: 0, y0: 0, x1: 1, y1: 0, stops: [{ offset: 0, color: '#4f46e5' }, { offset: 1, color: '#818cf8' }] } } },
     label: { visible: true, position: 'right', formatter: '{value}', style: { fontSize: 11, fill: labelColor, stroke: 'transparent' } },
@@ -95,7 +90,7 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   const trendSpec = useMemo(() => ({
     type: 'area' as const,
-    data: [{ id: 'data', values: spendTrend.map(d => ({ day: d.day, spend: toSafeNumber(d.spend) })) }],
+    data: [{ id: 'data', values: spendTrend.map(d => ({ day: d.day, spend: toFiniteNumber(d.spend) })) }],
     xField: 'day', yField: 'spend',
     line: { style: { lineWidth: 2.5, curveType: 'monotone' as const, stroke: '#4f46e5' } },
     area: { style: { fill: { gradient: 'linear' as const, x0: 0, y0: 0, x1: 0, y1: 1, stops: [{ offset: 0, color: 'rgba(79,70,229,0.25)' }, { offset: 1, color: 'rgba(79,70,229,0.02)' }] }, curveType: 'monotone' as const } },
@@ -107,7 +102,7 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   const callsPieSpec = useMemo(() => ({
     type: 'pie' as const,
-    data: [{ id: 'data', values: callsDistribution.map(d => ({ model: d.model, calls: toSafeNumber(d.calls) })) }],
+    data: [{ id: 'data', values: callsDistribution.map(d => ({ model: d.model, calls: toFiniteNumber(d.calls) })) }],
     valueField: 'calls', categoryField: 'model',
     outerRadius: 0.8, innerRadius: 0.55,
     pie: { style: { cornerRadius: 4, padAngle: 0.02 } },
@@ -276,8 +271,8 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
                     <td style={{ textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums', fontSize: 13 }}>
                       {Math.round(item.calls).toLocaleString()}
                     </td>
-                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13 }} title={Math.round(toSafeNumber(item.tokens)).toLocaleString()}>
-                      {formatCompactTokenMetric(toSafeNumber(item.tokens))}
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13 }} title={Math.round(toFiniteNumber(item.tokens)).toLocaleString()}>
+                      {formatCompactTokenMetric(toFiniteNumber(item.tokens))}
                     </td>
                     <td style={{ textAlign: 'center' }}>
                       <span style={{

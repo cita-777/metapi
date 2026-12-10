@@ -1,18 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { collectText, renderWithAct } from '../test-utils/renderer.js';
+import { DEBUG_TABS } from './helpers/modelTesterSession.js';
+import DebugPanel from './model-tester/DebugPanel.js';
 
-describe('ModelTester debug panel extraction', () => {
-  it('delegates the debug sidebar to a dedicated model-tester component', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/web/pages/ModelTester.tsx'), 'utf8').replace(/\r\n/g, '\n');
-
-    expect(source).toContain("import DebugPanel from './model-tester/DebugPanel.js'");
-    expect(source).not.toContain('时间线');
-  });
-
-  it('keeps the debug timestamp prop aligned with the ISO string state used by ModelTester', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/web/pages/model-tester/DebugPanel.tsx'), 'utf8').replace(/\r\n/g, '\n');
-
-    expect(source).toContain('debugTimestamp: string | null;');
-  });
+it.each([null, '2026-03-19T13:42:00.000Z'])('调试面板显示请求时间 %s', (timestamp) => {
+  const root = renderWithAct(<DebugPanel
+    presence={{ shouldRender: true, isVisible: true }} isMobile={false}
+    debugTimestamp={timestamp} activeDebugTab={DEBUG_TABS.RESPONSE} onTabChange={vi.fn()}
+    debugTabContent="响应正文" debugTimeline={[]}
+  />);
+  try {
+    expect(collectText(root.root)).toContain(timestamp ? new Date(timestamp).toLocaleString() : '--');
+  } finally {
+    root.unmount();
+  }
 });

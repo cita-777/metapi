@@ -2,6 +2,8 @@ import { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { resetCodexSessionResponseStore } from './codexSessionResponseStore.js';
+import { config } from '../../config.js';
+import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../logicalRequestLifecycle.js';
 
 describe('codexWebsocketRuntime', () => {
   let upstreamServer: WebSocketServer;
@@ -51,6 +53,26 @@ describe('codexWebsocketRuntime', () => {
 
   afterAll(async () => {
     await new Promise<void>((resolve) => upstreamServer.close(() => resolve()));
+  });
+
+  it('总deadline终止仍未完成的上游WebSocket并清理session队列', async () => {
+    const { createCodexWebsocketRuntime } = await import('./codexWebsocketRuntime.js');
+    const runtime = createCodexWebsocketRuntime();
+    const previousTimeout = config.proxyRequestTimeoutSec;
+    config.proxyRequestTimeoutSec = 0.04;
+    const lifecycle = createLogicalRequestLifecycle();
+    upstreamMessageHandler = (socket) => socket.send(JSON.stringify({ type: 'response.created', response: { id: 'slow' } }));
+    try {
+      await expect(runWithLogicalRequest(lifecycle, () => runtime.sendRequest({
+        sessionId: 'deadline-session', requestUrl: upstreamWsUrl, headers: {}, body: { model: 'gpt-5.4', input: [] },
+      }))).rejects.toMatchObject({ cause: 'timeout' });
+      expect(lifecycle.cause).toBe('timeout');
+      await runtime.closeSession('deadline-session');
+    } finally {
+      lifecycle.release();
+      config.proxyRequestTimeoutSec = previousTimeout;
+      await runtime.closeAllSessions();
+    }
   });
 
   it('reuses the same upstream websocket connection across turns for one execution session', async () => {

@@ -1,8 +1,8 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const { fetchMock, withSiteProxyRequestInitMock } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
+const { withSiteProxyRequestInitMock } = vi.hoisted(() => ({
   withSiteProxyRequestInitMock: vi.fn(),
 }));
 
@@ -11,10 +11,6 @@ const ANYROUTER_CHALLENGE_HTML = readFileSync(
   'utf8',
 );
 const ANYROUTER_CHALLENGE_ACW = '699dbedad126579b6bc0ebb91eaae8d7af3548b5';
-
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
-}));
 
 vi.mock('./siteProxy.js', () => ({
   withSiteProxyRequestInit: (...args: unknown[]) => withSiteProxyRequestInitMock(...args),

@@ -1,0 +1,20 @@
+/*
+ * 布局与紧凑密度基础令牌（色彩完全由 corbel.css 的 4 套 Corbel 色板驱动）
+ */
+
+:root {
+  --radius: 0.75rem;
+
+  /* 圆角与密度令牌 */
+  --glass-radius-surface: 1.375rem;
+  --glass-radius-control: 0.75rem;
+  --glass-radius-button: 9999px;
+  --glass-radius-badge: 9999px;
+  --glass-ring-width: 2px;
+  --glass-duration: 180ms;
+  --glass-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --glass-press-scale: 0.98;
+  --glass-hit-min: 36px;
+  --glass-density: 0.92;
+  --glass-clarity: 1;
+}

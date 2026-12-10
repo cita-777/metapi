@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { FilterChip, FilterRow } from './RouteFilterControls.js';
+import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
+import { normalizeTokenRouteMode } from '../../../shared/tokenRouteContract.js';
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { BrandGlyph, InlineBrandIcon, hashColor, type BrandInfo } from '../../components/BrandIcon.js';
 import CenteredModal from '../../components/CenteredModal.js';
 import ModernSelect from '../../components/ModernSelect.js';
@@ -7,13 +10,12 @@ import type { RouteIconOption, RouteMode, RouteSummaryRow } from './types.js';
 import {
   ROUTE_ICON_NONE_VALUE,
   getModelPatternError,
-  isExactModelPattern,
   isRouteIconNoneValue,
   matchesModelPattern,
   normalizeRouteDisplayIconValue,
-  normalizeRouteMode,
   resolveEndpointTypeIconModel,
   resolveRouteBrand,
+  resolveRouteTitle,
   siteAvatarLetters,
 } from './utils.js';
 
@@ -41,11 +43,6 @@ type ManualRoutePanelProps = {
   onCancel: () => void;
 };
 
-function renderRouteOptionLabel(route: RouteSummaryRow): string {
-  const displayName = (route.displayName || '').trim();
-  return displayName || route.modelPattern;
-}
-
 function toggleSourceRouteId(sourceRouteIds: number[], routeId: number): number[] {
   if (sourceRouteIds.includes(routeId)) {
     return sourceRouteIds.filter((id) => id !== routeId);
@@ -72,41 +69,6 @@ function SearchField({
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
       />
-    </div>
-  );
-}
-
-function FilterChip({
-  active,
-  label,
-  count,
-  icon,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  count?: number;
-  icon?: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`filter-chip ${active ? 'active' : ''}`}
-      onClick={onClick}
-    >
-      {icon ? <span className="filter-chip-icon">{icon}</span> : null}
-      <span className="filter-chip-label">{label}</span>
-      {count !== undefined ? <span className="filter-chip-count">{count}</span> : null}
-    </button>
-  );
-}
-
-function FilterRow({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="route-filter-row">
-      <span className="route-filter-row-label">{label}</span>
-      <div className="route-filter-row-chips">{children}</div>
     </div>
   );
 }
@@ -143,7 +105,7 @@ export default function ManualRoutePanel({
     }
   }, [show]);
 
-  const routeMode = normalizeRouteMode(form.routeMode);
+  const routeMode = normalizeTokenRouteMode(form.routeMode);
   const editingLegacyPatternGroup = editingRouteId !== null && routeMode === 'pattern';
 
   const modelPatternError = useMemo(
@@ -208,8 +170,8 @@ export default function ManualRoutePanel({
 
     for (const route of exactSourceRouteOptions) {
       const seenSites = new Set<string>();
-      for (const siteName of route.siteNames || []) {
-        const normalizedSite = String(siteName || '').trim();
+      for (const siteName of route.siteNames) {
+        const normalizedSite = siteName.trim();
         if (!normalizedSite || seenSites.has(normalizedSite)) continue;
         seenSites.add(normalizedSite);
         grouped.set(normalizedSite, (grouped.get(normalizedSite) || 0) + 1);
@@ -230,7 +192,7 @@ export default function ManualRoutePanel({
     for (const route of exactSourceRouteOptions) {
       const endpointTypes = sourceEndpointTypesByRouteId[route.id] || [];
       for (const endpointType of endpointTypes) {
-        const normalizedType = String(endpointType || '').trim();
+        const normalizedType = endpointType.trim();
         if (!normalizedType) continue;
         grouped.set(normalizedType, (grouped.get(normalizedType) || 0) + 1);
       }
@@ -256,7 +218,7 @@ export default function ManualRoutePanel({
     }
 
     if (activeSourceSite) {
-      list = list.filter((route) => (route.siteNames || []).includes(activeSourceSite));
+      list = list.filter((route) => route.siteNames.includes(activeSourceSite));
     }
 
     if (activeSourceEndpointType) {
@@ -266,10 +228,10 @@ export default function ManualRoutePanel({
     const normalizedSearch = sourceSearch.trim().toLowerCase();
     if (normalizedSearch) {
       list = list.filter((route) => {
-        const label = renderRouteOptionLabel(route).toLowerCase();
+        const label = resolveRouteTitle(route).toLowerCase();
         const modelPattern = route.modelPattern.toLowerCase();
         const brandName = (sourceRouteBrandById.get(route.id)?.name || '').toLowerCase();
-        const siteText = (route.siteNames || []).join(' ').toLowerCase();
+        const siteText = route.siteNames.join(' ').toLowerCase();
         const endpointTypes = (sourceEndpointTypesByRouteId[route.id] || []).join(' ').toLowerCase();
         return (
           label.includes(normalizedSearch)
@@ -283,7 +245,7 @@ export default function ManualRoutePanel({
 
     return list.sort((a, b) => {
       if (a.channelCount === b.channelCount) {
-        return renderRouteOptionLabel(a).localeCompare(renderRouteOptionLabel(b), undefined, { sensitivity: 'base' });
+        return resolveRouteTitle(a).localeCompare(resolveRouteTitle(b), undefined, { sensitivity: 'base' });
       }
       return b.channelCount - a.channelCount;
     });
@@ -544,7 +506,7 @@ export default function ManualRoutePanel({
                             sourceRouteIds: toggleSourceRouteId(current.sourceRouteIds, route.id),
                           }))}
                         >
-                          {renderRouteOptionLabel(route)} ×
+                          {resolveRouteTitle(route)} ×
                         </button>
                       ))}
                       {selectedSourceRoutes.length > 8 && (
@@ -678,7 +640,7 @@ export default function ManualRoutePanel({
               </label>
 
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: -4 }}>
-                {isExactModelPattern(form.modelPattern)
+                {isExactTokenRouteModelPattern(form.modelPattern)
                   ? tr('当前为精确模型匹配。')
                   : tr('正则请使用 re: 前缀；例如 re:^claude-(opus|sonnet)-4-6$')}
               </div>
@@ -880,10 +842,10 @@ export default function ManualRoutePanel({
               >
                 {filteredSourceRoutes.map((route) => {
                   const selected = sourcePickerSelectionSet.has(route.id);
-                  const label = renderRouteOptionLabel(route);
+                  const label = resolveRouteTitle(route);
                   const brand = sourceRouteBrandById.get(route.id) || null;
                   const endpointTypes = (sourceEndpointTypesByRouteId[route.id] || []).slice(0, 3);
-                  const siteNames = Array.from(new Set((route.siteNames || []).filter((siteName) => String(siteName || '').trim())));
+                  const siteNames = Array.from(new Set(route.siteNames.filter((siteName) => siteName.trim())));
 
                   return (
                     <button

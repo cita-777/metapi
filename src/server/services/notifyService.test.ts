@@ -1,20 +1,16 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sendMailMock = vi.fn();
 const createTransportMock = vi.fn(() => ({
   sendMail: (...args: unknown[]) => sendMailMock(...args),
 }));
-const fetchMock = vi.fn();
 
 vi.mock('nodemailer', () => ({
   default: {
     createTransport: (...args: unknown[]) => (createTransportMock as any)(...args),
   },
   createTransport: (...args: unknown[]) => (createTransportMock as any)(...args),
-}));
-
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
 }));
 
 const withExplicitProxyRequestInitMock = vi.fn(

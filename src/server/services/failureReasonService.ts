@@ -35,7 +35,7 @@ function includesAny(text: string, keywords: string[]): boolean {
 export function classifyFailureReason(
   input: { message?: string | null; status?: string | null; httpStatus?: number | null },
 ): FailureReason {
-  const rawMessage = String(input.message || '').trim();
+  const rawMessage = input.message?.trim() ?? '';
   const text = rawMessage.toLowerCase();
   const status = (input.status || '').toLowerCase();
   const httpStatus = typeof input.httpStatus === 'number' ? input.httpStatus : 0;

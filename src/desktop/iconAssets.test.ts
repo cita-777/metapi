@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 describe('desktop icon assets', () => {
   it('keeps runtime icon paths aligned to the generated desktop icon', async () => {
     const {
-      DESKTOP_BUILD_ICON_RELATIVE_PATH,
       DESKTOP_RUNTIME_ICON_RELATIVE_PATH,
       DESKTOP_TRAY_TEMPLATE_ICON_RELATIVE_PATH,
       getDesktopRuntimeIconPath,
@@ -14,7 +13,6 @@ describe('desktop icon assets', () => {
     } = await import('./iconAssets.js');
 
     expect(DESKTOP_RUNTIME_ICON_RELATIVE_PATH).toBe(join('dist', 'web', 'desktop-icon.png'));
-    expect(DESKTOP_BUILD_ICON_RELATIVE_PATH).toBe(join('build', 'desktop-icon.png'));
     expect(DESKTOP_TRAY_TEMPLATE_ICON_RELATIVE_PATH).toBe(join('dist', 'web', 'desktop-tray-template.png'));
     expect(getDesktopRuntimeIconPath('/app')).toBe(join('/app', 'dist', 'web', 'desktop-icon.png'));
     expect(getDesktopTrayIconPath('/app', 'darwin')).toBe(join('/app', 'dist', 'web', 'desktop-tray-template.png'));

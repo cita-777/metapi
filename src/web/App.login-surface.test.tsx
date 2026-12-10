@@ -1,26 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { create, type ReactTestInstance } from 'react-test-renderer';
+import { collectText, renderWithAct } from './test-utils/renderer.js';
 import { Login } from './App.js';
-import { SITE_DOCS_URL, SITE_GITHUB_URL } from './docsLink.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 describe('Login surface', () => {
-  it('uses the site root as the documentation URL', () => {
-    expect(SITE_DOCS_URL).toBe('https://metapi.cita777.me');
-  });
-
-  it('uses the author github profile for the login github shortcut', () => {
-    expect(SITE_GITHUB_URL).toBe('https://github.com/cita-777');
-  });
-
   it('renders a poster-style hero with a floating admin login panel', () => {
-    const root = create(
+    const root = renderWithAct(
       <Login onLogin={vi.fn()} t={(text) => text} />,
     );
 
@@ -44,7 +28,6 @@ describe('Login surface', () => {
 
       expect(pageText).toContain('Metapi');
       expect(pageText).toContain('中转站的中转站');
-      expect(pageText).not.toContain('一个 API Key，一个入口');
       expect(pageText).toContain('兼容 New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API');
       expect(pageText).toContain('统一代理网关');
       expect(pageText).toContain('智能路由引擎');
@@ -56,7 +39,7 @@ describe('Login surface', () => {
 
       const docsLink = root.root.find((node) => (
         node.type === 'a'
-        && node.props.href === SITE_DOCS_URL
+        && node.props.href === 'https://metapi.cita777.me'
       ));
       const tokenInput = root.root.find((node) => (
         node.type === 'input'
@@ -64,7 +47,7 @@ describe('Login surface', () => {
       ));
       const githubLink = root.root.find((node) => (
         node.type === 'a'
-        && node.props.href === SITE_GITHUB_URL
+        && node.props.href === 'https://github.com/cita-777'
       ));
 
       expect(docsLink.props.target).toBe('_blank');

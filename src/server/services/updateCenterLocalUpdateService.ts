@@ -1,3 +1,5 @@
+import { asNullableString, asRecordOrEmpty } from '../shared/values.js';
+import { summarizeError } from '../shared/errors.js';
 import { acquireRuntimeUpdateLockAsync } from '../../../scripts/runtime/runtime-state-async.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { access, copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
@@ -42,7 +44,6 @@ export const UPDATE_CENTER_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 export const UPDATE_CENTER_MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
 export const UPDATE_CENTER_MAX_ARCHIVE_ENTRIES = 100_000;
 export const UPDATE_CENTER_MAX_REDIRECTS = 5;
-export const UPDATE_CENTER_HEALTH_TIMEOUT_MS = 60_000;
 export const UPDATE_CENTER_REQUIRED_NODE_MAJOR = 25;
 export const UPDATE_CENTER_RELEASE_HOSTS = Object.freeze([
   'github.com',
@@ -177,25 +178,13 @@ export class UpdateCenterUpdateInProgressError extends UpdateCenterLocalUpdateEr
   }
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
-}
-
-function nonEmptyString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.trim();
-  return normalized || null;
-}
-
 function normalizeSha256(value: unknown): string | null {
-  const normalized = nonEmptyString(value)?.toLowerCase() || '';
+  const normalized = asNullableString(value)?.toLowerCase() || '';
   return /^[a-f0-9]{64}$/.test(normalized) ? normalized : null;
 }
 
 function normalizeTaskId(value: unknown): string {
-  const normalized = nonEmptyString(value) || randomUUID();
+  const normalized = asNullableString(value) || randomUUID();
   if (!isUpdateTaskId(normalized)) {
     throw new UpdateCenterLocalUpdateError('INVALID_TASK_ID', 'invalid update task id');
   }
@@ -203,13 +192,8 @@ function normalizeTaskId(value: unknown): string {
 }
 
 function nodeMajor(value = process.versions.node): number {
-  const parsed = Number.parseInt(String(value).split('.')[0] || '', 10);
+  const parsed = Number.parseInt(value.split('.')[0], 10);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function formatError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error || 'update failed');
 }
 
 function isRedirect(status: number): boolean {
@@ -308,13 +292,6 @@ function pointerVersion(root: string, pointer: 'current' | 'previous'): string |
   return parseReleaseVersion(relativeTarget)?.normalized || null;
 }
 
-export function getUpdateCenterPointerVersion(runtimeDir: string, pointer: 'current' | 'previous' = 'current'): string | null {
-  return pointerVersion(resolveUpdateCenterRuntimeDir(runtimeDir), pointer);
-}
-
-export const getCurrentLocalUpdateCenterVersion = (runtimeDir?: string): string | null =>
-  pointerVersion(resolveUpdateCenterRuntimeDir(runtimeDir), 'current');
-
 export async function getUpdateCenterRuntimeCapability(input?: {
   runtimeDir?: string;
   platform?: NodeJS.Platform;
@@ -351,8 +328,6 @@ export async function getUpdateCenterRuntimeCapability(input?: {
     })(),
   };
 }
-
-export const inspectUpdateCenterRuntime = getUpdateCenterRuntimeCapability;
 
 async function assertRuntimeReady(input: {
   runtimeDir: string;
@@ -435,7 +410,7 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
           validateTarEntry(entry);
         } catch (error) {
           if (error instanceof UpdateCenterLocalUpdateError) preflightError ||= error;
-          else preflightError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', formatError(error), error);
+          else preflightError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, 'update failed'), error);
           return;
         }
         if (entry.type === 'File') extractedBytes += entry.size;
@@ -467,7 +442,7 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
           validateTarEntry({ path: entryPath, type: entryType, size: entrySize });
         } catch (error) {
           if (error instanceof UpdateCenterLocalUpdateError) extractionFilterError ||= error;
-          else extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', formatError(error), error);
+          else extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, 'update failed'), error);
           return false;
         }
         const resolvedEntry = resolve(destination, entryPath);
@@ -482,15 +457,15 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
   } catch (error) {
     await rm(destination, { recursive: true, force: true }).catch(() => undefined);
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', `unable to unpack release archive: ${formatError(error)}`, error);
+    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', `unable to unpack release archive: ${summarizeError(error, 'update failed')}`, error);
   }
 }
 
 function normalizeManifest(input: unknown): UpdateCenterReleaseManifest | null {
-  const record = asRecord(input);
-  const version = nonEmptyString(record.version);
-  const entrypoint = nonEmptyString(record.entrypoint);
-  const migrationEntrypoint = nonEmptyString(record.migrationEntrypoint);
+  const record = asRecordOrEmpty(input);
+  const version = asNullableString(record.version);
+  const entrypoint = asNullableString(record.entrypoint);
+  const migrationEntrypoint = asNullableString(record.migrationEntrypoint);
   const arch = record.arch === 'amd64' || record.arch === 'arm64' ? record.arch : null;
   const channel = record.channel === 'stable' || record.channel === 'development' ? record.channel : null;
   const platform = record.platform === 'linux' ? 'linux' : null;
@@ -500,7 +475,7 @@ function normalizeManifest(input: unknown): UpdateCenterReleaseManifest | null {
   const schemaVersion = typeof record.schemaVersion === 'number' && Number.isSafeInteger(record.schemaVersion)
     ? record.schemaVersion
     : null;
-  const artifactShaInput = nonEmptyString(record.artifactSha256);
+  const artifactShaInput = asNullableString(record.artifactSha256);
   const parsedVersion = version ? parseReleaseVersion(version) : null;
   if (!parsedVersion || !entrypoint || !migrationEntrypoint || !arch || !channel || !platform || parsedNodeMajor === null || parsedNodeMajor <= 0 || schemaVersion !== 1) return null;
   if (parsedVersion.channel !== channel) return null;
@@ -522,9 +497,9 @@ function normalizeManifest(input: unknown): UpdateCenterReleaseManifest | null {
     nodeMajor: parsedNodeMajor,
     entrypoint,
     migrationEntrypoint,
-    artifactName: nonEmptyString(record.artifactName),
+    artifactName: asNullableString(record.artifactName),
     artifactSha256: normalizeSha256(rawArtifactSha256),
-    gitSha: nonEmptyString(record.gitSha),
+    gitSha: asNullableString(record.gitSha),
   };
 }
 
@@ -785,7 +760,7 @@ export async function downloadUpdateCenterAsset(input: {
       throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', 'release download was aborted', error);
     }
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', formatError(error), error);
+    throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', summarizeError(error, 'update failed'), error);
   }
 }
 
@@ -799,7 +774,7 @@ function parseChecksums(text: string, assetName: string): string | null {
 }
 
 async function resolveInstallTarget(input: UpdateCenterInstallInput, architecture: 'amd64' | 'arm64') {
-  const requestedVersion = nonEmptyString(input.targetVersion || input.version);
+  const requestedVersion = asNullableString(input.targetVersion || input.version);
   let candidate = input.candidate || null;
   if (!candidate && input.archivePath && requestedVersion) {
     const parsed = parseReleaseVersion(requestedVersion);
@@ -851,10 +826,10 @@ async function resolveInstallTarget(input: UpdateCenterInstallInput, architectur
   if (!input.archivePath && !asset) {
     throw new UpdateCenterLocalUpdateError('ASSET_NOT_FOUND', `server asset ${buildServerReleaseAssetName(parsed.normalized, architecture)} is missing`);
   }
-  if (!input.archivePath && !nonEmptyString(asset?.downloadUrl)) {
+  if (!input.archivePath && !asNullableString(asset?.downloadUrl)) {
     throw new UpdateCenterLocalUpdateError('ASSET_INVALID', 'release asset does not provide a download URL');
   }
-  if (input.checksumAsset && !nonEmptyString(input.checksumAsset.downloadUrl)) {
+  if (input.checksumAsset && !asNullableString(input.checksumAsset.downloadUrl)) {
     throw new UpdateCenterLocalUpdateError('CHECKSUM_ASSET_INVALID', 'checksum asset does not provide a download URL');
   }
   return { candidate, version: parsed.normalized, asset, checksumAsset: input.checksumAsset || findChecksumsAsset(candidate) };
@@ -1061,8 +1036,6 @@ export async function listInstalledUpdateCenterVersions(runtimeDir?: string): Pr
   return result;
 }
 
-export const listLocalUpdateCenterVersions = listInstalledUpdateCenterVersions;
-
 export async function installUpdateCenterRelease(input: UpdateCenterInstallInput): Promise<UpdateCenterInstallResult> {
   const runtimeDir = resolveUpdateCenterRuntimeDir(input.runtimeDir);
   const taskId = normalizeTaskId(input.taskId);
@@ -1225,12 +1198,12 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       }
       await refreshState(ready.root, {
         updateState: 'failed', taskId: recovered ? null : taskId,
-        restartPending: !recovered, lastError: formatError(error),
-      }).catch(() => undefined);
+        restartPending: !recovered, lastError: summarizeError(error, 'update failed'),
+      }).catch((stateError) => console.warn('[UpdateCenter] 保存安装失败状态时出错', stateError));
     }
 
     if (error instanceof UpdateCenterLocalUpdateError || error instanceof UpdateCenterUpdateInProgressError) throw error;
-    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', formatError(error), error);
+    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, 'update failed'), error);
   } finally {
     if (stagingOwned) await rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
     await releaseLock(releaseLockRelease);
@@ -1238,10 +1211,8 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
 }
 
 async function releaseLock(release: (() => Promise<void>) | null): Promise<void> {
-  if (release) await release().catch(() => undefined);
+  if (release) await release().catch((error) => console.warn('[UpdateCenter] 释放更新锁失败', error));
 }
-
-export const installUpdate = installUpdateCenterRelease;
 
 export async function rollbackUpdateCenter(input: UpdateCenterRollbackInput = {}): Promise<UpdateCenterRollbackResult> {
   return switchInstalledRelease(input, false);
@@ -1260,7 +1231,7 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
     return await withUpdateCenterLock(ready.root, taskId, async () => {
       await assertNoPendingUpdate(ready.root);
       const installed = await listInstalledUpdateCenterVersions(ready.root);
-      const requestedTargetVersion = nonEmptyString(input.targetVersion) || pointerVersion(ready.root, 'previous');
+      const requestedTargetVersion = asNullableString(input.targetVersion) || pointerVersion(ready.root, 'previous');
       if (!requestedTargetVersion) throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', 'no previous release is installed');
       const parsedTargetVersion = parseReleaseVersion(requestedTargetVersion);
       if (!parsedTargetVersion) throw new UpdateCenterLocalUpdateError('INVALID_VERSION', 'rollback target must be a release SemVer');
@@ -1326,8 +1297,8 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
             if (recovered) await clearUpdateCenterPendingState(ready.root);
             await refreshState(ready.root, {
               updateState: 'failed', taskId: recovered ? null : taskId,
-              restartPending: !recovered, lastError: formatError(error),
-            }).catch(() => undefined);
+              restartPending: !recovered, lastError: summarizeError(error, 'update failed'),
+            }).catch((stateError) => console.warn('[UpdateCenter] 保存版本切换失败状态时出错', stateError));
           }
         }
         throw error;
@@ -1335,25 +1306,8 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
     });
   } catch (error) {
     if (error instanceof UpdateCenterLocalUpdateError || error instanceof UpdateCenterUpdateInProgressError) throw error;
-    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', formatError(error), error);
+    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, 'update failed'), error);
   }
-}
-
-export const rollbackUpdate = rollbackUpdateCenter;
-
-export async function markUpdateCenterHealthy(runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
-  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  return withUpdateCenterLock(root, 'mark-healthy', async () => {
-    const pending = await loadUpdateCenterPendingState(root);
-    await refreshState(root, {
-      updateState: 'healthy', taskId: pending?.taskId || null,
-      currentVersion: pointerVersion(root, 'current'), previousVersion: pointerVersion(root, 'previous'),
-      restartPending: false, lastError: null,
-    });
-    await clearUpdateCenterPendingState(root);
-    await pruneVersionsUnderLock(root, 2).catch(() => undefined);
-    return loadUpdateCenterRuntimeState(root);
-  });
 }
 
 export async function markUpdateCenterFailed(error: unknown, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
@@ -1361,21 +1315,7 @@ export async function markUpdateCenterFailed(error: unknown, runtimeDir?: string
   return await refreshState(root, {
     updateState: 'failed',
     restartPending: false,
-    lastError: formatError(error),
-  });
-}
-
-export async function markUpdateCenterRolledBack(error: unknown = null, runtimeDir?: string): Promise<UpdateCenterRuntimeState> {
-  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  return withUpdateCenterLock(root, 'mark-rolled-back', async () => {
-    const pending = await loadUpdateCenterPendingState(root);
-    const state = await refreshState(root, {
-      updateState: 'rolled_back', taskId: pending?.taskId || null,
-      currentVersion: pointerVersion(root, 'current'), previousVersion: pointerVersion(root, 'previous'),
-      restartPending: false, lastError: error ? formatError(error) : null,
-    });
-    await clearUpdateCenterPendingState(root);
-    return state;
+    lastError: summarizeError(error, 'update failed'),
   });
 }
 
@@ -1429,31 +1369,9 @@ export async function rollbackPendingUpdateCenter(
       currentVersion: pointerVersion(root, 'current'),
       previousVersion: pointerVersion(root, 'previous'),
       restartPending: false,
-      lastError: error ? formatError(error) : null,
+      lastError: error ? summarizeError(error, 'update failed') : null,
     });
   });
-}
-
-export const rollbackPendingUpdate = rollbackPendingUpdateCenter;
-
-export async function pruneUpdateCenterVersions(runtimeDir?: string, keepCount = 2): Promise<string[]> {
-  const root = resolveUpdateCenterRuntimeDir(runtimeDir);
-  return withUpdateCenterLock(root, 'prune', () => pruneVersionsUnderLock(root, keepCount));
-}
-
-async function pruneVersionsUnderLock(root: string, keepCount: number): Promise<string[]> {
-  if (await loadUpdateCenterPendingState(root)) return [];
-  const keep = Math.max(2, Math.trunc(keepCount));
-  const installed = await listInstalledUpdateCenterVersions(root);
-  const protectedPaths = new Set(installed.filter((entry) => entry.current || entry.previous).map((entry) => resolve(entry.path)));
-  const removed: string[] = [];
-  for (const entry of installed.slice(keep)) {
-    if (protectedPaths.has(resolve(entry.path))) continue;
-    await rm(entry.path, { recursive: true, force: true });
-    removed.push(entry.version);
-  }
-  if (removed.length) await refreshState(root, {}).catch(() => undefined);
-  return removed;
 }
 
 export async function getUpdateCenterLocalStatus(runtimeDir?: string): Promise<{
@@ -1474,5 +1392,3 @@ export async function getUpdateCenterLocalStatus(runtimeDir?: string): Promise<{
   }));
   return { capability, state, pending, installedVersions };
 }
-
-export const getLocalUpdateCenterStatus = getUpdateCenterLocalStatus;

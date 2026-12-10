@@ -12,7 +12,7 @@ export type PiPresentation = {
 
 export function PiMascot({ state = "idle" }: { state?: PiState }) {
   const host = useRef<HTMLDivElement>(null);
-  const avatar = useRef<MountedPi>();
+  const avatar = useRef<MountedPi | null>(null);
   const latestState = useRef(state);
   latestState.current = state;
   const [ready, setReady] = useState(false);
@@ -30,7 +30,7 @@ export function PiMascot({ state = "idle" }: { state?: PiState }) {
     return () => {
       disposed = true;
       avatar.current?.destroy();
-      avatar.current = undefined;
+      avatar.current = null;
     };
   }, []);
   useEffect(() => {

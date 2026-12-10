@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText } from '../test-utils/renderer.js';
 import ModelAnalysisPanel from './ModelAnalysisPanel.js';
 
 vi.mock('@visactor/react-vchart', () => ({
@@ -9,13 +10,6 @@ vi.mock('@visactor/react-vchart', () => ({
 vi.mock('./BrandIcon.js', () => ({
   InlineBrandIcon: () => <span>brand-icon</span>,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 describe('ModelAnalysisPanel token summaries', () => {
   const originalDocument = globalThis.document;

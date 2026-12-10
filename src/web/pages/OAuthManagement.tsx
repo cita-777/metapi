@@ -1,3 +1,6 @@
+import { getRouteUnitStrategyLabel } from './token-routes/routingStrategy.js';
+import { toggleSelectAllVisible } from './helpers/rowSelection.js';
+import { asTrimmedString, isRecord } from '../valueHelpers.js';
 import {
   useCallback,
   useEffect,
@@ -142,10 +145,6 @@ function openOAuthPopup(provider: string, authorizationUrl: string) {
   }
 }
 
-function asTrimmedString(value: string | null | undefined): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function normalizeOauthMessage(value: string | null | undefined): string {
   const text = asTrimmedString(value);
   if (!text) return '';
@@ -202,9 +201,7 @@ function decodeJwtPayload(token?: string): Record<string, unknown> | null {
       ? window.atob(padded)
       : '';
     const parsed = JSON.parse(decoded) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : null;
+    return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -261,7 +258,7 @@ function parseOauthImportPreview(source: OAuthImportSource): OAuthImportPreview 
     };
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     return {
       sourceName: source.sourceName,
       valid: false,
@@ -269,8 +266,8 @@ function parseOauthImportPreview(source: OAuthImportSource): OAuthImportPreview 
     };
   }
 
-  const payload = parsed as Record<string, unknown>;
-  const type = asTrimmedString(typeof payload.type === 'string' ? payload.type : '');
+  const payload = parsed;
+  const type = asTrimmedString(payload.type);
   if (
     type === 'sub2api-data'
     || type === 'sub2api-bundle'
@@ -295,7 +292,7 @@ function parseOauthImportPreview(source: OAuthImportSource): OAuthImportPreview 
     };
   }
 
-  if (!asTrimmedString(typeof payload.access_token === 'string' ? payload.access_token : '')) {
+  if (!asTrimmedString(payload.access_token)) {
     return {
       sourceName: source.sourceName,
       valid: false,
@@ -306,18 +303,16 @@ function parseOauthImportPreview(source: OAuthImportSource): OAuthImportPreview 
   try {
     const claims = decodeJwtPayload(typeof payload.id_token === 'string' ? payload.id_token : undefined);
     const authClaims = claims?.['https://api.openai.com/auth'];
-    const authRecord = authClaims && typeof authClaims === 'object' && !Array.isArray(authClaims)
-      ? authClaims as Record<string, unknown>
-      : null;
+    const authRecord = isRecord(authClaims) ? authClaims : null;
     return {
       sourceName: source.sourceName,
       valid: true,
       providerLabel,
-      email: asTrimmedString(typeof payload.email === 'string' ? payload.email : '')
-        || asTrimmedString(typeof claims?.email === 'string' ? claims.email : ''),
-      accountKey: asTrimmedString(typeof payload.account_key === 'string' ? payload.account_key : '')
-        || asTrimmedString(typeof payload.account_id === 'string' ? payload.account_id : '')
-        || asTrimmedString(typeof authRecord?.chatgpt_account_id === 'string' ? authRecord.chatgpt_account_id : ''),
+      email: asTrimmedString(payload.email)
+        || asTrimmedString(claims?.email),
+      accountKey: asTrimmedString(payload.account_key)
+        || asTrimmedString(payload.account_id)
+        || asTrimmedString(authRecord?.chatgpt_account_id),
       expiresLabel: resolveImportPreviewExpiryLabel(payload.expired),
       disabled: payload.disabled === true,
       parsedData: payload,
@@ -408,13 +403,13 @@ function redactProxyUrl(value: string | null | undefined): string {
 }
 
 function compactAccountKey(value?: string | null): string {
-  const text = asTrimmedString(value || '');
+  const text = asTrimmedString(value);
   if (!text || text.length <= 24) return text;
   return `${text.slice(0, 8)}...${text.slice(-6)}`;
 }
 
 function formatResetLabel(value?: string | null): string {
-  const text = asTrimmedString(value || '');
+  const text = asTrimmedString(value);
   if (!text) return '';
   const date = new Date(text);
   if (Number.isNaN(date.getTime())) return text;
@@ -455,7 +450,7 @@ function resolveQuotaWindowSummary(window?: OAuthQuotaWindowInfo | null): string
 
 function resolveProxyProjectSummary(connection: OAuthConnectionInfo): string {
   const parts = [
-    asTrimmedString(connection.planType || ''),
+    asTrimmedString(connection.planType),
     connection.projectId ? `Project ${connection.projectId}` : '',
   ].filter(Boolean);
   return parts.join(' · ') || '--';
@@ -469,10 +464,6 @@ function resolveProxyDisplayText(connection: OAuthConnectionInfo): string {
 
 function hasOauthProxySelection(connection: OAuthConnectionInfo): boolean {
   return !!connection.useSystemProxy || !!asTrimmedString(connection.proxyUrl);
-}
-
-function resolveRouteUnitStrategyLabel(strategy?: OAuthRouteUnitStrategy | null): string {
-  return strategy === 'stick_until_unavailable' ? '单个用到不可用再切' : '轮询';
 }
 
 function resolveConnectionRouteParticipation(
@@ -509,7 +500,7 @@ function resolveRouteParticipationSummary(connection: OAuthConnectionInfo): stri
   if (participation.kind !== 'route_unit') {
     return '单体';
   }
-  return `路由池：${participation.name} · ${participation.memberCount} 个成员 · ${resolveRouteUnitStrategyLabel(participation.strategy)}`;
+  return `路由池：${participation.name} · ${participation.memberCount} 个成员 · ${getRouteUnitStrategyLabel(participation.strategy)}`;
 }
 
 function renderCodeBlock(value: string) {
@@ -763,7 +754,7 @@ export default function OAuthManagement() {
       limit: CONNECTION_PAGE_LIMIT,
       offset: 0,
     });
-    const nextItems = Array.isArray(response?.items) ? response.items : [];
+    const nextItems = response.items;
     setConnections(nextItems);
     setSelectedConnectionIds((current) => current.filter((id) => nextItems.some((item) => item.accountId === id)));
     return nextItems;
@@ -775,8 +766,8 @@ export default function OAuthManagement() {
         api.getOAuthProviders(),
         loadConnections(),
       ]);
-      const nextProviders = Array.isArray(providersResponse?.providers) ? providersResponse.providers : [];
-      setRuntimeSystemProxyConfigured(providersResponse?.defaults?.systemProxyConfigured === true);
+      const nextProviders = providersResponse.providers;
+      setRuntimeSystemProxyConfigured(providersResponse.defaults?.systemProxyConfigured === true);
       setProviders(nextProviders);
       setSelectedProviderKey((current) => current || nextProviders[0]?.provider || '');
     } catch (error: any) {
@@ -881,7 +872,7 @@ export default function OAuthManagement() {
 
     const timer = setTimeout(() => {
       setManualCallbackVisible(true);
-    }, Math.max(0, activeSession.instructions.manualCallbackDelayMs || 0));
+    }, activeSession.instructions.manualCallbackDelayMs);
 
     return () => clearTimeout(timer);
   }, [activeSession]);
@@ -971,7 +962,6 @@ export default function OAuthManagement() {
   const canMergeSelectedIntoRouteUnit = useMemo(() => {
     if (selectedConnections.length < 2) return false;
     const first = selectedConnections[0];
-    if (!first) return false;
     const firstSiteId = first.siteId;
     const firstProvider = first.provider;
     return selectedConnections.every((connection) => (
@@ -1474,7 +1464,7 @@ export default function OAuthManagement() {
       });
       const routeUnitDefaults: SessionRouteUnitFeedback = {
         action: 'created' as const,
-        name: asTrimmedString(name) || name,
+        name,
         memberCount: selectedConnections.length,
         strategy: routeUnitModal.strategy,
       };
@@ -1552,15 +1542,9 @@ export default function OAuthManagement() {
     }));
   };
 
-  const toggleSelectAllVisible = (checked: boolean) => {
-    if (!checked) {
-      setSelectedConnectionIds((current) => current.filter((id) => !filteredConnections.some((connection) => connection.accountId === id)));
-      return;
-    }
-    setSelectedConnectionIds((current) => Array.from(new Set([
-      ...current,
-      ...filteredConnections.map((connection) => connection.accountId),
-    ])));
+  const selectVisibleConnections = (checked: boolean) => {
+    const visibleIds = filteredConnections.map((connection) => connection.accountId);
+    setSelectedConnectionIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
   const filterBar = (
@@ -1584,7 +1568,7 @@ export default function OAuthManagement() {
               <ModernSelect
                 size="sm"
                 value={providerFilter}
-                onChange={(value) => setProviderFilter(String(value || ''))}
+                onChange={setProviderFilter}
                 options={[
                   { value: '', label: '全部 Provider' },
                   ...providerOptions,
@@ -1596,7 +1580,7 @@ export default function OAuthManagement() {
               <ModernSelect
                 size="sm"
                 value={statusFilter}
-                onChange={(value) => setStatusFilter(String(value || ''))}
+                onChange={setStatusFilter}
                 options={[
                   { value: '', label: '全部状态' },
                   { value: 'healthy', label: '正常' },
@@ -1609,7 +1593,7 @@ export default function OAuthManagement() {
               <ModernSelect
                 size="sm"
                 value={siteFilter}
-                onChange={(value) => setSiteFilter(String(value || ''))}
+                onChange={setSiteFilter}
                 options={[
                   { value: '', label: '全部站点' },
                   ...siteOptions,
@@ -1679,7 +1663,7 @@ export default function OAuthManagement() {
       <ModernSelect
         size="sm"
         value={providerFilter}
-        onChange={(value) => setProviderFilter(String(value || ''))}
+        onChange={setProviderFilter}
         options={[
           { value: '', label: '全部 Provider' },
           ...providerOptions,
@@ -1689,7 +1673,7 @@ export default function OAuthManagement() {
       <ModernSelect
         size="sm"
         value={statusFilter}
-        onChange={(value) => setStatusFilter(String(value || ''))}
+        onChange={setStatusFilter}
         options={[
           { value: '', label: '全部状态' },
           { value: 'healthy', label: '正常' },
@@ -1700,7 +1684,7 @@ export default function OAuthManagement() {
       <ModernSelect
         size="sm"
         value={siteFilter}
-        onChange={(value) => setSiteFilter(String(value || ''))}
+        onChange={setSiteFilter}
         options={[
           { value: '', label: '全部站点' },
           ...siteOptions,
@@ -1729,7 +1713,7 @@ export default function OAuthManagement() {
               data-testid="oauth-select-all"
               type="checkbox"
               checked={allVisibleSelected}
-              onChange={(event) => toggleSelectAllVisible(event.target.checked)}
+              onChange={(event) => selectVisibleConnections(event.target.checked)}
             />
           </th>
           {visibleColumns.identity ? <th className="oauth-col-identity">账号</th> : null}
@@ -1842,8 +1826,8 @@ export default function OAuthManagement() {
                         </span>
                         <span className="oauth-cell-tertiary">{resolveQuotaSourceLabel(quota.source)}</span>
                       </div>
-                      <QuotaWindowRow label="5h" window={quota.windows?.fiveHour} />
-                      <QuotaWindowRow label="7d" window={quota.windows?.sevenDay} />
+                      <QuotaWindowRow label="5h" window={quota.windows.fiveHour} />
+                      <QuotaWindowRow label="7d" window={quota.windows.sevenDay} />
                     </div>
                   ) : (
                     <span className="oauth-cell-secondary">--</span>
@@ -1985,8 +1969,8 @@ export default function OAuthManagement() {
                     </span>
                     <span className="oauth-cell-tertiary">{resolveQuotaSourceLabel(quota.source)}</span>
                   </div>
-                  <QuotaWindowRow label="5h" window={quota.windows?.fiveHour} />
-                  <QuotaWindowRow label="7d" window={quota.windows?.sevenDay} />
+                  <QuotaWindowRow label="5h" window={quota.windows.fiveHour} />
+                  <QuotaWindowRow label="7d" window={quota.windows.sevenDay} />
                 </>
               ) : (
                 <div className="oauth-cell-secondary">--</div>
@@ -2048,7 +2032,7 @@ export default function OAuthManagement() {
             <div className="oauth-page-message-meta">
               <span className="badge badge-info">{sessionFeedback.routeUnit.name}</span>
               <span className="badge badge-muted">{sessionFeedback.routeUnit.memberCount} 个成员</span>
-              <span className="badge badge-muted">{resolveRouteUnitStrategyLabel(sessionFeedback.routeUnit.strategy)}</span>
+              <span className="badge badge-muted">{getRouteUnitStrategyLabel(sessionFeedback.routeUnit.strategy)}</span>
               <div className="oauth-page-message-detail">
                 {sessionFeedback.routeUnit.action === 'created'
                   ? '已将选中的 OAuth 账号合并为一个路由池，后续会以单个路由单元参与路由。'
@@ -2177,7 +2161,7 @@ export default function OAuthManagement() {
                   <div className="oauth-field-label">Provider</div>
                   <ModernSelect
                     value={selectedProviderKey}
-                    onChange={(value) => setSelectedProviderKey(String(value || ''))}
+                    onChange={setSelectedProviderKey}
                     options={providerOptions}
                     placeholder="选择 OAuth Provider"
                   />
@@ -2590,7 +2574,7 @@ export default function OAuthManagement() {
             value={routeUnitModal.strategy}
             onChange={(value) => setRouteUnitModal((current) => ({
               ...current,
-              strategy: String(value || 'round_robin') as OAuthRouteUnitStrategy,
+              strategy: (value || 'round_robin') as OAuthRouteUnitStrategy,
             }))}
             options={[
               { value: 'round_robin', label: '轮询' },

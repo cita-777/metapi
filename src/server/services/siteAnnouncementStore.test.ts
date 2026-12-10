@@ -1,3 +1,4 @@
+import '../test-fixtures/isolatedDb.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getSiteAnnouncementListSelectFields,

@@ -1,3 +1,4 @@
+import { isolateTestTmpdir } from '../test-fixtures/tempDir.js';
 import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
 import currentContract from './generated/schemaContract.json' with { type: 'json' };
 import { applyContractFixtureThenUpgrade, introspectLiveSchema } from './schemaIntrospection.js';
@@ -11,6 +12,7 @@ const postgresUpgrade = process.env.DB_PARITY_POSTGRES_URL ? it : it.skip;
 // Upgrade fixtures execute complete DDL histories against real service containers.
 describe('schema upgrade parity', { timeout: 120_000 }, () => {
   sqliteUpgrade('upgrades sqlite to the current contract', async () => {
+    isolateTestTmpdir();
     const sqliteUrl = await applyContractFixtureThenUpgrade('sqlite', baselineContract, currentContract);
     const live = await introspectLiveSchema({ dialect: 'sqlite', connectionString: sqliteUrl });
     expect(live).toEqual(currentContract);

@@ -1,16 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { buildConfig, config } from '../config.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { describe, expect, it } from 'vitest';
+import { buildConfig } from '../config.js';
 import {
   canRetryProxyChannel,
   getProxyMaxChannelAttempts,
   getProxyMaxChannelRetries,
 } from './proxyChannelRetry.js';
-
-const originalProxyMaxChannelAttempts = config.proxyMaxChannelAttempts;
-
-afterEach(() => {
-  config.proxyMaxChannelAttempts = originalProxyMaxChannelAttempts;
-});
 
 describe('proxyChannelRetry', () => {
   it('parses proxy max channel attempts from config with a safer default', () => {
@@ -19,7 +14,7 @@ describe('proxyChannelRetry', () => {
   });
 
   it('derives retry budget from total channel attempts', () => {
-    config.proxyMaxChannelAttempts = 5;
+    withConfig({ proxyMaxChannelAttempts: 5 });
 
     expect(getProxyMaxChannelAttempts()).toBe(5);
     expect(getProxyMaxChannelRetries()).toBe(4);
@@ -28,7 +23,7 @@ describe('proxyChannelRetry', () => {
   });
 
   it('clamps invalid runtime config to at least one channel attempt', () => {
-    config.proxyMaxChannelAttempts = 0;
+    withConfig({ proxyMaxChannelAttempts: 0 });
 
     expect(getProxyMaxChannelAttempts()).toBe(1);
     expect(getProxyMaxChannelRetries()).toBe(0);

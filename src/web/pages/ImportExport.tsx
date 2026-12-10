@@ -1,6 +1,7 @@
 import { formInputStyle, formFieldLabelStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
+import { showOperationResult } from './helpers/operationFeedback.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { useToast } from '../components/Toast.js';
 import { tr } from '../i18n.js';
@@ -264,6 +265,7 @@ export default function ImportExport() {
   const [importing, setImporting] = useState(false);
   const [importData, setImportData] = useState('');
   const [selectedFileName, setSelectedFileName] = useState('');
+  const sourceRevision = useRef(0);
   const [dragOver, setDragOver] = useState(false);
   const [webdavConfig, setWebdavConfig] = useState<WebdavConfigForm>(DEFAULT_WEBDAV_CONFIG);
   const [savedWebdavConfig, setSavedWebdavConfig] = useState<WebdavConfigSnapshot>(DEFAULT_WEBDAV_SNAPSHOT);
@@ -274,6 +276,8 @@ export default function ImportExport() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const summary = useMemo(() => parseImportSummary(importData), [importData]);
+
+  useEffect(() => () => { sourceRevision.current += 1; }, []);
 
   const buildWebdavForm = (config: any): WebdavConfigForm => ({
     enabled: config.enabled === true,
@@ -361,16 +365,20 @@ export default function ImportExport() {
   };
 
   const readFile = (file: File) => {
+    const revision = ++sourceRevision.current;
+    setImportData('');
+    setSelectedFileName(file.name);
     if (!file.name.endsWith('.json') && file.type !== 'application/json') {
       toast.error('请选择 JSON 格式的备份文件');
       return;
     }
-    setSelectedFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      setImportData(String(e.target?.result || ''));
+      if (revision === sourceRevision.current) setImportData(String(e.target?.result || ''));
     };
-    reader.onerror = () => toast.error('读取文件失败');
+    reader.onerror = () => {
+      if (revision === sourceRevision.current) toast.error('读取文件失败');
+    };
     reader.readAsText(file);
   };
 
@@ -384,7 +392,7 @@ export default function ImportExport() {
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
+    const file = e.dataTransfer.files[0];
     if (file) readFile(file);
   };
 
@@ -417,12 +425,16 @@ export default function ImportExport() {
     }
 
     setImporting(true);
+    const revision = sourceRevision.current;
     try {
       const parsed = JSON.parse(importData);
       const result = await api.importBackup(parsed);
-      toast.success(buildImportSuccessMessage(result));
-      setImportData('');
-      setSelectedFileName('');
+      showOperationResult(toast, result, buildImportSuccessMessage(result));
+      if (revision === sourceRevision.current && (result.allImported || result.success)) {
+        setImportData('');
+        setSelectedFileName('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
     } catch (err: any) {
       toast.error(err?.message || '导入失败');
     } finally {
@@ -479,7 +491,7 @@ export default function ImportExport() {
     try {
       const result = await api.importBackupFromWebdav();
       applyWebdavResponse(result);
-      toast.success(buildImportSuccessMessage(result));
+      showOperationResult(toast, result, buildImportSuccessMessage(result));
     } catch (err: any) {
       toast.error(err?.message || '从 WebDAV 导入失败');
     } finally {
@@ -614,7 +626,12 @@ export default function ImportExport() {
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 6 }}>数据预览</div>
               <textarea
                 value={importData}
-                onChange={(e) => setImportData(e.target.value)}
+                onChange={(e) => {
+                  sourceRevision.current += 1;
+                  setSelectedFileName('');
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                  setImportData(e.target.value);
+                }}
                 placeholder="粘贴 JSON 数据或通过上面的拖拽区域导入..."
                 style={{
                   width: '100%',

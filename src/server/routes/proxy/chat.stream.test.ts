@@ -1,10 +1,11 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
 import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
@@ -25,14 +26,6 @@ const dbInsertMock = vi.fn((_arg?: any) => ({
     run: () => undefined,
   }),
 }));
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -78,6 +71,7 @@ vi.mock('../../db/index.js', () => ({
     select: () => ({
       from: () => ({
         where: () => ({
+          get: async () => undefined,
           orderBy: () => ({
             all: async () => [],
           }),
@@ -98,6 +92,7 @@ vi.mock('../../db/index.js', () => ({
   hasProxyLogStreamTimingColumns: async () => false,
   schema: {
     proxyLogs: {},
+    accounts: { id: {} },
     siteApiEndpoints: {
       id: {},
       siteId: {},
@@ -138,7 +133,7 @@ describe('chat proxy stream behavior', () => {
 
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
-      site: { name: 'demo-site', url: 'https://upstream.example.com' },
+      site: { name: 'demo-site', url: 'https://upstream.example.com', platform: 'new-api' },
       account: { id: 33, username: 'demo-user' },
       tokenName: 'default',
       tokenValue: 'sk-demo',
@@ -146,21 +141,23 @@ describe('chat proxy stream behavior', () => {
     });
     selectNextChannelMock.mockReturnValue(null);
     fetchModelPricingCatalogMock.mockResolvedValue(null);
-    (config as any).codexHeaderDefaults = {
-      userAgent: '',
-      betaFeatures: '',
-    };
-    (config as any).payloadRules = {
-      default: [],
-      defaultRaw: [],
-      override: [],
-      overrideRaw: [],
-      filter: [],
-    };
-    (config as any).disableCrossProtocolFallback = false;
-    (config as any).openAiServiceTierRules = undefined;
-    config.proxyEmptyContentFailEnabled = false;
-    config.proxyErrorKeywords = [];
+    withConfig({
+      codexHeaderDefaults: {
+        userAgent: '',
+        betaFeatures: '',
+      },
+      payloadRules: {
+        default: [],
+        defaultRaw: [],
+        override: [],
+        overrideRaw: [],
+        filter: [],
+      },
+      disableCrossProtocolFallback: false,
+      openAiServiceTierRules: undefined,
+      proxyEmptyContentFailEnabled: false,
+      proxyErrorKeywords: [],
+    });
   });
 
   afterAll(async () => {
@@ -2592,7 +2589,6 @@ describe('chat proxy stream behavior', () => {
     expect(forwarded.tool_choice?.function?.name).toBe('Glob');
   });
 
-
   it('preserves function_call/function_call_output when /v1/responses falls back to /v1/messages', async () => {
     fetchModelPricingCatalogMock.mockResolvedValue({
       models: [
@@ -3571,7 +3567,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('stops after the first failed protocol when cross protocol fallback is disabled', async () => {
-    (config as any).disableCrossProtocolFallback = true;
+    config.disableCrossProtocolFallback = true;
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
       site: { name: 'generic-site', url: 'https://generic.example.com', platform: 'new-api' },

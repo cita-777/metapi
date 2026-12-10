@@ -1,12 +1,20 @@
-import { asc, eq } from 'drizzle-orm';
+import { errorMessage } from '../shared/errors.js';
+import { isRecord, maskSecret } from '../shared/values.js';
+import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
+import { asc, eq, sql } from 'drizzle-orm';
 import cron from 'node-cron';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
-import { upsertSetting } from '../db/upsertSetting.js';
+import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
+import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
+import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
+import { validateBackupAccountsSection } from './backupValidation.js';
 import { isCheckinPresetSetting } from './checkinPresets/index.js';
+import { invalidateSiteCaches } from './siteConfigurationService.js';
+import { clearModelContextLengthCache } from './modelContextLengthCache.js';
 
 const BACKUP_VERSION = '2.1';
 
@@ -104,6 +112,9 @@ type BackupDownstreamApiKeyRow = Pick<DownstreamApiKeyRow,
 > & Partial<Pick<DownstreamApiKeyRow, 'usedCost' | 'usedRequests' | 'lastUsedAt'>>;
 
 interface AccountsBackupSection {
+  identityOperations?: Array<typeof schema.resourceIdentityOperations.$inferSelect>;
+  oauthRouteUnits?: Array<typeof schema.oauthRouteUnits.$inferSelect>;
+  oauthRouteUnitMembers?: Array<typeof schema.oauthRouteUnitMembers.$inferSelect>;
   sites: SiteRow[];
   siteApiEndpoints?: SiteApiEndpointRow[];
   accounts: BackupAccountRow[];
@@ -214,7 +225,13 @@ interface RuntimeStateSnapshot {
   checkinLogs: CheckinLogSnapshot[];
 }
 
-interface BackupImportResult {
+export interface BackupImportResult {
+  success: boolean;
+  outcome: 'complete' | 'partial' | 'failed';
+  committedSections: Array<'accounts' | 'preferences'>;
+  sectionResults: Record<'accounts' | 'preferences', 'notRequested' | 'committed' | 'failed' | 'notStarted'>;
+  application: { state: 'applied' | 'pending' | 'failed'; appliedFields: string[]; pendingFields: string[]; restartRequired: boolean };
+  message: string;
   allImported: boolean;
   sections: {
     accounts: boolean;
@@ -256,10 +273,6 @@ const DIRECT_API_PLATFORMS = new Set([
   'gemini-cli',
   'antigravity',
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function asString(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -455,7 +468,7 @@ function buildRuntimeIdentityIndexesFromSection(section: AccountsBackupSection):
   };
 }
 
-async function collectCurrentRuntimeStateSnapshot(): Promise<RuntimeStateSnapshot> {
+async function collectCurrentRuntimeStateSnapshot(database = db): Promise<RuntimeStateSnapshot> {
   const [
     sites,
     accounts,
@@ -469,17 +482,17 @@ async function collectCurrentRuntimeStateSnapshot(): Promise<RuntimeStateSnapsho
     tokenModelAvailability,
     downstreamApiKeys,
   ] = await Promise.all([
-    db.select().from(schema.sites).all() as Promise<SiteRow[]>,
-    db.select().from(schema.accounts).all() as Promise<AccountRow[]>,
-    db.select().from(schema.accountTokens).all() as Promise<AccountTokenRow[]>,
-    db.select().from(schema.tokenRoutes).all() as Promise<TokenRouteRow[]>,
-    db.select().from(schema.routeChannels).all() as Promise<RouteChannelRow[]>,
-    db.select().from(schema.proxyLogs).all() as Promise<ProxyLogRow[]>,
-    db.select().from(schema.checkinLogs).all() as Promise<CheckinLogRow[]>,
-    db.select().from(schema.siteAnnouncements).all() as Promise<SiteAnnouncementRow[]>,
-    db.select().from(schema.modelAvailability).all() as Promise<ModelAvailabilityRow[]>,
-    db.select().from(schema.tokenModelAvailability).all() as Promise<TokenModelAvailabilityRow[]>,
-    db.select().from(schema.downstreamApiKeys).all() as Promise<DownstreamApiKeyRow[]>,
+    database.select().from(schema.sites).all() as Promise<SiteRow[]>,
+    database.select().from(schema.accounts).all() as Promise<AccountRow[]>,
+    database.select().from(schema.accountTokens).all() as Promise<AccountTokenRow[]>,
+    database.select().from(schema.tokenRoutes).all() as Promise<TokenRouteRow[]>,
+    database.select().from(schema.routeChannels).all() as Promise<RouteChannelRow[]>,
+    database.select().from(schema.proxyLogs).all() as Promise<ProxyLogRow[]>,
+    database.select().from(schema.checkinLogs).all() as Promise<CheckinLogRow[]>,
+    database.select().from(schema.siteAnnouncements).all() as Promise<SiteAnnouncementRow[]>,
+    database.select().from(schema.modelAvailability).all() as Promise<ModelAvailabilityRow[]>,
+    database.select().from(schema.tokenModelAvailability).all() as Promise<TokenModelAvailabilityRow[]>,
+    database.select().from(schema.downstreamApiKeys).all() as Promise<DownstreamApiKeyRow[]>,
   ]);
 
   const siteKeyById = new Map<number, string>();
@@ -540,8 +553,8 @@ async function collectCurrentRuntimeStateSnapshot(): Promise<RuntimeStateSnapsho
       lastUsedAt: row.lastUsedAt ?? null,
       lastSelectedAt: row.lastSelectedAt ?? null,
       lastFailAt: row.lastFailAt ?? null,
-      consecutiveFailCount: row.consecutiveFailCount ?? 0,
-      cooldownLevel: row.cooldownLevel ?? 0,
+      consecutiveFailCount: row.consecutiveFailCount,
+      cooldownLevel: row.cooldownLevel,
       cooldownUntil: row.cooldownUntil ?? null,
     });
   }
@@ -670,6 +683,10 @@ function pushDefaultImportedToken(
     token,
     tokenGroup: 'default',
     valueStatus: 'ready',
+    modelAllowlist: null,
+    revision: 1,
+    accountIdentityRevision: 1,
+    identityStatus: 'active',
     source: 'legacy',
     enabled: true,
     isDefault: true,
@@ -870,6 +887,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     section.accounts.push({
       id: accountId,
       siteId,
+      identityRevision: 1,
       username,
       accessToken,
       apiToken,
@@ -924,6 +942,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     section.accounts.push({
       id: accountId,
       siteId,
+      identityRevision: 1,
       username: asString(profile.name) || asString(profile.id) || baseUrl,
       accessToken: '',
       apiToken: apiKey,
@@ -1062,6 +1081,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
     accounts.push({
       id: accountId,
       siteId,
+      identityRevision: 1,
       username,
       accessToken: accountAccessToken,
       apiToken,
@@ -1092,6 +1112,10 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
         token: apiToken,
         tokenGroup: 'default',
         valueStatus: 'ready',
+        modelAllowlist: null,
+        revision: 1,
+        accountIdentityRevision: 1,
+        identityStatus: 'active',
         source: 'legacy',
         enabled: true,
         isDefault: true,
@@ -1128,27 +1152,8 @@ function buildPreferencesSectionFromRefBackup(data: RawBackupData): PreferencesB
   return { settings };
 }
 
-function parseSettingValue(raw: string | null): unknown {
-  if (raw === null || raw === undefined) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function stringifySettingValue(value: unknown): string {
-  return JSON.stringify(value);
-}
-
 function isValidBackupExportType(value: unknown): value is BackupExportType {
   return value === 'all' || value === 'accounts' || value === 'preferences';
-}
-
-function maskSecret(value: string): string {
-  if (!value) return '';
-  if (value.length <= 4) return '****';
-  return `${value.slice(0, 2)}****${value.slice(-2)}`;
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -1196,7 +1201,7 @@ function toBackupWebdavConfigView(config: BackupWebdavConfig): BackupWebdavConfi
     autoSyncEnabled: config.autoSyncEnabled,
     autoSyncCron: config.autoSyncCron,
     hasPassword: config.password.length > 0,
-    passwordMasked: maskSecret(config.password),
+    passwordMasked: maskSecret(config.password, 2),
   };
 }
 
@@ -1266,42 +1271,6 @@ function stopBackupWebdavScheduler() {
   backupWebdavTask = null;
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function isSettingValueAcceptable(key: string, value: unknown): boolean {
-  if (key === 'checkin_cron' || key === 'balance_refresh_cron' || key === 'log_cleanup_cron') {
-    return typeof value === 'string' && cron.validate(value);
-  }
-
-  if (key === 'log_cleanup_usage_logs_enabled' || key === 'log_cleanup_program_logs_enabled') {
-    return typeof value === 'boolean';
-  }
-
-  if (key === 'log_cleanup_retention_days') {
-    return isFiniteNumber(value) && value >= 1;
-  }
-
-  if (key === 'proxy_token') {
-    return typeof value === 'string'
-      && value.trim().length >= 6
-      && value.trim().startsWith('sk-');
-  }
-
-  if (key === 'smtp_port') {
-    return isFiniteNumber(value) && value > 0;
-  }
-
-  if (key === 'routing_weights') {
-    if (!isRecord(value)) return false;
-    const keys = ['baseWeightFactor', 'valueScoreFactor', 'costWeight', 'balanceWeight', 'usageWeight'] as const;
-    return keys.every((weightKey) => value[weightKey] === undefined || isFiniteNumber(value[weightKey]));
-  }
-
-  return true;
-}
-
 async function exportAccountsSection(): Promise<AccountsBackupSection> {
   const [
     sites,
@@ -1314,6 +1283,7 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
     siteDisabledModels,
     manualModels,
     downstreamApiKeys,
+    identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
   ] = await Promise.all([
     db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all() as Promise<SiteRow[]>,
     db.select().from(schema.siteApiEndpoints)
@@ -1336,9 +1306,13 @@ async function exportAccountsSection(): Promise<AccountsBackupSection> {
       .orderBy(asc(schema.modelAvailability.accountId), asc(schema.modelAvailability.modelName))
       .all() as Promise<ModelAvailabilityRow[]>,
     db.select().from(schema.downstreamApiKeys).orderBy(asc(schema.downstreamApiKeys.id)).all() as Promise<DownstreamApiKeyRow[]>,
+    db.select().from(schema.resourceIdentityOperations).all(),
+    db.select().from(schema.oauthRouteUnits).all(),
+    db.select().from(schema.oauthRouteUnitMembers).all(),
   ]);
 
   return {
+    identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
     sites,
     siteApiEndpoints,
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
@@ -1443,7 +1417,13 @@ function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
 
   if (!sites || !accounts || !accountTokens || !tokenRoutes || !routeChannels) return null;
 
+  const extraSections = {
+    identityOperations: Array.isArray(input.identityOperations) ? input.identityOperations as Array<typeof schema.resourceIdentityOperations.$inferSelect> : undefined,
+    oauthRouteUnits: Array.isArray(input.oauthRouteUnits) ? input.oauthRouteUnits as Array<typeof schema.oauthRouteUnits.$inferSelect> : undefined,
+    oauthRouteUnitMembers: Array.isArray(input.oauthRouteUnitMembers) ? input.oauthRouteUnitMembers as Array<typeof schema.oauthRouteUnitMembers.$inferSelect> : undefined,
+  };
   return {
+    ...extraSections,
     sites,
     siteApiEndpoints,
     accounts,
@@ -1464,9 +1444,10 @@ function coercePreferencesSection(input: unknown): PreferencesBackupSection | nu
 
   const settings = settingsRaw
     .map((row) => {
-      if (!isRecord(row)) return null;
+      if (!isRecord(row) || typeof row.key !== 'string' || !('value' in row)) throw new Error('设置备份条目必须包含 key 和 value');
       const key = typeof row.key === 'string' ? row.key.trim() : '';
-      if (!key || EXCLUDED_SETTING_KEYS.has(key)) return null;
+      if (!key) throw new Error('设置备份 key 不能为空');
+      if (EXCLUDED_SETTING_KEYS.has(key)) return null;
       return { key, value: row.value };
     })
     .filter((row): row is { key: string; value: unknown } => !!row);
@@ -1530,18 +1511,43 @@ function detectImportMetadata(data: RawBackupData): {
 }
 
 async function importAccountsSection(section: AccountsBackupSection): Promise<void> {
-  const runtimeState = await collectCurrentRuntimeStateSnapshot();
   const importedIndexes = buildRuntimeIdentityIndexesFromSection(section);
   const shouldReplaceSiteDisabledModels = Array.isArray(section.siteDisabledModels);
   const shouldReplaceManualModels = Array.isArray(section.manualModels);
   const shouldReplaceDownstreamApiKeys = Array.isArray(section.downstreamApiKeys);
 
   await db.transaction(async (tx: typeof db) => {
+    const runtimeState = await collectCurrentRuntimeStateSnapshot(tx);
+    const currentAccounts: AccountRow[] = await tx.select().from(schema.accounts).all();
+    const currentTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).all();
+    const currentSites: SiteRow[] = await tx.select().from(schema.sites).all();
+    const currentAccountById = new Map(currentAccounts.map((row) => [row.id, row]));
+    const currentTokenById = new Map(currentTokens.map((row) => [row.id, row]));
+    const currentSiteById = new Map(currentSites.map((row) => [row.id, row]));
+    const importedSiteById = new Map(section.sites.map((row) => [row.id, row]));
+    const importedAccountById = new Map(section.accounts.map((row) => [row.id, row]));
+    const revisions = new Map(section.accounts.map((row) => {
+      const current = currentAccountById.get(row.id);
+      const revision = row.identityRevision ?? 1;
+      if (!current) return [row.id, revision];
+      const sourceSite = currentSiteById.get(current.siteId);
+      const targetSite = importedSiteById.get(row.siteId);
+      const columns = resolveImportedOauthColumns(row);
+      const unchanged = current.siteId === row.siteId && sourceSite?.url === targetSite?.url && sourceSite?.platform === targetSite?.platform
+        && current.accessToken === row.accessToken && current.apiToken === (row.apiToken ?? null)
+        && current.extraConfig === (row.extraConfig ?? null) && current.oauthProvider === columns.oauthProvider
+        && current.oauthAccountKey === columns.oauthAccountKey && current.oauthProjectId === columns.oauthProjectId
+        && current.identityRevision === revision;
+      return [row.id, unchanged ? revision : Math.max(current.identityRevision + 1, revision)];
+    }));
     if (shouldReplaceDownstreamApiKeys) {
       await tx.delete(schema.downstreamApiKeys).run();
     }
     await tx.delete(schema.proxyLogs).run();
     await tx.delete(schema.routeChannels).run();
+    await tx.delete(schema.oauthRouteUnitMembers).run();
+    await tx.delete(schema.oauthRouteUnits).run();
+    await tx.delete(schema.resourceIdentityOperations).run();
     await tx.delete(schema.routeGroupSources).run();
     await tx.delete(schema.tokenRoutes).run();
     await tx.delete(schema.tokenModelAvailability).run();
@@ -1567,6 +1573,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         isPinned: row.isPinned ?? false,
         sortOrder: row.sortOrder ?? 0,
         globalWeight: row.globalWeight ?? 1,
+        maxConcurrency: row.maxConcurrency ?? 0,
         apiKey: row.apiKey,
         postRefreshProbeEnabled: row.postRefreshProbeEnabled ?? false,
         postRefreshProbeModel: row.postRefreshProbeModel ?? '',
@@ -1600,6 +1607,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       await tx.insert(schema.accounts).values({
         id: row.id,
         siteId: row.siteId,
+        identityRevision: revisions.get(row.id) ?? row.identityRevision ?? 1,
         username: row.username,
         accessToken: row.accessToken,
         apiToken: row.apiToken,
@@ -1624,12 +1632,24 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     }
 
     for (const row of section.accountTokens) {
+      const accountIdentityRevision = row.identityStatus !== 'quarantined' && (row.accountIdentityRevision ?? 1) === (importedAccountById.get(row.accountId)?.identityRevision ?? 1)
+        ? revisions.get(row.accountId) ?? row.accountIdentityRevision ?? 1 : row.accountIdentityRevision ?? 1;
+      const current = currentTokenById.get(row.id);
+      const unchanged = current && current.accountId === row.accountId && current.token === row.token
+        && current.modelAllowlist === (row.modelAllowlist ?? null) && current.enabled === row.enabled && current.isDefault === row.isDefault
+        && current.accountIdentityRevision === accountIdentityRevision && current.identityStatus === (row.identityStatus ?? 'active')
+        && current.revision === (row.revision ?? 1);
+      const revision = current && !unchanged ? Math.max(current.revision + 1, row.revision ?? 1) : row.revision ?? 1;
       await tx.insert(schema.accountTokens).values({
         id: row.id,
         accountId: row.accountId,
         name: row.name,
         token: row.token,
         tokenGroup: row.tokenGroup ?? null,
+        modelAllowlist: row.modelAllowlist ?? null,
+        revision,
+        accountIdentityRevision,
+        identityStatus: row.identityStatus ?? 'active',
         valueStatus: row.valueStatus ?? 'ready',
         source: row.source,
         enabled: row.enabled,
@@ -1650,19 +1670,24 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         decisionSnapshot: row.decisionSnapshot ?? null,
         decisionRefreshedAt: row.decisionRefreshedAt ?? null,
         routingStrategy: row.routingStrategy ?? 'weighted',
+        routingConfig: row.routingConfig ?? null,
         enabled: row.enabled,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       }).run();
     }
 
-    for (const row of section.routeGroupSources || []) {
+    for (const row of section.routeGroupSources) {
       await tx.insert(schema.routeGroupSources).values({
         id: row.id,
         groupRouteId: row.groupRouteId,
         sourceRouteId: row.sourceRouteId,
       }).run();
     }
+
+    for (const row of section.oauthRouteUnits ?? []) await tx.insert(schema.oauthRouteUnits).values(row).run();
+    for (const row of section.oauthRouteUnitMembers ?? []) await tx.insert(schema.oauthRouteUnitMembers).values(row).run();
+    for (const row of section.identityOperations ?? []) await tx.insert(schema.resourceIdentityOperations).values(row).run();
 
     for (const row of section.routeChannels) {
       const channelKey = importedIndexes.channelKeyById.get(row.id);
@@ -1672,6 +1697,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         routeId: row.routeId,
         accountId: row.accountId,
         tokenId: row.tokenId,
+        oauthRouteUnitId: section.oauthRouteUnits ? row.oauthRouteUnitId ?? null : null,
+        sortOrder: row.sortOrder ?? 0,
         sourceModel: row.sourceModel ?? null,
         priority: row.priority,
         weight: row.weight,
@@ -1803,7 +1830,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         }).run();
         const downstreamApiKeyId = requireInsertedRowId(
           insertedKey,
-          `failed to import downstream api key: ${maskSecret(normalizedKey)}`,
+          `failed to import downstream api key: ${maskSecret(normalizedKey, 2)}`,
         );
         downstreamApiKeyIdByKey.set(normalizedKey, downstreamApiKeyId);
       }
@@ -1824,6 +1851,11 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         accountId,
         downstreamApiKeyId,
         modelRequested: row.modelRequested ?? null,
+        accessTypeSnapshot: row.accessTypeSnapshot ?? null,
+        terminationReason: row.terminationReason ?? null,
+        sourceSnapshot: row.sourceSnapshot ?? null,
+        isStream: row.isStream ?? null,
+        firstByteLatencyMs: row.firstByteLatencyMs ?? null,
         modelActual: row.modelActual ?? null,
         status: row.status ?? null,
         httpStatus: row.httpStatus ?? null,
@@ -1853,81 +1885,88 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         status: row.status,
         message: row.message ?? null,
         reward: row.reward ?? null,
+        identitySnapshot: row.identitySnapshot ?? null,
         presetId: row.presetId,
         rewardKind: row.rewardKind,
         verificationState: row.verificationState,
         createdAt: row.createdAt,
       }).run();
     }
-  });
-}
-
-async function importPreferencesSection(section: PreferencesBackupSection): Promise<Array<{ key: string; value: unknown }>> {
-  const applied: Array<{ key: string; value: unknown }> = [];
-
-  await db.transaction(async (tx: typeof db) => {
-    for (const row of section.settings) {
-      if (!isSettingValueAcceptable(row.key, row.value)) continue;
-
-      await upsertSetting(row.key, row.value, tx);
-      applied.push({ key: row.key, value: row.value });
+    if (runtimeDbDialect === 'postgres') {
+      await advanceRestoredPostgresSequences([
+        schema.sites, schema.siteApiEndpoints, schema.accounts, schema.accountTokens, schema.tokenRoutes,
+        schema.routeGroupSources, schema.oauthRouteUnits, schema.oauthRouteUnitMembers,
+        schema.routeChannels, schema.proxyLogs, schema.checkinLogs,
+      ], (statement) => tx.execute(sql.raw(statement)));
     }
   });
+  invalidateSiteCaches();
+  clearModelContextLengthCache();
+}
 
-  return applied;
+export class BackupImportError extends Error {
+  constructor(message: string, readonly statusCode: number, readonly result: BackupImportResult) { super(message); }
 }
 
 export async function importBackup(data: RawBackupData): Promise<BackupImportResult> {
-  if (!isRecord(data)) {
-    throw new Error('导入数据格式错误：必须为 JSON 对象');
-  }
-
-  if (!('timestamp' in data) || data.timestamp === null || data.timestamp === undefined) {
-    throw new Error('导入数据格式错误：缺少 timestamp');
-  }
-
-  const accountsSection = detectAccountsSection(data);
-  const preferencesSection = detectPreferencesSection(data);
-  const importMetadata = detectImportMetadata(data);
-
-  const type = typeof data.type === 'string' ? data.type : '';
-  const accountsRequested = type === 'accounts' || !!accountsSection;
-  const preferencesRequested = type === 'preferences' || !!preferencesSection;
-
-  if (!accountsRequested && !preferencesRequested) {
-    throw new Error('导入数据中没有可识别的账号或设置数据');
-  }
-
-  let accountsImported = false;
-  let preferencesImported = false;
-  let appliedSettings: Array<{ key: string; value: unknown }> = [];
-
-  if (accountsRequested) {
-    if (!accountsSection) {
-      throw new Error('导入数据格式错误：账号数据结构不正确');
-    }
-    await importAccountsSection(accountsSection);
-    accountsImported = true;
-  }
-
-  if (preferencesRequested) {
-    if (!preferencesSection) {
-      throw new Error('导入数据格式错误：设置数据结构不正确');
-    }
-    appliedSettings = await importPreferencesSection(preferencesSection);
-    preferencesImported = true;
-  }
-
-  return {
-    allImported: (!accountsRequested || accountsImported) && (!preferencesRequested || preferencesImported),
-    sections: {
-      accounts: accountsImported,
-      preferences: preferencesImported,
-    },
-    appliedSettings,
-    summary: importMetadata.summary,
-    warnings: importMetadata.warnings,
+  const state: BackupImportResult = {
+    success: false, outcome: 'failed', allImported: false, committedSections: [],
+    sections: { accounts: false, preferences: false }, sectionResults: { accounts: 'notRequested', preferences: 'notRequested' },
+    appliedSettings: [], application: { state: 'applied', appliedFields: [], pendingFields: [], restartRequired: false }, message: '',
   };
+  const prepared = (() => {
+    try {
+      if (!isRecord(data) || !('timestamp' in data) || data.timestamp == null) throw new Error('导入数据格式错误：必须为包含 timestamp 的 JSON 对象');
+      if (data.version === 1) throw new Error('不支持演示工作区格式，请使用正式配置备份');
+      const accounts = detectAccountsSection(data);
+      const preferences = detectPreferencesSection(data);
+      const accountsRequested = data.type === 'accounts' || !!accounts || (data.type !== 'preferences' && 'accounts' in data);
+      const preferencesRequested = data.type === 'preferences' || !!preferences || (data.type !== 'accounts' && 'preferences' in data);
+      state.sectionResults = { accounts: accountsRequested ? 'notStarted' : 'notRequested', preferences: preferencesRequested ? 'notStarted' : 'notRequested' };
+      if (!accountsRequested && !preferencesRequested) throw new Error('导入数据中没有可识别的账号或设置数据');
+      if (accountsRequested && !accounts) throw new Error('导入数据格式错误：账号数据结构不正确');
+      if (preferencesRequested && !preferences) throw new Error('导入数据格式错误：设置数据结构不正确');
+      if (accounts) validateBackupAccountsSection(accounts);
+      if (preferences) {
+        prepareImportedRuntimeSettings(preferences.settings);
+        const webdav = preferences.settings.find((row) => row.key === BACKUP_WEBDAV_CONFIG_SETTING_KEY);
+        if (webdav) validateBackupWebdavConfig(normalizeBackupWebdavConfig(webdav.value));
+      }
+      Object.assign(state, detectImportMetadata(data));
+      if (accounts && !accounts.oauthRouteUnits && accounts.routeChannels.some((row) => row.oauthRouteUnitId != null)) state.warnings = [...state.warnings ?? [], '旧备份未包含 OAuth 路由单元，相关通道按账号恢复；请重新创建路由单元。'];
+      return { accounts, preferences };
+    } catch (error) {
+      state.message = error instanceof Error ? error.message : '备份校验失败';
+      throw new BackupImportError(state.message, 400, state);
+    }
+  })();
+  for (const section of ['accounts', 'preferences'] as const) {
+    if (state.sectionResults[section] === 'notRequested') continue;
+    try {
+      if (section === 'accounts' && prepared.accounts) await importAccountsSection(prepared.accounts);
+      if (section === 'preferences' && prepared.preferences) {
+        const committed = await commitImportedRuntimeSettings(prepared.preferences.settings);
+        state.appliedSettings = committed.appliedSettings;
+        state.application = committed.application;
+      }
+      state.sections[section] = true;
+      state.sectionResults[section] = 'committed';
+      state.committedSections.push(section);
+    } catch {
+      state.sectionResults[section] = 'failed';
+      state.outcome = state.committedSections.length > 0 ? 'partial' : 'failed';
+      state.message = `${section === 'accounts' ? '账号' : '设置'}段导入失败，已提交段：${state.committedSections.join('、') || '无'}`;
+      throw new BackupImportError(state.message, 500, state);
+    }
+  }
+  if (state.appliedSettings.some((row) => row.key === BACKUP_WEBDAV_CONFIG_SETTING_KEY)) {
+    try { await reloadBackupWebdavScheduler(); } catch { state.application.state = 'pending'; state.application.pendingFields.push(BACKUP_WEBDAV_CONFIG_SETTING_KEY); state.application.restartRequired = true; }
+  }
+  state.allImported = true;
+  state.success = state.application.state === 'applied';
+  state.outcome = state.success ? 'complete' : 'partial';
+  state.message = state.success ? '导入完成' : '配置已导入，部分运行设置待生效；请重试应用或重启服务';
+  return state;
 }
 
 export async function getBackupWebdavConfig() {
@@ -1950,9 +1989,7 @@ export async function saveBackupWebdavConfig(input: Partial<BackupWebdavConfig> 
     username: input.username !== undefined ? asString(input.username) : existing.username,
     password: input.clearPassword
       ? ''
-      : (input.password !== undefined
-        ? String(input.password)
-        : existing.password),
+      : (input.password ?? existing.password),
     exportType: isValidBackupExportType(input.exportType) ? input.exportType : existing.exportType,
     autoSyncEnabled: input.autoSyncEnabled !== undefined ? input.autoSyncEnabled === true : existing.autoSyncEnabled,
     autoSyncCron: typeof input.autoSyncCron === 'string' && input.autoSyncCron.trim()
@@ -2016,7 +2053,7 @@ export async function exportBackupToWebdav(type?: BackupExportType) {
     const previousState = await loadBackupWebdavState();
     await writeBackupWebdavState({
       lastSyncAt: previousState.lastSyncAt,
-      lastError: error?.message || 'WebDAV 导出失败',
+      lastError: errorMessage(error, 'WebDAV 导出失败'),
     });
     throw error;
   }
@@ -2050,25 +2087,21 @@ export async function importBackupFromWebdav() {
     const parsed = JSON.parse(raw) as RawBackupData;
     const result = await importBackup(parsed);
     const syncedAt = new Date().toISOString();
-    await writeBackupWebdavState({
-      lastSyncAt: syncedAt,
-      lastError: null,
-    });
+    try { await writeBackupWebdavState({ lastSyncAt: syncedAt, lastError: null }); }
+    catch { result.warnings = [...result.warnings ?? [], '备份已导入，WebDAV 同步时间保存失败']; }
 
     return {
-      success: true,
       fileUrl: config.fileUrl,
       syncedAt,
       lastSyncAt: syncedAt,
       lastError: null,
       ...result,
     };
-  } catch (error: any) {
-    const previousState = await loadBackupWebdavState();
-    await writeBackupWebdavState({
-      lastSyncAt: previousState.lastSyncAt,
-      lastError: error?.message || 'WebDAV 导入失败',
-    });
+  } catch (error) {
+    try {
+      const previousState = await loadBackupWebdavState();
+      await writeBackupWebdavState({ lastSyncAt: previousState.lastSyncAt, lastError: error instanceof BackupImportError ? error.message : 'WebDAV 导入失败' });
+    } catch { /* 不覆盖导入服务的已提交结果。 */ }
     throw error;
   }
 }
@@ -2081,13 +2114,13 @@ export async function reloadBackupWebdavScheduler() {
   try {
     validateBackupWebdavConfig(config);
   } catch (error: any) {
-    console.warn(`[backup/webdav] invalid config: ${error?.message || 'unknown error'}`);
+    console.warn(`[backup/webdav] invalid config: ${errorMessage(error, 'unknown error')}`);
     return;
   }
 
   backupWebdavTask = cron.schedule(config.autoSyncCron, () => {
     void exportBackupToWebdav(config.exportType).catch((error) => {
-      console.warn(`[backup/webdav] auto sync failed: ${(error as Error)?.message || 'unknown error'}`);
+      console.warn(`[backup/webdav] auto sync failed: ${errorMessage(error, 'unknown error')}`);
     });
   });
 }

@@ -1,0 +1,97 @@
+@custom-variant dark (&:is(.dark *));
+/* 工作台基础语义映射，全部对齐 Corbel 4 套色板与浅/深双模式令牌。 */
+@theme inline {
+  --color-glass: var(--cb-surface);
+  --color-glass-strong: var(--cb-float);
+  --color-glass-subtle: var(--cb-surface-2);
+  --color-glass-border: var(--cb-line);
+  --color-fill: var(--cb-well);
+  --color-fill-strong: var(--cb-line-2);
+  --color-fill-subtle: var(--cb-surface-2);
+  --color-fill-faint: var(--cb-surface-2);
+  --color-separator: var(--cb-line);
+  --color-success: var(--cb-up);
+  --color-success-foreground: #ffffff;
+  --color-success-ink: var(--cb-up);
+  --color-warning: var(--cb-warn);
+  --color-warning-foreground: #ffffff;
+  --color-warning-ink: var(--cb-warn);
+  --color-info: var(--cb-sea);
+  --color-info-foreground: #ffffff;
+  --color-info-ink: var(--cb-sea);
+  --color-primary-ink: var(--cb-primary-ink);
+  --color-primary-label: var(--cb-primary-ink);
+  --color-destructive-foreground: var(--destructive-foreground, #ffffff);
+  --color-destructive-ink: var(--cb-down);
+  --color-destructive-label: var(--cb-down);
+  --color-aurora-base: var(--cb-bg);
+  --radius-surface: var(--glass-radius-surface);
+  --radius-surface-sm: 1rem;
+  --radius-control: var(--glass-radius-control);
+  --radius-control-sm: 0.5rem;
+  --radius-control-xs: 0.375rem;
+  --radius-button: var(--glass-radius-button);
+  --radius-badge: var(--glass-radius-badge);
+  --spacing-control-2xs: 1.5rem;
+  --spacing-knob: 1.5rem;
+  --spacing-control-xs: 1.75rem;
+  --spacing-control-sm: 2rem;
+  --spacing-control: 2.25rem;
+  --spacing-control-lg: 2.75rem;
+  --spacing-pad-xs: 0.625rem;
+  --spacing-pad-sm: 0.875rem;
+  --spacing-pad: 1.25rem;
+  --spacing-pad-lg: 1.75rem;
+  --spacing-card: 1.25rem;
+  --spacing-card-sm: 1rem;
+  --ease-glass: var(--glass-ease);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+}
+
+@utility glass-focus {
+  outline: none;
+  &:focus-visible {
+    outline: 2px solid var(--cb-text);
+    outline-offset: 2px;
+  }
+}
+
+@utility glass-focus-inset {
+  outline: none;
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--cb-text);
+  }
+}
+
+@utility hit-area {
+  min-height: 28px;
+}
+
+@utility type-glass-heading {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+@utility numeric-glass {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility rounded-concentric {
+  border-radius: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    transition-duration: 0s !important;
+  }
+}

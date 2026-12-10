@@ -1,4 +1,6 @@
-import { schema } from '../../db/index.js';
+import { asNonEmptyString, asRecord, asStringArray, isRecord, parseRecordOrEmpty } from '../../shared/values.js';
+import { parsePositiveInteger } from '../../shared/numbers.js';
+import { asIsoDateTime } from '../../shared/dateTime.js';
 import type { OauthQuotaSnapshot } from './quotaTypes.js';
 
 type ParsedOauthInfo = {
@@ -17,10 +19,6 @@ type ParsedOauthInfo = {
   lastModelSyncAt?: unknown;
   lastModelSyncError?: unknown;
   lastDiscoveredModels?: unknown;
-};
-
-type ParsedExtraConfig = {
-  oauth?: ParsedOauthInfo;
 };
 
 type ExtraConfigInput = string | Record<string, unknown> | null | undefined;
@@ -56,60 +54,6 @@ type OauthIdentityCarrier = {
 
 type StoredOauthIdentity = Pick<OauthInfo, 'provider' | 'accountId' | 'accountKey' | 'projectId'>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseExtraConfig(extraConfig?: ExtraConfigInput): ParsedExtraConfig {
-  if (!extraConfig) return {};
-  if (isRecord(extraConfig)) return extraConfig as ParsedExtraConfig;
-  if (typeof extraConfig !== 'string') return {};
-  try {
-    const parsed = JSON.parse(extraConfig) as unknown;
-    if (!isRecord(parsed)) return {};
-    return parsed as ParsedExtraConfig;
-  } catch {
-    return {};
-  }
-}
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function asPositiveInteger(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return undefined;
-}
-
-function asIsoDateTime(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const parsed = Date.parse(trimmed);
-  return Number.isNaN(parsed) ? undefined : new Date(parsed).toISOString();
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value
-    .map((item) => asTrimmedString(item))
-    .filter((item): item is string => !!item);
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
 function asQuotaSnapshot(value: unknown): OauthQuotaSnapshot | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   return value as OauthQuotaSnapshot;
@@ -123,74 +67,59 @@ function asModelDiscoveryStatus(value: unknown): OauthModelDiscoveryStatus | und
   return undefined;
 }
 
-function parseStoredOauthIdentity(extraConfig?: ExtraConfigInput): StoredOauthIdentity | null {
-  const parsed = parseExtraConfig(extraConfig).oauth;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const accountKey = asTrimmedString(parsed.accountKey) || asTrimmedString(parsed.accountId);
-  const provider = asTrimmedString(parsed.provider);
+function readStoredOauthPayload(extraConfig?: ExtraConfigInput): ParsedOauthInfo | null {
+  const oauth = parseRecordOrEmpty(extraConfig).oauth;
+  return isRecord(oauth) ? oauth : null;
+}
+
+function parseStoredOauthIdentity(parsed: ParsedOauthInfo): StoredOauthIdentity | null {
+  const accountKey = asNonEmptyString(parsed.accountKey) || asNonEmptyString(parsed.accountId);
+  const provider = asNonEmptyString(parsed.provider);
   if (!provider) return null;
   return {
     provider,
-    accountId: asTrimmedString(parsed.accountId) || accountKey,
+    accountId: asNonEmptyString(parsed.accountId) || accountKey,
     accountKey,
-    projectId: asTrimmedString(parsed.projectId),
+    projectId: asNonEmptyString(parsed.projectId),
   };
 }
 
-function parseStoredOauthRuntimeState(extraConfig?: ExtraConfigInput): Partial<OauthInfo> | null {
-  const parsed = parseExtraConfig(extraConfig).oauth;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+function parseStoredOauthRuntimeState(parsed: ParsedOauthInfo): StoredOauthState {
   return {
-    email: asTrimmedString(parsed.email),
-    planType: asTrimmedString(parsed.planType),
-    tokenExpiresAt: asPositiveInteger(parsed.tokenExpiresAt),
-    refreshToken: asTrimmedString(parsed.refreshToken),
-    idToken: asTrimmedString(parsed.idToken),
-    providerData: asRecord(parsed.providerData),
+    email: asNonEmptyString(parsed.email),
+    planType: asNonEmptyString(parsed.planType),
+    tokenExpiresAt: parsePositiveInteger(parsed.tokenExpiresAt),
+    refreshToken: asNonEmptyString(parsed.refreshToken),
+    idToken: asNonEmptyString(parsed.idToken),
+    providerData: asRecord(parsed.providerData) ?? undefined,
     quota: asQuotaSnapshot(parsed.quota),
     modelDiscoveryStatus: asModelDiscoveryStatus(parsed.modelDiscoveryStatus),
     lastModelSyncAt: asIsoDateTime(parsed.lastModelSyncAt),
-    lastModelSyncError: asTrimmedString(parsed.lastModelSyncError),
+    lastModelSyncError: asNonEmptyString(parsed.lastModelSyncError),
     lastDiscoveredModels: asStringArray(parsed.lastDiscoveredModels),
   };
 }
 
 export function getOauthInfoFromExtraConfig(extraConfig?: ExtraConfigInput): OauthInfo | null {
-  const identity = parseStoredOauthIdentity(extraConfig);
-  const runtime = parseStoredOauthRuntimeState(extraConfig);
-  const provider = identity?.provider;
-  if (!provider) return null;
-  return {
-    provider,
-    accountId: identity?.accountId || identity?.accountKey,
-    accountKey: identity?.accountKey,
-    projectId: identity?.projectId,
-    email: runtime?.email,
-    planType: runtime?.planType,
-    tokenExpiresAt: runtime?.tokenExpiresAt,
-    refreshToken: runtime?.refreshToken,
-    idToken: runtime?.idToken,
-    providerData: runtime?.providerData,
-    quota: runtime?.quota,
-    modelDiscoveryStatus: runtime?.modelDiscoveryStatus,
-    lastModelSyncAt: runtime?.lastModelSyncAt,
-    lastModelSyncError: runtime?.lastModelSyncError,
-    lastDiscoveredModels: runtime?.lastDiscoveredModels,
-  };
+  const parsed = readStoredOauthPayload(extraConfig);
+  if (!parsed) return null;
+  const identity = parseStoredOauthIdentity(parsed);
+  if (!identity) return null;
+  return { ...identity, ...parseStoredOauthRuntimeState(parsed) };
 }
 
 export function getOauthInfoFromAccount(account?: OauthIdentityCarrier | null): OauthInfo | null {
   if (!account) return null;
-  const storedIdentity = parseStoredOauthIdentity(account.extraConfig);
-  const storedRuntime = parseStoredOauthRuntimeState(account.extraConfig);
-  const provider = asTrimmedString(account.oauthProvider) || storedIdentity?.provider;
+  const parsed = readStoredOauthPayload(account.extraConfig);
+  const storedIdentity = parsed && parseStoredOauthIdentity(parsed);
+  const provider = asNonEmptyString(account.oauthProvider) || storedIdentity?.provider;
   if (!provider) return null;
-  const structuredAccountKey = asTrimmedString(account.oauthAccountKey);
+  const structuredAccountKey = asNonEmptyString(account.oauthAccountKey);
   const accountKey = structuredAccountKey || storedIdentity?.accountKey || storedIdentity?.accountId;
   const accountId = storedIdentity?.accountId || structuredAccountKey || accountKey;
-  const projectId = asTrimmedString(account.oauthProjectId) || storedIdentity?.projectId;
+  const projectId = asNonEmptyString(account.oauthProjectId) || storedIdentity?.projectId;
   return {
-    ...(storedRuntime || {}),
+    ...(parsed && parseStoredOauthRuntimeState(parsed)),
     provider,
     accountId,
     accountKey,
@@ -202,35 +131,32 @@ export function buildOauthIdentityBackfillPatch(
   account?: OauthIdentityCarrier | null,
 ): Partial<Pick<OauthIdentityCarrier, 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'>> | null {
   if (!account) return null;
-  const legacyIdentity = parseStoredOauthIdentity(account.extraConfig);
-  if (!legacyIdentity?.provider) return null;
+  const parsed = readStoredOauthPayload(account.extraConfig);
+  const legacyIdentity = parsed && parseStoredOauthIdentity(parsed);
+  if (!legacyIdentity) return null;
 
   const patch: Partial<Pick<OauthIdentityCarrier, 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'>> = {};
-  if (!asTrimmedString(account.oauthProvider)) {
+  if (!asNonEmptyString(account.oauthProvider)) {
     patch.oauthProvider = legacyIdentity.provider;
   }
-  if (!asTrimmedString(account.oauthAccountKey) && (legacyIdentity.accountKey || legacyIdentity.accountId)) {
+  if (!asNonEmptyString(account.oauthAccountKey) && (legacyIdentity.accountKey || legacyIdentity.accountId)) {
     patch.oauthAccountKey = legacyIdentity.accountKey || legacyIdentity.accountId;
   }
-  if (!asTrimmedString(account.oauthProjectId) && legacyIdentity.projectId) {
+  if (!asNonEmptyString(account.oauthProjectId) && legacyIdentity.projectId) {
     patch.oauthProjectId = legacyIdentity.projectId;
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
-export function buildOauthInfo(
-  extraConfig?: ExtraConfigInput,
-  patch: Partial<OauthInfo> = {},
-): OauthInfo {
-  const provider = patch.provider || getOauthInfoFromExtraConfig(extraConfig)?.provider;
+function applyOauthInfoPatch(current: OauthInfo | null, patch: Partial<OauthInfo>): OauthInfo {
+  const provider = patch.provider || current?.provider;
   if (!provider) {
     throw new Error('oauth provider is required');
   }
-  const current = getOauthInfoFromExtraConfig(extraConfig);
   const next: OauthInfo = {
     provider,
-    ...(current || {}),
+    ...current,
     ...patch,
   };
   if (!next.accountKey && next.accountId) {
@@ -242,27 +168,18 @@ export function buildOauthInfo(
   return next;
 }
 
+export function buildOauthInfo(
+  extraConfig?: ExtraConfigInput,
+  patch: Partial<OauthInfo> = {},
+): OauthInfo {
+  return applyOauthInfoPatch(getOauthInfoFromExtraConfig(extraConfig), patch);
+}
+
 export function buildOauthInfoFromAccount(
   account?: OauthIdentityCarrier | null,
   patch: Partial<OauthInfo> = {},
 ): OauthInfo {
-  const provider = patch.provider || getOauthInfoFromAccount(account)?.provider;
-  if (!provider) {
-    throw new Error('oauth provider is required');
-  }
-  const current = getOauthInfoFromAccount(account);
-  const next: OauthInfo = {
-    provider,
-    ...(current || {}),
-    ...patch,
-  };
-  if (!next.accountKey && next.accountId) {
-    next.accountKey = next.accountId;
-  }
-  if (!next.accountId && next.accountKey) {
-    next.accountId = next.accountKey;
-  }
-  return next;
+  return applyOauthInfoPatch(getOauthInfoFromAccount(account), patch);
 }
 
 export function buildStoredOauthState(oauth: OauthInfo): StoredOauthState {
@@ -281,16 +198,4 @@ export function buildStoredOauthStateFromAccount(
   patch: Partial<OauthInfo> = {},
 ): StoredOauthState {
   return buildStoredOauthState(buildOauthInfoFromAccount(account, patch));
-}
-
-export function isOauthProvider(
-  account: OauthIdentityCarrier | string | null | undefined,
-  provider?: string,
-): boolean {
-  const oauth = typeof account === 'string' || account == null
-    ? getOauthInfoFromExtraConfig(account)
-    : getOauthInfoFromAccount(account);
-  if (!oauth) return false;
-  if (!provider) return true;
-  return oauth.provider === provider;
 }

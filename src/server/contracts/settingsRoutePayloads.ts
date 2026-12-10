@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPayloadParser } from './payloadParser.js';
 
 const backupExportTypeSchema = z.enum(['all', 'accounts', 'preferences']);
 const migrationDialectSchema = z.enum(['sqlite', 'mysql', 'postgres']);
@@ -53,13 +54,8 @@ export type DatabaseMigrationPayload = z.output<typeof databaseMigrationPayloadS
 export type RuntimeSettingsPayload = z.output<typeof runtimeSettingsPayloadSchema>;
 export type SystemProxyTestPayload = z.output<typeof systemProxyTestPayloadSchema>;
 
-function normalizeSettingsPayloadInput(input: unknown): unknown {
-  return input === undefined ? {} : input;
-}
-
 function formatSettingsPayloadError(error: z.ZodError): string {
-  const firstIssue = error.issues[0];
-  const firstPath = firstIssue?.path[0];
+  const [firstPath] = error.issues[0].path;
   if (firstPath === 'exportType') {
     return 'Invalid exportType. Expected all/accounts/preferences.';
   }
@@ -117,92 +113,16 @@ function formatSettingsPayloadError(error: z.ZodError): string {
   return 'Invalid settings payload.';
 }
 
-export function parseRuntimeSettingsPayload(input: unknown):
-{ success: true; data: RuntimeSettingsPayload } | { success: false; error: string } {
-  const result = runtimeSettingsPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+const parserOptions = { formatError: formatSettingsPayloadError };
 
-export function parseSystemProxyTestPayload(input: unknown):
-{ success: true; data: SystemProxyTestPayload } | { success: false; error: string } {
-  const result = systemProxyTestPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseDatabaseMigrationPayload(input: unknown):
-{ success: true; data: DatabaseMigrationPayload } | { success: false; error: string } {
-  const result = databaseMigrationPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseBackupWebdavConfigPayload(input: unknown):
-{ success: true; data: BackupWebdavConfigPayload } | { success: false; error: string } {
-  const result = backupWebdavConfigPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseBackupImportPayload(input: unknown):
-{ success: true; data: BackupImportPayload } | { success: false; error: string } {
-  const result = backupImportPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseBackupWebdavExportPayload(input: unknown):
-{ success: true; data: BackupWebdavExportPayload } | { success: false; error: string } {
-  const result = backupWebdavExportPayloadSchema.safeParse(normalizeSettingsPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatSettingsPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+// 1.4 用显式空值清除通知凭据，管理视图用 clearSecrets 表示同一操作。
+export const parseRuntimeSettingsPayload = createPayloadParser(runtimeSettingsPayloadSchema.transform((body) => {
+  if (body.clearSecrets !== undefined) return body;
+  const clearSecrets = ['serverChanKey', 'telegramBotToken', 'smtpPass'].filter((field) => body[field] === '');
+  return clearSecrets.length ? { ...body, clearSecrets } : body;
+}), parserOptions);
+export const parseSystemProxyTestPayload = createPayloadParser(systemProxyTestPayloadSchema, parserOptions);
+export const parseDatabaseMigrationPayload = createPayloadParser(databaseMigrationPayloadSchema, parserOptions);
+export const parseBackupWebdavConfigPayload = createPayloadParser(backupWebdavConfigPayloadSchema, parserOptions);
+export const parseBackupImportPayload = createPayloadParser(backupImportPayloadSchema, parserOptions);
+export const parseBackupWebdavExportPayload = createPayloadParser(backupWebdavExportPayloadSchema, parserOptions);

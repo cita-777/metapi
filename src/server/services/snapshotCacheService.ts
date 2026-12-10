@@ -66,10 +66,6 @@ function setSnapshotCacheEntry<T>(
   }
 }
 
-function shouldBypassSnapshotCache() {
-  return !!process.env.VITEST;
-}
-
 function buildCacheKey(namespace: string, key: string) {
   return `${namespace}:${key}`;
 }
@@ -135,15 +131,6 @@ export async function readSnapshotCache<T>(
   options: ReadSnapshotOptions<T>,
 ): Promise<SnapshotEnvelope<T>> {
   const staleMs = Math.max(options.ttlMs, options.staleMs ?? options.ttlMs * 6);
-  if (shouldBypassSnapshotCache()) {
-    const payload = await options.loader();
-    return {
-      payload,
-      generatedAt: new Date().toISOString(),
-      cacheStatus: "disabled",
-    };
-  }
-
   const cacheKey = buildCacheKey(options.namespace, options.key);
   const nowMs = Date.now();
   let cached = getSnapshotCacheEntry<T>(cacheKey);

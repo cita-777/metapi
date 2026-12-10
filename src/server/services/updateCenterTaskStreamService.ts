@@ -20,7 +20,8 @@ export function writeSseEvent(
   try {
     reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     return true;
-  } catch {
+  } catch (error) {
+    console.warn('[UpdateCenter] 任务事件流写入失败', error);
     return false;
   }
 }
@@ -29,7 +30,9 @@ function endSseResponse(raw: SseRawResponse): void {
   if (isSseResponseClosed(raw)) return;
   try {
     raw.end();
-  } catch {}
+  } catch (error) {
+    console.warn('[UpdateCenter] 任务事件流关闭失败', error);
+  }
 }
 
 function isTerminalTask(status: string): boolean {
@@ -50,8 +53,8 @@ export function streamUpdateCenterTask(taskId: string, task: BackgroundTask, req
       unsubscribe();
       unsubscribe = null;
     }
-    request.off?.('close', onClientClosed);
-    raw.off?.('close', onClientClosed);
+    request.off('close', onClientClosed);
+    raw.off('close', onClientClosed);
   }
 
   function onClientClosed(): void {
@@ -93,5 +96,5 @@ export function streamUpdateCenterTask(taskId: string, task: BackgroundTask, req
       writeDone();
     }
   }, 25);
-  interval.unref?.();
+  interval.unref();
 }

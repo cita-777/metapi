@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTableColumns, getTableName, type SQL } from 'drizzle-orm';
+import { MySqlDialect } from 'drizzle-orm/mysql-core';
 import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 const analyticsProjectionCheckpoints = sqliteTable('analytics_projection_checkpoints', {
@@ -162,6 +164,8 @@ function applyInsert(
   }
 }
 
+const duplicateUpdate = vi.fn();
+
 function makeInsertChain(table: unknown) {
   let values: Record<string, unknown> | Array<Record<string, unknown>> = {};
   let onDuplicateSet: Record<string, unknown> | null = null;
@@ -173,6 +177,7 @@ function makeInsertChain(table: unknown) {
     },
     onDuplicateKeyUpdate(input: { set: Record<string, unknown> }) {
       state.onDuplicateKeyUpdateTables.push(resolveTableName(table));
+      duplicateUpdate(table, input.set);
       onDuplicateSet = input.set;
       return chain;
     },
@@ -286,6 +291,11 @@ vi.mock('./snapshotCacheService.js', () => ({
   clearSnapshotCache: vi.fn(),
 }));
 
+vi.mock('./insightDayProjection.js', () => ({
+  projectInsightDaysUnderUsageLease: vi.fn(async () => 1),
+  resetInsightProjectionFromDay: vi.fn(async () => undefined),
+}));
+
 type UsageAggregationModule = typeof import('./usageAggregationService.js');
 
 describe('usageAggregationService mysql conflict handling', () => {
@@ -293,6 +303,7 @@ describe('usageAggregationService mysql conflict handling', () => {
 
   beforeEach(async () => {
     resetMockState();
+    duplicateUpdate.mockClear();
     vi.resetModules();
     usageAggregationModule = await import('./usageAggregationService.js');
     await usageAggregationModule.__resetUsageAggregationProjectorForTests();
@@ -313,6 +324,7 @@ describe('usageAggregationService mysql conflict handling', () => {
     }];
 
     const result = await usageAggregationModule.runUsageAggregationProjectionPass();
+    expect((await import('./insightDayProjection.js')).projectInsightDaysUnderUsageLease).toHaveBeenCalled();
 
     expect(result).toEqual({
       processedLogs: 1,
@@ -361,16 +373,28 @@ describe('usageAggregationService mysql conflict handling', () => {
     }));
   });
 
-  it('uses mysql duplicate-key upsert when recompute requests persist checkpoint state', async () => {
-    await usageAggregationModule.requestUsageAggregatesRecompute(7);
-
-    expect(state.onDuplicateKeyUpdateTables).toEqual([
-      'analytics_projection_checkpoints',
-    ]);
-    expect(state.checkpoint).toEqual(expect.objectContaining({
-      projectorKey: 'usage-aggregates-v1',
-      lastProxyLogId: 0,
-      recomputeFromId: 7,
-    }));
+  it.each([
+    { table: siteDayUsage, spend: { totalSummarySpend: 0.0002, totalSiteSpend: 0 } },
+    { table: siteHourUsage, spend: { totalSummarySpend: 0.0002, totalSiteSpend: 0 } },
+    { table: modelDayUsage, spend: { totalSpend: 0.0002 } },
+  ])("MySQL 冲突时只给原行的指标列加上本批增量", async ({ table, spend }) => {
+    state.proxyRows = [{
+      id: 1, createdAt: '2026-04-08 02:10:00', status: 'failed', latencyMs: 42, totalTokens: 100,
+      estimatedCost: null, modelActual: 'model', siteId: 7, sitePlatform: 'new-api',
+    }];
+    await usageAggregationModule.runUsageAggregationProjectionPass();
+    const [, set] = duplicateUpdate.mock.calls.find(([target]) => target === table)!;
+    const deltas = { totalCalls: 1, successCalls: 0, failedCalls: 1, totalTokens: 100, totalLatencyMs: 42, latencyCount: 1, ...spend };
+    expect(Object.keys(set).sort()).toEqual([...Object.keys(deltas), 'updatedAt'].sort());
+    expect(set.updatedAt).toEqual(expect.any(String));
+    const dialect = new MySqlDialect();
+    const columns = getTableColumns(table);
+    for (const [field, delta] of Object.entries(deltas)) {
+      const column = columns[field as keyof typeof columns];
+      const { sql, params } = dialect.sqlToQuery(set[field] as SQL);
+      expect(sql).toBe(`\`${getTableName(table)}\`.\`${column.name}\` + ?`);
+      expect(params).toEqual([delta]);
+    }
   });
+
 });

@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { inferInputFileMimeType, normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
 import { classifyConversationFileMimeType } from '../../../shared/conversationFileTypes.js';
 
@@ -17,14 +18,6 @@ export type ConversationFileEndpointCapability = {
   document: ConversationFileTransport;
   preservesRemoteDocumentUrl: boolean;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 function appendConversationFileSummary(
   summary: ConversationFileInputSummary,
@@ -120,7 +113,7 @@ export function resolveConversationFileEndpointCapability(input: {
   sitePlatform?: string;
   endpoint: ConversationFileEndpoint;
 }): ConversationFileEndpointCapability {
-  const platform = asTrimmedString(input.sitePlatform).toLowerCase();
+  const platform = input.sitePlatform?.trim().toLowerCase();
   const endpoint = input.endpoint;
 
   if (platform === 'codex') {

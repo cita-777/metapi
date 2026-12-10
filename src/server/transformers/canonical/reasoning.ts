@@ -1,3 +1,4 @@
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import type { TransformerMetadata } from '../shared/normalized.js';
 import type {
   CanonicalReasoningEffort,
@@ -11,14 +12,6 @@ type CanonicalReasoningNormalizationInput = {
   reasoning_budget?: unknown;
   reasoning_summary?: unknown;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 function toFiniteInteger(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -47,7 +40,7 @@ function normalizeReasoningEffort(value: unknown): CanonicalReasoningEffort | un
   }
 }
 
-function normalizeIncludeEntries(value: unknown): string[] {
+export function normalizeIncludeEntries(value: unknown): string[] {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     return trimmed ? [trimmed] : [];
@@ -95,4 +88,8 @@ export function normalizeCanonicalReasoningRequest(
     ...(reasoning ? { reasoning } : {}),
     ...(metadata ? { metadata } : {}),
   };
+}
+
+export function hasExplicitInclude(body: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(body, 'include');
 }

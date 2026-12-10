@@ -1,16 +1,11 @@
+import '../../test-fixtures/isolatedDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchMock = vi.fn();
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
+const { getKeyMock } = vi.hoisted(() => ({ getKeyMock: vi.fn() }));
+vi.mock('../../services/downstreamApiKeyService.js', () => ({ getDownstreamApiKeyById: getKeyMock }));
 
 describe('testRoutes proxy tester transport', () => {
   let app: FastifyInstance;
@@ -23,6 +18,7 @@ describe('testRoutes proxy tester transport', () => {
 
   beforeEach(() => {
     fetchMock.mockReset();
+    getKeyMock.mockReset();
   });
 
   afterAll(async () => {
@@ -51,6 +47,29 @@ describe('testRoutes proxy tester transport', () => {
         type: 'validation_error',
       },
     });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/v1/chat/completions', 'Authorization', 'Bearer sk-selected'],
+    ['/v1/messages', 'x-api-key', 'sk-selected'],
+    ['/v1beta/models/gemini:generateContent', 'x-goog-api-key', 'sk-selected'],
+  ])('uses the server-resolved downstream key for %s without trusted tester overrides', async (path, header, value) => {
+    getKeyMock.mockResolvedValue({ id: 7, key: 'sk-selected' });
+    fetchMock.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    const response = await app.inject({ method: 'POST', url: '/api/test/proxy', payload: { method: 'POST', path, requestKind: 'json', downstreamKeyId: 7, jsonBody: {} } });
+    expect(response.statusCode).toBe(200);
+    expect(getKeyMock).toHaveBeenCalledWith(7);
+    expect(fetchMock.mock.calls[0]?.[1].headers).toMatchObject({ [header]: value });
+    expect(fetchMock.mock.calls[0]?.[1].headers).not.toHaveProperty('x-metapi-tester-request');
+  });
+
+  it('rejects mixed identities and never falls back when a downstream key is missing', async () => {
+    const mixed = await app.inject({ method: 'POST', url: '/api/test/proxy', payload: { path: '/v1/messages', downstreamKeyId: 7, forcedChannelId: 1 } });
+    expect(mixed.statusCode).toBe(400);
+    getKeyMock.mockResolvedValue(null);
+    const missing = await app.inject({ method: 'POST', url: '/api/test/proxy/stream', payload: { path: '/v1/messages', downstreamKeyId: 7 } });
+    expect(missing.statusCode).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

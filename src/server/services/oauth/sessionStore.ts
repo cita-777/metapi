@@ -1,6 +1,8 @@
+import { nowIso } from '../../shared/dateTime.js';
+import type { OAuthProviderExchangeResult } from './providers.js';
 import { randomBytes, webcrypto } from 'node:crypto';
 
-export type OAuthSessionStatus = 'pending' | 'success' | 'error';
+export type OAuthSessionStatus = 'pending' | 'prepared' | 'success' | 'error';
 
 export type OAuthSessionRecord = {
   provider: string;
@@ -13,8 +15,14 @@ export type OAuthSessionRecord = {
   expiresAt: string;
   accountId?: number;
   siteId?: number;
+  identityRevision?: number;
   error?: string;
   rebindAccountId?: number;
+  rebindIdentityRevision?: number;
+  identityChange?: { accountId: number; siteId: number; expectedRevision: number; adminFingerprint: string };
+  preparedExchange?: OAuthProviderExchangeResult;
+  exchangeInFlight?: boolean;
+  initialStatus?: 'active' | 'disabled';
   projectId?: string;
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
@@ -30,15 +38,11 @@ export interface OAuthSessionStore {
     useSystemProxy?: boolean;
   }): OAuthSessionRecord;
   get(state: string): OAuthSessionRecord | null;
-  markSuccess(state: string, patch: { accountId: number; siteId: number }): OAuthSessionRecord | null;
+  markSuccess(state: string, patch: { accountId: number; siteId: number; identityRevision: number }): OAuthSessionRecord | null;
   markError(state: string, error: string): OAuthSessionRecord | null;
 }
 
 const SESSION_TTL_MS = 10 * 60 * 1000;
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
 
 function toBase64Url(input: Buffer): string {
   return input.toString('base64url');
@@ -100,7 +104,7 @@ class MemoryOAuthSessionStore implements OAuthSessionStore {
     return this.sessions.get(state) || null;
   }
 
-  markSuccess(state: string, patch: { accountId: number; siteId: number }): OAuthSessionRecord | null {
+  markSuccess(state: string, patch: { accountId: number; siteId: number; identityRevision: number }): OAuthSessionRecord | null {
     const existing = this.get(state);
     if (!existing) return null;
     const next: OAuthSessionRecord = {
@@ -109,6 +113,7 @@ class MemoryOAuthSessionStore implements OAuthSessionStore {
       updatedAt: nowIso(),
       accountId: patch.accountId,
       siteId: patch.siteId,
+      identityRevision: patch.identityRevision,
       error: undefined,
     };
     this.sessions.set(state, next);
@@ -131,10 +136,6 @@ class MemoryOAuthSessionStore implements OAuthSessionStore {
 
 let oauthSessionStore: OAuthSessionStore = new MemoryOAuthSessionStore();
 
-export function setOauthSessionStore(store: OAuthSessionStore) {
-  oauthSessionStore = store;
-}
-
 export function createOauthSession(input: {
   provider: string;
   redirectUri: string;
@@ -152,7 +153,7 @@ export function getOauthSession(state: string): OAuthSessionRecord | null {
 
 export function markOauthSessionSuccess(
   state: string,
-  patch: { accountId: number; siteId: number },
+  patch: { accountId: number; siteId: number; identityRevision: number },
 ): OAuthSessionRecord | null {
   return oauthSessionStore.markSuccess(state, patch);
 }

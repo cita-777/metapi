@@ -1,5 +1,18 @@
+import { parseSseBlock } from './domain/sse.js';
+import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, type RecordQuery } from './domain/operationsContracts';
+import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
+export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
+import type { RouteDecision } from '../shared/tokenRouteContract';
+import type { RouteSummary, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
+export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
+import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
+export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
+import type { ManagementSite, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../shared/checkinDetection.js';
-import { clearAuthSession, getAuthToken } from "./authSession.js";
+import { getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
+import { fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
+export { ApiError } from './apiTransport.js';
+export type { ApiRequestOptions } from './apiTransport.js';
 
 type BufferLike = {
   from(data: ArrayBuffer): { toString(encoding: "base64"): string };
@@ -7,54 +20,6 @@ type BufferLike = {
 
 const nodeBuffer = (globalThis as typeof globalThis & { Buffer?: BufferLike })
   .Buffer;
-
-type RequestOptions = RequestInit & {
-  timeoutMs?: number;
-};
-
-function requireAuthToken(): string {
-  const token = getAuthToken(localStorage);
-  if (!token) {
-    const hadToken = !!localStorage.getItem("auth_token");
-    clearAuthSession(localStorage);
-    if (
-      hadToken &&
-      typeof window !== "undefined" &&
-      typeof window.location?.reload === "function"
-    ) {
-      window.location.reload();
-    }
-    throw new Error("Session expired");
-  }
-  return token;
-}
-
-async function extractResponseErrorMessage(res: Response): Promise<string> {
-  let message = `HTTP ${res.status}`;
-  try {
-    const text = await res.text();
-    if (text) {
-      try {
-        const json = JSON.parse(text);
-        if (json?.message && typeof json.message === "string") {
-          message = json.message;
-        } else if (json?.error && typeof json.error === "string") {
-          message = json.error;
-        } else if (
-          json?.error?.message &&
-          typeof json.error.message === "string"
-        ) {
-          message = json.error.message;
-        } else {
-          message = `${message}: ${text.slice(0, 120)}`;
-        }
-      } catch {
-        message = `${message}: ${text.slice(0, 120)}`;
-      }
-    }
-  } catch {}
-  return message;
-}
 
 function parseContentDispositionFilename(
   headerValue: string | null,
@@ -88,90 +53,50 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-async function withAuthenticatedResponse<T>(
-  url: string,
-  options: RequestOptions,
-  consume: (response: Response) => Promise<T>,
-): Promise<T> {
-  const {
-    timeoutMs = 30_000,
-    signal: externalSignal,
-    ...fetchOptions
-  } = options;
-  const controller = new AbortController();
-  let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-  let cleanupExternalSignal = () => {};
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      const abortHandler = () => controller.abort();
-      externalSignal.addEventListener("abort", abortHandler, { once: true });
-      cleanupExternalSignal = () =>
-        externalSignal.removeEventListener("abort", abortHandler);
-    }
-  }
-
-  try {
-    const token = requireAuthToken();
-    const headers = new Headers(fetchOptions.headers ?? {});
-    headers.set("Authorization", `Bearer ${token}`);
-    if (fetchOptions.body && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
-    }
-    const res = await fetch(url, {
-      ...fetchOptions,
-      signal: controller.signal,
-      headers,
-    });
-    if (res.status === 401 || res.status === 403) {
-      const hadToken = !!getAuthToken(localStorage);
-      clearAuthSession(localStorage);
-      if (
-        hadToken &&
-        typeof window !== "undefined" &&
-        typeof window.location?.reload === "function"
-      ) {
-        window.location.reload();
-      }
-      throw new Error("Session expired");
-    }
-    return await consume(res);
-  } catch (error: any) {
-    if (controller.signal.aborted || error?.name === "AbortError") {
-      if (externalSignal?.aborted) throw error;
-      throw new Error(
-        `请求超时（${Math.max(1, Math.round(timeoutMs / 1000))}s）`,
-      );
-    }
-    throw error;
-  } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = null;
-    }
-    cleanupExternalSignal();
-  }
-}
-
-// 流式调用方拥有正文生命周期；这里只约束响应头等待时间。
-function fetchAuthenticatedResponse(url: string, options: RequestOptions = {}): Promise<Response> {
-  return withAuthenticatedResponse(url, options, async (response) => response);
-}
-
 async function request<T = any>(
   url: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  return withAuthenticatedResponse(url, options, async (res) => {
+  return withApiResponse(url, options, async (res) => {
     if (!res.ok) {
-      throw new Error(await extractResponseErrorMessage(res));
+      throw await responseError(res);
     }
     return res.json() as Promise<T>;
   });
+}
+
+async function readSse(
+  response: Response,
+  session: AuthSession,
+  signal: AbortSignal | undefined,
+  onEvent: (event: string, data: string) => void,
+) {
+  if (!response.ok) throw await responseError(response);
+  if (!response.body) throw new Error("响应未返回流式内容");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const dispatch = (frame: string) => {
+    if (!isCurrentAuthSession(session) || signal?.aborted) {
+      throw new DOMException('Request cancelled', 'AbortError');
+    }
+    const { event, data } = parseSseBlock(frame);
+    if (data !== null) onEvent(event, data);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, "\n");
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) dispatch(frame);
+      if (done) break;
+    }
+    if (buffer.trim()) dispatch(buffer);
+  } finally {
+    try { await reader.cancel(); } finally { reader.releaseLock(); }
+  }
 }
 
 async function streamSse(
@@ -182,70 +107,23 @@ async function streamSse(
     signal?: AbortSignal;
   },
 ) {
-  const response = await fetchAuthenticatedResponse(url, {
+  const session = getAuthSession();
+  const response = await fetchApiResponse(url, {
     method: "GET",
     signal: handlers.signal,
-    headers: {
-      Accept: "text/event-stream",
-    },
+    headers: { Accept: "text/event-stream" },
     timeoutMs: 120_000,
   });
-
-  if (!response.ok) {
-    throw new Error(await extractResponseErrorMessage(response));
-  }
-  if (!response.body) {
-    throw new Error("响应未返回流式内容");
-  }
-
-  const decoder = new TextDecoder();
-  const reader = response.body.getReader();
-  let buffer = "";
-
-  const flushBuffer = (final = false) => {
-    const chunks = final ? [...buffer.split("\n\n"), ""] : buffer.split("\n\n");
-    if (!final) buffer = chunks.pop() || "";
-    else buffer = "";
-
-    for (const chunk of chunks) {
-      const lines = chunk.split("\n");
-      let eventName = "message";
-      const dataLines: string[] = [];
-
-      for (const line of lines) {
-        if (line.startsWith("event:")) {
-          eventName = line.slice("event:".length).trim() || "message";
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice("data:".length).trim());
-        }
-      }
-
-      if (dataLines.length <= 0) continue;
-      let payload: any = dataLines.join("\n");
-      try {
-        payload = JSON.parse(payload);
-      } catch {
-        // keep string payload
-      }
-
-      if (eventName === "log") {
-        handlers.onLog?.(payload);
-      } else if (eventName === "done") {
-        handlers.onDone?.(payload);
-      }
+  await readSse(response, session, handlers.signal, (event, data) => {
+    let payload: any = data.trim();
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      // 更新日志也可能直接发送文本。
     }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    flushBuffer(false);
-  }
-
-  if (buffer.trim()) {
-    flushBuffer(true);
-  }
+    if (event === "log") handlers.onLog?.(payload);
+    else if (event === "done") handlers.onDone?.(payload);
+  });
 }
 
 function buildQueryString(
@@ -293,6 +171,7 @@ export type ProxyTestRequestEnvelope = {
   jobMode?: boolean;
   rawMode?: boolean;
   forcedChannelId?: number | null;
+  downstreamKeyId?: number;
   jsonBody?: unknown;
   rawJsonText?: string;
   multipartFields?: Record<string, string>;
@@ -313,23 +192,36 @@ function resolveProxyTestTimeoutMs(data: ProxyTestRequestEnvelope) {
   return DEFAULT_PROXY_TEST_TIMEOUT_MS;
 }
 
-function proxyTestRequest(data: ProxyTestRequestEnvelope) {
+function proxyTestRequest(data: ProxyTestRequestEnvelope, options: ApiRequestOptions = {}) {
   return request("/api/test/proxy", {
+    ...options,
     method: "POST",
     body: JSON.stringify(data),
-    timeoutMs: resolveProxyTestTimeoutMs(data),
+    timeoutMs: options.timeoutMs ?? resolveProxyTestTimeoutMs(data),
   });
 }
 
-async function proxyTestStreamRequest(
+function proxyTestStreamRequest(
   data: ProxyTestRequestEnvelope,
   signal?: AbortSignal,
+  timeoutMs = resolveProxyTestTimeoutMs(data),
 ) {
-  return fetchAuthenticatedResponse("/api/test/proxy/stream", {
+  return fetchApiResponse("/api/test/proxy/stream", {
     method: "POST",
     signal,
     body: JSON.stringify(data),
-    timeoutMs: resolveProxyTestTimeoutMs(data),
+    timeoutMs,
+  });
+}
+
+async function consumeProxyTestEvents(
+  data: ProxyTestRequestEnvelope,
+  options: { signal: AbortSignal; onEvent: (payload: unknown) => void },
+) {
+  const session = getAuthSession();
+  const response = await proxyTestStreamRequest(data, options.signal, 0);
+  await readSse(response, session, options.signal, (_event, text) => {
+    if (text && text.trim() !== '[DONE]') options.onEvent(JSON.parse(text));
   });
 }
 
@@ -347,17 +239,6 @@ export type SystemProxyTestRequest = {
   proxyUrl?: string;
 };
 
-export type SystemProxyTestResponse = {
-  success: true;
-  proxyUrl: string;
-  probeUrl: string;
-  finalUrl: string;
-  reachable: true;
-  ok: boolean;
-  statusCode: number;
-  latencyMs: number;
-};
-
 export type RuntimeRoutingWeightsPayload = {
   baseWeightFactor?: number;
   valueScoreFactor?: number;
@@ -367,6 +248,17 @@ export type RuntimeRoutingWeightsPayload = {
 };
 
 export type RuntimeSettingsPayload = {
+  workspaceName?: string;
+  checkinEnabled?: boolean;
+  defaultRoutePreset?: 'balanced' | 'stable' | 'cost';
+  proxyRequestTimeoutSec?: number;
+  proxyMaxChannelAttempts?: number;
+  proxyGlobalConcurrencyLimit?: number;
+  notifyEnabled?: boolean;
+  notifyErrors?: boolean;
+  notifyBalance?: boolean;
+  notifyBalanceThresholdUsd?: number;
+  clearSecrets?: string[];
   proxyToken?: string;
   systemProxyUrl?: string;
   payloadRules?: Record<string, unknown> | null;
@@ -720,9 +612,10 @@ export type OAuthStartResponse = {
 export type OAuthSessionInfo = {
   provider: string;
   state: string;
-  status: "pending" | "success" | "error";
+  status: "pending" | "prepared" | "success" | "error";
   accountId?: number;
   siteId?: number;
+  identityRevision?: number;
   error?: string;
 };
 
@@ -844,75 +737,171 @@ export type SiteCheckinPreset = {
   rewardKind: string;
 };
 
+type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revision'> & {
+  success: true;
+  coverageRefresh?: unknown;
+};
+
+export type AuthInfo = { masked: string };
+
+function parseAuthInfo(value: unknown): AuthInfo {
+  if (typeof value !== 'object' || value === null || !('masked' in value) || typeof value.masked !== 'string') {
+    throw new Error('服务器返回了无效的认证信息');
+  }
+  return { masked: value.masked };
+}
+
 export const api = {
   // Sites
-  getSites: () => request("/api/sites"),
-  detectSiteCheckin: (siteId: number) =>
-    request<CheckinDetection>(`/api/sites/${siteId}/checkin-detect`, { method: 'POST' }),
+  addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/sites/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  createManagementDownstreamKey: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/downstream-keys?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  updateManagementDownstreamKey: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  getManagementSites: (options: ApiRequestOptions = {}) => request<ManagementSite[]>("/api/sites?view=management", options),
+  getManagementAccounts: (refresh = false, options: ApiRequestOptions = {}) => request<ManagementAccountsResponse>(`/api/accounts?view=management${refresh ? "&refresh=1" : ""}`, options),
+  getSites: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/sites", requestOptions),
+  detectSiteCheckin: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<CheckinDetection>(`/api/sites/${siteId}/checkin-detect`, {
+      ...requestOptions,
+      method: "POST",
+    }),
   getSiteCheckinPresets: (signal?: AbortSignal) =>
     request<SiteCheckinPreset[]>("/api/sites/checkin-presets", { signal }),
-  addSite: (data: any) =>
-    request("/api/sites", { method: "POST", body: JSON.stringify(data) }),
-  updateSite: (id: number, data: any) =>
-    request(`/api/sites/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteSite: (id: number) => request(`/api/sites/${id}`, { method: "DELETE" }),
-  batchUpdateSites: (data: any) =>
-    request("/api/sites/batch", { method: "POST", body: JSON.stringify(data) }),
-  detectSite: (url: string) =>
-    request("/api/sites/detect", {
-      method: "POST",
-      body: JSON.stringify({ url }),
-    }),
-  getSiteDisabledModels: (siteId: number) =>
-    request(`/api/sites/${siteId}/disabled-models`),
-  updateSiteDisabledModels: (siteId: number, models: string[]) =>
-    request(`/api/sites/${siteId}/disabled-models`, {
-      method: "PUT",
-      body: JSON.stringify({ models }),
-    }),
-  getSiteAvailableModels: (siteId: number) =>
-    request(`/api/sites/${siteId}/available-models`),
-  probeSiteNow: (siteId: number, options?: { scope?: 'single' | 'all'; modelName?: string; latencyThresholdMs?: number }) =>
-    request(`/api/sites/${siteId}/probe-now`, {
-      method: 'POST',
-      body: JSON.stringify(options || {}),
-      timeoutMs: options?.scope === 'all' ? 120_000 : 30_000,
-    }),
-
-  // Accounts
-  getAccounts: async (params?: { includeOauth?: boolean }) => {
-    const result = await request<any>(`/api/accounts${buildQueryString(params)}`);
-    return Array.isArray(result?.accounts) ? result.accounts : result;
-  },
-  getAccountsSnapshot: (options?: { refresh?: boolean }) =>
-    request(
-      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
-    ) as Promise<{
-      generatedAt: string;
-      accounts: any[];
-      sites: any[];
-    }>,
-  addAccount: (data: any) =>
-    request("/api/accounts", { method: "POST", body: JSON.stringify(data) }),
-  loginAccount: (data: {
-    accountId?: number;
-    siteId: number;
-    username: string;
-    password: string;
-    proxyUrl?: string | null;
-  }) =>
-    request("/api/accounts/login", {
+  addSite: (data: any, requestOptions: ApiRequestOptions = {}) =>
+    request("/api/sites", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  verifyToken: (data: {
-    siteId: number;
-    accessToken: string;
-    platformUserId?: number;
-    credentialMode?: "auto" | "session" | "apikey";
-    proxyUrl?: string | null;
-  }) =>
+  updateSite: (id: number, data: any, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/sites/${id}`, {
+      ...requestOptions,
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/sites/${id}`, { ...requestOptions, method: "DELETE" }),
+  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}) =>
+    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>("/api/sites/batch", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  detectSite: (url: string, requestOptions: ApiRequestOptions = {}) =>
+    request("/api/sites/detect", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+  getSiteDisabledModels: (
+    siteId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) => request(`/api/sites/${siteId}/disabled-models`, requestOptions),
+  updateSiteDisabledModels: (
+    siteId: number,
+    models: string[],
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/sites/${siteId}/disabled-models`, {
+      ...requestOptions,
+      method: "PUT",
+      body: JSON.stringify({ models }),
+    }),
+  getSiteAvailableModels: (
+    siteId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) => request(`/api/sites/${siteId}/available-models`, requestOptions),
+  probeSiteNow: (
+    siteId: number,
+    options?: {
+      scope?: "single" | "all";
+      modelName?: string;
+      accountId?: number;
+      latencyThresholdMs?: number;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/sites/${siteId}/probe-now`, {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(options || {}),
+      timeoutMs:
+        requestOptions.timeoutMs ??
+        (options?.scope === "all" ? 120_000 : 30_000),
+    }),
+
+  // Accounts
+  refreshAccountCoverage: (id: number, expectedRevision: number, options: ApiRequestOptions = {}) => request(`/api/accounts/${id}/coverage`, { ...options, method: "POST", body: JSON.stringify({ expectedRevision }), timeoutMs: options.timeoutMs ?? 120_000 }),
+  changeAccountIdentity: (id: number, data: { siteId: number; credentialMode: "session" | "apikey"; accessToken: string; platformUserId?: number; proxyUrl?: string | null; expectedRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/accounts/${id}/identity-change`, { ...options, method: "POST", body: JSON.stringify(data) }),
+  reassignAccountToken: (id: number, data: { accountId: number; token: string; expectedRevision: number; targetIdentityRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/account-tokens/${id}/reassign`, { ...options, method: "POST", body: JSON.stringify(data) }),
+  getAccounts: async (
+    params?: { includeOauth?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) => {
+    const result = await request<any>(
+      `/api/accounts${buildQueryString(params)}`,
+      requestOptions,
+    );
+    return Array.isArray(result?.accounts) ? result.accounts : result;
+  },
+  getAccountsSnapshot: async (
+    options?: { refresh?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) => {
+    const snapshot = await request<{
+      generatedAt: string;
+      accounts?: unknown;
+      sites?: unknown;
+    }>(
+      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
+      requestOptions,
+    );
+    return {
+      ...snapshot,
+      accounts: Array.isArray(snapshot?.accounts) ? snapshot.accounts : [],
+      sites: Array.isArray(snapshot?.sites) ? snapshot.sites : [],
+    };
+  },
+  addAccount: (data: any, requestOptions: ApiRequestOptions = {}) =>
+    request("/api/accounts", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  loginAccount: (
+    data: {
+      accountId?: number;
+      siteId: number;
+      username: string;
+      password: string;
+      status?: "active" | "disabled";
+      displayName?: string;
+      note?: string;
+      proxyUrl?: string | null;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request("/api/accounts/login", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  verifyToken: (
+    data: {
+      siteId: number;
+      accessToken: string;
+      platformUserId?: number;
+      credentialMode?: "auto" | "session" | "apikey";
+      proxyUrl?: string | null;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/accounts/verify-token", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
@@ -924,99 +913,189 @@ export const api = {
       refreshToken?: string;
       tokenExpiresAt?: number;
     },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request(`/api/accounts/${id}/rebind-session`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  updateAccount: (id: number, data: any) =>
+  updateAccount: (
+    id: number,
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/accounts/${id}`, {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  deleteAccount: (id: number) =>
-    request(`/api/accounts/${id}`, { method: "DELETE" }),
-  batchUpdateAccounts: (data: any) =>
+  deleteAccount: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/accounts/${id}`, { ...requestOptions, method: "DELETE" }),
+  batchUpdateAccounts: (data: any, requestOptions: ApiRequestOptions = {}) =>
     request("/api/accounts/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  refreshBalance: (id: number) =>
-    request(`/api/accounts/${id}/balance`, { method: "POST" }),
-  getAccountModels: (id: number) => request(`/api/accounts/${id}/models`),
-  addAccountAvailableModels: (accountId: number, models: string[]) =>
+  refreshBalance: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/accounts/${id}/balance`, {
+      ...requestOptions,
+      method: "POST",
+    }),
+  getManagementAccountModels: (id: number, options: ApiRequestOptions = {}) => request<{ siteId: number; siteName: string; models: Array<{ name: string; latencyMs: number | null; disabled: boolean; isManual: boolean }>; totalCount: number; disabledCount: number }>(`/api/accounts/${id}/models`, options),
+  getAccountModels: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/accounts/${id}/models`, requestOptions),
+  addAccountAvailableModels: (
+    accountId: number,
+    models: string[],
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/accounts/${accountId}/models/manual`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ models }),
     }),
-  removeAccountManualModels: (accountId: number, models: string[]) =>
+  removeAccountManualModels: (
+    accountId: number,
+    models: string[],
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/accounts/${accountId}/models/manual`, {
+      ...requestOptions,
       method: "DELETE",
       body: JSON.stringify({ models }),
     }),
-  refreshAccountHealth: (data?: { accountId?: number; wait?: boolean }) =>
+  refreshAccountHealth: (
+    data?: { accountId?: number; wait?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/accounts/health/refresh", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data || {}),
-      timeoutMs: data?.wait ? 150_000 : 30_000,
+      timeoutMs: requestOptions.timeoutMs ?? (data?.wait ? 150_000 : 30_000),
     }),
 
   // Account tokens
-  getAccountTokens: (accountId?: number) =>
-    request(`/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`),
-  addAccountToken: (data: any) =>
+  getManagementAccountTokens: (accountId?: number, options: ApiRequestOptions = {}) => request<ManagementToken[]>(`/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`, options),
+  getAccountTokens: (
+    accountId?: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(
+      `/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`,
+      requestOptions,
+    ),
+  addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
     request("/api/account-tokens", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  updateAccountToken: (id: number, data: any) =>
+  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}) =>
+    request<ManagementTokenReceipt>('/api/account-tokens?view=management', {
+      ...options,
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateManagementAccountToken: (id: number, data: Record<string, unknown> & { expectedRevision: number }, options: ApiRequestOptions = {}) =>
+    request<ManagementTokenReceipt>(`/api/account-tokens/${id}?view=management`, {
+      ...options,
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  updateAccountToken: (
+    id: number,
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/account-tokens/${id}`, {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  deleteAccountToken: (id: number) =>
-    request(`/api/account-tokens/${id}`, { method: "DELETE" }),
-  batchUpdateAccountTokens: (data: any) =>
+  deleteAccountToken: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/account-tokens/${id}`, {
+      ...requestOptions,
+      method: "DELETE",
+    }),
+  batchUpdateAccountTokens: (
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/account-tokens/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  getAccountTokenGroups: (accountId: number) =>
-    request(`/api/account-tokens/groups/${accountId}`),
-  setDefaultAccountToken: (id: number) =>
-    request(`/api/account-tokens/${id}/default`, { method: "POST" }),
-  getAccountTokenValue: (id: number) =>
-    request(`/api/account-tokens/${id}/value`),
-  syncAccountTokens: (accountId: number) =>
-    request(`/api/account-tokens/sync/${accountId}`, {
+  getAccountTokenGroups: (
+    accountId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) => request(`/api/account-tokens/groups/${accountId}`, requestOptions),
+  setDefaultAccountToken: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/account-tokens/${id}/default`, {
+      ...requestOptions,
       method: "POST",
-      timeoutMs: 45_000,
     }),
-  syncAllAccountTokens: (wait = false) =>
+  getAccountTokenValue: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/account-tokens/${id}/value`, requestOptions),
+  syncAccountTokens: (
+    accountId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/account-tokens/sync/${accountId}`, {
+      ...requestOptions,
+      method: "POST",
+      timeoutMs: requestOptions.timeoutMs ?? 45_000,
+    }),
+  syncAllAccountTokens: (
+    wait = false,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/account-tokens/sync-all", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(wait ? { wait: true } : {}),
-      timeoutMs: wait ? 150_000 : 30_000,
+      timeoutMs: requestOptions.timeoutMs ?? (wait ? 150_000 : 30_000),
     }),
 
   // Check-in
-  triggerCheckinAll: () => request("/api/checkin/trigger", { method: "POST" }),
-  triggerCheckin: (id: number) =>
-    request(`/api/checkin/trigger/${id}`, { method: "POST" }),
-  getCheckinLogs: (params?: string) =>
-    request(`/api/checkin/logs${params ? "?" + params : ""}`),
-  updateCheckinSchedule: (cron: string) =>
+  triggerCheckinAll: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/checkin/trigger", { ...requestOptions, method: "POST" }),
+  triggerCheckin: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/checkin/trigger/${id}`, {
+      ...requestOptions,
+      method: "POST",
+    }),
+  getCheckinLogs: (params?: string, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/checkin/logs${params ? "?" + params : ""}`, requestOptions),
+  updateCheckinSchedule: (
+    cron: string,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/checkin/schedule", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify({ cron }),
     }),
 
   // Routes
-  getRoutes: () => request("/api/routes"),
-  getRoutesLite: () => request("/api/routes/lite"),
-  getRoutesSummary: () => request("/api/routes/summary"),
-  getRouteChannels: (routeId: number) =>
-    request(`/api/routes/${routeId}/channels`),
+  getManagementRoutes: (options: ApiRequestOptions = {}) =>
+    request<ManagedRoute[]>('/api/routes?view=management', options),
+  getManagementRouteChannels: (routeId: number, options: ApiRequestOptions = {}) =>
+    request<ManagedRouteChannel[]>(`/api/routes/${routeId}/channels?view=management`, options),
+  getRoutes: (requestOptions: ApiRequestOptions = {}) =>
+    request<ManagedRoute[]>("/api/routes", requestOptions),
+  getRoutesLite: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/routes/lite", requestOptions),
+  getRoutesSummary: (requestOptions: ApiRequestOptions = {}) =>
+    request<RouteSummary[]>("/api/routes/summary", requestOptions),
+  getRouteChannels: (routeId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<ManagedRouteChannel[]>(`/api/routes/${routeId}/channels`, requestOptions),
   batchAddChannels: (
     routeId: number,
     channels: Array<{
@@ -1024,59 +1103,111 @@ export const api = {
       tokenId?: number;
       sourceModel?: string;
     }>,
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request(`/api/routes/${routeId}/channels/batch`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ channels }),
     }),
-  addRoute: (data: any) =>
-    request("/api/routes", { method: "POST", body: JSON.stringify(data) }),
-  updateRoute: (id: number, data: any) =>
-    request(`/api/routes/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteRoute: (id: number) =>
-    request(`/api/routes/${id}`, { method: "DELETE" }),
-  clearRouteCooldown: (id: number) =>
-    request(`/api/routes/${id}/cooldown/clear`, { method: "POST" }),
-  batchUpdateRoutes: (data: { ids: number[]; action: "enable" | "disable" }) =>
-    request("/api/routes/batch", {
+  addRoute: (data: RouteWritePayload, requestOptions: ApiRequestOptions = {}) =>
+    request<ManagedRoute>("/api/routes", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  addChannel: (routeId: number, data: any) =>
-    request(`/api/routes/${routeId}/channels`, {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateChannel: (id: number, data: any) =>
-    request(`/api/channels/${id}`, {
+  updateRoute: (
+    id: number,
+    data: RouteWritePayload,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/routes/${id}`, {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  batchUpdateChannels: (updates: Array<{ id: number; priority: number }>) =>
+  getRouteDefaults: (requestOptions: ApiRequestOptions = {}) => request<{ preset: 'balanced' | 'stable' | 'cost' }>('/api/routes/defaults', requestOptions),
+  matchRouteModels: (pattern: string, requestOptions: ApiRequestOptions = {}) => request<{ matches: string[]; error?: string }>(`/api/routes/match-models?pattern=${encodeURIComponent(pattern)}`, requestOptions),
+  copyRoute: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request<{ success: boolean; id: number }>(`/api/routes/${id}/copy`, { ...requestOptions, method: 'POST' }),
+  previewRoute: (data: RouteDraftPreview, requestOptions: ApiRequestOptions = {}) =>
+    request<{ success: boolean; snapshotAt: string; iterations: number; counts: Record<string, number>; decision: RouteDecision; channelIds: Record<number, number | string> }>('/api/routes/preview', { ...requestOptions, method: 'POST', body: JSON.stringify(data) }),
+  deleteRoute: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/routes/${id}`, { ...requestOptions, method: "DELETE" }),
+  clearRouteCooldown: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/routes/${id}/cooldown/clear`, {
+      ...requestOptions,
+      method: "POST",
+    }),
+  batchUpdateRoutes: (
+    data: { ids: number[]; action: "enable" | "disable" },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request("/api/routes/batch", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  addChannel: (
+    routeId: number,
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/routes/${routeId}/channels`, {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateChannel: (
+    id: number,
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/channels/${id}`, {
+      ...requestOptions,
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  batchUpdateChannels: (
+    updates: Array<{ id: number; priority: number; sortOrder?: number }>,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/channels/batch", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify({ updates }),
     }),
-  deleteChannel: (id: number) =>
-    request(`/api/channels/${id}`, { method: "DELETE" }),
-  rebuildRoutes: (refreshModels = true, wait = false) =>
+  deleteChannel: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/channels/${id}`, { ...requestOptions, method: "DELETE" }),
+  rebuildRoutes: (
+    refreshModels = true,
+    wait = false,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/routes/rebuild", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ refreshModels, ...(wait ? { wait: true } : {}) }),
-      timeoutMs: wait ? 150_000 : 30_000,
+      timeoutMs: requestOptions.timeoutMs ?? (wait ? 150_000 : 30_000),
     }),
-  refreshRouteDecisionSnapshots: () =>
+  refreshRouteDecisionSnapshots: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/routes/decision/refresh", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({}),
     }),
-  getRouteDecision: (model: string) =>
-    request(`/api/routes/decision?model=${encodeURIComponent(model)}`),
+  getRouteDecision: (model: string, requestOptions: ApiRequestOptions = {}) =>
+    request(
+      `/api/routes/decision?model=${encodeURIComponent(model)}`,
+      requestOptions,
+    ),
   getRouteDecisionsBatch: (
     models: string[],
     options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request("/api/routes/decision/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({
         models,
@@ -1089,8 +1220,10 @@ export const api = {
   getRouteDecisionsByRouteBatch: (
     items: Array<{ routeId: number; model: string }>,
     options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request("/api/routes/decision/by-route/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({
         items,
@@ -1103,8 +1236,10 @@ export const api = {
   getRouteWideDecisionsBatch: (
     routeIds: number[],
     options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
+    requestOptions: ApiRequestOptions = {},
   ) =>
-    request("/api/routes/decision/route-wide/batch", {
+    request<{ success: boolean; decisions: Record<string, RouteDecision> }>("/api/routes/decision/route-wide/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({
         routeIds,
@@ -1116,31 +1251,64 @@ export const api = {
     }),
 
   // Stats
-  getDashboard: () => request("/api/stats/dashboard"),
-  getDashboardSnapshot: (options?: { refresh?: boolean }) =>
+  getDashboard: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/stats/dashboard", requestOptions),
+  getDashboardSnapshot: (
+    options?: { refresh?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request<DashboardSummary>(
       `/api/stats/dashboard${buildQueryString({
         view: "summary",
         ...(options?.refresh ? { refresh: 1 } : {}),
       })}`,
+      requestOptions,
     ),
-  getDashboardInsights: (options?: { refresh?: boolean }) =>
+  getDashboardInsights: (
+    options?: { refresh?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/dashboard${buildQueryString({
         view: "insights",
         ...(options?.refresh ? { refresh: 1 } : {}),
       })}`,
+      requestOptions,
     ),
-  getProxyLogs: (params?: ProxyLogsQuery) =>
+  getDashboardResourceSummary: (scope: 'all' | 'account' | 'oauth', requestOptions: ApiRequestOptions = {}) => request<import('../shared/routingInsights').DashboardResourceSummary>(`/api/stats/dashboard-resources?scope=${scope}`, requestOptions),
+  getResourceCounts: (requestOptions: ApiRequestOptions = {}) => request<import('../shared/routingInsights').ResourceCounts>('/api/stats/resource-counts', requestOptions),
+  getRoutingInsights: (scope: 'all' | 'account' | 'oauth', requestOptions: ApiRequestOptions = {}) => request<DashboardInsightResponse>(`/api/stats/routing-insights?scope=${scope}`, requestOptions),
+  getInsightLogs: (query: InsightLogQuery, requestOptions: ApiRequestOptions = {}) => {
+    const params = new URLSearchParams({ summaryScope: 'filtered' });
+    for (const [key, value] of Object.entries(query)) { if (value !== undefined) params.set(key, typeof value === 'boolean' ? value ? '1' : '0' : String(value)); }
+    return request<InsightLogsResponse>(`/api/stats/proxy-logs?${params}`, requestOptions);
+  },
+  getInsightLogDetail: (id: number, requestOptions: ApiRequestOptions = {}) => request<InsightLog>(`/api/stats/proxy-logs/${id}?view=insights`, requestOptions),
+  exportInsightLogs: (query: InsightLogQuery, requestOptions: ApiRequestOptions = {}) => {
+    const params = buildQueryString(query);
+    return withApiResponse(`/api/stats/proxy-logs/export${params}`, requestOptions, async (response) => {
+      if (!response.ok) throw await responseError(response);
+      return { blob: await response.blob(), count: Number(response.headers.get('x-export-count')), from: response.headers.get('x-export-from'), to: response.headers.get('x-export-to'), timezone: response.headers.get('x-export-timezone') };
+    });
+  },
+  getProxyLogs: (
+    params?: ProxyLogsQuery,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/proxy-logs${buildQueryString(params)}`,
+      requestOptions,
     ) as Promise<ProxyLogsResponse>,
-  getProxyLogsQuery: (params?: ProxyLogsQuery) =>
+  getProxyLogsQuery: (
+    params?: ProxyLogsQuery,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/proxy-logs${buildQueryString({
         ...params,
         view: "query",
       })}`,
+      requestOptions,
     ) as Promise<{
       items: ProxyLogsResponse["items"];
       total: number;
@@ -1151,6 +1319,7 @@ export const api = {
     params?: Omit<ProxyLogsQuery, "limit" | "offset"> & {
       refresh?: number | boolean;
     },
+    requestOptions: ApiRequestOptions = {},
   ) => {
     const refresh =
       params?.refresh === true
@@ -1166,35 +1335,62 @@ export const api = {
     if (refresh === undefined) delete queryParams.refresh;
     return request(
       `/api/stats/proxy-logs${buildQueryString(queryParams)}`,
+      requestOptions,
     ) as Promise<{
       clientOptions: ProxyLogsResponse["clientOptions"];
       summary: ProxyLogsResponse["summary"];
       sites: Array<{ id: number; name: string; status?: string | null }>;
     }>;
   },
-  getProxyLogDetail: (id: number) =>
-    request(`/api/stats/proxy-logs/${id}`) as Promise<ProxyLogDetail>,
-  getProxyDebugTraces: (params?: { limit?: number }) =>
+  getProxyLogDetail: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(
+      `/api/stats/proxy-logs/${id}`,
+      requestOptions,
+    ) as Promise<ProxyLogDetail>,
+  getProxyDebugTraces: (
+    params?: { limit?: number },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/proxy-debug/traces${buildQueryString(params)}`,
+      requestOptions,
     ) as Promise<ProxyDebugTracesResponse>,
-  getProxyDebugTraceDetail: (id: number) =>
+  getProxyDebugTraceDetail: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/proxy-debug/traces/${id}`,
+      requestOptions,
     ) as Promise<ProxyDebugTraceDetail>,
-  checkModels: (accountId: number) =>
-    request(`/api/models/check/${accountId}`, { method: "POST" }),
-  getSiteDistribution: () => request("/api/stats/site-distribution"),
-  getSiteTrend: (days = 7) => request(`/api/stats/site-trend?days=${days}`),
-  getSiteSnapshot: async (days = 7, options?: { refresh?: boolean }) => {
+  checkModels: (accountId: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/models/check/${accountId}`, {
+      ...requestOptions,
+      method: "POST",
+    }),
+  getSiteDistribution: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/stats/site-distribution", requestOptions),
+  getSiteTrend: (days = 7, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/stats/site-trend?days=${days}`, requestOptions),
+  getSiteSnapshot: async (
+    days = 7,
+    options?: { refresh?: boolean },
+    requestOptions: ApiRequestOptions = {},
+  ) => {
     const query = buildQueryString({
       days,
       ...(options?.refresh ? { refresh: 1 } : {}),
     });
     const [distribution, trend, sites] = await Promise.all([
-      request<{ distribution: any[] }>(`/api/stats/site-distribution${query}`),
-      request<{ trend: any[] }>(`/api/stats/site-trend${query}`),
-      request<any[]>("/api/sites"),
+      request<{ distribution: any[] }>(
+        `/api/stats/site-distribution${query}`,
+        requestOptions,
+      ),
+      request<{ trend: any[] }>(
+        `/api/stats/site-trend${query}`,
+        requestOptions,
+      ),
+      request<any[]>("/api/sites", requestOptions),
     ]);
     return {
       generatedAt: new Date().toISOString(),
@@ -1205,165 +1401,324 @@ export const api = {
       sites: Array.isArray(sites) ? sites : [],
     };
   },
-  getModelBySite: (siteId?: number, days = 7) =>
+  getModelBySite: (
+    siteId?: number,
+    days = 7,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/stats/model-by-site?${siteId ? `siteId=${siteId}&` : ""}days=${days}`,
+      requestOptions,
     ),
 
   // Search
-  search: (query: string) =>
+  search: (query: string, requestOptions: ApiRequestOptions = {}) =>
     request("/api/search", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ query, limit: 20 }),
     }),
 
   // OAuth
-  getOAuthProviders: () =>
-    request("/api/oauth/providers") as Promise<OAuthProvidersResponse>,
+  getOAuthProviders: (requestOptions: ApiRequestOptions = {}) =>
+    request(
+      "/api/oauth/providers",
+      requestOptions,
+    ) as Promise<OAuthProvidersResponse>,
   startOAuthProvider: (
     provider: string,
     data?: {
       accountId?: number;
+      initialStatus?: "active" | "disabled";
+      identityChange?: { accountId: number; siteId: number; expectedRevision: number };
       projectId?: string;
       proxyUrl?: string | null;
       useSystemProxy?: boolean;
     },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request(`/api/oauth/providers/${encodeURIComponent(provider)}/start`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data || {}),
     }) as Promise<OAuthStartResponse>,
-  getOAuthSession: (state: string) =>
+  commitOAuthIdentity: (state: string, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/oauth/sessions/${encodeURIComponent(state)}/commit-identity`, { ...options, method: "POST" }),
+  getOAuthSession: (state: string, requestOptions: ApiRequestOptions = {}) =>
     request(
       `/api/oauth/sessions/${encodeURIComponent(state)}`,
+      requestOptions,
     ) as Promise<OAuthSessionInfo>,
-  submitOAuthManualCallback: (state: string, callbackUrl: string) =>
+  submitOAuthManualCallback: (
+    state: string,
+    callbackUrl: string,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/oauth/sessions/${encodeURIComponent(state)}/manual-callback`,
       {
+        ...requestOptions,
         method: "POST",
         body: JSON.stringify({ callbackUrl }),
       },
     ) as Promise<{ success: true }>,
-  getOAuthConnections: (params?: { limit?: number; offset?: number }) =>
+  getManagementOAuthConnections: (params: { limit: number; offset: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
+  getOAuthConnections: (
+    params?: { limit?: number; offset?: number },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(
       `/api/oauth/connections${buildQueryString(params)}`,
+      requestOptions,
     ) as Promise<OAuthConnectionsResponse>,
-  refreshOAuthConnectionQuota: (accountId: number) =>
+  refreshOAuthConnectionQuota: (
+    accountId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/oauth/connections/${accountId}/quota/refresh`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({}),
     }) as Promise<{ success: true; quota: OAuthQuotaInfo }>,
-  refreshOAuthConnectionQuotaBatch: (accountIds: number[]) =>
+  refreshOAuthConnectionQuotaBatch: (
+    accountIds: number[],
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/oauth/connections/quota/refresh-batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ accountIds }),
     }) as Promise<OAuthQuotaBatchRefreshResponse>,
   updateOAuthConnectionProxy: (
     accountId: number,
     data: { proxyUrl?: string | null; useSystemProxy?: boolean },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request(`/api/oauth/connections/${accountId}/proxy`, {
+      ...requestOptions,
       method: "PATCH",
-      body: JSON.stringify(data || {}),
+      body: JSON.stringify(data),
     }) as Promise<{ success: true }>,
   rebindOAuthConnection: (
     accountId: number,
     data?: { proxyUrl?: string | null; useSystemProxy?: boolean },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request(`/api/oauth/connections/${accountId}/rebind`, {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data || {}),
     }) as Promise<OAuthStartResponse>,
-  deleteOAuthConnection: (accountId: number) =>
+  deleteOAuthConnection: (
+    accountId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/oauth/connections/${accountId}`, {
+      ...requestOptions,
       method: "DELETE",
     }) as Promise<{ success: true }>,
-  importOAuthConnections: (data: Record<string, unknown>) =>
+  importOAuthConnections: (
+    data: Record<string, unknown>,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/oauth/import", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(Array.isArray(data.items) ? data : { data }),
     }) as Promise<OAuthImportResponse>,
-  createOAuthRouteUnit: (data: {
-    accountIds: number[];
-    name: string;
-    strategy: OAuthRouteUnitStrategy;
-  }) =>
+  createOAuthRouteUnit: (
+    data: {
+      accountIds: number[];
+      name: string;
+      strategy: OAuthRouteUnitStrategy;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/oauth/route-units", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }) as Promise<OAuthRouteUnitMutationResponse>,
-  deleteOAuthRouteUnit: (routeUnitId: number) =>
+  updateOAuthRouteUnit: (
+    routeUnitId: number,
+    data: { name: string; strategy: OAuthRouteUnitStrategy },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/oauth/route-units/${routeUnitId}`, {
+      ...requestOptions,
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }) as Promise<OAuthRouteUnitMutationResponse>,
+  deleteOAuthRouteUnit: (
+    routeUnitId: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/oauth/route-units/${routeUnitId}`, {
+      ...requestOptions,
       method: "DELETE",
     }) as Promise<{ success: true }>,
 
+  getCheckinQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => checkinQuerySchema.parse(await request<unknown>(`/api/checkin/logs${buildQueryString({ ...query, view: 'query' })}`, options)),
+  triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
+  getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => eventsQuerySchema.parse(await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options)),
+  getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => announcementItemSchema.parse(await request<unknown>(`/api/site-announcements/${id}`, options)),
+  getAnnouncementsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => announcementsQuerySchema.parse(await request<unknown>(`/api/site-announcements${buildQueryString({ ...query, view: 'query' })}`, options)),
+  markEventsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/events/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
+  markAnnouncementsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/site-announcements/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
+  getWorkspaceInfo: (options: ApiRequestOptions = {}) => request<{ workspaceName: string }>('/api/settings/workspace', options),
+  getOperationsSettings: async (options: ApiRequestOptions = {}) => runtimeSettingsSchema.parse(await request<unknown>('/api/settings/runtime', options)),
+  updateOperationsSettings: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
+    request('/api/settings/runtime?view=management', {
+      ...options,
+      method: 'PUT',
+      timeoutMs: options.timeoutMs ?? 0,
+      body: JSON.stringify(data),
+    }),
+  applyRuntimeSettings: (options: ApiRequestOptions = {}) => request<unknown>('/api/settings/runtime/apply', { ...options, method: 'POST' }),
+  getOperationsWebdav: async (options: ApiRequestOptions = {}) => webdavSchema.parse(await request<unknown>('/api/settings/backup/webdav', options)),
+
   // Events
-  getEvents: (params?: string) =>
-    request(`/api/events${params ? "?" + params : ""}`),
-  getEventCount: () => request("/api/events/count"),
-  markEventRead: (id: number) =>
-    request(`/api/events/${id}/read`, { method: "POST" }),
-  markAllEventsRead: () => request("/api/events/read-all", { method: "POST" }),
-  clearEvents: () => request("/api/events", { method: "DELETE" }),
-  getSiteAnnouncements: (params?: string) =>
-    request(`/api/site-announcements${params ? "?" + params : ""}`),
-  markSiteAnnouncementRead: (id: number) =>
-    request(`/api/site-announcements/${id}/read`, { method: "POST" }),
-  markAllSiteAnnouncementsRead: () =>
-    request("/api/site-announcements/read-all", { method: "POST" }),
-  clearSiteAnnouncements: () =>
-    request("/api/site-announcements", { method: "DELETE" }),
-  syncSiteAnnouncements: (payload?: { siteId?: number }) =>
+  getEvents: (params?: string, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/events${params ? "?" + params : ""}`, requestOptions),
+  getEventCount: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/events/count", requestOptions),
+  markEventRead: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/events/${id}/read`, { ...requestOptions, method: "POST" }),
+  markAllEventsRead: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/events/read-all", { ...requestOptions, method: "POST" }),
+  clearEvents: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/events", { ...requestOptions, method: "DELETE" }),
+  getSiteAnnouncements: (
+    params?: string,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(
+      `/api/site-announcements${params ? "?" + params : ""}`,
+      requestOptions,
+    ),
+  markSiteAnnouncementRead: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(`/api/site-announcements/${id}/read`, {
+      ...requestOptions,
+      method: "POST",
+    }),
+  markAllSiteAnnouncementsRead: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/site-announcements/read-all", {
+      ...requestOptions,
+      method: "POST",
+    }),
+  clearSiteAnnouncements: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/site-announcements", { ...requestOptions, method: "DELETE" }),
+  syncSiteAnnouncements: (
+    payload?: { siteId?: number },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/site-announcements/sync", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
-  getTasks: (limit = 50) =>
+  getTasks: (limit = 50, requestOptions: ApiRequestOptions = {}) =>
     request(
       `/api/tasks?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`,
+      requestOptions,
     ),
-  getTask: (id: string) => request(`/api/tasks/${encodeURIComponent(id)}`),
+  getTask: (id: string, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/tasks/${encodeURIComponent(id)}`, requestOptions),
 
   // Auth management
-  getAuthInfo: () => request("/api/settings/auth/info"),
-  changeAuthToken: (oldToken: string, newToken: string) =>
-    request("/api/settings/auth/change", {
-      method: "POST",
-      body: JSON.stringify({ oldToken, newToken }),
-    }),
-  getRuntimeSettings: () => request("/api/settings/runtime"),
-  getBrandList: () => request("/api/settings/brand-list"),
-  updateRuntimeSettings: (data: RuntimeSettingsPayload) =>
+  validateAuthToken: (token: string, options: ApiRequestOptions = {}) =>
+    withApiResponse(
+      "/api/settings/auth/info",
+      options,
+      async (response) => {
+        if (!response.ok) throw await responseError(response);
+        return parseAuthInfo(await response.json());
+      },
+      token.trim(),
+    ),
+  getAuthInfo: async (options: ApiRequestOptions = {}) =>
+    parseAuthInfo(await request<unknown>("/api/settings/auth/info", options)),
+  changeAuthToken: async (
+    oldToken: string,
+    newToken: string,
+    options: ApiRequestOptions = {},
+  ) => {
+    const session = getAuthSession();
+    const result = await request<{ success: boolean; message?: string }>(
+      "/api/settings/auth/change",
+      {
+        ...options,
+        method: "POST",
+        body: JSON.stringify({ oldToken, newToken }),
+      },
+    );
+    if (result.success === true && isCurrentAuthSession(session))
+      persistAuthSession(undefined, newToken);
+    return result;
+  },
+  getRuntimeSettings: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/runtime", requestOptions),
+  getBrandList: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/brand-list", requestOptions),
+  updateRuntimeSettings: (
+    data: RuntimeSettingsPayload,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/runtime", {
+      ...requestOptions,
       method: "PUT",
+      // 保存模型过滤条件会等待服务端的模型刷新和路由重建。
+      timeoutMs: requestOptions.timeoutMs ?? (
+        data.globalBlockedBrands !== undefined || data.globalAllowedModels !== undefined ? 0 : undefined
+      ),
       body: JSON.stringify(data),
     }),
-  getUpdateCenterStatus: () => request<UpdateCenterStatus>("/api/update-center/status"),
-  saveUpdateCenterConfig: (data: Partial<UpdateCenterConfig>) =>
+  getRuntimeHealth: (options: ApiRequestOptions = {}) => request<{ status: string; ready: boolean; version: string }>('/healthz', options),
+  getUpdateCenterStatus: (requestOptions: ApiRequestOptions = {}) =>
+    request<UpdateCenterStatus>("/api/update-center/status", requestOptions),
+  saveUpdateCenterConfig: (
+    data: Partial<UpdateCenterConfig>,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/update-center/config", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  checkUpdateCenter: () =>
+  checkUpdateCenter: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/update-center/check", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({}),
     }),
-  deployUpdateCenter: (data: { targetVersion?: string; targetTag?: string }) =>
+  deployUpdateCenter: (
+    data: { targetVersion?: string; targetTag?: string },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/update-center/deploy", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  rollbackUpdateCenter: (data: { targetVersion?: string; targetRevision?: string }) =>
+  rollbackUpdateCenter: (
+    data: { targetVersion?: string; targetRevision?: string },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/update-center/rollback", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
   streamUpdateCenterTaskLogs: (
     taskId: string,
     handlers: {
-      onLog?: (entry: { message?: string; seq?: number; createdAt?: string }) => void;
+      onLog?: (entry: {
+        message?: string;
+        seq?: number;
+        createdAt?: string;
+      }) => void;
       onDone?: (payload: { status?: string }) => void;
       signal?: AbortSignal;
     },
@@ -1372,229 +1727,335 @@ export const api = {
       `/api/update-center/tasks/${encodeURIComponent(taskId)}/stream`,
       handlers,
     ),
-  testSystemProxy: (data: SystemProxyTestRequest) =>
+  testSystemProxy: (
+    data: SystemProxyTestRequest,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/system-proxy/test", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
-      timeoutMs: 20_000,
+      timeoutMs: requestOptions.timeoutMs ?? 20_000,
     }),
-  getRuntimeDatabaseConfig: () => request("/api/settings/database/runtime"),
-  updateRuntimeDatabaseConfig: (data: {
-    dialect: "sqlite" | "mysql" | "postgres";
-    connectionString: string;
-    ssl?: boolean;
-  }) =>
+  getRuntimeDatabaseConfig: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/database/runtime", requestOptions),
+  updateRuntimeDatabaseConfig: (
+    data: {
+      dialect: "sqlite" | "mysql" | "postgres";
+      connectionString: string;
+      ssl?: boolean;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/database/runtime", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  testExternalDatabaseConnection: (data: {
-    dialect: "sqlite" | "mysql" | "postgres";
-    connectionString: string;
-    ssl?: boolean;
-  }) =>
+  testExternalDatabaseConnection: (
+    data: {
+      dialect: "sqlite" | "mysql" | "postgres";
+      connectionString: string;
+      ssl?: boolean;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/database/test-connection", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  migrateExternalDatabase: (data: {
-    dialect: "sqlite" | "mysql" | "postgres";
-    connectionString: string;
-    overwrite?: boolean;
-    ssl?: boolean;
-  }) =>
+  migrateExternalDatabase: (
+    data: {
+      dialect: "sqlite" | "mysql" | "postgres";
+      connectionString: string;
+      overwrite?: boolean;
+      ssl?: boolean;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/database/migrate", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
-      timeoutMs: 120_000,
+      timeoutMs: requestOptions.timeoutMs ?? 120_000,
     }),
-  getDownstreamApiKeys: () => request("/api/downstream-keys"),
-  createDownstreamApiKey: (data: any) =>
+  getManagementDownstreamKeys: (options: ApiRequestOptions = {}) => request<{ success: true; items: ManagementDownstreamKey[] }>("/api/downstream-keys?view=management", options),
+  resetManagementDownstreamKeyUsage: (id: number, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}/reset-usage?view=management`, { ...options, method: "POST" }),
+  getDownstreamKeyValue: (id: number, options: ApiRequestOptions = {}) => request<{ success: true; key: string }>(`/api/downstream-keys/${id}/value`, options),
+  getDownstreamApiKeys: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/downstream-keys", requestOptions),
+  createDownstreamApiKey: (data: any, requestOptions: ApiRequestOptions = {}) =>
     request("/api/downstream-keys", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  updateDownstreamApiKey: (id: number, data: any) =>
+  updateDownstreamApiKey: (
+    id: number,
+    data: any,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/downstream-keys/${id}`, {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  deleteDownstreamApiKey: (id: number) =>
+  deleteDownstreamApiKey: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/downstream-keys/${id}`, {
+      ...requestOptions,
       method: "DELETE",
     }),
-  batchDownstreamApiKeys: (data: {
-    ids: number[];
-    action: "enable" | "disable" | "delete" | "resetUsage" | "updateMetadata";
-    groupOperation?: "keep" | "set" | "clear";
-    groupName?: string;
-    tagOperation?: "keep" | "append";
-    tags?: string[];
-  }) =>
+  batchDownstreamApiKeys: (
+    data: {
+      ids: number[];
+      action: "enable" | "disable" | "delete" | "resetUsage" | "updateMetadata";
+      groupOperation?: "keep" | "set" | "clear";
+      groupName?: string;
+      tagOperation?: "keep" | "append";
+      tags?: string[];
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/downstream-keys/batch", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  resetDownstreamApiKeyUsage: (id: number) =>
+  resetDownstreamApiKeyUsage: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request(`/api/downstream-keys/${id}/reset-usage`, {
+      ...requestOptions,
       method: "POST",
     }),
-  getDownstreamApiKeysSummary: (params?: {
-    range?: "24h" | "7d" | "all";
-    status?: "all" | "enabled" | "disabled";
-    search?: string;
-  }) => request(`/api/downstream-keys/summary${buildQueryString(params)}`),
-  getDownstreamApiKeyOverview: (id: number) =>
-    request(`/api/downstream-keys/${id}/overview`),
+  getDownstreamApiKeysSummary: (
+    params?: {
+      range?: "24h" | "7d" | "all";
+      status?: "all" | "enabled" | "disabled";
+      search?: string;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(
+      `/api/downstream-keys/summary${buildQueryString(params)}`,
+      requestOptions,
+    ),
+  getDownstreamApiKeyOverview: (
+    id: number,
+    requestOptions: ApiRequestOptions = {},
+  ) => request(`/api/downstream-keys/${id}/overview`, requestOptions),
   getDownstreamApiKeyTrend: (
     id: number,
     params?: { range?: "24h" | "7d" | "all"; timeZone?: string },
+    requestOptions: ApiRequestOptions = {},
   ) =>
     request<DownstreamApiKeyTrendResponse>(
       `/api/downstream-keys/${id}/trend${buildQueryString(params)}`,
+      requestOptions,
     ),
-  exportBackup: (type: "all" | "accounts" | "preferences" = "all") =>
-    request(`/api/settings/backup/export?type=${encodeURIComponent(type)}`),
-  importBackup: (data: any) =>
+  exportBackup: (
+    type: "all" | "accounts" | "preferences" = "all",
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request(
+      `/api/settings/backup/export?type=${encodeURIComponent(type)}`,
+      requestOptions,
+    ),
+  importBackup: (data: unknown, requestOptions: ApiRequestOptions = {}) =>
     request("/api/settings/backup/import", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({ data }),
     }),
-  getBackupWebdavConfig: () => request("/api/settings/backup/webdav"),
-  saveBackupWebdavConfig: (data: {
-    enabled: boolean;
-    fileUrl: string;
-    username: string;
-    password?: string;
-    clearPassword?: boolean;
-    exportType: "all" | "accounts" | "preferences";
-    autoSyncEnabled: boolean;
-    autoSyncCron: string;
-  }) =>
+  getBackupWebdavConfig: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/backup/webdav", requestOptions),
+  saveBackupWebdavConfig: (
+    data: {
+      enabled: boolean;
+      fileUrl: string;
+      username: string;
+      password?: string;
+      clearPassword?: boolean;
+      exportType: "all" | "accounts" | "preferences";
+      autoSyncEnabled: boolean;
+      autoSyncCron: string;
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/backup/webdav", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  exportBackupToWebdav: (type?: "all" | "accounts" | "preferences") =>
+  exportBackupToWebdav: (
+    type?: "all" | "accounts" | "preferences",
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/settings/backup/webdav/export", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(type ? { type } : {}),
-      timeoutMs: 60_000,
+      timeoutMs: requestOptions.timeoutMs ?? 60_000,
     }),
-  importBackupFromWebdav: () =>
+  importBackupFromWebdav: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/settings/backup/webdav/import", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify({}),
-      timeoutMs: 60_000,
+      timeoutMs: requestOptions.timeoutMs ?? 60_000,
     }),
-  clearRuntimeCache: () =>
-    request("/api/settings/maintenance/clear-cache", { method: "POST" }),
-  clearUsageData: () =>
-    request("/api/settings/maintenance/clear-usage", { method: "POST" }),
-  factoryReset: () =>
-    request("/api/settings/maintenance/factory-reset", { method: "POST" }),
-  testNotification: () =>
-    request("/api/settings/notify/test", { method: "POST" }),
+  clearRuntimeCache: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/maintenance/clear-cache", {
+      ...requestOptions,
+      method: "POST",
+    }),
+  clearUsageData: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/maintenance/clear-usage", {
+      ...requestOptions,
+      method: "POST",
+    }),
+  factoryReset: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/maintenance/factory-reset", {
+      ...requestOptions,
+      method: "POST",
+    }),
+  testNotification: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/notify/test", { ...requestOptions, method: "POST" }),
 
   // Monitor embed
-  getMonitorConfig: () => request("/api/monitor/config"),
-  updateMonitorConfig: (data: { ldohCookie?: string | null }) =>
-    request("/api/monitor/config", {
+  getMonitorConfig: (requestOptions: ApiRequestOptions = {}) =>
+    request<{ ldohCookieConfigured: boolean; ldohCookieMasked: string }>("/api/monitor/config", requestOptions),
+  updateMonitorConfig: (
+    data: { ldohCookie?: string | null },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<{ success: boolean; message: string; ldohCookieConfigured: boolean; ldohCookieMasked?: string }>("/api/monitor/config", {
+      ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  initMonitorSession: () => request("/api/monitor/session", { method: "POST" }),
+  initMonitorSession: (requestOptions: ApiRequestOptions = {}) =>
+    request<{ success: boolean; expiresAt: string }>("/api/monitor/session", { ...requestOptions, method: "POST" }),
 
   // Models marketplace
-  getModelsMarketplace: (options?: {
-    refresh?: boolean;
-    includePricing?: boolean;
-  }) => {
+  getModelsMarketplace: (
+    options?: {
+      refresh?: boolean;
+      includePricing?: boolean;
+      scope?: 'connected' | 'known';
+    },
+    requestOptions: ApiRequestOptions = {},
+  ) => {
     const params = new URLSearchParams();
     if (options?.refresh) params.set("refresh", "1");
     if (options?.includePricing) params.set("includePricing", "1");
+    if (options?.scope) params.set("scope", options.scope);
     const query = params.toString();
-    return request(`/api/models/marketplace${query ? `?${query}` : ""}`, {
-      timeoutMs: options?.refresh ? 45_000 : 15_000,
+    return request<ModelsMarketplaceResponse>(`/api/models/marketplace${query ? `?${query}` : ""}`, {
+      ...requestOptions,
+      timeoutMs:
+        requestOptions.timeoutMs ?? (options?.refresh ? 45_000 : 15_000),
     });
   },
-  getModelTokenCandidates: () => request("/api/models/token-candidates"),
+  getModelTokenCandidates: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/models/token-candidates", requestOptions),
 
   // Simple chat test from admin panel
-  startTestChatJob: (data: TestChatRequestPayload) =>
+  startTestChatJob: (
+    data: TestChatRequestPayload,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
     request("/api/test/chat/jobs", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
     }),
-  getTestChatJob: (jobId: string) =>
-    request(`/api/test/chat/jobs/${encodeURIComponent(jobId)}`),
-  deleteTestChatJob: (jobId: string) =>
+  getTestChatJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/test/chat/jobs/${encodeURIComponent(jobId)}`, requestOptions),
+  deleteTestChatJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
     request(`/api/test/chat/jobs/${encodeURIComponent(jobId)}`, {
+      ...requestOptions,
       method: "DELETE",
     }),
-  startProxyTestJob: (data: ProxyTestRequestEnvelope) =>
-    request("/api/test/proxy/jobs", {
+  startProxyTestJob: (
+    data: ProxyTestRequestEnvelope,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<ProxyTestJobResponse>("/api/test/proxy/jobs", {
+      ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
-      timeoutMs: resolveProxyTestTimeoutMs(data),
+      timeoutMs: requestOptions.timeoutMs ?? resolveProxyTestTimeoutMs(data),
     }),
-  getProxyTestJob: (jobId: string) =>
-    request(`/api/test/proxy/jobs/${encodeURIComponent(jobId)}`),
-  deleteProxyTestJob: (jobId: string) =>
+  getProxyTestJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
+    request<ProxyTestJobResponse>(
+      `/api/test/proxy/jobs/${encodeURIComponent(jobId)}`,
+      requestOptions,
+    ),
+  deleteProxyTestJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
     request(`/api/test/proxy/jobs/${encodeURIComponent(jobId)}`, {
+      ...requestOptions,
       method: "DELETE",
     }),
   getProxyFileContentDataUrl: async (
     fileId: string,
     options: Pick<RequestOptions, "signal" | "timeoutMs"> = {},
   ) => {
-    const response = await fetchAuthenticatedResponse(
+    return withApiResponse(
       `/v1/files/${encodeURIComponent(fileId)}/content`,
-      {
-        method: "GET",
-        ...options,
+      { method: "GET", ...options },
+      async (response) => {
+        if (!response.ok) throw await responseError(response);
+        const mimeType =
+          (response.headers.get("content-type") || "application/octet-stream")
+            .split(";")[0]
+            .trim() || "application/octet-stream";
+        const filename = parseContentDispositionFilename(
+          response.headers.get("content-disposition"),
+        );
+        const base64 = arrayBufferToBase64(await response.arrayBuffer());
+        return {
+          filename,
+          mimeType,
+          data: `data:${mimeType};base64,${base64}`,
+        };
       },
     );
-    if (!response.ok) {
-      throw new Error(await extractResponseErrorMessage(response));
-    }
-
-    const mimeType =
-      (response.headers.get("content-type") || "application/octet-stream")
-        .split(";")[0]
-        .trim() || "application/octet-stream";
-    const filename = parseContentDispositionFilename(
-      response.headers.get("content-disposition"),
-    );
-    const base64 = arrayBufferToBase64(await response.arrayBuffer());
-    return {
-      filename,
-      mimeType,
-      data: `data:${mimeType};base64,${base64}`,
-    };
   },
+  getProxyTestFileContentDataUrl: (
+    fileId: string,
+    identity: Pick<ProxyTestRequestEnvelope, 'downstreamKeyId' | 'forcedChannelId'> = {},
+    requestOptions: ApiRequestOptions = {},
+  ) => request<{ filename: string | null; mimeType: string; data: string }>('/api/test/proxy', {
+    ...requestOptions, method: 'POST', body: JSON.stringify({ method: 'GET', path: `/v1/files/${encodeURIComponent(fileId)}/content`, requestKind: 'empty', ...identity }),
+  }),
   testProxy: proxyTestRequest,
   proxyTest: proxyTestRequest,
-  testChat: (data: TestChatRequestPayload) =>
-    request("/api/test/chat", { method: "POST", body: JSON.stringify(data) }),
+  testChat: (
+    data: TestChatRequestPayload,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request("/api/test/chat", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
   testProxyStream: proxyTestStreamRequest,
+  consumeProxyTestEvents,
   proxyTestStream: proxyTestStreamRequest,
   testChatStream: async (
     data: TestChatRequestPayload,
     signal?: AbortSignal,
   ) => {
-    const token = getAuthToken(localStorage);
-    if (!token) {
-      clearAuthSession(localStorage);
-      throw new Error("Session expired");
-    }
-    return fetch("/api/test/chat/stream", {
+    return fetchApiResponse("/api/test/chat/stream", {
       method: "POST",
+      timeoutMs: 0,
       signal,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
       body: JSON.stringify(data),
     });
   },

@@ -1,3 +1,4 @@
+import { migrateTestDb } from '../../test-fixtures/tempDb.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -139,7 +140,7 @@ describe('update center routes', () => {
   const restartHandler = vi.fn();
 
   beforeAll(async () => {
-    process.env.NODE_ENV = 'test';
+    await migrateTestDb();
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     routesModule = await import('./updateCenter.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;

@@ -120,20 +120,7 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ## Project Structure / 项目结构
 
-```
-metapi/
-├── src/
-│   ├── server/          # Backend (Fastify) / 后端（Fastify）
-│   │   ├── routes/      # API routes / API 路由
-│   │   ├── services/    # Business logic / 业务逻辑
-│   │   ├── db/          # Database & ORM / 数据库与 ORM
-│   │   └── middleware/  # Middleware / 中间件
-│   ├── web/             # Frontend (React + Vite) / 前端（React + Vite）
-│   └── desktop/         # Electron desktop app / Electron 桌面应用
-├── docs/                # VitePress documentation / VitePress 文档
-├── drizzle/             # Database migrations / 数据库迁移
-└── scripts/             # Build & dev scripts / 构建与开发脚本
-```
+[Project structure](docs/en/project-structure.md) / [项目结构与文件放置规则](docs/project-structure.md)
 
 ## Pull Request Guidelines / Pull Request 指南
 

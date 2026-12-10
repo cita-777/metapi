@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
-import { installAccountsSnapshotCompat } from './testApiCompat.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -22,20 +23,6 @@ vi.mock('../api.js', () => ({
 vi.mock('../components/useIsMobile.js', () => ({
   useIsMobile: () => true,
 }));
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
-function collectText(node: any): string {
-  return (node.children || []).map((child: any) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 function findButtonByText(root: any, text: string) {
   return root.find((node: any) => (
@@ -57,6 +44,7 @@ describe('Accounts mobile actions', () => {
         id: 1,
         siteId: 1,
         username: 'alpha',
+        runtimeHealth: { state: 'healthy', reason: '凭证已验证' },
         accessToken: 'session-alpha',
         status: 'active',
         site: { id: 1, name: 'Site A', status: 'active', platform: 'new-api' },
@@ -112,6 +100,24 @@ describe('Accounts mobile actions', () => {
         ids: [1, 2],
         action: 'refreshBalance',
       });
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('shows the account health hint in the expanded mobile card', async () => {
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(<MemoryRouter><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+      });
+      await flushMicrotasks();
+      const card = root.root.findAllByProps({ className: 'mobile-card' })
+        .find((item) => collectText(item).includes('alpha'))!;
+      const hint = { label: '提示' };
+      expect(card.findAllByProps(hint)).toHaveLength(0);
+      await act(async () => { findButtonByText(card, '详情').props.onClick(); });
+      expect(collectText(card.findByProps(hint))).toBe('提示凭证已验证');
     } finally {
       root?.unmount();
     }

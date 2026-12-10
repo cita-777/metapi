@@ -8,18 +8,19 @@ type RefreshParams = {
   currentExtraConfig: string | null;
 };
 
-const refreshInFlight = new Map<number, Promise<Awaited<ReturnType<typeof refreshSub2ApiManagedSession>>>>();
+const refreshInFlight = new Map<string, Promise<Awaited<ReturnType<typeof refreshSub2ApiManagedSession>>>>();
 
 export async function refreshSub2ApiManagedSessionSingleflight(params: RefreshParams) {
-  const existing = refreshInFlight.get(params.account.id);
+  const key = `${params.account.id}:${params.account.identityRevision}`;
+  const existing = refreshInFlight.get(key);
   if (existing) {
     return existing;
   }
 
   const promise = refreshSub2ApiManagedSession(params).finally(() => {
-    refreshInFlight.delete(params.account.id);
+    refreshInFlight.delete(key);
   });
-  refreshInFlight.set(params.account.id, promise);
+  refreshInFlight.set(key, promise);
   return promise;
 }
 

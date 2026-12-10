@@ -1,3 +1,4 @@
+import { parseRecordOrEmpty } from '../shared/values.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { formatLocalDate } from './localTimeService.js';
 
@@ -15,22 +16,6 @@ type EstimateRewardInput = {
   rewardSum: number;
   extraConfig?: string | Record<string, unknown> | null;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseObject(value: string | Record<string, unknown> | null | undefined): Record<string, unknown> {
-  if (!value) return {};
-  if (isRecord(value)) return value;
-  if (typeof value !== 'string') return {};
-  try {
-    const parsed = JSON.parse(value);
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 function toNonNegativeNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -58,22 +43,8 @@ function normalizeSnapshot(raw: unknown): TodayIncomeSnapshot | null {
 }
 
 function extractTodayIncomeSnapshot(extraConfig?: string | Record<string, unknown> | null): TodayIncomeSnapshot | null {
-  const parsed = parseObject(extraConfig);
+  const parsed = parseRecordOrEmpty(extraConfig);
   return normalizeSnapshot(parsed.todayIncomeSnapshot);
-}
-
-export function getTodayIncomeDelta(
-  extraConfig: string | Record<string, unknown> | null | undefined,
-  day: string,
-): number {
-  if (!day) return 0;
-  const snapshot = extractTodayIncomeSnapshot(extraConfig);
-  if (!snapshot || snapshot.day !== day) return 0;
-
-  const baseline = typeof snapshot.baseline === 'number' ? snapshot.baseline : snapshot.latest;
-  const delta = snapshot.latest - baseline;
-  if (!Number.isFinite(delta) || delta <= 0) return 0;
-  return delta;
 }
 
 export function getTodayIncomeValue(
@@ -95,7 +66,7 @@ export function updateTodayIncomeSnapshot(
   if (income == null) {
     if (typeof extraConfig === 'string') return extraConfig || null;
     if (extraConfig == null) return null;
-    return JSON.stringify(parseObject(extraConfig));
+    return JSON.stringify(parseRecordOrEmpty(extraConfig));
   }
 
   const day = formatLocalDate(now);

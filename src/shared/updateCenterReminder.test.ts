@@ -4,7 +4,7 @@ import {
   buildUpdateReminderCandidateKey,
   compareStableVersions,
   resolveUpdateReminderCandidate,
-} from './updateCenterReminder.js';
+} from '../server/shared/updateCenterReminder.js';
 
 describe('updateCenterReminder shared logic', () => {
   it('detects a newer stable release', () => {

@@ -1,4 +1,5 @@
 import { Headers, Response } from 'undici';
+import { combineRequestSignal } from './logicalRequestLifecycle.js';
 
 type ObservedResponseMeta = {
   firstByteLatencyMs: number | null;
@@ -10,11 +11,6 @@ const observedResponseMeta = new WeakMap<Response, ObservedResponseMeta>();
 function setObservedResponseMeta<T extends Response>(response: T, meta: ObservedResponseMeta): T {
   observedResponseMeta.set(response, meta);
   return response;
-}
-
-function clearTimer(timer: ReturnType<typeof setTimeout> | null) {
-  if (!timer) return;
-  clearTimeout(timer);
 }
 
 function buildFirstByteTimeoutMessage(timeoutMs: number): string {
@@ -32,8 +28,7 @@ function buildObservedTimeoutResponse(timeoutMs: number): Response {
   });
 }
 
-async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Array> | null) {
-  if (!reader) return;
+async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Array>) {
   try {
     await reader.cancel();
   } catch {
@@ -116,7 +111,7 @@ export async function fetchWithObservedFirstByte<T extends Response>(
   const timeoutMs = Math.max(0, Math.trunc(options.firstByteTimeoutMs ?? 0));
   const startedAtMs = options.startedAtMs ?? Date.now();
   const controller = timeoutMs > 0 ? new AbortController() : null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOutBeforeFirstByte = false;
   const timeoutSentinel = Symbol('first-byte-timeout');
   const timeoutPromise = timeoutMs > 0
@@ -130,15 +125,15 @@ export async function fetchWithObservedFirstByte<T extends Response>(
     : null;
 
   try {
+    const pending = dispatch(combineRequestSignal(controller?.signal));
     const dispatched = timeoutPromise
-      ? await Promise.race([dispatch(controller?.signal), timeoutPromise])
-      : await dispatch(controller?.signal);
+      ? await Promise.race([pending, timeoutPromise])
+      : await pending;
     if (dispatched === timeoutSentinel) {
       return buildObservedTimeoutResponse(timeoutMs) as T;
     }
-    const response = dispatched as T;
+    const response = dispatched;
     if (!response.body) {
-      clearTimer(timer);
       return setObservedResponseMeta(response, {
         firstByteLatencyMs: Math.max(0, Date.now() - startedAtMs),
         timedOutBeforeFirstByte: false,
@@ -153,19 +148,17 @@ export async function fetchWithObservedFirstByte<T extends Response>(
       await cancelReaderQuietly(reader);
       return buildObservedTimeoutResponse(timeoutMs) as T;
     }
-    clearTimer(timer);
     return setObservedResponseMeta(buildReplayResponse(response, reader, firstChunk), {
       firstByteLatencyMs: Math.max(0, Date.now() - startedAtMs),
       timedOutBeforeFirstByte: false,
     });
   } catch (error) {
-    clearTimer(timer);
-    if (timedOutBeforeFirstByte && timeoutMs > 0) {
+    if (timedOutBeforeFirstByte) {
       return buildObservedTimeoutResponse(timeoutMs) as T;
     }
     throw error;
   } finally {
-    clearTimer(timer);
+    clearTimeout(timer);
   }
 }
 

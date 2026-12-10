@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict';
 import { config } from '../config.js';
+import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 import {
   getCredentialModeFromExtraConfig,
   hasOauthProvider,
@@ -7,10 +9,6 @@ import {
 type StickyEntry = {
   channelId: number;
   expiresAtMs: number;
-};
-
-type ActiveLeaseState = {
-  release: () => void;
 };
 
 type ChannelWaiter = {
@@ -83,12 +81,6 @@ type SessionScopedChannelInput =
     oauthProvider?: string | null;
   };
 
-function shouldUnrefTimer(timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>) {
-  if (typeof (timer as { unref?: () => void }).unref === 'function') {
-    (timer as { unref: () => void }).unref();
-  }
-}
-
 function cleanupExpiredStickyBindings(nowMs = Date.now()): void {
   for (const [key, entry] of stickySessionBindings.entries()) {
     if (entry.expiresAtMs <= nowMs) {
@@ -108,29 +100,28 @@ function isSessionScopedChannel(input?: SessionScopedChannelInput): boolean {
 }
 
 function getStickySessionTtlMs(): number {
-  return Math.max(30_000, Math.trunc(config.proxyStickySessionTtlMs || 0));
+  return Math.max(30_000, Math.trunc(config.proxyStickySessionTtlMs));
 }
 
 function getChannelLeaseTtlMs(): number {
-  return Math.max(5_000, Math.trunc(config.proxySessionChannelLeaseTtlMs || 0));
+  return Math.max(5_000, Math.trunc(config.proxySessionChannelLeaseTtlMs));
 }
 
 function getChannelLeaseKeepaliveMs(): number {
-  return Math.max(1_000, Math.trunc(config.proxySessionChannelLeaseKeepaliveMs || 0));
+  return Math.max(1_000, Math.trunc(config.proxySessionChannelLeaseKeepaliveMs));
 }
 
 function getChannelQueueWaitMs(): number {
-  return Math.max(0, Math.trunc(config.proxySessionChannelQueueWaitMs || 0));
+  return Math.max(0, Math.trunc(config.proxySessionChannelQueueWaitMs));
 }
 
 function getChannelConcurrencyLimit(input?: SessionScopedChannelInput): number {
   if (!isSessionScopedChannel(input)) return 0;
-  return Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit || 0));
+  return Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit));
 }
 
-function normalizeSiteConcurrencyLimit(input: unknown): number {
-  const value = Number(input);
-  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+function normalizeSiteConcurrencyLimit(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
 }
 
 function getOrCreateChannelRuntimeState(channelId: number): ChannelRuntimeState {
@@ -154,7 +145,7 @@ function maybeDeleteChannelRuntimeState(channelId: number): void {
   const state = channelRuntimeStates.get(channelId);
   if (!state) return;
   pruneCancelledWaiters(state);
-  if (state.activeLeaseIds.size <= 0 && state.queue.every((waiter) => waiter.cancelled)) {
+  if (state.activeLeaseIds.size <= 0 && state.queue.length === 0) {
     channelRuntimeStates.delete(channelId);
   }
 }
@@ -177,7 +168,7 @@ function maybeDeleteSiteRuntimeState(siteId: number): void {
   const state = siteRuntimeStates.get(siteId);
   if (!state) return;
   pruneCancelledSiteWaiters(state);
-  if (state.activeLeaseIds.size <= 0 && state.queue.every((waiter) => waiter.cancelled)) {
+  if (state.activeLeaseIds.size <= 0 && state.queue.length === 0) {
     siteRuntimeStates.delete(siteId);
   }
 }
@@ -200,12 +191,12 @@ class ProxyChannelCoordinator {
     downstreamApiKeyId?: number | null;
   }): string | null {
     if (!config.proxyStickySessionEnabled) return null;
-    const sessionId = String(input.sessionId || '').trim();
+    const sessionId = input.sessionId?.trim();
     if (!sessionId) return null;
-    const requestedModel = String(input.requestedModel || '').trim().toLowerCase();
+    const requestedModel = input.requestedModel.trim().toLowerCase();
     if (!requestedModel) return null;
-    const downstreamPath = String(input.downstreamPath || '').trim().toLowerCase() || 'unknown';
-    const clientKind = String(input.clientKind || 'generic').trim().toLowerCase() || 'generic';
+    const downstreamPath = input.downstreamPath.trim().toLowerCase() || 'unknown';
+    const clientKind = input.clientKind?.trim().toLowerCase() || 'generic';
     const owner = typeof input.downstreamApiKeyId === 'number' && Number.isFinite(input.downstreamApiKeyId)
       ? `key:${Math.trunc(input.downstreamApiKeyId)}`
       : 'key:anonymous';
@@ -214,19 +205,14 @@ class ProxyChannelCoordinator {
 
   getStickyChannelId(stickySessionKey?: string | null, nowMs = Date.now()): number | null {
     cleanupExpiredStickyBindings(nowMs);
-    const normalizedKey = String(stickySessionKey || '').trim();
+    const normalizedKey = stickySessionKey?.trim();
     if (!normalizedKey) return null;
-    const entry = stickySessionBindings.get(normalizedKey);
-    if (!entry || entry.expiresAtMs <= nowMs) {
-      stickySessionBindings.delete(normalizedKey);
-      return null;
-    }
-    return entry.channelId;
+    return stickySessionBindings.get(normalizedKey)?.channelId ?? null;
   }
 
   bindStickyChannel(stickySessionKey: string | null | undefined, channelId: number): void {
     if (!config.proxyStickySessionEnabled) return;
-    const normalizedKey = String(stickySessionKey || '').trim();
+    const normalizedKey = stickySessionKey?.trim();
     if (!normalizedKey || !Number.isFinite(channelId) || channelId <= 0) return;
     cleanupExpiredStickyBindings();
     stickySessionBindings.set(normalizedKey, {
@@ -236,7 +222,7 @@ class ProxyChannelCoordinator {
   }
 
   clearStickyChannel(stickySessionKey?: string | null, channelId?: number | null): void {
-    const normalizedKey = String(stickySessionKey || '').trim();
+    const normalizedKey = stickySessionKey?.trim();
     if (!normalizedKey) return;
     const existing = stickySessionBindings.get(normalizedKey);
     if (!existing) return;
@@ -262,7 +248,7 @@ class ProxyChannelCoordinator {
     accountExtraConfig?: string | null;
     accountOauthProvider?: string | null;
   }): ProxyChannelLoadSnapshot {
-    const channelId = Math.trunc(input.channelId || 0);
+    const channelId = Math.trunc(input.channelId);
     const sessionScoped = isSessionScopedChannel({
       extraConfig: input.accountExtraConfig,
       oauthProvider: input.accountOauthProvider,
@@ -307,7 +293,8 @@ class ProxyChannelCoordinator {
     accountExtraConfig?: string | null;
     accountOauthProvider?: string | null;
   }): Promise<AcquireProxyChannelLeaseResult> {
-    const channelId = Math.trunc(input.channelId || 0);
+    const signal = combineRequestSignal();
+    const channelId = Math.trunc(input.channelId);
     if (channelId <= 0) {
       return {
         status: 'acquired',
@@ -343,10 +330,21 @@ class ProxyChannelCoordinator {
       };
     }
 
-    return await new Promise<AcquireProxyChannelLeaseResult>((resolve) => {
+    return await new Promise<AcquireProxyChannelLeaseResult>((resolve, reject) => {
+      const onAbort = () => {
+        waiter.cancelled = true;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.timer = null;
+        pruneCancelledWaiters(state);
+        maybeDeleteChannelRuntimeState(channelId);
+        reject(signal?.reason);
+      };
       const waiter: ChannelWaiter = {
         cancelled: false,
-        resolve,
+        resolve: (result) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
         timer: null,
       };
       waiter.timer = setTimeout(() => {
@@ -354,13 +352,14 @@ class ProxyChannelCoordinator {
         waiter.timer = null;
         pruneCancelledWaiters(state);
         maybeDeleteChannelRuntimeState(channelId);
-        resolve({
+        waiter.resolve({
           status: 'timeout',
           waitMs,
         });
       }, waitMs);
-      shouldUnrefTimer(waiter.timer);
+      waiter.timer.unref();
       state.queue.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -371,7 +370,8 @@ class ProxyChannelCoordinator {
     siteId: number;
     maxConcurrency?: number | null;
   }): Promise<AcquireProxySiteLeaseResult> {
-    const siteId = Math.trunc(input.siteId || 0);
+    const signal = combineRequestSignal();
+    const siteId = Math.trunc(input.siteId);
     const concurrencyLimit = normalizeSiteConcurrencyLimit(input.maxConcurrency);
     if (siteId <= 0 || concurrencyLimit <= 0) {
       return {
@@ -394,11 +394,22 @@ class ProxyChannelCoordinator {
       return { status: 'timeout', waitMs: 0, scope: 'site' };
     }
 
-    return await new Promise<AcquireProxySiteLeaseResult>((resolve) => {
+    return await new Promise<AcquireProxySiteLeaseResult>((resolve, reject) => {
+      const onAbort = () => {
+        waiter.cancelled = true;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.timer = null;
+        pruneCancelledSiteWaiters(state);
+        maybeDeleteSiteRuntimeState(siteId);
+        reject(signal?.reason);
+      };
       const waiter: SiteWaiter = {
         cancelled: false,
         maxConcurrency: concurrencyLimit,
-        resolve,
+        resolve: (result) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
         timer: null,
       };
       waiter.timer = setTimeout(() => {
@@ -406,15 +417,16 @@ class ProxyChannelCoordinator {
         waiter.timer = null;
         pruneCancelledSiteWaiters(state);
         maybeDeleteSiteRuntimeState(siteId);
-        resolve({ status: 'timeout', waitMs, scope: 'site' });
+        waiter.resolve({ status: 'timeout', waitMs, scope: 'site' });
       }, waitMs);
-      shouldUnrefTimer(waiter.timer);
+      waiter.timer.unref();
       state.queue.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
   getSiteLoadSnapshot(input: { siteId: number; maxConcurrency?: number | null }) {
-    const siteId = Math.trunc(input.siteId || 0);
+    const siteId = Math.trunc(input.siteId);
     const concurrencyLimit = normalizeSiteConcurrencyLimit(input.maxConcurrency);
     const state = siteRuntimeStates.get(siteId);
     if (state) pruneCancelledSiteWaiters(state);
@@ -455,18 +467,13 @@ class ProxyChannelCoordinator {
       expiryTimer = setTimeout(() => {
         release();
       }, getChannelLeaseTtlMs());
-      shouldUnrefTimer(expiryTimer);
+      expiryTimer.unref();
     };
 
     touch();
 
-    const keepaliveMs = getChannelLeaseKeepaliveMs();
-    if (keepaliveMs > 0) {
-      keepaliveTimer = setInterval(() => {
-        touch();
-      }, keepaliveMs);
-      shouldUnrefTimer(keepaliveTimer);
-    }
+    keepaliveTimer = setInterval(touch, getChannelLeaseKeepaliveMs());
+    keepaliveTimer.unref();
 
     return {
       channelId,
@@ -506,7 +513,7 @@ class ProxyChannelCoordinator {
       if (released) return;
       if (expiryTimer) clearTimeout(expiryTimer);
       expiryTimer = setTimeout(release, getChannelLeaseTtlMs());
-      shouldUnrefTimer(expiryTimer);
+      expiryTimer.unref();
     };
     const pauseKeepalive = () => {
       if (keepaliveTimer) {
@@ -515,11 +522,8 @@ class ProxyChannelCoordinator {
       }
     };
     touch();
-    const keepaliveMs = getChannelLeaseKeepaliveMs();
-    if (keepaliveMs > 0) {
-      keepaliveTimer = setInterval(touch, keepaliveMs);
-      shouldUnrefTimer(keepaliveTimer);
-    }
+    keepaliveTimer = setInterval(touch, getChannelLeaseKeepaliveMs());
+    keepaliveTimer.unref();
 
     return { siteId, isActive: () => !released, release, touch, pauseKeepalive };
   }
@@ -528,10 +532,10 @@ class ProxyChannelCoordinator {
     const state = channelRuntimeStates.get(channelId);
     if (!state) return;
     pruneCancelledWaiters(state);
-    const concurrencyLimit = Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit || 0));
+    const concurrencyLimit = Math.max(0, Math.trunc(config.proxySessionChannelConcurrencyLimit));
     while (state.activeLeaseIds.size < concurrencyLimit && state.queue.length > 0) {
       const waiter = state.queue.shift();
-      if (!waiter || waiter.cancelled) continue;
+      assert(waiter);
       if (waiter.timer) clearTimeout(waiter.timer);
       waiter.timer = null;
       waiter.resolve({
@@ -543,16 +547,12 @@ class ProxyChannelCoordinator {
 
   private drainSiteQueue(siteId: number, state: SiteRuntimeState): void {
     pruneCancelledSiteWaiters(state);
-    while (state.queue.length > 0) {
-      const next = state.queue.find((waiter) => !waiter.cancelled);
-      if (!next || state.activeLeaseIds.size >= next.maxConcurrency) return;
-      const waiter = state.queue.shift();
-      if (!waiter || waiter.cancelled) continue;
-      if (waiter.timer) clearTimeout(waiter.timer);
-      waiter.timer = null;
-      waiter.resolve({ status: 'acquired', lease: this.createTrackedSiteLease(siteId, state) });
-      break;
-    }
+    const waiter = state.queue.at(0);
+    if (!waiter || state.activeLeaseIds.size >= waiter.maxConcurrency) return;
+    state.queue.shift();
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.timer = null;
+    waiter.resolve({ status: 'acquired', lease: this.createTrackedSiteLease(siteId, state) });
   }
 }
 
@@ -561,10 +561,6 @@ export function resetProxyChannelCoordinatorState(): void {
   channelRuntimeStates.clear();
   siteRuntimeStates.clear();
   nextLeaseId = 1;
-}
-
-export function isProxyChannelSessionScoped(input?: SessionScopedChannelInput): boolean {
-  return isSessionScopedChannel(input);
 }
 
 export const proxyChannelCoordinator = new ProxyChannelCoordinator();

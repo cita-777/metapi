@@ -1,7 +1,6 @@
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
@@ -11,17 +10,10 @@ describe('TokenRouter downstream policy', () => {
   let schema: DbModule['schema'];
   let TokenRouter: TokenRouterModule['TokenRouter'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-token-router-policy-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const tokenRouterModule = await import('./tokenRouter.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     TokenRouter = tokenRouterModule.TokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
   });
@@ -37,7 +29,6 @@ describe('TokenRouter downstream policy', () => {
 
   afterAll(() => {
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('respects allowedRouteIds when selecting channels', async () => {
@@ -87,11 +78,13 @@ describe('TokenRouter downstream policy', () => {
     const router = new TokenRouter();
 
     const allowedPick = await router.selectChannel('claude-opus-4-6', {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [routeAllowed.id],
       supportedModels: [],
       siteWeightMultipliers: {},
     });
     const blockedPick = await router.selectChannel('gpt-4o-mini', {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [routeAllowed.id],
       supportedModels: [],
       siteWeightMultipliers: {},
@@ -207,6 +200,7 @@ describe('TokenRouter downstream policy', () => {
       'claude-sonnet-4-6',
       [],
       {
+        ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
         allowedRouteIds: [route.id],
         supportedModels: [],
         siteWeightMultipliers: {
@@ -290,6 +284,7 @@ describe('TokenRouter downstream policy', () => {
       'gpt-5-mini',
       [],
       {
+        ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
         allowedRouteIds: [route.id],
         supportedModels: [],
         siteWeightMultipliers: {
@@ -354,6 +349,7 @@ describe('TokenRouter downstream policy', () => {
 
     const router = new TokenRouter();
     const policy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [claudeGroupRoute.id],
       supportedModels: ['gpt-4o-mini'],
       siteWeightMultipliers: {},

@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,20 +9,12 @@ describe('accounts manual models endpoint', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-manual-models-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   }, 30_000);
 
   beforeEach(async () => {
@@ -40,8 +30,6 @@ describe('accounts manual models endpoint', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
-    delete process.env.DATA_DIR;
   }, 30_000);
 
   it('adds manual models and sets isManual to true', async () => {
@@ -71,7 +59,7 @@ describe('accounts manual models endpoint', () => {
     const models = await db.select().from(schema.modelAvailability).where(
       eq(schema.modelAvailability.accountId, account.id)
     ).all();
-    
+
     expect(models).toHaveLength(2);
     expect(models.map(m => m.modelName).sort()).toEqual(['claude-3-manual', 'gpt-4-manual']);
     expect(models[0]?.isManual).toBe(true);
@@ -110,7 +98,7 @@ describe('accounts manual models endpoint', () => {
     const models = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, account.id))
       .all();
-    
+
     expect(models).toHaveLength(2);
     const existing = models.find(m => m.modelName === 'gpt-existing');
     const newModel = models.find(m => m.modelName === 'gpt-new');

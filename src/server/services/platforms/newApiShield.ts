@@ -1,4 +1,5 @@
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import { parseJsonSafe } from '../../shared/values.js';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
 
 const SHIELD_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
@@ -11,7 +12,7 @@ export function isAliyunEsaBrowserChallenge(text: string): boolean {
 }
 
 export function buildNewApiCookieCandidates(token: string): string[] {
-  const trimmed = (token || '').trim();
+  const trimmed = token.trim();
   if (!trimmed) return [];
 
   const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
@@ -135,7 +136,7 @@ export function solveNewApiAcwScV2(html: string): string | null {
 }
 
 function isShieldChallenge(contentType: string, text: string): boolean {
-  const normalizedType = (contentType || '').toLowerCase();
+  const normalizedType = contentType.toLowerCase();
   if (normalizedType.includes('text/html') && /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)) {
     return true;
   }
@@ -148,7 +149,7 @@ function normalizeHeaders(headers?: UndiciRequestInit['headers']): Record<string
 
   if (Array.isArray(headers)) {
     for (const [key, value] of headers) {
-      output[String(key)] = String(value);
+      output[key] = value;
     }
     return output;
   }
@@ -198,29 +199,10 @@ function mergeSetCookiePairs(cookieHeader: string, setCookieHeaders: string[]): 
   return merged;
 }
 
-function parseJsonSafe<T>(text: string): T | null {
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  }
-}
-
-function collectSetCookieHeaders(headers: Headers): string[] {
-  const getSetCookie = (headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-  if (typeof getSetCookie === 'function') {
-    return getSetCookie.call(headers) || [];
-  }
-
-  const single = headers.get('set-cookie');
-  return single ? [single] : [];
-}
-
 export async function fetchJsonWithShieldCookieRetry<T>(
   url: string,
   options?: UndiciRequestInit,
 ): Promise<{ data: T | null; cookieHeader: string }> {
-  const { fetch } = await import('undici');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'User-Agent': SHIELD_USER_AGENT,
@@ -243,7 +225,7 @@ export async function fetchJsonWithShieldCookieRetry<T>(
     const response = await fetch(url, proxiedRequestOptions);
     const text = await response.text();
 
-    cookieHeader = mergeSetCookiePairs(cookieHeader, collectSetCookieHeaders(response.headers));
+    cookieHeader = mergeSetCookiePairs(cookieHeader, response.headers.getSetCookie());
     const parsed = parseJsonSafe<T>(text);
     if (parsed) return { data: parsed, cookieHeader };
 

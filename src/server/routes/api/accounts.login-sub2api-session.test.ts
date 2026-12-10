@@ -1,9 +1,7 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loginMock = vi.fn();
 
@@ -34,24 +32,14 @@ describe('accounts login for Sub2API sessions', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let getSub2ApiAuthFromExtraConfig: ExtraConfigModule['getSub2ApiAuthFromExtraConfig'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-login-sub2api-'));
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
     const extraConfigModule = await import('../../services/accountExtraConfig.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     getSub2ApiAuthFromExtraConfig = extraConfigModule.getSub2ApiAuthFromExtraConfig;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
@@ -60,19 +48,6 @@ describe('accounts login for Sub2API sessions', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (dataDir) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {
-        // Windows keeps the sqlite handle briefly; the temp dir is disposable.
-      }
-    }
-    delete process.env.DATA_DIR;
-    vi.unstubAllEnvs();
   });
 
   async function createSub2ApiSite() {

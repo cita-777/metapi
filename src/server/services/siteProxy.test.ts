@@ -1,10 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect as connectSocket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { SocksClient } from 'socks';
 import { Headers, fetch } from 'undici';
@@ -14,15 +12,9 @@ type DbModule = typeof import('../db/index.js');
 describe('siteProxy', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-proxy-'));
-    process.env.DATA_DIR = dataDir;
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
+    ({ db, schema } = await migrateTestDb());
   });
 
   beforeEach(async () => {
@@ -31,10 +23,6 @@ describe('siteProxy', () => {
     await db.delete(schema.settings).run();
     await db.delete(schema.sites).run();
     invalidateSiteProxyCache();
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
   });
 
   it('resolves system proxy only for sites that opt in', async () => {

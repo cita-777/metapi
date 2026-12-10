@@ -1,7 +1,16 @@
+import { asNonEmptyString, isRecord } from '../../shared/values.js';
+import { parsePositiveInteger } from '../../shared/numbers.js';
+import { mapWithConcurrency } from '../../shared/async.js';
+import { decodeOauthJwtClaims } from './providerPayload.js';
+import { carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
+import { createHash } from 'node:crypto';
+import { commitVerifiedAccountIdentity, ResourceIdentityError } from '../accountIdentityService.js';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { db, schema } from '../../db/index.js';
+import { db, runtimeDbDialect, schema } from '../../db/index.js';
+import { exactTextMatch } from '../../db/textComparison.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
+  getAccountDisplayMetadata,
   getProxyUrlFromExtraConfig,
   getUseSystemProxyFromExtraConfig,
   mergeAccountExtraConfig,
@@ -29,13 +38,7 @@ import {
   buildStoredOauthState,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
-  type OauthInfo,
 } from './oauthAccount.js';
-import {
-  buildCodexOauthInfo,
-  type OauthExtraConfigInput,
-  type OauthIdentityCarrierLike,
-} from './codexAccount.js';
 import { resolveOauthAccountProxyUrl, resolveOauthProviderProxyUrl } from './requestProxy.js';
 import { ensureOauthIdentityBackfill } from './oauthIdentityBackfill.js';
 import { buildQuotaSnapshotFromOauthInfo, refreshOauthQuotaSnapshot } from './quota.js';
@@ -47,7 +50,11 @@ type OAuthProviderMetadata = ReturnType<typeof listOauthProviders>[number];
 const MANUAL_CALLBACK_DELAY_MS = 15_000;
 const OAUTH_QUOTA_BATCH_REFRESH_CONCURRENCY = 4;
 const MAX_OAUTH_IMPORT_BATCH_SIZE = 100;
-type OauthProviderHeaderAccountInput = OauthIdentityCarrierLike & {
+type OauthExtraConfigInput = Parameters<typeof buildOauthInfo>[0];
+type OauthProviderHeaderAccountInput = Pick<
+  typeof schema.accounts.$inferSelect,
+  'extraConfig' | 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'
+> & {
   extraConfig?: OauthExtraConfigInput;
 };
 
@@ -157,49 +164,11 @@ function parseManualCallbackUrl(input: {
   };
 }
 
-function asNonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asPositiveInteger(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'string') {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return undefined;
-}
-
-function decodeJwtPayload(token?: string): Record<string, unknown> | null {
-  const raw = asNonEmptyString(token);
-  if (!raw) return null;
-  const parts = raw.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(parts[1] || '', 'base64url').toString('utf8')) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function mapImportedOauthProvider(platform: string): OAuthProviderId | null {
   const normalized = platform.trim().toLowerCase();
-  if (normalized === 'codex') return 'codex';
-  if (normalized === 'claude') return 'claude';
-  if (normalized === 'gemini-cli') return 'gemini-cli';
-  if (normalized === 'antigravity') return 'antigravity';
-  if (normalized === 'openai') return 'codex';
-  if (normalized === 'anthropic' || normalized === 'claude') return 'claude';
-  if (normalized === 'gemini' || normalized === 'gemini-cli') return 'gemini-cli';
+  if (normalized === 'codex' || normalized === 'openai') return 'codex';
+  if (normalized === 'claude' || normalized === 'anthropic') return 'claude';
+  if (normalized === 'gemini-cli' || normalized === 'gemini') return 'gemini-cli';
   if (normalized === 'antigravity') return 'antigravity';
   return null;
 }
@@ -220,10 +189,9 @@ function resolveImportedOauthIdentity(
   providerData?: Record<string, unknown>;
 } {
   const idToken = asNonEmptyString(credentials.id_token);
-  const claims = decodeJwtPayload(idToken);
-  const openAiAuth = isRecord(claims?.['https://api.openai.com/auth'])
-    ? claims?.['https://api.openai.com/auth'] as Record<string, unknown>
-    : null;
+  const claims = decodeOauthJwtClaims(idToken);
+  const authClaim = claims?.['https://api.openai.com/auth'];
+  const openAiAuth = isRecord(authClaim) ? authClaim : null;
   const accessToken = asNonEmptyString(credentials.access_token)
     || asNonEmptyString(credentials.session_token);
   if (!accessToken) {
@@ -239,10 +207,10 @@ function resolveImportedOauthIdentity(
     || email;
   const planType = asNonEmptyString(credentials.plan_type)
     || asNonEmptyString(openAiAuth?.chatgpt_plan_type);
-  const tokenExpiresAt = asPositiveInteger(credentials.expires_at)
-    || asPositiveInteger(credentials.token_expires_at);
+  const tokenExpiresAt = parsePositiveInteger(credentials.expires_at)
+    || parsePositiveInteger(credentials.token_expires_at);
   const providerData = isRecord(credentials.provider_data)
-    ? credentials.provider_data as Record<string, unknown>
+    ? credentials.provider_data
     : undefined;
   const projectId = asNonEmptyString(credentials.project_id)
     || asNonEmptyString(credentials.cloudaicompanionProject);
@@ -367,70 +335,67 @@ async function getNextAccountSortOrder(): Promise<number> {
 
 async function revertPersistedOauthAccount(input: {
   accountId: number;
+  identityRevision: number;
+  accessToken: string;
   created: boolean;
   previousAccount: typeof schema.accounts.$inferSelect | null;
+  previousTokensRevision: number | null;
   previousModelAvailability?: Array<typeof schema.modelAvailability.$inferSelect>;
 }) {
   if (input.created) {
-    await db.delete(schema.accounts).where(eq(schema.accounts.id, input.accountId)).run();
+    await db.delete(schema.accounts).where(and(
+      eq(schema.accounts.id, input.accountId),
+      eq(schema.accounts.identityRevision, input.identityRevision),
+      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
+    )).run();
     return;
   }
 
-  if (!input.previousAccount) return;
+  const previousAccount = input.previousAccount;
+  if (!previousAccount) return;
+  const restoredRevision = previousAccount.identityRevision === input.identityRevision
+    ? input.identityRevision : input.identityRevision + 1;
   await db.transaction(async (tx) => {
-    await tx.update(schema.accounts).set({
-      siteId: input.previousAccount!.siteId,
-      username: input.previousAccount!.username,
-      accessToken: input.previousAccount!.accessToken,
-      apiToken: input.previousAccount!.apiToken,
-      checkinEnabled: input.previousAccount!.checkinEnabled,
-      status: input.previousAccount!.status,
-      oauthProvider: input.previousAccount!.oauthProvider,
-      oauthAccountKey: input.previousAccount!.oauthAccountKey,
-      oauthProjectId: input.previousAccount!.oauthProjectId,
-      extraConfig: input.previousAccount!.extraConfig,
-      updatedAt: input.previousAccount!.updatedAt,
-    }).where(eq(schema.accounts.id, input.previousAccount!.id)).run();
+    const restored = await tx.update(schema.accounts).set({
+      identityRevision: restoredRevision,
+      siteId: previousAccount.siteId,
+      username: previousAccount.username,
+      accessToken: previousAccount.accessToken,
+      apiToken: previousAccount.apiToken,
+      checkinEnabled: previousAccount.checkinEnabled,
+      status: previousAccount.status,
+      oauthProvider: previousAccount.oauthProvider,
+      oauthAccountKey: previousAccount.oauthAccountKey,
+      oauthProjectId: previousAccount.oauthProjectId,
+      extraConfig: previousAccount.extraConfig,
+      updatedAt: previousAccount.updatedAt,
+    }).where(and(
+      eq(schema.accounts.id, input.accountId),
+      eq(schema.accounts.identityRevision, input.identityRevision),
+      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
+    )).run();
+    if (restored.changes !== 1) return;
+    if (input.previousTokensRevision != null && input.previousTokensRevision !== restoredRevision) {
+      await carryActiveTokensToIdentityRevision(tx, input.accountId, input.previousTokensRevision, restoredRevision);
+    }
 
     if (input.previousModelAvailability) {
       await tx.delete(schema.modelAvailability)
-        .where(eq(schema.modelAvailability.accountId, input.accountId))
+        .where(and(eq(schema.modelAvailability.accountId, input.accountId), eq(schema.modelAvailability.isManual, false)))
         .run();
-      if (input.previousModelAvailability.length > 0) {
-        await tx.insert(schema.modelAvailability).values(input.previousModelAvailability.map((row) => ({
-          accountId: input.previousAccount!.id,
+      const previousAutomatic = input.previousModelAvailability.filter((row) => !row.isManual);
+      if (previousAutomatic.length > 0) {
+        await tx.insert(schema.modelAvailability).values(previousAutomatic.map((row) => ({
+          accountId: previousAccount.id,
           modelName: row.modelName,
           available: row.available,
           isManual: row.isManual,
           latencyMs: row.latencyMs,
           checkedAt: row.checkedAt,
-        }))).run();
+        }))).onConflictDoNothing().run();
       }
     }
   });
-}
-
-async function mapWithConcurrency<T, TResult>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<TResult>,
-): Promise<TResult[]> {
-  if (items.length === 0) return [];
-
-  const results = new Array<TResult>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.max(1, Math.min(Math.trunc(concurrency), items.length));
-
-  await Promise.all(Array.from({ length: workerCount }, async () => {
-    while (true) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      if (currentIndex >= items.length) return;
-      results[currentIndex] = await mapper(items[currentIndex]!, currentIndex);
-    }
-  }));
-
-  return results;
 }
 
 function normalizeImportedOauthJsonItems(input: {
@@ -464,6 +429,7 @@ async function activatePersistedOauthAccount(input: {
     providerData?: Record<string, unknown>;
   };
   rebindAccountId?: number;
+  expectedIdentityRevision?: number;
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   persistedStatus?: 'active' | 'disabled';
@@ -478,6 +444,7 @@ async function activatePersistedOauthAccount(input: {
     definition: input.definition,
     exchange: input.exchange,
     rebindAccountId: input.rebindAccountId,
+    expectedIdentityRevision: input.expectedIdentityRevision,
     proxyUrl: input.proxyUrl,
     useSystemProxy: input.useSystemProxy,
     persistedStatus: input.persistedStatus,
@@ -500,13 +467,16 @@ async function activatePersistedOauthAccount(input: {
   if (shouldRefreshModels) {
     const refreshResult = await refreshModelsForAccount(
       persisted.account.id,
-      persisted.previousAccount ? { allowInactive: true } : undefined,
+      { allowInactive: !!persisted.previousAccount, expectedIdentityRevision: persisted.identityRevision },
     );
     if (refreshResult.status !== 'success') {
       await revertPersistedOauthAccount({
         accountId: persisted.account.id,
+        identityRevision: persisted.identityRevision,
+        accessToken: input.exchange.accessToken,
         created: persisted.created,
         previousAccount: persisted.previousAccount,
+        previousTokensRevision: persisted.previousTokensRevision,
         previousModelAvailability,
       });
       await routeRefreshWorkflow.rebuildRoutesOnly();
@@ -516,10 +486,15 @@ async function activatePersistedOauthAccount(input: {
 
   try {
     if (input.activateExistingAfterRefresh && persisted.previousAccount) {
-      await db.update(schema.accounts).set({
+      const activated = await db.update(schema.accounts).set({
         status: 'active',
         updatedAt: new Date().toISOString(),
-      }).where(eq(schema.accounts.id, persisted.account.id)).run();
+      }).where(and(
+        eq(schema.accounts.id, persisted.account.id),
+        eq(schema.accounts.identityRevision, persisted.identityRevision),
+        exactTextMatch(schema.accounts.accessToken, input.exchange.accessToken, runtimeDbDialect),
+      )).run();
+      if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
       persisted.account = await db.select().from(schema.accounts)
         .where(eq(schema.accounts.id, persisted.account.id))
         .get();
@@ -530,8 +505,11 @@ async function activatePersistedOauthAccount(input: {
   } catch (error) {
     await revertPersistedOauthAccount({
       accountId: persisted.account.id,
+      identityRevision: persisted.identityRevision,
+      accessToken: input.exchange.accessToken,
       created: persisted.created,
       previousAccount: persisted.previousAccount,
+      previousTokensRevision: persisted.previousTokensRevision,
       previousModelAvailability,
     });
     await routeRefreshWorkflow.rebuildRoutesOnly();
@@ -597,6 +575,7 @@ async function upsertOauthAccount(input: {
     providerData?: Record<string, unknown>;
   };
   rebindAccountId?: number;
+  expectedIdentityRevision?: number;
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   persistedStatus?: 'active' | 'disabled';
@@ -609,12 +588,20 @@ async function upsertOauthAccount(input: {
     projectId: input.exchange.projectId,
     rebindAccountId: input.rebindAccountId,
   });
+  if (input.expectedIdentityRevision !== undefined && existing?.identityRevision !== input.expectedIdentityRevision) {
+    throw new ResourceIdentityError(409, 'OAuth 授权期间连接身份已变更');
+  }
   const username = buildUsername({
     email: input.exchange.email,
     accountKey: input.exchange.accountKey || input.exchange.accountId,
     provider: input.definition.metadata.provider,
   });
-  const oauth = buildOauthInfo(existing?.extraConfig, {
+  const previousOauth = existing && getOauthInfoFromAccount(existing);
+  const samePrincipal = !!previousOauth && existing.siteId === site.id
+    && previousOauth.provider === input.definition.metadata.provider
+    && (previousOauth.accountKey || previousOauth.accountId || previousOauth.email) === (input.exchange.accountKey || input.exchange.accountId || input.exchange.email)
+    && previousOauth.projectId === input.exchange.projectId;
+  const oauth = buildOauthInfoFromAccount(samePrincipal ? existing : null, {
     provider: input.definition.metadata.provider,
     accountId: input.exchange.accountId || input.exchange.accountKey,
     accountKey: input.exchange.accountKey || input.exchange.accountId,
@@ -626,7 +613,12 @@ async function upsertOauthAccount(input: {
     idToken: input.exchange.idToken,
     providerData: input.exchange.providerData,
   });
-  const extraConfig = mergeAccountExtraConfig(existing?.extraConfig, {
+  const baseConfig = existing && !samePrincipal ? {
+    ...getAccountDisplayMetadata(existing.extraConfig),
+    proxyUrl: getProxyUrlFromExtraConfig(existing.extraConfig) ?? undefined,
+    useSystemProxy: getUseSystemProxyFromExtraConfig(existing.extraConfig) || undefined,
+  } : existing?.extraConfig;
+  const extraConfig = mergeAccountExtraConfig(baseConfig, {
     credentialMode: 'session',
     ...(input.proxyUrl !== undefined ? { proxyUrl: input.proxyUrl } : {}),
     ...(input.useSystemProxy !== undefined ? { useSystemProxy: input.useSystemProxy } : {}),
@@ -634,21 +626,40 @@ async function upsertOauthAccount(input: {
   });
 
   if (existing) {
-    await db.update(schema.accounts).set({
-      siteId: site.id,
-      username,
-      accessToken: input.exchange.accessToken,
-      apiToken: null,
-      checkinEnabled: false,
-      status: input.persistedStatus ?? 'disabled',
-      oauthProvider: input.definition.metadata.provider,
-      oauthAccountKey: oauth.accountKey || oauth.accountId || null,
-      oauthProjectId: oauth.projectId || null,
-      extraConfig,
-      updatedAt: new Date().toISOString(),
-    }).where(eq(schema.accounts.id, existing.id)).run();
+    const changedCredentials = !samePrincipal || existing.accessToken !== input.exchange.accessToken
+      || previousOauth?.refreshToken !== oauth.refreshToken;
+    const identityRevision = existing.identityRevision + Number(changedCredentials);
+    const account = await db.transaction(async (tx) => {
+      const persisted = await tx.update(schema.accounts).set({
+        identityRevision,
+        siteId: site.id,
+        username,
+        accessToken: input.exchange.accessToken,
+        apiToken: null,
+        checkinEnabled: false,
+        status: input.persistedStatus ?? 'disabled',
+        oauthProvider: input.definition.metadata.provider,
+        oauthAccountKey: oauth.accountKey || oauth.accountId || null,
+        oauthProjectId: oauth.projectId || null,
+        extraConfig,
+        updatedAt: new Date().toISOString(),
+      }).where(and(
+        eq(schema.accounts.id, existing.id),
+        eq(schema.accounts.identityRevision, existing.identityRevision),
+        exactTextMatch(schema.accounts.status, existing.status, runtimeDbDialect),
+        exactTextMatch(schema.accounts.accessToken, existing.accessToken, runtimeDbDialect),
+        exactTextMatch(schema.accounts.extraConfig, existing.extraConfig, runtimeDbDialect),
+      )).run();
+      if (persisted.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+      if (samePrincipal && changedCredentials) {
+        await carryActiveTokensToIdentityRevision(tx, existing.id, existing.identityRevision, identityRevision);
+      }
+      return tx.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
+    });
     return {
-      account: await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get(),
+      account,
+      identityRevision,
+      previousTokensRevision: samePrincipal ? identityRevision : existing.identityRevision,
       site,
       created: false,
       previousAccount: existing,
@@ -675,7 +686,7 @@ async function upsertOauthAccount(input: {
     insertErrorMessage: `failed to create oauth account: ${input.definition.metadata.provider}`,
     loadErrorMessage: `failed to load created oauth account: ${input.definition.metadata.provider}`,
   });
-  return { account: created, site, created: true, previousAccount: null };
+  return { account: created, identityRevision: created.identityRevision, previousTokensRevision: null, site, created: true, previousAccount: null };
 }
 
 export function listOauthProviders() {
@@ -694,6 +705,12 @@ export function getOauthProviderDefaults() {
   };
 }
 
+function assertOauthProviderSite(target: typeof schema.sites.$inferSelect | undefined, definition: OAuthProviderDefinition) {
+  if (!target || target.platform !== definition.site.platform || target.url.replace(/\/$/, '') !== definition.site.url.replace(/\/$/, '')) {
+    throw new ResourceIdentityError(422, 'OAuth provider 与目标站点不匹配，请选择对应的官方站点');
+  }
+}
+
 export async function startOauthProviderFlow(input: {
   provider: string;
   rebindAccountId?: number;
@@ -701,10 +718,18 @@ export async function startOauthProviderFlow(input: {
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   requestOrigin?: string;
+  identityChange?: { accountId: number; siteId: number; expectedRevision: number; adminToken: string };
+  initialStatus?: 'active' | 'disabled';
 }) {
   const definition = getOAuthProviderDefinition(input.provider);
   if (!definition) {
     throw new Error(`unsupported oauth provider: ${input.provider}`);
+  }
+  if (input.identityChange) {
+    const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.identityChange.accountId)).get();
+    const target = await db.select().from(schema.sites).where(eq(schema.sites.id, input.identityChange.siteId)).get();
+    if (!source || source.identityRevision !== input.identityChange.expectedRevision) throw new ResourceIdentityError(409, '连接身份已变更');
+    assertOauthProviderSite(target, definition);
   }
   const redirectUri = definition.loopback.redirectUri;
   const callbackServerState = getOAuthLoopbackCallbackServerState(input.provider);
@@ -719,6 +744,15 @@ export async function startOauthProviderFlow(input: {
     proxyUrl: input.proxyUrl,
     useSystemProxy: input.useSystemProxy,
   });
+  session.initialStatus = input.initialStatus;
+  if (input.rebindAccountId !== undefined) {
+    const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.rebindAccountId)).get();
+    if (!source) throw new ResourceIdentityError(404, 'OAuth 连接不存在');
+    session.rebindIdentityRevision = source.identityRevision;
+  }
+  if (input.identityChange) {
+    session.identityChange = { accountId: input.identityChange.accountId, siteId: input.identityChange.siteId, expectedRevision: input.identityChange.expectedRevision, adminFingerprint: createHash('sha256').update(input.identityChange.adminToken).digest('hex') };
+  }
   return {
     provider: input.provider,
     state: session.state,
@@ -741,6 +775,7 @@ export function getOauthSessionStatus(state: string) {
     status: session.status,
     accountId: session.accountId,
     siteId: session.siteId,
+    ...(session.status === 'success' ? { identityRevision: session.identityRevision } : {}),
     error: session.error,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
@@ -762,6 +797,7 @@ export async function handleOauthCallback(input: {
     markOauthSessionError(input.state, `unsupported oauth provider: ${input.provider}`);
     throw new Error(`unsupported oauth provider: ${input.provider}`);
   }
+  if (session.status !== 'pending' || session.exchangeInFlight) throw new ResourceIdentityError(409, 'OAuth 会话已处理或正在交换凭据');
   if (input.error) {
     markOauthSessionError(input.state, input.error);
     throw new Error(input.error);
@@ -772,6 +808,7 @@ export async function handleOauthCallback(input: {
     throw new Error('missing oauth code');
   }
 
+  session.exchangeInFlight = true;
   try {
     const resolvedProxyUrl = session.proxyUrl
       ? session.proxyUrl
@@ -786,13 +823,23 @@ export async function handleOauthCallback(input: {
       projectId: session.projectId,
       proxyUrl: resolvedProxyUrl,
     });
-    const { account, site } = await activatePersistedOauthAccount({
+    if (session.identityChange) {
+      const current = getOauthSession(input.state);
+      if (!current || current.status !== 'pending') throw new ResourceIdentityError(409, 'OAuth 会话已失效或已处理');
+      current.preparedExchange = exchange;
+      current.status = 'prepared';
+      current.updatedAt = new Date().toISOString();
+      return { accountId: session.identityChange.accountId, siteId: session.identityChange.siteId };
+    }
+    const { account, site, identityRevision } = await activatePersistedOauthAccount({
       definition,
       exchange,
       rebindAccountId: session.rebindAccountId,
+      expectedIdentityRevision: session.rebindIdentityRevision,
       proxyUrl: session.proxyUrl,
       useSystemProxy: session.useSystemProxy,
-      activateExistingAfterRefresh: true,
+      persistedStatus: session.initialStatus,
+      activateExistingAfterRefresh: session.initialStatus !== 'disabled',
     });
     if (!account) {
       markOauthSessionError(input.state, 'failed to persist oauth account');
@@ -801,8 +848,9 @@ export async function handleOauthCallback(input: {
     markOauthSessionSuccess(input.state, {
       accountId: account.id,
       siteId: site.id,
+      identityRevision,
     });
-    return { accountId: account.id, siteId: site.id };
+    return { accountId: account.id, siteId: site.id, identityRevision };
   } catch (error) {
     const message = (
       error instanceof Error
@@ -811,6 +859,8 @@ export async function handleOauthCallback(input: {
     ).trim() || 'OAuth failed';
     markOauthSessionError(input.state, message);
     throw error;
+  } finally {
+    session.exchangeInFlight = false;
   }
 }
 
@@ -1119,18 +1169,17 @@ export async function updateOauthConnectionProxySettings(input: {
     throw new Error('account is not managed by oauth');
   }
 
-  const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
-    ...(input.proxyUrl !== undefined ? { proxyUrl: input.proxyUrl } : {}),
-    ...(input.useSystemProxy !== undefined ? { useSystemProxy: input.useSystemProxy } : {}),
+  const extraConfig = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
+    const merged = mergeAccountExtraConfig(latest.extraConfig, {
+      ...(input.proxyUrl !== undefined ? { proxyUrl: input.proxyUrl } : {}),
+      ...(input.useSystemProxy !== undefined ? { useSystemProxy: input.useSystemProxy } : {}),
+    });
+    await database.update(schema.accounts).set({ extraConfig: merged })
+      .where(eq(schema.accounts.id, account.id)).run();
+    return merged;
   });
-  const updatedAt = new Date().toISOString();
 
-  await db.update(schema.accounts).set({
-    extraConfig,
-    updatedAt,
-  }).where(eq(schema.accounts.id, input.accountId)).run();
-
-  const refreshResult = await refreshModelsForAccount(input.accountId, { allowInactive: true });
+  const refreshResult = await refreshModelsForAccount(input.accountId, { allowInactive: true, expectedIdentityRevision: account.identityRevision });
   await routeRefreshWorkflow.rebuildRoutesOnly();
 
   return {
@@ -1195,25 +1244,14 @@ export function buildOauthProviderHeaders(input: {
   });
 }
 
-export function buildCodexOauthProviderHeaders(input: {
-  extraConfig?: OauthExtraConfigInput;
-  downstreamHeaders?: Record<string, unknown>;
-}) {
-  const oauth = buildCodexOauthInfo(input.extraConfig);
-  const definition = getOAuthProviderDefinition('codex');
-  return definition?.buildProxyHeaders?.({
-    oauth,
-    downstreamHeaders: input.downstreamHeaders,
-  }) || {};
-}
-
-export async function refreshOauthAccessToken(accountId: number) {
+export async function refreshOauthAccessToken(accountId: number, expectedIdentityRevision?: number) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
     .get();
   if (!account) {
     throw new Error('oauth account not found');
   }
+  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更，取消旧请求刷新');
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth?.refreshToken) {
     throw new Error('oauth refresh token missing');
@@ -1234,46 +1272,75 @@ export async function refreshOauthAccessToken(accountId: number) {
       extraConfig: account.extraConfig,
     }),
   });
-  const nextOauth = buildOauthInfoFromAccount(account, {
-    provider: oauth.provider,
-    accountId: refreshed.accountId || oauth.accountId,
-    accountKey: refreshed.accountKey || oauth.accountKey || refreshed.accountId || oauth.accountId,
-    email: refreshed.email || oauth.email,
-    planType: refreshed.planType || oauth.planType,
-    projectId: refreshed.projectId || oauth.projectId,
-    refreshToken: refreshed.refreshToken || oauth.refreshToken,
-    tokenExpiresAt: refreshed.tokenExpiresAt || oauth.tokenExpiresAt,
-    idToken: refreshed.idToken || oauth.idToken,
-    providerData: {
-      ...(oauth.providerData || {}),
-      ...(refreshed.providerData || {}),
-    },
+  return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+    const current = getOauthInfoFromAccount(latest);
+    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
+      throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
+    }
+    const nextOauth = buildOauthInfoFromAccount(latest, {
+      provider: current.provider,
+      accountId: refreshed.accountId || current.accountId,
+      accountKey: refreshed.accountKey || current.accountKey || refreshed.accountId || current.accountId,
+      email: refreshed.email || current.email,
+      planType: refreshed.planType || current.planType,
+      projectId: refreshed.projectId || current.projectId,
+      refreshToken: refreshed.refreshToken || current.refreshToken,
+      tokenExpiresAt: refreshed.tokenExpiresAt || current.tokenExpiresAt,
+      idToken: refreshed.idToken || current.idToken,
+      providerData: {
+        ...current.providerData,
+        ...refreshed.providerData,
+      },
+    });
+    const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
+      credentialMode: 'session',
+      oauth: buildStoredOauthStateFromAccount(latest, nextOauth),
+    });
+    await database.update(schema.accounts).set({
+      accessToken: refreshed.accessToken,
+      oauthProvider: current.provider,
+      oauthAccountKey: nextOauth.accountKey || nextOauth.accountId || null,
+      oauthProjectId: nextOauth.projectId || null,
+      extraConfig,
+      status: latest.status === 'disabled' ? 'disabled' : 'active',
+      updatedAt: new Date().toISOString(),
+    }).where(eq(schema.accounts.id, accountId)).run();
+    return {
+      accountId,
+      identityRevision: latest.identityRevision,
+      accessToken: refreshed.accessToken,
+      accountKey: nextOauth.accountKey || nextOauth.accountId,
+      extraConfig,
+    };
   });
-  const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
-    credentialMode: 'session',
-    oauth: buildStoredOauthStateFromAccount(account, nextOauth),
-  });
-
-  await db.update(schema.accounts).set({
-    accessToken: refreshed.accessToken,
-    oauthProvider: oauth.provider,
-    oauthAccountKey: nextOauth.accountKey || nextOauth.accountId || null,
-    oauthProjectId: nextOauth.projectId || null,
-    extraConfig,
-    status: 'active',
-    updatedAt: new Date().toISOString(),
-  }).where(eq(schema.accounts.id, accountId)).run();
-
-  return {
-    accountId,
-    accessToken: refreshed.accessToken,
-    accountKey: nextOauth.accountKey || nextOauth.accountId,
-    extraConfig,
-  };
-}
-
-export async function refreshCodexOauthAccessToken(accountId: number) {
-  return refreshOauthAccessToken(accountId);
 }
 
 export type { OAuthProviderMetadata };
+
+export async function commitOauthIdentityChange(state: string, adminToken: string) {
+  const session = getOauthSession(state);
+  if (!session?.identityChange) throw new ResourceIdentityError(404, '身份变更授权会话不存在或已过期');
+  if (session.identityChange.adminFingerprint !== createHash('sha256').update(adminToken).digest('hex')) throw new ResourceIdentityError(403, '授权会话不属于当前管理身份');
+  if (session.status === 'success') return { committed: true, resourceId: session.accountId, revision: session.identityRevision, coverage: 'pending' };
+  if (session.status !== 'prepared' || !session.preparedExchange) throw new ResourceIdentityError(409, 'OAuth 授权尚未完成');
+  const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, session.identityChange.accountId)).get();
+  const target = await db.select().from(schema.sites).where(eq(schema.sites.id, session.identityChange.siteId)).get();
+  const definition = getOAuthProviderDefinition(session.provider);
+  if (!source || !target || !definition) throw new ResourceIdentityError(404, '身份变更目标不存在');
+  assertOauthProviderSite(target, definition);
+  if (source.identityRevision !== session.identityChange.expectedRevision) throw new ResourceIdentityError(409, '授权期间连接身份已变更');
+  const exchange = session.preparedExchange;
+  const duplicate = await findExistingOauthAccount({ provider: session.provider, accountKey: exchange.accountKey || exchange.accountId, email: exchange.email, projectId: exchange.projectId });
+  if (duplicate && duplicate.id !== source.id) throw new ResourceIdentityError(409, '此 OAuth 身份已绑定另一连接');
+  const oauth = buildOauthInfo(undefined, { ...exchange, provider: session.provider, accountKey: exchange.accountKey || exchange.accountId, accountId: exchange.accountId || exchange.accountKey });
+  const result = await commitVerifiedAccountIdentity(source, target, {
+    expectedRevision: session.identityChange.expectedRevision, operationKey: state, credentialMode: 'session',
+    accessToken: exchange.accessToken, apiToken: null,
+    username: buildUsername({ email: exchange.email, accountKey: exchange.accountKey || exchange.accountId, provider: session.provider }),
+    oauthProvider: session.provider, oauthAccountKey: exchange.accountKey || exchange.accountId, oauthProjectId: exchange.projectId,
+    oauthState: buildStoredOauthState(oauth), proxyUrl: session.proxyUrl,
+  });
+  session.preparedExchange = undefined;
+  markOauthSessionSuccess(state, { accountId: source.id, siteId: target.id, identityRevision: result.revision });
+  return result;
+}

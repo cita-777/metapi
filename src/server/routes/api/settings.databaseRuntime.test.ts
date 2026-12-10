@@ -1,48 +1,31 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
-type ConfigModule = typeof import('../../config.js');
 
 describe('settings database runtime config api', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let config: ConfigModule['config'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-settings-db-runtime-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
-    const configModule = await import('../../config.js');
+    ({ db, schema } = await migrateTestDb());
     const settingsRoutesModule = await import('./settings.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-    config = configModule.config;
-
-    app = Fastify();
-    await app.register(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.settings).run();
     await db.delete(schema.events).run();
 
-    config.dbType = 'sqlite';
-    config.dbUrl = '';
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
+    withConfig({
+      dbType: 'sqlite',
+      dbUrl: '',
+    });
   });
 
   it('gets runtime database config state', async () => {

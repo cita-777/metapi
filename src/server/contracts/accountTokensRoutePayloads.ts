@@ -1,8 +1,11 @@
 import { z } from 'zod';
+import { createPayloadParser } from './payloadParser.js';
+import { batchActionPayloadSchema } from './sharedPayloadSchemas.js';
 
 const accountTokenCreatePayloadSchema = z.object({
   accountId: z.number().int().positive(),
   name: z.string().optional(),
+  modelAllowlist: z.array(z.string().trim().min(1).max(256)).max(1000).nullable().optional(),
   token: z.string().optional(),
   enabled: z.boolean().optional(),
   isDefault: z.boolean().optional(),
@@ -16,13 +19,11 @@ const accountTokenCreatePayloadSchema = z.object({
   modelLimits: z.string().optional(),
 }).passthrough();
 
-const accountTokenBatchPayloadSchema = z.object({
-  ids: z.array(z.number().int().positive()).optional(),
-  action: z.string().optional(),
-}).passthrough();
-
 const accountTokenUpdatePayloadSchema = z.object({
+  accountId: z.number().int().positive().optional(),
+  expectedRevision: z.number().int().positive().optional(),
   name: z.string().optional(),
+  modelAllowlist: z.array(z.string().trim().min(1).max(256)).max(1000).nullable().optional(),
   token: z.string().optional(),
   group: z.string().optional(),
   enabled: z.boolean().optional(),
@@ -34,18 +35,13 @@ const accountTokenSyncAllPayloadSchema = z.object({
   wait: z.boolean().optional(),
 }).passthrough();
 
-export type AccountTokenBatchPayload = z.output<typeof accountTokenBatchPayloadSchema>;
+export type AccountTokenBatchPayload = z.output<typeof batchActionPayloadSchema>;
 export type AccountTokenCreatePayload = z.output<typeof accountTokenCreatePayloadSchema>;
 export type AccountTokenSyncAllPayload = z.output<typeof accountTokenSyncAllPayloadSchema>;
 export type AccountTokenUpdatePayload = z.output<typeof accountTokenUpdatePayloadSchema>;
 
-function normalizeAccountTokenPayloadInput(input: unknown): unknown {
-  return input === undefined ? {} : input;
-}
-
 function formatAccountTokenPayloadError(error: z.ZodError): string {
-  const firstIssue = error.issues[0];
-  const firstPath = firstIssue?.path[0];
+  const [firstPath] = error.issues[0].path;
   if (firstPath === 'accountId') {
     return 'Invalid accountId. Expected positive number.';
   }
@@ -85,62 +81,9 @@ function formatAccountTokenPayloadError(error: z.ZodError): string {
   return 'Invalid account token payload.';
 }
 
-export function parseAccountTokenCreatePayload(input: unknown):
-{ success: true; data: AccountTokenCreatePayload } | { success: false; error: string } {
-  const result = accountTokenCreatePayloadSchema.safeParse(normalizeAccountTokenPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatAccountTokenPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+const parserOptions = { formatError: formatAccountTokenPayloadError };
 
-export function parseAccountTokenBatchPayload(input: unknown):
-{ success: true; data: AccountTokenBatchPayload } | { success: false; error: string } {
-  const result = accountTokenBatchPayloadSchema.safeParse(normalizeAccountTokenPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatAccountTokenPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseAccountTokenUpdatePayload(input: unknown):
-{ success: true; data: AccountTokenUpdatePayload } | { success: false; error: string } {
-  const result = accountTokenUpdatePayloadSchema.safeParse(normalizeAccountTokenPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatAccountTokenPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
-
-export function parseAccountTokenSyncAllPayload(input: unknown):
-{ success: true; data: AccountTokenSyncAllPayload } | { success: false; error: string } {
-  const result = accountTokenSyncAllPayloadSchema.safeParse(normalizeAccountTokenPayloadInput(input));
-  if (!result.success) {
-    return {
-      success: false,
-      error: formatAccountTokenPayloadError(result.error),
-    };
-  }
-  return {
-    success: true,
-    data: result.data,
-  };
-}
+export const parseAccountTokenCreatePayload = createPayloadParser(accountTokenCreatePayloadSchema, parserOptions);
+export const parseAccountTokenBatchPayload = createPayloadParser(batchActionPayloadSchema, parserOptions);
+export const parseAccountTokenUpdatePayload = createPayloadParser(accountTokenUpdatePayloadSchema, parserOptions);
+export const parseAccountTokenSyncAllPayload = createPayloadParser(accountTokenSyncAllPayloadSchema, parserOptions);

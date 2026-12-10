@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act } from 'react';
+import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import ModernSelect from './ModernSelect.js';
@@ -18,6 +18,7 @@ describe('ModernSelect browser event propagation', () => {
           <ModernSelect searchable value="a" onChange={vi.fn()} options={[{ value: 'a', label: '模型 A' }]} />
         </CenteredModal>,
       ));
+      expect(document.querySelector('.modal-backdrop')?.parentElement).toBe(document.body);
       const trigger = document.querySelector<HTMLButtonElement>('.modal-content [role="combobox"]')!;
       await act(async () => trigger.click());
       const input = document.querySelector<HTMLInputElement>('.modal-content input')!;

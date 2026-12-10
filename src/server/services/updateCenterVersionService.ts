@@ -1,3 +1,4 @@
+import { asTrimmedString } from '../shared/values.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -52,13 +53,9 @@ export const UPDATE_CENTER_GITHUB_RELEASE_BY_TAG_URL = (tag: string) =>
 export const UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS = 5_000;
 export const UPDATE_CENTER_SERVER_ARCHIVE_PREFIX = 'metapi-server-v';
 
-function normalizeString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
 function normalizeReleaseAsset(input: GitHubReleaseAssetRecord): UpdateCenterReleaseAsset | null {
-  const name = normalizeString(input.name);
-  const downloadUrl = normalizeString(input.browser_download_url);
+  const name = asTrimmedString(input.name);
+  const downloadUrl = asTrimmedString(input.browser_download_url);
   if (!name || !downloadUrl) return null;
   return {
     name,
@@ -66,7 +63,7 @@ function normalizeReleaseAsset(input: GitHubReleaseAssetRecord): UpdateCenterRel
     size: typeof input.size === 'number' && Number.isFinite(input.size) && input.size >= 0
       ? Math.trunc(input.size)
       : null,
-    contentType: normalizeString(input.content_type) || null,
+    contentType: asTrimmedString(input.content_type) || null,
   };
 }
 
@@ -75,13 +72,13 @@ function toCandidate(release: GitHubReleaseRecord, semver: ReleaseVersion): Upda
     source: 'github-release',
     channel: semver.channel,
     prerelease: semver.channel === 'development',
-    rawVersion: normalizeString(release.tag_name) || semver.raw,
+    rawVersion: asTrimmedString(release.tag_name) || semver.raw,
     normalizedVersion: semver.normalized,
-    url: normalizeString(release.html_url) || null,
-    tagName: normalizeString(release.tag_name) || `v${semver.normalized}`,
+    url: asTrimmedString(release.html_url) || null,
+    tagName: asTrimmedString(release.tag_name) || `v${semver.normalized}`,
     digest: null,
     displayVersion: semver.normalized,
-    publishedAt: normalizeString(release.published_at) || null,
+    publishedAt: asTrimmedString(release.published_at) || null,
     assets: Array.isArray(release.assets)
       ? release.assets
         .map((asset) => normalizeReleaseAsset(asset))
@@ -91,7 +88,7 @@ function toCandidate(release: GitHubReleaseRecord, semver: ReleaseVersion): Upda
 }
 
 export function normalizeUpdateCenterArchitecture(value: string | null | undefined): 'amd64' | 'arm64' | null {
-  const normalized = String(value || '').trim().toLowerCase();
+  const normalized = value?.trim().toLowerCase();
   if (normalized === 'x64' || normalized === 'x86_64' || normalized === 'amd64') return 'amd64';
   if (normalized === 'arm64' || normalized === 'aarch64') return 'arm64';
   return null;
@@ -123,10 +120,6 @@ export function selectLatestGitHubRelease(
   return selected ? toCandidate(selected.release, selected.semver) : null;
 }
 
-export function selectLatestStableGitHubRelease(releases: GitHubReleaseRecord[]) {
-  return selectLatestGitHubRelease(releases, 'stable');
-}
-
 function normalizeFetchError(error: unknown, label: string): Error {
   if (error instanceof Error && error.name === 'AbortError') {
     return new Error(`${label} timeout (${Math.round(UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS / 1000)}s)`);
@@ -144,7 +137,7 @@ async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label:
   if (Date.now() < githubRetryAt) throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS);
-  timeoutHandle.unref?.();
+  timeoutHandle.unref();
 
   try {
     const response = await fetch(url, {
@@ -152,11 +145,11 @@ async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label:
       signal: controller.signal,
     });
     if (!response.ok) {
-      const retryAfter = response.headers?.get('retry-after');
-      const remaining = response.headers?.get('x-ratelimit-remaining');
+      const retryAfter = response.headers.get('retry-after');
+      const remaining = response.headers.get('x-ratelimit-remaining');
       if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter))) {
         const retryMs = retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter || '');
-        const resetMs = Number(response.headers?.get('x-ratelimit-reset')) * 1000;
+        const resetMs = Number(response.headers.get('x-ratelimit-reset')) * 1000;
         githubRetryAt = Math.max(githubRetryAt, Date.now() + 60_000, Number.isFinite(retryMs) ? retryMs : 0, Number.isFinite(resetMs) ? resetMs : 0);
         await response.body?.cancel().catch(() => undefined);
         throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
@@ -195,8 +188,6 @@ export async function fetchLatestGitHubRelease(channel: ReleaseChannel = 'stable
   throw new Error('GitHub releases exceeded the discovery page limit');
 }
 
-export function fetchLatestStableGitHubRelease() { return fetchLatestGitHubRelease('stable'); }
-
 export async function fetchGitHubRelease(version: string, channel: ReleaseChannel = 'development'): Promise<UpdateCenterVersionCandidate | null> {
   const semver = parseReleaseVersion(version);
   if (!semver || (channel === 'stable' && semver.channel !== 'stable')) return null;
@@ -207,8 +198,6 @@ export async function fetchGitHubRelease(version: string, channel: ReleaseChanne
   const candidate = selectLatestGitHubRelease([payload], channel);
   return candidate?.normalizedVersion === semver.normalized ? candidate : null;
 }
-
-export function fetchStableGitHubRelease(version: string) { return fetchGitHubRelease(version, 'stable'); }
 
 export function findServerReleaseAsset(
   candidate: UpdateCenterVersionCandidate,
@@ -224,10 +213,10 @@ export function findChecksumsAsset(candidate: UpdateCenterVersionCandidate): Upd
 }
 
 export function getCurrentRuntimeVersion(): string {
-  const explicit = normalizeString(process.env.METAPI_RELEASE_VERSION);
+  const explicit = asTrimmedString(process.env.METAPI_RELEASE_VERSION);
   if (explicit) return parseReleaseVersion(explicit)?.normalized || explicit;
 
-  const releaseRoot = normalizeString(process.env.METAPI_RELEASE_ROOT);
+  const releaseRoot = asTrimmedString(process.env.METAPI_RELEASE_ROOT);
   const manifestCandidates = [
     releaseRoot ? join(releaseRoot, 'release.json') : '',
     resolve(process.cwd(), 'release.json'),
@@ -236,7 +225,7 @@ export function getCurrentRuntimeVersion(): string {
     if (!existsSync(manifestPath)) continue;
     try {
       const payload = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: unknown };
-      const version = normalizeString(payload.version);
+      const version = asTrimmedString(payload.version);
       if (version) return parseReleaseVersion(version)?.normalized || version;
     } catch {}
   }
@@ -244,7 +233,7 @@ export function getCurrentRuntimeVersion(): string {
   try {
     const packageJsonPath = resolve(process.cwd(), 'package.json');
     const payload = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { version?: unknown };
-    const version = normalizeString(payload.version);
+    const version = asTrimmedString(payload.version);
     return version || '0.0.0';
   } catch {
     return '0.0.0';

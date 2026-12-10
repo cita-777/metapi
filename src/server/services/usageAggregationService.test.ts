@@ -1,8 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { formatUtcSqlDateTime } from "./localTimeService.js";
 
 type DbModule = typeof import("../db/index.js");
@@ -12,22 +10,11 @@ describe("usageAggregationService", () => {
   let db: DbModule["db"];
   let schema: DbModule["schema"];
   let runUsageAggregationProjectionPass: ProjectorModule["runUsageAggregationProjectionPass"];
-  let requestUsageAggregatesRecompute: ProjectorModule["requestUsageAggregatesRecompute"];
-  let dataDir = "";
-  let previousDataDir: string | undefined;
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
-    dataDir = mkdtempSync(join(tmpdir(), "metapi-usage-projector-"));
-    process.env.DATA_DIR = dataDir;
-
-    await import("../db/migrate.js");
-    const dbModule = await import("../db/index.js");
+    ({ db, schema } = await migrateTestDb());
     const projectorModule = await import("./usageAggregationService.js");
-    db = dbModule.db;
-    schema = dbModule.schema;
     runUsageAggregationProjectionPass = projectorModule.runUsageAggregationProjectionPass;
-    requestUsageAggregatesRecompute = projectorModule.requestUsageAggregatesRecompute;
   });
 
   beforeEach(async () => {
@@ -38,15 +25,6 @@ describe("usageAggregationService", () => {
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(() => {
-    if (previousDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = previousDataDir;
-    }
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it("projects proxy logs into day/hour/model aggregates and supports recompute requests", async () => {
@@ -152,7 +130,9 @@ describe("usageAggregationService", () => {
     expect(updatedDayRows[0].totalSummarySpend).toBeCloseTo(0.34, 6);
     expect(updatedDayRows[0].totalSiteSpend).toBeCloseTo(0.34, 6);
 
-    await requestUsageAggregatesRecompute(1);
+    await db.update(schema.analyticsProjectionCheckpoints)
+      .set({ recomputeFromId: 1, recomputeRequestedAt: new Date().toISOString() })
+      .where(eq(schema.analyticsProjectionCheckpoints.projectorKey, "usage-aggregates-v1")).run();
     const recomputePass = await runUsageAggregationProjectionPass();
     expect(recomputePass.recomputed).toBe(true);
 
@@ -169,6 +149,41 @@ describe("usageAggregationService", () => {
     expect(recomputedDayRows[0].totalSummarySpend).toBeCloseTo(0.34, 6);
     expect(recomputedDayRows[0].totalSiteSpend).toBeCloseTo(0.34, 6);
   });
+
+  it.each(["siteDayUsage", "siteHourUsage", "modelDayUsage"] as const)(
+    "%s 跨投影批次只累加相同冲突键的所有指标",
+    async (tableName) => {
+      const site = await db.insert(schema.sites).values({
+        name: "aggregate", url: "https://aggregate.example", platform: "veloera",
+      }).returning().get();
+      const account = await db.insert(schema.accounts).values({
+        siteId: site.id, username: "test", accessToken: "test-token",
+      }).returning().get();
+      const first = {
+        createdAt: "2026-04-08 02:10:00", accountId: account.id, modelActual: "one",
+        status: "success", totalTokens: 125000, estimatedCost: 0, latencyMs: 30,
+      };
+      await db.insert(schema.proxyLogs).values(first).run();
+      await runUsageAggregationProjectionPass();
+      const table = schema[tableName];
+      const firstRow = await db.select().from(table).get();
+      await db.insert(schema.proxyLogs).values([
+        { ...first, status: "failed", totalTokens: 8, estimatedCost: 0.5, latencyMs: 70 },
+        { ...first, modelActual: "two", createdAt: "2026-04-10 03:10:00" },
+      ]).run();
+      await runUsageAggregationProjectionPass();
+
+      const rows = await db.select().from(table).all();
+      expect(rows).toHaveLength(2);
+      const spend = tableName === "modelDayUsage"
+        ? { totalSpend: 0.75 }
+        : { totalSummarySpend: 0.625, totalSiteSpend: 0.625 };
+      expect(rows).toContainEqual({
+        ...firstRow, totalCalls: 2, successCalls: 1, failedCalls: 1, totalTokens: 125008,
+        totalLatencyMs: 100, latencyCount: 2, ...spend, updatedAt: expect.any(String),
+      });
+    },
+  );
 
   it("skips projection while another process lease is active and clears lease after success", async () => {
     const site = await db

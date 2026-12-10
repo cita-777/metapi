@@ -1,7 +1,5 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 const getAdapterMock = vi.fn();
 const sendNotificationMock = vi.fn();
@@ -18,22 +16,13 @@ type DbModule = typeof import('../db/index.js');
 type ServiceModule = typeof import('./siteAnnouncementService.js');
 
 describe('siteAnnouncementService', () => {
-  let dataDir = '';
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let closeDbConnections: DbModule['closeDbConnections'];
   let syncSiteAnnouncements: ServiceModule['syncSiteAnnouncements'];
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-announcements-service-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const serviceModule = await import('./siteAnnouncementService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
-    closeDbConnections = dbModule.closeDbConnections;
     syncSiteAnnouncements = serviceModule.syncSiteAnnouncements;
   });
 
@@ -50,15 +39,6 @@ describe('siteAnnouncementService', () => {
 
   afterAll(async () => {
     vi.useRealTimers();
-    if (typeof closeDbConnections === 'function') {
-      await closeDbConnections();
-    }
-    if (dataDir) {
-      try {
-        rmSync(dataDir, { recursive: true, force: true });
-      } catch {}
-    }
-    delete process.env.DATA_DIR;
   });
 
   it('stores first-seen announcements, creates one event, and sends one notification', async () => {
@@ -79,7 +59,7 @@ describe('siteAnnouncementService', () => {
     await db.insert(schema.sites).values({
       name: 'Unsupported Site',
       url: 'https://unsupported.example.com',
-      platform: 'openai',
+      platform: 'unregistered',
       status: 'active',
     }).run();
 
@@ -98,9 +78,7 @@ describe('siteAnnouncementService', () => {
           }),
         };
       }
-      return {
-        getSiteAnnouncements: undefined,
-      };
+      return undefined;
     });
 
     const result = await syncSiteAnnouncements();

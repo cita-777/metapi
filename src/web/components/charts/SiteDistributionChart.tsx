@@ -1,3 +1,4 @@
+import { toFiniteNumber } from '../../numberFormat.js';
 import { useState, useMemo } from 'react';
 import { VChart } from '@visactor/react-vchart';
 import { useThemeLabelColor } from '../useThemeLabelColor.js';
@@ -19,11 +20,6 @@ type ViewMode = 'balance' | 'spend';
 
 function coerceDatumRecord(datum: unknown): Record<string, unknown> {
   return datum && typeof datum === 'object' ? datum as Record<string, unknown> : {};
-}
-
-function safeNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
-  return value;
 }
 
 function SkeletonCircle() {
@@ -94,12 +90,11 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
   const labelColor = useThemeLabelColor();
 
   const chartData = useMemo(() => {
-    if (!data || data.length === 0) return [];
     return data.map((item) => ({
       siteName: item.siteName,
       platform: item.platform,
-      value: safeNumber(viewMode === 'balance' ? item.totalBalance : item.totalSpend),
-      accountCount: safeNumber(item.accountCount),
+      value: toFiniteNumber(viewMode === 'balance' ? item.totalBalance : item.totalSpend),
+      accountCount: toFiniteNumber(item.accountCount),
     }));
   }, [data, viewMode]);
 
@@ -131,7 +126,7 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
               },
               value: (datum: unknown) => {
                 const item = coerceDatumRecord(datum);
-                const val = safeNumber(item.value);
+                const val = toFiniteNumber(item.value);
                 return `$${val.toFixed(2)}`;
               },
             },
@@ -139,7 +134,7 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
               key: '占比',
               value: (datum: unknown) => {
                 const item = coerceDatumRecord(datum);
-                const pct = safeNumber(item._percent_);
+                const pct = toFiniteNumber(item._percent_);
                 return `${pct.toFixed(1)}%`;
               },
             },

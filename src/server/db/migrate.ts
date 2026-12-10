@@ -1,3 +1,4 @@
+import { isDuplicateColumnError, splitMigrationStatements } from './schemaSql.js';
 import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -89,7 +90,7 @@ const VERIFIED_SCHEMA_MARKERS: SchemaMarker[] = [
 
 
 function resolveSqliteDbPath(): string {
-  return resolveRuntimeSqlitePath(config.dbUrl || '', config.dataDir);
+  return resolveRuntimeSqlitePath(config.dbUrl, config.dataDir);
 }
 
 function resolveMigrationsFolder(env: NodeJS.ProcessEnv = process.env): string {
@@ -145,13 +146,6 @@ function readVerifiedMigrationRecords(migrationsFolder: string): MigrationRecord
   return [];
 }
 
-function splitMigrationStatements(sqlText: string): string[] {
-  return sqlText
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-}
-
 function normalizeSqlForMatch(sqlText: string): string {
   return sqlText
     .replace(/[\n\r\t]+/g, ' ')
@@ -163,7 +157,7 @@ function normalizeSqlForMatch(sqlText: string): string {
 }
 
 function extractFailedSqlFromError(error: unknown): string | null {
-  const message = normalizeSchemaErrorMessage(error);
+  const message = normalizeMigrationErrorMessage(error);
   const matched = message.match(/Failed to run the query '([\s\S]*?)'/i);
   const sqlText = matched?.[1]?.trim();
   return sqlText && sqlText.length > 0 ? sqlText : null;
@@ -224,7 +218,7 @@ function findMatchingMigrationByErrorMessage(
   migrationsFolder: string,
   error: unknown,
 ): RecoveryMigrationRecord | null {
-  const normalizedErrorMessage = normalizeSqlForMatch(normalizeSchemaErrorMessage(error));
+  const normalizedErrorMessage = normalizeSqlForMatch(normalizeMigrationErrorMessage(error));
   const migrations = readRecoveryMigrations(migrationsFolder);
 
   for (const migration of migrations) {
@@ -298,7 +292,7 @@ function hasMigrationRecord(sqlite: Database.Database, record: MigrationRecord):
   return !!row;
 }
 
-function normalizeSchemaErrorMessage(error: unknown): string {
+function normalizeMigrationErrorMessage(error: unknown): string {
   if (!error || typeof error !== 'object') {
     return String(error || '');
   }
@@ -327,22 +321,15 @@ function normalizeSchemaErrorMessage(error: unknown): string {
   return String(error || '');
 }
 
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column')
-    || lowered.includes('already exists')
-    || lowered.includes('duplicate column name');
-}
-
 function isRecoverableSchemaConflictError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
+  const lowered = normalizeMigrationErrorMessage(error).toLowerCase();
   return lowered.includes('duplicate column')
     || lowered.includes('duplicate column name')
     || lowered.includes('already exists');
 }
 
 function isSitesPlatformUrlUniqueConflictError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
+  const lowered = normalizeMigrationErrorMessage(error).toLowerCase();
   if (!lowered.includes('unique constraint failed: sites.platform, sites.url')) {
     return false;
   }
@@ -446,7 +433,7 @@ function recoverDuplicateColumnMigrationError(
   migrationsFolder: string,
   error: unknown,
 ): DuplicateColumnRecoveryResult | null {
-  if (!isDuplicateColumnError(error)) {
+  if (!isDuplicateColumnError(normalizeMigrationErrorMessage(error))) {
     return null;
   }
 
@@ -470,7 +457,7 @@ function recoverDuplicateColumnMigrationError(
 }
 
 function buildSqliteMigrationRetryBudgetError(error: unknown, retryBudget: number): Error {
-  const detail = normalizeSchemaErrorMessage(error);
+  const detail = normalizeMigrationErrorMessage(error);
   return new Error(
     detail
       ? `[db] Migration recovery exceeded retry budget (${retryBudget} attempts): ${detail}`

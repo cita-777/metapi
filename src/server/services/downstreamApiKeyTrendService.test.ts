@@ -1,7 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type TrendServiceModule = typeof import('./downstreamApiKeyTrendService.js');
@@ -11,32 +9,18 @@ const INSERT_BATCH_SIZE = 100;
 describe('downstreamApiKeyTrendService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let closeDbConnections: DbModule['closeDbConnections'];
   let trendService: TrendServiceModule;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-downstream-trend-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const trendServiceModule = await import('./downstreamApiKeyTrendService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-    closeDbConnections = dbModule.closeDbConnections;
     trendService = trendServiceModule;
   });
 
   beforeEach(async () => {
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.downstreamApiKeys).run();
-  });
-
-  afterAll(async () => {
-    await closeDbConnections();
-    delete process.env.DATA_DIR;
   });
 
   it('reads all-range buckets across cursor pages when many rows share the same createdAt', async () => {

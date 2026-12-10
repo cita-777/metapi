@@ -1,3 +1,6 @@
+import { fetch, Headers } from 'undici';
+import { errorMessage } from '../shared/errors.js';
+import { isRecord } from '../shared/values.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -28,10 +31,6 @@ function normalizeErrorSnippet(value: string): string {
   return normalized.length > 200
     ? `${normalized.slice(0, 197)}...`
     : normalized;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function parseSub2ApiRefreshPayload(payload: unknown): Sub2ApiRefreshedCredentials | null {
@@ -131,7 +130,6 @@ export async function refreshSub2ApiManagedSession(params: {
   const siteUrl = parseSiteUrl(params.site.url);
   if (!siteUrl) throw new Error('Invalid Sub2API site URL');
   siteUrl.pathname = `${siteUrl.pathname.replace(/\/+$/, '')}/api/v1/auth/refresh`;
-  const { fetch, Headers } = await import('undici');
   let status = 0;
   let rawText = '';
   let payload: unknown = null;
@@ -147,15 +145,10 @@ export async function refreshSub2ApiManagedSession(params: {
     headers.set('content-type', 'application/json');
     const response = await fetch(siteUrl.toString(), { ...init, headers: Object.fromEntries(headers) });
     status = response.status;
-    if (typeof response.text === 'function') {
-      rawText = await response.text().catch(() => '');
-      payload = parseJsonPayload(rawText);
-    } else if (typeof response.json === 'function') {
-      payload = await response.json().catch(() => null);
-      rawText = payload == null ? '' : JSON.stringify(payload);
-    }
-  } catch (err: any) {
-    throw new Error(err?.message || 'sub2api token refresh request failed');
+    rawText = await response.text().catch(() => '');
+    payload = parseJsonPayload(rawText);
+  } catch (err) {
+    throw new Error(errorMessage(err, 'sub2api token refresh request failed'));
   }
 
   const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;
@@ -170,7 +163,8 @@ export async function refreshSub2ApiManagedSession(params: {
   // 网络请求期间允许编辑账户；只在凭据未被替换时合并当前配置。
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
-    if (!current || current.accessToken !== params.currentAccessToken
+    if (!current || current.identityRevision !== params.account.identityRevision
+      || current.accessToken !== params.currentAccessToken
       || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
       throw new Error('sub2api credentials changed during refresh');
     }
@@ -182,8 +176,13 @@ export async function refreshSub2ApiManagedSession(params: {
       extraConfig: nextExtraConfig,
       status: current.status === 'expired' ? 'active' : current.status,
       updatedAt: new Date().toISOString(),
-    }).where(and(eq(schema.accounts.id, current.id), exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
-      eq(schema.accounts.status, current.status), exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect))).run();
+    }).where(and(
+      eq(schema.accounts.id, current.id),
+      eq(schema.accounts.identityRevision, params.account.identityRevision),
+      exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
+      eq(schema.accounts.status, current.status),
+      exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect),
+    )).run();
     if (result.changes === 1) return { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig };
   }
   throw new Error('sub2api account changed during refresh');

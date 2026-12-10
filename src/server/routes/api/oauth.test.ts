@@ -1,9 +1,8 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fetchMock = vi.fn();
 const undiciAgentCtorMock = vi.fn();
@@ -65,32 +64,25 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   let schema: DbModule['schema'];
   let rebuildRoutesOnly: RouteRefreshWorkflowModule['rebuildRoutesOnly'];
   let config: typeof import('../../config.js').config;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-oauth-routes-'));
-    process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./oauth.js');
     const routeRefreshWorkflow = await import('../../services/routeRefreshWorkflow.js');
     const configModule = await import('../../config.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     rebuildRoutesOnly = routeRefreshWorkflow.rebuildRoutesOnly;
     config = configModule.config;
 
-    app = Fastify();
-    await app.register(routesModule.oauthRoutes);
+    app = await createRouteApp(routesModule.oauthRoutes);
   });
 
   beforeEach(async () => {
     fetchMock.mockReset();
     undiciAgentCtorMock.mockReset();
     undiciProxyAgentCtorMock.mockReset();
-    config.systemProxyUrl = '';
+    withConfig({ systemProxyUrl: '' });
     const { resetRequestRateLimitStore } = await import('../../middleware/requestRateLimit.js');
     const { resetOauthSensitiveRouteLimiterForTests } = await import('./oauth.js');
     resetRequestRateLimitStore();
@@ -105,11 +97,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     await db.delete(schema.sites).run();
     const { invalidateSiteProxyCache } = await import('../../services/siteProxy.js');
     invalidateSiteProxyCache();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('lists multi-provider oauth metadata', async () => {
@@ -938,6 +925,22 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         idToken: reboundJwt,
       },
     });
+  });
+
+  it('reports an identity conflict while saving proxy settings', async () => {
+    const service = await import('../../services/oauth/service.js');
+    const { AccountUpdateConflictError } = await import('../../services/accountIdentityTransaction.js');
+    const update = vi.spyOn(service, 'updateOauthConnectionProxySettings')
+      .mockRejectedValueOnce(new AccountUpdateConflictError('账号身份已变更'));
+    try {
+      const result = await app.inject({
+        method: 'PATCH', url: '/api/oauth/connections/42/proxy', payload: { useSystemProxy: true },
+      });
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toEqual({ message: '账号身份已变更' });
+    } finally {
+      update.mockRestore();
+    }
   });
 
   it('updates oauth account proxy settings without starting reauthorization and refreshes route coverage', async () => {

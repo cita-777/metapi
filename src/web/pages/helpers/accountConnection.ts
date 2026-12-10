@@ -11,15 +11,11 @@ export function resolveAccountCredentialMode(account: any): 'session' | 'apikey'
 }
 
 export function parsePositiveInt(input: string | null): number {
-  const normalized = String(input || '').trim();
+  const normalized = (input || '').trim();
   if (!/^\d+$/.test(normalized)) return 0;
   const value = Number.parseInt(normalized, 10);
   if (!Number.isFinite(value) || value <= 0) return 0;
   return value;
 }
 
-export function isTruthyFlag(input: string | null): boolean {
-  if (!input) return false;
-  const normalized = input.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes';
-}
+export { isTruthyFlag } from '../../domain/navigationFocus.js';

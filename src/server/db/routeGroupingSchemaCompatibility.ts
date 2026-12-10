@@ -1,3 +1,4 @@
+import { executeAddColumn } from './schemaSql.js';
 export type RouteGroupingSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface RouteGroupingSchemaInspector {
@@ -133,30 +134,6 @@ export const ROUTE_GROUPING_TABLE_COMPATIBILITY_SPECS: RouteGroupingTableCompati
     },
   },
 ];
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column')
-    || lowered.includes('already exists')
-    || lowered.includes('duplicate column name');
-}
-
-async function executeAddColumn(inspector: RouteGroupingSchemaInspector, sqlText: string): Promise<void> {
-  try {
-    await inspector.execute(sqlText);
-  } catch (error) {
-    if (!isDuplicateColumnError(error)) {
-      throw error;
-    }
-  }
-}
 
 export async function ensureRouteGroupingSchemaCompatibility(inspector: RouteGroupingSchemaInspector): Promise<void> {
   const tableExistsCache = new Map<string, boolean>();

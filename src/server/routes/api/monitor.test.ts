@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,29 +9,16 @@ describe('monitor routes', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-monitor-routes-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./monitor.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.monitorRoutes);
+    app = await createRouteApp(routesModule.monitorRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.settings).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('rejects malformed monitor config payloads at the route boundary', async () => {
@@ -81,4 +66,25 @@ describe('monitor routes', () => {
       .get();
     expect(saved?.value).toBe('""');
   });
+
+  it('returns masked configuration and the expiry of the HttpOnly monitor session', async () => {
+    const secret = 'abcdefghijklmnopqrstuvwxyz';
+    await app.inject({
+      method: 'PUT',
+      url: '/api/monitor/config',
+      payload: { ldohCookie: secret },
+    });
+    const config = await app.inject({ method: 'GET', url: '/api/monitor/config' });
+    expect(config.json()).toEqual({ ldohCookieConfigured: true, ldohCookieMasked: 'abcdef****wxyz' });
+    expect(config.body).not.toContain(secret);
+
+    const startedAt = Date.now();
+    const session = await app.inject({ method: 'POST', url: '/api/monitor/session' });
+    expect(session.headers['set-cookie']).toContain('HttpOnly; SameSite=Lax; Max-Age=7200');
+    expect(session.json()).toMatchObject({ success: true });
+    const expiresAt = Date.parse(session.json<{ expiresAt: string }>().expiresAt);
+    expect(expiresAt).toBeGreaterThanOrEqual(startedAt + 7200_000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7200_000);
+  });
+
 });

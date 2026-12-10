@@ -1,3 +1,4 @@
+import { executeAddColumn } from './schemaSql.js';
 export type AccountTokenSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface AccountTokenSchemaInspector {
@@ -33,30 +34,6 @@ export const ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS: AccountTokenColumnCompati
     },
   },
 ];
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column')
-    || lowered.includes('already exists')
-    || lowered.includes('duplicate column name');
-}
-
-async function executeAddColumn(inspector: AccountTokenSchemaInspector, sqlText: string): Promise<void> {
-  try {
-    await inspector.execute(sqlText);
-  } catch (error) {
-    if (!isDuplicateColumnError(error)) {
-      throw error;
-    }
-  }
-}
 
 export async function ensureAccountTokenSchemaCompatibility(inspector: AccountTokenSchemaInspector): Promise<void> {
   for (const spec of ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS) {

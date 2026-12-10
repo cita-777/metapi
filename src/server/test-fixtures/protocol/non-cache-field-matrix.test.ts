@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import { convertOpenAiBodyToResponsesBody } from '../../transformers/openai/responses/conversion.js';
 import {
-  convertAnthropicToolsToOpenAi,
   convertOpenAiBodyToAnthropicMessagesBody,
   convertOpenAiToolsToAnthropic,
 } from '../../transformers/anthropic/messages/conversion.js';
@@ -37,11 +36,6 @@ describe('non-cache cross-protocol field matrix', () => {
     ])).toEqual([
       { type: 'web_search_20250305', name: 'web_search' },
       { type: 'web_search_20250305', name: 'web_search' },
-    ]);
-    expect(convertAnthropicToolsToOpenAi([
-      { type: 'web_search_20250305' },
-    ])).toEqual([
-      { type: 'web_search', name: 'web_search' },
     ]);
 
     const claudeToChat = convertClaudeRequestToOpenAiBody({

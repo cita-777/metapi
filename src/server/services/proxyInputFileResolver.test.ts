@@ -1,3 +1,4 @@
+import '../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getProxyFileByPublicIdForOwnerMock = vi.fn();
@@ -167,5 +168,85 @@ describe('proxyInputFileResolver', () => {
         },
       ],
     });
+  });
+
+  it('replaces local responses input_file ids with inline-only file_data payloads', async () => {
+    getProxyFileByPublicIdForOwnerMock.mockResolvedValue({
+      publicId: 'file-metapi-123',
+      filename: 'report.pdf',
+      mimeType: 'application/pdf',
+      contentBase64: Buffer.from('%PDF-demo').toString('base64'),
+    });
+
+    const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
+    const result = await inlineLocalInputFileReferences(
+      {
+        model: 'gpt-5',
+        input: [
+          {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                file_id: 'file-metapi-123',
+              },
+            ],
+          },
+        ],
+      },
+      { ownerType: 'global_proxy_token', ownerId: 'global' },
+    );
+
+    expect(result).toEqual({
+      model: 'gpt-5',
+      input: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_file',
+              filename: 'report.pdf',
+              file_data: `data:application/pdf;base64,${Buffer.from('%PDF-demo').toString('base64')}`,
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('throws 404 when a local file id cannot be resolved for the owner', async () => {
+    getProxyFileByPublicIdForOwnerMock.mockResolvedValue(null);
+
+    const { inlineLocalInputFileReferences, ProxyInputFileResolutionError } = await import('./proxyInputFileResolver.js');
+    await expect(inlineLocalInputFileReferences(
+      {
+        input: [{ type: 'message', role: 'user', content: [{ type: 'input_file', file_id: 'file-metapi-missing' }] }],
+      },
+      { ownerType: 'managed_key', ownerId: '9' },
+    )).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
+  });
+
+  it('rejects unsupported inline file mime types with a clear 400 error', async () => {
+    const { inlineLocalInputFileReferences, ProxyInputFileResolutionError } = await import('./proxyInputFileResolver.js');
+    await expect(inlineLocalInputFileReferences(
+      {
+        input: [
+          {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'archive.exe',
+                file_data: Buffer.from('MZ').toString('base64'),
+              },
+            ],
+          },
+        ],
+      },
+      { ownerType: 'global_proxy_token', ownerId: 'global' },
+    )).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
   });
 });

@@ -1,3 +1,4 @@
+import { isNonEmptyString } from "../shared/values.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import {
@@ -28,6 +29,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   site: typeof schema.sites.$inferSelect;
   credentialMode: AccountCredentialMode;
   capabilities: AccountCapabilities;
+  modelCount: number;
   todaySpend: number;
   todayReward: number;
   runtimeHealth: RuntimeHealthInfo;
@@ -45,19 +47,15 @@ const accountsSnapshotPersistence =
     key: "all",
   });
 
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function resolveStoredCredentialMode(
+export function resolveStoredCredentialMode(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCredentialMode {
   const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
   if (fromConfig && fromConfig !== "auto") return fromConfig;
-  return hasSessionTokenValue(account.accessToken) ? "session" : "apikey";
+  return isNonEmptyString(account.accessToken) ? "session" : "apikey";
 }
 
-function buildCapabilitiesFromCredentialMode(
+export function buildCapabilitiesFromCredentialMode(
   credentialMode: AccountCredentialMode,
   hasSessionToken: boolean,
   oauthIdentity?:
@@ -88,13 +86,13 @@ function buildCapabilitiesFromCredentialMode(
   };
 }
 
-function buildCapabilitiesForAccount(
+export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
   return buildCapabilitiesFromCredentialMode(
     credentialMode,
-    hasSessionTokenValue(account.accessToken),
+    isNonEmptyString(account.accessToken),
     account,
   );
 }
@@ -191,6 +189,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         site: row.sites,
         credentialMode,
         capabilities,
+        modelCount: modelCountByAccount[row.accounts.id] || 0,
         todaySpend:
           Math.round((spendByAccount[row.accounts.id] || 0) * 1_000_000) /
           1_000_000,

@@ -1,5 +1,5 @@
+import { detectCodexOfficialClientApp } from '../../shared/codexClientFamily.js';
 import { describe, expect, it } from 'vitest';
-import { detectCodexOfficialClientApp } from './codexProfile.js';
 
 describe('detectCodexOfficialClientApp', () => {
   it('returns null for missing or empty headers', () => {
@@ -13,6 +13,7 @@ describe('detectCodexOfficialClientApp', () => {
     })).toEqual({
       clientAppId: 'codex_exec',
       clientAppName: 'Codex Exec',
+      originator: 'codex_exec',
     });
   });
 
@@ -22,6 +23,7 @@ describe('detectCodexOfficialClientApp', () => {
     })).toEqual({
       clientAppId: 'codex_chatgpt_desktop',
       clientAppName: 'Codex Desktop',
+      originator: 'codex_chatgpt_desktop',
     });
   });
 
@@ -31,18 +33,21 @@ describe('detectCodexOfficialClientApp', () => {
     })).toEqual({
       clientAppId: 'codex_exec',
       clientAppName: 'Codex Exec',
+      originator: 'codex_exec',
     });
     expect(detectCodexOfficialClientApp({
       'user-agent': 'Mozilla/5.0 CODEX_chatgpt_desktop/1.2',
     })).toEqual({
       clientAppId: 'codex_chatgpt_desktop',
       clientAppName: 'Codex Desktop',
+      originator: 'codex_chatgpt_desktop',
     });
     expect(detectCodexOfficialClientApp({
       'user-agent': ['Mozilla/5.0', 'codex_chatgpt_desktop/1.2'],
     })).toEqual({
       clientAppId: 'codex_chatgpt_desktop',
       clientAppName: 'Codex Desktop',
+      originator: 'codex_chatgpt_desktop',
     });
     expect(detectCodexOfficialClientApp({
       originator: ['ignored', 'other-client'],

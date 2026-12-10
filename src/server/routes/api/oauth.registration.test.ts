@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { oauthRoutes } from './oauth.js';

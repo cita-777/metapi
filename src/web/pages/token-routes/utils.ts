@@ -1,6 +1,7 @@
+import { isExplicitGroupRoute } from '../helpers/routeListVisibility.js';
 import type { CSSProperties } from 'react';
 import { getBrand, normalizeBrandIconKey, type BrandInfo } from '../../components/BrandIcon.js';
-import { normalizeTokenRouteMode, type RouteDecisionCandidate, type RouteMode } from '../../../shared/tokenRouteContract.js';
+import type { RouteDecisionCandidate } from '../../../shared/tokenRouteContract.js';
 import type { RouteRow, RouteChannel, ChannelDecisionState, RouteSummaryRow } from './types.js';
 import {
   isExactTokenRouteModelPattern,
@@ -9,7 +10,6 @@ import {
   parseTokenRouteRegexPattern,
 } from '../../../shared/tokenRoutePatterns.js';
 
-export const AUTO_ROUTE_DECISION_LIMIT = 80;
 export const ROUTE_RENDER_CHUNK = 40;
 export const ROUTE_BRAND_ICON_PREFIX = 'brand:';
 export const ROUTE_ICON_NONE_VALUE = '__route_icon_none__';
@@ -22,49 +22,12 @@ export const ENDPOINT_TYPE_ICON_MODEL_MAP: Record<string, string> = {
   claude: 'claude',
 };
 
-export const PLATFORM_ENDPOINT_FALLBACK_MAP: Record<string, string[]> = {
-  openai: ['openai'],
-  'new-api': ['openai'],
-  'one-api': ['openai'],
-  'one-hub': ['openai'],
-  'done-hub': ['openai'],
-  sub2api: ['openai'],
-  orcarouter: ['openai'],
-  cheaperinference: ['openai'],
-  veloera: ['openai'],
-  cliproxyapi: ['openai'],
-  claude: ['anthropic'],
-  gemini: ['gemini'],
-  anyrouter: ['openai', 'anthropic'],
-};
-
-export const PLATFORM_ALIASES: Record<string, string> = {
-  anthropic: 'claude',
-  google: 'gemini',
-  'new api': 'new-api',
-  newapi: 'new-api',
-  'one api': 'one-api',
-  oneapi: 'one-api',
-};
-
 export function isRegexModelPattern(modelPattern: string): boolean {
   return isTokenRouteRegexPattern(modelPattern);
 }
 
-export function isExactModelPattern(modelPattern: string): boolean {
-  return isExactTokenRouteModelPattern(modelPattern);
-}
-
-export function normalizeRouteMode(routeMode: RouteMode | string | null | undefined): RouteMode {
-  return normalizeTokenRouteMode(routeMode);
-}
-
-export function isExplicitGroupRoute(route: Pick<RouteRow | RouteSummaryRow, 'routeMode'>): boolean {
-  return normalizeRouteMode(route.routeMode) === 'explicit_group';
-}
-
 export function isRouteExactModel(route: Pick<RouteRow | RouteSummaryRow, 'modelPattern' | 'routeMode'>): boolean {
-  return !isExplicitGroupRoute(route) && isExactModelPattern(route.modelPattern);
+  return !isExplicitGroupRoute(route) && isExactTokenRouteModelPattern(route.modelPattern);
 }
 
 export function parseRegexModelPattern(modelPattern: string): { regex: { test(value: string): boolean } | null; error: string | null } {
@@ -103,7 +66,7 @@ export function toBrandIconValue(icon: string): string {
 }
 
 export function parseBrandIconValue(raw: string): string | null {
-  const normalized = (raw || '').trim();
+  const normalized = raw.trim();
   if (!normalized.startsWith(ROUTE_BRAND_ICON_PREFIX)) return null;
   const icon = normalized.slice(ROUTE_BRAND_ICON_PREFIX.length).trim();
   return normalizeBrandIconKey(icon);
@@ -122,31 +85,13 @@ export function normalizeRouteDisplayIconValue(raw: string | null | undefined): 
 }
 
 export function resolveEndpointTypeIconModel(endpointType: string): string | null {
-  const key = String(endpointType || '').trim().toLowerCase();
+  const key = endpointType.trim().toLowerCase();
   if (!key) return null;
   return ENDPOINT_TYPE_ICON_MODEL_MAP[key] || null;
 }
 
-export function normalizePlatformKey(platform: string | null | undefined): string {
-  const raw = String(platform || '').trim().toLowerCase();
-  if (!raw) return '';
-  return PLATFORM_ALIASES[raw] || raw;
-}
-
-export function inferEndpointTypesFromPlatform(platform: string | null | undefined): string[] {
-  const key = normalizePlatformKey(platform);
-  if (!key) return [];
-  const mapped = PLATFORM_ENDPOINT_FALLBACK_MAP[key];
-  if (Array.isArray(mapped) && mapped.length > 0) return mapped;
-
-  if (key.includes('claude') || key.includes('anthropic')) return ['anthropic'];
-  if (key.includes('gemini')) return ['gemini'];
-  if (key.includes('openai') || key.includes('new-api') || key.includes('one-api')) return ['openai'];
-  return [];
-}
-
 export function siteAvatarLetters(siteName: string): string {
-  const normalized = String(siteName || '').trim();
+  const normalized = siteName.trim();
   if (!normalized) return 'S';
   const parts = normalized.replace(/[-_/.]/g, ' ').split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
@@ -164,24 +109,12 @@ export function resolveRouteIcon(route: Pick<RouteRow | RouteSummaryRow, 'displa
 }
 
 export function normalizeChannels(channels: RouteChannel[]): RouteChannel[] {
-  return [...(channels || [])].sort((a, b) => {
+  return [...channels].sort((a, b) => {
     const pa = a.priority ?? 0;
     const pb = b.priority ?? 0;
-    if (pa === pb) return (a.id ?? 0) - (b.id ?? 0);
+    if (pa === pb) return a.id - b.id;
     return pa - pb;
   });
-}
-
-export function normalizeRoutes(routeRows: any[]): RouteRow[] {
-  return (routeRows || []).map((route) => ({
-    ...(route as RouteRow),
-    channels: normalizeChannels(route.channels || []),
-  }));
-}
-
-export function buildSourceGroupKey(routeId: number, sourceModel: string): string {
-  const normalizedSourceModel = sourceModel.trim() || '__ungrouped__';
-  return `${routeId}::${normalizedSourceModel}`;
 }
 
 export function getPriorityTagStyle(priority: number): CSSProperties {

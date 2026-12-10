@@ -1,5 +1,5 @@
+import { renderWithAct } from '../test-utils/renderer.js';
 import { describe, expect, it, vi } from 'vitest';
-import { create } from 'react-test-renderer';
 import MobileFilterSheet from './MobileFilterSheet.js';
 
 vi.mock('react-dom', () => ({
@@ -19,7 +19,7 @@ describe('MobileFilterSheet', () => {
     });
 
     try {
-      const root = create(
+      const root = renderWithAct(
         <MobileFilterSheet open onClose={() => {}} title="筛选条件">
           <div>FilterContent</div>
         </MobileFilterSheet>,

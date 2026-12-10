@@ -1,7 +1,9 @@
+import { fetchOneApiNotice, parseOneApiBalance } from './oneApiProtocol.js';
 import { OneHubAdapter } from './oneHub.js';
 import type { BalanceInfo, CheckinResult, SiteAnnouncement } from './base.js';
 
 export class DoneHubAdapter extends OneHubAdapter {
+  override readonly supportsCheckin: boolean = false;
   readonly platformName: string = 'done-hub';
 
   async detect(url: string): Promise<boolean> {
@@ -21,35 +23,11 @@ export class DoneHubAdapter extends OneHubAdapter {
     const res = await this.fetchJson<any>(`${baseUrl}/api/user/self`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    const data = res?.data ?? res;
-    const quotaRemaining = (data?.quota || 0) / 500000;
-    const used = (data?.used_quota || 0) / 500000;
-    const total = quotaRemaining + used;
-    const todayIncome = Number.isFinite(data?.today_income) ? (data.today_income / 500000) : undefined;
-    const todayQuotaConsumption = Number.isFinite(data?.today_quota_consumption)
-      ? (data.today_quota_consumption / 500000)
-      : undefined;
-    return { balance: quotaRemaining, used, quota: total, todayIncome, todayQuotaConsumption };
+    return parseOneApiBalance(res?.data ?? res, 500_000, 'remaining');
   }
 
   override async getSiteAnnouncements(baseUrl: string, _accessToken: string): Promise<SiteAnnouncement[]> {
-    try {
-      const payload = await this.fetchJson<any>(`${baseUrl}/api/notice`);
-      const content = typeof payload?.data === 'string'
-        ? payload.data.trim()
-        : (typeof payload === 'string' ? payload.trim() : '');
-      if (!content) return [];
-      return [{
-        sourceKey: this.buildNoticeSourceKey(content),
-        title: 'Site notice',
-        content,
-        level: 'info',
-        sourceUrl: '/api/notice',
-        rawPayload: payload,
-      }];
-    } catch {
-      return [];
-    }
+    return fetchOneApiNotice(this.fetchJson.bind(this), baseUrl);
   }
 
   // getModels is inherited from OneHubAdapter which already has /api/available_model fallback.

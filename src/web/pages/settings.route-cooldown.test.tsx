@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -14,6 +15,7 @@ const { apiMock } = vi.hoisted(() => ({
     getRuntimeDatabaseConfig: vi.fn(),
     getBrandList: vi.fn(),
     updateRuntimeSettings: vi.fn(),
+    rebuildRoutes: vi.fn(),
     getModelTokenCandidates: vi.fn(),
   },
 }));
@@ -28,20 +30,6 @@ vi.mock('../components/BrandIcon.js', () => ({
   getBrand: () => null,
   normalizeBrandIconKey: (icon: string) => icon,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('Settings route cooldown cap', () => {
   beforeEach(() => {
@@ -77,6 +65,28 @@ describe('Settings route cooldown cap', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([true, false])('uses the server rebuild receipt when saving the model allowlist (applied=%s)', async (applied) => {
+    const message = '设置已保存，部分运行应用失败；请重试应用或重启服务';
+    apiMock.updateRuntimeSettings.mockResolvedValueOnce({
+      success: applied, globalAllowedModels: ['server-model'], message: applied ? '运行时设置已更新' : message,
+    });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>); });
+      const save = root.root.findAllByType('button').find((node) => collectText(node).trim() === '保存模型白名单')!;
+      await act(async () => { await save.props.onClick(); });
+      expect(apiMock.updateRuntimeSettings).toHaveBeenCalledWith({ globalAllowedModels: [] });
+      expect(apiMock.rebuildRoutes).not.toHaveBeenCalled();
+      expect(collectText(root.root)).toContain('server-model');
+      const kind = applied ? 'success' : 'error';
+      const feedback = root.root.findAll((node) => node.props.className?.trim?.() === `toast toast-${kind}`).map(collectText);
+      expect(feedback).toContain(applied ? '模型白名单设置已保存' : message);
+      if (!applied) expect(collectText(root.root)).not.toContain('模型白名单设置已保存');
+    } finally {
+      await act(async () => root?.unmount());
+    }
   });
 
   it('converts the selected route cooldown unit back into seconds when saving routing settings', async () => {

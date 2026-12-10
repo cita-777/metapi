@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 
@@ -73,7 +74,7 @@ vi.mock('../../services/siteProxy.js', () => ({
   withSiteRecordProxyRequestInit: (...args: unknown[]) => withSiteRecordProxyRequestInitMock(...args),
 }));
 
-vi.mock('../../services/runtimeDispatch.js', () => ({
+vi.mock('../executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
 }));
 
@@ -340,14 +341,14 @@ describe('selectSurfaceChannelForAttempt', () => {
     formatUtcSqlDateTimeMock.mockReturnValue('2026-03-21 22:00:00');
     insertProxyLogMock.mockResolvedValue(undefined);
 
-    const { writeSurfaceProxyLog } = await import('./sharedSurface.js');
+    const { writeSurfaceProxyLog } = await import('../proxyAccounting.js');
     await writeSurfaceProxyLog({
       warningScope: 'chat',
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33 },
-        actualModel: 'upstream-model',
       },
+      modelActual: 'upstream-model',
       modelRequested: 'gpt-5.2',
       status: 'failed',
       httpStatus: 502,
@@ -383,6 +384,9 @@ describe('selectSurfaceChannelForAttempt', () => {
       errorMessage: 'upstream failed',
     });
     expect(insertProxyLogMock).toHaveBeenCalledWith({
+      accessTypeSnapshot: null,
+      sourceSnapshot: null,
+      terminationReason: 'upstream_error',
       routeId: 22,
       channelId: 11,
       accountId: 33,
@@ -498,7 +502,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       status: 429,
       errorText: '{"error":"quota exceeded"}',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(recordOauthQuotaResetHintMock).toHaveBeenCalledWith({
       accountId: 33,
       statusCode: 429,
@@ -702,7 +706,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       status: 500,
       errorText: 'upstream failure',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(reportProxyAllFailedMock).toHaveBeenCalledWith({
       model: 'gpt-5.2',
       reason: 'upstream failure',
@@ -751,7 +755,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(recordFailureMock).toHaveBeenCalledWith(11, {
       errorText: 'socket hang up',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
     expect(reportProxyAllFailedMock).toHaveBeenCalledWith({
       model: 'gpt-5.2',
       reason: 'socket hang up',
@@ -776,20 +780,26 @@ describe('selectSurfaceChannelForAttempt', () => {
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
-        site: { name: 'Codex OAuth' },
+        site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
+        tokenValue: 'test-token',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
       errorMessage: 'stream exploded',
       latencyMs: 450,
+      requestStartedAtMs: 1000, firstByteLatencyMs: 10, upstreamPath: '/v1/responses',
+      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
+        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      upstreamUsagePresent: false,
+      recordDownstreamCost: vi.fn(),
       retryCount: 1,
     });
 
     expect(recordFailureMock).toHaveBeenCalledWith(11, {
       errorText: 'stream exploded',
       modelName: 'upstream-model',
-    });
+    }, 33, undefined);
   });
 
   it('refreshes oauth tokens through the shared recover helper and retries the rebuilt request', async () => {
@@ -840,7 +850,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       dispatchRequest,
     });
 
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(selected.tokenValue).toBe('new-access-token');
     expect(selected.account.accessToken).toBe('new-access-token');
     expect(selected.account.extraConfig).toBe('{"oauth":{"refreshToken":"refresh-next"}}');
@@ -860,12 +870,23 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
   });
 
+  it('OAuth 刷新若返回其他身份版本，不覆盖原凭据也不重新派发', async () => {
+    const selected = { account: { id: 33, identityRevision: 7 }, tokenValue: 'old-token' };
+    const request = { endpoint: 'responses' as const, path: '/v1/responses', headers: {}, body: {} };
+    const dispatchRequest = vi.fn();
+    refreshOauthAccessTokenSingleflightMock.mockResolvedValue({ accessToken: 'replacement', identityRevision: 8 });
+    const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
+    expect(await trySurfaceOauthRefreshRecovery({
+      ctx: { request, response: new Response('expired', { status: 401 }), rawErrText: 'expired' },
+      selected, siteUrl: 'https://upstream.example.com', buildRequest: () => request, dispatchRequest,
+    })).toBeNull();
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledExactlyOnceWith(33, 7);
+    expect(selected.tokenValue).toBe('old-token');
+    expect(dispatchRequest).not.toHaveBeenCalled();
+  });
+
   it('updates the recover context with the refreshed failure response when oauth refresh retry still fails', async () => {
-    const refreshedResponse = {
-      ok: false,
-      status: 403,
-      text: vi.fn().mockResolvedValue('account mismatch'),
-    };
+    const refreshedResponse = new Response('account mismatch', { status: 403 });
     const ctx = {
       request: {
         endpoint: 'responses' as const,
@@ -911,6 +932,44 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(ctx.request.headers).toEqual({ authorization: 'Bearer new-access-token' });
     expect(ctx.response).toBe(refreshedResponse);
     expect(ctx.rawErrText).toBe('account mismatch');
+  });
+
+  it('渠道成功统计写入失败时记录告警，成功日志照常写入', async () => {
+    resolveProxyUsageWithSelfLogFallbackMock.mockImplementation(async (input: { parsedUsage: unknown }) => ({
+      ...(input.parsedUsage as object),
+      recoveredFromSelfLog: false,
+      estimatedCostFromQuota: 0,
+      selfLogBillingMeta: null,
+      usageSource: 'upstream',
+    }));
+    resolveProxyLogBillingMock.mockResolvedValue({ estimatedCost: 0.1, billingDetails: null });
+    const failure = new Error('route stats unavailable');
+    recordSuccessMock.mockRejectedValueOnce(failure);
+    const logSuccess = vi.fn().mockResolvedValue(undefined);
+
+    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
+    await recordSurfaceSuccess({
+      selected: {
+        channel: { id: 11, routeId: 22 },
+        account: { id: 33, username: 'user' },
+        site: { id: 44, url: 'https://upstream.example.com', name: 'Upstream' },
+        tokenValue: 'token',
+        tokenName: 'default',
+        actualModel: 'upstream-model',
+      },
+      requestedModel: 'gpt-5.2',
+      modelName: 'upstream-model',
+      parsedUsage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      requestStartedAtMs: 1000,
+      latencyMs: 250,
+      retryCount: 0,
+      logSuccess,
+    });
+
+    expect(logSuccess).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(consoleWarnMock).toHaveBeenCalledWith('[proxy/shared] failed to record channel success', failure);
+    });
   });
 
   it('records shared success bookkeeping with usage fallback, billing, and success logging', async () => {
@@ -990,7 +1049,7 @@ describe('selectSurfaceChannelForAttempt', () => {
         usageSource: 'self-log',
       },
     });
-    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0.42, 'upstream-model');
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0.42, 'upstream-model', 33, undefined);
     expect(recordDownstreamCost).toHaveBeenCalledWith(0.42);
     expect(logSuccess).toHaveBeenCalledWith({
       selected: {
@@ -1173,13 +1232,13 @@ describe('selectSurfaceChannelForAttempt', () => {
       '[proxy/chat] failed to record success metrics',
       expect.any(Error),
     );
-    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0, 'upstream-model');
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0, 'upstream-model', 33, undefined);
     expect(recordDownstreamCost).toHaveBeenCalledWith(0);
     expect(logSuccess).toHaveBeenCalledWith(expect.objectContaining({
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,
-      estimatedCost: 0,
+      estimatedCost: undefined,
       billingDetails: null,
     }));
     expect(result).toEqual({

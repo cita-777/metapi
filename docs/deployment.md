@@ -1,9 +1,5 @@
 # 🚢 部署指南
 
-[返回文档中心](./README.md)
-
----
-
 ## 支持的运行方式
 
 | 场景 | 推荐方式 | 对外访问方式 | 数据位置 |
@@ -19,8 +15,7 @@
 
 ## 应用内一键升级
 
-Docker Compose 部署现在可以直接在 **设置 → 更新中心** 完成升级和回滚，
-不需要额外的集群组件或宿主机权限。
+Docker Compose 部署可在 **设置 → 更新中心** 升级和回滚，无需额外的集群组件或宿主机权限。
 
 首次部署时请把两个目录都挂载出来：
 
@@ -68,6 +63,8 @@ HTTPS、域名、大小、SHA-256、归档、架构和 Node 主版本校验。
 后续开发版和正式版都使用独立、固定的 tag 和签名制品。GitHub Latest 与 Docker `latest`
 仅指向已发布的最高正式版；开发版不会覆盖它们。
 
+从源码构建时，`npm run build:web` 按根 `package.json` 的主版本选择管理界面。v1.x 包使用原版管理界面，v2.x 包使用 V2g，两者各自从 `/` 访问，并采用同一份服务端源码和数据库迁移。Docker、独立服务包和桌面包都使用该发行版本的前端构建结果。需要指定版本时，使用对应的完整发布标签。
+
 Docker 镜像默认使用匿名卷。通过 Compose 或 Docker 命令挂载可在容器重建时复用的
 runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化。
 如果 runtime 目录没有持久化标记、不可写、平台不是 Linux，或架构不在支持
@@ -79,7 +76,7 @@ runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化�
   <img alt="Deploy on Zeabur" src="https://zeabur.com/button.svg" height="28">
 </a>
 
-点击按钮即可一键部署到 [Zeabur](https://zeabur.com)，无需手动配置 Docker 或服务器。
+点击按钮可部署到 [Zeabur](https://zeabur.com)。仓库中的模板源文件为 [zeabur-template.yaml](https://github.com/cita-777/metapi/blob/main/zeabur-template.yaml)。
 
 模板会自动完成：
 
@@ -137,7 +134,7 @@ runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化�
    > ⚠️ 注意：`<HOST>`、`<USERNAME>`、`<PASSWORD>` 从 Connect 面板中获取，**数据库名必须用 `test` 而非默认的 `sys`**。
 
 > [!TIP]
-> 这里只是以TiDB作为示例，你也可以使用其他提供免费额度的云数据库方案（如 Neon、Supabase 等），只需将 `DB_TYPE` 设为对应的 `mysql` 或 `postgres`，并填入正确的连接串即可。什么？你不会其他的？把步骤复制给Gemini问他怎么改。
+> 使用 Neon、Supabase 等其他云数据库时，将 `DB_TYPE` 设为对应的 `mysql` 或 `postgres`，并填写该服务提供的连接串。
 
 ### 步骤 2：部署到 Render
 
@@ -244,8 +241,6 @@ docker run -d --name metapi \
 
 桌面版面向个人电脑本地使用，基本安装与配置流程见 [快速上手 → 桌面版启动](./getting-started.md#方式二-桌面版启动-windows-macos-linux)。
 
-以下是部署相关的补充说明。
-
 ### 桌面版特性
 
 - 内置本地 Metapi 服务，无需手动准备 Node.js 运行环境
@@ -256,16 +251,13 @@ docker run -d --name metapi \
 > 桌面版首次启动时，如果没有显式注入 `AUTH_TOKEN`，管理员登录令牌默认是 `change-me-admin-token`。
 > 这只适合本机初始调试使用，首次登录后应立即修改。
 
-> [!NOTE]
-> 服务器部署不再提供裸 Node.js Release 压缩包，统一推荐 Docker / Docker Compose。
-
 ### 桌面版升级
 
 1. 通过应用内更新提示安装新版本，或从 Releases 下载最新安装包覆盖安装
 2. 用户数据目录会保留，升级后自动继续使用原有数据
 3. 如需排查启动问题，优先查看 `app.getPath('userData')/logs` 下的最新日志
 
-Linux 安装包选择建议：
+### Linux 安装包选择
 
 - Fedora / RHEL / CentOS / openSUSE 优先使用 `.rpm`
 - Debian / Ubuntu / Linux Mint 优先使用 `.deb`
@@ -274,9 +266,6 @@ Linux 安装包选择建议：
 ## 本地开发运行（源码调试）
 
 开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)。
-
-> [!NOTE]
-> 这条路径是开发流程，不是下载 `Release` 包后再手动跑 Node.js 的替代说法。
 
 ---
 

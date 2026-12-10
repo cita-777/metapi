@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const buildModelAvailabilityProbeTaskDedupeKeyMock = vi.fn();
 const queueModelAvailabilityProbeTaskMock = vi.fn();
@@ -31,18 +29,11 @@ vi.mock('../../services/backgroundTaskService.js', async () => {
 
 describe('/api/models/probe', () => {
   let app: FastifyInstance;
-  let dataDir = '';
-  let originalDataDir: string | undefined;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-stats-model-probe-'));
-    originalDataDir = process.env.DATA_DIR;
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
+    await migrateTestDb();
     const routesModule = await import('./stats.js');
-    app = Fastify();
-    await app.register(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.statsRoutes);
   });
 
   beforeEach(() => {
@@ -51,15 +42,6 @@ describe('/api/models/probe', () => {
     getBackgroundTaskMock.mockReset();
     getRunningTaskByDedupeKeyMock.mockReset();
     waitForBackgroundTaskCompletionMock.mockReset();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    if (originalDataDir === undefined) {
-      delete process.env.DATA_DIR;
-    } else {
-      process.env.DATA_DIR = originalDataDir;
-    }
   });
 
   it('rejects non-object request bodies instead of defaulting to a full probe', async () => {

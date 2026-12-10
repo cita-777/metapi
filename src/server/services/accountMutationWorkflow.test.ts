@@ -1,3 +1,4 @@
+import '../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ensureDefaultTokenForAccountMock = vi.fn();

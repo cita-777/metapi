@@ -1,8 +1,8 @@
+import { createTempDir } from '../test-fixtures/tempDir.js';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -77,8 +77,63 @@ describe('sqlite migrate bootstrap', () => {
     logSpy.mockRestore();
   });
 
+  it('upgrades a populated 1.4 copy twice without changing resource links, credentials, or health history', async () => {
+    const directory = createTempDir('metapi-migrate-v1-data-');
+    const original = new Database(join(directory, 'original-1.4.db'));
+    const copyPath = join(directory, 'hub.db');
+    const journal = readMigrationJournalEntries();
+    const lastV1 = journal.findIndex((entry) => entry.tag === '0030_checkin_reward_verification');
+    expect(lastV1).toBeGreaterThanOrEqual(0);
+    const prefix = journal.slice(0, lastV1 + 1);
+    try {
+      for (const entry of prefix) {
+        applyMigrationSql(original, readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8'));
+      }
+      recordAppliedMigrations(original, prefix);
+      original.exec(`
+        INSERT INTO sites (id, name, url, platform) VALUES (9, 'example', 'https://site.test', 'new-api');
+        INSERT INTO accounts (id, site_id, access_token) VALUES (17, 9, 'legacy-session');
+        INSERT INTO account_tokens (id, account_id, name, token) VALUES (23, 17, 'old', 'legacy-key');
+        INSERT INTO token_routes (id, model_pattern) VALUES (29, 'model');
+        INSERT INTO route_channels (id, route_id, account_id, token_id) VALUES (31, 29, 17, 23);
+        INSERT INTO checkin_logs (account_id, status, reward) VALUES (17, 'success', '1');
+        INSERT INTO proxy_logs (route_id, channel_id, account_id, status) VALUES (29, 31, 17, 'success');
+        INSERT INTO settings (key, value) VALUES ('token_router_site_runtime_health_v1', '{"version":1,"globalBySiteId":{"9":{}}}');
+      `);
+      await original.backup(copyPath);
+    } finally {
+      original.close();
+    }
+
+    process.env.DATA_DIR = directory;
+    process.env.DB_TYPE = 'sqlite';
+    process.env.DB_URL = copyPath;
+    vi.resetModules();
+    const { runSqliteMigrations } = await import('./migrate.js');
+    runSqliteMigrations();
+
+    const copy = new Database(copyPath, { readonly: true });
+    try {
+      expect(copy.prepare(`SELECT a.id, a.site_id, a.access_token, a.identity_revision, t.token, t.revision,
+        t.model_allowlist, t.account_identity_revision, t.identity_status, c.sort_order, r.routing_config
+        FROM accounts a JOIN sites s ON a.site_id = s.id JOIN account_tokens t ON t.account_id = a.id
+        JOIN route_channels c ON c.account_id = a.id AND c.token_id = t.id JOIN token_routes r ON c.route_id = r.id`).all())
+        .toEqual([{ id: 17, site_id: 9, access_token: 'legacy-session', identity_revision: 1, token: 'legacy-key',
+          revision: 1, model_allowlist: null, account_identity_revision: 1, identity_status: 'active', sort_order: 0, routing_config: null }]);
+      expect(copy.prepare('SELECT channel_id, status, source_snapshot FROM proxy_logs').all())
+        .toEqual([{ channel_id: 31, status: 'success', source_snapshot: null }]);
+      expect(copy.prepare('SELECT reward, identity_snapshot FROM checkin_logs').all()).toEqual([{ reward: '1', identity_snapshot: null }]);
+      expect(copy.prepare('SELECT value FROM settings WHERE key = ?').pluck().get('token_router_site_runtime_health_v1'))
+        .toBe('{"version":1,"globalBySiteId":{"9":{}}}');
+      expect(copy.prepare('SELECT count(*) FROM __drizzle_migrations').pluck().get()).toBe(journal.length);
+      expect(copy.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      copy.close();
+    }
+  });
+
   it('accepts an already-synced sqlite schema with an empty drizzle journal', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-'));
+    const dataDir = createTempDir('metapi-migrate-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -110,7 +165,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers from duplicate-column errors for single-statement migrations', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-'));
+    const dataDir = createTempDir('metapi-migrate-recover-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -125,7 +180,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -168,7 +223,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers when duplicate-column message appears only in error cause', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-cause-'));
+    const dataDir = createTempDir('metapi-migrate-recover-cause-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -183,7 +238,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-cause-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-cause-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -229,7 +284,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('updates only the latest matching migration record when reconciling stale timestamps', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-rowid-reconcile-'));
+    const dataDir = createTempDir('metapi-migrate-rowid-reconcile-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -266,7 +321,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers duplicate-column errors when the failed SQL contains quoted literals', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-quoted-'));
+    const dataDir = createTempDir('metapi-migrate-recover-quoted-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -281,7 +336,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-quoted-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-quoted-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -324,7 +379,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers duplicate-column errors inside multi-statement migrations by replaying the full migration', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-recover-multi-'));
+    const dataDir = createTempDir('metapi-migrate-recover-multi-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
@@ -339,7 +394,7 @@ describe('sqlite migrate bootstrap', () => {
       );
     `);
 
-    const tempMigrationsDir = mkdtempSync(join(tmpdir(), 'metapi-migration-files-multi-'));
+    const tempMigrationsDir = createTempDir('metapi-migration-files-multi-');
     mkdirSync(join(tempMigrationsDir, 'meta'), { recursive: true });
 
     writeFileSync(
@@ -389,7 +444,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('replays missing migrations before marking a duplicate-column migration as applied', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-partial-journal-'));
+    const dataDir = createTempDir('metapi-migrate-partial-journal-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -446,7 +501,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('recovers sequential duplicate-column migrations when a legacy sqlite schema predates the drizzle journal', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-legacy-schema-'));
+    const dataDir = createTempDir('metapi-migrate-legacy-schema-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -487,7 +542,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('reconciles stale migration timestamps when the latest migration hash already exists', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-stale-timestamp-'));
+    const dataDir = createTempDir('metapi-migrate-stale-timestamp-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -527,7 +582,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('deduplicates legacy duplicate sites before applying the oauth site unique index', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-duplicate-sites-'));
+    const dataDir = createTempDir('metapi-migrate-duplicate-sites-');
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
@@ -607,7 +662,7 @@ describe('sqlite migrate bootstrap', () => {
   });
 
   it('fails fast when duplicate-column recovery exceeds the retry budget', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'metapi-migrate-retry-budget-'));
+    const dataDir = createTempDir('metapi-migrate-retry-budget-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 

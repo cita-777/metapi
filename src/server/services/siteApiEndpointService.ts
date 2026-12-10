@@ -1,10 +1,12 @@
+import { errorMessage } from '../shared/errors.js';
 import { asc, eq } from 'drizzle-orm';
 import { Headers, Response } from 'undici';
 import { db, schema } from '../db/index.js';
 import { RETRYABLE_TIMEOUT_PATTERNS } from './proxyRetryPolicy.js';
 import { proxyChannelCoordinator, type ProxySiteLease } from './proxyChannelCoordinator.js';
 import { copyObservedResponseMeta } from '../proxy-core/firstByteTimeout.js';
-import { stripTrailingSlashes } from './urlNormalization.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { throwIfRequestTerminated } from '../proxy-core/logicalRequestLifecycle.js';
 
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
 const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404, 422]);
@@ -54,12 +56,14 @@ export class SiteApiEndpointRequestError extends Error {
   readonly status: number | null;
   readonly rawErrText: string | null;
   readonly firstByteLatencyMs: number | null;
+  readonly attemptTimedOut: boolean;
   readonly siteConcurrencyTimeout: boolean;
 
   constructor(message: string, options?: {
     status?: number | null;
     rawErrText?: string | null;
     firstByteLatencyMs?: number | null;
+    attemptTimedOut?: boolean;
     siteConcurrencyTimeout?: boolean;
     cause?: unknown;
   }) {
@@ -73,6 +77,7 @@ export class SiteApiEndpointRequestError extends Error {
       ? options.firstByteLatencyMs
       : null;
     this.siteConcurrencyTimeout = options?.siteConcurrencyTimeout === true;
+    this.attemptTimedOut = options?.attemptTimedOut === true;
   }
 }
 
@@ -365,6 +370,7 @@ export async function runWithSiteApiEndpointPool<T>(
   site: SiteRow,
   operation: (target: SiteApiEndpointTarget) => Promise<T>,
 ): Promise<T> {
+  throwIfRequestTerminated();
   const leaseResult = await proxyChannelCoordinator.acquireSiteLease({
     siteId: site.id,
     maxConcurrency: site.maxConcurrency,
@@ -382,6 +388,7 @@ export async function runWithSiteApiEndpointPool<T>(
 
   try {
     while (true) {
+      throwIfRequestTerminated();
       const target = await selectSiteApiEndpointTarget(site);
       if (!target) {
         if (lastError) throw lastError;
@@ -393,6 +400,7 @@ export async function runWithSiteApiEndpointPool<T>(
       }
 
       try {
+        throwIfRequestTerminated();
         const result = await operation(target);
         if (target.endpointId) {
           try {
@@ -405,6 +413,7 @@ export async function runWithSiteApiEndpointPool<T>(
         leaseHeldByResult = attached.held;
         return attached.result;
       } catch (error) {
+        throwIfRequestTerminated();
         lastError = error;
         if (!target.endpointId) {
           throw error;
@@ -412,7 +421,7 @@ export async function runWithSiteApiEndpointPool<T>(
 
         const recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
           status: error instanceof SiteApiEndpointRequestError ? error.status : undefined,
-          message: error instanceof Error ? error.message : String(error ?? ''),
+          message: errorMessage(error ?? ''),
           error,
         });
         if (!recordedFailure.rotateToNextEndpoint) {

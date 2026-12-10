@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act } from 'react-test-renderer';
+import { collectText, renderWithAct } from '../../test-utils/renderer.js';
 import { SortableContext } from '@dnd-kit/sortable';
 
 const sortableState = vi.hoisted(() => ({
@@ -26,13 +27,6 @@ import RouteCard from './RouteCard.js';
 import type { RouteChannel, RouteSummaryRow } from './types.js';
 import { getRouteRoutingStrategyDescription } from './routingStrategy.js';
 import { translateOnlyRectSortingStrategy } from './sortingStrategies.js';
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 afterEach(() => {
   sortableState.activeId = null;
@@ -79,7 +73,7 @@ function buildChannel(overrides: Partial<RouteChannel> = {}): RouteChannel {
 
 describe('RouteCard', () => {
   it('renders oauth route unit summary and member labels on expanded channels', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute({
           modelPattern: 'gpt-4.1',
@@ -146,7 +140,7 @@ describe('RouteCard', () => {
   });
 
   it('truncates the collapsed regex badge while keeping the group name primary', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -202,7 +196,7 @@ describe('RouteCard', () => {
   });
 
   it('gives the collapsed group title more layout priority than the regex badge', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute({
           displayName: 'minimax m2.1 群组名称',
@@ -262,7 +256,7 @@ describe('RouteCard', () => {
 
   it('renders a clear cooldown action on expanded cards', () => {
     const onClearCooldown = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -310,7 +304,7 @@ describe('RouteCard', () => {
 
   it('lets keyboard users toggle the collapsed summary card', () => {
     const onToggleExpand = vi.fn();
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -363,7 +357,7 @@ describe('RouteCard', () => {
   });
 
   it('renders desktop priority rail summaries for multiple channel layers', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -439,7 +433,7 @@ describe('RouteCard', () => {
   });
 
   it('renders oauth route unit summary badges on expanded cards', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -503,7 +497,7 @@ describe('RouteCard', () => {
   });
 
   it('uses translate-only rect sorting for flat channel shell rows', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -587,7 +581,7 @@ describe('RouteCard', () => {
         onToggleSourceGroup={vi.fn()}
       />
     );
-    const root = create(renderCard());
+    const root = renderWithAct(renderCard());
 
     const dndContext = root.root.find((node) => (
       typeof node.props.onDragStart === 'function'
@@ -621,7 +615,7 @@ describe('RouteCard', () => {
   });
 
   it('keeps compact desktop detail bucket headers outside draggable channel shells', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -682,7 +676,7 @@ describe('RouteCard', () => {
   });
 
   it('renders desktop channel rows in sortable shell order within a single sortable list', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -735,7 +729,7 @@ describe('RouteCard', () => {
   });
 
   it('omits long explanatory copy in compact detail panels', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute({
           modelPattern: 'gpt-4o-*',
@@ -782,7 +776,7 @@ describe('RouteCard', () => {
   });
 
   it('places compact route strategy and add channel controls on the same row', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute()}
         brand={null}
@@ -842,7 +836,7 @@ describe('RouteCard', () => {
   });
 
   it('keeps compact status badges inline with the route name', () => {
-    const root = create(
+    const root = renderWithAct(
       <RouteCard
         route={buildRoute({
           modelPattern: 'gpt-5.2-codex',
@@ -962,7 +956,7 @@ describe('RouteCard', () => {
 
     let root!: WebTestRenderer;
     act(() => {
-      root = create(renderCard({}, {}));
+      root = renderWithAct(renderCard({}, {}));
     });
 
     const initialReadCount = modelPatternReadCount;
@@ -1056,7 +1050,7 @@ describe('RouteCard', () => {
       />
     );
 
-    const root = create(renderCard(callbacksA));
+    const root = renderWithAct(renderCard(callbacksA));
     const initialReadCount = modelPatternReadCount;
 
     act(() => {

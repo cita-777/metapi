@@ -1,13 +1,11 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { asc, eq } from 'drizzle-orm';
-import { config } from '../../config.js';
 import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
-const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
@@ -24,14 +22,6 @@ const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) =>
   recoveredFromSelfLog: false,
 }));
 const insertProxyLogMock = vi.fn();
-
-vi.mock('undici', async () => {
-  const actual = await vi.importActual<typeof import('undici')>('undici');
-  return {
-    ...actual,
-    fetch: (...args: unknown[]) => fetchMock(...args),
-  };
-});
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -81,20 +71,12 @@ describe('chat proxy site api endpoint rotation', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-chat-site-api-endpoint-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./chat.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.chatProxyRoute);
+    app = await createRouteApp(routesModule.chatProxyRoute);
   });
 
   beforeEach(async () => {
@@ -124,27 +106,27 @@ describe('chat proxy site api endpoint rotation', () => {
     await db.delete(schema.sites).run();
 
     fetchModelPricingCatalogMock.mockResolvedValue(null);
-    (config as any).codexHeaderDefaults = {
-      userAgent: '',
-      betaFeatures: '',
-    };
-    (config as any).payloadRules = {
-      default: [],
-      defaultRaw: [],
-      override: [],
-      overrideRaw: [],
-      filter: [],
-    };
-    (config as any).disableCrossProtocolFallback = false;
-    config.proxyEmptyContentFailEnabled = false;
-    config.proxyErrorKeywords = [];
+    withConfig({
+      codexHeaderDefaults: {
+        userAgent: '',
+        betaFeatures: '',
+      },
+      payloadRules: {
+        default: [],
+        defaultRaw: [],
+        override: [],
+        overrideRaw: [],
+        filter: [],
+      },
+      disableCrossProtocolFallback: false,
+      proxyEmptyContentFailEnabled: false,
+      proxyErrorKeywords: [],
+    });
   });
 
   afterAll(async () => {
     if (app) {
-      await app.close();
     }
-    delete process.env.DATA_DIR;
   });
 
   it('rotates to the next configured ai endpoint for retryable /v1/chat/completions failures', async () => {

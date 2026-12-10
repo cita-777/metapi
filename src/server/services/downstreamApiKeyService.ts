@@ -1,3 +1,5 @@
+import { isTokenRouteRegexPattern } from '../../shared/tokenRoutePatterns.js';
+import { maskSecret } from '../shared/values.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { minimatch } from 'minimatch';
 import { db, schema } from '../db/index.js';
@@ -51,12 +53,8 @@ export type DownstreamTokenAuthFailure = {
 
 export type DownstreamTokenAuthResult = DownstreamTokenAuthSuccess | DownstreamTokenAuthFailure;
 
-function isRegexModelPattern(pattern: string): boolean {
-  return pattern.trim().toLowerCase().startsWith('re:');
-}
-
 function parseRegexModelPattern(pattern: string): RegExp | null {
-  if (!isRegexModelPattern(pattern)) return null;
+  if (!isTokenRouteRegexPattern(pattern)) return null;
   const body = pattern.trim().slice(3).trim();
   if (!body) return null;
   try {
@@ -67,13 +65,7 @@ function parseRegexModelPattern(pattern: string): RegExp | null {
 }
 
 function normalizeToken(raw: string): string {
-  return (raw || '').trim();
-}
-
-function maskSecret(value: string): string {
-  if (!value) return '';
-  if (value.length <= 8) return '****';
-  return `${value.slice(0, 4)}****${value.slice(-4)}`;
+  return raw.trim();
 }
 
 function getExposedRouteName(route: { modelPattern: string; displayName: string | null }): string {
@@ -283,27 +275,17 @@ export function normalizeExcludedCredentialRefsInput(input: unknown): Downstream
 }
 
 export function matchesDownstreamModelPattern(model: string, pattern: string): boolean {
-  const normalizedPattern = (pattern || '').trim();
+  const normalizedPattern = pattern.trim();
   if (!normalizedPattern) return false;
 
   if (normalizedPattern === model) return true;
 
-  if (isRegexModelPattern(normalizedPattern)) {
+  if (isTokenRouteRegexPattern(normalizedPattern)) {
     const re = parseRegexModelPattern(normalizedPattern);
     return !!re && re.test(model);
   }
 
   return minimatch(model, normalizedPattern);
-}
-
-export function isModelAllowedByPolicy(model: string, policy: DownstreamRoutingPolicy): boolean {
-  const patterns = Array.isArray(policy.supportedModels)
-    ? policy.supportedModels
-    : [];
-
-  if (patterns.length === 0) return true;
-
-  return patterns.some((pattern) => matchesDownstreamModelPattern(model, pattern));
 }
 
 async function isModelMatchedByAllowedRoutes(model: string, allowedRouteIds: number[]): Promise<boolean> {
@@ -325,8 +307,7 @@ async function isModelMatchedByAllowedRoutes(model: string, allowedRouteIds: num
 }
 
 export async function isModelAllowedByPolicyOrAllowedRoutes(model: string, policy: DownstreamRoutingPolicy): Promise<boolean> {
-  const patterns = normalizeSupportedModelsInput(policy.supportedModels);
-  const allowedRouteIds = normalizeAllowedRouteIdsInput(policy.allowedRouteIds);
+  const { supportedModels: patterns, allowedRouteIds } = policy;
   const hasPatternRules = patterns.length > 0;
   const hasRouteRules = allowedRouteIds.length > 0;
 
@@ -359,9 +340,9 @@ export function toDownstreamApiKeyPolicyView(row: DownstreamApiKeyRow): Downstre
     enabled: !!row.enabled,
     expiresAt: row.expiresAt || null,
     maxCost: row.maxCost ?? null,
-    usedCost: Number(row.usedCost || 0),
+    usedCost: row.usedCost || 0,
     maxRequests: row.maxRequests ?? null,
-    usedRequests: Number(row.usedRequests || 0),
+    usedRequests: row.usedRequests || 0,
     supportedModels,
     allowedRouteIds,
     siteWeightMultipliers,
@@ -373,13 +354,18 @@ export function toDownstreamApiKeyPolicyView(row: DownstreamApiKeyRow): Downstre
   };
 }
 
+export function toMaskedDownstreamApiKeyView(view: DownstreamApiKeyPolicyView): Omit<DownstreamApiKeyPolicyView, 'key'> {
+  const { key, ...masked } = view;
+  return masked;
+}
+
 export function toPolicyFromView(view: Pick<DownstreamApiKeyPolicyView, 'supportedModels' | 'allowedRouteIds' | 'siteWeightMultipliers' | 'excludedSiteIds' | 'excludedCredentialRefs'>): DownstreamRoutingPolicy {
   return {
-    supportedModels: normalizeSupportedModelsInput(view.supportedModels),
-    allowedRouteIds: normalizeAllowedRouteIdsInput(view.allowedRouteIds),
-    siteWeightMultipliers: normalizeSiteWeightMultipliersInput(view.siteWeightMultipliers),
-    excludedSiteIds: normalizeExcludedSiteIdsInput(view.excludedSiteIds),
-    excludedCredentialRefs: normalizeExcludedCredentialRefsInput(view.excludedCredentialRefs),
+    supportedModels: [...view.supportedModels],
+    allowedRouteIds: [...view.allowedRouteIds],
+    siteWeightMultipliers: { ...view.siteWeightMultipliers },
+    excludedSiteIds: [...view.excludedSiteIds],
+    excludedCredentialRefs: view.excludedCredentialRefs.map((ref) => ({ ...ref })),
     denyAllWhenEmpty: false,
   };
 }
@@ -504,8 +490,7 @@ export async function consumeManagedKeyRequest(keyId: number): Promise<void> {
   }).where(eq(schema.downstreamApiKeys.id, keyId)).run();
 }
 
-export async function recordManagedKeyCostUsage(keyId: number, estimatedCost: number): Promise<void> {
-  const cost = Number(estimatedCost);
+export async function recordManagedKeyCostUsage(keyId: number, cost: number): Promise<void> {
   if (!Number.isFinite(cost) || cost <= 0) return;
   const nowIso = new Date().toISOString();
   await db.update(schema.downstreamApiKeys).set({

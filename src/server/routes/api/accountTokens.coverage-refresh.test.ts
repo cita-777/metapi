@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const getApiTokensMock = vi.fn();
@@ -29,7 +28,6 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
   let seedId = 0;
 
   const nextSeed = () => {
@@ -75,19 +73,11 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-account-token-coverage-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const accountTokenRoutesModule = await import('./accountTokens.js');
     const statsRoutesModule = await import('./stats.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(accountTokenRoutesModule.accountTokensRoutes);
-    await app.register(statsRoutesModule.statsRoutes);
+    app = await createRouteApp(accountTokenRoutesModule.accountTokensRoutes, statsRoutesModule.statsRoutes);
   });
 
   beforeEach(async () => {
@@ -97,6 +87,9 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
     getUserGroupsMock.mockReset();
     deleteApiTokenMock.mockReset();
     getModelsMock.mockReset();
+    // 令牌候选接口会顺带查询站点定价；本测试不关心定价，统一返回空结果，避免真实网络请求。
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => new Response('{}', { status: 200 }));
     seedId = 0;
 
     await db.delete(schema.proxyLogs).run();
@@ -108,11 +101,6 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('refreshes token coverage after manually adding an account token', async () => {

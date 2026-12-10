@@ -38,7 +38,7 @@ import {
   sortItemsForDisplay,
   type SortMode,
 } from "./helpers/listSorting.js";
-import { shouldIgnoreRowSelectionClick } from "./helpers/rowSelection.js";
+import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from "./helpers/rowSelection.js";
 import { SITE_DOCS_URL } from "../docsLink.js";
 import { getSiteInitializationPreset } from "../../shared/siteInitializationPresets.js";
 import { parseBatchApiKeys } from "../../shared/apiKeyBatch.js";
@@ -221,10 +221,8 @@ export default function Accounts() {
       const snapshot = await api.getAccountsSnapshot(
         forceRefresh ? { refresh: true } : undefined,
       );
-      const nextAccounts = Array.isArray(snapshot?.accounts)
-        ? snapshot.accounts
-        : [];
-      const nextSites = Array.isArray(snapshot?.sites) ? snapshot.sites : [];
+      const nextAccounts = snapshot.accounts;
+      const nextSites = snapshot.sites;
       setAccounts(nextAccounts);
       setSites(nextSites);
       setSelectedAccountIds((current) =>
@@ -597,46 +595,6 @@ export default function Accounts() {
     }
   };
 
-  const formatModelSuccess = (refresh: any) => {
-    const models = Array.isArray(refresh?.modelsPreview)
-      ? refresh.modelsPreview
-      : [];
-    const count = Number.isFinite(refresh?.modelCount)
-      ? refresh.modelCount
-      : models.length;
-    if (models.length === 0) return `已获取到模型（共 ${count} 个）`;
-    const preview = models.slice(0, 6).join("、");
-    const suffix = `（共 ${count} 个）`;
-    return `已获取到模型：${preview}${suffix}`;
-  };
-
-  const formatModelFailure = (refresh: any, messageFallback?: string) => {
-    const code = refresh?.errorCode;
-    if (code === "timeout") return "模型获取失败（请求超时）";
-    if (code === "unauthorized") return "模型获取失败，API Key 已无效";
-    if (code === "empty_models") return "模型获取失败：未获取到可用模型";
-    return messageFallback || refresh?.errorMessage || "模型获取失败";
-  };
-
-  const handleCheckModels = async (accountId: number) => {
-    const key = `models-${accountId}`;
-    setActionLoading((s) => ({ ...s, [key]: true }));
-    try {
-      const result = await api.checkModels(accountId);
-      const refresh = result?.refresh;
-      if (!refresh || refresh.status !== "success") {
-        toast.error(formatModelFailure(refresh, result?.message));
-      } else {
-        toast.success(formatModelSuccess(refresh));
-      }
-    } catch (e: any) {
-      toast.error(e.message || "模型获取失败");
-    } finally {
-      setActionLoading((s) => ({ ...s, [key]: false }));
-      void load(true);
-    }
-  };
-
   const applyLoadedModelModal = (account: any, result: any) => {
     const models = Array.isArray(result?.models) ? result.models : [];
     const disabledSet = new Set<string>(
@@ -957,7 +915,7 @@ export default function Accounts() {
 
   const extractManagedSub2ApiAuth = (account: any) => {
     const parsed = parseAccountExtraConfig(account);
-    const auth = parsed?.sub2apiAuth || {};
+    const auth = parsed.sub2apiAuth || {};
     return {
       refreshToken:
         typeof auth.refreshToken === "string" ? auth.refreshToken : "",
@@ -967,7 +925,7 @@ export default function Accounts() {
 
   const openEditPanel = (account: any) => {
     const managedAuth = extractManagedSub2ApiAuth(account);
-    const proxyUrl = parseAccountExtraConfig(account)?.proxyUrl || "";
+    const proxyUrl = parseAccountExtraConfig(account).proxyUrl || "";
     closeAddPanel();
     setRebindTarget(null);
     setEditingAccount(account);
@@ -1031,20 +989,9 @@ export default function Accounts() {
     );
   };
 
-  const toggleSelectAllVisibleAccounts = (checked: boolean) => {
-    if (!checked) {
-      setSelectedAccountIds((current) =>
-        current.filter(
-          (id) => !visibleAccounts.some((account) => account.id === id),
-        ),
-      );
-      return;
-    }
-    setSelectedAccountIds((current) =>
-      Array.from(
-        new Set([...current, ...visibleAccounts.map((account) => account.id)]),
-      ),
-    );
+  const selectVisibleAccounts = (checked: boolean) => {
+    const visibleIds = visibleAccounts.map((account) => account.id);
+    setSelectedAccountIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
   const toggleAccountDetails = (accountId: number) => {
@@ -1125,7 +1072,7 @@ export default function Accounts() {
 
   const extractPlatformUserId = (account: any): string => {
     const parsed = parseAccountExtraConfig(account);
-    const raw = parsed?.platformUserId;
+    const raw = parsed.platformUserId;
     const value = Number.parseInt(String(raw ?? ""), 10);
     if (Number.isFinite(value) && value > 0) return String(value);
     const guessed = Number.parseInt(
@@ -1356,7 +1303,7 @@ export default function Accounts() {
                   type="button"
                   data-testid="accounts-mobile-select-all"
                   onClick={() =>
-                    toggleSelectAllVisibleAccounts(!allVisibleAccountsSelected)
+                    selectVisibleAccounts(!allVisibleAccountsSelected)
                   }
                   className="btn btn-ghost"
                   style={{ border: "1px solid var(--color-border)" }}
@@ -1563,7 +1510,7 @@ export default function Accounts() {
         loading={
           batchActionLoading ||
           (deleteConfirm?.mode === "single" &&
-            !!actionLoading[`delete-${deleteConfirm?.accountId}`])
+            !!actionLoading[`delete-${deleteConfirm.accountId}`])
         }
         description={
           deleteConfirm?.mode === "single" ? (
@@ -1779,7 +1726,7 @@ export default function Accounts() {
                       </div>
                     </div>
                     <ModernSelect
-                      value={String(tokenForm.siteId || 0)}
+                      value={String(tokenForm.siteId)}
                       onChange={(nextValue) => {
                         const nextSiteId = Number.parseInt(nextValue, 10) || 0;
                         setTokenForm((f) => ({ ...f, siteId: nextSiteId }));
@@ -2096,7 +2043,7 @@ export default function Accounts() {
                         : "输入目标站点的账号密码，将自动登录并获取访问令牌和 API Key"}
                     </div>
                     <ModernSelect
-                      value={String(loginForm.siteId || 0)}
+                      value={String(loginForm.siteId)}
                       onChange={(nextValue) => {
                         const nextSiteId = Number.parseInt(nextValue, 10) || 0;
                         setLoginForm((f) => ({ ...f, siteId: nextSiteId }));
@@ -2233,7 +2180,7 @@ export default function Accounts() {
                   </div>
                 )}
                 <ModernSelect
-                  value={String(tokenForm.siteId || 0)}
+                  value={String(tokenForm.siteId)}
                   onChange={(nextValue) => {
                     const nextSiteId = Number.parseInt(nextValue, 10) || 0;
                     setTokenForm((f) => ({
@@ -3023,7 +2970,7 @@ export default function Accounts() {
                                 ? "API Key"
                                 : "Session"}
                             </span>
-                            {parseAccountExtraConfig(a)?.proxyUrl && (
+                            {parseAccountExtraConfig(a).proxyUrl && (
                               <span
                                 className="badge badge-info"
                                 style={{ fontSize: 10 }}
@@ -3332,7 +3279,7 @@ export default function Accounts() {
                           type="checkbox"
                           checked={allVisibleAccountsSelected}
                           onChange={(e) =>
-                            toggleSelectAllVisibleAccounts(e.target.checked)
+                            selectVisibleAccounts(e.target.checked)
                           }
                         />
                       </th>
@@ -3392,7 +3339,7 @@ export default function Accounts() {
                                   ? "API Key"
                                   : "Session"}
                               </span>
-                              {parseAccountExtraConfig(a)?.proxyUrl && (
+                              {parseAccountExtraConfig(a).proxyUrl && (
                                 <span
                                   className="badge badge-info"
                                   style={{ fontSize: 10 }}

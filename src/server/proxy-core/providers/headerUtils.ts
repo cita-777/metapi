@@ -1,3 +1,4 @@
+import { headerValueToString, getInputHeader } from '../../shared/headers.js';
 import { pbkdf2Sync, randomUUID } from 'node:crypto';
 import { inferCodexOfficialOriginator } from '../../shared/codexClientFamily.js';
 import { CODEX_CLIENT_VERSION, CODEX_DEFAULT_USER_AGENT } from '../../shared/codexClientIdentity.js';
@@ -5,33 +6,6 @@ const CLAUDE_DEFAULT_USER_AGENT = 'claude-cli/2.1.63 (external, cli)';
 export const CLAUDE_TOKEN_COUNTING_BETA = 'token-counting-2024-11-01';
 export const CLAUDE_DEFAULT_BETA_HEADER = 'claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05';
 export const CLAUDE_API_KEY_DEFAULT_BETA_HEADER = 'claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05';
-
-export function headerValueToString(value: unknown): string | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed || null;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (typeof item !== 'string') continue;
-      const trimmed = item.trim();
-      if (trimmed) return trimmed;
-    }
-  }
-  return null;
-}
-
-export function getInputHeader(
-  headers: Record<string, unknown> | Record<string, string> | undefined,
-  key: string,
-): string | null {
-  if (!headers) return null;
-  for (const [candidateKey, candidateValue] of Object.entries(headers)) {
-    if (candidateKey.toLowerCase() !== key.toLowerCase()) continue;
-    return headerValueToString(candidateValue);
-  }
-  return null;
-}
 
 function normalizeLowerCaseHeaderMap(
   sources: Array<Record<string, unknown> | Record<string, string> | undefined>,
@@ -93,9 +67,9 @@ export function parseGeminiCliUserAgentRuntime(userAgent: string | null): {
   const match = /^GeminiCLI\/([^/]+)\/[^ ]+ \(([^;]+); ([^)]+)\)$/i.exec(userAgent.trim());
   if (!match) return null;
   return {
-    version: match[1] || '0.31.0',
-    platform: match[2] || 'win32',
-    arch: match[3] || 'x64',
+    version: match[1],
+    platform: match[2],
+    arch: match[3],
   };
 }
 
@@ -104,12 +78,8 @@ export function buildGeminiCliUserAgent(modelName: string, existingUserAgent?: s
   const version = parsed?.version || '0.31.0';
   const platform = parsed?.platform || 'win32';
   const arch = parsed?.arch || 'x64';
-  const effectiveModel = typeof modelName === 'string' ? modelName.trim() : '';
+  const effectiveModel = modelName.trim();
   return `GeminiCLI/${version}/${effectiveModel || 'unknown'} (${platform}; ${arch})`;
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
 }
 
 export function buildCodexRuntimeHeaders(input: {
@@ -151,8 +121,8 @@ export function buildCodexRuntimeHeaders(input: {
   const codexTurnMetadata = input.codexTurnMetadata || null;
   const timingMetrics = input.timingMetrics || null;
   const openAiBeta = input.openAiBeta || null;
-  const explicitSessionId = asTrimmedString(input.explicitSessionId);
-  const continuityKey = asTrimmedString(input.continuityKey);
+  const explicitSessionId = input.explicitSessionId?.trim();
+  const continuityKey = input.continuityKey?.trim();
   const sessionId = (
     getInputHeader(input.baseHeaders, 'session_id')
     || getInputHeader(input.baseHeaders, 'session-id')

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('desktop package scripts', () => {
-  it('rebuilds the app before package:desktop targets invoke electron-builder', () => {
+  it('rebuilds the app and forwards package:desktop target flags to electron-builder', () => {
     const packageJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'),
     ) as { scripts?: Record<string, string> };
@@ -15,10 +15,10 @@ describe('desktop package scripts', () => {
     const distDesktopIntel = scripts['dist:desktop:mac:intel'] || '';
 
     expect(
-      packageDesktop === 'npm run dist:desktop' || packageDesktop.includes('npm run build'),
+      packageDesktop === 'npm run dist:desktop --' || packageDesktop.includes('npm run build'),
     ).toBe(true);
     expect(
-      packageDesktopIntel === 'npm run dist:desktop:mac:intel' || packageDesktopIntel.includes('npm run build'),
+      packageDesktopIntel === 'npm run dist:desktop:mac:intel --' || packageDesktopIntel.includes('npm run build'),
     ).toBe(true);
     expect(distDesktop).toContain('npm run build');
     expect(distDesktopIntel).toContain('npm run build');

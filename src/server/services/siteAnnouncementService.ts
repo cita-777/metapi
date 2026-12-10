@@ -21,14 +21,15 @@ function toStoredPayload(rawPayload: unknown): string | null {
   if (rawPayload === undefined) return null;
   try {
     return JSON.stringify(rawPayload);
-  } catch {
+  } catch (error) {
+    console.warn('[SiteAnnouncements] 原始公告无法序列化', error instanceof Error ? error.name : typeof error);
     return null;
   }
 }
 
 function buildAnnouncementMessage(row: SiteAnnouncement): string {
-  const title = String(row.title || '').trim();
-  const content = String(row.content || '').trim();
+  const title = row.title.trim();
+  const content = row.content.trim();
   if (title && content && title !== content && title.toLowerCase() !== 'site notice') {
     return `${title}\n${content}`;
   }
@@ -36,7 +37,7 @@ function buildAnnouncementMessage(row: SiteAnnouncement): string {
 }
 
 async function resolveSiteAccessToken(siteId: number, siteApiKey?: string | null): Promise<string> {
-  const direct = String(siteApiKey || '').trim();
+  const direct = siteApiKey?.trim();
   if (direct) return direct;
 
   const account = await db.select()
@@ -49,7 +50,7 @@ async function resolveSiteAccessToken(siteId: number, siteApiKey?: string | null
     .limit(1)
     .get();
 
-  return String(account?.accessToken || '').trim();
+  return account?.accessToken.trim() ?? '';
 }
 
 async function listTargetSites(siteId?: number | null) {
@@ -82,8 +83,8 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
 
   for (const site of sites) {
     result.scannedSites += 1;
-    const adapter = getAdapter(String(site.platform || ''));
-    if (!adapter || typeof adapter.getSiteAnnouncements !== 'function') {
+    const adapter = getAdapter(site.platform);
+    if (!adapter) {
       result.unsupported += 1;
       continue;
     }
@@ -104,7 +105,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
           .get();
 
         const patch = {
-          platform: String(site.platform || '').trim(),
+          platform: site.platform.trim(),
           title: announcement.title,
           content: announcement.content,
           level: announcement.level,

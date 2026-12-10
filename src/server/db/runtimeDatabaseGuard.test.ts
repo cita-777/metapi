@@ -1,25 +1,17 @@
+import { dataDir as root, openTestDb } from '../test-fixtures/tempDb.js';
 import Database from 'better-sqlite3';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { recordDatabaseAttempt } from '../../../scripts/runtime/database-state.mjs';
 
-let root: string;
 let database: typeof import('./index.js');
 beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), 'metapi-database-guard-'));
-  vi.stubEnv('DATA_DIR', root);
-  vi.stubEnv('DB_TYPE', 'sqlite');
   vi.stubEnv('DB_URL', join(root, 'original.db'));
-  database = await import('./index.js');
+  database = await openTestDb();
 });
-afterAll(async () => {
-  await database?.closeDbConnections();
-  vi.unstubAllEnvs();
-  if (root) rmSync(root, { recursive: true, force: true });
-});
+afterAll(() => vi.unstubAllEnvs());
 
 it('blocks a saved database target before opening its connection or applying legacy DDL', async () => {
   const target = join(root, 'target.db');

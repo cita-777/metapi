@@ -37,7 +37,7 @@ function isReusableDetection(detection: CheckinDetection | null): detection is C
 /** Share probes and state transitions across automatic and management callers. */
 export async function detectSiteCheckin(
   siteId: number,
-  options: { accountId?: number; force?: boolean; refreshSession?: RefreshSession } = {},
+  options: { accountId?: number; expectedIdentityRevision?: number; force?: boolean; refreshSession?: RefreshSession } = {},
 ): Promise<DetectionResult> {
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
   if (!site) return { success: false, statusCode: 404, error: '站点不存在' };
@@ -49,7 +49,7 @@ export async function detectSiteCheckin(
   if (!options.force && isReusableDetection(previous)) return { success: true, detection: previous };
   const allowExpired = options.accountId !== undefined && !!options.refreshSession;
   // 管理请求可以在排队后重选账号，不能继承某个指定账号的刷新回调。
-  const key = JSON.stringify([site.id, site.url, site.platform, site.status, options.accountId ?? 'management']);
+  const key = JSON.stringify([site.id, site.url, site.platform, site.status, options.accountId ?? 'management', options.expectedIdentityRevision]);
   const pending = inFlight.get(key);
   if (pending) {
     // A force caller upgrades queued work before it can take the cached-result exit.
@@ -77,6 +77,9 @@ export async function detectSiteCheckin(
       const currentAccounts = await db.select().from(schema.accounts).where(and(eq(schema.accounts.siteId, siteId),
         options.accountId === undefined ? eq(schema.accounts.status, 'active') : eq(schema.accounts.id, options.accountId)))
         .orderBy(asc(schema.accounts.id)).all();
+      if (options.expectedIdentityRevision !== undefined && currentAccounts[0]?.identityRevision !== options.expectedIdentityRevision) {
+        return { success: false, statusCode: 409, error: '签到检测期间账号身份已变更，请重试' };
+      }
       const selected = currentAccounts.find((row) => canProbe(row, task.allowExpired));
       return await detectAndSave(current, selected, latest, task);
     } finally {
@@ -112,7 +115,7 @@ async function detectAndSave(
     }
   }
   const currentAccount = account && await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-  if (account && (!currentAccount || currentAccount.siteId !== site.id
+  if (account && (!currentAccount || currentAccount.identityRevision !== account.identityRevision || currentAccount.siteId !== site.id
     || !canProbe(currentAccount, task.allowExpired) || currentAccount.accessToken !== accessToken
     || resolveProxyUrlFromExtraConfig(currentAccount.extraConfig) !== accountProxyUrl)) {
     return { success: true, detection: { state: 'temporary_failure', detectedAt: new Date().toISOString(), accountId: account.id } };
@@ -124,7 +127,9 @@ async function detectAndSave(
     // Persistence precedes notification; a failed notification must not undo a detection decision.
     try {
       await sendNotification('签到检测需要处理', `${site.name}：${checkinDetectionLabels[detection.state]}`, 'warning');
-    } catch { /* Keep the persisted state even when notification delivery fails. */ }
+    } catch (error) {
+      console.warn(`[checkin] 站点 #${site.id} 的检测通知发送失败`, error instanceof Error ? error.name : typeof error);
+    }
   }
   return { success: true, detection };
 }

@@ -10,7 +10,8 @@ import type { Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
 import { Agent as UndiciAgent, ProxyAgent } from 'undici';
 import { mergeHeadersWithSiteCustomHeaders, type SiteCustomHeadersMergePriority } from './siteCustomHeaders.js';
 import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
-import { stripTrailingSlashes } from './urlNormalization.js';
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 
 const SITE_PROXY_CACHE_TTL_MS = 3_000;
 const SUPPORTED_PROXY_PROTOCOLS = new Set([
@@ -105,7 +106,7 @@ type UndiciConnectOptions = {
 };
 
 export function normalizeSiteUrl(value: string): string {
-  const trimmed = (value || '').trim();
+  const trimmed = value.trim();
   if (!trimmed) return '';
 
   try {
@@ -425,9 +426,11 @@ export async function withSiteProxyRequestInit(
   requestUrl: string,
   options?: UndiciRequestInit,
 ): Promise<UndiciRequestInit> {
+  const signal = combineRequestSignal(options?.signal);
   const resolved = await resolveSiteRequestConfigByRequestUrl(requestUrl);
   const nextOptions: UndiciRequestInit = {
     ...(options || {}),
+    ...(signal ? { signal } : {}),
   };
   const mergedHeaders = mergeHeadersWithSiteCustomHeaders(resolved.customHeaders, options?.headers, {
     priority: resolveSiteCustomHeadersMergePriority(resolved),
@@ -459,14 +462,16 @@ export function withExplicitProxyRequestInit(
   options?: UndiciRequestInit,
   skipCache = false,
 ): UndiciRequestInit {
+  const signal = combineRequestSignal(options?.signal);
+  const requestOptions = signal ? { ...options, signal } : options;
   const normalized = normalizeSiteProxyUrl(proxyUrl);
-  if (!normalized) return options ?? {};
+  if (!normalized) return requestOptions ?? {};
 
   const dispatcher = getDispatcherByProxyUrl(normalized, skipCache);
-  if (!dispatcher) return options ?? {};
+  if (!dispatcher) return requestOptions ?? {};
 
   return {
-    ...(options || {}),
+    ...(requestOptions || {}),
     dispatcher,
   };
 }

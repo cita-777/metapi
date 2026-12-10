@@ -1,11 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { zhToEnSupplemental } from './i18n.supplement.js';
+import { enumTranslationContexts, type EnumTranslationContext } from './domain/enumTranslations';
 
 export type Language = 'zh' | 'en';
 
 const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
+  '设置已保存，部分运行应用失败；请重试应用或重启服务': 'Settings were saved, but some changes are pending. Retry applying them or restart the service.',
+  '配置已导入，部分运行设置待生效；请重试应用或重启服务': 'Configuration was imported, but some settings are pending. Retry applying them or restart the service.',
+  '通知测试：成功': 'Notification test: delivered',
   "状态暂时无法确认": "Status is temporarily unavailable",
   "读取仪表盘失败，请刷新后查看最新统计。": "Could not read the dashboard. Refresh to see the latest statistics.",
   "尚无统计快照": "No statistics snapshot yet",
@@ -381,8 +385,7 @@ const HAS_HAN_RE = /[\u3400-\u9fff]/;
 const HAN_BLOCK_RE = /[\u3400-\u9fff]+/g;
 const LATIN_OR_DIGIT_RE = /[A-Za-z0-9]/;
 const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'] as const;
-const SKIP_PARENT_SELECTOR = 'script, style, code, pre, kbd, samp';
-const zhToEnPhrases = Object.entries(zhToEn).sort((a, b) => b[0].length - a[0].length);
+const SKIP_PARENT_SELECTOR = 'script, style, code, pre, kbd, samp, [translate="no"]';
 const textNodeOriginalMap = new WeakMap<Text, string>();
 const elementAttrOriginalMap = new WeakMap<Element, Map<string, string>>();
 
@@ -404,8 +407,13 @@ const CJK_PUNCT_TO_ASCII: Record<string, string> = {
   '、': ', ',
 };
 
+const HAS_CJK_PUNCT_RE = /[，。：；！？（）【】“”‘’、]/;
+function normalizeEnglishPunctuation(text: string): string {
+  return text.replace(/[，。：；！？（）【】“”‘’、]/g, (ch) => CJK_PUNCT_TO_ASCII[ch] ?? ch);
+}
+
 function enforceStrictEnglish(text: string): string {
-  const normalizedPunctuation = text.replace(/[，。：；！？（）【】“”‘’、]/g, (ch) => CJK_PUNCT_TO_ASCII[ch] ?? ch);
+  const normalizedPunctuation = normalizeEnglishPunctuation(text);
   const strippedHan = normalizedPunctuation.replace(HAN_BLOCK_RE, ' ');
   const compacted = strippedHan.replace(/\s+/g, ' ').trim();
   if (!compacted) return 'Untranslated';
@@ -421,37 +429,53 @@ function resolveStoredLanguage(): Language {
 
 let runtimeLanguage: Language = 'zh';
 
-export function translateText(text: string, language: Language): string {
-  if (language === 'zh') return text;
-  if (!text) return text;
-  if (!HAS_HAN_RE.test(text)) return zhToEn[text] ?? text;
-  const exact = zhToEn[text];
-  if (exact) return exact;
+export function createTranslator(supplemental?: Record<string, string>) {
+  const messages = supplemental ? { ...supplemental, ...zhToEn } : zhToEn;
+  const phrases = Object.entries(messages).sort((a, b) => b[0].length - a[0].length);
 
-  let translated = text;
-  for (const [source, target] of zhToEnPhrases) {
-    if (!source || source === target) continue;
-    if (!translated.includes(source)) continue;
-    translated = translated.split(source).join(target);
-  }
-  if (HAS_HAN_RE.test(translated)) return enforceStrictEnglish(translated);
-  return translated;
+  return (text: string, language: Language = runtimeLanguage, context?: EnumTranslationContext): string => {
+    if (language === 'zh') return text;
+    if (!text) return text;
+    const contextual: Readonly<Record<string, string>> | undefined = context ? enumTranslationContexts[context] : undefined;
+    if (contextual && Object.hasOwn(contextual, text)) return contextual[text];
+    if (!HAS_HAN_RE.test(text)) return normalizeEnglishPunctuation(messages[text] ?? text);
+    const exact = messages[text];
+    if (exact) return normalizeEnglishPunctuation(exact);
+
+    let translated = text;
+    for (const [source, target] of phrases) {
+      if (!source || source === target) continue;
+      if (!translated.includes(source)) continue;
+      translated = translated.split(source).join(target);
+    }
+    if (HAS_HAN_RE.test(translated)) return enforceStrictEnglish(translated);
+    return normalizeEnglishPunctuation(translated);
+  };
 }
 
-export function tr(text: string): string {
-  return translateText(text, runtimeLanguage);
+export const translateText = createTranslator();
+
+export function formatMessage(source: string, values: Record<string, string | number>, translate: (text: string) => string = tr): string {
+  return translate(source).replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder));
+}
+
+export function tr(text: string, context?: EnumTranslationContext): string {
+  return translateText(text, runtimeLanguage, context);
 }
 
 type I18nContextValue = {
   language: Language;
   setLanguage: (next: Language) => void;
   toggleLanguage: () => void;
-  t: (text: string) => string;
+  t: (text: string, context?: EnumTranslationContext) => string;
 };
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-export function I18nProvider({ children }: { children: React.ReactNode }) {
+export function I18nProvider({
+  children,
+  translate = translateText,
+}: { children: React.ReactNode; translate?: typeof translateText }) {
   const [language, setLanguageState] = useState<Language>(() => {
     const resolved = resolveStoredLanguage();
     runtimeLanguage = resolved;
@@ -474,7 +498,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       if (parent.isContentEditable) return false;
       const value = node.nodeValue || '';
       if (!value.trim()) return false;
-      if (!HAS_HAN_RE.test(value) && language !== 'zh') return false;
+      if (!HAS_HAN_RE.test(value) && !HAS_CJK_PUNCT_RE.test(value) && language !== 'zh') return false;
       return true;
     };
 
@@ -485,20 +509,21 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       if (!stored) {
         textNodeOriginalMap.set(node, current);
       } else {
-        const expected = translateText(stored, language);
+        // 已翻译的 DOM 仍属于原中文源文案，语言切换不能把译文记成新源。
+        const expected = translate(stored, 'en');
         if (current !== expected && current !== stored) {
           textNodeOriginalMap.set(node, current);
         }
       }
       const source = textNodeOriginalMap.get(node) || current;
-      const next = translateText(source, language);
+      const next = translate(source, language);
       if (next !== current) {
         node.nodeValue = next;
       }
     };
 
     const processElementAttrs = (el: Element) => {
-      if (el.matches(SKIP_PARENT_SELECTOR)) return;
+      if (el.closest(SKIP_PARENT_SELECTOR)) return;
       let attrMap = elementAttrOriginalMap.get(el);
       if (!attrMap) {
         attrMap = new Map<string, string>();
@@ -512,14 +537,14 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
         if (!stored) {
           attrMap.set(attr, current);
         } else {
-          const expected = translateText(stored, language);
+          const expected = translate(stored, 'en');
           if (current !== expected && current !== stored) {
             attrMap.set(attr, current);
           }
         }
 
         const source = attrMap.get(attr) || current;
-        const next = translateText(source, language);
+        const next = translate(source, language);
         if (next !== current) {
           el.setAttribute(attr, next);
         }
@@ -576,7 +601,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     return () => {
       observer.disconnect();
     };
-  }, [language]);
+  }, [language, translate]);
 
   const setLanguage = useCallback((next: Language) => {
     runtimeLanguage = next;
@@ -589,7 +614,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     setLanguage(language === 'zh' ? 'en' : 'zh');
   }, [language, setLanguage]);
 
-  const t = useCallback((text: string) => translateText(text, language), [language]);
+  const t = useCallback((text: string, context?: EnumTranslationContext) => translate(text, language, context), [language, translate]);
 
   const value = useMemo<I18nContextValue>(() => ({
     language,

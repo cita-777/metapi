@@ -1,7 +1,5 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
@@ -12,7 +10,6 @@ describe('TokenRouter patterns and model mapping', () => {
   let TokenRouter: TokenRouterModule['TokenRouter'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let tokenRouterTestUtils: TokenRouterModule['__tokenRouterTestUtils'];
-  let dataDir = '';
   let idSeed = 0;
 
   const nextId = () => {
@@ -21,14 +18,8 @@ describe('TokenRouter patterns and model mapping', () => {
   };
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-token-router-patterns-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const tokenRouterModule = await import('./tokenRouter.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     TokenRouter = tokenRouterModule.TokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     tokenRouterTestUtils = tokenRouterModule.__tokenRouterTestUtils;
@@ -46,7 +37,6 @@ describe('TokenRouter patterns and model mapping', () => {
 
   afterAll(() => {
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   async function createSite(namePrefix: string) {
@@ -115,6 +105,26 @@ describe('TokenRouter patterns and model mapping', () => {
 
     return route;
   }
+
+  it('预览既有成本路由时使用保存的权重，切换预设才改用全局权重', async () => {
+    const weights = { baseWeightFactor: 0.125, valueScoreFactor: 0.875, costWeight: 1, balanceWeight: 0, usageWeight: 0 };
+    const saved = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'cost-model', routingStrategy: 'weighted',
+      routingConfig: JSON.stringify({ version: 1, preset: 'cost', weights }),
+    }).returning().get();
+    const router = new TokenRouter();
+    const draft = {
+      id: saved.id, modelPattern: saved.modelPattern, displayName: 'Renamed', enabled: true,
+      routeMode: 'pattern' as const, routingStrategy: 'weighted' as const, sourceRouteIds: [], channels: [],
+    };
+    const preview = (routingPreset: 'cost' | 'balanced') => router.previewRouteDraft({
+      route: { ...draft, routingPreset }, model: saved.modelPattern, iterations: 1,
+    });
+    const liveDecision = await router.explainSelectionForRoute(saved.id, saved.modelPattern);
+    expect(liveDecision.effectiveWeights).toEqual(weights);
+    expect((await preview('cost')).decision.effectiveWeights).toEqual(weights);
+    expect((await preview('balanced')).decision.effectiveWeights).toEqual((await import('../config.js')).config.routingWeights);
+  });
 
   it('matches routes with re: regex patterns', async () => {
     await createRouteWithSingleChannel('re:^claude-(opus|sonnet)-4-6$');
@@ -216,6 +226,21 @@ describe('TokenRouter patterns and model mapping', () => {
     expect(selected?.actualModel).toBe('claude-opus-4-5');
     expect(decision.routeId).toBe(grouped.id);
     expect(decision.actualModel).toBe('claude-opus-4-5');
+  });
+
+  it('updates both cached views of a shared channel after recording a failure', async () => {
+    const source = await createRouteWithSingleChannel('pooled-model');
+    const group = await createExplicitGroupRoute('pooled-alias', [source.route.id]);
+    const router = new TokenRouter();
+    const ids = [source.route.id, group.id];
+    const before = await router.explainSelectionRouteWideBatch(ids);
+    for (const id of ids) expect(before[id].selectedChannelId).toBe(source.channel.id);
+
+    await router.recordFailure(source.channel.id, { status: 502, modelName: 'pooled-model' });
+    const after = await router.explainSelectionRouteWideBatch(ids);
+    for (const id of ids) {
+      expect(after[id].candidates).toContainEqual(expect.objectContaining({ channelId: source.channel.id, eligible: false }));
+    }
   });
 
   it('keeps exact routes out of exposed models when covered by an explicit group', async () => {

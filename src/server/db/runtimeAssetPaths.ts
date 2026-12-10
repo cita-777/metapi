@@ -23,7 +23,3 @@ export function resolveRuntimeAssetPath(
     ? resolve(releaseRoot, releaseRelativePath)
     : resolve(fallbackPath);
 }
-
-export const __runtimeAssetPathTestUtils = {
-  readConfiguredReleaseRoot,
-};

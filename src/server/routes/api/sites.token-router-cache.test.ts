@@ -1,12 +1,10 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 type DbModule = typeof import('../../db/index.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
-type ConfigModule = typeof import('../../config.js');
 
 describe('sites token-router cache invalidation', () => {
   let app: FastifyInstance;
@@ -14,29 +12,16 @@ describe('sites token-router cache invalidation', () => {
   let schema: DbModule['schema'];
   let tokenRouter: TokenRouterModule['tokenRouter'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let config: ConfigModule['config'];
-  let originalCacheTtlMs = 0;
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-sites-token-router-cache-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./sites.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
-    const configModule = await import('../../config.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     tokenRouter = tokenRouterModule.tokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
-    config = configModule.config;
-    originalCacheTtlMs = config.tokenRouterCacheTtlMs;
 
-    app = Fastify();
-    await app.register(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.sitesRoutes);
   });
 
   beforeEach(async () => {
@@ -45,15 +30,12 @@ describe('sites token-router cache invalidation', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-    config.tokenRouterCacheTtlMs = 60_000;
+    withConfig({ tokenRouterCacheTtlMs: 60_000 });
     invalidateTokenRouterCache();
   });
 
   afterAll(async () => {
-    await app.close();
-    config.tokenRouterCacheTtlMs = originalCacheTtlMs;
     invalidateTokenRouterCache();
-    delete process.env.DATA_DIR;
   });
 
   it('recomputes probabilities with the new site weight after updating a site', async () => {

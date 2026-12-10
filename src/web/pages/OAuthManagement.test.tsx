@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import OAuthManagement from './OAuthManagement.js';
@@ -31,21 +32,6 @@ const { apiMock, openMock, focusMock, confirmMock, promptMock } = vi.hoisted(() 
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
-
-function collectText(node: any): string {
-  const children = node?.children || [];
-  return children.map((child: any) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 function findButton(root: WebTestRenderer, label: string) {
   return root.root.find((node) => (

@@ -1,6 +1,6 @@
 import { request, Headers, type Dispatcher } from 'undici';
 import type { SiteProxyConfigLike } from '../siteProxy.js';
-import { stripTrailingSlashes } from '../urlNormalization.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import type { CheckinReply } from './catalogue.js';
 
 export type PresetRequestInput = {

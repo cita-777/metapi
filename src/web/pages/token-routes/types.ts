@@ -1,20 +1,15 @@
 import type { ButtonHTMLAttributes, ReactNode, RefCallback } from 'react';
 import type { BrandInfo } from '../../components/BrandIcon.js';
+import type { ManagedRouteChannel, RoutingStrategy } from '../../../shared/routingManagement.js';
+export type { OAuthRouteUnitStrategy } from '../../api.js';
 import type { RouteDecision, RouteDecisionCandidate, RouteMode } from '../../../shared/tokenRouteContract.js';
 export type { RouteDecision, RouteDecisionCandidate, RouteMode } from '../../../shared/tokenRouteContract.js';
 
 export type RouteSortBy = 'modelPattern' | 'channelCount' | 'requestCount';
 export type RouteSortDir = 'asc' | 'desc';
 export type GroupFilter = null | '__all__' | number;
-export type RouteRoutingStrategy = 'weighted' | 'round_robin' | 'stable_first';
-export type OAuthRouteUnitStrategy = 'round_robin' | 'stick_until_unavailable';
+export type RouteRoutingStrategy = RoutingStrategy;
 export type RouteRowKind = 'persisted' | 'zero_channel';
-export type RouteChannelDraft = {
-  accountId: number;
-  tokenId: number;
-  sourceModel: string;
-};
-
 export type RouteChannelRouteUnitMember = {
   accountId: number;
   username: string | null;
@@ -24,23 +19,17 @@ export type RouteChannelRouteUnitMember = {
 export type RouteChannelRouteUnit = {
   id: number | string;
   name: string | null;
-  strategy: OAuthRouteUnitStrategy;
+  strategy: string;
   memberCount: number;
   members?: RouteChannelRouteUnitMember[];
 };
 
-export type RouteChannel = {
-  id: number;
+export type RouteChannel = Pick<
+  ManagedRouteChannel,
+  'id' | 'accountId' | 'tokenId' | 'priority' | 'weight' | 'enabled' | 'manualOverride' | 'successCount' | 'failCount'
+> & {
   routeId?: number;
-  accountId: number;
-  tokenId: number | null;
   sourceModel?: string | null;
-  priority: number;
-  weight: number;
-  enabled: boolean;
-  manualOverride: boolean;
-  successCount: number;
-  failCount: number;
   cooldownUntil?: string | null;
   account?: {
     username: string | null;
@@ -53,13 +42,7 @@ export type RouteChannel = {
     name: string | null;
     platform: string | null;
   };
-  token?: {
-    id: number;
-    name: string;
-    accountId: number;
-    enabled: boolean;
-    isDefault: boolean;
-  } | null;
+  token?: ManagedRouteChannel['token'];
   oauthRouteUnitId?: number | null;
   routeUnit?: RouteChannelRouteUnit | null;
 };
@@ -181,15 +164,3 @@ export type PriorityRailSection = {
   channelCount: number;
   channelIds: number[];
 };
-
-export type PriorityRailDragTarget =
-  | {
-    kind: 'existing_layer';
-    priority: number;
-    highlighted: boolean;
-  }
-  | {
-    kind: 'new_layer';
-    priority: number;
-    highlighted: boolean;
-  };

@@ -1,11 +1,19 @@
+import { getResponseHeader, type HeaderSource } from '../../shared/headers.js';
+import { parseFloatPrefix, parseIntegerPrefix, roundPercent } from '../../shared/numbers.js';
+import { asIsoDateTime } from '../../shared/dateTime.js';
+import { asNonEmptyString } from '../../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { fetch } from 'undici';
 import { db, schema } from '../../db/index.js';
+import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { mergeAccountExtraConfig } from '../accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from '../siteApiEndpointService.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { decodeOauthJwtClaims } from './providerPayload.js';
 import {
+  buildOauthIdentityBackfillPatch,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
   type OauthInfo,
@@ -13,18 +21,6 @@ import {
 import { resolveOauthAccountProxyUrl } from './requestProxy.js';
 import type { OauthQuotaSnapshot, OauthQuotaWindowSnapshot } from './quotaTypes.js';
 import { CODEX_CLIENT_VERSION, CODEX_DEFAULT_USER_AGENT } from '../../shared/codexClientIdentity.js';
-
-type CodexJwtClaims = {
-  'https://api.openai.com/auth'?: {
-    chatgpt_plan_type?: unknown;
-    chatgpt_subscription_active_start?: unknown;
-    chatgpt_subscription_active_until?: unknown;
-  };
-};
-
-type HeaderSource = {
-  get(name: string): string | null;
-} | Record<string, unknown>;
 
 type CodexQuotaHeaderSnapshot = {
   primaryUsedPercent?: number;
@@ -56,70 +52,10 @@ const CODEX_QUOTA_PROBE_TIMEOUT_MS = 10_000;
 const QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS = 30_000;
 const recentQuotaHeaderSnapshotByAccount = new Map<number, {
   fingerprint: string;
+  identityRevision: number;
   recordedAtMs: number;
 }>();
 const pendingQuotaHeaderSnapshotKeys = new Set<string>();
-
-function asTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
-}
-
-function getHeaderValue(headers: HeaderSource, key: string): string | undefined {
-  if (typeof (headers as { get?: unknown }).get === 'function') {
-    const value = (headers as { get(name: string): string | null }).get(key);
-    return asTrimmedString(value);
-  }
-
-  for (const [candidateKey, candidateValue] of Object.entries(headers)) {
-    if (candidateKey.toLowerCase() !== key.toLowerCase()) continue;
-    if (typeof candidateValue === 'string') return asTrimmedString(candidateValue);
-    if (Array.isArray(candidateValue)) {
-      for (const item of candidateValue) {
-        const normalized = asTrimmedString(item);
-        if (normalized) return normalized;
-      }
-    }
-  }
-
-  return undefined;
-}
-
-function asFiniteNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value !== 'string') return undefined;
-  const parsed = Number.parseFloat(value.trim());
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function asFiniteInteger(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
-  if (typeof value !== 'string') return undefined;
-  const parsed = Number.parseInt(value.trim(), 10);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function asIsoDateTime(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const parsed = Date.parse(trimmed);
-  return Number.isNaN(parsed) ? undefined : new Date(parsed).toISOString();
-}
-
-function parseCodexJwtClaims(idToken?: string): CodexJwtClaims | null {
-  if (!idToken) return null;
-  const parts = idToken.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1] || '', 'base64url').toString('utf8')) as unknown;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    return payload as CodexJwtClaims;
-  } catch {
-    return null;
-  }
-}
 
 function buildUnsupportedWindow(message: string): OauthQuotaWindowSnapshot {
   return { supported: false, message };
@@ -144,10 +80,6 @@ function buildProviderUnsupportedSnapshot(provider: string): OauthQuotaSnapshot 
   };
 }
 
-function roundPercent(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
 function addSecondsToIso(baseIso: string, seconds?: number): string | undefined {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return undefined;
   const parsed = Date.parse(baseIso);
@@ -167,17 +99,17 @@ function parseCodexQuotaHeaders(
     field: keyof Omit<CodexQuotaHeaderSnapshot, 'capturedAt'>,
     value: number | undefined,
   ) => {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return;
-    snapshot[field] = value as CodexQuotaHeaderSnapshot[keyof Omit<CodexQuotaHeaderSnapshot, 'capturedAt'>];
+    if (value === undefined) return;
+    snapshot[field] = value;
     hasAnyValue = true;
   };
 
-  assignField('primaryUsedPercent', asFiniteNumber(getHeaderValue(headers, 'x-codex-primary-used-percent')));
-  assignField('primaryResetAfterSeconds', asFiniteInteger(getHeaderValue(headers, 'x-codex-primary-reset-after-seconds')));
-  assignField('primaryWindowMinutes', asFiniteInteger(getHeaderValue(headers, 'x-codex-primary-window-minutes')));
-  assignField('secondaryUsedPercent', asFiniteNumber(getHeaderValue(headers, 'x-codex-secondary-used-percent')));
-  assignField('secondaryResetAfterSeconds', asFiniteInteger(getHeaderValue(headers, 'x-codex-secondary-reset-after-seconds')));
-  assignField('secondaryWindowMinutes', asFiniteInteger(getHeaderValue(headers, 'x-codex-secondary-window-minutes')));
+  assignField('primaryUsedPercent', parseFloatPrefix(getResponseHeader(headers, 'x-codex-primary-used-percent')));
+  assignField('primaryResetAfterSeconds', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-primary-reset-after-seconds')));
+  assignField('primaryWindowMinutes', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-primary-window-minutes')));
+  assignField('secondaryUsedPercent', parseFloatPrefix(getResponseHeader(headers, 'x-codex-secondary-used-percent')));
+  assignField('secondaryResetAfterSeconds', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-secondary-reset-after-seconds')));
+  assignField('secondaryWindowMinutes', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-secondary-window-minutes')));
 
   return hasAnyValue ? snapshot : null;
 }
@@ -185,28 +117,26 @@ function parseCodexQuotaHeaders(
 function normalizeCodexQuotaHeaders(snapshot: CodexQuotaHeaderSnapshot): NormalizedCodexQuotaHeaders | null {
   const primaryWindow = snapshot.primaryWindowMinutes;
   const secondaryWindow = snapshot.secondaryWindowMinutes;
-  const hasPrimaryWindow = typeof primaryWindow === 'number' && Number.isFinite(primaryWindow);
-  const hasSecondaryWindow = typeof secondaryWindow === 'number' && Number.isFinite(secondaryWindow);
 
   let fiveHourSource: 'primary' | 'secondary' | null = null;
   let sevenDaySource: 'primary' | 'secondary' | null = null;
 
-  if (hasPrimaryWindow && hasSecondaryWindow) {
-    if ((primaryWindow || 0) < (secondaryWindow || 0)) {
+  if (primaryWindow !== undefined && secondaryWindow !== undefined) {
+    if (primaryWindow < secondaryWindow) {
       fiveHourSource = 'primary';
       sevenDaySource = 'secondary';
     } else {
       fiveHourSource = 'secondary';
       sevenDaySource = 'primary';
     }
-  } else if (hasPrimaryWindow) {
-    if ((primaryWindow || 0) <= 360) {
+  } else if (primaryWindow !== undefined) {
+    if (primaryWindow <= 360) {
       fiveHourSource = 'primary';
     } else {
       sevenDaySource = 'primary';
     }
-  } else if (hasSecondaryWindow) {
-    if ((secondaryWindow || 0) <= 360) {
+  } else if (secondaryWindow !== undefined) {
+    if (secondaryWindow <= 360) {
       fiveHourSource = 'secondary';
     } else {
       sevenDaySource = 'secondary';
@@ -260,7 +190,7 @@ function buildCodexWindowFromNormalized(input: {
   capturedAt: string;
 }): OauthQuotaWindowSnapshot | null {
   const usedPercent = typeof input.usedPercent === 'number' && Number.isFinite(input.usedPercent)
-    ? roundPercent(input.usedPercent)
+    ? roundPercent(input.usedPercent, 2)
     : undefined;
   const resetAt = addSecondsToIso(input.capturedAt, input.resetAfterSeconds);
   if (usedPercent === undefined && !resetAt) {
@@ -273,7 +203,7 @@ function buildCodexWindowFromNormalized(input: {
       ? {
         used: usedPercent,
         limit: 100,
-        remaining: roundPercent(Math.max(0, 100 - usedPercent)),
+        remaining: roundPercent(Math.max(0, 100 - usedPercent), 2),
       }
       : {}),
     ...(resetAt ? { resetAt } : {}),
@@ -299,7 +229,7 @@ function normalizeStoredWindow(value: unknown): OauthQuotaWindowSnapshot | undef
   const used = pickNumber('used');
   const remaining = pickNumber('remaining');
   const resetAt = asIsoDateTime(raw.resetAt);
-  const message = asTrimmedString(raw.message);
+  const message = asNonEmptyString(raw.message);
   if (limit !== undefined) normalized.limit = limit;
   if (used !== undefined) normalized.used = used;
   if (remaining !== undefined) normalized.remaining = remaining;
@@ -329,7 +259,7 @@ function normalizeStoredQuotaSnapshot(value: unknown): OauthQuotaSnapshot | unde
   const subscriptionRaw = raw.subscription;
   const subscription = subscriptionRaw && typeof subscriptionRaw === 'object' && !Array.isArray(subscriptionRaw)
     ? {
-      planType: asTrimmedString((subscriptionRaw as Record<string, unknown>).planType),
+      planType: asNonEmptyString((subscriptionRaw as Record<string, unknown>).planType),
       activeStart: asIsoDateTime((subscriptionRaw as Record<string, unknown>).activeStart),
       activeUntil: asIsoDateTime((subscriptionRaw as Record<string, unknown>).activeUntil),
     }
@@ -339,8 +269,8 @@ function normalizeStoredQuotaSnapshot(value: unknown): OauthQuotaSnapshot | unde
     status,
     source,
     ...(asIsoDateTime(raw.lastSyncAt) ? { lastSyncAt: asIsoDateTime(raw.lastSyncAt)! } : {}),
-    ...(asTrimmedString(raw.lastError) ? { lastError: asTrimmedString(raw.lastError)! } : {}),
-    ...(asTrimmedString(raw.providerMessage) ? { providerMessage: asTrimmedString(raw.providerMessage)! } : {}),
+    ...(asNonEmptyString(raw.lastError) ? { lastError: asNonEmptyString(raw.lastError)! } : {}),
+    ...(asNonEmptyString(raw.providerMessage) ? { providerMessage: asNonEmptyString(raw.providerMessage)! } : {}),
     ...(subscription && (subscription.planType || subscription.activeStart || subscription.activeUntil)
       ? { subscription }
       : {}),
@@ -412,11 +342,11 @@ export function buildCodexQuotaSnapshotFromHeaders(
 }
 
 function buildStoredCodexSnapshot(oauth: Pick<OauthInfo, 'planType' | 'idToken' | 'quota'>): OauthQuotaSnapshot {
-  const claims = parseCodexJwtClaims(oauth.idToken);
+  const claims = decodeOauthJwtClaims(oauth.idToken);
   const authClaims = claims?.['https://api.openai.com/auth'];
   const storedQuota = normalizeStoredQuotaSnapshot(oauth.quota);
   const subscription = {
-    planType: asTrimmedString(authClaims?.chatgpt_plan_type) || oauth.planType,
+    planType: asNonEmptyString(authClaims?.chatgpt_plan_type) || oauth.planType,
     activeStart: asIsoDateTime(authClaims?.chatgpt_subscription_active_start),
     activeUntil: asIsoDateTime(authClaims?.chatgpt_subscription_active_until),
   };
@@ -470,33 +400,28 @@ export function parseCodexQuotaResetHint(
   return null;
 }
 
-async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot) {
-  const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
-  if (!account) {
-    throw new Error('oauth account not found');
-  }
-  const oauth = getOauthInfoFromAccount(account);
-  if (!oauth) {
-    throw new Error('account is not managed by oauth');
-  }
-  const nextExtraConfig = mergeAccountExtraConfig(account.extraConfig, {
-    oauth: buildStoredOauthStateFromAccount(account, {
-      quota: snapshot,
-    }),
+async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot, expectedIdentityRevision: number) {
+  return withAccountIdentityTransaction(accountId, expectedIdentityRevision, async (database, account) => {
+    if (!getOauthInfoFromAccount(account)) throw new Error('account is not managed by oauth');
+    const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+      oauth: buildStoredOauthStateFromAccount(account, { quota: snapshot }),
+    });
+    await database.update(schema.accounts).set({
+      ...buildOauthIdentityBackfillPatch(account),
+      extraConfig,
+      updatedAt: new Date().toISOString(),
+    }).where(eq(schema.accounts.id, accountId)).run();
+    return snapshot;
   });
-  await db.update(schema.accounts).set({
-    extraConfig: nextExtraConfig,
-    updatedAt: new Date().toISOString(),
-  }).where(eq(schema.accounts.id, accountId)).run();
-  return snapshot;
 }
 
 export async function recordOauthQuotaHeadersSnapshot(input: {
   accountId: number;
+  expectedIdentityRevision?: number;
   headers: HeaderSource;
 }): Promise<OauthQuotaSnapshot | null> {
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
-  if (!account) return null;
+  if (!account || (input.expectedIdentityRevision !== undefined && account.identityRevision !== input.expectedIdentityRevision)) return null;
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
@@ -506,12 +431,13 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   const lastRecorded = recentQuotaHeaderSnapshotByAccount.get(input.accountId);
   if (
     lastRecorded
+    && lastRecorded.identityRevision === account.identityRevision
     && lastRecorded.fingerprint === fingerprint
     && nowMs - lastRecorded.recordedAtMs < QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS
   ) {
     return buildQuotaSnapshotFromOauthInfo(oauth);
   }
-  const pendingKey = `${input.accountId}:${fingerprint}`;
+  const pendingKey = `${input.accountId}:${account.identityRevision}:${fingerprint}`;
   if (pendingQuotaHeaderSnapshotKeys.has(pendingKey)) {
     return buildQuotaSnapshotFromOauthInfo(oauth);
   }
@@ -520,9 +446,10 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   if (!snapshot) return null;
   pendingQuotaHeaderSnapshotKeys.add(pendingKey);
   try {
-    const persisted = await persistQuotaSnapshot(input.accountId, snapshot);
+    const persisted = await persistQuotaSnapshot(input.accountId, snapshot, account.identityRevision);
     recentQuotaHeaderSnapshotByAccount.set(input.accountId, {
       fingerprint,
+      identityRevision: account.identityRevision,
       recordedAtMs: nowMs,
     });
     return persisted;
@@ -552,7 +479,7 @@ function buildCodexQuotaProbePayload(): Record<string, unknown> {
 }
 
 function buildCodexQuotaProbeUrl(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/responses`;
+  return `${stripTrailingSlashes(baseUrl)}/responses`;
 }
 
 function buildCodexQuotaProbeHeaders(input: {
@@ -582,7 +509,7 @@ async function probeCodexQuotaSnapshot(input: {
   if (!site) {
     throw new Error('oauth site not found');
   }
-  const accessToken = (input.account.accessToken || '').trim();
+  const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('codex oauth access token missing');
   }
@@ -620,8 +547,9 @@ async function probeCodexQuotaSnapshot(input: {
 
     const snapshot = buildCodexQuotaSnapshotFromHeaders(input.oauth, response.headers, input.syncedAt);
     if (snapshot) {
-      const responseBody = response as { body?: { cancel?: () => Promise<void> | void } };
-      void Promise.resolve(responseBody.body?.cancel?.()).catch(() => {});
+      void response.body?.cancel().catch((error) => {
+        console.warn(`[oauth] 账号 ${input.account.id} 的配额已读取，取消剩余响应流失败`, error);
+      });
       return snapshot;
     }
 
@@ -661,7 +589,7 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
         oauth,
         syncedAt,
       });
-      return persistQuotaSnapshot(accountId, snapshot);
+      return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
     } catch (error) {
       const message = error instanceof Error
         ? (error.message || error.name)
@@ -670,7 +598,7 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
         oauth,
         message,
         syncedAt,
-      }));
+      }), account.identityRevision);
     }
   }
   const baseSnapshot = buildQuotaSnapshotFromOauthInfo(oauth);
@@ -679,11 +607,12 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
     lastSyncAt: new Date().toISOString(),
     ...(baseSnapshot.status === 'error' ? {} : { lastError: undefined }),
   };
-  return persistQuotaSnapshot(accountId, snapshot);
+  return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
 }
 
 export async function recordOauthQuotaResetHint(input: {
   accountId: number;
+  expectedIdentityRevision?: number;
   statusCode: number;
   errorText?: string | null;
 }): Promise<OauthQuotaSnapshot | null> {
@@ -691,7 +620,7 @@ export async function recordOauthQuotaResetHint(input: {
   if (!resetHint) return null;
 
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
-  if (!account) return null;
+  if (!account || (input.expectedIdentityRevision !== undefined && account.identityRevision !== input.expectedIdentityRevision)) return null;
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
@@ -711,5 +640,5 @@ export async function recordOauthQuotaResetHint(input: {
     ...baseSnapshot,
     lastSyncAt: new Date().toISOString(),
     lastLimitResetAt: resetHint.resetAt,
-  });
+  }, account.identityRevision);
 }

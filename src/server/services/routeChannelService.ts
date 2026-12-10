@@ -2,10 +2,13 @@ import { eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { clearRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
+import { isUsableAccountToken, withTokenOwnerTransaction } from './accountTokenService.js';
+import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 
 export type RouteChannelPriorityUpdate = {
   id: number;
   priority: number;
+  sortOrder?: number;
 };
 
 export type RouteChannelInsertCandidate = {
@@ -13,6 +16,7 @@ export type RouteChannelInsertCandidate = {
   accountId: number;
   sourceModel: string;
   priority?: number;
+  sortOrder?: number;
   weight?: number;
   enabled?: boolean;
   manualOverride?: boolean;
@@ -26,6 +30,26 @@ export class RouteChannelNotFoundError extends Error {
     this.name = 'RouteChannelNotFoundError';
     this.channelId = channelId;
   }
+}
+
+export class RouteChannelTokenIdentityError extends Error {
+  constructor() { super('令牌不存在、已停用或不属于通道账号当前身份'); this.name = 'RouteChannelTokenIdentityError'; }
+}
+
+export async function updateRouteChannelConfiguration(
+  channel: typeof schema.routeChannels.$inferSelect,
+  updates: Partial<Pick<typeof schema.routeChannels.$inferInsert, 'tokenId' | 'sourceModel' | 'priority' | 'sortOrder' | 'weight' | 'enabled' | 'manualOverride'>>,
+) {
+  await withTokenOwnerTransaction(channel.accountId, undefined, async (database, account) => {
+    const current = await database.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get();
+    if (!current) throw new RouteChannelNotFoundError(channel.id);
+    const tokenId = updates.tokenId === undefined ? current.tokenId : updates.tokenId;
+    if ((updates.enabled ?? current.enabled) && tokenId !== null) {
+      const token = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
+      if (!token || !isUsableAccountToken(token) || !isAccountTokenCurrentIdentity(token, account)) throw new RouteChannelTokenIdentityError();
+    }
+    await database.update(schema.routeChannels).set(updates).where(eq(schema.routeChannels.id, channel.id)).run();
+  });
 }
 
 // 事务负责数据库原子性，串行尾巴负责同一进程内的“读最大优先级 + 写入”不可分割。
@@ -81,18 +105,15 @@ async function insertCandidatesInTransaction(
   tx: typeof db,
   routeId: number,
   candidates: RouteChannelInsertCandidate[],
-  options: { ignoreManualOverridesForPriority?: boolean } = {},
 ): Promise<{ created: number; skipped: number; errors: string[] }> {
   const existingChannels = await tx.select().from(schema.routeChannels)
     .where(eq(schema.routeChannels.routeId, routeId))
     .all();
   const existingPairs = new Set(existingChannels.map(channelPairKey));
-  let nextPriority = existingChannels
-    .filter((channel) => !options.ignoreManualOverridesForPriority || channel.manualOverride !== true)
-    .reduce(
+  let nextPriority = existingChannels.reduce(
     (max, channel) => Math.max(max, normalizePriority(channel.priority)),
     -1,
-    ) + 1;
+  ) + 1;
   let created = 0;
   let skipped = 0;
   const errors: string[] = [];
@@ -122,6 +143,7 @@ async function insertCandidatesInTransaction(
         tokenId: candidate.tokenId,
         sourceModel: sourceModel || null,
         priority,
+        sortOrder: candidate.sortOrder,
         weight: candidate.weight ?? 10,
         enabled: candidate.enabled ?? true,
         manualOverride: candidate.manualOverride ?? false,
@@ -152,37 +174,13 @@ export async function insertRouteChannelsWithAllocatedPriorities(input: {
   return result;
 }
 
-export async function replaceAutomaticRouteChannels(input: {
-  routeId: number;
-  candidates: RouteChannelInsertCandidate[];
-}): Promise<{ removedChannels: number; createdChannels: number }> {
-  const result = await withRouteChannelMutation<{ removedChannels: number; createdChannels: number }>(() => db.transaction(async (tx) => {
-    const removableChannels = await tx.select().from(schema.routeChannels)
-      .where(eq(schema.routeChannels.routeId, input.routeId))
-      .all();
-    const automaticChannels = removableChannels.filter((channel) => channel.manualOverride === false);
-    for (const channel of automaticChannels) {
-      await tx.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).run();
-    }
-    const inserted = await insertCandidatesInTransaction(tx as typeof db, input.routeId, input.candidates, {
-      // 重建自动通道时，手工通道的优先级不应挤占自动通道的 P0/P1 层。
-      ignoreManualOverridesForPriority: true,
-    });
-    return {
-      removedChannels: automaticChannels.length,
-      createdChannels: inserted.created,
-    };
-  }) as Promise<{ removedChannels: number; createdChannels: number }>);
-  await finishRouteChannelMutation([input.routeId]);
-  return result;
-}
-
 export async function createRouteChannel(input: {
   routeId: number;
   accountId: number;
   tokenId: number | null;
   sourceModel: string | null;
   priority?: number;
+  sortOrder?: number;
   weight?: number;
   enabled?: boolean;
 }): Promise<typeof schema.routeChannels.$inferSelect> {
@@ -192,6 +190,7 @@ export async function createRouteChannel(input: {
       tokenId: input.tokenId,
       sourceModel: input.sourceModel || '',
       priority: input.priority,
+      sortOrder: input.sortOrder,
       weight: input.weight,
       enabled: input.enabled,
       manualOverride: true,
@@ -230,6 +229,7 @@ export async function updateRouteChannelPriorities(
     for (const update of updates) {
       await tx.update(schema.routeChannels).set({
         priority: update.priority,
+        ...(update.sortOrder !== undefined ? { sortOrder: update.sortOrder } : {}),
         manualOverride: true,
       }).where(eq(schema.routeChannels.id, update.id)).run();
     }
@@ -239,8 +239,4 @@ export async function updateRouteChannelPriorities(
   }) as Promise<typeof schema.routeChannels.$inferSelect[]>);
   await finishRouteChannelMutation(Array.from(new Set(result.map((channel) => channel.routeId))));
   return result;
-}
-
-export function resetRouteChannelMutationStateForTests(): void {
-  routeChannelMutationTail = Promise.resolve();
 }

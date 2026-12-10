@@ -31,16 +31,12 @@ type ChannelContext = {
   };
 };
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function normalizePlatformName(platform?: string): string {
+  return platform?.trim().toLowerCase() ?? '';
 }
 
-function normalizePlatformName(platform: unknown): string {
-  return asTrimmedString(platform).toLowerCase();
-}
-
-function normalizeEndpointTypes(value: unknown): UpstreamEndpoint[] {
-  const raw = asTrimmedString(value).toLowerCase();
+function normalizeEndpointTypes(value: string): UpstreamEndpoint[] {
+  const raw = value.trim().toLowerCase();
   if (!raw) return [];
 
   const normalized = new Set<UpstreamEndpoint>();
@@ -88,7 +84,7 @@ function preferredEndpointOrder(
   hints?: EndpointDerivationHints,
 ): UpstreamEndpoint[] {
   const platform = normalizePlatformName(sitePlatform);
-  const oauthProvider = asTrimmedString(hints?.oauthProvider).toLowerCase();
+  const oauthProvider = hints?.oauthProvider?.trim().toLowerCase();
 
   if (hints?.requestKind === 'responses-compact') {
     return ['responses'];
@@ -248,75 +244,72 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'gemini-cli'
   );
 
-  try {
-    const catalog = await fetchModelPricingCatalog({
-      site: {
-        id: context.site.id,
-        url: context.site.url,
-        platform: context.site.platform,
-      },
-      account: {
-        id: context.account.id,
-        accessToken: context.account.accessToken ?? null,
-        apiToken: context.account.apiToken ?? null,
-      },
-      modelName,
-      totalTokens: 0,
-    });
+  const catalog = await fetchModelPricingCatalog({
+    site: {
+      id: context.site.id,
+      url: context.site.url,
+      platform: context.site.platform,
+    },
+    account: {
+      id: context.account.id,
+      accessToken: context.account.accessToken ?? null,
+      apiToken: context.account.apiToken ?? null,
+    },
+    modelName,
+    totalTokens: 0,
+  }).catch((error) => {
+    console.warn('[upstream-endpoint] 查询定价目录失败', error);
+    return null;
+  });
 
-    if (!catalog || !Array.isArray(catalog.models) || catalog.models.length === 0) {
-      return finalizeCandidates(prioritizedPreferredEndpoints);
-    }
-
-    const matched = catalog.models.find((item) =>
-      asTrimmedString(item?.modelName).toLowerCase() === modelName.toLowerCase(),
-    );
-    if (!matched) return finalizeCandidates(prioritizedPreferredEndpoints);
-
-    const shouldIgnoreCatalogOrderingForClaudeMessages = (
-      preferMessagesForClaudeModel
-      && (downstreamFormat !== 'responses' || sitePlatform !== 'openai')
-    );
-    if (shouldIgnoreCatalogOrderingForClaudeMessages) {
-      return finalizeCandidates(prioritizedPreferredEndpoints);
-    }
-
-    const supportedRaw = Array.isArray(matched.supportedEndpointTypes) ? matched.supportedEndpointTypes : [];
-    const normalizedSupportedRaw = supportedRaw
-      .map((item) => asTrimmedString(item).toLowerCase())
-      .filter((item) => item.length > 0);
-    const hasConcreteEndpointHint = normalizedSupportedRaw.some((raw) => (
-      raw.includes('/v1/messages')
-      || raw.includes('/v1/chat/completions')
-      || raw.includes('/v1/responses')
-      || raw === 'messages'
-      || raw === 'chat'
-      || raw === 'chat_completions'
-      || raw === 'completions'
-      || raw === 'responses'
-    ));
-    if (forceMessagesFirstForClaudeModel && !hasConcreteEndpointHint) {
-      return finalizeCandidates(prioritizedPreferredEndpoints);
-    }
-
-    const supported = new Set<UpstreamEndpoint>();
-    for (const endpoint of supportedRaw) {
-      const normalizedList = normalizeEndpointTypes(endpoint);
-      for (const normalized of normalizedList) {
-        supported.add(normalized);
-      }
-    }
-
-    if (supported.size === 0) return finalizeCandidates(prioritizedPreferredEndpoints);
-
-    const firstSupported = prioritizedPreferredEndpoints.find((endpoint) => supported.has(endpoint));
-    if (!firstSupported) return finalizeCandidates(prioritizedPreferredEndpoints);
-
-    return finalizeCandidates([
-      firstSupported,
-      ...prioritizedPreferredEndpoints.filter((endpoint) => endpoint !== firstSupported),
-    ]);
-  } catch {
+  if (!catalog) {
     return finalizeCandidates(prioritizedPreferredEndpoints);
   }
+
+  const matched = catalog.models.find((item) =>
+    item.modelName.toLowerCase() === modelName.toLowerCase(),
+  );
+  if (!matched) return finalizeCandidates(prioritizedPreferredEndpoints);
+
+  const shouldIgnoreCatalogOrderingForClaudeMessages = (
+    preferMessagesForClaudeModel
+    && (downstreamFormat !== 'responses' || sitePlatform !== 'openai')
+  );
+  if (shouldIgnoreCatalogOrderingForClaudeMessages) {
+    return finalizeCandidates(prioritizedPreferredEndpoints);
+  }
+
+  const supportedRaw = matched.supportedEndpointTypes;
+  const normalizedSupportedRaw = supportedRaw.map((item) => item.toLowerCase());
+  const hasConcreteEndpointHint = normalizedSupportedRaw.some((raw) => (
+    raw.includes('/v1/messages')
+    || raw.includes('/v1/chat/completions')
+    || raw.includes('/v1/responses')
+    || raw === 'messages'
+    || raw === 'chat'
+    || raw === 'chat_completions'
+    || raw === 'completions'
+    || raw === 'responses'
+  ));
+  if (forceMessagesFirstForClaudeModel && !hasConcreteEndpointHint) {
+    return finalizeCandidates(prioritizedPreferredEndpoints);
+  }
+
+  const supported = new Set<UpstreamEndpoint>();
+  for (const endpoint of supportedRaw) {
+    const normalizedList = normalizeEndpointTypes(endpoint);
+    for (const normalized of normalizedList) {
+      supported.add(normalized);
+    }
+  }
+
+  if (supported.size === 0) return finalizeCandidates(prioritizedPreferredEndpoints);
+
+  const firstSupported = prioritizedPreferredEndpoints.find((endpoint) => supported.has(endpoint));
+  if (!firstSupported) return finalizeCandidates(prioritizedPreferredEndpoints);
+
+  return finalizeCandidates([
+    firstSupported,
+    ...prioritizedPreferredEndpoints.filter((endpoint) => endpoint !== firstSupported),
+  ]);
 }

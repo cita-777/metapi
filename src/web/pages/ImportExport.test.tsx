@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import ModernSelect from '../components/ModernSelect.js';
 import ImportExport from './ImportExport.js';
@@ -29,20 +30,6 @@ vi.mock('../components/Toast.js', () => ({
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
   useToast: () => toastMock,
 }));
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
 
 const allApiHubV2Payload = JSON.stringify({
   version: '2.0',
@@ -258,6 +245,7 @@ describe('ImportExport', () => {
       appliedSettings: [],
     });
     apiMock.importBackup.mockResolvedValue({
+      success: true,
       allImported: true,
       sections: {
         accounts: true,
@@ -381,6 +369,60 @@ describe('ImportExport', () => {
       );
     } finally {
       root?.unmount();
+    }
+  });
+
+  it.each(['local', 'webdav'])('shows pending runtime settings from a committed %s import', async (source) => {
+    const receipt = {
+      success: false,
+      allImported: true,
+      outcome: 'partial',
+      sections: { accounts: false, preferences: true },
+      application: { state: 'pending', pendingFields: ['checkinCron'] },
+      message: '配置已导入，部分运行设置待生效；请重试应用或重启服务',
+    };
+    const importBackup = source === 'local' ? apiMock.importBackup : apiMock.importBackupFromWebdav;
+    importBackup.mockResolvedValueOnce(receipt);
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = create(<MemoryRouter><ImportExport /></MemoryRouter>); });
+      if (source === 'local') {
+        await act(async () => root.root.findByType('textarea').props.onChange({ target: { value: nativeMetapiPayload } }));
+      }
+      const label = source === 'local' ? '导入' : '从 WebDAV 拉取';
+      const button = root.root.findAllByType('button').find((node) => collectText(node) === label)!;
+      await act(async () => { await button.props.onClick(); });
+      expect(importBackup).toHaveBeenCalledOnce();
+      expect(toastMock.error).toHaveBeenCalledWith(receipt.message);
+      expect(toastMock.success).not.toHaveBeenCalled();
+      if (source === 'local') expect(root.root.findByType('textarea').props.value).toBe('');
+    } finally {
+      await act(async () => root?.unmount());
+    }
+  });
+
+  it('only enables local import for the current file or pasted text', async () => {
+    let finishRead!: (value: string) => void;
+    vi.stubGlobal('FileReader', class {
+      onload?: (event: { target: { result: string } }) => void;
+      readAsText() { finishRead = (value) => this.onload?.({ target: { result: value } }); }
+    });
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = create(<MemoryRouter><ImportExport /></MemoryRouter>); });
+      const textarea = root.root.findByType('textarea');
+      const save = () => root.root.findAllByType('button').find((node) => collectText(node) === '导入')!;
+      await act(async () => textarea.props.onChange({ target: { value: allApiHubV2Payload } }));
+      expect(save().props.disabled).toBe(false);
+      const file = root.root.find((node) => node.type === 'input' && node.props.type === 'file');
+      await act(async () => file.props.onChange({ target: { files: [{ name: 'new.json', type: 'application/json' }] } }));
+      expect(save().props.disabled).toBe(true);
+      await act(async () => textarea.props.onChange({ target: { value: nativeMetapiPayload } }));
+      await act(async () => finishRead(allApiHubV2Payload));
+      await act(async () => { await save().props.onClick(); });
+      expect(apiMock.importBackup).toHaveBeenCalledWith(JSON.parse(nativeMetapiPayload));
+    } finally {
+      await act(async () => root?.unmount());
     }
   });
 

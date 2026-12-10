@@ -18,6 +18,7 @@ import {
   getTesterForcedChannelId,
 } from '../channelSelection.js';
 import { executeEndpointFlow } from '../orchestration/endpointFlow.js';
+import { runProxyBestEffort } from '../proxyAccounting.js';
 import { readRuntimeResponseText } from '../executors/types.js';
 import { SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
@@ -46,7 +47,7 @@ export async function handleRerankSurfaceRequest(
     clientIp: request.ip,
   });
   const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
-  const firstByteTimeoutMs = Math.max(0, Math.trunc((config.proxyFirstByteTimeoutSec || 0) * 1000));
+  const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
   const maxRetries = getProxyMaxChannelRetries();
   const failureToolkit = createSurfaceFailureToolkit({
     warningScope: 'rerank',
@@ -103,6 +104,7 @@ export async function handleRerankSurfaceRequest(
         const failure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
           status: result.status || 502,
           rawErrText: result.rawErrText || result.errText || 'unknown error',
+          attemptTimedOut: result.attemptTimedOut,
         }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
         failure.siteApiEndpointUpstreamFailure = true;
         throw failure;
@@ -129,7 +131,10 @@ export async function handleRerankSurfaceRequest(
         upstreamHeaders: endpointResult.upstream.headers,
         logSuccess: failureToolkit.log,
         recordDownstreamCost: (estimatedCost) => {
-          if (downstreamApiKeyId !== null) void recordManagedKeyCostUsage(downstreamApiKeyId, estimatedCost);
+          if (downstreamApiKeyId !== null) {
+            void runProxyBestEffort('rerank', 'record downstream cost usage', () =>
+              recordManagedKeyCostUsage(downstreamApiKeyId, estimatedCost));
+          }
         },
         bestEffortMetrics: {
           errorLabel: '[proxy/rerank] failed to record success metrics',
@@ -164,6 +169,7 @@ export async function handleRerankSurfaceRequest(
         status: failure.status,
         errText: failure.message,
         rawErrText: (error as { rawErrText?: string | null })?.rawErrText || failure.message,
+        attemptTimedOut: failure.attemptTimedOut,
         latencyMs: Date.now() - startTime,
         retryCount,
       });

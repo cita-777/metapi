@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance } from 'react-test-renderer';
+import { act, create } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import Settings from './Settings.js';
@@ -28,13 +29,6 @@ vi.mock('../components/BrandIcon.js', () => ({
   normalizeBrandIconKey: (icon: string) => icon,
 }));
 
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
 function createStorage(initial: Record<string, string> = {}) {
   const store = new Map(Object.entries(initial));
   return {
@@ -47,13 +41,6 @@ function createStorage(initial: Record<string, string> = {}) {
     },
     dump: () => Object.fromEntries(store.entries()),
   };
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
 }
 
 describe('Settings factory reset', () => {

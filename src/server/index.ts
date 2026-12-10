@@ -1,3 +1,4 @@
+import { errorMessage } from './shared/errors.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
@@ -6,6 +7,7 @@ import {
   config,
 } from './config.js';
 import { authMiddleware } from './middleware/auth.js';
+import { responseCompressionHook } from './middleware/responseCompression.js';
 import {
   createAdminAuthHook,
   isApiPath,
@@ -150,7 +152,7 @@ try {
   const initialRows = await db.select().from(schema.settings).all();
   const initialMap = toSettingsMap(initialRows);
   const savedDbConfig = extractSavedRuntimeDatabaseConfig(initialMap);
-  const activeDbUrl = (config.dbUrl || '').trim();
+  const activeDbUrl = config.dbUrl.trim();
   const originalRuntimeConfig = {
     dialect: runtimeDbDialect,
     dbUrl: activeDbUrl,
@@ -161,7 +163,7 @@ try {
       await switchRuntimeDatabase(savedDbConfig.dialect, savedDbConfig.dbUrl, savedDbConfig.ssl);
       console.log(`Loaded runtime DB config from settings: ${savedDbConfig.dialect}`);
     } catch (error) {
-      const currentDbUrl = (config.dbUrl || '').trim();
+      const currentDbUrl = config.dbUrl.trim();
       const switchedAway = runtimeDbDialect !== originalRuntimeConfig.dialect
         || currentDbUrl !== originalRuntimeConfig.dbUrl
         || config.dbSsl !== originalRuntimeConfig.ssl;
@@ -172,7 +174,7 @@ try {
           originalRuntimeConfig.ssl,
         );
       }
-      console.warn(`Failed to switch runtime DB from settings: ${(error as Error)?.message || 'unknown error'}`);
+      console.warn(`Failed to switch runtime DB from settings: ${errorMessage(error, 'unknown error')}`);
     }
   }
 
@@ -200,12 +202,14 @@ try {
 
   console.log('Loaded runtime settings overrides');
 } catch (error) {
-  console.warn(`Failed to load runtime settings overrides: ${(error as Error)?.message || 'unknown error'}`);
+  console.warn(`Failed to load runtime settings overrides: ${errorMessage(error, 'unknown error')}`);
 }
 
 await ensureOauthProviderSitesExist();
 
 const app = Fastify(buildFastifyOptions(config));
+
+app.addHook('onSend', responseCompressionHook);
 
 await app.register(cors);
 
@@ -277,7 +281,7 @@ startAdminSnapshotWarmScheduler();
 try {
   await startOAuthLoopbackCallbackServers();
 } catch (error) {
-  console.warn(`Failed to start OAuth callback listeners: ${(error as Error)?.message || 'unknown error'}`);
+  console.warn(`Failed to start OAuth callback listeners: ${errorMessage(error, 'unknown error')}`);
 }
 setLegacyProxyLogRetentionFallbackEnabled(!config.logCleanupConfigured);
 startProxyFileRetentionService();

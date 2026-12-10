@@ -1,0 +1,179 @@
+import type { ProxySourceSnapshot } from '../services/proxySourceSnapshot.js';
+import { getCurrentRequestLifecycle } from './logicalRequestLifecycle.js';
+import { formatUtcSqlDateTime } from '../services/localTimeService.js';
+import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
+import { insertProxyLog } from '../services/proxyLogStore.js';
+import { estimateProxyCost } from '../services/modelPricingService.js';
+import { resolveProxyLogBilling } from '../services/proxyBilling.js';
+import { resolveProxyUsageWithSelfLogFallback } from '../services/proxyUsageFallbackService.js';
+import type { parseProxyUsage } from '../services/proxyUsageParser.js';
+import type { DownstreamClientContext } from './downstreamClientContext.js';
+
+export type SurfaceProxyLog = {
+  warningScope: string;
+  selected: {
+    sourceSnapshot?: ProxySourceSnapshot;
+    channel: { routeId: number | null; id: number | null };
+    account: { id: number | null };
+  };
+  modelRequested: string;
+  modelActual: string | null;
+  status: string;
+  httpStatus: number;
+  isStream?: boolean | null;
+  firstByteLatencyMs?: number | null;
+  attemptTimedOut?: boolean;
+  latencyMs: number;
+  errorMessage: string | null;
+  retryCount: number;
+  downstreamPath: string;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  estimatedCost?: number;
+  billingDetails?: unknown;
+  upstreamPath?: string | null;
+  usageSource?: 'upstream' | 'self-log' | 'unknown' | null;
+  clientContext?: DownstreamClientContext | null;
+  downstreamApiKeyId?: number | null;
+};
+
+export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void> {
+  try {
+    const lifecycle = getCurrentRequestLifecycle();
+    if (lifecycle?.admitted === false) return;
+    const termination = lifecycle?.cause;
+    const stopped = termination === 'client_abort' || termination === 'timeout';
+    const sourceSnapshot = input.selected.sourceSnapshot;
+    const createdAt = formatUtcSqlDateTime(new Date());
+    const normalizedErrorMessage = composeProxyLogMessage({
+      clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'
+        ? input.clientContext.clientKind
+        : null,
+      sessionId: input.clientContext?.sessionId || null,
+      traceHint: input.clientContext?.traceHint || null,
+      downstreamPath: input.downstreamPath,
+      upstreamPath: input.upstreamPath || null,
+      usageSource: input.usageSource || null,
+      errorMessage: input.errorMessage,
+    });
+    await insertProxyLog({
+      sourceSnapshot: sourceSnapshot ?? null,
+      accessTypeSnapshot: sourceSnapshot ? (sourceSnapshot.credentialType === 'oauth' ? 'oauth' : 'account') : null,
+      terminationReason: stopped ? termination : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error',
+      routeId: input.selected.channel.routeId,
+      channelId: input.selected.channel.id,
+      accountId: input.selected.account.id,
+      ...(input.downstreamApiKeyId !== undefined ? { downstreamApiKeyId: input.downstreamApiKeyId } : {}),
+      modelRequested: input.modelRequested,
+      modelActual: input.modelActual,
+      status: stopped && input.status === 'success' ? 'failed' : input.status,
+      httpStatus: input.httpStatus,
+      isStream: input.isStream ?? null,
+      firstByteLatencyMs: input.firstByteLatencyMs ?? null,
+      latencyMs: input.latencyMs,
+      promptTokens: input.promptTokens ?? null,
+      completionTokens: input.completionTokens ?? null,
+      totalTokens: input.totalTokens ?? null,
+      estimatedCost: input.usageSource === 'unknown' ? null : input.estimatedCost ?? null,
+      ...(input.billingDetails !== undefined ? { billingDetails: input.billingDetails } : {}),
+      clientFamily: input.clientContext?.clientKind || null,
+      clientAppId: input.clientContext?.clientAppId || null,
+      clientAppName: input.clientContext?.clientAppName || null,
+      clientConfidence: input.clientContext?.clientConfidence || null,
+      errorMessage: normalizedErrorMessage,
+      retryCount: input.retryCount,
+      createdAt,
+    });
+  } catch (error) {
+    console.warn(`[proxy/${input.warningScope}] failed to write proxy log`, error);
+  }
+}
+
+type ParsedUsage = ReturnType<typeof parseProxyUsage>;
+type TokenCounts = Pick<ParsedUsage, 'promptTokens' | 'completionTokens' | 'totalTokens'>;
+export const ZERO_PROXY_TOKENS: Readonly<TokenCounts> = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+export async function runProxyBestEffort<T>(scope: string, label: string, operation: () => T | Promise<T>) {
+  try {
+    return await operation();
+  } catch (error) {
+    console.warn(`[proxy/${scope}] failed to ${label}`, error);
+  }
+}
+
+type PricingInput = Parameters<typeof resolveProxyLogBilling>[0];
+type FallbackInput = Parameters<typeof resolveProxyUsageWithSelfLogFallback>[0];
+
+type BillingChannel = {
+  site: PricingInput['site'] & FallbackInput['site'];
+  account: PricingInput['account'] & FallbackInput['account'];
+  tokenValue: string;
+  tokenName?: string | null;
+};
+
+type UsageInput = {
+  selected: BillingChannel;
+  modelName: string;
+  parsedUsage: ParsedUsage;
+  requestStartedAtMs: number;
+  latencyMs: number;
+};
+
+export function resolveSurfaceUsage(
+  input: UsageInput,
+  upstreamUsagePresent?: boolean,
+): ReturnType<typeof resolveProxyUsageWithSelfLogFallback> {
+  const { selected, modelName, parsedUsage, requestStartedAtMs, latencyMs } = input;
+  return resolveProxyUsageWithSelfLogFallback({
+    site: selected.site,
+    account: selected.account,
+    tokenValue: selected.tokenValue,
+    tokenName: selected.tokenName,
+    modelName,
+    requestStartedAtMs,
+    requestEndedAtMs: requestStartedAtMs + latencyMs,
+    localLatencyMs: latencyMs,
+    ...(upstreamUsagePresent === undefined ? {} : { upstreamUsagePresent }),
+    usage: {
+      promptTokens: parsedUsage.promptTokens,
+      completionTokens: parsedUsage.completionTokens,
+      totalTokens: parsedUsage.totalTokens,
+    },
+  });
+}
+
+export type AttemptBillingInput =
+  | (UsageInput & { surface: 'completions' | 'embeddings' })
+  | (Pick<UsageInput, 'selected' | 'modelName'> & { surface: 'images' | 'search' | 'videos' });
+
+export async function resolveAttemptBilling(input: AttemptBillingInput) {
+  const { selected, modelName, surface } = input;
+  if (surface === 'completions' || surface === 'embeddings') {
+    const usage = await resolveSurfaceUsage(input);
+    const { estimatedCost, billingDetails } = await resolveProxyLogBilling({
+      site: selected.site,
+      account: selected.account,
+      modelName,
+      parsedUsage: input.parsedUsage,
+      resolvedUsage: usage,
+    });
+    return {
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      totalTokens: usage.totalTokens,
+      usageSource: usage.usageSource,
+      estimatedCost,
+      billingDetails: billingDetails ?? null,
+    };
+  }
+  if (surface === 'search') return { ...ZERO_PROXY_TOKENS, estimatedCost: 0 };
+
+  const estimate = () => estimateProxyCost({
+    site: selected.site, account: selected.account, modelName, ...ZERO_PROXY_TOKENS,
+  });
+  const estimatedCost = surface === 'images'
+    ? await runProxyBestEffort(surface, 'estimate proxy cost', estimate) ?? 0
+    : await estimate();
+  return { ...ZERO_PROXY_TOKENS, estimatedCost };
+}

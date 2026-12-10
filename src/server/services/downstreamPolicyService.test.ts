@@ -107,4 +107,24 @@ describe('downstreamPolicyService', () => {
     recordDownstreamCostUsage(request, 2);
     expect(mocks.recordManagedKeyCostUsage).toHaveBeenCalledTimes(1);
   });
+
+  it('下游费用写入失败时记录告警，不留下未处理的 Promise 拒绝', async () => {
+    mocks.getProxyAuthContext.mockReturnValue({
+      token: 'managed-token',
+      source: 'managed',
+      keyId: 11,
+      keyName: 'managed',
+      policy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
+    });
+    const failure = new Error('database unavailable');
+    mocks.recordManagedKeyCostUsage.mockRejectedValueOnce(failure);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    recordDownstreamCostUsage(request, 1.25);
+
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith('[proxy] failed to record downstream cost usage', failure);
+    });
+    warn.mockRestore();
+  });
 });

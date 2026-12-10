@@ -1,25 +1,16 @@
+import { googleInternalPath } from './googleInternalPath.js';
 import type { PreparedProviderRequest, PrepareProviderRequestInput, ProviderAction, ProviderProfile } from './types.js';
 import { buildGeminiCliRuntimeHeaders } from './headerUtils.js';
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 function resolveAction(action: ProviderAction | undefined, stream: boolean): ProviderAction {
   if (action) return action;
   return stream ? 'streamGenerateContent' : 'generateContent';
 }
 
-function resolvePath(action: ProviderAction): string {
-  if (action === 'countTokens') return '/v1internal:countTokens';
-  if (action === 'streamGenerateContent') return '/v1internal:streamGenerateContent?alt=sse';
-  return '/v1internal:generateContent';
-}
-
 export const geminiCliProviderProfile: ProviderProfile = {
   id: 'gemini-cli',
   prepareRequest(input: PrepareProviderRequestInput): PreparedProviderRequest {
-    const projectId = asTrimmedString(input.oauthProjectId);
+    const projectId = input.oauthProjectId?.trim();
     if (!projectId) {
       throw new Error('gemini-cli oauth project id missing');
     }
@@ -31,7 +22,7 @@ export const geminiCliProviderProfile: ProviderProfile = {
       stream: action === 'streamGenerateContent',
     });
     return {
-      path: resolvePath(action),
+      path: googleInternalPath(action),
       headers,
       body: {
         project: projectId,

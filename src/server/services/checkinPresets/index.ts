@@ -1,4 +1,4 @@
-import { checkinPresets, findCheckinPreset, type CheckinPresetSummary, type CheckinReply, type CheckinStatusMatch } from './catalogue.js';
+import { checkinPresets, findCheckinPreset, type CheckinPresetSummary } from './catalogue.js';
 
 export type { CheckinPresetSummary, CheckinReply, CheckinRunResult, CheckinStatusMatch } from './catalogue.js';
 export { runPresetCheckin, type RunPresetCheckinInput, type PresetExecution } from './engine.js';
@@ -30,11 +30,6 @@ export function validateCheckinPresetEdit(
   }
   if (!isCheckinPresetSetting(submitted)) return 'invalid';
   return isCheckinPresetSetting(submitted, platform) ? null : 'incompatible';
-}
-
-/** Interpret one status reply only if it matches the selected preset. */
-export function matchCheckinStatus(presetId: string, reply: CheckinReply): CheckinStatusMatch | null {
-  return findCheckinPreset(presetId)?.matchStatus(reply) ?? null;
 }
 
 export { detectCheckinPreset, parseCheckinDetection } from './detection.js';

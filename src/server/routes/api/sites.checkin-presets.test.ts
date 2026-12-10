@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
@@ -38,26 +36,11 @@ vi.mock('../../db/index.js', async (importOriginal) => {
 
 describe('site check-in preset routes', () => {
   let app: FastifyInstance;
-  let closeDbConnections: (() => Promise<void>) | undefined;
-  let dataDir: string;
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-site-checkin-presets-'));
-    vi.stubEnv('DATA_DIR', dataDir);
-    vi.stubEnv('DB_TYPE', 'sqlite');
-    vi.stubEnv('DB_URL', '');
-    await import('../../db/migrate.js');
-    ({ closeDbConnections } = await import('../../db/index.js'));
+    await migrateTestDb();
     const { sitesRoutes } = await import('./sites.js');
-    app = Fastify();
-    await app.register(sitesRoutes);
-  });
-
-  afterAll(async () => {
-    await app?.close();
-    await closeDbConnections?.();
-    if (dataDir) rmSync(dataDir, { recursive: true, force: true });
-    vi.unstubAllEnvs();
+    app = await createRouteApp(sitesRoutes);
   });
 
   /** Create a site using the public management route. */

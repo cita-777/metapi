@@ -41,7 +41,7 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
   readonly platformName: string = 'gemini';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
     return (
       normalized.includes('generativelanguage.googleapis.com')
       || normalized.includes('googleapis.com/v1beta/openai')

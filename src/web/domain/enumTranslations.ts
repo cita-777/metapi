@@ -1,0 +1,43 @@
+// 同一中文标签的英文取决于语境：单条记录的接入类型与统计范围分开声明。
+export const enumTranslationContexts = {
+  accessType: { '账号接入': 'Account', 'OAuth 接入': 'OAuth' },
+  accessScope: { '全部渠道': 'All', '账号接入': 'Accounts', 'OAuth 接入': 'OAuth' },
+} as const;
+export type EnumTranslationContext = keyof typeof enumTranslationContexts;
+
+export const enumTranslations: Record<string, string> = {
+  '自动识别': 'Auto-detect',
+  '上游错误': 'Upstream error',
+  '上游用量': 'Upstream usage',
+  '站点日志': 'Site logs',
+  '代理请求': 'Proxy requests',
+  '公告同步': 'Announcement sync',
+  '运行中': 'Running',
+  '正在重启': 'Restarting',
+  '运行正常': 'Healthy',
+  '不支持应用内更新': 'In-app updates unavailable',
+  '已验证': 'Verified',
+  '未验证': 'Unverified',
+  '不适用': 'Not applicable',
+  '最大输出 Token 数': 'Max tokens',
+  '系统提示词': 'System prompt',
+  '采样温度': 'Temperature',
+  '核采样概率': 'Top P',
+  '随机种子（可选）': 'Seed (optional)',
+  '频率惩罚（可选）': 'Frequency penalty (optional)',
+  '存在惩罚（可选）': 'Presence penalty (optional)',
+  '项目 ID': 'Project ID',
+  '刷新令牌（可选）': 'Refresh token (optional)',
+  '任务编号': 'Job ID',
+  '费用 / 用量来源': 'Cost / usage source',
+  '日志未保存请求正文；重试将打开同模型的新会话。客户端断开不能区分主动停止与网络断开。': 'Logs do not store the request body. Retrying opens a new conversation with the same model. Client disconnects cannot distinguish a manual stop from a network interruption.',
+  '加载中': 'Loading',
+  '此时段暂无数据': 'No data for this period',
+  '图表加载失败': 'This chart could not load',
+  '显示完整图表': 'Show the whole view',
+  '正在加载图表': 'Loading chart',
+  '由 Liquid Charts 绘制': 'Chart made with Liquid Charts',
+  '放大图表': 'Zoom in',
+  '缩小图表': 'Zoom out',
+  '当前层级': 'Level in view',
+};

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import ModelTester from './ModelTester.js';
+import ConversationComposer from './model-tester/ConversationComposer.js';
 import {
   DEBUG_TABS,
   DEFAULT_INPUTS,
@@ -15,16 +17,14 @@ const { apiMock } = vi.hoisted(() => ({
     getModelsMarketplace: vi.fn(),
     getRoutes: vi.fn(),
     getRouteDecision: vi.fn(),
+    startProxyTestJob: vi.fn(),
+    getProxyTestJob: vi.fn(),
+    deleteProxyTestJob: vi.fn(),
   },
 }));
 
 vi.mock('../api.js', () => ({
   api: apiMock,
-}));
-
-vi.mock('../authSession.js', () => ({
-  clearAuthSession: vi.fn(),
-  getAuthToken: vi.fn(() => null),
 }));
 
 vi.mock('./model-tester/ConversationComposer.js', () => ({
@@ -46,22 +46,6 @@ vi.mock('../components/useIsMobile.js', () => ({
 vi.mock('../i18n.js', () => ({
   tr: (value: string) => value,
 }));
-
-function collectText(node: any): string {
-  const children = node?.children || [];
-  return children.map((child: any) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('ModelTester fixed channel behavior', () => {
   const originalLocalStorage = globalThis.localStorage;
@@ -91,8 +75,12 @@ describe('ModelTester fixed channel behavior', () => {
       },
     });
 
+    apiMock.startProxyTestJob.mockResolvedValue({ jobId: 'fixed-channel-job' });
+    apiMock.getProxyTestJob.mockResolvedValue({ status: 'succeeded', result: { content: 'ok' } });
+    apiMock.deleteProxyTestJob.mockResolvedValue(undefined);
+
     const session = serializeModelTesterSession({
-      input: '',
+      input: 'ping',
       inputs: {
         ...DEFAULT_INPUTS,
         model: 'gpt-4o-mini',
@@ -134,7 +122,7 @@ describe('ModelTester fixed channel behavior', () => {
     vi.clearAllMocks();
   });
 
-  it('keeps the restored fixed channel selected through initial model hydration', async () => {
+  it('sends the restored fixed channel after initial model hydration', async () => {
     let root!: ReactTestRenderer;
 
     try {
@@ -142,11 +130,13 @@ describe('ModelTester fixed channel behavior', () => {
         root = create(<ModelTester />);
       });
       await vi.waitFor(async () => {
-        await flushMicrotasks();
+        await flushMicrotasks(3);
         expect(apiMock.getRouteDecision).toHaveBeenCalledTimes(1);
         expect(apiMock.getRouteDecision).toHaveBeenCalledWith('gpt-4o-mini');
         expect(collectText(root.root)).toContain('已固定到通道 #77，失败不会自动切换。');
       });
+      await act(async () => { await root.root.findByType(ConversationComposer).props.onSend(); });
+      expect(apiMock.startProxyTestJob).toHaveBeenCalledWith(expect.objectContaining({ forcedChannelId: 77 }));
     } finally {
       root?.unmount();
     }

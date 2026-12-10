@@ -1,42 +1,26 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type ServiceModule = typeof import('./downstreamApiKeyService.js');
-type ConfigModule = typeof import('../config.js');
 
 describe('downstreamApiKeyService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let service: ServiceModule;
-  let config: ConfigModule['config'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-downstream-key-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
-    const configModule = await import('../config.js');
+    ({ db, schema } = await migrateTestDb());
     const serviceModule = await import('./downstreamApiKeyService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
-    config = configModule.config;
     service = serviceModule;
   });
 
   beforeEach(async () => {
     await db.delete(schema.downstreamApiKeys).run();
     await db.delete(schema.tokenRoutes).run();
-    config.proxyToken = 'sk-global-proxy-token';
-  });
-
-  afterAll(() => {
-    delete process.env.DATA_DIR;
+    withConfig({ proxyToken: 'sk-global-proxy-token' });
   });
 
   it('authorizes global proxy token when no managed key matches', async () => {
@@ -111,9 +95,9 @@ describe('downstreamApiKeyService', () => {
     expect(result.policy.siteWeightMultipliers[1]).toBeCloseTo(2.5);
     expect(result.policy.siteWeightMultipliers[7]).toBeCloseTo(0.4);
 
-    expect(service.isModelAllowedByPolicy('claude-opus-4-6', result.policy)).toBe(true);
-    expect(service.isModelAllowedByPolicy('gpt-4o-mini', result.policy)).toBe(true);
-    expect(service.isModelAllowedByPolicy('gemini-2.0-flash', result.policy)).toBe(false);
+    expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-opus-4-6', result.policy)).toBe(true);
+    expect(await service.isModelAllowedByPolicyOrAllowedRoutes('gpt-4o-mini', result.policy)).toBe(true);
+    expect(await service.isModelAllowedByPolicyOrAllowedRoutes('gemini-2.0-flash', result.policy)).toBe(false);
   });
 
   it('keeps all explicitly selected supported models when list exceeds 200 items', () => {
@@ -135,7 +119,6 @@ describe('downstreamApiKeyService', () => {
       siteWeightMultipliers: {},
     };
 
-    expect(service.isModelAllowedByPolicy('claude-4-6-group', policy)).toBe(false);
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-4-6-group', policy)).toBe(true);
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-opus-4-6', policy)).toBe(false);
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('gpt-4o-mini', policy)).toBe(true);

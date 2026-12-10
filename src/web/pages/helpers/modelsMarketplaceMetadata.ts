@@ -14,11 +14,10 @@ function normalizeModelName(name: string): string {
 }
 
 function hasMarketplaceMetadata(model: MarketplaceModelMetadataShape): boolean {
-  if (typeof model.description === 'string' && model.description.trim().length > 0) return true;
-  if (Array.isArray(model.tags) && model.tags.length > 0) return true;
-  if (Array.isArray(model.supportedEndpointTypes) && model.supportedEndpointTypes.length > 0) return true;
-  if (Array.isArray(model.pricingSources) && model.pricingSources.length > 0) return true;
-  return false;
+  return !!model.description?.trim()
+    || model.tags.length > 0
+    || model.supportedEndpointTypes.length > 0
+    || model.pricingSources.length > 0;
 }
 
 export function shouldHydrateMarketplaceMetadata<T extends MarketplaceModelMetadataShape>(models: T[]): boolean {
@@ -38,9 +37,9 @@ export function mergeMarketplaceMetadata<T extends MarketplaceModelLike>(baseMod
     return {
       ...model,
       description: detail.description ?? null,
-      tags: Array.isArray(detail.tags) ? detail.tags : [],
-      supportedEndpointTypes: Array.isArray(detail.supportedEndpointTypes) ? detail.supportedEndpointTypes : [],
-      pricingSources: Array.isArray(detail.pricingSources) ? detail.pricingSources : [],
+      tags: detail.tags,
+      supportedEndpointTypes: detail.supportedEndpointTypes,
+      pricingSources: detail.pricingSources,
     };
   });
 }

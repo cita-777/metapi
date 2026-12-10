@@ -1,3 +1,6 @@
+import { isNonNegativeNumber } from '../../shared/numbers.js';
+import { isRecord } from '../../shared/values.js';
+import { isIsoTimestamp } from '../../shared/dateTime.js';
 import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { buildForkPresets } from './forkPresets.js';
 import { manualCheckinPresets } from './manualPresets.js';
@@ -46,11 +49,6 @@ export function isCheckinHttpSuccess(status: number): boolean {
   return Number.isInteger(status) && status >= 200 && status < 300;
 }
 
-/** Narrow a JSON value to a non-array object. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /** Unwrap a successful Sub2API response. */
 function successData(reply: CheckinReply): Record<string, unknown> | null {
   if (!isCheckinHttpSuccess(reply.status) || !isRecord(reply.body) || reply.body.code !== 0) {
@@ -59,14 +57,9 @@ function successData(reply: CheckinReply): Record<string, unknown> | null {
   return isRecord(reply.body.data) ? reply.body.data : null;
 }
 
-/** Validate a finite, nonnegative reward or price. */
-function isAmount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
 /** Validate an integral count in the Qingxiang status. */
 function isCount(value: unknown): boolean {
-  return isAmount(value) && Number.isSafeInteger(value);
+  return isNonNegativeNumber(value) && Number.isSafeInteger(value);
 }
 
 /** Apply explicit vetoes only after a preset has recognized its complete status. */
@@ -98,12 +91,12 @@ function matchQingxiangStatus(reply: CheckinReply): CheckinStatusMatch | null {
     || typeof data.enabled !== 'boolean'
     || typeof data.checked_in_today !== 'boolean'
     || !isCount(data.current_streak)
-    || !isAmount(data.today_reward)
-    || !isAmount(data.base_reward)
-    || !isAmount(data.streak_bonus_percent)
+    || !isNonNegativeNumber(data.today_reward)
+    || !isNonNegativeNumber(data.base_reward)
+    || !isNonNegativeNumber(data.streak_bonus_percent)
     || typeof data.makeup_enabled !== 'boolean'
     || !isCount(data.makeup_cards)
-    || !isAmount(data.makeup_balance_cost)
+    || !isNonNegativeNumber(data.makeup_balance_cost)
     || !isCount(data.makeup_max_days)) {
     return null;
   }
@@ -118,27 +111,20 @@ function interpretQingxiangClaim(reply: CheckinReply): CheckinRunResult {
   }
   if (!data
     || ('already_checked_in' in data && data.already_checked_in !== false)
-    || !isAmount(data.reward_amount)) {
+    || !isNonNegativeNumber(data.reward_amount)) {
     return { kind: 'failed', message: checkinMessages.claimMismatch };
   }
   return {
     kind: 'claimed',
     message: checkinMessages.claimed,
     reward: data.reward_amount,
-    ...(isAmount(data.balance_after) ? { serverBalance: data.balance_after } : {}),
+    ...(isNonNegativeNumber(data.balance_after) ? { serverBalance: data.balance_after } : {}),
   };
 }
 
 const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
-
-/** Recognize a timezone-qualified timestamp, not a date in the gateway's local zone. */
-function isTimestamp(value: unknown): value is string {
-  return typeof value === 'string'
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
-    && Number.isFinite(Date.parse(value));
-}
 
 /** Recognize the upstream Chatflows period; never derive a period from local time. */
 function matchChatflowsStatus(reply: CheckinReply): CheckinStatusMatch | null {
@@ -147,8 +133,8 @@ function matchChatflowsStatus(reply: CheckinReply): CheckinStatusMatch | null {
     || typeof data.period_key !== 'string' || !data.period_key.trim()
     || typeof data.can_checkin !== 'boolean'
     || typeof data.checked_in !== 'boolean'
-    || !isAmount(data.amount)
-    || !isTimestamp(data.next_reset_at)
+    || !isNonNegativeNumber(data.amount)
+    || !isIsoTimestamp(data.next_reset_at)
     || shanghaiClock.format(Date.parse(data.next_reset_at)) !== '12:00:00'
     || data.timezone !== 'Asia/Shanghai'
     || data.reset_hour !== 12) {
@@ -163,10 +149,10 @@ function matchProStatus(reply: CheckinReply): CheckinStatusMatch | null {
   if (!data
     || typeof data.enabled !== 'boolean'
     || typeof data.checked_in_today !== 'boolean'
-    || !isAmount(data.reward_min)
-    || !isAmount(data.reward_max)
+    || !isNonNegativeNumber(data.reward_min)
+    || !isNonNegativeNumber(data.reward_max)
     || data.reward_min > data.reward_max
-    || ('reward_amount' in data && !isAmount(data.reward_amount))) {
+    || ('reward_amount' in data && !isNonNegativeNumber(data.reward_amount))) {
     return null;
   }
   return matchStatusGates(data, data.enabled, data.checked_in_today);
@@ -179,7 +165,7 @@ function interpretChatflowsClaim(reply: CheckinReply): CheckinRunResult {
     return { kind: 'already_claimed', message: '本轮已签到' };
   }
   const amount = successData(reply)?.amount;
-  return isAmount(amount)
+  return isNonNegativeNumber(amount)
     ? { kind: 'claimed', message: checkinMessages.claimed, reward: amount }
     : { kind: 'failed', message: checkinMessages.claimMismatch };
 }
@@ -195,9 +181,9 @@ function interpretProClaim(reply: CheckinReply): CheckinRunResult {
     return { kind: 'already_claimed', message: checkinMessages.already_claimed };
   }
   const data = successData(reply);
-  if (!data || typeof data.message !== 'string' || !isAmount(data.reward_amount)
+  if (!data || typeof data.message !== 'string' || !isNonNegativeNumber(data.reward_amount)
     || typeof data.new_balance !== 'number' || !Number.isFinite(data.new_balance)
-    || !isTimestamp(data.checked_in_at)) {
+    || !isIsoTimestamp(data.checked_in_at)) {
     return { kind: 'failed', message: checkinMessages.claimMismatch };
   }
   return {
@@ -228,7 +214,7 @@ function interpretNativeClaim(reply: CheckinReply): CheckinRunResult {
     return { kind: 'failed', message: checkinMessages.claimMismatch };
   }
   const amount = typeof receipt.amount === 'string' && receipt.amount.trim() ? Number(receipt.amount) : receipt.amount;
-  return isAmount(amount)
+  return isNonNegativeNumber(amount)
     ? { kind: 'claimed', message: checkinMessages.claimed, reward: amount }
     : { kind: 'failed', message: checkinMessages.claimMismatch };
 }
@@ -271,7 +257,7 @@ export const checkinPresets: readonly CheckinPresetDefinition[] = [
     interpretClaim: interpretProClaim,
   },
   ...buildForkPresets({
-    successData, conflictBody, isRecord, isAmount, isCount, isTimestamp, matchStatusGates, messages: checkinMessages,
+    successData, conflictBody, isRecord, isAmount: isNonNegativeNumber, isCount, isTimestamp: isIsoTimestamp, matchStatusGates, messages: checkinMessages,
   }),
   {
     id: 'sub2api-native-daily',

@@ -1,4 +1,8 @@
-import { db, schema } from '../db/index.js';
+import { tryAutoRelogin } from './accountAutoRelogin.js';
+import { isSiteDisabled } from '../shared/siteStatus.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
@@ -7,12 +11,11 @@ import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
-import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
+import { isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
 import {
-  getAutoReloginConfig,
   getSub2ApiAuthFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
@@ -20,7 +23,6 @@ import {
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
 } from './accountExtraConfig.js';
-import { decryptAccountPassword } from './accountCredentialService.js';
 import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
@@ -60,10 +62,6 @@ function disabledCheckinOutcome(): CheckinOutcome {
   };
 }
 
-function isSiteDisabled(status?: string | null): boolean {
-  return (status || 'active') === 'disabled';
-}
-
 function isAlreadyCheckedInMessage(message?: string | null): boolean {
   if (!message) return false;
   const text = message.trim();
@@ -81,20 +79,6 @@ function isAlreadyCheckedInMessage(message?: string | null): boolean {
     text.includes('\u5df2\u7b7e\u5230') ||
     text.includes('\u91cd\u590d\u7b7e\u5230') ||
     text.includes('\u7b7e\u5230\u8fc7')
-  );
-}
-
-function isUnsupportedCheckinMessage(message?: string | null): boolean {
-  if (!message) return false;
-  const text = message.toLowerCase();
-  return (
-    text.includes('invalid url (post /api/user/checkin)') ||
-    (text.includes('http 404') && text.includes('/api/user/checkin')) ||
-    text.includes('checkin endpoint not found') ||
-    text.includes('check-in is not supported') ||
-    text.includes('checkin is not supported') ||
-    text.includes('does not support checkin') ||
-    text.includes('not support checkin')
   );
 }
 
@@ -177,73 +161,8 @@ function inferRewardFromBalanceDelta(previousBalance: unknown, latestBalance: un
   return Math.round(delta * 1_000_000) / 1_000_000;
 }
 
-/**
- * Result of a successful automatic re-login.
- *
- * The access token alone is not enough: the login may also have reported the
- * authoritative `platformUserId`. Callers need it for the retry that follows,
- * and they need the merged `extraConfig` so their own later
- * `mergeAccountExtraConfig(account.extraConfig, ...)` writes do not put the
- * pre-login copy back and undo what was just persisted.
- */
-type AutoReloginResult = {
-  accessToken: string;
-  platformUserId?: number;
-  extraConfig?: string;
-};
-
 type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
 type CheckinSiteRecord = typeof schema.sites.$inferSelect;
-
-async function tryAutoRelogin(
-  account: CheckinAccountRecord,
-  site: CheckinSiteRecord,
-  adapter: PlatformAdapter,
-): Promise<AutoReloginResult | null> {
-  const relogin = getAutoReloginConfig(account.extraConfig);
-  if (!relogin) return null;
-
-  const password = decryptAccountPassword(relogin.passwordCipher);
-  if (!password) return null;
-
-  const result = await withAccountProxyOverride(
-    resolveProxyUrlFromExtraConfig(account.extraConfig),
-    () => adapter.login(site.url, relogin.username, password),
-  );
-  if (!result.success || !result.accessToken) return null;
-
-  // Re-read after the network request: account settings may have changed while
-  // login was in flight, and merging into the original snapshot would overwrite
-  // those newer fields when the whole extraConfig value is persisted.
-  const latestAccount = result.platformUserId
-    ? await db.select({ extraConfig: schema.accounts.extraConfig })
-      .from(schema.accounts)
-      .where(eq(schema.accounts.id, account.id))
-      .get()
-    : undefined;
-  const reloginExtraConfig = result.platformUserId
-    ? mergeAccountExtraConfig(
-      latestAccount ? latestAccount.extraConfig : account.extraConfig,
-      { platformUserId: result.platformUserId },
-    )
-    : undefined;
-
-  await db.update(schema.accounts)
-    .set({
-      accessToken: result.accessToken,
-      ...(reloginExtraConfig ? { extraConfig: reloginExtraConfig } : {}),
-      updatedAt: new Date().toISOString(),
-      status: account.status === 'expired' ? 'active' : account.status,
-    })
-    .where(eq(schema.accounts.id, account.id))
-    .run();
-
-  return {
-    accessToken: result.accessToken,
-    platformUserId: result.platformUserId,
-    extraConfig: reloginExtraConfig,
-  };
-}
 
 /** Run the adapter's check-in, retrying once if automatic re-login succeeds. */
 async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, adapter: PlatformAdapter) {
@@ -279,7 +198,7 @@ async function resolvePresetOutcome(
   platform: string,
   scheduleMode?: 'cron' | 'interval',
 ): Promise<CheckinOutcome> {
-  let setting = site.checkinPreset ?? 'auto';
+  let setting = site.checkinPreset;
   let execution: PresetExecution | { kind: 'preset_pending'; message: string };
   let attemptedPreset = false;
   let detectionBlocked = false;
@@ -307,17 +226,20 @@ async function resolvePresetOutcome(
         });
         currentAccount = { ...latest, ...refreshed };
         return refreshed.accessToken;
-      } catch { return null; }
+      } catch (error) {
+        console.warn(`[checkin] 账号 #${account.id} 的会话刷新失败`, error instanceof Error ? error.name : typeof error);
+        return null;
+      }
     };
     const readCurrentAccount = async (): Promise<CheckinAccountRecord | undefined> => {
       const latest = await db.select().from(schema.accounts).where(and(
-        eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, site.id),
+        eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, site.id), eq(schema.accounts.identityRevision, account.identityRevision),
       )).get();
       return latest && latest.status !== 'disabled' && hasCheckinSession(latest) ? latest : undefined;
     };
     let pending: typeof execution | undefined;
     if (setting === 'auto') {
-      const detected = await detectSiteCheckin(site.id, { accountId: account.id, refreshSession });
+      const detected = await detectSiteCheckin(site.id, { accountId: account.id, expectedIdentityRevision: account.identityRevision, refreshSession });
       // A site edit during a probe must never authorize a claim on an obsolete target or setting.
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (!latest || latest.url !== site.url || latest.platform !== site.platform
@@ -352,7 +274,8 @@ async function resolvePresetOutcome(
             || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
             || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
             || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
-            || !credential || credential.status === 'disabled' || !hasCheckinSession(credential)
+            || !credential || credential.identityRevision !== account.identityRevision
+            || credential.status === 'disabled' || !hasCheckinSession(credential)
             || credential.accessToken !== currentAccount.accessToken
             || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
             || ((!!scheduleMode || account.checkinEnabled) && !credential.checkinEnabled)) return false;
@@ -365,7 +288,7 @@ async function resolvePresetOutcome(
     execution = pending ?? await run();
     // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
     if ('failureCode' in execution && execution.failureCode === 'preset_mismatch' && site.checkinPreset === 'auto') {
-      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id, refreshSession });
+      const redetected = await detectSiteCheckin(site.id, { force: true, accountId: account.id, expectedIdentityRevision: account.identityRevision, refreshSession });
       const latest = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
       if (latest && latest.url === site.url && latest.platform === site.platform
         && latest.checkinPreset === 'auto' && latest.status !== 'disabled' && redetected.success) {
@@ -431,6 +354,11 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   if (rows.length === 0) return { success: false, message: 'account not found' };
 
   const { accounts: account, sites: site } = rows[0];
+  const identitySnapshot = JSON.stringify({
+    ...captureProxySourceSnapshot({ account, site, token: null }),
+    accountId: account.id,
+    accountName: account.username,
+  });
   let outcome: CheckinOutcome;
   if (isSiteDisabled(site.status)) {
     outcome = disabledCheckinOutcome();
@@ -463,11 +391,13 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
   let logReward = result.reward;
   if (outcome.kind !== 'failed') {
-    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
   }
 
   if (outcome.kind !== 'failed' && outcome.kind !== 'disabled') {
-    const updates: Record<string, unknown> = {};
+    const latest = await db.select().from(schema.accounts)
+      .where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision))).get();
+    const updates: Partial<typeof schema.accounts.$inferInsert> = {};
     if (outcome.refreshedBalance !== undefined) {
       updates.balance = outcome.refreshedBalance;
       updates.quota = outcome.refreshedBalance;
@@ -478,32 +408,34 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     }
     if (outcome.updateLegacyAccount) {
       // A re-login may already have persisted the authoritative id.
-      if (!getPlatformUserIdFromExtraConfig(account.extraConfig)) {
+      if (latest && !getPlatformUserIdFromExtraConfig(latest.extraConfig)) {
         const guessedPlatformUserId = guessPlatformUserIdFromUsername(account.username);
         if (guessedPlatformUserId) {
-          updates.extraConfig = mergeAccountExtraConfig(account.extraConfig, {
+          updates.extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
             platformUserId: guessedPlatformUserId,
           });
         }
       }
-      if (account.status === 'expired') {
+      if (latest?.status === 'expired') {
         updates.status = 'active';
         updates.updatedAt = new Date().toISOString();
       }
     }
 
-    if (Object.keys(updates).length > 0) {
+    if (latest && Object.keys(updates).length > 0) {
       await db.update(schema.accounts)
         .set(updates)
-        .where(eq(schema.accounts.id, accountId))
+        .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.extraConfig, latest.extraConfig, runtimeDbDialect)))
         .run();
     }
 
     let refreshedBalanceInfo: Awaited<ReturnType<typeof refreshBalance>> | null = null;
     if (outcome.refreshBalance) {
       try {
-        refreshedBalanceInfo = await refreshBalance(account.id);
-      } catch {}
+        refreshedBalanceInfo = await refreshBalance(account.id, account.identityRevision);
+      } catch (error) {
+        console.warn(`[checkin] 账号 #${account.id} 签到后的余额刷新失败`, error instanceof Error ? error.name : typeof error);
+      }
     }
 
     if (outcome.inferReward && !(parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message))) {
@@ -520,6 +452,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   const label = `${account.username || 'ID:' + accountId} @ ${site.name}`;
   await db.insert(schema.checkinLogs).values({
     accountId: account.id,
+    identitySnapshot,
     status,
     message: logMessage,
     reward: logReward,
@@ -545,10 +478,11 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   }
 
   if (outcome.kind === 'failed') {
-    setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin' });
+    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
     if (outcome.tokenExpired) {
       await reportTokenExpired({
         accountId: account.id,
+        expectedIdentityRevision: account.identityRevision,
         username: account.username,
         siteName: site.name,
         detail: result.message,
@@ -591,8 +525,9 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
   for (const row of rows) {
     if (scopedAccountIds && !scopedAccountIds.has(row.accounts.id)) continue;
     const siteId = row.sites.id;
-    if (!grouped.has(siteId)) grouped.set(siteId, []);
-    grouped.get(siteId)!.push(row);
+    const group = grouped.get(siteId);
+    if (group) group.push(row);
+    else grouped.set(siteId, [row]);
   }
 
   const promises = Array.from(grouped.entries()).map(async ([_, siteRows]) => {

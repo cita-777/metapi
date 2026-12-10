@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,21 +9,13 @@ describe('/api/models/marketplace', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-stats-marketplace-'));
-    process.env.DATA_DIR = dataDir;
-
     vi.resetModules();
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./stats.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.statsRoutes);
   });
 
   beforeEach(async () => {
@@ -38,11 +28,6 @@ describe('/api/models/marketplace', () => {
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('returns account-level discovered models even when account has no managed tokens', async () => {
@@ -111,5 +96,28 @@ describe('/api/models/marketplace', () => {
       username: 'alice',
       tokens: [],
     });
+  });
+
+  it('keeps disabled known models and computes route associations with server pattern semantics', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'known', url: 'https://known.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'disabled', accessToken: '', apiToken: 'secret', status: 'disabled', extraConfig: JSON.stringify({ credentialMode: 'apikey' }) }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-known', available: true, isManual: true }).run();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'gpt-*', enabled: true }).returning().get();
+    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
+    expect(response.statusCode).toBe(200);
+    const model = response.json().models[0];
+    expect(model).toMatchObject({ name: 'gpt-known', availability: 'disabled', sources: ['manual'], routeIds: [route.id], contextLength: null, pricingSources: [] });
+    expect(model.accounts[0]).toMatchObject({ id: account.id, status: 'disabled', siteId: site.id, credentialMode: 'apikey' });
+    expect(JSON.stringify(response.json())).not.toContain('secret');
+  });
+
+  it('shows denied tokens as unavailable and never bypasses an exact model policy via account discovery', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'policy', url: 'https://policy.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'session', status: 'active', extraConfig: JSON.stringify({ credentialMode: 'session' }) }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'restricted', token: 'sk-private', modelAllowlist: JSON.stringify(['gpt-permitted']) }).returning().get();
+    await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'gpt-denied', available: true }).run();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-denied', available: true }).run();
+    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
+    expect(response.json().models[0]).toMatchObject({ availability: 'unavailable', accounts: [{ available: false, tokens: [{ id: token.id, available: false }] }] });
   });
 });

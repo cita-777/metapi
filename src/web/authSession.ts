@@ -1,28 +1,89 @@
+import { resolveStorage, type RemovableStorage, type StorageLike } from './browser.js';
+
 const AUTH_TOKEN_STORAGE_KEY = 'auth_token';
 const AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY = 'auth_token_expires_at';
 export const AUTH_SESSION_DURATION_MS = 12 * 60 * 60 * 1000;
 
-type StorageLike = {
-  getItem: (key: string) => string | null;
-  setItem: (key: string, value: string) => void;
-  removeItem: (key: string) => void;
+export type AuthStorage = StorageLike;
+
+export type AuthSession = Readonly<{
+  generation: number;
+  token: string | null;
+  expiresAt: number | null;
+  signal: AbortSignal;
+}>;
+
+type SessionOwner = {
+  snapshot: AuthSession;
+  controller: AbortController;
+  listeners: Set<() => void>;
 };
 
-function resolveStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage) return storage;
-  if (typeof localStorage !== 'undefined') return localStorage;
-  return null;
+let nextGeneration = 0;
+const owners = new WeakMap<RemovableStorage, SessionOwner>();
+const emptySession: AuthSession = {
+  generation: 0,
+  token: null,
+  expiresAt: null,
+  signal: new AbortController().signal,
+};
+
+function ownerFor(storage: RemovableStorage): SessionOwner {
+  let owner = owners.get(storage);
+  if (!owner) {
+    const controller = new AbortController();
+    owner = {
+      snapshot: {
+        generation: ++nextGeneration,
+        token: null,
+        expiresAt: null,
+        signal: controller.signal,
+      },
+      controller,
+      listeners: new Set(),
+    };
+    owners.set(storage, owner);
+  }
+  return owner;
 }
 
-export function clearAuthSession(storage?: StorageLike | null): void {
+function publishSession(
+  storage: RemovableStorage,
+  token: string | null,
+  expiresAt: number | null,
+  force = false,
+): AuthSession {
+  const owner = ownerFor(storage);
+  if (
+    !force &&
+    owner.snapshot.token === token &&
+    owner.snapshot.expiresAt === expiresAt
+  )
+    return owner.snapshot;
+  const previous = owner.controller;
+  owner.controller = new AbortController();
+  owner.snapshot = {
+    generation: ++nextGeneration,
+    token,
+    expiresAt,
+    signal: owner.controller.signal,
+  };
+  // 先发布新代次，避免 abort 回调把旧请求误当成当前身份。
+  previous.abort(new DOMException('Session changed', 'AbortError'));
+  for (const listener of [...owner.listeners]) listener();
+  return owner.snapshot;
+}
+
+export function clearAuthSession(storage?: RemovableStorage | null): void {
   const target = resolveStorage(storage);
   if (!target) return;
   target.removeItem(AUTH_TOKEN_STORAGE_KEY);
   target.removeItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY);
+  publishSession(target, null, null);
 }
 
 export function persistAuthSession(
-  storage: StorageLike | null | undefined,
+  storage: AuthStorage | null | undefined,
   token: string,
   ttlMs = AUTH_SESSION_DURATION_MS,
   nowMs = Date.now(),
@@ -30,7 +91,7 @@ export function persistAuthSession(
   const target = resolveStorage(storage);
   if (!target) return;
 
-  const cleanToken = (token || '').trim();
+  const cleanToken = token.trim();
   if (!cleanToken) {
     clearAuthSession(target);
     return;
@@ -39,31 +100,90 @@ export function persistAuthSession(
   const expiresAt = nowMs + Math.max(1, Math.trunc(ttlMs));
   target.setItem(AUTH_TOKEN_STORAGE_KEY, cleanToken);
   target.setItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY, String(expiresAt));
+  publishSession(target, cleanToken, expiresAt, true);
 }
 
-export function getAuthToken(storage?: StorageLike | null, nowMs = Date.now()): string | null {
+export function getAuthSession(
+  storage?: AuthStorage | null,
+  nowMs = Date.now(),
+): AuthSession {
   const target = resolveStorage(storage);
-  if (!target) return null;
+  if (!target) return emptySession;
 
   const token = (target.getItem(AUTH_TOKEN_STORAGE_KEY) || '').trim();
-  if (!token) return null;
+  if (!token) return publishSession(target, null, null);
 
   const expiresAtRaw = target.getItem(AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY);
   if (!expiresAtRaw) {
     // Legacy migration: set a default TTL the first time we read an old session.
     persistAuthSession(target, token, AUTH_SESSION_DURATION_MS, nowMs);
-    return token;
+    return ownerFor(target).snapshot;
   }
 
   const expiresAt = Number(expiresAtRaw);
   if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) {
     clearAuthSession(target);
-    return null;
+    return ownerFor(target).snapshot;
   }
 
-  return token;
+  return publishSession(target, token, expiresAt);
 }
 
-export function hasValidAuthSession(storage?: StorageLike | null, nowMs = Date.now()): boolean {
+export function getAuthToken(
+  storage?: AuthStorage | null,
+  nowMs = Date.now(),
+): string | null {
+  return getAuthSession(storage, nowMs).token;
+}
+
+export function isCurrentAuthSession(
+  session: AuthSession,
+  storage?: AuthStorage | null,
+): boolean {
+  return (
+    !session.signal.aborted &&
+    getAuthSession(storage).generation === session.generation
+  );
+}
+
+export function clearAuthSessionIfCurrent(
+  session: AuthSession,
+  storage?: AuthStorage | null,
+): boolean {
+  if (!isCurrentAuthSession(session, storage)) return false;
+  clearAuthSession(storage);
+  return true;
+}
+
+export function subscribeAuthSession(
+  listener: () => void,
+  storage?: AuthStorage | null,
+): () => void {
+  const target = resolveStorage(storage);
+  if (!target) return () => {};
+  const owner = ownerFor(target);
+  owner.listeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (
+      event.key === null ||
+      event.key === AUTH_TOKEN_STORAGE_KEY ||
+      event.key === AUTH_TOKEN_EXPIRES_AT_STORAGE_KEY
+    ) {
+      getAuthSession(target);
+    }
+  };
+  if (typeof window !== 'undefined')
+    window.addEventListener?.('storage', onStorage);
+  return () => {
+    owner.listeners.delete(listener);
+    if (typeof window !== 'undefined')
+      window.removeEventListener?.('storage', onStorage);
+  };
+}
+
+export function hasValidAuthSession(
+  storage?: AuthStorage | null,
+  nowMs = Date.now(),
+): boolean {
   return !!getAuthToken(storage, nowMs);
 }

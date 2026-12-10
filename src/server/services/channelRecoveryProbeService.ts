@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '../shared/async.js';
 import { and, eq, gt, inArray, isNotNull } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { isUsableAccountToken } from './accountTokenService.js';
@@ -31,14 +32,8 @@ let recoveryProbeSweepInFlight: Promise<void> | null = null;
 const recoveryProbeInFlightKeys = new Set<string>();
 const recoveryProbeLastStartedAtByKey = new Map<string, number>();
 
-function shouldUnrefTimer(timer: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>) {
-  if (typeof (timer as { unref?: () => void }).unref === 'function') {
-    (timer as { unref: () => void }).unref();
-  }
-}
-
 function buildRecoveryProbeKey(channelId: number, modelName: string): string {
-  return `${channelId}:${String(modelName || '').trim().toLowerCase()}`;
+  return `${channelId}:${modelName.trim().toLowerCase()}`;
 }
 
 function resolveRecoveryProbeWindowMs(source: RecoveryProbeSource): number {
@@ -51,9 +46,9 @@ function resolveProbeModelName(row: {
   route_channels: typeof schema.routeChannels.$inferSelect;
   token_routes: typeof schema.tokenRoutes.$inferSelect;
 }): string {
-  const sourceModel = String(row.route_channels.sourceModel || '').trim();
+  const sourceModel = row.route_channels.sourceModel?.trim();
   if (sourceModel) return sourceModel;
-  const routeModelPattern = String(row.token_routes.modelPattern || '').trim();
+  const routeModelPattern = row.token_routes.modelPattern.trim();
   return isExactTokenRouteModelPattern(routeModelPattern) ? routeModelPattern : '';
 }
 
@@ -64,16 +59,16 @@ function resolveProbeTokenValue(row: {
 }): string | null {
   if (typeof row.route_channels.tokenId === 'number' && row.route_channels.tokenId > 0) {
     if (!row.account_tokens || !isUsableAccountToken(row.account_tokens)) return null;
-    const tokenValue = String(row.account_tokens.token || '').trim();
+    const tokenValue = row.account_tokens.token.trim();
     return tokenValue || null;
   }
 
   if (getOauthInfoFromAccount(row.accounts)) {
-    const accessToken = String(row.accounts.accessToken || '').trim();
+    const accessToken = row.accounts.accessToken.trim();
     return accessToken || null;
   }
 
-  const fallbackApiToken = String(row.accounts.apiToken || '').trim();
+  const fallbackApiToken = row.accounts.apiToken?.trim();
   return fallbackApiToken || null;
 }
 
@@ -82,27 +77,8 @@ function isProviderDirectedCooldown(row: {
 }): boolean {
   return !!row.route_channels.cooldownUntil
     && (row.route_channels.failCount ?? 0) <= 0
-    && (row.route_channels.consecutiveFailCount ?? 0) <= 0
-    && (row.route_channels.cooldownLevel ?? 0) <= 0;
-}
-
-async function mapWithConcurrency<T>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<void>,
-): Promise<void> {
-  const safeConcurrency = Math.max(1, Math.min(items.length || 1, Math.trunc(concurrency || 1)));
-  let nextIndex = 0;
-  const runWorker = async () => {
-    while (true) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      if (currentIndex >= items.length) return;
-      await worker(items[currentIndex] as T, currentIndex);
-    }
-  };
-
-  await Promise.all(Array.from({ length: safeConcurrency }, () => runWorker()));
+    && row.route_channels.consecutiveFailCount <= 0
+    && row.route_channels.cooldownLevel <= 0;
 }
 
 async function loadCoolingProbeCandidates(nowIso: string): Promise<RecoveryProbeCandidate[]> {
@@ -268,13 +244,13 @@ export async function runChannelRecoveryProbeSweep(nowMs = Date.now()): Promise<
 
 export function startChannelRecoveryProbeScheduler(intervalMs = CHANNEL_RECOVERY_SWEEP_INTERVAL_MS) {
   stopChannelRecoveryProbeScheduler();
-  const safeIntervalMs = Math.max(10_000, Math.trunc(intervalMs || 0));
+  const safeIntervalMs = Math.max(10_000, Math.trunc(intervalMs));
   recoveryProbeSchedulerTimer = setInterval(() => {
     void runChannelRecoveryProbeSweep().catch((error) => {
       console.warn('[channel-recovery-probe] background sweep failed', error);
     });
   }, safeIntervalMs);
-  shouldUnrefTimer(recoveryProbeSchedulerTimer);
+  recoveryProbeSchedulerTimer.unref();
   void runChannelRecoveryProbeSweep().catch((error) => {
     console.warn('[channel-recovery-probe] initial sweep failed', error);
   });

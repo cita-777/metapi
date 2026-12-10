@@ -1,27 +1,42 @@
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { expect, it, vi } from 'vitest';
+import { buttonByText, renderPage } from '../test-utils/renderer.js';
+import Accounts from './Accounts.js';
+import DownstreamKeys from './DownstreamKeys.js';
+import Models from './Models.js';
+import ProgramLogs from './ProgramLogs.js';
+import Sites from './Sites.js';
+import TokenRoutes from './TokenRoutes.js';
+import { TokensPanel } from './Tokens.js';
 
-const pages = [
-  'src/web/pages/Accounts.tsx',
-  'src/web/pages/CheckinLog.tsx',
-  'src/web/pages/DownstreamKeys.tsx',
-  'src/web/pages/Models.tsx',
-  'src/web/pages/ProgramLogs.tsx',
-  'src/web/pages/ProxyLogs.tsx',
-  'src/web/pages/Sites.tsx',
-  'src/web/pages/TokenRoutes.tsx',
-  'src/web/pages/Tokens.tsx',
-];
+vi.mock('../api.js', () => ({
+  api: {
+    getAccountsSnapshot: async () => ({ accounts: [], sites: [] }),
+    getAccountTokens: async () => [],
+    getDownstreamApiKeysSummary: async () => ({ items: [] }),
+    getDownstreamApiKeys: async () => ({ items: [] }),
+    getRoutesLite: async () => [],
+    getModelsMarketplace: async () => ({ models: [] }),
+    getEvents: async () => [],
+    getSites: async () => [],
+    getRoutesSummary: async () => [],
+    getModelTokenCandidates: async () => ({ models: {} }),
+  },
+}));
 
-describe('ResponsiveFilterPanel adoption', () => {
-  it('routes page-level filter sheets through the shared scaffold component', () => {
-    for (const page of pages) {
-      const source = readFileSync(resolve(process.cwd(), page), 'utf8').replace(/\r\n/g, '\n');
-
-      expect(source, page).toMatch(/import\s+ResponsiveFilterPanel\s+from\s+['"]\.\.\/components\/ResponsiveFilterPanel\.js['"]/);
-      expect(source, page).not.toContain("import MobileFilterSheet from '../components/MobileFilterSheet.js'");
-      expect(source, page).not.toContain('<MobileFilterSheet');
-    }
-  });
+it.each([
+  ['连接排序与操作', Accounts, '排序与操作'],
+  ['筛选下游密钥', DownstreamKeys, '筛选'],
+  ['筛选模型', Models, '筛选'],
+  ['筛选程序日志', ProgramLogs, '筛选'],
+  ['站点排序与操作', Sites, '排序与操作'],
+  ['筛选路由', TokenRoutes, '筛选'],
+  ['令牌同步与筛选', TokensPanel, '同步与筛选'],
+] as const)('手机页面可打开「%s」面板', async (title, Page, trigger) => {
+  vi.stubGlobal('innerWidth', 390);
+  const page = await renderPage(createElement(Page));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => buttonByText(page, trigger).click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title);
 });

@@ -1,32 +1,19 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 type DbModule = typeof import("../db/index.js");
 type AdminSnapshotStoreModule = typeof import("./adminSnapshotStore.js");
 
 describe("adminSnapshotStore", () => {
   let db: DbModule["db"];
-  let closeDbConnections: DbModule["closeDbConnections"];
   let schema: DbModule["schema"];
   let readAdminSnapshot: AdminSnapshotStoreModule["readAdminSnapshot"];
   let writeAdminSnapshot: AdminSnapshotStoreModule["writeAdminSnapshot"];
   let deleteExpiredAdminSnapshots: AdminSnapshotStoreModule["deleteExpiredAdminSnapshots"];
-  let dataDir = "";
-  let previousDataDir: string | undefined;
 
   beforeAll(async () => {
-    previousDataDir = process.env.DATA_DIR;
-    dataDir = mkdtempSync(join(tmpdir(), "metapi-admin-snapshot-store-"));
-    process.env.DATA_DIR = dataDir;
-
-    await import("../db/migrate.js");
-    const dbModule = await import("../db/index.js");
+    ({ db, schema } = await migrateTestDb());
     const storeModule = await import("./adminSnapshotStore.js");
-    db = dbModule.db;
-    closeDbConnections = dbModule.closeDbConnections;
-    schema = dbModule.schema;
     readAdminSnapshot = storeModule.readAdminSnapshot;
     writeAdminSnapshot = storeModule.writeAdminSnapshot;
     deleteExpiredAdminSnapshots = storeModule.deleteExpiredAdminSnapshots;
@@ -34,18 +21,6 @@ describe("adminSnapshotStore", () => {
 
   beforeEach(async () => {
     await db.delete(schema.adminSnapshots).run();
-  });
-
-  afterAll(() => {
-    return (async () => {
-      await closeDbConnections();
-      if (previousDataDir === undefined) {
-        delete process.env.DATA_DIR;
-      } else {
-        process.env.DATA_DIR = previousDataDir;
-      }
-      rmSync(dataDir, { recursive: true, force: true });
-    })();
   });
 
   it("persists and reloads admin snapshot payloads from the runtime database", async () => {
