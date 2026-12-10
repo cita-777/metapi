@@ -1441,6 +1441,55 @@ describe('backupService', () => {
     }
   });
 
+  it('preserves apikey credential mode when importing a Nodecode ALL-API-Hub V2 account', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockImplementation(async () => {
+      throw new Error('network access should not happen during offline import');
+    });
+
+    try {
+      const payload = {
+        version: '2.0',
+        timestamp: Date.now(),
+        accounts: {
+          accounts: [
+            {
+              id: 'direct-nodecode-account',
+              site_url: 'https://api.nodecode.ai/v1',
+              site_type: 'nodecode',
+              site_name: 'Nodecode Gateway',
+              username: 'nodecode-account',
+              authType: 'access_token',
+              account_info: {
+                username: 'nodecode-account',
+                access_token: 'sk-nc-imported-key',
+              },
+              created_at: '2026-02-05T00:00:00.000Z',
+              updated_at: '2026-02-06T00:00:00.000Z',
+            },
+          ],
+        },
+      } as Record<string, unknown>;
+
+      const result = await backupService.importBackup(payload);
+      expect(result.allImported).toBe(true);
+
+      const sites = await db.select().from(schema.sites).all() as SiteRow[];
+      const accounts = await db.select().from(schema.accounts).all() as AccountRow[];
+      const nodecodeSite = sites.find((row) => row.platform === 'nodecode');
+      const nodecodeAccount = accounts.find((row) => row.siteId === nodecodeSite?.id);
+
+      expect(nodecodeSite?.url).toBe('https://api.nodecode.ai');
+      expect(nodecodeAccount?.accessToken).toBe('');
+      expect(nodecodeAccount?.apiToken).toBe('sk-nc-imported-key');
+      expect(JSON.parse(nodecodeAccount?.extraConfig || '{}')).toMatchObject({
+        credentialMode: 'apikey',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('backfills oauth columns from extraConfig when importing older backups', async () => {
     const payload = {
       timestamp: Date.now(),

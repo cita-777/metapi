@@ -14,7 +14,8 @@ export type SiteInitializationPresetId =
   | 'doubao-coding-openai'
   | 'orcarouter-openai'
   | 'infistar-openai'
-  | 'cheaperinference-openai';
+  | 'cheaperinference-openai'
+  | 'nodecode-openai';
 export type SiteInitializationPreset = {
   id: SiteInitializationPresetId;
   label: string;
