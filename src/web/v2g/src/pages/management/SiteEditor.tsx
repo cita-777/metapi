@@ -43,6 +43,7 @@ const platforms = [
   "cliproxyapi",
   "orcarouter",
   "cheaperinference",
+  "nodecode",
 ];
 
 export function SiteEditor({

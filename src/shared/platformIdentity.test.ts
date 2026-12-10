@@ -12,6 +12,7 @@ describe('platformIdentity', () => {
     expect(normalizePlatformAlias('one api')).toBe('one-api');
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');
     expect(normalizePlatformAlias('cheaperinference')).toBe('cheaperinference');
+    expect(normalizePlatformAlias('nodecode')).toBe('nodecode');
     expect(normalizePlatformAlias('')).toBe('');
   });
 
@@ -28,6 +29,10 @@ describe('platformIdentity', () => {
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.orcarouter.ai/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://api.cheaperinference.com/v1/models')).toBe('cheaperinference');
     expect(detectPlatformByUrlHint('https://evil.example.com/cheaperinference/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://api.nodecode.ai/v1/models')).toBe('nodecode');
+    expect(detectPlatformByUrlHint('https://eu.nodecode.ai/v1/models')).toBe('nodecode');
+    expect(detectPlatformByUrlHint('https://evil.example.com/nodecode/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.nodecode.ai/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.openai.com/v1/models')).toBeUndefined();
   });
 });

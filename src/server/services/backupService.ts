@@ -272,6 +272,7 @@ const DIRECT_API_PLATFORMS = new Set([
   'codex',
   'gemini-cli',
   'antigravity',
+  'nodecode',
 ]);
 
 function asString(value: unknown): string {

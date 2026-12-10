@@ -12,5 +12,8 @@ describe('modelBrand matching helpers', () => {
     expect(getBrand('deepinfra/meta-llama/llama-3.3-70b-instruct')?.name).toBe('Meta');
 
     expect(getBrand('orcarouter/auto')?.name).toBe('OrcaRouter');
+    expect(getBrand('nodecode-cyber-v1')?.name).toBe('Nodecode');
+    expect(getBrand('nodecode/nodecode-cyber-v1')?.name).toBe('Nodecode');
+    expect(getBrand('prenodecoded-v1')).toBeNull();
   });
 });

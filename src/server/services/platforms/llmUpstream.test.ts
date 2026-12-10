@@ -6,6 +6,8 @@ import { OpenAiAdapter } from './openai.js';
 import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
+import { NodecodeAdapter } from './nodecode.js';
+import { clearModelContextLengthCache, getModelContextLength } from '../modelContextLengthCache.js';
 
 interface RequestSnapshot {
   method: string;
@@ -50,6 +52,23 @@ describe('official llm upstream adapters', () => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           data: [{ id: 'claude-sonnet-4-5-20250929' }, { id: 'claude-haiku-4-5-20251001' }],
+        }));
+        return;
+      }
+
+      if (req.url === '/nodecode/v1/models') {
+        if (req.headers.authorization !== 'Bearer sk-nc-test') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'nodecode-cyber-v1', context_length: 1048576 },
+            { id: 'nodecode-decide-v1', context_length: 32768 },
+          ],
         }));
         return;
       }
@@ -138,6 +157,20 @@ describe('official llm upstream adapters', () => {
     const adapter = new GeminiAdapter();
     const models = await adapter.getModels(`${baseUrl}/gemini/v1beta`, 'gemini-key');
     expect(models).toEqual(['gemini-2.5-flash', 'gemini-2.5-pro']);
+  });
+
+  it('fetches models from nodecode upstream and forwards contextSourceScope', async () => {
+    const adapter = new NodecodeAdapter();
+    const scope = 'test-nodecode-scope';
+    clearModelContextLengthCache(scope);
+    try {
+      const models = await adapter.getModels(`${baseUrl}/nodecode`, 'sk-nc-test', undefined, scope);
+      expect(models).toEqual(['nodecode-cyber-v1', 'nodecode-decide-v1']);
+      expect(getModelContextLength('nodecode-cyber-v1', scope)).toBe(1048576);
+      expect(getModelContextLength('nodecode-decide-v1', scope)).toBe(32768);
+    } finally {
+      clearModelContextLengthCache(scope);
+    }
   });
 
   it('fetches models from gemini openai-compatible endpoint when configured', async () => {

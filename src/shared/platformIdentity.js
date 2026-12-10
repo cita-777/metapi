@@ -19,6 +19,7 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   sub2api: 'sub2api',
   orcarouter: 'orcarouter',
   cheaperinference: 'cheaperinference',
+  nodecode: 'nodecode',
   openai: 'openai',
   codex: 'codex',
   'chatgpt-codex': 'codex',
@@ -97,6 +98,7 @@ export function detectPlatformByUrlHint(url) {
   // provider name in a path, query, or userinfo component.
   if (host === 'api.orcarouter.ai' || host.endsWith('.orcarouter.ai')) return 'orcarouter';
   if (host === 'api.cheaperinference.com' || host.endsWith('.cheaperinference.com')) return 'cheaperinference';
+  if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
 
   return undefined;
 }

@@ -90,6 +90,10 @@ const CHEAPERINFERENCE_RECOMMENDED_MODELS = Object.freeze([
   'gpt-5.4-mini',
 ]);
 
+const NODECODE_RECOMMENDED_MODELS = Object.freeze([
+  'nodecode-cyber-v1',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -329,6 +333,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://cheaperinference.com/docs',
     matches(url) {
       return matchesHostAndPaths(url, 'api.cheaperinference.com', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'nodecode-openai',
+    label: 'Nodecode / OpenAI',
+    providerLabel: 'Nodecode',
+    description: '适合 Nodecode 官方 OpenAI 兼容入口，用 sk-nc- API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'nodecode',
+    defaultUrl: 'https://api.nodecode.ai/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: NODECODE_RECOMMENDED_MODELS,
+    docsUrl: 'https://nodecode.ai/abliterated',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
     },
   }),
 ]);
