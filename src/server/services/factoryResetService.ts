@@ -5,6 +5,7 @@ import { updateBalanceRefreshCron, updateCheckinCron, updateLogCleanupSettings }
 import { ensureDefaultSitesSeeded } from './defaultSiteSeedService.js';
 import { startProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
+import { clearUsageAggregationData, runWithUsageAggregationMaintenance } from './usageAggregationService.js';
 
 export const FACTORY_RESET_ADMIN_TOKEN = 'change-me-admin-token';
 
@@ -24,14 +25,16 @@ type PreservedInfrastructureState = {
 };
 
 async function clearAllBusinessData() {
-  await db.transaction(async (tx) => {
+  await runWithUsageAggregationMaintenance(() => db.transaction(async (tx) => {
     await tx.delete(schema.routeChannels).run();
     await tx.delete(schema.tokenModelAvailability).run();
     await tx.delete(schema.modelAvailability).run();
     await tx.delete(schema.proxyLogs).run();
+    await clearUsageAggregationData(tx);
     await tx.delete(schema.proxyVideoTasks).run();
     await tx.delete(schema.proxyFiles).run();
     await tx.delete(schema.checkinLogs).run();
+    await tx.delete(schema.resourceIdentityOperations).run();
     await tx.delete(schema.accountTokens).run();
     await tx.delete(schema.accounts).run();
     await tx.delete(schema.tokenRoutes).run();
@@ -39,7 +42,7 @@ async function clearAllBusinessData() {
     await tx.delete(schema.downstreamApiKeys).run();
     await tx.delete(schema.events).run();
     await tx.delete(schema.settings).run();
-  });
+  }));
 }
 
 function captureInfrastructureState(): PreservedInfrastructureState {
@@ -72,6 +75,9 @@ function resetRuntimeConfigToInitialState(preserved: PreservedInfrastructureStat
   config.logCleanupUsageLogsEnabled = config.proxyLogRetentionDays > 0;
   config.logCleanupProgramLogsEnabled = false;
   config.logCleanupRetentionDays = Math.max(1, Math.trunc(config.proxyLogRetentionDays || config.logCleanupRetentionDays || 30));
+}
+
+function restartRuntimeSchedulers() {
   updateCheckinCron(config.checkinCron);
   updateBalanceRefreshCron(config.balanceRefreshCron);
   updateLogCleanupSettings({
@@ -121,4 +127,5 @@ export async function performFactoryReset(deps: FactoryResetDependencies = {}): 
   await clearAllBusinessData();
   await restoreInfrastructureSettings(preserved);
   await ensureDefaultSitesSeededImpl();
+  restartRuntimeSchedulers();
 }

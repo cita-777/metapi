@@ -1,0 +1,182 @@
+import { EventEmitter } from 'node:events';
+import type { IncomingMessage } from 'node:http';
+import Fastify from 'fastify';
+import WebSocket from 'ws';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createCodexWebsocketRuntime } from '../runtime/codexWebsocketRuntime.js';
+import type { CodexWebsocketSession } from '../runtime/types.js';
+import { createLogicalRequestLifecycle, getCurrentRequestLifecycle, registerLogicalRequestLifecycle } from '../logicalRequestLifecycle.js';
+import { handleResponsesWebsocketConnection } from './responsesWebsocketSurface.js';
+
+const mocks = vi.hoisted(() => ({
+  authorize: vi.fn(), consume: vi.fn(), charge: vi.fn(), select: vi.fn(), success: vi.fn(), failure: vi.fn(), log: vi.fn(),
+}));
+vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
+vi.mock('../../services/tokenRouter.js', () => ({
+  tokenRouter: { selectChannel: mocks.select, selectPreferredChannel: mocks.select, previewSelectedChannel: mocks.select,
+    recordSuccess: mocks.success, recordFailure: mocks.failure },
+}));
+vi.mock('../../services/downstreamApiKeyService.js', () => ({
+  authorizeDownstreamToken: mocks.authorize, consumeManagedKeyRequest: mocks.consume,
+  recordManagedKeyCostUsage: mocks.charge, isModelAllowedByPolicyOrAllowedRoutes: () => true,
+}));
+vi.mock('../../services/upstreamRequestBuilder.js', () => ({
+  buildUpstreamEndpointRequest: ({ openaiBody }: { openaiBody: Record<string, unknown> }) => ({
+    path: '/responses', headers: {}, body: openaiBody,
+  }),
+}));
+vi.mock('../../services/siteApiEndpointService.js', () => ({
+  SiteApiEndpointRequestError: class extends Error {},
+  runWithSiteApiEndpointPool: (_site: unknown, run: (target: { baseUrl: string }) => unknown) => run({ baseUrl: 'http://upstream.test' }),
+}));
+vi.mock('../../services/proxyUsageFallbackService.js', () => ({
+  resolveProxyUsageWithSelfLogFallback: async ({ usage }: { usage: object }) => ({ ...usage, usageSource: 'upstream' }),
+}));
+vi.mock('../../services/proxyBilling.js', () => ({ resolveProxyLogBilling: async () => ({ estimatedCost: 0.25, billingDetails: null }) }));
+vi.mock('../../services/proxyLogStore.js', () => ({ insertProxyLog: mocks.log }));
+vi.mock('../../services/alertService.js', () => ({ reportProxyAllFailed: vi.fn(), reportTokenExpired: vi.fn() }));
+
+class ControlledSocket extends EventEmitter {
+  readyState: number = WebSocket.OPEN;
+  isPaused = false;
+  readonly sent: Record<string, unknown>[] = [];
+  holdWrites = false;
+  readonly pendingWrites: Array<() => void> = [];
+  pause = vi.fn(() => { this.isPaused = true; });
+  resume = vi.fn(() => { this.isPaused = false; });
+  send(data: string, callback: () => void) {
+    this.sent.push(JSON.parse(data));
+    if (this.holdWrites) this.pendingWrites.push(callback);
+    else callback();
+  }
+  close() {
+    if (this.readyState === WebSocket.CLOSED) return;
+    this.readyState = WebSocket.CLOSED;
+    this.emit('close');
+  }
+  terminate() { this.close(); }
+  receive(payload: object) { this.emit('message', Buffer.from(JSON.stringify(payload)), false); }
+}
+
+const selected = {
+  site: { id: 8, name: 'Codex', platform: 'codex', url: 'http://upstream.test' },
+  account: { id: 9, extraConfig: null }, channel: { id: 10, routeId: 11 },
+  actualModel: 'test-model', tokenValue: 'upstream-key',
+  sourceSnapshot: { version: 1, credentialType: 'oauth', accountId: 9, accountIdentityRevision: 7 },
+};
+const turn = { type: 'response.create', model: 'test-model', input: [] };
+const usage = { input_tokens: 4, output_tokens: 2, total_tokens: 6 };
+
+async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
+  withConfig({ proxyRequestTimeoutSec: 0, proxyGlobalConcurrencyLimit: 1, codexUpstreamWebsocketEnabled: true });
+  const auth = { ok: true as const, token: 'managed-key', source: 'managed' as const, key: { id: 7, name: 'key' },
+    policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} } };
+  mocks.authorize.mockResolvedValue(auth);
+  mocks.select.mockResolvedValue({ ...selected, site: { ...selected.site, platform } });
+  const downstream = new ControlledSocket();
+  const upstream = new ControlledSocket();
+  const app = Fastify();
+  let httpTurns = 0;
+  registerLogicalRequestLifecycle(app);
+  app.post('/v1/responses', async (_request, reply) => {
+    httpTurns++;
+    expect(getCurrentRequestLifecycle()?.auth?.keyId).toBe(7);
+    reply.hijack();
+    reply.raw.setHeader('content-type', 'text/event-stream');
+    reply.raw.write('data: {"type":"response.created"}\n\n');
+    reply.raw.end('data: {"type":"response.completed","response":{"output":[]}}\n\n');
+    await afterHttpResponse;
+  });
+  await app.ready();
+  const session: CodexWebsocketSession = {
+    sessionId: 'ws-test', credentialRevision: '7//', socket: upstream as unknown as WebSocket, socketUrl: 'ws://upstream.test/responses', queue: Promise.resolve(),
+  };
+  const runtime = createCodexWebsocketRuntime({ sessionStore: { getOrCreate: () => session, take: () => session, list: () => [session] } });
+  const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket,
+    { headers: { 'session-id': 'ws-test' } } as IncomingMessage, auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
+  return { downstream, upstream, httpTurns: () => httpTurns, close: async () => {
+    downstream.close();
+    for (const complete of downstream.pendingWrites.splice(0)) complete();
+    await connected;
+    await app.close();
+  } };
+}
+
+describe('Responses WebSocket 调度与背压', () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it('首个增量帧立即交付，慢读端阻止后续写入，终态只结算一次', async () => {
+    const { downstream, upstream, httpTurns, close } = await setup();
+    try {
+      downstream.holdWrites = true;
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(upstream.sent).toHaveLength(1));
+      upstream.receive({ type: 'response.created' });
+      await vi.waitFor(() => expect(downstream.sent).toHaveLength(1));
+      upstream.receive({ type: 'response.output_text.delta', delta: 'a' });
+      upstream.receive({ type: 'response.output_text.delta', delta: 'b' });
+      upstream.receive({ type: 'response.completed', response: { id: 'test', output: [], usage } });
+      expect(upstream.pause).toHaveBeenCalled();
+      expect(downstream.sent.map((frame) => frame.type)).toEqual(['response.created']);
+      expect(mocks.log).not.toHaveBeenCalled();
+      downstream.holdWrites = false;
+      downstream.pendingWrites.shift()!();
+      await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        status: 'success', terminationReason: 'completed', totalTokens: 6, estimatedCost: 0.25,
+        sourceSnapshot: selected.sourceSnapshot, accessTypeSnapshot: 'oauth', downstreamApiKeyId: 7,
+      })));
+      expect(downstream.sent.map((frame) => frame.type)).toEqual([
+        'response.created', 'response.output_text.delta', 'response.output_text.delta', 'response.completed',
+      ]);
+      expect(upstream.resume).toHaveBeenCalled();
+      expect(mocks.consume).toHaveBeenCalledExactlyOnceWith(7);
+      expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(7, 0.25);
+      expect(mocks.success).toHaveBeenCalledExactlyOnceWith(10, expect.any(Number), 0.25, 'test-model', 9, selected.sourceSnapshot);
+      expect(httpTurns()).toBe(0);
+    } finally { await close(); }
+  });
+
+  it('下游关闭会中止未完成的上游，保存已见用量并释放全局槽位', async () => {
+    const { downstream, upstream, close, httpTurns } = await setup();
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(upstream.sent).toHaveLength(1));
+      upstream.receive({ type: 'response.in_progress', response: { usage } });
+      await vi.waitFor(() => expect(downstream.sent).toHaveLength(1));
+      downstream.close();
+      await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        status: 'failed', terminationReason: 'client_abort', totalTokens: 6,
+      })));
+      expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(7, 0.25);
+      expect(mocks.success).not.toHaveBeenCalled();
+      expect(mocks.failure).not.toHaveBeenCalled();
+      expect(upstream.readyState).toBe(WebSocket.CLOSED);
+      expect(httpTurns()).toBe(0);
+    } finally { await close(); }
+    const next = createLogicalRequestLifecycle();
+    try { expect(next.admitted).toBe(true); } finally { next.release(); }
+  });
+
+  it('HTTP fallback 复用已获准的 turn 并逐帧等待下游写完', async () => {
+    const accounting = Promise.withResolvers<void>();
+    const { downstream, httpTurns, close } = await setup('openai', accounting.promise);
+    try {
+      downstream.holdWrites = true;
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent).toHaveLength(1));
+      expect(downstream.sent[0].type).toBe('response.created');
+      downstream.holdWrites = false;
+      downstream.pendingWrites.shift()!();
+      await vi.waitFor(() => expect(downstream.sent.map((frame) => frame.type)).toEqual(['response.created', 'response.completed']));
+      expect(httpTurns()).toBe(1);
+      expect(mocks.consume).toHaveBeenCalledExactlyOnceWith(7);
+      expect(mocks.log).not.toHaveBeenCalled();
+      const overlapping = createLogicalRequestLifecycle();
+      try { expect(overlapping.admitted).toBe(false); } finally { overlapping.release(); }
+    } finally {
+      accounting.resolve();
+      await close();
+    }
+  });
+});

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { config } from '../config.js';
+import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 import {
   getCredentialModeFromExtraConfig,
   hasOauthProvider,
@@ -292,6 +293,7 @@ class ProxyChannelCoordinator {
     accountExtraConfig?: string | null;
     accountOauthProvider?: string | null;
   }): Promise<AcquireProxyChannelLeaseResult> {
+    const signal = combineRequestSignal();
     const channelId = Math.trunc(input.channelId);
     if (channelId <= 0) {
       return {
@@ -328,10 +330,21 @@ class ProxyChannelCoordinator {
       };
     }
 
-    return await new Promise<AcquireProxyChannelLeaseResult>((resolve) => {
+    return await new Promise<AcquireProxyChannelLeaseResult>((resolve, reject) => {
+      const onAbort = () => {
+        waiter.cancelled = true;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.timer = null;
+        pruneCancelledWaiters(state);
+        maybeDeleteChannelRuntimeState(channelId);
+        reject(signal?.reason);
+      };
       const waiter: ChannelWaiter = {
         cancelled: false,
-        resolve,
+        resolve: (result) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
         timer: null,
       };
       waiter.timer = setTimeout(() => {
@@ -339,13 +352,14 @@ class ProxyChannelCoordinator {
         waiter.timer = null;
         pruneCancelledWaiters(state);
         maybeDeleteChannelRuntimeState(channelId);
-        resolve({
+        waiter.resolve({
           status: 'timeout',
           waitMs,
         });
       }, waitMs);
       waiter.timer.unref();
       state.queue.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -356,6 +370,7 @@ class ProxyChannelCoordinator {
     siteId: number;
     maxConcurrency?: number | null;
   }): Promise<AcquireProxySiteLeaseResult> {
+    const signal = combineRequestSignal();
     const siteId = Math.trunc(input.siteId);
     const concurrencyLimit = normalizeSiteConcurrencyLimit(input.maxConcurrency);
     if (siteId <= 0 || concurrencyLimit <= 0) {
@@ -379,11 +394,22 @@ class ProxyChannelCoordinator {
       return { status: 'timeout', waitMs: 0, scope: 'site' };
     }
 
-    return await new Promise<AcquireProxySiteLeaseResult>((resolve) => {
+    return await new Promise<AcquireProxySiteLeaseResult>((resolve, reject) => {
+      const onAbort = () => {
+        waiter.cancelled = true;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.timer = null;
+        pruneCancelledSiteWaiters(state);
+        maybeDeleteSiteRuntimeState(siteId);
+        reject(signal?.reason);
+      };
       const waiter: SiteWaiter = {
         cancelled: false,
         maxConcurrency: concurrencyLimit,
-        resolve,
+        resolve: (result) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
         timer: null,
       };
       waiter.timer = setTimeout(() => {
@@ -391,10 +417,11 @@ class ProxyChannelCoordinator {
         waiter.timer = null;
         pruneCancelledSiteWaiters(state);
         maybeDeleteSiteRuntimeState(siteId);
-        resolve({ status: 'timeout', waitMs, scope: 'site' });
+        waiter.resolve({ status: 'timeout', waitMs, scope: 'site' });
       }, waitMs);
       waiter.timer.unref();
       state.queue.push(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 

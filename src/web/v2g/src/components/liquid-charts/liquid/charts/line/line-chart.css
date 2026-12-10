@@ -1,0 +1,225 @@
+/*
+Liquid Charts by Ojieame · https://liquid.ojieame.design · nathan@ojieame.design
+
+Liquid Charts adaptation. Original foundation: Evil Charts by Gurbinder.
+Upstream: ecbd6a5db7b25f9a7e070c02b2ef728c378eeb5c
+MIT License
+
+Copyright (c) 2026 Gurbinder
+Copyright (c) 2026 NATEPAY, LLC (Liquid Charts additions)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Includes shadcn-derived primitives:
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+/* The line family's own parts. Colours are the core frame's tokens (--chart-*), so both themes and
+ * any page that sets them agree. */
+
+.lc-line-chart-chart {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.lc-line-chart-frame {
+  --line-focus: color-mix(in srgb, var(--chart-ink) 22%, transparent);
+}
+.lc-line-chart-frame[data-scheme="light"] {
+  --line-focus: color-mix(in srgb, var(--chart-ink) 18%, transparent);
+}
+
+/* The focus line: a hairline down the plot at the point in focus. */
+.lc-line-chart-focusLine {
+  position: absolute;
+  left: 0;
+  width: 0;
+  border-left: 1px solid var(--line-focus);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+
+/* End labels: each line's name and last value at its right end, placed by the solver. */
+.lc-line-chart-endLabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  visibility: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+}
+.lc-line-chart-endLabel[data-shown="false"] {
+  opacity: 0;
+}
+.lc-line-chart-endLabel[data-dim="true"] {
+  opacity: 0.42;
+}
+.lc-line-chart-endName {
+  color: color-mix(in srgb, var(--series, var(--chart-ink-2)) 72%, var(--chart-ink));
+}
+.lc-line-chart-frame[data-scheme="light"] .lc-line-chart-endName {
+  color: color-mix(in srgb, var(--series, var(--chart-ink-2)) 70%, var(--chart-ink));
+}
+.lc-line-chart-endValue {
+  color: var(--chart-ink-2);
+}
+.lc-line-chart-leaders {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.lc-line-chart-leaders path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--chart-ink) 26%, transparent);
+  stroke-width: 1;
+}
+
+/* The x axis: dates under the plot, thinned to fit; the focused one sits in a chip. */
+.lc-line-chart-times {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-line-chart-time {
+  position: absolute;
+  color: var(--chart-ink-3);
+  white-space: nowrap;
+}
+/* The called-out point's time, tied to its value at rest. */
+.lc-line-chart-time[data-strong="true"] {
+  color: var(--chart-ink);
+  font-weight: 620;
+}
+.lc-line-chart-time[data-active="true"] {
+  z-index: 1;
+  margin-left: -5px;
+  padding: 0 5px;
+  color: var(--chart-ink);
+}
+
+/* Tooltip parts: a range, the forecast note and a dashed swatch. */
+.lc-line-chart-range {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--chart-ink-3);
+}
+.lc-line-chart-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chart-ink-3);
+}
+.lc-line-chart-dash {
+  width: 12px;
+  height: 0;
+  flex: none;
+  border-top: 2px dashed var(--series, var(--chart-ink-3));
+}
+.lc-line-chart-gap {
+  color: var(--chart-ink-3);
+}
+/* An event's swatch: its hairline, in its tone (`accent` stays neutral, as in the core). */
+.lc-line-chart-moment {
+  width: 2px;
+  height: 11px;
+  flex: none;
+  margin: 0 5px 0 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--chart-ink) 40%, transparent);
+}
+.lc-line-chart-moment[data-tone="good"] {
+  background: var(--chart-gain);
+}
+.lc-line-chart-moment[data-tone="bad"] {
+  background: var(--chart-loss);
+}
+/* The legend, when end labels don't fit: a quiet row under the plot, as a card's legend row. */
+.lc-line-chart-legend {
+  min-height: 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-line-chart-endLabel,
+  .lc-line-chart-focusLine {
+    transition: none;
+  }
+}
+
+/* Liquid's editorial axis (core.module.css): the times take the ticks' weight. */
+[data-lc-axis="editorial"] .lc-line-chart-time {
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+[data-lc-axis="editorial"] .lc-line-chart-time[data-strong="true"] {
+  font-weight: 620;
+}
+
+/* Liquid's glass axis (core.module.css): the times debossed on a faint band under the plot. */
+[data-lc-names="glass"] .lc-line-chart-times::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--plot-left) - 30px);
+  right: calc(var(--plot-right) - 10px);
+  top: calc(100% - var(--plot-bottom) + 1px);
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--chart-ink) 2.5%, transparent);
+}
+[data-lc-names="glass"] .lc-line-chart-time {
+  margin-top: -5px;
+  font-size: calc(10px * var(--lc-type-scale, 1));
+  font-weight: 540;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--chart-ink) 52%, transparent);
+  text-shadow: 0 1px 0 color-mix(in srgb, var(--chart-glass-top, white) 75%, transparent);
+}
+[data-lc-names="glass"] .lc-line-chart-time[data-strong="true"] {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--chart-ink) 75%, transparent);
+}

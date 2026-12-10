@@ -1,10 +1,10 @@
+import { renderWithAct } from '../test-utils/renderer.js';
 import { describe, expect, it } from 'vitest';
-import { create } from 'react-test-renderer';
 import { BrandIcon } from './BrandIcon.js';
 
 describe('BrandIcon rendering', () => {
   it('does not force a colored background shell for recognized brands', () => {
-    const root = create(<BrandIcon model="nvidia/vila" size={44} />);
+    const root = renderWithAct(<BrandIcon model="nvidia/vila" size={44} />);
     const wrappers = root.root.findAll((node) => node.type === 'div');
     const brandedWrapper = wrappers.find((node) => node.props.style?.width === 44 && node.props.style?.height === 44);
 

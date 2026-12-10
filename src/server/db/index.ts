@@ -1263,9 +1263,11 @@ function wrapQueryLike<T>(value: T): T {
   return proxy as unknown as T;
 }
 
+type TransactionOptions = { isolationLevel?: 'repeatable read' };
+
 function wrapDbClient<T extends object>(
   rawDb: T,
-  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R) => Promise<R>,
+  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => Promise<R>,
 ) {
   return new Proxy(rawDb as Record<string, unknown>, {
     get(target, prop, receiver) {
@@ -1353,9 +1355,12 @@ function initMysqlDb(): AppDb {
     { schema },
   ) as any;
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R) => {
+  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
     const connection = await mysqlPool!.getConnection();
     try {
+      if (options?.isolationLevel === 'repeatable read') {
+        await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      }
       await connection.beginTransaction();
       const txRaw = drizzleMysqlProxy(
         (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method as SqlMethod),
@@ -1387,10 +1392,10 @@ function initPostgresDb(): AppDb {
     { schema },
   ) as any;
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R) => {
+  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
     const client = await pgPool!.connect();
     try {
-      await client.query('BEGIN');
+      await client.query(options?.isolationLevel === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       const txRaw = drizzlePgProxy(
         (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method as SqlMethod),
         { schema },

@@ -41,9 +41,7 @@ vi.mock('../db/index.js', () => {
     },
   };
 
-  return {
-    runtimeDbDialect: 'sqlite',
-    db: {
+  const database = {
       select: () => selectChain,
       update: () => ({
         set: (updates: Record<string, unknown>) => {
@@ -52,7 +50,12 @@ vi.mock('../db/index.js', () => {
         },
       }),
       insert: () => insertChain,
-    },
+
+    transaction: async (operation: (tx: object) => unknown) => operation(database),
+  };
+  return {
+    runtimeDbDialect: 'sqlite',
+    db: database,
     schema: {
       accounts: { id: 'id', siteId: 'siteId', status: 'status', extraConfig: 'extraConfig' },
       sites: { id: 'id' },
@@ -196,10 +199,10 @@ describe('balanceService auto relogin', () => {
     const { refreshBalance } = await import('./balanceService.js');
     await refreshBalance(14);
 
-    expect(selectGetMock).toHaveBeenCalledTimes(1);
+    expect(selectGetMock).toHaveBeenCalledTimes(2);
     const reloginWrite = updateSetMock.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
-      .find((payload) => payload.accessToken === 'fresh-token');
+      .find((payload) => typeof payload.extraConfig === 'string' && !('balance' in payload));
     expect(JSON.parse(String(reloginWrite?.extraConfig))).toMatchObject({
       autoRelogin,
       platformUserId: 500123,
@@ -209,7 +212,7 @@ describe('balanceService auto relogin', () => {
     const finalBalanceWrite = updateSetMock.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((payload) => payload.balance === 12);
-    expect(finalBalanceWrite?.extraConfig).toBeUndefined();
+    expect(JSON.parse(String(finalBalanceWrite?.extraConfig))).toMatchObject({ platformUserId: 500123, proxyUrl: 'http://changed-during-retry.example' });
   });
 
   it('merges final balance metadata into configuration changed during the retry', async () => {

@@ -116,6 +116,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
               status: response.status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -152,10 +153,12 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
         await recordProxyAttemptFailure({
           ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
         });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,
@@ -280,6 +283,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
               status: response.status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -316,10 +320,12 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
         await recordProxyAttemptFailure({
           ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
         });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,

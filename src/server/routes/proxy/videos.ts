@@ -1,3 +1,4 @@
+import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
@@ -118,7 +119,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
               }),
             }, accountProxy);
           const response = await fetch(targetUrl, requestInit);
-          const responseText = await response.text();
+          const responseText = await readRuntimeResponseText(response, { strict: true });
           if (!response.ok) {
             throw new SiteApiEndpointRequestError(responseText || 'unknown error', {
               status: response.status,
@@ -168,6 +169,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,
@@ -208,7 +210,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
       }
       throw error;
     }
-    const text = await upstream.text();
+    const text = await readRuntimeResponseText(upstream, { strict: true });
     try {
       const data = JSON.parse(text);
       await refreshProxyVideoTaskSnapshot(mapping.publicId, {
@@ -242,11 +244,12 @@ export async function videosProxyRoute(app: FastifyInstance) {
       throw error;
     }
     if (upstream.ok) {
+      await upstream.body?.cancel().catch(() => undefined);
       await deleteProxyVideoTaskByPublicId(mapping.publicId);
       return reply.code(upstream.status).send();
     }
 
-    const text = await upstream.text();
+    const text = await readRuntimeResponseText(upstream, { strict: true });
     return reply.code(upstream.status).send({
       error: { message: text || 'Upstream delete failed', type: 'upstream_error' },
     });
@@ -266,8 +269,9 @@ async function requestMappedVideoTaskUpstream(
       },
     }));
     if (!upstream.ok) {
-      const errorText = await upstream.clone().text().catch(() => '');
+      const errorText = await readRuntimeResponseText(upstream.clone(), { strict: true }).catch(() => '');
       if (shouldRetryProxyRequest(upstream.status, errorText || `HTTP ${upstream.status}`)) {
+        await upstream.body?.cancel().catch(() => undefined);
         throw new SiteApiEndpointRequestError(errorText || `HTTP ${upstream.status}`, {
           status: upstream.status,
           rawErrText: errorText || null,

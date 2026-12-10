@@ -749,6 +749,11 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
   };
 }
 
+export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {
+  const data = pricingCache.get(getCacheKey(input))?.data;
+  return data ? buildModelPricingCatalogFromData(data) : null;
+}
+
 export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
   const pricingData = await getPricingDataCached(input);
   if (!pricingData) return null;

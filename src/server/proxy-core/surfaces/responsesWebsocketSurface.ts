@@ -1,0 +1,752 @@
+import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import type { IncomingMessage } from 'node:http';
+import WebSocket, { type RawData } from 'ws';
+import { on } from 'node:events';
+import { text as readStreamText } from 'node:stream/consumers';
+import { headerValueToString } from '../../shared/headers.js';
+import { type createCodexWebsocketRuntime, CodexWebsocketRuntimeError } from '../runtime/codexWebsocketRuntime.js';
+import { buildCodexSessionResponseStoreKey } from '../runtime/codexSessionResponseStore.js';
+import {
+  authorizeDownstreamToken,
+  consumeManagedKeyRequest,
+  recordManagedKeyCostUsage,
+  isModelAllowedByPolicyOrAllowedRoutes,
+  type DownstreamTokenAuthSuccess,
+} from '../../services/downstreamApiKeyService.js';
+import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
+import { tokenRouter } from '../../services/tokenRouter.js';
+import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
+import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
+import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
+import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
+import { config } from '../../config.js';
+import { awaitRequestOperation, createLogicalRequestLifecycle, getCurrentRequestLifecycle, LogicalRequestError, runWithLogicalRequest, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
+import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { detectDownstreamClientContext } from '../downstreamClientContext.js';
+import { runProxyBestEffort } from '../proxyAccounting.js';
+import { recordMeteredSurfaceOutcome } from './sharedSurface.js';
+import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
+
+const RESPONSES_WEBSOCKET_MODE_HEADER = 'x-metapi-responses-websocket-mode';
+const RESPONSES_WEBSOCKET_TRANSPORT_HEADER = 'x-metapi-responses-websocket-transport';
+
+type SelectedChannel = NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>;
+type ResponsesWebsocketAuthContext = DownstreamTokenAuthSuccess;
+
+function getServiceTierPolicyRules(): unknown {
+  return (config as typeof config & { openAiServiceTierRules?: unknown }).openAiServiceTierRules;
+}
+
+function toBooleanLike(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') return true;
+    if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') return false;
+  }
+  return null;
+}
+
+function parseExtraConfigRecord(extraConfig: unknown): Record<string, unknown> | null {
+  if (isRecord(extraConfig)) return extraConfig;
+  if (typeof extraConfig !== 'string') return null;
+  try {
+    const parsed = JSON.parse(extraConfig);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readNestedRecord(value: unknown, key: string): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  const nested = value[key];
+  return isRecord(nested) ? nested : null;
+}
+function selectedChannelModelMatches(
+  selectedChannel: SelectedChannel | null,
+  requestModel: string,
+): boolean {
+  if (!selectedChannel) return false;
+  const selectedModel = asTrimmedString(selectedChannel.actualModel).toLowerCase();
+  const normalizedRequestModel = asTrimmedString(requestModel).toLowerCase();
+  if (!selectedModel || !normalizedRequestModel) return true;
+  return selectedModel === normalizedRequestModel;
+}
+
+function selectedChannelSupportsCodexWebsocketTransport(
+  selectedChannel: SelectedChannel | null,
+  requestModel: string,
+): boolean {
+  if (!selectedChannel) return false;
+  const platform = asTrimmedString(selectedChannel.site?.platform).toLowerCase();
+  if (platform !== 'codex') return false;
+  if (!selectedChannelModelMatches(selectedChannel, requestModel)) return false;
+  if (!config.codexUpstreamWebsocketEnabled) return false;
+
+  const extraConfig = parseExtraConfigRecord(selectedChannel.account.extraConfig);
+  const oauth = readNestedRecord(extraConfig, 'oauth');
+  const providerData = readNestedRecord(oauth, 'providerData');
+  const candidateFlags = [
+    extraConfig?.websockets,
+    readNestedRecord(extraConfig, 'attributes')?.websockets,
+    readNestedRecord(extraConfig, 'metadata')?.websockets,
+    providerData?.websockets,
+    readNestedRecord(providerData, 'attributes')?.websockets,
+    readNestedRecord(providerData, 'metadata')?.websockets,
+  ];
+  for (const candidate of candidateFlags) {
+    const parsed = toBooleanLike(candidate);
+    if (parsed !== null) return parsed;
+  }
+  return true;
+}
+
+function selectedChannelSupportsIncrementalInput(
+  selectedChannel: SelectedChannel | null,
+  requestModel: string,
+): boolean {
+  return selectedChannelSupportsCodexWebsocketTransport(selectedChannel, requestModel);
+}
+
+function unwrapCodexWebsocketRuntimeError(error: unknown): CodexWebsocketRuntimeError {
+  if (error instanceof CodexWebsocketRuntimeError) return error;
+  if (error instanceof SiteApiEndpointRequestError && error.cause instanceof CodexWebsocketRuntimeError) {
+    return error.cause;
+  }
+  return new CodexWebsocketRuntimeError(
+    error instanceof Error && error.message.trim()
+      ? error.message
+      : 'upstream websocket request failed',
+  );
+}
+
+function parseJsonObject(raw: RawData): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(String(raw));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function cloneJsonObject<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function toResponseInputArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? cloneJsonObject(value) : [];
+}
+
+function validateTurn(parsed: Record<string, unknown>, lastRequest: Record<string, unknown> | null): string | null {
+  const type = asTrimmedString(parsed.type);
+  if (type !== 'response.create' && type !== 'response.append') return `unsupported websocket request type: ${type || 'unknown'}`;
+  if (!lastRequest) {
+    if (type !== 'response.create') return 'websocket request received before response.create';
+    if (!asTrimmedString(parsed.model)) return 'missing model in response.create request';
+  } else if (!Array.isArray(parsed.input)) {
+    return 'websocket request requires array field: input';
+  }
+  return null;
+}
+
+function normalizeResponsesWebsocketRequest(
+  parsed: Record<string, unknown>,
+  lastRequest: Record<string, unknown> | null,
+  lastResponseOutput: unknown[],
+  supportsIncrementalInput: boolean,
+) {
+  const next = cloneJsonObject(parsed);
+  delete next.type;
+  next.stream = true;
+  if (!lastRequest) {
+    if (!supportsIncrementalInput && parsed.generate === false) delete next.generate;
+    if (!Array.isArray(next.input)) next.input = [];
+  } else {
+    if (!('model' in next) && typeof lastRequest.model === 'string') next.model = lastRequest.model;
+    if (!('instructions' in next) && lastRequest.instructions !== undefined) next.instructions = cloneJsonObject(lastRequest.instructions);
+    if (!supportsIncrementalInput || parsed.type !== 'response.create' || !asTrimmedString(parsed.previous_response_id)) {
+      delete next.previous_response_id;
+      next.input = [...toResponseInputArray(lastRequest.input), ...cloneJsonObject(lastResponseOutput), ...toResponseInputArray(next.input)];
+    }
+  }
+  return { request: next, nextRequestSnapshot: cloneJsonObject(next) };
+}
+
+function sendFrame(socket: WebSocket, payload: unknown): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new LogicalRequestError('client_abort'));
+      return;
+    }
+    socket.send(JSON.stringify(payload), (error) => error ? reject(error) : resolve());
+  });
+}
+
+function writeResponsesWebsocketError(
+  socket: WebSocket,
+  status: number,
+  message: string,
+  errorPayload?: unknown,
+) {
+  return sendFrame(socket, {
+    type: 'error',
+    status,
+    error: isRecord(errorPayload) && isRecord(errorPayload.error)
+      ? errorPayload.error
+      : {
+        type: status >= 500 ? 'server_error' : 'invalid_request_error',
+        message,
+      },
+  });
+}
+
+function synthesizePrewarmResponsePayloads(request: Record<string, unknown>) {
+  const responseId = `resp_prewarm_${randomUUID()}`;
+  const modelName = asTrimmedString(request.model) || 'unknown';
+  const createdAt = Math.floor(Date.now() / 1000);
+  return [
+    {
+      type: 'response.created',
+      response: {
+        id: responseId,
+        object: 'response',
+        created_at: createdAt,
+        status: 'in_progress',
+        model: modelName,
+        output: [],
+      },
+    },
+    {
+      type: 'response.completed',
+      response: {
+        id: responseId,
+        object: 'response',
+        created_at: createdAt,
+        status: 'completed',
+        model: modelName,
+        output: [],
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+        },
+      },
+    },
+  ];
+}
+
+function createOutputCollector() {
+  const outputByIndex = new Map<number, unknown>();
+  let completedOutput: unknown[] | null = null;
+  const fallbackStatusForType = (type: string): string => {
+    if (type === 'response.completed') return 'completed';
+    if (type === 'response.failed') return 'failed';
+    return 'incomplete';
+  };
+
+  function accept(payload: unknown) {
+    if (!isRecord(payload)) return;
+    const type = asTrimmedString(payload.type);
+    if ((type === 'response.output_item.added' || type === 'response.output_item.done')
+      && Number.isInteger(payload.output_index)
+      && payload.item !== undefined) {
+      outputByIndex.set(Number(payload.output_index), cloneJsonObject(payload.item));
+      return;
+    }
+    if (
+      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
+      && isRecord(payload.response)
+      && Array.isArray(payload.response.output)
+    ) {
+      const terminalOutput = cloneJsonObject(payload.response.output);
+      if (terminalOutput.length > 0 || outputByIndex.size === 0) {
+        completedOutput = terminalOutput;
+      }
+      return;
+    }
+    if (
+      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
+      && isRecord(payload.response)
+      && typeof payload.response.output_text === 'string'
+      && payload.response.output_text.trim()
+    ) {
+      completedOutput = [{
+        id: `msg_${asTrimmedString(payload.response.id) || type}`,
+        type: 'message',
+        role: 'assistant',
+        status: asTrimmedString(payload.response.status) || fallbackStatusForType(type),
+        content: [{
+          type: 'output_text',
+          text: payload.response.output_text,
+        }],
+      }];
+      return;
+    }
+    if (Array.isArray(payload.output)) {
+      const terminalOutput = cloneJsonObject(payload.output);
+      if (terminalOutput.length > 0 || outputByIndex.size === 0) {
+        completedOutput = terminalOutput;
+      }
+      return;
+    }
+    if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
+      const fallbackStatus = asTrimmedString(payload.status) || fallbackStatusForType(type || 'response.completed');
+      completedOutput = [{
+        id: `msg_${type || 'response'}`,
+        type: 'message',
+        role: 'assistant',
+        status: fallbackStatus,
+        content: [{
+          type: 'output_text',
+          text: payload.output_text,
+        }],
+      }];
+    }
+  }
+
+  return {
+    accept,
+    output: () => completedOutput ?? [...outputByIndex.entries()]
+      .sort((left, right) => left[0] - right[0])
+      .map(([, value]) => value),
+  };
+}
+
+async function forwardResponsesRequestViaHttp(input: {
+  app: FastifyInstance;
+  socket: WebSocket;
+  request: IncomingMessage;
+  payload: Record<string, unknown>;
+  preserveIncrementalMode: boolean;
+  authToken: string;
+}): Promise<unknown[] | null> {
+  const injectHeaders: Record<string, string | string[]> = {
+    ...buildInjectHeaders(input.request),
+    [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
+    ...(input.preserveIncrementalMode ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
+  };
+  if (
+    !headerValueToString(injectHeaders.authorization)
+    && !headerValueToString(injectHeaders['x-api-key'])
+    && !headerValueToString(injectHeaders['x-goog-api-key'])
+  ) {
+    injectHeaders.authorization = `Bearer ${input.authToken}`;
+  }
+
+  const lifecycle = getCurrentRequestLifecycle();
+  const response = await input.app.inject({
+    method: 'POST',
+    url: '/v1/responses',
+    headers: injectHeaders,
+    payload: input.payload,
+    payloadAsStream: true,
+    signal: lifecycle?.signal,
+  });
+  const stream = response.stream();
+  const output = createOutputCollector();
+  const ok = response.statusCode >= 200 && response.statusCode < 300;
+  if (!ok || !String(response.headers['content-type']).toLowerCase().includes('text/event-stream')) {
+    const body = await readStreamText(stream);
+    throwIfRequestTerminated();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      payload = null;
+    }
+    if (!ok || payload === null) {
+      await awaitRequestOperation(() => writeResponsesWebsocketError(input.socket, ok ? 502 : response.statusCode,
+        ok ? 'Unexpected non-JSON websocket proxy response' : response.statusMessage || 'Upstream error', payload));
+      lifecycle?.terminate('upstream_error');
+      return null;
+    }
+    output.accept(payload);
+    await awaitRequestOperation(() => sendFrame(input.socket, payload));
+    return output.output();
+  }
+
+  let rest = '';
+  let terminal: 'completed' | 'upstream_error' | undefined;
+  for await (const chunk of stream.setEncoding('utf8')) {
+    const pulled = openAiResponsesTransformer.pullSseEvents(rest + chunk);
+    rest = pulled.rest;
+    for (const event of pulled.events) {
+      if (event.data === '[DONE]') continue;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(event.data);
+      } catch {
+        continue;
+      }
+      if (!isRecord(payload)) continue;
+      output.accept(payload);
+      if (payload.type === 'response.completed') terminal = 'completed';
+      if (payload.type === 'error' || payload.type === 'response.failed' || payload.type === 'response.incomplete') {
+        terminal = 'upstream_error';
+      }
+      await awaitRequestOperation(() => sendFrame(input.socket, payload));
+    }
+  }
+  throwIfRequestTerminated();
+  if (!terminal) {
+    await awaitRequestOperation(() => writeResponsesWebsocketError(input.socket, 408, 'stream closed before response.completed'));
+  }
+  lifecycle?.terminate(terminal ?? 'upstream_error');
+  return output.output();
+}
+
+function buildInjectHeaders(request: IncomingMessage): Record<string, string | string[]> {
+  const headers: Record<string, string | string[]> = {};
+  for (const [rawKey, rawValue] of Object.entries(request.headers)) {
+    const key = rawKey.toLowerCase();
+    if (!rawValue) continue;
+    if (
+      key === 'host'
+      || key === 'connection'
+      || key === 'upgrade'
+      || key === 'sec-websocket-key'
+      || key === 'sec-websocket-version'
+      || key === 'sec-websocket-extensions'
+      || key === 'sec-websocket-protocol'
+    ) {
+      continue;
+    }
+    headers[rawKey] = rawValue as string | string[];
+  }
+  return headers;
+}
+
+async function supportsResponsesWebsocketIncrementalInput(
+  requestModel: string,
+  authContext: ResponsesWebsocketAuthContext,
+): Promise<boolean> {
+  try {
+    const selected = await tokenRouter.previewSelectedChannel(requestModel, authContext.policy);
+    return selectedChannelSupportsIncrementalInput(selected, requestModel);
+  } catch {
+    return false;
+  }
+}
+
+type ResponsesRuntime = ReturnType<typeof createCodexWebsocketRuntime>;
+
+/** null 表示升级尚未产生输出，可由同一个逻辑请求走 HTTP fallback。 */
+async function forwardCodexWebsocketTurn(input: {
+  runtime: ResponsesRuntime;
+  socket: WebSocket;
+  selected: SelectedChannel;
+  requestModel: string;
+  body: Record<string, unknown>;
+  downstreamHeaders: Record<string, unknown>;
+  sessionId: string;
+  runtimeSessionKey: string;
+  downstreamKeyId: number | null;
+}): Promise<unknown[] | null> {
+  const { selected, requestModel, socket, downstreamHeaders, downstreamKeyId } = input;
+  const modelActual = selected.actualModel || requestModel;
+  const providerHeaders = buildOauthProviderHeaders({ account: selected.account, downstreamHeaders });
+  const lifecycle = getCurrentRequestLifecycle();
+  const output = createOutputCollector();
+  const startedAt = Date.now();
+  let firstByteLatencyMs: number | null = null;
+  let parsedUsage = parseProxyUsage(null);
+  let upstreamUsagePresent = false;
+  let upstreamPath: string | null = null;
+  let failure: string | undefined;
+  let httpStatus = 200;
+  let fallback = false;
+
+  async function forward(event: Record<string, unknown>) {
+    firstByteLatencyMs ??= Date.now() - startedAt;
+    if (hasProxyUsagePayload(event)) {
+      upstreamUsagePresent = true;
+      parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(event));
+    }
+    output.accept(event);
+    if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
+      failure ??= asTrimmedString(event.type);
+    }
+    await awaitRequestOperation(() => sendFrame(socket, event));
+  }
+
+  try {
+    const result = await runWithSiteApiEndpointPool(selected.site, async (target) => {
+      const prepared = buildUpstreamEndpointRequest({
+        endpoint: 'responses', modelName: modelActual, stream: true, tokenValue: selected.tokenValue,
+        sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: input.body,
+        downstreamFormat: 'responses', responsesOriginalBody: input.body, downstreamHeaders,
+        providerHeaders, codexExplicitSessionId: input.sessionId,
+      });
+      const source = selected.sourceSnapshot;
+      upstreamPath = prepared.path;
+      try {
+        return await input.runtime.sendRequest({
+          sessionId: input.runtimeSessionKey,
+          requestUrl: `${target.baseUrl.replace(/\/+$/, '')}${prepared.path}`,
+          headers: prepared.headers,
+          body: prepared.body,
+          credentialRevision: source && [source.accountIdentityRevision, source.tokenId, source.tokenRevision].join('/'),
+          onIntermediateEvent: forward,
+        });
+      } catch (error) {
+        throwIfRequestTerminated();
+        const runtimeError = unwrapCodexWebsocketRuntimeError(error);
+        // 已经交付部分输出时，地址池不能重新派发该 turn。
+        if (runtimeError.outputStarted) return runtimeError;
+        throw new SiteApiEndpointRequestError(runtimeError.message, { status: runtimeError.status, cause: runtimeError });
+      }
+    });
+    if (result instanceof CodexWebsocketRuntimeError) throw result;
+    for (const event of result.events) await forward(event);
+  } catch (error) {
+    const runtimeError = unwrapCodexWebsocketRuntimeError(error);
+    failure = runtimeError.message;
+    httpStatus = runtimeError.status || 408;
+    throwIfRequestTerminated();
+    if (error instanceof LogicalRequestError) {
+      lifecycle?.terminate(error.cause);
+      throw error;
+    }
+    if (runtimeError.status && !runtimeError.outputStarted && !runtimeError.events.length) {
+      fallback = true;
+      return null;
+    }
+    for (const event of runtimeError.events) await forward(event);
+    if (!runtimeError.events.some((event) =>
+      ['response.completed', 'response.incomplete', 'response.failed', 'error'].includes(String(event.type)))) {
+      await awaitRequestOperation(() => writeResponsesWebsocketError(socket, httpStatus, runtimeError.message, runtimeError.payload));
+    }
+  } finally {
+    if (upstreamPath && !fallback) {
+      lifecycle?.terminate(failure ? 'upstream_error' : 'completed');
+      if (failure && failure !== 'response.incomplete' && !lifecycle?.signal.aborted) {
+        await runProxyBestEffort('responses', 'record channel failure', () => tokenRouter.recordFailure(selected.channel.id, {
+          status: httpStatus, errorText: failure, modelName: modelActual,
+        }, selected.account.id, selected.sourceSnapshot));
+      }
+      await recordMeteredSurfaceOutcome({
+        warningScope: 'responses', selected, modelRequested: requestModel, modelActual,
+        downstreamPath: '/v1/responses', upstreamPath, downstreamApiKeyId: downstreamKeyId,
+        clientContext: detectDownstreamClientContext({ downstreamPath: '/v1/responses', headers: downstreamHeaders, body: input.body }),
+        failure, httpStatus, isStream: true, firstByteLatencyMs,
+        requestStartedAtMs: startedAt, latencyMs: Date.now() - startedAt, retryCount: 0,
+        parsedUsage, upstreamUsagePresent,
+        recordDownstreamCost: async (cost) => {
+          if (downstreamKeyId !== null) await recordManagedKeyCostUsage(downstreamKeyId, cost);
+        },
+      });
+    }
+  }
+  return output.output();
+}
+
+export async function handleResponsesWebsocketConnection(
+  app: FastifyInstance,
+  socket: WebSocket,
+  request: IncomingMessage,
+  authContext: ResponsesWebsocketAuthContext,
+  codexWebsocketRuntime: ResponsesRuntime,
+) {
+  const websocketSessionId = headerValueToString(request.headers['session-id'])
+    || headerValueToString(request.headers['session_id'])
+    || headerValueToString(request.headers['conversation-id'])
+    || headerValueToString(request.headers['conversation_id'])
+    || randomUUID();
+  const runtimeSessionKeys = new Set<string>();
+  let lastRequest: Record<string, unknown> | null = null;
+  let lastResponseOutput: unknown[] = [];
+  let selectedChannel: SelectedChannel | null = null;
+
+  socket.once('close', () => {
+    const sessionKeys = runtimeSessionKeys.size > 0
+      ? Array.from(runtimeSessionKeys)
+      : [websocketSessionId];
+    void Promise.all(sessionKeys.map(async (sessionKey) => {
+      try {
+        await codexWebsocketRuntime.closeSession(sessionKey);
+      } catch {
+        // Ignore close-time cleanup failures after downstream disconnects.
+      }
+    }));
+  });
+
+  async function handleTurn(raw: RawData) {
+    try {
+      const currentAuth = await authorizeDownstreamToken(authContext.token);
+      if (!currentAuth.ok) {
+        await writeResponsesWebsocketError(socket, currentAuth.statusCode, currentAuth.error);
+        return;
+      }
+      const parsed = parseJsonObject(raw);
+      if (!parsed) {
+        await writeResponsesWebsocketError(socket, 400, 'Invalid websocket JSON payload');
+        return;
+      }
+
+      const requestModel = asTrimmedString(parsed.model) || asTrimmedString(lastRequest?.model);
+      if (requestModel && !await isModelAllowedByPolicyOrAllowedRoutes(requestModel, currentAuth.policy)) {
+        await writeResponsesWebsocketError(socket, 403, 'model is not allowed for this downstream key');
+        return;
+      }
+      const serviceTierPolicy = applyOpenAiServiceTierPolicy({
+        body: parsed,
+        context: {
+          requestedModel: requestModel,
+        },
+        rules: getServiceTierPolicyRules(),
+      });
+      if (!serviceTierPolicy.ok) {
+        await writeResponsesWebsocketError(
+          socket,
+          serviceTierPolicy.statusCode,
+          serviceTierPolicy.payload.error.message,
+          serviceTierPolicy.payload,
+        );
+        return;
+      }
+      parsed.service_tier = serviceTierPolicy.body.service_tier;
+      if (serviceTierPolicy.body.service_tier === undefined) delete parsed.service_tier;
+      const invalid = validateTurn(parsed, lastRequest);
+      if (invalid) {
+        await writeResponsesWebsocketError(socket, 400, invalid);
+        return;
+      }
+
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (currentAuth.source === 'managed' && currentAuth.key?.id) {
+        await consumeManagedKeyRequest(currentAuth.key.id);
+      }
+
+      if (!lastRequest && parsed.generate === false && !await supportsResponsesWebsocketIncrementalInput(requestModel, currentAuth)) {
+        const normalized = normalizeResponsesWebsocketRequest(parsed, null, [], false);
+        lastRequest = normalized.nextRequestSnapshot;
+        lastResponseOutput = [];
+        for (const payload of synthesizePrewarmResponsePayloads(normalized.request)) {
+          await awaitRequestOperation(() => sendFrame(socket, payload));
+        }
+        return;
+      }
+
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const lifecycle = createLogicalRequestLifecycle({
+        token: currentAuth.token,
+        source: currentAuth.source,
+        keyId: currentAuth.key?.id ?? null,
+        keyName: currentAuth.key?.name ?? 'global',
+        policy: currentAuth.policy,
+      });
+      if (!lifecycle.admitted) {
+        lifecycle.release();
+        await writeResponsesWebsocketError(socket, 429, 'Proxy busy: global concurrency limit reached');
+        return;
+      }
+      const onClientClose = () => lifecycle.terminate('client_abort');
+      const onAbort = () => {
+        if (lifecycle.cause === 'timeout') {
+          void writeResponsesWebsocketError(socket, 504, 'Proxy request deadline exceeded').catch(() => socket.terminate());
+        }
+      };
+      socket.once('close', onClientClose);
+      lifecycle.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        await runWithLogicalRequest(lifecycle, async () => {
+          // 每个 turn 重新校验可用渠道与凭据，同时优先保留可用的上一个会话渠道。
+          const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
+            ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, currentAuth.policy)
+            : null;
+          selectedChannel = preferred ?? (requestModel ? await tokenRouter.selectChannel(requestModel, currentAuth.policy) : null);
+          throwIfRequestTerminated();
+
+          const supportsIncrementalInput = selectedChannelSupportsIncrementalInput(selectedChannel, requestModel);
+          const normalized = normalizeResponsesWebsocketRequest(parsed, lastRequest, lastResponseOutput, supportsIncrementalInput);
+          const selectedServiceTierPolicy = applyOpenAiServiceTierPolicy({
+            body: normalized.request,
+            context: {
+              requestedModel: requestModel,
+              actualModel: asTrimmedString(selectedChannel?.actualModel),
+              sitePlatform: asTrimmedString(selectedChannel?.site?.platform),
+              accountType: getOauthInfoFromAccount(selectedChannel?.account)?.planType,
+            },
+            rules: getServiceTierPolicyRules(),
+          });
+          if (!selectedServiceTierPolicy.ok) {
+            await writeResponsesWebsocketError(
+              socket,
+              selectedServiceTierPolicy.statusCode,
+              selectedServiceTierPolicy.payload.error.message,
+              selectedServiceTierPolicy.payload,
+            );
+            return;
+          }
+          normalized.request = selectedServiceTierPolicy.body;
+          normalized.nextRequestSnapshot = {
+            ...normalized.nextRequestSnapshot,
+            service_tier: selectedServiceTierPolicy.body.service_tier,
+          };
+          if (selectedServiceTierPolicy.body.service_tier === undefined) {
+            delete normalized.nextRequestSnapshot.service_tier;
+          }
+          lastRequest = normalized.nextRequestSnapshot;
+
+          const codexWebsocketChannel = supportsIncrementalInput ? selectedChannel : null;
+
+          if (codexWebsocketChannel) {
+            const downstreamHeaders: Record<string, unknown> = {
+              ...(request.headers as Record<string, unknown>),
+              [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
+              ...(supportsIncrementalInput ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
+            };
+            const runtimeSessionKey = buildCodexSessionResponseStoreKey({
+              sessionId: websocketSessionId,
+              siteId: codexWebsocketChannel.site.id,
+              accountId: codexWebsocketChannel.account.id,
+              channelId: codexWebsocketChannel.channel.id,
+            });
+            runtimeSessionKeys.add(runtimeSessionKey);
+            const output = await forwardCodexWebsocketTurn({
+              runtime: codexWebsocketRuntime, socket, selected: codexWebsocketChannel,
+              requestModel, body: normalized.request, downstreamHeaders,
+              sessionId: websocketSessionId, runtimeSessionKey, downstreamKeyId: lifecycle.auth?.keyId ?? null,
+            });
+            if (output !== null) {
+              lastResponseOutput = output;
+              return;
+            }
+          }
+
+          const forwarded = await forwardResponsesRequestViaHttp({
+            app,
+            socket,
+            request,
+            payload: normalized.request,
+            preserveIncrementalMode: supportsIncrementalInput,
+            authToken: authContext.token,
+          });
+          if (forwarded) {
+            lastResponseOutput = forwarded;
+          }
+        });
+        lifecycle.terminate('completed');
+      } catch (error) {
+        lifecycle.terminate(error instanceof LogicalRequestError ? error.cause : 'upstream_error');
+        throw error;
+      } finally {
+        await lifecycle.waitForNestedHandlers();
+        socket.off('close', onClientClose);
+        lifecycle.signal.removeEventListener('abort', onAbort);
+        lifecycle.release();
+      }
+    } catch (error) {
+      if (error instanceof LogicalRequestError || socket.readyState !== WebSocket.OPEN) return;
+      await writeResponsesWebsocketError(socket, 500, 'internal websocket proxy error');
+    }
+  }
+
+  for await (const [raw] of on(socket, 'message', { close: ['close'], highWaterMark: 1, lowWaterMark: 1 })) {
+    if (socket.readyState !== WebSocket.OPEN) break;
+    await handleTurn(raw);
+  }
+}

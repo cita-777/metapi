@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 describe('站点运行健康快照持久化', () => {
@@ -65,6 +66,30 @@ describe('站点运行健康快照持久化', () => {
     await router.recordSuccess(channelId, 120, 0, model);
     await flush();
     expect((await readSnapshot()).globalBySiteId[siteId].recentSuccessCount).toBe(1);
+  });
+
+  it('只在身份匹配的通道计数提交后更新健康快照，并保留账号编辑时间', async () => {
+    const { db, schema } = database;
+    const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).get();
+    const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, channel.accountId)).get();
+    const source: ProxySourceSnapshot = {
+      version: 1, accountId: account.id, accountIdentityRevision: account.identityRevision,
+      siteId, siteName: 'test', platform: 'new-api', credentialType: 'session', provider: null, tokenId: null, tokenRevision: null,
+    };
+    await router.recordSuccess(channelId, 120, 0, model, account.id, source);
+    await flush();
+    expect((await readSnapshot()).globalBySiteId[siteId].recentSuccessCount).toBe(1);
+    const savedAccount = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(savedAccount.updatedAt).toBe(account.updatedAt);
+
+    await router.recordSuccess(channelId, 120, 0, model, account.id, { ...source, accountId: account.id + 1 });
+    await db.run(sql`CREATE TRIGGER reject_success BEFORE UPDATE OF success_count ON route_channels
+      BEGIN SELECT RAISE(ABORT, 'rejected outcome'); END`);
+    await expect(router.recordSuccess(channelId, 120, 0, model, account.id, source)).rejects.toThrow();
+    await flush();
+    expect((await readSnapshot()).globalBySiteId[siteId].recentSuccessCount).toBe(1);
+    const savedChannel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).get();
+    expect(savedChannel.successCount).toBe(1);
   });
 
   it('首次写入失败后再次刷新会重试同一快照', async () => {

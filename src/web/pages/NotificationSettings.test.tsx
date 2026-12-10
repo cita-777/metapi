@@ -54,6 +54,22 @@ describe('NotificationSettings', () => {
     vi.clearAllMocks();
   });
 
+  it('shows a partial delivery as an error even when the test request succeeded', async () => {
+    const message = '通知测试：成功 1/2，失败 1';
+    apiMock.testNotification.mockResolvedValueOnce({ success: false, anySucceeded: true, message });
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(<MemoryRouter><ToastProvider><NotificationSettings /></ToastProvider></MemoryRouter>);
+      });
+      const button = root.root.findAllByType('button').find((node) => collectText(node).includes('发送测试通知'))!;
+      await act(async () => { await button.props.onClick(); });
+      expect(collectText(root.root.find((node) => node.props.className?.trim?.() === 'toast toast-error'))).toBe(message);
+    } finally {
+      await act(async () => root?.unmount());
+    }
+  });
+
   it('loads and saves telegram api base url and topic id', async () => {
     let root!: WebTestRenderer;
     try {

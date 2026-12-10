@@ -927,6 +927,22 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
+  it('reports an identity conflict while saving proxy settings', async () => {
+    const service = await import('../../services/oauth/service.js');
+    const { AccountUpdateConflictError } = await import('../../services/accountIdentityTransaction.js');
+    const update = vi.spyOn(service, 'updateOauthConnectionProxySettings')
+      .mockRejectedValueOnce(new AccountUpdateConflictError('账号身份已变更'));
+    try {
+      const result = await app.inject({
+        method: 'PATCH', url: '/api/oauth/connections/42/proxy', payload: { useSystemProxy: true },
+      });
+      expect(result.statusCode).toBe(409);
+      expect(result.json()).toEqual({ message: '账号身份已变更' });
+    } finally {
+      update.mockRestore();
+    }
+  });
+
   it('updates oauth account proxy settings without starting reauthorization and refreshes route coverage', async () => {
     config.systemProxyUrl = 'http://127.0.0.1:7890';
     fetchMock.mockResolvedValueOnce({

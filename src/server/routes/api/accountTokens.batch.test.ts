@@ -93,6 +93,26 @@ describe('account token batch routes', () => {
     expect(rows.every((row) => row.enabled === true)).toBe(true);
   });
 
+  it('keeps old-identity tokens disabled through batch and individual management commands', async () => {
+    await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, 1)).run();
+    await db.update(schema.accountTokens).set({ identityStatus: 'quarantined' }).where(eq(schema.accountTokens.id, 1)).run();
+    const batch = await app.inject({
+      method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2], action: 'enable' },
+    });
+    expect(batch.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1 }, { id: 2 }] });
+    for (const id of [1, 2]) {
+      const updated = await app.inject({ method: 'PUT', url: `/api/account-tokens/${id}`, payload: { enabled: true } });
+      expect(updated.statusCode).toBe(409);
+      const selected = await app.inject({ method: 'POST', url: `/api/account-tokens/${id}/default` });
+      expect(selected.statusCode).toBe(409);
+    }
+    const deleted = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
+    expect(deleted.statusCode).toBe(200);
+    expect(deleteApiTokenMock).not.toHaveBeenCalled();
+    const remaining = await db.select().from(schema.accountTokens).all();
+    expect(remaining).toMatchObject([{ id: 2, enabled: false }]);
+  });
+
   it('rejects enabling masked_pending placeholders until they are completed', async () => {
     await db.update(schema.accountTokens)
       .set({

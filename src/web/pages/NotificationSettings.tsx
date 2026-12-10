@@ -3,6 +3,7 @@ import { formInputStyle } from '../components/formStyles.js';
 import { useEffect, useState } from 'react';
 import { api, type RuntimeSettingsPayload } from '../api.js';
 import { useToast } from '../components/Toast.js';
+import { showOperationResult } from './helpers/operationFeedback.js';
 import { tr } from '../i18n.js';
 
 type RuntimeSettings = {
@@ -138,7 +139,7 @@ export default function NotificationSettings() {
             setServerChanKey('');
             setTelegramBotToken('');
             setSmtpPass('');
-            toast.success('通知设置已保存');
+            showOperationResult(toast, res, '通知设置已保存');
         } catch (err: any) {
             toast.error(err?.message || '保存失败');
         } finally {
@@ -150,7 +151,7 @@ export default function NotificationSettings() {
         setTestingNotify(true);
         try {
             const res = await api.testNotification();
-            toast.success(res?.message || '测试通知已发送');
+            showOperationResult(toast, res, res.message || '测试通知已发送');
         } catch (err: any) {
             toast.error(err?.message || '触发测试通知失败');
         } finally {

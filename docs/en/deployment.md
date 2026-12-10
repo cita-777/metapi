@@ -63,6 +63,8 @@ Users of 1.3.x must first switch to a complete image of 1.4.0 or higher to get t
 Subsequent Development and Stable releases use independent, fixed tags and signed artifacts. GitHub Latest and Docker `latest`
 point only to the highest published stable version; Development releases do not overwrite them.
 
+When building from source, `npm run build:web` selects the admin UI from the major version in the root `package.json`. A v1.x package serves the original UI and a v2.x package serves V2g. Each serves its UI at `/` and uses the shared server source and database migrations. Docker images, server bundles and desktop packages include the UI built for that release. Use the full release tag to select a specific version.
+
 Docker images use anonymous volumes by default. After mounting a runtime volume that can be reused across container recreation
 via Compose or Docker commands, set `UPDATE_CENTER_RUNTIME_PERSISTENT=true` to declare persistence.
 If the runtime directory does not have a persistence marker, is not writable, the platform is not Linux, or the architecture is outside the supported

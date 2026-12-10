@@ -281,6 +281,9 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
         username: 'batch-key',
         accessToken: 'sk-batch-a\nsk-batch-b',
         credentialMode: 'apikey',
+        isPinned: true,
+        sortOrder: 12,
+        unitCost: 0.25,
       },
     });
 
@@ -299,6 +302,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(accounts).toHaveLength(2);
     expect(accounts.map((item) => item.apiToken)).toEqual(['sk-batch-a', 'sk-batch-b']);
     expect(accounts.map((item) => item.username)).toEqual(['batch-key #1', 'batch-key #2']);
+    expect(accounts.every((item) => item.isPinned === true && item.sortOrder === 12 && item.unitCost === 0.25)).toBe(true);
   });
 
   it('treats accessTokens payloads as batch API key creation even without credentialMode', async () => {

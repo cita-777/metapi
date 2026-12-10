@@ -354,6 +354,11 @@ export function toDownstreamApiKeyPolicyView(row: DownstreamApiKeyRow): Downstre
   };
 }
 
+export function toMaskedDownstreamApiKeyView(view: DownstreamApiKeyPolicyView): Omit<DownstreamApiKeyPolicyView, 'key'> {
+  const { key, ...masked } = view;
+  return masked;
+}
+
 export function toPolicyFromView(view: Pick<DownstreamApiKeyPolicyView, 'supportedModels' | 'allowedRouteIds' | 'siteWeightMultipliers' | 'excludedSiteIds' | 'excludedCredentialRefs'>): DownstreamRoutingPolicy {
   return {
     supportedModels: [...view.supportedModels],

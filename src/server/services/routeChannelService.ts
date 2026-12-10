@@ -2,10 +2,13 @@ import { eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { clearRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
+import { isUsableAccountToken, withTokenOwnerTransaction } from './accountTokenService.js';
+import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 
 export type RouteChannelPriorityUpdate = {
   id: number;
   priority: number;
+  sortOrder?: number;
 };
 
 export type RouteChannelInsertCandidate = {
@@ -13,6 +16,7 @@ export type RouteChannelInsertCandidate = {
   accountId: number;
   sourceModel: string;
   priority?: number;
+  sortOrder?: number;
   weight?: number;
   enabled?: boolean;
   manualOverride?: boolean;
@@ -26,6 +30,26 @@ export class RouteChannelNotFoundError extends Error {
     this.name = 'RouteChannelNotFoundError';
     this.channelId = channelId;
   }
+}
+
+export class RouteChannelTokenIdentityError extends Error {
+  constructor() { super('令牌不存在、已停用或不属于通道账号当前身份'); this.name = 'RouteChannelTokenIdentityError'; }
+}
+
+export async function updateRouteChannelConfiguration(
+  channel: typeof schema.routeChannels.$inferSelect,
+  updates: Partial<Pick<typeof schema.routeChannels.$inferInsert, 'tokenId' | 'sourceModel' | 'priority' | 'sortOrder' | 'weight' | 'enabled' | 'manualOverride'>>,
+) {
+  await withTokenOwnerTransaction(channel.accountId, undefined, async (database, account) => {
+    const current = await database.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get();
+    if (!current) throw new RouteChannelNotFoundError(channel.id);
+    const tokenId = updates.tokenId === undefined ? current.tokenId : updates.tokenId;
+    if ((updates.enabled ?? current.enabled) && tokenId !== null) {
+      const token = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
+      if (!token || !isUsableAccountToken(token) || !isAccountTokenCurrentIdentity(token, account)) throw new RouteChannelTokenIdentityError();
+    }
+    await database.update(schema.routeChannels).set(updates).where(eq(schema.routeChannels.id, channel.id)).run();
+  });
 }
 
 // 事务负责数据库原子性，串行尾巴负责同一进程内的“读最大优先级 + 写入”不可分割。
@@ -119,6 +143,7 @@ async function insertCandidatesInTransaction(
         tokenId: candidate.tokenId,
         sourceModel: sourceModel || null,
         priority,
+        sortOrder: candidate.sortOrder,
         weight: candidate.weight ?? 10,
         enabled: candidate.enabled ?? true,
         manualOverride: candidate.manualOverride ?? false,
@@ -155,6 +180,7 @@ export async function createRouteChannel(input: {
   tokenId: number | null;
   sourceModel: string | null;
   priority?: number;
+  sortOrder?: number;
   weight?: number;
   enabled?: boolean;
 }): Promise<typeof schema.routeChannels.$inferSelect> {
@@ -164,6 +190,7 @@ export async function createRouteChannel(input: {
       tokenId: input.tokenId,
       sourceModel: input.sourceModel || '',
       priority: input.priority,
+      sortOrder: input.sortOrder,
       weight: input.weight,
       enabled: input.enabled,
       manualOverride: true,
@@ -202,6 +229,7 @@ export async function updateRouteChannelPriorities(
     for (const update of updates) {
       await tx.update(schema.routeChannels).set({
         priority: update.priority,
+        ...(update.sortOrder !== undefined ? { sortOrder: update.sortOrder } : {}),
         manualOverride: true,
       }).where(eq(schema.routeChannels.id, update.id)).run();
     }

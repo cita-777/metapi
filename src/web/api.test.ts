@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, type ProxyTestRequestEnvelope } from './api.js';
-import { persistAuthSession } from './authSession.js';
+import { clearAuthSession, getAuthToken, persistAuthSession } from './authSession.js';
 
 function createMemoryStorage() {
   const store = new Map<string, string>();
@@ -54,6 +54,41 @@ describe('api proxy test timeout handling', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('decodes proxy stream frames across split UTF-8 and CRLF boundaries and releases the reader', async () => {
+    const bytes = new TextEncoder().encode('data: {"choices":[{"delta":{"content":"你好"}}]}\r\n\r\ndata: {"usage":{"total_tokens":2}}\r\n\r\ndata: [DONE]\r\n\r\n');
+    const body = new ReadableStream<Uint8Array>({ start(controller) { for (const byte of bytes) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } })));
+    const received: unknown[] = [];
+    await api.consumeProxyTestEvents({ method: 'POST', path: '/v1/chat/completions', requestKind: 'json', stream: true }, { signal: new AbortController().signal, onEvent: (event) => received.push(event) });
+    expect(received).toEqual([{ choices: [{ delta: { content: '你好' } }] }, { usage: { total_tokens: 2 } }]);
+    expect(body.locked).toBe(false);
+  });
+
+  it('preserves the legacy stream header deadline while V2 event streams can wait for cancellation', async () => {
+    installPendingFetch();
+    const envelope: ProxyTestRequestEnvelope = { method: 'POST', path: '/v1/chat/completions', requestKind: 'json' };
+    const controller = new AbortController();
+    const legacy = api.proxyTestStream(envelope).catch((error: Error) => error);
+    const v2 = api.consumeProxyTestEvents(envelope, { signal: controller.signal, onEvent: vi.fn() })
+      .catch((error: Error) => error);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(legacy).resolves.toMatchObject({ name: 'TimeoutError' });
+    controller.abort();
+    await expect(v2).resolves.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports the server error when a playground stream returns an HTTP error before any event', async () => {
+    const onEvent = vi.fn();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ message: '模型不可用' }, { status: 503 })));
+    await expect(api.consumeProxyTestEvents(
+      { method: 'POST', path: '/v1/chat/completions', requestKind: 'json' },
+      { signal: new AbortController().signal, onEvent },
+    )).rejects.toMatchObject({ status: 503, message: '模型不可用' });
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
   it('keeps image generation proxy tests alive past the default 30 second timeout', async () => {
@@ -131,6 +166,33 @@ describe('api proxy test timeout handling', () => {
     await expect(api.getAccountsSnapshot()).resolves.toEqual({ accounts: [], sites: [{ id: 3 }] });
   });
 
+  it('requests the legacy route, token and settings contracts by default and uses explicit management views for V2', async () => {
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
+    vi.stubGlobal('fetch', fetchMock);
+    const token = { accountId: 3, name: 'primary', token: 'test-token' };
+    const settings = { workspaceName: 'Office' };
+
+    await api.getRoutes();
+    await api.getManagementRoutes();
+    await api.getRouteChannels(7);
+    await api.getManagementRouteChannels(7);
+    await api.addAccountToken(token);
+    await api.addManagementAccountToken(token);
+    await api.updateRuntimeSettings(settings);
+    await api.updateOperationsSettings(settings);
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body])).toEqual([
+      ['/api/routes', 'GET', undefined],
+      ['/api/routes?view=management', 'GET', undefined],
+      ['/api/routes/7/channels', 'GET', undefined],
+      ['/api/routes/7/channels?view=management', 'GET', undefined],
+      ['/api/account-tokens', 'POST', JSON.stringify(token)],
+      ['/api/account-tokens?view=management', 'POST', JSON.stringify(token)],
+      ['/api/settings/runtime', 'PUT', JSON.stringify(settings)],
+      ['/api/settings/runtime?view=management', 'PUT', JSON.stringify(settings)],
+    ]);
+  });
+
   it('keeps caller cancellation connected while reading a JSON body', async () => {
     installPendingBody();
     const controller = new AbortController();
@@ -139,6 +201,20 @@ describe('api proxy test timeout handling', () => {
     controller.abort();
     await expect(result).resolves.toMatchObject({ name: 'AbortError' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('waits for the server-owned model policy rebuild and reports a saved but pending change', async () => {
+    const { fetchMock, close } = installPendingBody();
+    const saved = api.updateRuntimeSettings({ globalAllowedModels: ['model-a'] });
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    close(JSON.stringify({
+      success: false,
+      persistedFields: ['globalAllowedModels'],
+      application: { state: 'pending', pendingFields: ['globalAllowedModels'] },
+      message: '设置已保存，部分运行应用失败；请重试应用或重启服务',
+    }));
+    await expect(saved).resolves.toMatchObject({ success: false, persistedFields: ['globalAllowedModels'] });
   });
 
   it('clears the deadline after a successful body read', async () => {
@@ -237,5 +313,191 @@ describe('api proxy test timeout handling', () => {
       mimeType: 'application/pdf',
       data: 'data:application/pdf;base64,UERG',
     });
+  });
+
+  it('reuses the same proxy test implementations for legacy aliases', () => {
+    expect(api.proxyTest).toBe(api.testProxy);
+    expect(api.proxyTestStream).toBe(api.testProxyStream);
+  });
+
+  it('keeps trailing request options out of query parameters and mutation payloads', async () => {
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true })));
+    vi.stubGlobal('fetch', fetchMock);
+    const options = { signal: new AbortController().signal, timeoutMs: 5000 };
+
+    await api.getAccounts({ includeOauth: true }, options);
+    await api.getDashboardSnapshot(undefined, options);
+    await api.probeSiteNow(7, { scope: 'all' }, options);
+    await api.rebuildRoutes(false, true, options);
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/accounts?includeOauth=true',
+      '/api/stats/dashboard?view=summary',
+      '/api/sites/7/probe-now',
+      '/api/routes/rebuild',
+    ]);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
+      undefined,
+      undefined,
+      JSON.stringify({ scope: 'all' }),
+      JSON.stringify({ refreshModels: false, wait: true }),
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      expect(init).not.toHaveProperty('timeoutMs');
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([401, 403])('ignores an old identity late %s without clearing the new login', async (status) => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    const result = api.getAuthInfo().catch((error: Error) => error);
+    persistAuthSession(localStorage, 'token-b');
+    finish(Response.json({ error: 'invalid token' }, { status }));
+    await expect(result).resolves.toMatchObject({ name: 'AbortError' });
+    expect(getAuthToken()).toBe('token-b');
+  });
+
+  it('validates a login token without persisting it or changing an existing session', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ masked: 'abcd****efgh' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.validateAuthToken('candidate')).resolves.toEqual({ masked: 'abcd****efgh' });
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer candidate');
+    expect(getAuthToken()).toBe('token-1');
+  });
+
+  it('preserves an IP rejection from login and never stores the rejected token', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: 'IP not allowed' }, { status: 403 })));
+    await expect(api.validateAuthToken('rejected')).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
+    expect(getAuthToken()).toBe('token-1');
+  });
+
+  it('clears the current identity for an authenticated IP rejection', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: 'IP not allowed' }, { status: 403 })));
+    await expect(api.getAuthInfo()).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
+    expect(getAuthToken()).toBeNull();
+  });
+
+  it('cancels a pending transport on logout even if fetch ignores its signal', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+    const result = api.getAuthInfo().catch((error: Error) => error);
+    clearAuthSession();
+    await expect(result).resolves.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels the raw response body and SSE callbacks when the session ends', async () => {
+    const cancelled = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel: cancelled }))));
+    const onLog = vi.fn();
+    const pending = api.streamUpdateCenterTaskLogs('task-1', { onLog }).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    clearAuthSession();
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(onLog).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('timeoutMs零关闭业务计时，但仍响应用户取消并释放所有监听', async () => {
+    const fetchMock = installPendingFetch();
+    const controller = new AbortController();
+    const pending = api.getSites({ timeoutMs: 0, signal: controller.signal }).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps file body timeout active after response headers arrive', async () => {
+    installPendingBody();
+    const result = api.getProxyFileContentDataUrl('file-id').catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(result).resolves.toMatchObject({ name: 'TimeoutError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('switches identity only after an authoritative admin token change succeeds', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ success: true, message: 'Token 已更新' })));
+    await api.changeAuthToken('token-1', 'new-token');
+    expect(getAuthToken()).toBe('new-token');
+  });
+
+  it('preserves structured partial-commit errors for backup consumers', async () => {
+    const payload = { success: false, message: 'preferences failed', imported: { accounts: 3 }, failedStage: 'preferences' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload, { status: 500 })));
+    await expect(api.importBackup({})).rejects.toMatchObject({ name: 'ApiError', status: 500, payload });
+  });
+
+  it('cancels JSON body readers even when the mocked transport ignores abort', async () => {
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
+    const controller = new AbortController();
+    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([1, 2, 3, 4, 5, 6])('releases response bodies when cancelled after %s response microtasks', async (microtasks) => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const controller = new AbortController();
+    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+
+    for (let index = 0; index < microtasks; index += 1) await Promise.resolve();
+    controller.abort();
+
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('settles raw response cancellation when the upstream cancel promise never resolves', async () => {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
+    const response = await api.testChatStream({ model: 'test', messages: [] });
+    const reader = response.body!.getReader();
+    await reader.cancel();
+    reader.releaseLock();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops callbacks between SSE events when an event ends the session', async () => {
+    const body = 'event: log\ndata: {"seq":1}\n\nevent: log\ndata: {"seq":2}\n\n';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const onLog = vi.fn(() => clearAuthSession());
+    await expect(api.streamUpdateCenterTaskLogs('id', { onLog })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onLog).toHaveBeenCalledOnce();
+  });
+
+  it('expires a waiting raw stream without relying on a mounted application', async () => {
+    persistAuthSession(undefined, 'short-session', 1000);
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
+    const response = await api.testChatStream({ model: 'test', messages: [] });
+    const content = response.text().catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(content).resolves.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(getAuthToken()).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['stream', 'raw'] as const)('guards late auth failures from %s requests after token rotation', async (kind) => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    const pending = (kind === 'stream' ? api.streamUpdateCenterTaskLogs('id', {}) : api.testChatStream({ model: 'test', messages: [] })).catch((error: Error) => error);
+    persistAuthSession(undefined, 'token-b');
+    finish(Response.json({ error: 'invalid token' }, { status: 401 }));
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(getAuthToken()).toBe('token-b');
   });
 });

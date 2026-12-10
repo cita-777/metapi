@@ -197,7 +197,7 @@ function isNonTestSource(file: string): boolean {
 }
 
 function isTopLevelPageFile(file: string): boolean {
-  return /^src\/web\/pages\/[^/]+\.(ts|tsx|js|jsx)$/.test(file)
+  return /^src\/web\/(?:v2g\/src\/)?pages\/[^/]+\.(ts|tsx|js|jsx)$/.test(file)
     && isNonTestSource(file);
 }
 
@@ -383,7 +383,7 @@ function createRules(cssTokens: Set<string>, controlVariants: Set<string>): Rule
         const match = line.match(/from\s+['"]\.\/([^/'"]+?)(?:\.(?:js|ts|tsx|jsx))?['"]/);
         if (!match) return false;
         const importedPage = match[1];
-        const currentPage = file.replace(/^src\/web\/pages\//, '').replace(/\.(ts|tsx|js|jsx)$/, '');
+        const currentPage = file.replace(/^src\/web\/(?:v2g\/src\/)?pages\//, '').replace(/\.(ts|tsx|js|jsx)$/, '');
         return importedPage !== currentPage;
       },
       message: (file, line) => {
@@ -438,6 +438,11 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
   for (const file of files.filter(isWebPresentationSource)) {
     const source = readSource(file);
     for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) cssTokens.add(match[1]);
+    if (file.endsWith('.ts') || file.endsWith('.tsx')) {
+      // React style objects and DOM updates can supply chart geometry at render time.
+      for (const match of source.matchAll(/["'](--[\w-]+)["']\s*:/g)) cssTokens.add(match[1]);
+      for (const match of source.matchAll(/\.setProperty\(\s*["'](--[\w-]+)["']/g)) cssTokens.add(match[1]);
+    }
     if (file === 'src/web/index.css') {
       for (const match of source.matchAll(/\.((?:btn|badge)-[\w-]+)/g)) controlVariants.add(match[1]);
     }

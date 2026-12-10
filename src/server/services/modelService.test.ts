@@ -322,6 +322,33 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     expect(wildcardRouteAfter).toBeDefined();
   });
 
+  it('preserves mapped aliases and manual exact channels through discovery rebuilds', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'manual-source', url: 'https://manual.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', status: 'active',
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'manual', token: 'sk-manual', enabled: true,
+    }).returning().get();
+    const alias = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'public-alias', modelMapping: '{"public-alias":"actual-model"}',
+    }).returning().get();
+    const manual = await db.insert(schema.tokenRoutes).values({ modelPattern: 'manual-model' }).returning().get();
+    const channel = await db.insert(schema.routeChannels).values({
+      routeId: manual.id, accountId: account.id, tokenId: token.id,
+      sourceModel: 'manual-model', manualOverride: true,
+    }).returning().get();
+
+    await rebuildTokenRoutesFromAvailability();
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, alias.id)).get()).toMatchObject({ modelMapping: alias.modelMapping });
+    expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get()).toMatchObject({ routeId: manual.id, manualOverride: true });
+    await db.update(schema.routeChannels).set({ enabled: false }).where(eq(schema.routeChannels.id, channel.id)).run();
+    await rebuildTokenRoutesFromAvailability();
+    expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false });
+  });
+
   it('removes stale pattern-group channels when automatic rebuild deletes exact routes', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-stale-pattern',

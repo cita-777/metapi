@@ -1,9 +1,15 @@
 ﻿import { isRecord, parseQueryFlag } from "../../shared/values.js";
 import { toRoundedMicroNumber } from "../../services/statsShared.js";
 import { FastifyInstance } from "fastify";
+import { readResourceCounts, readDashboardResourceSummary, connectedMarketplaceTokenFilter, connectedMarketplaceAccountFilter } from '../../services/dashboardResourceSummary.js';
+import { readRoutingInsights } from '../../services/routingInsightsService.js';
+import { Readable } from 'node:stream';
+import { insightLogQuerySchema } from '../../contracts/insightLogQuery.js';
+import { queryInsightLogs, getInsightLogDetail, prepareInsightLogExport, InsightLogExportError } from '../../services/proxyLogQueryService.js';
 import { db, schema } from "../../db/index.js";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { config } from "../../config.js";
+import { getKnownModelsMarketplace } from "../../services/knownModelsMarketplaceService.js";
 import { refreshModelsForAccount } from "../../services/modelService.js";
 import * as routeRefreshWorkflow from "../../services/routeRefreshWorkflow.js";
 import {
@@ -705,7 +711,36 @@ export async function statsRoutes(app: FastifyInstance) {
     };
   }
 
+  app.get('/api/stats/resource-counts', () => readResourceCounts());
+  app.get<{ Querystring: { scope?: string } }>('/api/stats/dashboard-resources', async (request, reply) => {
+    const scope = request.query.scope ?? 'all';
+    if (scope !== 'all' && scope !== 'account' && scope !== 'oauth') return reply.code(400).send({ message: '无效接入范围' });
+    return readDashboardResourceSummary(scope);
+  });
+
+  app.get<{ Querystring: { scope?: string } }>('/api/stats/routing-insights', async (request, reply) => {
+    const scope = request.query.scope ?? 'all';
+    if (scope !== 'all' && scope !== 'account' && scope !== 'oauth') return reply.code(400).send({ message: '无效接入范围' });
+    return readRoutingInsights(scope);
+  });
+
   // Proxy logs
+  app.get('/api/stats/proxy-logs/export', async (request, reply) => {
+    const parsed = insightLogQuerySchema.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ message: parsed.error.issues[0]?.message ?? '无效日志查询' });
+    try {
+      const result = await prepareInsightLogExport(parsed.data);
+      return reply.type('text/csv; charset=utf-8')
+        .header('content-disposition', 'attachment; filename="metapi-usage.csv"')
+        .header('x-export-count', result.count).header('x-export-limit', result.limit)
+        .header('x-export-from', result.from).header('x-export-to', result.to)
+        .header('x-export-timezone', result.timezone).header('x-export-maximum-id', result.maximumId)
+        .send(Readable.from(result.csv));
+    } catch (error) {
+      if (error instanceof InsightLogExportError) return reply.code(400).send({ message: error.message });
+      throw error;
+    }
+  });
   app.get<{
     Querystring: {
       limit?: string;
@@ -717,8 +752,14 @@ export async function statsRoutes(app: FastifyInstance) {
       from?: string;
       to?: string;
       view?: string;
+      summaryScope?: string;
     };
   }>("/api/stats/proxy-logs", async (request, reply) => {
+    if (request.query.summaryScope === 'filtered') {
+      const parsed = insightLogQuerySchema.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ message: parsed.error.issues[0]?.message ?? '无效日志查询' });
+      return queryInsightLogs(parsed.data);
+    }
     const view = normalizeProxyLogsView(request.query.view);
     if (view === "query") {
       return loadProxyLogsQueryPayload(request.query);
@@ -738,7 +779,7 @@ export async function statsRoutes(app: FastifyInstance) {
     };
   });
 
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { view?: string } }>(
     "/api/stats/proxy-logs/:id",
     async (request, reply) => {
       const id = Number.parseInt(request.params.id, 10);
@@ -746,6 +787,11 @@ export async function statsRoutes(app: FastifyInstance) {
         return reply.code(400).send({ message: "proxy log id is invalid" });
       }
 
+      if (request.query.view === 'insights') {
+        const detail = await getInsightLogDetail(id);
+        if (!detail) return reply.code(404).send({ message: 'proxy log not found' });
+        return detail;
+      }
       const row = (await withProxyLogSelectFields(
         ({ fields }) =>
           db
@@ -833,7 +879,7 @@ export async function statsRoutes(app: FastifyInstance) {
   );
 
   // Models marketplace - refresh upstream models and aggregate.
-  app.get<{ Querystring: { refresh?: string; includePricing?: string } }>(
+  app.get<{ Querystring: { refresh?: string; includePricing?: string; scope?: string } }>(
     "/api/models/marketplace",
     async (request) => {
       const refreshRequested = parseQueryFlag(request.query.refresh);
@@ -871,6 +917,17 @@ export async function statsRoutes(app: FastifyInstance) {
       if (!refreshJobId && runningRefreshTask)
         refreshJobId = runningRefreshTask.id;
 
+      if (request.query.scope === "known") {
+        return {
+          models: await getKnownModelsMarketplace(includePricing),
+          meta: {
+            scope: "known", generatedAt: new Date().toISOString(),
+            refreshRequested, refreshQueued, refreshReused,
+            refreshRunning: !!runningRefreshTask, refreshJobId, includePricing,
+          },
+        };
+      }
+
       if (!refreshRequested) {
         const cachedModels = readModelsMarketplaceCache(includePricing);
         if (cachedModels) {
@@ -901,18 +958,7 @@ export async function statsRoutes(app: FastifyInstance) {
           eq(schema.accountTokens.accountId, schema.accounts.id),
         )
         .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-        .where(
-          and(
-            eq(schema.tokenModelAvailability.available, true),
-            eq(schema.accountTokens.enabled, true),
-            eq(
-              schema.accountTokens.valueStatus,
-              ACCOUNT_TOKEN_VALUE_STATUS_READY,
-            ),
-            eq(schema.accounts.status, "active"),
-            eq(schema.sites.status, "active"),
-          ),
-        )
+        .where(connectedMarketplaceTokenFilter())
         .all();
       const accountAvailability = await db
         .select()
@@ -922,13 +968,7 @@ export async function statsRoutes(app: FastifyInstance) {
           eq(schema.modelAvailability.accountId, schema.accounts.id),
         )
         .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-        .where(
-          and(
-            eq(schema.modelAvailability.available, true),
-            eq(schema.accounts.status, "active"),
-            eq(schema.sites.status, "active"),
-          ),
-        )
+        .where(connectedMarketplaceAccountFilter())
         .all();
 
       const last7d = getLocalRangeStartUtc(7);

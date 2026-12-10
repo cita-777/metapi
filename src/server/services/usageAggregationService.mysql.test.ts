@@ -291,6 +291,11 @@ vi.mock('./snapshotCacheService.js', () => ({
   clearSnapshotCache: vi.fn(),
 }));
 
+vi.mock('./insightDayProjection.js', () => ({
+  projectInsightDaysUnderUsageLease: vi.fn(async () => 1),
+  resetInsightProjectionFromDay: vi.fn(async () => undefined),
+}));
+
 type UsageAggregationModule = typeof import('./usageAggregationService.js');
 
 describe('usageAggregationService mysql conflict handling', () => {
@@ -319,6 +324,7 @@ describe('usageAggregationService mysql conflict handling', () => {
     }];
 
     const result = await usageAggregationModule.runUsageAggregationProjectionPass();
+    expect((await import('./insightDayProjection.js')).projectInsightDaysUnderUsageLease).toHaveBeenCalled();
 
     expect(result).toEqual({
       processedLogs: 1,

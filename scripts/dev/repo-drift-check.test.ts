@@ -67,7 +67,15 @@ describe('repo drift check', () => {
     expect(markdown).toContain('src/web/pages/Accounts.tsx:1');
   });
 
+  it('accepts custom properties assigned by React styles or a DOM style setter', () => {
+    write('src/web/v2g/src/Chart.tsx', `const geometry = { '--plot-left': '1px' };
+      element.style.setProperty('--marker', 'red');`);
+    write('src/web/v2g/src/chart.css', '.chart { left: var(--plot-left); color: var(--marker); }');
+    expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
   it.each([
+    ['web-page-to-page-import', 'src/web/v2g/src/pages/AccountsPage.tsx', "import TokensPage from './TokensPage';"],
     ['transformers-runtime-import', 'src/server/transformers/demo.ts', "export type { X }\nfrom '../../services/oauth/profile.js';", 3],
     ['transformers-runtime-import', 'src/server/transformers/demo.ts', "import('@services/tokenRouter.js');"],
     ['transformers-runtime-import', 'src/server/transformers/demo.ts', "import '../../proxy-core/executors/runtimeExecutor.js';"],

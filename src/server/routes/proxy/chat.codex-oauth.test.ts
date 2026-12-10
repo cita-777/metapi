@@ -377,7 +377,7 @@ describe('chat proxy codex oauth compatibility', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
@@ -425,7 +425,7 @@ describe('chat proxy codex oauth compatibility', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
     expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');

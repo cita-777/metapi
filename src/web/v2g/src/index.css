@@ -1,0 +1,78 @@
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+@import "./workbench.css";
+@import "./theme.css";
+@import "./corbel.css";
+
+/* shadcn/ui Base UI v4 状态与方向变体（供 components/ui/* 与 Animate UI 2.0 使用） */
+@custom-variant data-open (&:where([data-open], [data-open]:not([data-open="false"]), [data-popup-open]));
+@custom-variant data-closed (&:where([data-closed], [data-closed]:not([data-closed="false"])));
+@custom-variant data-checked (&:where([data-checked], [data-checked]:not([data-checked="false"])));
+@custom-variant data-unchecked (&:where([data-unchecked], [data-unchecked]:not([data-unchecked="false"])));
+@custom-variant data-indeterminate (&:where([data-indeterminate], [data-indeterminate]:not([data-indeterminate="false"])));
+@custom-variant data-active (&:where([data-active], [data-active]:not([data-active="false"])));
+@custom-variant data-disabled (&:where([data-disabled], [data-disabled]:not([data-disabled="false"])));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+@custom-variant data-placeholder (&:where([data-placeholder], [data-placeholder]:not([data-placeholder="false"])));
+@custom-variant data-popup-open (&:where([data-popup-open], [data-popup-open]:not([data-popup-open="false"])));
+@custom-variant data-inset (&:where([data-inset], [data-inset]:not([data-inset="false"])));
+@custom-variant data-ending-style (&:where([data-ending-style]));
+@custom-variant data-snap-points (&:where([data-snap-points]));
+@custom-variant data-nested-drawer-open (&:where([data-nested-drawer-open]));
+
+/* Corbel 字号刻度；图表内部继续使用 Liquid Charts 自有 token。 */
+@theme {
+  --text-control: 0.8125rem;
+  --text-control--line-height: 1.25rem;
+  --text-title: 2rem;
+  --text-title--line-height: 2.5rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply m-0 min-h-svh bg-aurora-base font-sans text-foreground antialiased;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+}

@@ -5,6 +5,10 @@ import {
   getAuthToken,
   hasValidAuthSession,
   persistAuthSession,
+  getAuthSession,
+  isCurrentAuthSession,
+  subscribeAuthSession,
+  clearAuthSessionIfCurrent,
 } from './authSession.js';
 
 function createMemoryStorage() {
@@ -46,5 +50,53 @@ describe('authSession', () => {
     clearAuthSession(storage);
 
     expect(getAuthToken(storage, 2_000)).toBeNull();
+  });
+
+  it('aborts the old identity and keeps a late failure from clearing the new identity', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'token-a');
+    const first = getAuthSession(storage);
+    let changes = 0;
+    const unsubscribe = subscribeAuthSession(() => { changes += 1; }, storage);
+    persistAuthSession(storage, 'token-b');
+
+    expect(first.signal.aborted).toBe(true);
+    expect(isCurrentAuthSession(first, storage)).toBe(false);
+    expect(clearAuthSessionIfCurrent(first, storage)).toBe(false);
+    expect(getAuthToken(storage)).toBe('token-b');
+    expect(changes).toBe(1);
+    unsubscribe();
+  });
+
+  it('notifies listeners and aborts pending work on expiry', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'token', 100, 1000);
+    const session = getAuthSession(storage, 1050);
+    let changes = 0;
+    const unsubscribe = subscribeAuthSession(() => { changes += 1; }, storage);
+    expect(getAuthSession(storage, 1100).token).toBeNull();
+    expect(session.signal.aborted).toBe(true);
+    expect(changes).toBe(1);
+    unsubscribe();
+  });
+
+  it('keeps snapshots stable until the stored session changes', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'token');
+    const first = getAuthSession(storage);
+    expect(getAuthSession(storage)).toBe(first);
+    storage.setItem('auth_token', 'different-tab-token');
+    expect(getAuthSession(storage).generation).toBeGreaterThan(first.generation);
+    expect(first.signal.aborted).toBe(true);
+  });
+
+  it('assigns a new generation when the same token is signed in again', () => {
+    const storage = createMemoryStorage();
+    persistAuthSession(storage, 'same-token');
+    const previous = getAuthSession(storage);
+    persistAuthSession(storage, 'same-token');
+    expect(getAuthSession(storage).generation).not.toBe(previous.generation);
+    expect(clearAuthSessionIfCurrent(previous, storage)).toBe(false);
+    expect(getAuthToken(storage)).toBe('same-token');
   });
 });

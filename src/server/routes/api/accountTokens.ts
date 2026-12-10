@@ -3,13 +3,18 @@ import { withTimeout } from '../../shared/async.js';
 import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
 import { asNonEmptyString } from '../../shared/values.js';
 import { FastifyInstance } from 'fastify';
-import { and, eq } from 'drizzle-orm';
+import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
+import { parseTokenReassign } from '../../contracts/resourceIdentityPayloads.js';
+import { reassignAccountToken, ResourceIdentityError } from '../../services/accountIdentityService.js';
+import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from '../../services/accountTokenModelPolicy.js';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isMaskedPendingAccountToken,
+  isReadyAccountToken,
   isMaskedTokenValue,
   isUsableAccountToken,
   listTokensWithRelations,
@@ -45,6 +50,23 @@ type AccountWithSiteRow = {
   sites: typeof schema.sites.$inferSelect;
 };
 
+type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
+
+function managementTokenReceipt(token: AccountTokenRow) {
+  return { success: true, id: token.id, accountId: token.accountId, revision: token.revision };
+}
+
+function tokenVersionWhere(token: AccountTokenRow) {
+  return and(
+    eq(schema.accountTokens.id, token.id),
+    eq(schema.accountTokens.accountId, token.accountId),
+    eq(schema.accountTokens.revision, token.revision),
+  );
+}
+
+const staleTokenMessage = '令牌已被另一操作变更，请重新读取';
+const inactiveIdentityMessage = '旧身份令牌已隔离，需通过所属连接迁移验证后才能启用';
+
 type SyncExecutionResult = {
   accountId: number;
   accountName: string;
@@ -60,6 +82,7 @@ type SyncExecutionResult = {
   updated: number;
   maskedPending?: number;
   pendingTokenIds?: number[];
+  createdTokenIds?: number[];
   total: number;
   defaultTokenId?: number | null;
 };
@@ -152,7 +175,7 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
+async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
   const accountId = row.accounts.id;
   const base = {
     accountId,
@@ -196,6 +219,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExe
       try {
         const convergence = await convergeAccountMutation({
           accountId,
+          expectedIdentityRevision: row.accounts.identityRevision,
           preferredApiToken: row.accounts.apiToken,
           defaultTokenSource: 'legacy',
         });
@@ -291,7 +315,9 @@ async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExe
 
     const convergence = await convergeAccountMutation({
       accountId,
+      expectedIdentityRevision: row.accounts.identityRevision,
       upstreamTokens: tokens,
+      newTokenOptions,
     });
     const synced = convergence.tokenSync!;
     if ((synced.maskedPending || 0) > 0) {
@@ -429,18 +455,32 @@ function buildCoverageRefreshFailureItem(
 }
 
 export async function accountTokensRoutes(app: FastifyInstance) {
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/account-tokens/:id/reassign', async (request, reply) => {
+    const tokenId = Number(request.params.id);
+    const parsed = parseTokenReassign(request.body);
+    if (!Number.isSafeInteger(tokenId) || tokenId <= 0 || !parsed.success) return reply.code(400).send({ message: '令牌迁移参数无效' });
+    try {
+      return await reassignAccountToken(tokenId, parsed.data);
+    } catch (error) {
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      throw error;
+    }
+  });
   app.get<{ Querystring: { accountId?: string } }>('/api/account-tokens', async (request) => {
     const accountId = request.query.accountId ? Number.parseInt(request.query.accountId, 10) : undefined;
     return listTokensWithRelations(Number.isFinite(accountId as number) ? accountId : undefined);
   });
 
-  app.post<{ Body: unknown }>('/api/account-tokens', async (request, reply) => {
+  app.post<{ Body: unknown; Querystring: { view?: string } }>('/api/account-tokens', async (request, reply) => {
     const parsedBody = parseAccountTokenCreatePayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ success: false, message: parsedBody.error });
     }
 
     const body = parsedBody.data;
+    if (body.isDefault && body.enabled === false) {
+      return reply.code(400).send({ success: false, message: '停用的令牌不能设为默认' });
+    }
     const row = await db.select()
       .from(schema.accounts)
       .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -466,9 +506,6 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       const enabled = valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
         ? (body.enabled ?? true)
         : false;
-      const isDefault = valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        ? (body.isDefault ?? false)
-        : false;
 
       let created = await insertAndGetById<typeof schema.accountTokens.$inferSelect>({
         table: schema.accountTokens,
@@ -478,10 +515,12 @@ export async function accountTokensRoutes(app: FastifyInstance) {
           name: (body.name || '').trim() || (existing.length === 0 ? 'default' : `token-${existing.length + 1}`),
           token: tokenValue,
           tokenGroup: (body.group || '').trim() || null,
+          modelAllowlist: body.modelAllowlist === undefined ? null : serializeAccountTokenModelAllowlist(body.modelAllowlist),
+          accountIdentityRevision: row.accounts.identityRevision,
           valueStatus,
           source: body.source || 'manual',
           enabled,
-          isDefault,
+          isDefault: false,
           createdAt: now,
           updatedAt: now,
         },
@@ -498,6 +537,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       created = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.id)).get();
       if (!created) {
         return reply.code(500).send({ success: false, message: '创建令牌失败' });
+      }
+      if (request.query.view === 'management') {
+        return { ...managementTokenReceipt(created), coverageRefresh };
       }
       return { success: true, token: created, coverageRefresh };
     }
@@ -572,24 +614,67 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(502).send({ success: false, message: '站点创建令牌失败' });
     }
 
-    const syncResult = await executeAccountTokenSync(row);
-    appendTokenSyncEvent(syncResult);
+    const managementView = request.query.view === 'management';
+    const needsReceipt = managementView || body.modelAllowlist !== undefined;
+    const syncResult = await executeAccountTokenSync(row, needsReceipt ? {
+      modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+      enabled: false,
+    } : undefined);
+    await appendTokenSyncEvent(syncResult);
 
-    if (syncResult.status === 'failed') {
-      return reply.code(502).send({ success: false, message: syncResult.message || '同步站点令牌失败' });
+    if (syncResult.status !== 'synced') {
+      const message = syncResult.message || (syncResult.status === 'failed' ? '同步站点令牌失败' : '站点未返回可用令牌');
+      return reply.code(502).send(needsReceipt
+        ? { success: false, committed: true, createdViaUpstream: true, message: `${message}；上游已创建，请先同步核对，勿重复创建` }
+        : { success: false, message });
     }
-    if (syncResult.status === 'skipped') {
-      return reply.code(502).send({ success: false, message: syncResult.message || '站点未返回可用令牌' });
+
+    invalidateTokenRouterCache();
+    let createdToken: AccountTokenRow | undefined;
+    if (needsReceipt) {
+      // 只对本次同步事务实际插入的令牌应用创建指令。
+      const ids = syncResult.createdTokenIds ?? [];
+      const rows: AccountTokenRow[] = ids.length ? await db.select().from(schema.accountTokens).where(and(
+        inArray(schema.accountTokens.id, ids),
+        eq(schema.accountTokens.accountId, account.id),
+        eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
+        eq(schema.accountTokens.identityStatus, 'active'),
+      )).all() : [];
+      const matches = rows.filter((token) => (!body.name || token.name === body.name.trim())
+        && (!body.group || token.tokenGroup === body.group.trim()));
+      if (matches.length !== 1) {
+        return reply.code(409).send({
+          success: false, committed: true, createdViaUpstream: true,
+          message: '上游已创建，但无法唯一定位新令牌。请同步并核对后启用，勿重复创建。',
+        });
+      }
+      createdToken = matches[0];
+      if (isReadyAccountToken(createdToken) && body.enabled !== false) {
+        const updated = await db.update(schema.accountTokens).set({ enabled: true }).where(tokenVersionWhere(createdToken)).run();
+        if (updated.changes !== 1) {
+          return reply.code(409).send({ success: false, committed: true, createdViaUpstream: true, message: staleTokenMessage });
+        }
+        try {
+          if (body.isDefault) await setDefaultToken(createdToken.id);
+          else await repairDefaultToken(account.id);
+        } finally {
+          invalidateTokenRouterCache();
+        }
+      }
     }
     const coverageRefresh = await refreshCoverageForAccounts([account.id]);
-
-    const preferred = await db.select().from(schema.accountTokens)
-      .where(and(eq(schema.accountTokens.accountId, account.id), eq(schema.accountTokens.isDefault, true)))
-      .get();
-    const token = preferred || (await db.select().from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all())
-      .slice(-1)[0] || null;
+    if (managementView && createdToken) {
+      return { ...managementTokenReceipt(createdToken), committed: true, createdViaUpstream: true, coverageRefresh };
+    }
+    let token: AccountTokenRow | null;
+    if (createdToken) {
+      token = await db.select().from(schema.accountTokens).where(tokenVersionWhere(createdToken)).get() ?? null;
+      if (!token) return reply.code(409).send({ success: false, committed: true, createdViaUpstream: true, message: staleTokenMessage });
+    } else {
+      const tokens: AccountTokenRow[] = await db.select().from(schema.accountTokens)
+        .where(eq(schema.accountTokens.accountId, account.id)).all();
+      token = tokens.find((item) => item.isDefault) ?? tokens.at(-1) ?? null;
+    }
 
     return {
       success: true,
@@ -619,7 +704,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const account = row.accounts;
     const site = row.sites;
     const adapter = getAdapter(site.platform);
-    const shouldDeleteUpstream = !isMaskedPendingAccountToken(existing)
+    const shouldDeleteUpstream = isAccountTokenCurrentIdentity(existing, account)
+      && !isMaskedPendingAccountToken(existing)
       && !isSiteDisabled(site.status)
       && !!account.accessToken?.trim()
       && !!adapter;
@@ -640,10 +726,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       }
     }
 
-    await db.delete(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).run();
-    if (existing.isDefault) {
-      repairDefaultToken(existing.accountId);
-    }
+    const deleted = await db.delete(schema.accountTokens).where(tokenVersionWhere(existing)).run();
+    if (deleted.changes !== 1) return { success: false, message: staleTokenMessage };
+    if (existing.isDefault) await repairDefaultToken(existing.accountId);
 
     return { success: true };
   };
@@ -695,16 +780,23 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             failedItems.push({ id, message: '待补全令牌不能修改启用状态，请先补全明文 token' });
             continue;
           }
-          await db.update(schema.accountTokens)
+          if (action === 'enable' && !isAccountTokenCurrentIdentity(existing, owner)) {
+            failedItems.push({ id, message: inactiveIdentityMessage });
+            continue;
+          }
+          const updated = await db.update(schema.accountTokens)
             .set({
               enabled: action === 'enable',
+              revision: existing.revision + 1,
               updatedAt: new Date().toISOString(),
             })
-            .where(eq(schema.accountTokens.id, id))
+            .where(tokenVersionWhere(existing))
             .run();
-          if (existing.isDefault && action === 'disable') {
-            repairDefaultToken(existing.accountId);
+          if (updated.changes !== 1) {
+            failedItems.push({ id, message: staleTokenMessage });
+            continue;
           }
+          if (existing.isDefault && action === 'disable') await repairDefaultToken(existing.accountId);
         }
 
         successIds.push(id);
@@ -713,6 +805,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       }
     }
 
+    if (successIds.length) invalidateTokenRouterCache();
     return {
       success: true,
       successIds,
@@ -720,7 +813,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     };
   });
 
-  app.put<{ Params: { id: string }; Body: unknown }>('/api/account-tokens/:id', async (request, reply) => {
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/account-tokens/:id', async (request, reply) => {
     const parsedBody = parseAccountTokenUpdatePayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ success: false, message: parsedBody.error });
@@ -745,7 +838,15 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const body = parsedBody.data;
-    const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+    if ((body.expectedRevision !== undefined && body.expectedRevision !== existing.revision)
+      || (body.accountId !== undefined && body.accountId !== existing.accountId)) {
+      return reply.code(409).send({ success: false, message: staleTokenMessage });
+    }
+    const updates: Partial<typeof schema.accountTokens.$inferInsert> = {
+      updatedAt: new Date().toISOString(),
+      revision: existing.revision + 1,
+    };
+    if (body.modelAllowlist !== undefined) updates.modelAllowlist = serializeAccountTokenModelAllowlist(body.modelAllowlist);
     let nextValueStatus = resolveAccountTokenValueStatus(existing);
 
     if (body.name !== undefined) {
@@ -772,21 +873,27 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       updates.enabled = false;
       updates.isDefault = false;
     } else {
+      if (body.isDefault && !(body.enabled ?? existing.enabled)) {
+        return reply.code(400).send({ success: false, message: '停用的令牌不能设为默认' });
+      }
       if (body.enabled !== undefined) updates.enabled = body.enabled;
-      if (body.isDefault !== undefined) updates.isDefault = body.isDefault;
+      if (body.isDefault === false || body.enabled === false) updates.isDefault = false;
     }
     if (body.source !== undefined) updates.source = body.source;
 
-    await db.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, tokenId)).run();
+    if ((body.enabled === true || body.isDefault === true) && !isAccountTokenCurrentIdentity(existing, owner)) {
+      return reply.code(409).send({ success: false, message: inactiveIdentityMessage });
+    }
+    const updated = await db.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
+    if (updated.changes !== 1) return reply.code(409).send({ success: false, message: staleTokenMessage });
+    invalidateTokenRouterCache();
 
     let latest = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
     if (!latest) {
       return reply.code(500).send({ success: false, message: '更新失败' });
     }
 
-    if (body.isDefault === true && isUsableAccountToken(latest)) {
-      await setDefaultToken(tokenId);
-    } else if (latest.isDefault && isUsableAccountToken(latest)) {
+    if ((body.isDefault || latest.isDefault) && isUsableAccountToken(latest)) {
       await setDefaultToken(tokenId);
     } else if (existing.isDefault && !isUsableAccountToken(latest)) {
       await repairDefaultToken(existing.accountId);
@@ -799,6 +906,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(500).send({ success: false, message: '更新失败' });
     }
 
+    if (request.query.view === 'management') return managementTokenReceipt(latest);
     return { success: true, token: latest };
   });
 
@@ -820,6 +928,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
     if (isMaskedPendingAccountToken(tokenRow)) {
       return reply.code(400).send({ success: false, message: '待补全令牌不能设为默认，请先补全明文 token' });
+    }
+    if (!isAccountTokenCurrentIdentity(tokenRow, owner)) {
+      return reply.code(409).send({ success: false, message: inactiveIdentityMessage });
     }
     const success = await setDefaultToken(tokenId);
     if (!success) {
@@ -855,6 +966,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       });
     }
 
+    reply.header("Cache-Control", "no-store");
     const tokenValue = normalizeTokenForDisplay(row.account_tokens.token, row.sites.platform);
     return {
       success: true,
@@ -917,11 +1029,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
     const result = await deleteAccountTokenById(tokenId);
     if (!result.success) {
+      if (result.message === staleTokenMessage) return reply.code(409).send(result);
       const statusCode = result.message === '令牌不存在'
         ? 404
         : (result.message === 'API Key 连接不支持管理账号令牌' ? 400 : 502);
       return reply.code(statusCode).send({ success: false, message: result.message });
     }
+    invalidateTokenRouterCache();
     return { success: true };
   });
 

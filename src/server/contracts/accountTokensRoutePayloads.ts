@@ -5,6 +5,7 @@ import { batchActionPayloadSchema } from './sharedPayloadSchemas.js';
 const accountTokenCreatePayloadSchema = z.object({
   accountId: z.number().int().positive(),
   name: z.string().optional(),
+  modelAllowlist: z.array(z.string().trim().min(1).max(256)).max(1000).nullable().optional(),
   token: z.string().optional(),
   enabled: z.boolean().optional(),
   isDefault: z.boolean().optional(),
@@ -19,7 +20,10 @@ const accountTokenCreatePayloadSchema = z.object({
 }).passthrough();
 
 const accountTokenUpdatePayloadSchema = z.object({
+  accountId: z.number().int().positive().optional(),
+  expectedRevision: z.number().int().positive().optional(),
   name: z.string().optional(),
+  modelAllowlist: z.array(z.string().trim().min(1).max(256)).max(1000).nullable().optional(),
   token: z.string().optional(),
   group: z.string().optional(),
   enabled: z.boolean().optional(),

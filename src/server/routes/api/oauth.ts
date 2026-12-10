@@ -1,10 +1,13 @@
 import { escapeHtml } from '../../shared/html.js';
 import { parseIntegerIdOrNull } from '../../shared/numbers.js';
+import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
+import { ResourceIdentityError } from '../../services/accountIdentityService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
 import {
   getOauthProviderDefaults,
+  commitOauthIdentityChange,
   deleteOauthConnection,
   importOauthConnectionsFromNativeJson,
   getOauthSessionStatus,
@@ -154,6 +157,14 @@ function resolveRequestOrigin(request: FastifyRequest): string | undefined {
 }
 
 export async function oauthRoutes(app: FastifyInstance) {
+  app.post<{ Params: { state: string } }>('/api/oauth/sessions/:state/commit-identity', async (request, reply) => {
+    try {
+      return await commitOauthIdentityChange(request.params.state, request.headers.authorization ?? '');
+    } catch (error) {
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      throw error;
+    }
+  });
   app.get('/api/oauth/providers', { preHandler: [limitOauthProviderRead] }, async () => ({
     defaults: getOauthProviderDefaults(),
     providers: listOauthProviders(),
@@ -192,9 +203,12 @@ export async function oauthRoutes(app: FastifyInstance) {
           proxyUrl: normalizedProxyUrl.present ? normalizedProxyUrl.proxyUrl : undefined,
           useSystemProxy: body.useSystemProxy,
           requestOrigin: resolveRequestOrigin(request),
+          initialStatus: body.initialStatus,
+          identityChange: body.identityChange ? { ...body.identityChange, adminToken: request.headers.authorization ?? "" } : undefined,
         });
-      } catch (error: any) {
-        return reply.code(404).send({ message: error?.message || 'oauth provider not found' });
+      } catch (error) {
+        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        return reply.code(404).send({ message: error instanceof Error ? error.message : 'oauth provider not found' });
       }
     },
   );
@@ -231,8 +245,9 @@ export async function oauthRoutes(app: FastifyInstance) {
           state: request.params.state,
           callbackUrl,
         });
-      } catch (error: any) {
-        const message = error?.message || 'oauth callback submission failed';
+      } catch (error) {
+        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        const message = error instanceof Error ? error.message : 'oauth callback submission failed';
         if (message === 'invalid oauth callback url' || message === 'oauth callback state mismatch') {
           return reply.code(400).send({ message });
         }
@@ -244,7 +259,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     },
   );
 
-  app.get<{ Querystring: { limit?: string; offset?: string } }>(
+  app.get<{ Querystring: { limit?: string; offset?: string; view?: string } }>(
     '/api/oauth/connections',
     { preHandler: [limitOauthConnectionRead] },
     async (request, reply) => {
@@ -262,10 +277,10 @@ export async function oauthRoutes(app: FastifyInstance) {
       if (request.query.offset !== undefined && offset === null) {
         return reply.code(400).send({ message: 'invalid offset' });
       }
-      return listOauthConnections({
-        limit: limit ?? undefined,
-        offset: offset ?? undefined,
-      });
+      const result = await listOauthConnections({ limit: limit ?? undefined, offset: offset ?? undefined });
+      if (request.query.view !== 'management') return result;
+      reply.header('Cache-Control', 'no-store');
+      return { ...result, items: result.items.map(({ proxyUrl, ...item }) => ({ ...item, hasProxy: Boolean(proxyUrl) })) };
     },
   );
 
@@ -331,6 +346,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           useSystemProxy: parsedBody.data.useSystemProxy,
         });
       } catch (error: any) {
+        if (error instanceof AccountUpdateConflictError) return reply.code(error.statusCode).send({ message: error.message });
         const message = error?.message || 'oauth account not found';
         if (message === 'oauth account not found' || message === 'account is not managed by oauth') {
           return reply.code(404).send({ message });

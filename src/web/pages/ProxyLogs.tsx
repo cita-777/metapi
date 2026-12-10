@@ -23,6 +23,7 @@ import {
   type ProxyLogUsageSource,
 } from "../api.js";
 import { useToast } from "../components/Toast.js";
+import { showOperationResult } from "./helpers/operationFeedback.js";
 import { ModelBadge } from "../components/BrandIcon.js";
 import CenteredModal from "../components/CenteredModal.js";
 import MobileDrawer from "../components/MobileDrawer.js";
@@ -1134,7 +1135,6 @@ export default function ProxyLogs() {
       options?: {
         force?: boolean;
         suppressToast?: boolean;
-        preserveVisibleData?: boolean;
       },
     ) => {
       const existing = debugDetailByIdRef.current[id];
@@ -1143,7 +1143,7 @@ export default function ProxyLogs() {
 
       debugDetailInFlightRef.current.add(id);
 
-      if (!options?.preserveVisibleData || !existing?.data) {
+      if (!existing?.data) {
         setDebugDetailById((current) => ({
           ...current,
           [id]: { loading: true },
@@ -1190,11 +1190,10 @@ export default function ProxyLogs() {
         await loadDebugTraceDetail(nextSelectedDebugTraceId, {
           force: true,
           suppressToast: true,
-          preserveVisibleData: showDebugTraceDetailModal,
         });
       }
     },
-    [loadDebugTraceDetail, showDebugTraceDetailModal],
+    [loadDebugTraceDetail],
   );
 
   const loadDebugTraceList = useCallback(
@@ -1287,7 +1286,7 @@ export default function ProxyLogs() {
           setShowDebugSettingsModal(false);
         }
         if (options?.successMessage) {
-          toast.success(options.successMessage);
+          showOperationResult(toast, updated, options.successMessage);
         }
         await loadDebugTraceList({
           silent: true,

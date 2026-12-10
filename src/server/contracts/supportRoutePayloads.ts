@@ -15,6 +15,8 @@ const oauthStartPayloadSchema = z.object({
   projectId: z.string().optional(),
   proxyUrl: z.union([z.string(), z.null()]).optional(),
   useSystemProxy: z.boolean().optional(),
+  initialStatus: z.enum(['active', 'disabled']).optional(),
+  identityChange: z.object({ accountId: z.number().int().positive(), siteId: z.number().int().positive(), expectedRevision: z.number().int().positive() }).optional(),
 }).passthrough();
 
 const oauthManualCallbackPayloadSchema = z.object({

@@ -1,6 +1,6 @@
 import { escapeHtml } from '../valueHelpers.js';
 import { isExactTokenRouteModelPattern as isExactModelPattern } from '../../shared/tokenRoutePatterns.js';
-import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { api } from '../api.js';
@@ -120,7 +120,7 @@ export function DesktopDetailPanelPresence({
   children,
 }: {
   open: boolean;
-  children: (closing: boolean) => JSX.Element;
+  children: (closing: boolean) => ReactElement;
 }) {
   const [shouldRender, setShouldRender] = useState(open);
   const [isOpen, setIsOpen] = useState(open);
@@ -1125,7 +1125,7 @@ export default function TokenRoutes() {
     const reordered = applyPriorityRailDrop(channels, Number(active.id), over.id);
     const changedChannels = reordered.filter((channel) => {
       const previous = channels.find((item) => item.id === channel.id);
-      return (previous?.priority ?? 0) !== channel.priority;
+      return (previous?.priority ?? 0) !== (channel.priority ?? 0);
     });
 
     if (changedChannels.length === 0) return;
@@ -1161,7 +1161,7 @@ export default function TokenRoutes() {
       await api.batchUpdateChannels(
         reordered.map((channel) => ({
           id: channel.id,
-          priority: channel.priority,
+          priority: channel.priority ?? 0,
         })),
       );
 

@@ -5,16 +5,8 @@ import { collectText, flushMicrotasks } from './test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import App from './App.js';
 
-const { apiMock, authSessionMock } = vi.hoisted(() => ({
-  apiMock: {
-    getEvents: vi.fn(),
-  },
-  authSessionMock: {
-    hasValidAuthSession: vi.fn(),
-    persistAuthSession: vi.fn(),
-    clearAuthSession: vi.fn(),
-  },
-}));
+import { api } from './api.js';
+import { getAuthToken, persistAuthSession } from './authSession.js';
 
 vi.mock('react-dom', async () => {
   const actual = await vi.importActual<typeof import('react-dom')>('react-dom');
@@ -23,16 +15,6 @@ vi.mock('react-dom', async () => {
     createPortal: (node: unknown) => node,
   };
 });
-
-vi.mock('./api.js', () => ({
-  api: apiMock,
-}));
-
-vi.mock('./authSession.js', () => ({
-  hasValidAuthSession: authSessionMock.hasValidAuthSession,
-  persistAuthSession: authSessionMock.persistAuthSession,
-  clearAuthSession: authSessionMock.clearAuthSession,
-}));
 
 vi.mock('./components/SearchModal.js', () => ({
   default: () => null,
@@ -115,6 +97,7 @@ function setupRuntime(width: number) {
   };
 
   vi.stubGlobal('localStorage', createLocalStorage());
+  persistAuthSession(undefined, 'admin-a');
   vi.stubGlobal('window', {
     innerWidth: width,
     matchMedia,
@@ -144,8 +127,7 @@ describe('App navigation and responsive layout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
-    apiMock.getEvents.mockResolvedValue([]);
-    authSessionMock.hasValidAuthSession.mockReturnValue(true);
+    vi.spyOn(api, 'getEvents').mockResolvedValue([]);
   });
 
   afterEach(async () => {
@@ -154,7 +136,7 @@ describe('App navigation and responsive layout', () => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it.each([
@@ -177,6 +159,28 @@ describe('App navigation and responsive layout', () => {
     await act(async () => { root.findByProps({ 'aria-label': '关闭导航' }).props.onClick(); });
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(collectText(root)).not.toContain('导航菜单');
+  });
+
+  it('returns to login immediately on an authenticated rejection and restores the deep link after login', async () => {
+    const root = await renderApp(1024, '/oauth');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'Invalid token' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ error: 'IP not allowed' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ masked: 'b***' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => { await expect(api.getSites()).rejects.toMatchObject({ status: 401 }); });
+    expect(root.findAllByType('aside')).toHaveLength(0);
+    const input = root.findByProps({ id: 'admin-token-input' });
+    await act(async () => { input.props.onChange({ target: { value: 'admin-b' } }); });
+    const submit = root.findByProps({ className: 'btn btn-primary login-auth-submit' });
+    await act(async () => { await submit.props.onClick(); });
+    expect(collectText(root)).toContain('当前 IP 不在管理白名单中');
+    expect(getAuthToken()).toBeNull();
+
+    await act(async () => { await submit.props.onClick(); });
+    expect(getAuthToken()).toBe('admin-b');
+    expect(collectText(root)).toContain('OAuth 页面');
   });
 
   it('groups connection, OAuth and downstream key management under 控制台 and serves the OAuth route', async () => {

@@ -62,6 +62,7 @@ export const siteDisabledModels = sqliteTable('site_disabled_models', {
 export const accounts = sqliteTable('accounts', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  identityRevision: integer('identity_revision').notNull().default(1),
   username: text('username'),
   accessToken: text('access_token').notNull(),
   apiToken: text('api_token'),
@@ -96,6 +97,10 @@ export const accountTokens = sqliteTable('account_tokens', {
   name: text('name').notNull(),
   token: text('token').notNull(),
   tokenGroup: text('token_group'),
+  modelAllowlist: text('model_allowlist'),
+  revision: integer('revision').notNull().default(1),
+  accountIdentityRevision: integer('account_identity_revision').notNull().default(1),
+  identityStatus: text('identity_status').notNull().default('active'),
   valueStatus: text('value_status').notNull().default('ready'),
   source: text('source').default('manual'), // 'manual' | 'sync' | 'legacy'
   enabled: integer('enabled', { mode: 'boolean' }).default(true),
@@ -108,10 +113,24 @@ export const accountTokens = sqliteTable('account_tokens', {
   enabledIdx: index('account_tokens_enabled_idx').on(table.enabled),
 }));
 
+export const resourceIdentityOperations = sqliteTable('resource_identity_operations', {
+  operationKey: text('operation_key').primaryKey(),
+  resourceType: text('resource_type').notNull(),
+  resourceId: integer('resource_id').notNull(),
+  expectedRevision: integer('expected_revision').notNull(),
+  beforeIdentity: text('before_identity').notNull(),
+  afterIdentity: text('after_identity').notNull(),
+  result: text('result').notNull(),
+  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  resourceIdx: index('resource_identity_operations_resource_idx').on(table.resourceType, table.resourceId),
+}));
+
 export const checkinLogs = sqliteTable('checkin_logs', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
+  identitySnapshot: text('identity_snapshot'),
   message: text('message'),
   reward: text('reward'),
   presetId: text('preset_id'),
@@ -162,6 +181,7 @@ export const tokenRoutes = sqliteTable('token_routes', {
   decisionSnapshot: text('decision_snapshot'), // JSON
   decisionRefreshedAt: text('decision_refreshed_at'),
   routingStrategy: text('routing_strategy').default('weighted'),
+  routingConfig: text('routing_config'),
   enabled: integer('enabled', { mode: 'boolean' }).default(true),
   createdAt: text('created_at').default(sql`(datetime('now'))`),
   updatedAt: text('updated_at').default(sql`(datetime('now'))`),
@@ -224,6 +244,7 @@ export const routeChannels = sqliteTable('route_channels', {
   tokenId: integer('token_id').references(() => accountTokens.id, { onDelete: 'set null' }),
   oauthRouteUnitId: integer('oauth_route_unit_id'),
   sourceModel: text('source_model'),
+  sortOrder: integer('sort_order').notNull().default(0),
   priority: integer('priority').default(0),
   weight: integer('weight').default(10),
   enabled: integer('enabled', { mode: 'boolean' }).default(true),
@@ -255,6 +276,9 @@ export const proxyLogs = sqliteTable('proxy_logs', {
   downstreamApiKeyId: integer('downstream_api_key_id'),
   modelRequested: text('model_requested'),
   modelActual: text('model_actual'),
+  accessTypeSnapshot: text('access_type_snapshot', { enum: ['account', 'oauth'] }),
+  terminationReason: text('termination_reason', { enum: ['completed', 'upstream_error', 'client_abort', 'timeout'] }),
+  sourceSnapshot: text('source_snapshot'),
   status: text('status'), // 'success' | 'failed' | 'retried'
   httpStatus: integer('http_status'),
   isStream: integer('is_stream', { mode: 'boolean' }),
@@ -278,6 +302,7 @@ export const proxyLogs = sqliteTable('proxy_logs', {
   statusCreatedIdx: index('proxy_logs_status_created_at_idx').on(table.status, table.createdAt),
   modelActualCreatedIdx: index('proxy_logs_model_actual_created_at_idx').on(table.modelActual, table.createdAt),
   downstreamKeyCreatedIdx: index('proxy_logs_downstream_api_key_created_at_idx').on(table.downstreamApiKeyId, table.createdAt),
+  accessCreatedIdx: index('proxy_logs_access_created_at_idx').on(table.accessTypeSnapshot, table.createdAt),
   clientAppCreatedIdx: index('proxy_logs_client_app_id_created_at_idx').on(table.clientAppId, table.createdAt),
   clientFamilyCreatedIdx: index('proxy_logs_client_family_created_at_idx').on(table.clientFamily, table.createdAt),
 }));
@@ -423,6 +448,33 @@ export const analyticsProjectionCheckpoints = sqliteTable('analytics_projection_
 }, (table) => ({
   recomputeFromIdIdx: index('analytics_projection_checkpoints_recompute_from_id_idx').on(table.recomputeFromId),
   leaseExpiresAtIdx: index('analytics_projection_checkpoints_lease_expires_at_idx').on(table.leaseExpiresAt),
+}));
+
+export const insightDayUsage = sqliteTable('insight_day_usage', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  localDay: text('local_day').notNull(),
+  siteIdSnapshot: integer('site_id_snapshot').notNull().default(0),
+  platformSnapshot: text('platform_snapshot').notNull().default('unknown'),
+  accessType: text('access_type', { enum: ['account', 'oauth', 'unknown'] }).notNull().default('unknown'),
+  model: text('model').notNull(),
+  successCount: integer('success_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  retriedCount: integer('retried_count').notNull().default(0),
+  clientAbortCount: integer('client_abort_count').notNull().default(0),
+  promptTokens: integer('prompt_tokens').notNull().default(0),
+  promptTokenSamples: integer('prompt_token_samples').notNull().default(0),
+  completionTokens: integer('completion_tokens').notNull().default(0),
+  completionTokenSamples: integer('completion_token_samples').notNull().default(0),
+  totalTokens: integer('total_tokens').notNull().default(0),
+  totalTokenSamples: integer('total_token_samples').notNull().default(0),
+  estimatedCost: real('estimated_cost').notNull().default(0),
+  costSamples: integer('cost_samples').notNull().default(0),
+  latencySum: integer('latency_sum').notNull().default(0),
+  latencySamples: integer('latency_samples').notNull().default(0),
+  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  dimensionsUnique: uniqueIndex('insight_day_usage_dimensions_unique').on(table.localDay, table.siteIdSnapshot, table.platformSnapshot, table.accessType, table.model),
+  dayAccessIdx: index('insight_day_usage_day_access_idx').on(table.localDay, table.accessType),
 }));
 
 export const siteDayUsage = sqliteTable('site_day_usage', {

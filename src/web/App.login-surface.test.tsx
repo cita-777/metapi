@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { create } from 'react-test-renderer';
-import { collectText } from './test-utils/renderer.js';
+import { collectText, renderWithAct } from './test-utils/renderer.js';
 import { Login } from './App.js';
 
 describe('Login surface', () => {
   it('renders a poster-style hero with a floating admin login panel', () => {
-    const root = create(
+    const root = renderWithAct(
       <Login onLogin={vi.fn()} t={(text) => text} />,
     );
 

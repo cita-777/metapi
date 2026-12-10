@@ -1,0 +1,326 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { eq } from 'drizzle-orm';
+import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
+
+type Database = typeof import('../db/index.js');
+describe('routing insights persisted facts', () => {
+  let db: Database['db'];
+  let schema: Database['schema'];
+  let query: typeof import('./proxyLogQueryService.js');
+  let insights: typeof import('./routingInsightsService.js');
+  let projection: typeof import('./usageAggregationService.js');
+  beforeAll(async () => {
+    process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'metapi-routing-insights-'));
+    await import('../db/migrate.js');
+    ({ db, schema } = await import('../db/index.js'));
+    query = await import('./proxyLogQueryService.js');
+    insights = await import('./routingInsightsService.js');
+    projection = await import('./usageAggregationService.js');
+  });
+  beforeEach(async () => {
+    await db.delete(schema.analyticsProjectionCheckpoints).run();
+    await db.delete(schema.insightDayUsage).run();
+    await db.delete(schema.proxyLogs).run();
+    await db.delete(schema.accounts).run();
+    await db.delete(schema.sites).run();
+    await db.delete(schema.settings).run();
+  });
+  afterAll(() => {
+    delete process.env.DATA_DIR;
+  });
+  async function owner() {
+    const site = await db
+      .insert(schema.sites)
+      .values({ name: 'Original site', url: 'https://insight.invalid', platform: 'new-api' })
+      .returning()
+      .get();
+    const account = await db
+      .insert(schema.accounts)
+      .values({ siteId: site.id, username: 'alice', accessToken: 'private' })
+      .returning()
+      .get();
+    const source: ProxySourceSnapshot = {
+      version: 1,
+      accountId: account.id,
+      siteId: site.id,
+      siteName: site.name,
+      platform: site.platform,
+      credentialType: 'session',
+      provider: null,
+      accountIdentityRevision: 1,
+      tokenId: null,
+      tokenRevision: null,
+    };
+    return { site, account, source };
+  }
+  it('uses the identical combined filter for pagination, summary and exports beyond a page', async () => {
+    const { account, source } = await owner();
+    await db
+      .insert(schema.proxyLogs)
+      .values(
+        Array.from({ length: 151 }, (_, index) => ({
+          accountId: account.id,
+          modelRequested: 'match-model',
+          status: 'failed',
+          terminationReason: 'upstream_error' as const,
+          accessTypeSnapshot: 'account' as const,
+          sourceSnapshot: JSON.stringify(source),
+          createdAt: '2026-12-07 04:00:00',
+          latencyMs: index === 150 ? null : index,
+          totalTokens: index === 150 ? null : 10,
+          estimatedCost: index === 150 ? null : 0,
+        })),
+      )
+      .run();
+    await db
+      .insert(schema.proxyLogs)
+      .values({
+        accountId: account.id,
+        modelRequested: 'match-model',
+        status: 'success',
+        accessTypeSnapshot: 'oauth',
+        createdAt: '2026-12-07 04:00:00',
+        latencyMs: 9999,
+      })
+      .run();
+    const filter = {
+      status: 'failed' as const,
+      accountId: account.id,
+      siteId: source.siteId,
+      accessType: 'account' as const,
+      search: 'match',
+      from: '2026-12-07T00:00:00Z',
+      to: '2026-12-08T00:00:00Z',
+    };
+    const page = await query.queryInsightLogs({ ...filter, limit: 50 });
+    const exported = await query.queryInsightLogs({ ...filter, export: true });
+    expect(page.items).toHaveLength(50);
+    expect(exported.items).toHaveLength(151);
+    expect(exported.export.complete).toBe(true);
+    expect(page.summary).toEqual(exported.summary);
+    expect(page.summary).toMatchObject({
+      totalCount: 151,
+      failedCount: 151,
+      successCount: 0,
+      tokenSamples: 150,
+      totalTokens: 1500,
+      costSamples: 150,
+      estimatedCost: 0,
+      latencySamples: 150,
+      averageLatencyMs: 74.5,
+    });
+  });
+  it('freezes old identity metadata and preserves day aggregates through resource deletion and raw cleanup', async () => {
+    const { account, site, source } = await owner();
+    await db
+      .insert(schema.proxyLogs)
+      .values([
+        {
+          accountId: account.id,
+          sourceSnapshot: JSON.stringify(source),
+          accessTypeSnapshot: 'account',
+          terminationReason: 'completed',
+          status: 'success',
+          modelActual: 'gpt-4.1',
+          totalTokens: 20,
+          estimatedCost: 0.2,
+          createdAt: '2026-12-01 04:00:00',
+        },
+        {
+          accountId: account.id,
+          status: 'failed',
+          modelActual: 'old-model',
+          totalTokens: null,
+          estimatedCost: null,
+          createdAt: '2026-12-01 05:00:00',
+        },
+      ])
+      .run();
+    await projection.runUsageAggregationProjectionPass();
+    await projection.runUsageAggregationProjectionPass();
+    await db
+      .update(schema.accounts)
+      .set({ oauthProvider: 'codex', identityRevision: 2 })
+      .where(eq(schema.accounts.id, account.id))
+      .run();
+    await db
+      .update(schema.sites)
+      .set({ name: 'Renamed' })
+      .where(eq(schema.sites.id, site.id))
+      .run();
+    const before = await query.queryInsightLogs({});
+    expect(before.items.find((row) => row.accessType === 'account')?.siteName).toBe(
+      'Original site',
+    );
+    expect(before.items.find((row) => row.accessType === 'account')?.username).toBeNull();
+    expect(before.items.find((row) => row.modelActual === 'old-model')?.accessType).toBe('unknown');
+    await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)).run();
+    await db.delete(schema.sites).where(eq(schema.sites.id, site.id)).run();
+    expect((await query.queryInsightLogs({ siteId: source.siteId })).total).toBe(1);
+    expect((await query.queryInsightLogs({ accountId: account.id })).total).toBe(2);
+    const { cleanupUsageLogs } = await import('./logCleanupService.js');
+    await cleanupUsageLogs(1, Date.parse('2026-12-07T12:00:00Z'));
+    expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(0);
+    const rows = await db.select().from(schema.insightDayUsage).all();
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.accessType === 'account')).toMatchObject({
+      successCount: 1,
+      estimatedCost: 0.2,
+      totalTokens: 20,
+      costSamples: 1,
+    });
+    expect(rows.find((row) => row.accessType === 'unknown')).toMatchObject({
+      failedCount: 1,
+      costSamples: 0,
+      totalTokenSamples: 0,
+    });
+    const result = await insights.readRoutingInsightSamples('all', Date.parse('2026-12-07T12:00:00Z'));
+    expect(result.calendar.days.find((day) => day.date === '2026-12-01')).toMatchObject({
+      calls: 2,
+      spend: 0.2,
+      tokens: 20,
+    });
+    expect(result.coverage.reason).toContain('原始日志留存不足');
+    expect(result.coverage.from).toBeDefined();
+  });
+  it('streams a stable CSV across pages, escapes formulas and rejects oversized exports before producing data', async () => {
+    await db
+      .insert(schema.proxyLogs)
+      .values(
+        Array.from({ length: 1002 }, (_, index) => ({
+          status: 'failed',
+          modelRequested: index === 0 ? ' =HYPERLINK("bad")' : 'matched',
+          createdAt: '2026-12-07 04:00:00',
+          totalTokens: 10,
+        })),
+      )
+      .run();
+    const prepared = await query.prepareInsightLogExport(
+      { status: 'failed', from: '2026-12-07T00:00:00Z', to: '2026-12-08T00:00:00Z' },
+      Date.parse('2026-12-07T12:00:00Z'),
+    );
+    await db
+      .insert(schema.proxyLogs)
+      .values({
+        status: 'failed',
+        modelRequested: 'late-backdated',
+        createdAt: '2026-12-07 04:00:00',
+      })
+      .run();
+    const parts: string[] = [];
+    for await (const part of prepared.csv) parts.push(part);
+    expect(prepared.count).toBe(1002);
+    expect(parts).toHaveLength(1003);
+    expect(parts.join('')).toContain('\' =HYPERLINK(""bad"")');
+    expect(parts.join('')).not.toContain('late-backdated');
+    await expect(
+      query.prepareInsightLogExport(
+        { from: '2026-10-01T00:00:00Z' },
+        Date.parse('2026-12-07T12:00:00Z'),
+      ),
+    ).rejects.toThrow('31 天');
+    for (let batch = 0; batch < 9; batch += 1)
+      await db
+        .insert(schema.proxyLogs)
+        .values(
+          Array.from({ length: 1000 }, () => ({
+            status: 'failed',
+            createdAt: '2026-12-07 04:00:00',
+          })),
+        )
+        .run();
+    await expect(
+      query.prepareInsightLogExport(
+        { from: '2026-12-07T00:00:00Z' },
+        Date.parse('2026-12-07T12:00:00Z'),
+      ),
+    ).rejects.toThrow('10000');
+  });
+  it('keeps uncollected days missing, collected idle days zero, and scopes frozen snapshots', async () => {
+    await db
+      .insert(schema.analyticsProjectionCheckpoints)
+      .values({
+        projectorKey: 'routing-insights-v1',
+        createdAt: '2026-12-01T00:00:00Z',
+        lastProxyLogId: 0,
+      })
+      .run();
+    const { source } = await owner();
+    await db
+      .insert(schema.proxyLogs)
+      .values([
+        {
+          status: 'success',
+          accessTypeSnapshot: 'account',
+          sourceSnapshot: JSON.stringify(source),
+          totalTokens: 0,
+          estimatedCost: 0,
+          createdAt: '2026-12-07 11:59:30',
+        },
+        {
+          status: 'failed',
+          accessTypeSnapshot: 'oauth',
+          sourceSnapshot: JSON.stringify({ ...source, credentialType: 'oauth', provider: 'codex' }),
+          totalTokens: null,
+          estimatedCost: null,
+          createdAt: '2026-12-07 11:59:40',
+        },
+        { status: 'retried', createdAt: '2026-12-06 11:00:00' },
+        { status: 'success', createdAt: '2026-12-04 11:00:00' },
+      ])
+      .run();
+    await projection.runUsageAggregationProjectionPass();
+    const now = Date.parse('2026-12-07T12:00:00Z');
+    const all = await insights.readRoutingInsightSamples('all', now);
+    const account = await insights.readRoutingInsightSamples('account', now);
+    const oauth = await insights.readRoutingInsightSamples('oauth', now);
+    const compact = await insights.readRoutingInsights('all', now);
+    expect(compact.samples).toEqual([]);
+    expect(compact.aggregates?.totals).toMatchObject({ allCalls: 3, calls24h: 2, failed24h: 1 });
+    expect(compact.coverage).toEqual(all.coverage);
+    expect(compact.calendar).toEqual(all.calendar);
+    expect(all.samples).toHaveLength(3);
+    expect(account.samples).toHaveLength(1);
+    expect(oauth.samples).toHaveLength(1);
+    expect(all.scopeCounts).toEqual({ all: 3, account: 1, oauth: 1, unknown: 1 });
+    expect(all.samples.length).toBe(
+      account.samples.length + oauth.samples.length + all.coverage.unknownAccessCount,
+    );
+    const calls = (result: typeof all) =>
+      result.calendar.days.reduce((sum, day) => sum + (day.calls ?? 0), 0);
+    const unknownDays = await db
+      .select()
+      .from(schema.insightDayUsage)
+      .where(eq(schema.insightDayUsage.accessType, 'unknown'))
+      .all();
+    const unknownCalls = unknownDays.reduce(
+      (sum, day) => sum + day.successCount + day.failedCount + day.retriedCount,
+      0,
+    );
+    expect(calls(all)).toBe(4);
+    expect(calls(all)).toBe(calls(account) + calls(oauth) + unknownCalls);
+    expect(account.calendar.days.find((day) => day.date === '2026-12-07')).toMatchObject({
+      calls: 1,
+      spend: 0,
+      tokens: 0,
+    });
+    expect(oauth.calendar.days.find((day) => day.date === '2026-12-07')).toMatchObject({
+      calls: 1,
+      spend: null,
+      tokens: null,
+    });
+    expect(account.samples[0]).toMatchObject({ totalTokens: 0, estimatedCost: 0 });
+    expect(oauth.samples[0]?.totalTokens).toBeNull();
+    expect(all.calendar.days.find((day) => day.date === '2026-11-30')?.calls).toBeNull();
+    expect(all.calendar.days.find((day) => day.date === '2026-12-03')).toMatchObject({
+      calls: 0,
+      spend: 0,
+      tokens: 0,
+      complete: true,
+    });
+    expect(all.coverage.complete).toBe(true);
+  });
+});

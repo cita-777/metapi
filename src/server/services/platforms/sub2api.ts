@@ -2,6 +2,7 @@ import { fetch } from 'undici';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
 import {
+  requireBalanceNumber,
   ApiTokenInfo,
   selectApiTokenKey,
   BasePlatformAdapter,
@@ -709,7 +710,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     id: number;
     username: string;
     email: string;
-    balance: number;
+    balance: unknown;
   }> {
     const endpoint = '/api/v1/auth/me';
     const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
@@ -724,15 +725,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       throw new Error(`Invalid user ID in response from ${endpoint}`);
     }
 
-    const balance = typeof data.balance === 'number' ? data.balance
-      : typeof data.balance === 'string' ? Number.parseFloat(data.balance)
-      : 0;
-
     return {
       id,
       username: typeof data.username === 'string' ? data.username : '',
       email: typeof data.email === 'string' ? data.email : '',
-      balance: Number.isFinite(balance) ? balance : 0,
+      balance: data.balance,
     };
   }
 
@@ -959,9 +956,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       this.fetchAuthMe(normalizedBase, accessToken),
       this.fetchSubscriptionSummary(normalizedBase, accessToken),
     ]);
-    const quotaValue = this.usdToQuota(user.balance);
+    const quotaValue = this.usdToQuota(requireBalanceNumber(user.balance));
     // Sub2API only provides current balance, no usage breakdown
     return {
+      currency: 'USD',
       balance: quotaValue / 500000,
       used: 0,
       quota: quotaValue / 500000,

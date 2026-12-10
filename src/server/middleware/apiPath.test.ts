@@ -2,7 +2,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildConfig, buildFastifyOptions } from '../config.js';
 import { isPublicApiRoute, registerDesktopRoutes } from '../desktop.js';
-import { createAdminAuthHook, isOriginFormTarget, normalizeRequestPath } from './apiPath.js';
+import { createAdminAuthHook, isApiPath, isOriginFormTarget, isProxyApiPath, normalizeRequestPath } from './apiPath.js';
+import { responseCompressionHook } from './responseCompression.js';
 
 const TEST_TOKEN = 'unit-test-admin-token';
 const ADMIN_ROUTES = ['/api/sites', '/api/settings/runtime', '/api/accounts/1'];
@@ -96,5 +97,64 @@ describe('admin API auth guard', () => {
   it('normalizes request paths the way the router resolves them', () => {
     expect(normalizeRequestPath('/api/sites?x=1')).toBe('/api/sites');
     expect(normalizeRequestPath('/API//sites/')).toBe('/api/sites/');
+  });
+});
+
+describe('proxy namespace boundaries shared by compression and SPA fallback', () => {
+  // Correspond to router.ts -> chat/responses and geminiSurface registrations.
+  const proxyPaths = [
+    '/v1/models', '/chat/completions', '/responses', '/responses/compact',
+    '/v1beta/models', '/v1beta/models/example:generateContent',
+    '/gemini/v1beta/models', '/gemini/v1beta/models/example:generateContent',
+    '/v1internal:generateContent', '/v1internal:streamGenerateContent', '/v1internal:countTokens',
+  ];
+  const body = { data: '代理内容'.repeat(512) };
+  const html = `<html>${'管理界面'.repeat(512)}</html>`;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = Fastify();
+    app.addHook('onSend', responseCompressionHook);
+    await app.register(async (proxy) => {
+      for (const path of proxyPaths) proxy.post(path.replaceAll(':', '::'), async () => body);
+    });
+    app.setNotFoundHandler(async (request, reply) => {
+      const path = normalizeRequestPath(request.url);
+      if (!isApiPath(path) && !isProxyApiPath(path)) return reply.type('text/html').send(html);
+      return reply.code(404).send({ error: 'Not found' });
+    });
+    await app.ready();
+  });
+
+  afterAll(async () => { await app.close(); });
+
+  it.each(proxyPaths)('excludes registered proxy entry %s from compression', async (path) => {
+    expect(isProxyApiPath(path)).toBe(true);
+    const response = await app.inject({ method: 'POST', url: path, headers: { 'accept-encoding': 'br, gzip' } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-encoding']).toBeUndefined();
+    expect(response.rawPayload).toEqual(Buffer.from(JSON.stringify(body)));
+  });
+
+  it.each(['/v1/unknown', '/v1beta/unknown', '/gemini/unknown', '/v1internal:unknown', '/chat/completions/unknown', '/responses/unknown'])('returns JSON 404 instead of the SPA for unmatched %s', async (url) => {
+    const response = await app.inject({ url, headers: { 'accept-encoding': 'br, gzip' } });
+    expect(response.statusCode).toBe(404);
+    expect(response.headers['content-type']).toContain('application/json');
+    expect(response.headers['content-encoding']).toBeUndefined();
+    expect(response.json()).toEqual({ error: 'Not found' });
+  });
+
+  it.each(['/routes', '/v1beta-ui', '/gemini-ui', '/responses-ui', '/chat/completions-ui', '/v1internal-ui'])('keeps browser path %s in the SPA', async (url) => {
+    expect(isProxyApiPath(url)).toBe(false);
+    const response = await app.inject({ url, headers: { 'accept-encoding': 'br, gzip' } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toContain('text/html');
+    expect(response.headers['content-encoding']).toBe('br');
+  });
+
+  it('recognizes query strings and encoded proxy path forms after normalization', () => {
+    for (const path of ['/v%31beta/models?x=1', '/GEMINI//v1beta/models', '/responses%2fcompact', '/v1internal%3AgenerateContent']) {
+      expect(isProxyApiPath(normalizeRequestPath(path))).toBe(true);
+    }
   });
 });

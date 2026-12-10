@@ -1,0 +1,461 @@
+/*
+Liquid Charts by Ojieame · https://liquid.ojieame.design · nathan@ojieame.design
+
+Liquid Charts
+Copyright (c) 2026 NATEPAY, LLC. This file is source-available under the Liquid Charts
+Source-Available Licence 1.0, not under MIT: https://liquid.ojieame.design/docs/licence
+
+Free to use and change in anything you make, commercial products and client work included, as
+long as the Liquid credit stays visible where the charts show it and this notice stays. You may
+not redistribute or sell it as a chart library, component library, UI kit, template, registry
+or other developer tool.
+
+The notices below, and any later in this file, are kept word for word. The work each one
+names keeps its own licence: the MIT notices below apply only to portions derived from the
+projects they name, and a font keeps its font licence.
+
+Liquid Charts adaptation. Original foundation: Evil Charts by Gurbinder.
+Upstream: ecbd6a5db7b25f9a7e070c02b2ef728c378eeb5c
+MIT License
+
+Copyright (c) 2026 Gurbinder
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Includes shadcn-derived primitives:
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+/* The area chart's own parts. Colours are the core frame's tokens (--chart-*) plus a few of the
+ * liquid's own, set per theme on the frame, so both themes and any page that sets them agree. */
+
+.lc-area-chart-frame {
+  /* Narrow frames trim the tooltip, so it can sit beside the point rather than over the liquid. */
+  container-type: inline-size;
+  --area-rim: rgb(255 255 255 / 0.16);
+  --area-etch: rgb(255 255 255 / 0.42);
+}
+.lc-area-chart-frame[data-scheme="light"] {
+  --area-rim: rgb(255 255 255 / 0.9);
+  --area-etch: rgb(255 255 255 / 0.75);
+}
+
+/* A brushed chart: the chart, then its overview strip. */
+.lc-area-chart-brushed {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* The mark layer fills the frame; its canvas bleeds past it so the bloom can fade. */
+.lc-area-chart-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-area-chart-canvas {
+  position: absolute;
+  pointer-events: none;
+}
+.lc-area-chart-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Flat bodies (no WebGL, or forced flat): the liquid's colour, fading towards the floor. */
+.lc-area-chart-bodies path[data-role="body"] {
+  opacity: 0.62;
+}
+.lc-area-chart-frame[data-scheme="light"] .lc-area-chart-bodies path[data-role="body"] {
+  opacity: 0.4;
+}
+.lc-area-chart-etchLine {
+  stroke: var(--area-etch);
+  stroke-width: 1.3;
+}
+
+/* The surface: a crisp luminous edge with a bright core. */
+.lc-area-chart-edge {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Inside a stack, the interfaces are finer than the top. */
+.lc-area-chart-edge[data-top="false"] {
+  stroke-width: 1.2;
+  opacity: 0.8;
+}
+/* A projected stretch keeps its edge, dashed and a little quieter. */
+.lc-area-chart-projectedEdge {
+  stroke-dasharray: 3 4;
+  opacity: 0.75;
+}
+.lc-area-chart-core {
+  fill: none;
+  stroke: #fff;
+  stroke-opacity: 0.55;
+  stroke-width: 0.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: translateY(-0.3px);
+}
+.lc-area-chart-frame[data-scheme="light"] .lc-area-chart-core {
+  stroke-opacity: 0.5;
+}
+.lc-area-chart-spot {
+  fill: none;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A line (a rate or an average) is drawn by the core's light lines, not these strokes. */
+.lc-area-chart-svg[data-mode="line"] .lc-area-chart-edge,
+.lc-area-chart-svg[data-mode="line"] .lc-area-chart-core,
+.lc-area-chart-svg[data-mode="line"] .lc-area-chart-glint,
+.lc-area-chart-svg[data-mode="line"] .lc-area-chart-spot,
+.lc-area-chart-svg[data-mode="line"] .lc-area-chart-beam {
+  display: none;
+}
+
+/* One spark travels the line when the pour completes; hidden outside its animation. */
+.lc-area-chart-glint {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 0.05 1.1;
+  stroke-dashoffset: 0.05;
+  opacity: 0;
+  visibility: hidden;
+}
+.lc-area-chart-glint[data-glint="a"] {
+  animation: lc-area-chart-glintA 1400ms cubic-bezier(0.45, 0, 0.25, 1);
+}
+.lc-area-chart-glint[data-glint="b"] {
+  animation: lc-area-chart-glintB 1400ms cubic-bezier(0.45, 0, 0.25, 1);
+}
+@keyframes lc-area-chart-glintA {
+  0% {
+    stroke-dashoffset: 0.05;
+    opacity: 0;
+    visibility: visible;
+  }
+  10%,
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -1;
+    opacity: 0;
+    visibility: visible;
+  }
+}
+@keyframes lc-area-chart-glintB {
+  0% {
+    stroke-dashoffset: 0.05;
+    opacity: 0;
+    visibility: visible;
+  }
+  10%,
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    stroke-dashoffset: -1;
+    opacity: 0;
+    visibility: visible;
+  }
+}
+
+/* The projection's seam, and the range band: flat and quiet. */
+.lc-area-chart-seam {
+  stroke-width: 1;
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+}
+.lc-area-chart-range {
+  fill-opacity: 0.13;
+}
+.lc-area-chart-frame[data-scheme="light"] .lc-area-chart-range {
+  fill-opacity: 0.12;
+}
+.lc-area-chart-rangeEdge {
+  fill: none;
+  stroke-width: 1;
+  stroke-opacity: 0.45;
+  stroke-dasharray: 2 3;
+}
+
+/* Focus: a faint beam of light through the focused point (it adds light on dark cards). */
+.lc-area-chart-beam {
+  transition: opacity 160ms ease-out;
+}
+.lc-area-chart-frame:not([data-scheme="light"]) .lc-area-chart-beam {
+  mix-blend-mode: plus-lighter;
+}
+/* The core's light lines, for data drawn as a line. */
+.lc-area-chart-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+/* The x axis: names under the points, the focused one in the ink, as plain text. */
+.lc-area-chart-xAxis {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-area-chart-x {
+  position: absolute;
+  bottom: 3px;
+  translate: -50% 0;
+  color: var(--chart-ink-3);
+  line-height: 20px;
+  white-space: nowrap;
+}
+.lc-area-chart-x[data-active="true"] {
+  z-index: 1;
+  color: var(--chart-ink);
+}
+
+/* A label set inside the liquid (a 100% stack's share). */
+.lc-area-chart-inside {
+  color: var(--chart-ink);
+  text-shadow: 0 1px 6px rgb(0 0 0 / 0.35);
+}
+.lc-area-chart-frame[data-scheme="light"] .lc-area-chart-inside {
+  text-shadow: 0 1px 4px rgb(255 255 255 / 0.7);
+}
+
+/* The tooltip is the core's neutral glass (the series' colour stays in its swatches); the area
+ * adds its two layouts: a value against the one before, or a row per layer. */
+.lc-area-chart-frame .lc-area-chart-tip {
+  z-index: 3;
+  gap: 7px;
+  white-space: nowrap;
+}
+.lc-area-chart-frame .lc-area-chart-tip[data-layout="rows"] {
+  min-width: 188px;
+  gap: 5px;
+}
+.lc-area-chart-columns {
+  display: flex;
+  align-items: stretch;
+}
+.lc-area-chart-column {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+}
+.lc-area-chart-previous {
+  margin-left: 12px;
+  padding-left: 12px;
+  box-shadow: inset 1px 0 0 color-mix(in srgb, var(--chart-ink) 12%, transparent);
+}
+/* A column's title: the core tooltip title's ink, with the column's swatch. */
+.lc-area-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chart-ink-3);
+}
+/* Swatches, as the core's: small rounded squares, never dots. */
+.lc-area-chart-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--tint);
+}
+.lc-area-chart-dotMuted {
+  background: var(--chart-ink-3);
+}
+.lc-area-chart-value {
+  color: var(--chart-ink);
+}
+.lc-area-chart-previousValue {
+  margin-top: auto;
+  color: var(--chart-ink-2);
+}
+.lc-area-chart-pair {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: end;
+  gap: 6px;
+}
+.lc-area-chart-total {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--chart-ink) 12%, transparent);
+  color: var(--chart-ink-2);
+}
+.lc-area-chart-tipRange {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--chart-ink) 12%, transparent);
+}
+.lc-area-chart-between {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.lc-area-chart-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chart-ink-3);
+}
+/* The note's swatch: the liquid's colour, etched like the projected stretch. */
+.lc-area-chart-etch {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 2px;
+  background-color: var(--tint);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgb(255 255 255 / 0.55) 0 1.2px,
+    transparent 1.2px 3px
+  );
+}
+
+/* ——— Wave 3 variants: stream and threshold ——— */
+
+/* A stream names each layer inside its widest stretch. */
+.lc-area-chart-streamName {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -50%;
+  color: var(--chart-ink);
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.5),
+    0 0 10px rgb(0 0 0 / 0.35);
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+.lc-area-chart-frame[data-scheme="light"] .lc-area-chart-streamName {
+  text-shadow:
+    0 1px 2px rgb(255 255 255 / 0.8),
+    0 0 8px rgb(255 255 255 / 0.6);
+}
+.lc-area-chart-streamName[data-shown="false"] {
+  opacity: 0;
+}
+.lc-area-chart-streamName[data-shown="true"][data-dim="true"] {
+  opacity: 0.5;
+}
+/* A threshold area's tooltip line: how far above or below, coloured by whether that is good. */
+.lc-area-chart-thresholdNote {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--chart-ink) 12%, transparent);
+  color: var(--chart-gain);
+}
+.lc-area-chart-thresholdNote[data-good="false"] {
+  color: var(--chart-loss);
+}
+.lc-area-chart-thresholdNote .lc-area-chart-dot {
+  align-self: center;
+}
+
+@container (max-width: 440px) {
+  .lc-area-chart-previous {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-area-chart-tip {
+    transition: none;
+    animation: none;
+  }
+  .lc-area-chart-glint {
+    display: none;
+  }
+  .lc-area-chart-beam {
+    transition: none;
+  }
+}
+
+/* Liquid's editorial axis (core.module.css): the names take the ticks' size and weight. */
+[data-lc-axis="editorial"] .lc-area-chart-x {
+  font-size: calc(11.5px * var(--lc-type-scale, 1));
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+/* Liquid's glass axis (core.module.css): the names debossed on a faint band under the plot. */
+[data-lc-names="glass"] .lc-area-chart-xAxis::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--plot-left) - 30px);
+  right: calc(var(--plot-right) - 10px);
+  top: calc(100% - var(--plot-bottom) + 1px);
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--chart-ink) 2.5%, transparent);
+}
+[data-lc-names="glass"] .lc-area-chart-x {
+  bottom: 7px;
+  line-height: 20px;
+  font-size: calc(10px * var(--lc-type-scale, 1));
+  font-weight: 540;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--chart-ink) 52%, transparent);
+  text-shadow: 0 1px 0 color-mix(in srgb, var(--chart-glass-top, white) 75%, transparent);
+}

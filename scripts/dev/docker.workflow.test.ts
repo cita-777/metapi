@@ -47,6 +47,7 @@ describe('docker and release workflows', () => {
     expect(releaseWorkflow).toContain('better-sqlite3');
     expect(releaseWorkflow).toContain('docker-runner.mjs');
     expect(releaseWorkflow).toContain('state.schemaVersion !== 1');
+    expect(releaseWorkflow).toContain("join(runtime, 'current/dist/web'), version");
     expect(releaseWorkflow).toContain('await validateUpdateCenterBundle');
     expect(releaseWorkflow).toContain('server-assets/checksums.txt');
     expect(releaseWorkflow).toContain('checksums.txt.sigstore.json');

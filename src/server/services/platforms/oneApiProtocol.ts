@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { RequestInit } from 'undici';
+import { requireBalanceNumber } from './base.js';
 import type { ApiTokenInfo, BalanceInfo, CheckinResult, CreateApiTokenOptions, SiteAnnouncement } from './base.js';
 import {
   buildEndpointModelContextLengthScope,
@@ -42,9 +43,10 @@ export async function checkinOneApi(
 export function parseOneApiBalance(
   data: any, unitsPerCredit: number, quotaField: 'total' | 'remaining',
 ): BalanceInfo {
-  const quota = (data?.quota || 0) / unitsPerCredit;
+  const quota = requireBalanceNumber(data?.quota) / unitsPerCredit;
   const used = (data?.used_quota || 0) / unitsPerCredit;
   return {
+    currency: 'USD',
     balance: quotaField === 'remaining' ? quota : quota - used,
     used,
     quota: quotaField === 'remaining' ? quota + used : quota,

@@ -97,4 +97,27 @@ describe('/api/models/marketplace', () => {
       tokens: [],
     });
   });
+
+  it('keeps disabled known models and computes route associations with server pattern semantics', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'known', url: 'https://known.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'disabled', accessToken: '', apiToken: 'secret', status: 'disabled', extraConfig: JSON.stringify({ credentialMode: 'apikey' }) }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-known', available: true, isManual: true }).run();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'gpt-*', enabled: true }).returning().get();
+    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
+    expect(response.statusCode).toBe(200);
+    const model = response.json().models[0];
+    expect(model).toMatchObject({ name: 'gpt-known', availability: 'disabled', sources: ['manual'], routeIds: [route.id], contextLength: null, pricingSources: [] });
+    expect(model.accounts[0]).toMatchObject({ id: account.id, status: 'disabled', siteId: site.id, credentialMode: 'apikey' });
+    expect(JSON.stringify(response.json())).not.toContain('secret');
+  });
+
+  it('shows denied tokens as unavailable and never bypasses an exact model policy via account discovery', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'policy', url: 'https://policy.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'session', status: 'active', extraConfig: JSON.stringify({ credentialMode: 'session' }) }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'restricted', token: 'sk-private', modelAllowlist: JSON.stringify(['gpt-permitted']) }).returning().get();
+    await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'gpt-denied', available: true }).run();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-denied', available: true }).run();
+    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
+    expect(response.json().models[0]).toMatchObject({ availability: 'unavailable', accounts: [{ available: false, tokens: [{ id: token.id, available: false }] }] });
+  });
 });

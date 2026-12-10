@@ -66,4 +66,25 @@ describe('monitor routes', () => {
       .get();
     expect(saved?.value).toBe('""');
   });
+
+  it('returns masked configuration and the expiry of the HttpOnly monitor session', async () => {
+    const secret = 'abcdefghijklmnopqrstuvwxyz';
+    await app.inject({
+      method: 'PUT',
+      url: '/api/monitor/config',
+      payload: { ldohCookie: secret },
+    });
+    const config = await app.inject({ method: 'GET', url: '/api/monitor/config' });
+    expect(config.json()).toEqual({ ldohCookieConfigured: true, ldohCookieMasked: 'abcdef****wxyz' });
+    expect(config.body).not.toContain(secret);
+
+    const startedAt = Date.now();
+    const session = await app.inject({ method: 'POST', url: '/api/monitor/session' });
+    expect(session.headers['set-cookie']).toContain('HttpOnly; SameSite=Lax; Max-Age=7200');
+    expect(session.json()).toMatchObject({ success: true });
+    const expiresAt = Date.parse(session.json<{ expiresAt: string }>().expiresAt);
+    expect(expiresAt).toBeGreaterThanOrEqual(startedAt + 7200_000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7200_000);
+  });
+
 });

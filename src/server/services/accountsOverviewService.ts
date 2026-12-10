@@ -29,6 +29,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   site: typeof schema.sites.$inferSelect;
   credentialMode: AccountCredentialMode;
   capabilities: AccountCapabilities;
+  modelCount: number;
   todaySpend: number;
   todayReward: number;
   runtimeHealth: RuntimeHealthInfo;
@@ -188,6 +189,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         site: row.sites,
         credentialMode,
         capabilities,
+        modelCount: modelCountByAccount[row.accounts.id] || 0,
         todaySpend:
           Math.round((spendByAccount[row.accounts.id] || 0) * 1_000_000) /
           1_000_000,

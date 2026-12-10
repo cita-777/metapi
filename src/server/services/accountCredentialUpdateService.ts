@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import { db, schema } from '../db/index.js';
+import { getAccountDisplayMetadata, hasOauthProvider, isApiKeyConnection, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, getSub2ApiAuthFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserId, resolveVerifiedPlatformUserId } from './accountExtraConfig.js';
+import { commitVerifiedAccountIdentity, ResourceIdentityError } from './accountIdentityService.js';
+import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
+import { convergeAccountMutation } from './accountMutationWorkflow.js';
+import { getAdapter } from './platforms/index.js';
+import { withAccountProxyOverride } from './siteProxy.js';
+
+type Account = typeof schema.accounts.$inferSelect;
+type Site = typeof schema.sites.$inferSelect;
+
+/** 用户主动替换 Session 必须在服务端验证；验证后的 principal 决定轮换还是身份迁移。 */
+export async function updateAccountSessionCredentials(account: Account, site: Site, input: {
+  accessToken: string;
+  platformUserId?: number;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  updates?: Partial<typeof schema.accounts.$inferInsert>;
+  reactivate?: boolean;
+}) {
+  const adapter = getAdapter(site.platform);
+  if (!adapter) throw new ResourceIdentityError(400, `platform not supported: ${site.platform}`);
+  const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
+  const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
+  const verified = await withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(
+    site.url, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
+  ));
+  if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
+  const username = verified.userInfo?.username?.trim() || account.username;
+  const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
+  const platformUserId = resolveVerifiedPlatformUserId(verified.platformUserId, input.platformUserId ?? previousUserId, username);
+  const samePrincipal = previousUserId !== undefined && verified.platformUserId !== undefined
+    ? previousUserId === verified.platformUserId
+    : Boolean(account.username && verified.userInfo?.username && account.username === verified.userInfo.username.trim());
+  const sameIdentity = !hasOauthProvider(account) && !isApiKeyConnection(account)
+    && samePrincipal && (previousUserId === undefined || platformUserId === previousUserId);
+  const oldManagedAuth = sameIdentity ? getSub2ApiAuthFromExtraConfig(baseExtraConfig) : undefined;
+  const refreshToken = input.refreshToken || oldManagedAuth?.refreshToken;
+  const tokenExpiresAt = input.tokenExpiresAt ?? oldManagedAuth?.tokenExpiresAt;
+  const sub2apiAuth = site.platform === 'sub2api' && refreshToken
+    ? { refreshToken, ...(tokenExpiresAt ? { tokenExpiresAt } : {}) } : undefined;
+  const apiToken = input.updates?.apiToken === null ? null
+    : sameIdentity && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
+      : verified.apiToken?.trim() || (sameIdentity ? account.apiToken : null);
+  const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
+  if (!sameIdentity) {
+    const result = await commitVerifiedAccountIdentity(account, site, {
+      operationKey: randomUUID(), expectedRevision: account.identityRevision, credentialMode: 'session',
+      accessToken: input.accessToken, apiToken, username, platformUserId, proxyUrl, status,
+      sub2apiAuth,
+      displayMetadata: getAccountDisplayMetadata(baseExtraConfig),
+      metadataUpdates: { checkinEnabled: input.updates?.checkinEnabled, unitCost: input.updates?.unitCost, isPinned: input.updates?.isPinned, sortOrder: input.updates?.sortOrder },
+    });
+    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: apiToken, defaultTokenSource: 'sync', refreshBalance: true, refreshModels: true, rebuildRoutes: true, continueOnError: true });
+    const saved: Account | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, result.revision))).get();
+    if (!saved) throw new ResourceIdentityError(409, '本次身份更新已提交，但连接身份随后再次变更，请重新读取');
+    return { account: saved, convergence, identityChanged: true, apiTokenFound: Boolean(apiToken) };
+  }
+  const updates = {
+    ...input.updates, accessToken: input.accessToken, apiToken, username, status,
+    extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
+  };
+  const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : verified.apiToken?.trim() || undefined;
+  const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, refreshModels: true, continueOnError: true });
+  return { ...result, identityChanged: false, apiTokenFound: Boolean(apiToken) };
+}

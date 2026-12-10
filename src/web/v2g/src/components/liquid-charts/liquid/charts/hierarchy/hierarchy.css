@@ -1,0 +1,785 @@
+/*
+Liquid Charts by Ojieame · https://liquid.ojieame.design · nathan@ojieame.design
+
+Liquid Charts
+Copyright (c) 2026 NATEPAY, LLC. This file is source-available under the Liquid Charts
+Source-Available Licence 1.0, not under MIT: https://liquid.ojieame.design/docs/licence
+
+Free to use and change in anything you make, commercial products and client work included, as
+long as the Liquid credit stays visible where the charts show it and this notice stays. You may
+not redistribute or sell it as a chart library, component library, UI kit, template, registry
+or other developer tool.
+
+The notices below, and any later in this file, are kept word for word. The work each one
+names keeps its own licence: the MIT notices below apply only to portions derived from the
+projects they name, and a font keeps its font licence.
+
+Liquid Charts adaptation. Original foundation: Evil Charts by Gurbinder.
+Upstream: ecbd6a5db7b25f9a7e070c02b2ef728c378eeb5c
+MIT License
+
+Copyright (c) 2026 Gurbinder
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Includes shadcn-derived primitives:
+MIT License
+
+Copyright (c) 2023 shadcn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+*/
+/* Hierarchy and flow charts: the glass canvases and everything that rides them (tile labels, group
+ * headers, the breadcrumb, ring labels, flow labels). Colours are the core frame's tokens
+ * (--chart-*), so dark and light follow `data-scheme`. */
+.lc-hierarchy-chart {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.lc-hierarchy-stage {
+  position: relative;
+  min-width: 0;
+}
+.lc-hierarchy-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-hierarchy-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* ——— Breadcrumb ——— */
+.lc-hierarchy-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 22px;
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lc-hierarchy-crumbs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.lc-hierarchy-crumb {
+  margin: 0 -7px;
+  color: var(--chart-ink-2);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color 160ms ease-out,
+    background-color 160ms ease-out;
+}
+.lc-hierarchy-crumb:hover {
+  color: var(--chart-ink);
+  background: color-mix(in srgb, var(--chart-ink) 7%, transparent);
+}
+.lc-hierarchy-crumb:focus-visible {
+  outline: 2px solid var(--chart-focus);
+  outline-offset: 1px;
+}
+.lc-hierarchy-crumbHere {
+  color: var(--chart-ink);
+  font-weight: 560;
+  white-space: nowrap;
+}
+.lc-hierarchy-crumbSep {
+  flex: none;
+  opacity: 0.6;
+}
+
+/* ——— Treemap: group headers and tile labels ——— */
+.lc-hierarchy-groupHeader {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 3px 2px;
+  box-sizing: border-box;
+  overflow: hidden;
+  visibility: hidden;
+  color: var(--chart-ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    opacity 200ms ease-out,
+    color 200ms ease-out;
+}
+.lc-hierarchy-groupHeader[data-shown="false"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.lc-hierarchy-groupHeader[data-dim="true"] {
+  opacity: 0.45;
+}
+.lc-hierarchy-groupHeader[data-active="true"],
+.lc-hierarchy-groupHeader:hover {
+  color: var(--chart-ink);
+}
+.lc-hierarchy-groupSwatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.lc-hierarchy-groupName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lc-hierarchy-groupValue {
+  flex: none;
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-groupHeader[data-compact="true"] .lc-hierarchy-groupValue {
+  display: none;
+}
+.lc-hierarchy-groupChevron {
+  flex: none;
+  margin-left: -2px;
+  color: var(--chart-ink-3);
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.lc-hierarchy-groupHeader:hover .lc-hierarchy-groupChevron,
+.lc-hierarchy-groupHeader[data-active="true"] .lc-hierarchy-groupChevron {
+  opacity: 1;
+}
+
+/* Labels sit on the glass: white with a soft shadow keeps them legible over bright rims. */
+.lc-hierarchy-tileLabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  justify-items: start;
+  gap: 0;
+  overflow: hidden;
+  visibility: hidden;
+  color: #fff;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow:
+    0 0 6px rgb(10 10 10 / 0.55),
+    0 1px 2px rgb(10 10 10 / 0.45);
+  transition: opacity 200ms ease-out;
+}
+/* Light glass is high-key: labels take a deep ink of the tile's own hue instead. */
+[data-scheme="light"] .lc-hierarchy-tileLabel {
+  color: var(--tile-ink, var(--chart-ink));
+  text-shadow: 0 1px 0 rgb(255 255 255 / 0.35);
+}
+[data-scheme="light"] .lc-hierarchy-tileLabel[data-dim="true"] {
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-tileLabel[data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-tileLabel[data-fit="inline"] {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.lc-hierarchy-tileLabel[data-fit="figure"] .lc-hierarchy-tileName {
+  display: none;
+}
+.lc-hierarchy-tileLabel[data-dim="true"] {
+  opacity: 0.55;
+}
+.lc-hierarchy-tileLabel[data-dim="true"][data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-tileName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.92;
+}
+.lc-hierarchy-tileValue {
+  opacity: 0.86;
+}
+.lc-hierarchy-tipStrong {
+  color: var(--chart-ink);
+}
+
+/* ——— Strata: the part in view as header text above the rows ——— */
+.lc-hierarchy-strataHeader {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 2px 4px;
+  box-sizing: border-box;
+  color: var(--chart-ink-3);
+  white-space: nowrap;
+}
+.lc-hierarchy-strataHeader[data-direction="right"] {
+  right: auto;
+  bottom: 0;
+  justify-content: flex-end;
+  padding: 2px 4px 2px 0;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+.lc-hierarchy-strataTrail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.lc-hierarchy-strataStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lc-hierarchy-strataStep svg {
+  flex: none;
+  opacity: 0.6;
+}
+.lc-hierarchy-strataTotal {
+  color: var(--chart-ink-2);
+}
+
+/* ——— Treemap tanks: labels inside the liquid pools, read in the card's ink ——— */
+.lc-hierarchy-poolLabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  justify-items: start;
+  overflow: hidden;
+  visibility: hidden;
+  color: var(--chart-ink);
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-poolLabel[data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-poolLabel[data-fit="inline"] {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.lc-hierarchy-poolLabel[data-fit="figure"] .lc-hierarchy-poolName {
+  display: none;
+}
+.lc-hierarchy-poolLabel[data-dim="true"] {
+  opacity: 0.45;
+}
+.lc-hierarchy-poolLabel[data-dim="true"][data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-poolName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lc-hierarchy-poolValue {
+  color: var(--chart-ink-2);
+}
+.lc-hierarchy-poolLabel[data-active="true"] .lc-hierarchy-poolValue {
+  color: var(--chart-ink);
+}
+/* Flat pools, for no WebGL or material="flat". */
+.lc-hierarchy-flatPool {
+  fill: color-mix(in srgb, var(--pool) 62%, transparent);
+  transition: fill 200ms ease-out;
+}
+[data-scheme="light"] .lc-hierarchy-flatPool {
+  fill: color-mix(in srgb, var(--pool) 34%, transparent);
+}
+.lc-hierarchy-flatPool[data-lit="false"] {
+  fill: color-mix(in srgb, var(--chart-ink-3) 22%, transparent);
+}
+.lc-hierarchy-flatPool[data-focus="true"] {
+  fill: var(--pool);
+}
+
+/* ——— Sankey: the ribbon canvas, node labels and flow values ——— */
+.lc-hierarchy-flowCanvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.lc-hierarchy-flowLabel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--chart-ink);
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-flowName {
+  color: var(--chart-ink-2);
+}
+/* Labels beside middle nodes sit over the liquid: no pill, a soft halo in the card's colour. */
+.lc-hierarchy-flowLabel[data-middle="true"] {
+  text-shadow:
+    0 0 6px rgb(12 12 12 / 0.85),
+    0 0 2px rgb(12 12 12 / 0.9);
+}
+[data-scheme="light"] .lc-hierarchy-flowLabel[data-middle="true"] {
+  text-shadow:
+    0 0 6px rgb(255 255 255 / 0.95),
+    0 0 2px rgb(255 255 255 / 0.95);
+}
+.lc-hierarchy-flowLabel[data-dim="true"] {
+  opacity: 0.4;
+}
+/* The flat flows, for no WebGL. */
+.lc-hierarchy-flatFlow {
+  fill: color-mix(in srgb, var(--flow) 46%, transparent);
+  transition: fill 200ms ease-out;
+}
+.lc-hierarchy-flatFlow[data-lit="false"] {
+  fill: color-mix(in srgb, var(--chart-ink-3) 18%, transparent);
+}
+.lc-hierarchy-linkLabel {
+  display: inline-flex;
+  color: var(--chart-ink);
+  text-shadow:
+    0 0 4px rgb(0 0 0 / 0.5),
+    0 1px 1px rgb(0 0 0 / 0.35);
+}
+[data-scheme="light"] .lc-hierarchy-linkLabel {
+  text-shadow:
+    0 0 4px rgb(255 255 255 / 0.9),
+    0 0 1px rgb(255 255 255 / 0.9);
+}
+
+/* ——— Sunburst: ring layers, leaders, labels and the centre ——— */
+.lc-hierarchy-ringLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-hierarchy-ringLabels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 220ms ease-out;
+}
+.lc-hierarchy-leaders polyline {
+  fill: none;
+  stroke: var(--chart-ink-3);
+  stroke-width: 1;
+  stroke-linejoin: round;
+  opacity: 0.55;
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-leaders polyline[data-active="true"] {
+  stroke: var(--chart-ink-2);
+  opacity: 0.9;
+}
+.lc-hierarchy-leaders polyline[data-shown="false"] {
+  opacity: 0;
+}
+.lc-hierarchy-outside {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  color: var(--chart-ink-2);
+  transition:
+    opacity 200ms ease-out,
+    color 200ms ease-out;
+}
+.lc-hierarchy-reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.lc-hierarchy-outside[data-side="left"] .lc-hierarchy-reading {
+  flex-direction: row-reverse;
+  transform-origin: 100% 70%;
+}
+.lc-hierarchy-outside[data-dim="true"] {
+  opacity: 0.45;
+}
+.lc-hierarchy-outside[data-shown="false"] {
+  opacity: 0;
+}
+.lc-hierarchy-outside[data-figure-active="true"] {
+  color: var(--chart-ink);
+}
+.lc-hierarchy-readingName {
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-outside[data-figure-active="true"] .lc-hierarchy-readingName {
+  color: var(--chart-ink-2);
+}
+.lc-hierarchy-measure {
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-tilted {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lc-hierarchy-tilted[data-compact="true"] .lc-hierarchy-readingName {
+  display: none;
+}
+/* Names on the arcs: white on the glass, with a soft shadow over bright rims. */
+.lc-hierarchy-arcLabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow:
+    0 0 6px rgb(10 10 10 / 0.6),
+    0 1px 2px rgb(10 10 10 / 0.5);
+  transition: opacity 200ms ease-out;
+}
+[data-scheme="light"] .lc-hierarchy-arcLabel {
+  color: var(--tile-ink, var(--chart-ink));
+  text-shadow: 0 1px 0 rgb(255 255 255 / 0.35);
+}
+.lc-hierarchy-arcLabel[data-shown="false"] {
+  opacity: 0;
+}
+.lc-hierarchy-arcLabel[data-dim="true"] {
+  opacity: 0.5;
+}
+.lc-hierarchy-arcLabel[data-dim="true"][data-shown="false"] {
+  opacity: 0;
+}
+/* The centre: the part in view (or in focus); when drilled, a button back out. */
+.lc-hierarchy-centreButton {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.lc-hierarchy-centreButton:not([data-placed]) {
+  visibility: hidden;
+}
+.lc-hierarchy-centreButton[data-drilled="true"] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.lc-hierarchy-centreButton[data-drilled="true"]:hover .lc-hierarchy-centreCaption {
+  color: var(--chart-ink);
+}
+.lc-hierarchy-centreCaption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--chart-ink-3);
+  transition: color 160ms ease-out;
+}
+.lc-hierarchy-centreValue {
+  color: var(--chart-ink);
+}
+.lc-hierarchy-centreShare {
+  color: var(--chart-ink-2);
+}
+
+/* ——— Circle pack: labels inside beads, group names under each shell's rim ——— */
+.lc-hierarchy-beadLabel,
+.lc-hierarchy-groupLabel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  justify-items: center;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  line-height: 1.15;
+  text-align: center;
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-beadLabel {
+  color: #fff;
+  text-shadow:
+    0 0 6px rgb(10 10 10 / 0.6),
+    0 1px 2px rgb(10 10 10 / 0.5);
+}
+[data-scheme="light"] .lc-hierarchy-beadLabel {
+  color: var(--chart-ink);
+  text-shadow: 0 1px 0 rgb(255 255 255 / 0.5);
+}
+.lc-hierarchy-groupLabel {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--chart-ink);
+}
+.lc-hierarchy-groupLabel .lc-hierarchy-beadValue {
+  color: var(--chart-ink-3);
+}
+.lc-hierarchy-beadLabel[data-fit="none"],
+.lc-hierarchy-groupLabel[data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-beadLabel[data-fit="figure"] .lc-hierarchy-beadName {
+  display: none;
+}
+.lc-hierarchy-beadLabel[data-dim="true"],
+.lc-hierarchy-groupLabel[data-dim="true"] {
+  opacity: 0.45;
+}
+.lc-hierarchy-beadLabel[data-dim="true"][data-fit="none"],
+.lc-hierarchy-groupLabel[data-dim="true"][data-fit="none"] {
+  opacity: 0;
+}
+.lc-hierarchy-beadName {
+  opacity: 0.92;
+}
+/* Group names curved along the top of each shell, inside its rim. */
+.lc-hierarchy-shellNames text {
+  fill: var(--chart-ink);
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-shellNames text[data-shown="false"] {
+  opacity: 0;
+}
+.lc-hierarchy-shellNames text[data-dim="true"] {
+  opacity: 0.45;
+}
+.lc-hierarchy-shellNames text[data-dim="true"][data-shown="false"] {
+  opacity: 0;
+}
+.lc-hierarchy-shellValue {
+  fill: var(--chart-ink-3);
+}
+
+/* Flat discs, for no WebGL or material="flat". */
+.lc-hierarchy-flatDisc {
+  fill: var(--disc);
+  transition: opacity 200ms ease-out;
+}
+.lc-hierarchy-flatDisc[data-leaf="false"] {
+  fill: color-mix(in srgb, var(--disc) 10%, transparent);
+  stroke: color-mix(in srgb, var(--disc) 45%, transparent);
+  stroke-width: 1;
+}
+/* Group shells over the glass beads: flat, a hairline in the group's tint over a faint wash, so a
+   large group never reads as a dark glass ball. */
+.lc-hierarchy-shells circle {
+  fill: color-mix(in srgb, var(--chart-ink) 3%, transparent);
+  stroke: color-mix(in srgb, var(--disc) 55%, transparent);
+  stroke-width: 1;
+}
+
+/* The sunburst's ring canvases, isolated so their stacking stays among themselves. */
+.lc-hierarchy-ringStack {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  isolation: isolate;
+  pointer-events: none;
+}
+/* Names curved along the inner rings. */
+.lc-hierarchy-arcNames {
+  transition: opacity 220ms ease-out;
+}
+.lc-hierarchy-arcNames text {
+  fill: #fff;
+  paint-order: stroke;
+  stroke: rgb(10 10 10 / 0.35);
+  stroke-width: 2.5px;
+  stroke-linejoin: round;
+  transition: opacity 200ms ease-out;
+}
+/* Light glass is high-key: names take the card's ink with a pale halo instead. */
+[data-scheme="light"] .lc-hierarchy-arcNames text {
+  fill: var(--chart-ink);
+  stroke: rgb(255 255 255 / 0.55);
+}
+.lc-hierarchy-arcNames text[data-dim="true"] {
+  opacity: 0.5;
+}
+/* The list beside the rings: each part, then its parts beneath, with shares. */
+.lc-hierarchy-sunWrap {
+  container-type: inline-size;
+}
+.lc-hierarchy-sunGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px 24px;
+  align-items: center;
+}
+.lc-hierarchy-sunGrid[data-list="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 270px);
+}
+@container (max-width: 640px) {
+  .lc-hierarchy-sunGrid[data-list="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.lc-hierarchy-partList {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--chart-ink-2);
+}
+.lc-hierarchy-partGroup {
+  display: grid;
+  gap: 2px;
+}
+.lc-hierarchy-partRow,
+.lc-hierarchy-partKid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 2px;
+  transition:
+    background-color 160ms ease-out,
+    opacity 160ms ease-out,
+    color 160ms ease-out;
+}
+.lc-hierarchy-partRow {
+  color: var(--chart-ink);
+  cursor: pointer;
+}
+.lc-hierarchy-partKids {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+.lc-hierarchy-partKid {
+  padding-block: 1px;
+  color: var(--chart-ink-2);
+}
+.lc-hierarchy-partRow[data-active="true"],
+.lc-hierarchy-partKid[data-active="true"] {
+  background: color-mix(in srgb, var(--chart-ink) 6%, transparent);
+  color: var(--chart-ink);
+}
+.lc-hierarchy-partRow[data-dim="true"],
+.lc-hierarchy-partKid[data-dim="true"] {
+  opacity: 0.4;
+}
+.lc-hierarchy-partName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lc-hierarchy-partShare {
+  color: var(--chart-ink-2);
+}
+.lc-hierarchy-kidSwatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+}
+
+/* ——— The flat / tilt switch ——— */
+.lc-hierarchy-switch {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lc-hierarchy-groupHeader,
+  .lc-hierarchy-tileLabel,
+  .lc-hierarchy-crumb,
+  .lc-hierarchy-groupChevron,
+  .lc-hierarchy-flowLabel,
+  .lc-hierarchy-poolLabel,
+  .lc-hierarchy-flatPool,
+  .lc-hierarchy-flatFlow,
+  .lc-hierarchy-outside,
+  .lc-hierarchy-arcLabel,
+  .lc-hierarchy-ringLabels,
+  .lc-hierarchy-leaders polyline {
+    transition: none;
+  }
+}

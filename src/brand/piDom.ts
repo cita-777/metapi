@@ -14,6 +14,7 @@ import {
 export type PiOptions = {
   state?: PiState;
   followPointer?: boolean;
+  still?: boolean;
 };
 export type MountedPi = { update(options: PiOptions): void; destroy(): void };
 
@@ -37,7 +38,11 @@ export function mountPi(host: HTMLElement, initial: PiOptions = {}): MountedPi {
   host.replaceChildren(frame);
   const updateMark = () => {
     const nextState = options.state ?? "idle";
-    if (markState === nextState) return;
+    const nextStill = options.still ?? false;
+    if (markState === nextState) {
+      markAvatar?.update({ still: nextStill });
+      return;
+    }
     markAvatar?.destroy();
     markAvatar = undefined;
     markState = nextState;
@@ -50,6 +55,7 @@ export function mountPi(host: HTMLElement, initial: PiOptions = {}): MountedPi {
       markAvatar = mountAvatar(mark, {
         definition: PI_DEFINITION, color: symbol.color, material: fluffy,
         depth: 6, state: symbol.pose, followPointer: false,
+        still: nextStill,
         reducedMotion: "system", label: "",
       });
     } catch {
@@ -71,6 +77,7 @@ export function mountPi(host: HTMLElement, initial: PiOptions = {}): MountedPi {
       depth: 6,
       state: PI_STATES[options.state ?? "idle"],
       followPointer: options.followPointer ?? false,
+      still: options.still ?? false,
       reducedMotion: "system",
       label: "",
     });
@@ -86,6 +93,7 @@ export function mountPi(host: HTMLElement, initial: PiOptions = {}): MountedPi {
         avatar.update({
           state: PI_STATES[options.state ?? "idle"],
           followPointer: options.followPointer ?? false,
+          still: options.still ?? false,
         });
       } else fallback();
     },

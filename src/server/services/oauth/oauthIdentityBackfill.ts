@@ -1,5 +1,6 @@
-import { eq, isNotNull, isNull, or } from 'drizzle-orm';
-import { db, schema } from '../../db/index.js';
+import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../../db/index.js';
+import { exactTextMatch } from '../../db/textComparison.js';
 import { buildOauthIdentityBackfillPatch } from './oauthAccount.js';
 
 let inFlightOauthIdentityBackfill: Promise<number> | null = null;
@@ -16,11 +17,18 @@ async function runOauthIdentityBackfill(): Promise<number> {
   for (const row of rows) {
     const patch = buildOauthIdentityBackfillPatch(row);
     if (!patch) continue;
-    await db.update(schema.accounts).set({
+    const saved = await db.update(schema.accounts).set({
       ...patch,
       updatedAt: new Date().toISOString(),
-    }).where(eq(schema.accounts.id, row.id)).run();
-    updated += 1;
+    }).where(and(
+      eq(schema.accounts.id, row.id),
+      eq(schema.accounts.identityRevision, row.identityRevision),
+      exactTextMatch(schema.accounts.extraConfig, row.extraConfig, runtimeDbDialect),
+      exactTextMatch(schema.accounts.oauthProvider, row.oauthProvider, runtimeDbDialect),
+      exactTextMatch(schema.accounts.oauthAccountKey, row.oauthAccountKey, runtimeDbDialect),
+      exactTextMatch(schema.accounts.oauthProjectId, row.oauthProjectId, runtimeDbDialect),
+    )).run();
+    updated += saved.changes;
   }
 
   return updated;

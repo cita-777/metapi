@@ -1,6 +1,10 @@
 import type WebSocket from 'ws';
 
 export type CodexWebsocketRuntimeSendInput = {
+  signal?: AbortSignal;
+  credentialRevision?: string;
+  /** 已转发的中间帧不在结果中重复返回。等待写完一帧后再读取下一帧。 */
+  onIntermediateEvent?: (event: Record<string, unknown>) => Promise<void>;
   sessionId: string;
   requestUrl: string;
   headers: Record<string, string>;
@@ -16,6 +20,7 @@ export type CodexWebsocketSession = {
   sessionId: string;
   socket: WebSocket | null;
   socketUrl: string | null;
+  credentialRevision?: string;
   queue: Promise<unknown>;
 };
 

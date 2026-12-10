@@ -54,6 +54,24 @@ describe('sub2apiRefreshSingleflight', () => {
     });
   });
 
+  it('starts a separate refresh for a rebound account while the old identity is still in flight', async () => {
+    const { refreshSub2ApiManagedSessionSingleflight } = await import('./sub2apiRefreshSingleflight.js');
+    const input = {
+      account: { id: 42, identityRevision: 1 },
+      site: { id: 7 },
+      currentAccessToken: 'access',
+      currentExtraConfig: null,
+    } as Parameters<typeof refreshSub2ApiManagedSessionSingleflight>[0];
+    refreshSub2ApiManagedSessionMock.mockResolvedValueOnce({ accessToken: 'first' })
+      .mockResolvedValueOnce({ accessToken: 'second' });
+    const first = refreshSub2ApiManagedSessionSingleflight(input);
+    const second = refreshSub2ApiManagedSessionSingleflight({
+      ...input, account: { ...input.account, identityRevision: 2 },
+    });
+    await expect(Promise.all([first, second])).resolves.toEqual([{ accessToken: 'first' }, { accessToken: 'second' }]);
+    expect(refreshSub2ApiManagedSessionMock).toHaveBeenCalledTimes(2);
+  });
+
   it('cleans up in-flight state after a rejected refresh so the next attempt can retry', async () => {
     let rejectRefresh: ((error: Error) => void) | null = null;
     refreshSub2ApiManagedSessionMock.mockImplementation(

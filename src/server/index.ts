@@ -7,6 +7,7 @@ import {
   config,
 } from './config.js';
 import { authMiddleware } from './middleware/auth.js';
+import { responseCompressionHook } from './middleware/responseCompression.js';
 import {
   createAdminAuthHook,
   isApiPath,
@@ -207,6 +208,8 @@ try {
 await ensureOauthProviderSitesExist();
 
 const app = Fastify(buildFastifyOptions(config));
+
+app.addHook('onSend', responseCompressionHook);
 
 await app.register(cors);
 

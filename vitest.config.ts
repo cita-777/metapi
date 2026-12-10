@@ -1,7 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
+    alias: { '@': fileURLToPath(new URL('./src/web/v2g/src', import.meta.url)) },
+    dedupe: ['react', 'react-dom'],
     mainFields: ['module', 'main'],
   },
   environments: {

@@ -1,3 +1,5 @@
+import type { ProxySourceSnapshot } from '../services/proxySourceSnapshot.js';
+import { getCurrentRequestLifecycle } from './logicalRequestLifecycle.js';
 import { formatUtcSqlDateTime } from '../services/localTimeService.js';
 import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
 import { insertProxyLog } from '../services/proxyLogStore.js';
@@ -10,6 +12,7 @@ import type { DownstreamClientContext } from './downstreamClientContext.js';
 export type SurfaceProxyLog = {
   warningScope: string;
   selected: {
+    sourceSnapshot?: ProxySourceSnapshot;
     channel: { routeId: number | null; id: number | null };
     account: { id: number | null };
   };
@@ -19,6 +22,7 @@ export type SurfaceProxyLog = {
   httpStatus: number;
   isStream?: boolean | null;
   firstByteLatencyMs?: number | null;
+  attemptTimedOut?: boolean;
   latencyMs: number;
   errorMessage: string | null;
   retryCount: number;
@@ -36,6 +40,11 @@ export type SurfaceProxyLog = {
 
 export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void> {
   try {
+    const lifecycle = getCurrentRequestLifecycle();
+    if (lifecycle?.admitted === false) return;
+    const termination = lifecycle?.cause;
+    const stopped = termination === 'client_abort' || termination === 'timeout';
+    const sourceSnapshot = input.selected.sourceSnapshot;
     const createdAt = formatUtcSqlDateTime(new Date());
     const normalizedErrorMessage = composeProxyLogMessage({
       clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'
@@ -49,13 +58,16 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
       errorMessage: input.errorMessage,
     });
     await insertProxyLog({
+      sourceSnapshot: sourceSnapshot ?? null,
+      accessTypeSnapshot: sourceSnapshot ? (sourceSnapshot.credentialType === 'oauth' ? 'oauth' : 'account') : null,
+      terminationReason: stopped ? termination : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error',
       routeId: input.selected.channel.routeId,
       channelId: input.selected.channel.id,
       accountId: input.selected.account.id,
       ...(input.downstreamApiKeyId !== undefined ? { downstreamApiKeyId: input.downstreamApiKeyId } : {}),
       modelRequested: input.modelRequested,
       modelActual: input.modelActual,
-      status: input.status,
+      status: stopped && input.status === 'success' ? 'failed' : input.status,
       httpStatus: input.httpStatus,
       isStream: input.isStream ?? null,
       firstByteLatencyMs: input.firstByteLatencyMs ?? null,
@@ -63,7 +75,7 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
       promptTokens: input.promptTokens ?? null,
       completionTokens: input.completionTokens ?? null,
       totalTokens: input.totalTokens ?? null,
-      estimatedCost: input.estimatedCost ?? 0,
+      estimatedCost: input.usageSource === 'unknown' ? null : input.estimatedCost ?? null,
       ...(input.billingDetails !== undefined ? { billingDetails: input.billingDetails } : {}),
       clientFamily: input.clientContext?.clientKind || null,
       clientAppId: input.clientContext?.clientAppId || null,

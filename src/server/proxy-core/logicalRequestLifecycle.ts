@@ -1,0 +1,228 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { config } from '../config.js';
+import type { ProxyAuthContext } from '../middleware/auth.js';
+
+export type RequestTerminationCause = 'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'rejected';
+
+export class LogicalRequestError extends Error {
+  constructor(readonly cause: 'client_abort' | 'timeout' | 'rejected') {
+    super(cause === 'timeout' ? 'Proxy request deadline exceeded' : cause === 'rejected' ? 'Proxy busy: global concurrency limit reached' : 'Downstream client disconnected');
+    this.name = 'LogicalRequestError';
+  }
+  get statusCode() {
+    if (this.cause === 'timeout') return 504;
+    return this.cause === 'rejected' ? 429 : 499;
+  }
+}
+
+export type LogicalRequestLifecycle = ReturnType<typeof createLogicalRequestLifecycle>;
+const context = new AsyncLocalStorage<LogicalRequestLifecycle>();
+const requests = new WeakMap<FastifyRequest, LogicalRequestLifecycle>();
+let activeRequests = 0;
+
+export function createLogicalRequestLifecycle(auth?: ProxyAuthContext) {
+  const controller = new AbortController();
+  const admitted = config.proxyGlobalConcurrencyLimit === 0 || activeRequests < config.proxyGlobalConcurrencyLimit;
+  const state: { cause?: RequestTerminationCause; released: boolean; failureAlerted: boolean; timer?: ReturnType<typeof setTimeout> } = { released: false, failureAlerted: false };
+  const nestedHandlers = new Set<Promise<unknown>>();
+  const maxChannelAttempts = config.proxyMaxChannelAttempts;
+  const deadlineAt = config.proxyRequestTimeoutSec > 0 ? Date.now() + config.proxyRequestTimeoutSec * 1000 : null;
+  const terminate = (cause: RequestTerminationCause) => {
+    if (state.cause) return;
+    state.cause = cause;
+    if (cause === 'timeout' || cause === 'client_abort' || cause === 'rejected') {
+      controller.abort(new LogicalRequestError(cause));
+    }
+  };
+  if (admitted) activeRequests += 1;
+  if (!admitted) terminate('rejected');
+  if (admitted && deadlineAt !== null) {
+    state.timer = setTimeout(() => terminate('timeout'), Math.max(0, deadlineAt - Date.now()));
+    state.timer.unref();
+  }
+  return {
+    auth,
+    signal: controller.signal,
+    admitted,
+    deadlineAt,
+    maxChannelAttempts,
+    get active() { return !state.released; },
+    get cause() { return state.cause; },
+    terminate,
+    async runNestedHandler<T>(handler: () => T | Promise<T>): Promise<T> {
+      const running = Promise.resolve().then(handler);
+      nestedHandlers.add(running);
+      try {
+        return await running;
+      } finally {
+        nestedHandlers.delete(running);
+      }
+    },
+    async waitForNestedHandlers() {
+      while (nestedHandlers.size) await Promise.allSettled(nestedHandlers);
+    },
+    claimFailureAlert() {
+      if (state.failureAlerted || state.cause === 'client_abort' || state.cause === 'completed') return false;
+      state.failureAlerted = true;
+      return true;
+    },
+    release() {
+      if (state.released) return;
+      state.released = true;
+      clearTimeout(state.timer);
+      if (admitted) activeRequests -= 1;
+    },
+  };
+}
+
+export function getCurrentRequestLifecycle() {
+  return context.getStore();
+}
+
+export function getRequestTerminationCause(request?: FastifyRequest) {
+  return (request ? requests.get(request) : context.getStore())?.cause;
+}
+
+export function runWithLogicalRequest<T>(lifecycle: LogicalRequestLifecycle, operation: () => T): T {
+  return context.run(lifecycle, operation);
+}
+
+export function runOutsideLogicalRequest<T>(operation: () => T): T {
+  return context.exit(operation);
+}
+
+export function throwIfRequestTerminated() {
+  context.getStore()?.signal.throwIfAborted();
+}
+
+export function combineRequestSignal(signal?: AbortSignal | null): AbortSignal | undefined {
+  const current = context.getStore()?.signal;
+  if (!current) return signal ?? undefined;
+  current.throwIfAborted();
+  return signal && signal !== current ? AbortSignal.any([signal, current]) : current;
+}
+
+export function requestCanRetry() {
+  return !context.getStore()?.cause;
+}
+
+export async function awaitRequestOperation<T>(operation: () => Promise<T>, signal = combineRequestSignal()): Promise<T> {
+  if (!signal) return operation();
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return operation();
+    }).then((result) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(result);
+    }, (error: unknown) => {
+      signal.removeEventListener('abort', onAbort);
+      reject(error);
+    });
+  });
+}
+
+function errorPayload(request: FastifyRequest, error: LogicalRequestError) {
+  const type = error.cause === 'rejected' ? 'rate_limit_error' : 'timeout_error';
+  if (request.url.includes('/messages')) return { type: 'error', error: { type, message: error.message } };
+  if (/^\/(?:v1beta|gemini|v1internal)/.test(request.url)) {
+    return { error: { code: error.statusCode, message: error.message, status: error.cause === 'rejected' ? 'RESOURCE_EXHAUSTED' : 'DEADLINE_EXCEEDED' } };
+  }
+  return { error: { type, code: error.cause, message: error.message } };
+}
+
+function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error: LogicalRequestError) {
+  if (reply.raw.writableEnded || reply.raw.destroyed || error.cause === 'client_abort') return;
+  const payload = errorPayload(request, error);
+  if (!reply.raw.headersSent) {
+    void reply.code(error.statusCode).send(payload);
+    return;
+  }
+  const contentType = String(reply.raw.getHeader('content-type') ?? '');
+  if (contentType.includes('text/event-stream')) {
+    reply.raw.end(`event: error\ndata: ${JSON.stringify(payload)}\n\n`);
+    return;
+  }
+  reply.raw.destroy(error);
+}
+
+export function isManagedProxySurface(method: string | string[], url: string) {
+  if (url === '/v1/models' || /^\/v1\/files(?:\/|$)/.test(url)) return false;
+  const methods = Array.isArray(method) ? method : [method];
+  if (methods.every((item) => item === 'GET' || item === 'HEAD') && /^\/(?:v1\/)?responses(?:\/|$)/.test(url)) return false;
+  if (url === '/v1/images/variations') return false;
+  return true;
+}
+
+export function registerLogicalRequestLifecycle(app: FastifyInstance, resolveAuth?: (request: FastifyRequest) => ProxyAuthContext | null) {
+  app.addHook('onRoute', (options) => {
+    if (!isManagedProxySurface(options.method, options.url)) return;
+    const handler = options.handler;
+    options.handler = async function (request, reply) {
+      const inherited = context.getStore();
+      if (inherited?.active) {
+        requests.set(request, inherited);
+        throwIfRequestTerminated();
+        return inherited.runNestedHandler(() => handler.call(this, request, reply));
+      }
+      const lifecycle = createLogicalRequestLifecycle(resolveAuth?.(request) ?? undefined);
+      requests.set(request, lifecycle);
+      if (request.raw.aborted || reply.raw.destroyed) {
+        lifecycle.terminate('client_abort');
+        lifecycle.release();
+        return reply;
+      }
+      if (!lifecycle.admitted) {
+        endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
+        lifecycle.release();
+        return reply;
+      }
+      const state = { handlerFinished: false, responseFinished: false };
+      const release = () => {
+        if (!state.handlerFinished || !state.responseFinished) return;
+        lifecycle.release();
+        lifecycle.signal.removeEventListener('abort', onAbort);
+        request.raw.off('aborted', onClientAbort);
+        reply.raw.off('finish', onFinish);
+        reply.raw.off('close', onClose);
+      };
+      const onAbort = () => endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
+      const onClientAbort = () => lifecycle.terminate('client_abort');
+      const onFinish = () => {
+        state.responseFinished = true;
+        lifecycle.terminate(reply.statusCode < 400 ? 'completed' : reply.statusCode < 500 ? 'rejected' : 'upstream_error');
+        release();
+      };
+      const onClose = () => {
+        state.responseFinished = true;
+        if (!reply.raw.writableFinished) onClientAbort();
+        release();
+      };
+      lifecycle.signal.addEventListener('abort', onAbort, { once: true });
+      request.raw.once('aborted', onClientAbort);
+      reply.raw.once('finish', onFinish);
+      reply.raw.once('close', onClose);
+      return runWithLogicalRequest(lifecycle, async () => {
+        try {
+          const result = await handler.call(this, request, reply);
+          if (lifecycle.signal.aborted) return reply;
+          return result;
+        } catch (error) {
+          if (lifecycle.signal.aborted) {
+            endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
+            return reply;
+          }
+          lifecycle.terminate('upstream_error');
+          throw error;
+        } finally {
+          state.handlerFinished = true;
+          release();
+        }
+      });
+    };
+  });
+}

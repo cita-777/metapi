@@ -1,10 +1,10 @@
+import { renderWithAct } from '../test-utils/renderer.js';
 import { describe, expect, it } from 'vitest';
-import { create } from 'react-test-renderer';
 import { MobileCard, MobileField } from './MobileCard.js';
 
 describe('MobileCard', () => {
   it('renders separate header and footer action slots plus stacked fields', () => {
-    const root = create(
+    const root = renderWithAct(
       <MobileCard
         title="CardTitle"
         subtitle="CardSubtitle"

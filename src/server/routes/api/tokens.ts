@@ -1,5 +1,5 @@
 ﻿import { parseDistinctBatchIds } from '../../shared/numbers.js';
-import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
+import { isExactTokenRouteModelPattern, isTokenRouteRegexPattern, parseTokenRouteRegexPattern } from '../../../shared/tokenRoutePatterns.js';
 import {
   clearDependentExplicitGroupSnapshotsBySourceRouteIds,
   getRouteWithSources,
@@ -8,6 +8,10 @@ import {
   type RouteWithSources,
 } from '../../services/routeGroupSources.js';
 import { FastifyInstance, type FastifyReply } from 'fastify';
+import { getKnownModelsMarketplace } from '../../services/knownModelsMarketplaceService.js';
+import { routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
+import { copyTokenRoute } from '../../services/routeCopyService.js';
+import { resolveNewRouteRouting, resolveUpdatedRouteRouting } from '../../services/routeRoutingPreset.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { db, schema } from '../../db/index.js';
@@ -17,12 +21,13 @@ import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isUsableAccountToken,
 } from '../../services/accountTokenService.js';
+import { isAccountTokenCurrentIdentity } from '../../services/accountTokenModelPolicy.js';
 import {
   DEFAULT_ROUTE_ROUTING_STRATEGY,
   normalizeRouteRoutingStrategy,
   type RouteRoutingStrategy,
 } from '../../services/routeRoutingStrategy.js';
-import { invalidateTokenRouterCache, matchesModelPattern, tokenRouter } from '../../services/tokenRouter.js';
+import { invalidateTokenRouterCache, matchesModelPattern, resolveMappedModel, tokenRouter } from '../../services/tokenRouter.js';
 import { appendBackgroundTaskLog, startBackgroundTask } from '../../services/backgroundTaskService.js';
 import {
   clearRouteDecisionSnapshot,
@@ -59,6 +64,8 @@ import {
   createRouteChannel,
   insertRouteChannelsWithAllocatedPriorities,
   RouteChannelNotFoundError,
+  RouteChannelTokenIdentityError,
+  updateRouteChannelConfiguration,
   updateRouteChannelPriorities,
 } from '../../services/routeChannelService.js';
 
@@ -182,6 +189,7 @@ async function syncExplicitGroupSourceRouteStrategies(input: {
 
   await db.update(schema.tokenRoutes).set({
     routingStrategy: input.targetStrategy,
+    routingConfig: null,
     updatedAt: new Date().toISOString(),
   }).where(inArray(schema.tokenRoutes.id, updatableRouteIds)).run();
 
@@ -189,7 +197,8 @@ async function syncExplicitGroupSourceRouteStrategies(input: {
 }
 
 async function getDefaultTokenId(accountId: number): Promise<number | null> {
-  const token = await db.select().from(schema.accountTokens)
+  const row = await db.select().from(schema.accountTokens)
+    .innerJoin(schema.accounts, eq(schema.accounts.id, schema.accountTokens.accountId))
     .where(and(
       eq(schema.accountTokens.accountId, accountId),
       eq(schema.accountTokens.enabled, true),
@@ -197,7 +206,7 @@ async function getDefaultTokenId(accountId: number): Promise<number | null> {
       eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
     ))
     .get();
-  return isUsableAccountToken(token ?? null) ? token!.id : null;
+  return row && isUsableAccountToken(row.account_tokens) && isAccountTokenCurrentIdentity(row.account_tokens, row.accounts) ? row.account_tokens.id : null;
 }
 
 function canonicalModelAlias(modelName: string): string {
@@ -234,14 +243,16 @@ async function tokenSupportsModel(tokenId: number, modelName: string): Promise<b
 
 async function checkTokenBelongsToAccount(tokenId: number, accountId: number): Promise<boolean> {
   const row = await db.select().from(schema.accountTokens)
+    .innerJoin(schema.accounts, eq(schema.accounts.id, schema.accountTokens.accountId))
     .where(and(eq(schema.accountTokens.id, tokenId), eq(schema.accountTokens.accountId, accountId)))
     .get();
-  return isUsableAccountToken(row ?? null);
+  return !!row && isUsableAccountToken(row.account_tokens) && isAccountTokenCurrentIdentity(row.account_tokens, row.accounts);
 }
 
 type BatchChannelPriorityUpdate = {
   id: number;
   priority: number;
+  sortOrder?: number;
 };
 
 type BatchRouteDecisionModels = {
@@ -282,7 +293,8 @@ function parseBatchChannelUpdates(input: unknown): { ok: true; updates: BatchCha
       return { ok: false, message: `updates[${index}] 必须是对象` };
     }
 
-    const { id, priority } = item as { id?: unknown; priority?: unknown };
+    const { id, priority, sortOrder } = item as { id?: unknown; priority?: unknown; sortOrder?: unknown };
+    if (sortOrder !== undefined && (typeof sortOrder !== 'number' || !Number.isInteger(sortOrder) || sortOrder < 0)) return { ok: false, message: 'sortOrder 必须是非负整数' };
     if (typeof id !== 'number' || !Number.isFinite(id)) {
       return { ok: false, message: `updates[${index}].id 必须是有限数字` };
     }
@@ -298,6 +310,7 @@ function parseBatchChannelUpdates(input: unknown): { ok: true; updates: BatchCha
     normalized.push({
       id: normalizedId,
       priority: Math.max(0, Math.trunc(priority)),
+      ...(typeof sortOrder === 'number' ? { sortOrder } : {}),
     });
   }
 
@@ -429,6 +442,7 @@ async function fetchChannelsForRouteRows(
   routes: RouteWithSources[],
   options: {
     includeRouteUnitDetails?: boolean;
+    managementView?: boolean;
   } = {},
 ): Promise<Map<number, any[]>> {
   if (routes.length === 0) return new Map();
@@ -501,8 +515,22 @@ async function fetchChannelsForRouteRows(
     channelsByActualRouteId.get(routeId)!.push({
       ...row.route_channels,
       sourceModel: resolvedSourceModel || null,
-      account: row.accounts,
-      site: row.sites,
+      account: options.managementView ? {
+        id: row.accounts.id,
+        siteId: row.accounts.siteId,
+        username: row.accounts.username,
+        status: row.accounts.status,
+        balance: row.accounts.balance,
+        oauthProvider: row.accounts.oauthProvider,
+        identityRevision: row.accounts.identityRevision,
+      } : row.accounts,
+      site: options.managementView ? {
+        id: row.sites.id,
+        name: row.sites.name,
+        url: row.sites.url,
+        platform: row.sites.platform,
+        status: row.sites.status,
+      } : row.sites,
       token: row.account_tokens
         ? {
           id: row.account_tokens.id,
@@ -532,7 +560,7 @@ async function fetchChannelsForRouteRows(
   for (const channels of channelsByActualRouteId.values()) {
     channels.sort((left, right) => {
       const priorityDiff = (left.priority ?? 0) - (right.priority ?? 0);
-      return priorityDiff !== 0 ? priorityDiff : (left.id ?? 0) - (right.id ?? 0);
+      return priorityDiff || (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || (left.id ?? 0) - (right.id ?? 0);
     });
   }
 
@@ -542,7 +570,7 @@ async function fetchChannelsForRouteRows(
       const channels = route.sourceRouteIds.flatMap((sourceRouteId) => channelsByActualRouteId.get(sourceRouteId) || []);
       channels.sort((left, right) => {
         const priorityDiff = (left.priority ?? 0) - (right.priority ?? 0);
-        return priorityDiff !== 0 ? priorityDiff : (left.id ?? 0) - (right.id ?? 0);
+        return priorityDiff || (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || (left.id ?? 0) - (right.id ?? 0);
       });
       channelsByRoute.set(route.id, channels);
       continue;
@@ -577,6 +605,27 @@ async function buildRouteChannelSummaryMap(routes: RouteWithSources[]): Promise<
 }
 
 export async function tokensRoutes(app: FastifyInstance) {
+  app.get('/api/routes/defaults', async () => {
+    const routing = await resolveNewRouteRouting();
+    return { preset: routing.routingConfig ? 'cost' : routing.routingStrategy === 'stable_first' ? 'stable' : 'balanced' };
+  });
+  app.get<{ Querystring: { pattern?: string } }>('/api/routes/match-models', async (request) => {
+    const pattern = request.query.pattern ?? '';
+    if (isTokenRouteRegexPattern(pattern) && !parseTokenRouteRegexPattern(pattern).regex) return { matches: [], error: '无效或不支持的正则表达式' };
+    const models = await getKnownModelsMarketplace(false);
+    return { matches: models.filter((model) => matchesModelPattern(model.name, pattern)).map((model) => model.name) };
+  });
+  app.post<{ Body: unknown }>('/api/routes/preview', async (request, reply) => {
+    const parsed = routePreviewPayloadSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ success: false, message: parsed.error.issues[0]?.message ?? '无效的模拟草稿' });
+    try { return { success: true, ...await tokenRouter.previewRouteDraft(parsed.data) }; }
+    catch (error) { return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '无法模拟路由' }); }
+  });
+  app.post<{ Params: { id: string } }>('/api/routes/:id/copy', async (request, reply) => {
+    try { return { success: true, ...await copyTokenRoute(Number(request.params.id)) }; }
+    catch (error) { return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '复制失败' }); }
+  });
+
   // List routes with basic info only (lightweight for selectors)
   app.get('/api/routes/lite', async () => {
     return (await listRoutesWithSources()).map((route) => ({
@@ -614,6 +663,7 @@ export async function tokensRoutes(app: FastifyInstance) {
         sourceRouteIds: route.sourceRouteIds,
         modelMapping: route.modelMapping ?? null,
         routingStrategy: route.routingStrategy ?? 'weighted',
+        routingConfig: route.routingConfig,
         enabled: route.enabled,
         channelCount: agg?.channelCount ?? 0,
         requestCount: agg?.requestCount ?? 0,
@@ -626,13 +676,14 @@ export async function tokensRoutes(app: FastifyInstance) {
   });
 
   // Get channels for a single route (on-demand loading)
-  app.get<{ Params: { id: string } }>('/api/routes/:id/channels', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { view?: string } }>('/api/routes/:id/channels', async (request, reply) => {
     const routeId = parseInt(request.params.id, 10);
     const route = await getRouteWithSources(routeId);
     if (!route) {
       return reply.code(404).send({ success: false, message: '路由不存在' });
     }
-    const channelsByRoute = await fetchChannelsForRouteRows([route]);
+    reply.header('Cache-Control', 'no-store');
+    const channelsByRoute = await fetchChannelsForRouteRows([route], { managementView: request.query.view === 'management' });
     return channelsByRoute.get(routeId) || [];
   });
 
@@ -709,7 +760,7 @@ export async function tokensRoutes(app: FastifyInstance) {
   });
 
   // List all routes
-  app.get('/api/routes', async (request, reply) => {
+  app.get<{ Querystring: { view?: string } }>('/api/routes', async (request, reply) => {
     try {
       await routeListReadLimiter.consume(request.ip);
     } catch (error) {
@@ -719,7 +770,8 @@ export async function tokensRoutes(app: FastifyInstance) {
     const routes = await listRoutesWithSources();
     if (routes.length === 0) return [];
 
-    const channelsByRoute = await fetchChannelsForRouteRows(routes);
+    reply.header('Cache-Control', 'no-store');
+    const channelsByRoute = await fetchChannelsForRouteRows(routes, { managementView: request.query.view === 'management' });
 
     return routes.map((route) => ({
       ...route,
@@ -809,14 +861,13 @@ export async function tokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: parsed.message });
     }
 
-    const decisions: Record<string, Awaited<ReturnType<typeof tokenRouter.explainSelectionRouteWide>>> = {};
     const refreshedKeys = parsed.refreshPricingCatalog ? new Set<string>() : undefined;
-    for (const routeId of parsed.routeIds) {
-      if (parsed.refreshPricingCatalog) {
+    if (parsed.refreshPricingCatalog) {
+      for (const routeId of parsed.routeIds) {
         await tokenRouter.refreshRouteWidePricingReferenceCosts(routeId, { refreshedKeys });
       }
-      decisions[String(routeId)] = await tokenRouter.explainSelectionRouteWide(routeId);
     }
+    const decisions = await tokenRouter.explainSelectionRouteWideBatch(parsed.routeIds);
 
     if (parsed.persistSnapshots) {
       await saveRouteDecisionSnapshots(parsed.routeIds.map((routeId) => ({
@@ -878,7 +929,9 @@ export async function tokensRoutes(app: FastifyInstance) {
     const routeMode = normalizeTokenRouteMode(body.routeMode);
     const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
     const sourceRouteIds = parseDistinctBatchIds(body.sourceRouteIds);
-    const normalizedRoutingStrategy = normalizeRouteRoutingStrategy(body.routingStrategy);
+    const routing = await resolveNewRouteRouting(body).catch((error: unknown) => ({ error: error instanceof Error ? error.message : '路由策略无效' }));
+    if ('error' in routing) return reply.code(400).send({ success: false, message: routing.error });
+    const normalizedRoutingStrategy = routing.routingStrategy;
     const modelPattern = routeMode === 'explicit_group'
       ? displayName
       : (typeof body.modelPattern === 'string' ? body.modelPattern.trim() : '');
@@ -901,7 +954,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       displayIcon: body.displayIcon,
       routeMode,
       modelMapping: body.modelMapping,
-      routingStrategy: normalizedRoutingStrategy,
+      ...routing,
       enabled: body.enabled ?? true,
     }).run();
     const routeId = requireInsertedRowId(insertedRoute, '创建路由失败');
@@ -979,9 +1032,14 @@ export async function tokensRoutes(app: FastifyInstance) {
       updates.modelPattern = nextModelPattern;
     }
     if (body.modelMapping !== undefined) updates.modelMapping = body.modelMapping;
-    if (body.routingStrategy !== undefined) {
-      nextRoutingStrategy = normalizeRouteRoutingStrategy(body.routingStrategy);
-      updates.routingStrategy = nextRoutingStrategy;
+    if (body.routingStrategy !== undefined || body.routingPreset !== undefined) {
+      try {
+        const routing = resolveUpdatedRouteRouting(body, existingRoute);
+        nextRoutingStrategy = routing.routingStrategy;
+        Object.assign(updates, routing);
+      } catch (error) {
+        return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '路由策略无效' });
+      }
     }
     if (body.enabled !== undefined) updates.enabled = body.enabled;
     if (body.routeMode !== undefined) updates.routeMode = routeMode;
@@ -993,7 +1051,7 @@ export async function tokensRoutes(app: FastifyInstance) {
     }
     const shouldSyncExplicitGroupSources = (
       routeMode === 'explicit_group'
-      && (body.routingStrategy !== undefined || body.sourceRouteIds !== undefined)
+      && (body.routingStrategy !== undefined || body.routingPreset !== undefined || body.sourceRouteIds !== undefined)
     );
     let syncedSourceRouteIds: number[] = [];
     if (shouldSyncExplicitGroupSources) {
@@ -1009,6 +1067,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       || (routeMode === 'explicit_group' && body.sourceRouteIds !== undefined)
       || body.modelMapping !== undefined
       || body.routingStrategy !== undefined
+      || body.routingPreset !== undefined
       || body.enabled !== undefined;
     if (routeMode === 'pattern' && modelPatternChanged) {
       await rebuildAutomaticRouteChannelsByModelPattern(id, nextModelPattern);
@@ -1125,7 +1184,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: '令牌不存在或不属于当前账号' });
     }
 
-    if (isExactTokenRouteModelPattern(route.modelPattern) && effectiveTokenId && !await tokenSupportsModel(effectiveTokenId, route.modelPattern)) {
+    if (body.enabled !== false && isExactTokenRouteModelPattern(route.modelPattern) && effectiveTokenId && !await tokenSupportsModel(effectiveTokenId, resolveMappedModel(route.modelPattern, route.modelMapping))) {
       return reply.code(400).send({ success: false, message: '该令牌不支持当前模型' });
     }
 
@@ -1149,7 +1208,9 @@ export async function tokensRoutes(app: FastifyInstance) {
         tokenId: effectiveTokenId,
         sourceModel: sourceModel || null,
         priority: body.priority,
+        sortOrder: body.sortOrder,
         weight: body.weight,
+        enabled: body.enabled,
       });
     } catch (error) {
       return reply.code(400).send({
@@ -1164,7 +1225,7 @@ export async function tokensRoutes(app: FastifyInstance) {
   });
 
   // Batch update channel priorities
-  app.put<{ Body: { updates: Array<{ id: number; priority: number }> } }>('/api/channels/batch', async (request, reply) => {
+  app.put<{ Body: { updates: BatchChannelPriorityUpdate[] } }>('/api/channels/batch', async (request, reply) => {
     const parsed = parseBatchChannelUpdates(request.body);
     if (!parsed.ok) {
       return reply.code(400).send({ success: false, message: parsed.message });
@@ -1216,22 +1277,27 @@ export async function tokensRoutes(app: FastifyInstance) {
       ? (channel.tokenId ?? await getDefaultTokenId(channel.accountId))
       : (body.tokenId === null ? await getDefaultTokenId(channel.accountId) : Number(body.tokenId));
 
-    if (isExactTokenRouteModelPattern(route.modelPattern) && nextTokenId && !await tokenSupportsModel(nextTokenId, route.modelPattern)) {
+    if ((body.enabled ?? channel.enabled) && isExactTokenRouteModelPattern(route.modelPattern) && nextTokenId && !await tokenSupportsModel(nextTokenId, resolveMappedModel(route.modelPattern, route.modelMapping))) {
       return reply.code(400).send({ success: false, message: '该令牌不支持当前模型' });
     }
 
-    const updates: Record<string, unknown> = { manualOverride: true };
+    const updates: Parameters<typeof updateRouteChannelConfiguration>[1] = { manualOverride: true };
     if (body.sourceModel !== undefined) {
-      if (body.sourceModel === null) updates.sourceModel = null;
-      else updates.sourceModel = String(body.sourceModel).trim() || null;
+      updates.sourceModel = body.sourceModel?.trim() || null;
     }
 
     if (body.priority !== undefined) updates.priority = body.priority;
+    if (body.sortOrder !== undefined) updates.sortOrder = body.sortOrder;
     if (body.weight !== undefined) updates.weight = body.weight;
     if (body.enabled !== undefined) updates.enabled = body.enabled;
     if (body.tokenId !== undefined) updates.tokenId = nextTokenId;
 
-    await db.update(schema.routeChannels).set(updates).where(eq(schema.routeChannels.id, channelId)).run();
+    try { await updateRouteChannelConfiguration(channel, updates); }
+    catch (error) {
+      if (error instanceof RouteChannelTokenIdentityError) return reply.code(400).send({ success: false, message: error.message });
+      if (error instanceof RouteChannelNotFoundError) return reply.code(404).send({ success: false, message: error.message });
+      throw error;
+    }
     await clearRouteDecisionSnapshot(channel.routeId);
     await clearDependentExplicitGroupSnapshotsBySourceRouteIds([channel.routeId]);
     await syncPatternRouteChannelsAfterAffectedRouteChanges({

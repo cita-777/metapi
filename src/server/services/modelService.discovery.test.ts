@@ -7,6 +7,7 @@ import {
   clearModelContextLengthCache,
   setModelContextLengths,
   getModelContextLength,
+  getAllModelContextLengths,
 } from './modelContextLengthCache.js';
 
 const getApiTokenMock = vi.fn();
@@ -84,6 +85,29 @@ describe('refreshModelsForAccount credential discovery', () => {
     invalidateSiteProxyCache();
   });
 
+  it('discards late discovery after identity replacement and leaves replacement observations and metadata untouched', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'race', url: 'https://race.invalid', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session' }).returning().get();
+    const entered = Promise.withResolvers<void>(); const oldResult = Promise.withResolvers<string[]>();
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_url: string, token: string, _user: unknown, scope: string) => {
+      if (token !== 'old-session') return [];
+      entered.resolve(); await oldResult.promise;
+      setModelContextLengths(new Map([['old-model', 999]]), scope);
+      return ['old-model'];
+    });
+    const pending = refreshModelsForAccount(account.id);
+    await entered.promise;
+    await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).where(eq(schema.accounts.id, account.id)).run();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'new-model', available: true }).run();
+    setModelContextLengths(new Map([['new-model', 4096]]), buildAccountModelContextLengthScope(account.id));
+    oldResult.resolve(['old-model']);
+    expect(await pending).toMatchObject({ status: 'failed' });
+    expect((await db.select().from(schema.modelAvailability).all()).map((row) => row.modelName)).toEqual(['new-model']);
+    expect(getAllModelContextLengths(buildAccountModelContextLengthScope(account.id)).has('old-model')).toBe(false);
+    expect(getModelContextLength('new-model', buildAccountModelContextLengthScope(account.id))).toBe(4096);
+  });
+
   it('discovers models from account session credential without account_tokens', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockImplementation(async (_baseUrl: string, token: string) => (
@@ -129,6 +153,35 @@ describe('refreshModelsForAccount credential discovery', () => {
 
     const tokenRows = await db.select().from(schema.tokenModelAvailability).all();
     expect(tokenRows).toHaveLength(0);
+  });
+
+  it.each(['upstream', 'legacy'] as const)('跳过 %s 返回的已停用令牌，同时继续发现 Session 模型', async (source) => {
+    const disabledKey = 'sk-disabled';
+    const site = await db.insert(schema.sites).values({
+      name: 'token-state', url: 'https://token-state.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', apiToken: source === 'legacy' ? disabledKey : null,
+    }).returning().get();
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'disabled', token: disabledKey, enabled: false,
+    }).run();
+    getApiTokenMock.mockImplementation(async () => {
+      // 上游返回前，同一账号已选定另一个默认令牌。
+      const { ensureDefaultTokenForAccount } = await import('./accountTokenService.js');
+      await ensureDefaultTokenForAccount(account.id, 'sk-active');
+      return disabledKey;
+    });
+    getModelsMock.mockImplementation(async (_url: string, credential: string) => [`model-${credential}`]);
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result.status).toBe('success');
+    const credentials = getModelsMock.mock.calls.map(([, credential]) => credential);
+    expect(credentials).toContain('session');
+    expect(credentials).not.toContain(disabledKey);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: source === 'upstream' ? 'sk-active' : null });
   });
 
   it('preserves earlier context-length entries when later credential scans return only a subset', async () => {
@@ -925,6 +978,37 @@ describe('refreshModelsForAccount credential discovery', () => {
     ]);
   });
 
+  it('云端发现写回时保留同代次新增的额度和手动模型', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'codex-quota', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', extraConfig: JSON.stringify({
+        oauth: { provider: 'codex', accountId: 'legacy-id', refreshToken: 'refresh' },
+      }),
+    }).returning().get();
+    const { recordOauthQuotaHeadersSnapshot } = await import('./oauth/quota.js');
+    undiciFetchMock.mockImplementationOnce(async () => {
+      await recordOauthQuotaHeadersSnapshot({
+        accountId: account.id, expectedIdentityRevision: account.identityRevision,
+        headers: { 'x-codex-primary-used-percent': '45', 'x-codex-primary-window-minutes': '300' },
+      });
+      await db.insert(schema.modelAvailability).values({
+        accountId: account.id, modelName: 'gpt-live', isManual: true, available: false,
+      }).run();
+      return Response.json({ models: [{ id: 'gpt-live' }] });
+    });
+
+    await expect(refreshModelsForAccount(account.id)).resolves.toMatchObject({ status: 'success', modelCount: 1 });
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved).toMatchObject({ oauthProvider: 'codex', oauthAccountKey: 'legacy-id' });
+    expect(JSON.parse(saved.extraConfig).oauth).toMatchObject({
+      refreshToken: 'refresh', modelDiscoveryStatus: 'healthy', quota: { windows: { fiveHour: { used: 45 } } },
+    });
+    const rows = await db.select().from(schema.modelAvailability).where(eq(schema.modelAvailability.accountId, account.id)).all();
+    expect(rows).toEqual([expect.objectContaining({ modelName: 'gpt-live', isManual: true, available: true })]);
+  });
+
   it('uses the configured ai endpoint for codex cloud model discovery', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error('codex plan discovery should not call adapter.getModels'));
@@ -1220,7 +1304,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['claude-sonnet-4-5-20250929'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://api.anthropic.com/v1/models');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1340,7 +1424,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['gpt-5.4'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1457,7 +1541,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       errorCode: 'unknown',
       discoveredByCredential: false,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
 
     const latest = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, account.id))
@@ -1799,7 +1883,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelCount: expect.any(Number),
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toContain('/projects/project-refresh-demo/services/');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1940,7 +2024,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['gemini-3-pro-preview'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(4);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({

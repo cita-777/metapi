@@ -1,0 +1,730 @@
+/*
+ * Corbel 设计语言与色彩系统（完整复刻 Corbel 的 4 套色板 × 浅/深双模式）
+ * 色板：mono（默认黑白极简）、pastel（柔彩晴空）、ocean（深海蔚蓝）、sage（鼠尾草绿）。
+ * 同时将全局 --background / --primary / --card / --sidebar / --chart-* 与 --cb-* 统一，
+ * 确保侧栏、顶栏、背景氛围与首屏所有 Corbel 图表色彩完全一致。
+ */
+
+/* ── 基础色板：Corbel Pastel（浅色） ─────────────────────────────────────── */
+:root,
+:root[data-palette="pastel"] {
+  --cb-bg: #e6ecef;
+  --cb-mesh-a: #bcd9f2;
+  --cb-mesh-b: #bfe6d6;
+  --cb-mesh-c: #f6cfc7;
+  --cb-glass: rgba(255, 255, 255, 0.5);
+  --cb-glass-2: rgba(255, 255, 255, 0.66);
+  --cb-glass-3: rgba(255, 255, 255, 0.86);
+  --cb-rim: rgba(255, 255, 255, 0.82);
+  --cb-float: #fbfcfd;
+  --cb-surface: #fbfcfd;
+  --cb-surface-2: rgba(20, 32, 42, 0.036);
+  --cb-well: rgba(20, 32, 42, 0.06);
+  --cb-line: rgba(20, 32, 42, 0.09);
+  --cb-line-2: rgba(20, 32, 42, 0.16);
+  --cb-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.7) inset,
+    0 24px 48px -30px rgba(28, 60, 82, 0.3);
+  --cb-shadow-lift:
+    0 1px 2px rgba(20, 32, 42, 0.05),
+    0 14px 30px -16px rgba(28, 60, 82, 0.3);
+  --cb-shadow-pop:
+    0 24px 60px -18px rgba(20, 40, 56, 0.34),
+    0 2px 6px rgba(20, 40, 56, 0.08);
+  --cb-text: #14202a;
+  --cb-muted: #4c5a65;
+  --cb-faint: #5f6d78;
+  --cb-primary: #2a6f9a;
+  --cb-primary-2: #8ec3ea;
+  --cb-primary-ink: #1d5578;
+  --cb-primary-soft: #d6e8f5;
+  --cb-on-primary: #f3f7f8;
+  --cb-pill: #14202a;
+  --cb-on-pill: #f3f7f8;
+  --cb-dock: #14202a;
+  --cb-on-dock: #f3f7f8;
+  --cb-sky: #a9d2f1;
+  --cb-mint: #a7e1ca;
+  --cb-coral: #f6b4a3;
+  --cb-lemon: #f1e08f;
+  --cb-ocean: #1f4d6a;
+  --cb-oc-1: #a9d2f1;
+  --cb-oc-2: #a7e1ca;
+  --cb-oc-3: #f1e08f;
+  --cb-sat: 1;
+  --cb-c1: #2a6f9a;
+  --cb-c2: #8ec3ea;
+  --cb-c3: #2f9a7e;
+  --cb-c4: #df7659;
+  --cb-c5: #cf9426;
+  --cb-hatch: rgba(42, 111, 154, 0.22);
+  --cb-hatch-bg: rgba(42, 111, 154, 0.05);
+  --cb-heat-0: #e3ebef;
+  --cb-heat-1: #cbe1f0;
+  --cb-heat-2: #98c5e5;
+  --cb-heat-3: #5a9bc8;
+  --cb-heat-4: #2a6f9a;
+  --cb-up: #22735c;
+  --cb-up-soft: #d5eee4;
+  --cb-down: #b1412a;
+  --cb-down-soft: #f8e1da;
+  --cb-warn: #85580a;
+  --cb-warn-soft: #f5ead2;
+  --cb-sea: #1b6e78;
+  --cb-sea-soft: #d3ecee;
+
+  /* 同步全局 Tailwind / shadcn / Liqui 令牌 */
+  --background: var(--cb-bg);
+  --aurora-base: var(--cb-bg);
+  --foreground: var(--cb-text);
+  --card: var(--cb-float);
+  --card-foreground: var(--cb-text);
+  --popover: var(--cb-float);
+  --popover-foreground: var(--cb-text);
+  --primary: var(--cb-primary);
+  --primary-foreground: var(--cb-on-primary);
+  --ring: var(--cb-primary);
+  --secondary: var(--cb-primary-soft);
+  --secondary-foreground: var(--cb-primary-ink);
+  --muted: var(--cb-well);
+  --muted-foreground: var(--cb-muted);
+  --accent: var(--cb-primary-soft);
+  --accent-foreground: var(--cb-primary-ink);
+  --border: var(--cb-line-2);
+  --input: var(--cb-line-2);
+  --destructive: var(--cb-down);
+  --destructive-foreground: #ffffff;
+  --success: var(--cb-up);
+  --success-foreground: #ffffff;
+  --warning: var(--cb-warn);
+  --warning-foreground: #ffffff;
+  --info: var(--cb-sea);
+  --info-foreground: #ffffff;
+  --sidebar: var(--cb-surface);
+  --sidebar-foreground: var(--cb-text);
+  --sidebar-primary: var(--cb-primary);
+  --sidebar-primary-foreground: var(--cb-on-primary);
+  --sidebar-accent: var(--cb-primary-soft);
+  --sidebar-accent-foreground: var(--cb-primary-ink);
+  --sidebar-border: var(--cb-line);
+  --sidebar-ring: var(--cb-primary);
+  --chart-1: var(--cb-c1);
+  --chart-2: var(--cb-c2);
+  --chart-3: var(--cb-c3);
+  --chart-4: var(--cb-c4);
+  --chart-5: var(--cb-c5);
+  --glass-tint: var(--cb-float);
+  --glass-fill-tint: var(--cb-muted);
+  --glass-fill-opacity: 8%;
+  --glass-fill-opacity-strong: 14%;
+  --glass-separator-opacity: 10%;
+  --glass-label: var(--cb-text);
+  --glass-label-secondary: var(--cb-muted);
+  --glass-label-tertiary: var(--cb-faint);
+  --glass-label-quaternary: var(--cb-faint);
+  --lq-text: var(--cb-text);
+  --lq-text-dim: var(--cb-muted);
+  --lq-accent: var(--cb-primary);
+  --lq-danger: var(--cb-down);
+}
+
+/* ── 基础色板：Corbel Pastel（深色） ─────────────────────────────────────── */
+:root.dark,
+:root.dark[data-palette="pastel"] {
+  --cb-bg: #0c1216;
+  --cb-mesh-a: rgba(70, 140, 200, 0.32);
+  --cb-mesh-b: rgba(46, 160, 128, 0.24);
+  --cb-mesh-c: rgba(230, 120, 95, 0.15);
+  --cb-glass: rgba(255, 255, 255, 0.05);
+  --cb-glass-2: rgba(255, 255, 255, 0.085);
+  --cb-glass-3: #1d272e;
+  --cb-rim: rgba(255, 255, 255, 0.075);
+  --cb-float: #1a242b;
+  --cb-surface: #172129;
+  --cb-surface-2: rgba(255, 255, 255, 0.045);
+  --cb-well: rgba(255, 255, 255, 0.065);
+  --cb-line: rgba(255, 255, 255, 0.085);
+  --cb-line-2: rgba(255, 255, 255, 0.16);
+  --cb-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.05) inset,
+    0 24px 48px -30px rgba(0, 0, 0, 0.7);
+  --cb-shadow-lift:
+    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 14px 32px -16px rgba(0, 0, 0, 0.75);
+  --cb-shadow-pop:
+    0 24px 60px -18px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  --cb-text: #e8eef1;
+  --cb-muted: #a7b3bb;
+  --cb-faint: #8d9aa3;
+  --cb-primary: #79b6e3;
+  --cb-primary-2: #a9d2f1;
+  --cb-primary-ink: #a9d2f1;
+  --cb-primary-soft: rgba(121, 182, 227, 0.15);
+  --cb-on-primary: #0f171c;
+  --cb-pill: #e8eef1;
+  --cb-on-pill: #0f171c;
+  --cb-dock: rgba(255, 255, 255, 0.08);
+  --cb-on-dock: #e8eef1;
+  --cb-sky: #163044;
+  --cb-mint: #13332b;
+  --cb-lemon: #332914;
+  --cb-coral: #381f1b;
+  --cb-ocean: #1b435e;
+  --cb-c1: #4b96c8;
+  --cb-c2: #8ec3ea;
+  --cb-c3: #39a88c;
+  --cb-c4: #de7a60;
+  --cb-c5: #d49d35;
+  --cb-hatch: rgba(140, 195, 235, 0.26);
+  --cb-hatch-bg: rgba(140, 195, 235, 0.06);
+  --cb-heat-0: #172128;
+  --cb-heat-1: #1d3a50;
+  --cb-heat-2: #27597b;
+  --cb-heat-3: #3e83b4;
+  --cb-heat-4: #8ec3ea;
+  --cb-up: #6fd3b0;
+  --cb-up-soft: rgba(111, 211, 176, 0.13);
+  --cb-down: #f2937c;
+  --cb-down-soft: rgba(242, 147, 124, 0.13);
+  --cb-warn: #e8bd62;
+  --cb-warn-soft: rgba(232, 189, 98, 0.13);
+  --cb-sea: #6ccbd3;
+  --cb-sea-soft: rgba(108, 203, 211, 0.13);
+
+  --destructive-foreground: #0f171c;
+  --success-foreground: #0f171c;
+  --warning-foreground: #0f171c;
+  --info-foreground: #0f171c;
+  --glass-fill-opacity: 11%;
+  --glass-fill-opacity-strong: 18%;
+  --glass-separator-opacity: 12%;
+}
+
+/* ── Palette 1 (默认): Corbel Mono（黑白极简 · 浅色） ─────────────────────── */
+:root:not(.dark)[data-palette="mono"],
+.cb[data-cb-palette="mono"]:not([data-cb-theme="dark"]) {
+  --cb-bg: #efefed;
+  --cb-mesh-a: #e1e1de;
+  --cb-mesh-b: #f9f9f7;
+  --cb-mesh-c: #e6e6e3;
+  --cb-glass: rgba(255, 255, 255, 0.64);
+  --cb-glass-2: rgba(255, 255, 255, 0.78);
+  --cb-glass-3: rgba(255, 255, 255, 0.94);
+  --cb-rim: rgba(255, 255, 255, 0.92);
+  --cb-float: #fcfcfb;
+  --cb-surface: #fcfcfb;
+  --cb-surface-2: rgba(17, 17, 17, 0.036);
+  --cb-well: rgba(17, 17, 17, 0.06);
+  --cb-line: rgba(17, 17, 17, 0.09);
+  --cb-line-2: rgba(17, 17, 17, 0.17);
+  --cb-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.8) inset,
+    0 22px 44px -30px rgba(0, 0, 0, 0.22);
+  --cb-text: #121212;
+  --cb-muted: #4f4f4c;
+  --cb-faint: #636360;
+  --cb-primary: #121212;
+  --cb-primary-2: #a3a39e;
+  --cb-primary-ink: #121212;
+  --cb-primary-soft: #e4e4e1;
+  --cb-on-primary: #f6f6f4;
+  --cb-pill: #121212;
+  --cb-on-pill: #f6f6f4;
+  --cb-dock: #121212;
+  --cb-on-dock: #f6f6f4;
+  --cb-sky: #121212;
+  --cb-mint: #ffffff;
+  --cb-lemon: #e2e2de;
+  --cb-coral: #d2d2cd;
+  --cb-ocean: #121212;
+  --cb-oc-1: #ffffff;
+  --cb-oc-2: #8e8e89;
+  --cb-oc-3: #cfcfca;
+  --cb-c1: #121212;
+  --cb-c2: #b4b4af;
+  --cb-c3: #6a6a66;
+  --cb-c4: #8e8e89;
+  --cb-c5: #c8c8c3;
+  --cb-hatch: rgba(0, 0, 0, 0.16);
+  --cb-hatch-bg: rgba(0, 0, 0, 0.035);
+  --cb-heat-0: #e8e8e5;
+  --cb-heat-1: #d0d0cc;
+  --cb-heat-2: #a6a6a1;
+  --cb-heat-3: #696965;
+  --cb-heat-4: #121212;
+  --cb-sea: #3f3f3c;
+  --cb-sea-soft: #e4e4e1;
+  --cb-sat: 0;
+}
+
+/* ── Palette 1 (默认): Corbel Mono（黑白极简 · 深色） ─────────────────────── */
+:root.dark[data-palette="mono"],
+.cb[data-cb-palette="mono"][data-cb-theme="dark"] {
+  --cb-bg: #0b0b0b;
+  --cb-mesh-a: rgba(255, 255, 255, 0.05);
+  --cb-mesh-b: rgba(255, 255, 255, 0.025);
+  --cb-mesh-c: rgba(255, 255, 255, 0.035);
+  --cb-glass: rgba(255, 255, 255, 0.045);
+  --cb-glass-2: rgba(255, 255, 255, 0.08);
+  --cb-glass-3: #202020;
+  --cb-rim: rgba(255, 255, 255, 0.075);
+  --cb-float: #1a1a1a;
+  --cb-surface: #161616;
+  --cb-surface-2: rgba(255, 255, 255, 0.045);
+  --cb-well: rgba(255, 255, 255, 0.065);
+  --cb-line: rgba(255, 255, 255, 0.085);
+  --cb-line-2: rgba(255, 255, 255, 0.16);
+  --cb-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.05) inset,
+    0 24px 48px -30px rgba(0, 0, 0, 0.8);
+  --cb-text: #ededeb;
+  --cb-muted: #a9a9a5;
+  --cb-faint: #8e8e8a;
+  --cb-primary: #ededeb;
+  --cb-primary-2: #6c6c68;
+  --cb-primary-ink: #ffffff;
+  --cb-primary-soft: rgba(255, 255, 255, 0.1);
+  --cb-on-primary: #111111;
+  --cb-pill: #ededeb;
+  --cb-on-pill: #111111;
+  --cb-dock: rgba(255, 255, 255, 0.08);
+  --cb-on-dock: #ededeb;
+  --cb-sky: #262624;
+  --cb-mint: #1d1d1c;
+  --cb-lemon: #191918;
+  --cb-coral: #151514;
+  --cb-ocean: #20201f;
+  --cb-oc-1: #ffffff;
+  --cb-oc-2: #8e8e89;
+  --cb-oc-3: #cfcfca;
+  --cb-c1: #9499a3;
+  --cb-c2: #686d76;
+  --cb-c3: #b4b8c0;
+  --cb-c4: #7b808a;
+  --cb-c5: #c4c7ce;
+  --cb-hatch: rgba(255, 255, 255, 0.2);
+  --cb-hatch-bg: rgba(255, 255, 255, 0.04);
+  --cb-heat-0: #1a1a1a;
+  --cb-heat-1: #2e2e2e;
+  --cb-heat-2: #4c4c4a;
+  --cb-heat-3: #8a8a86;
+  --cb-heat-4: #ededeb;
+  --cb-sea: #c4c4bf;
+  --cb-sea-soft: rgba(255, 255, 255, 0.1);
+  --cb-sat: 0;
+}
+
+/* ── Palette 3: Corbel Ocean（深海蔚蓝 · 浅色 / 深色） ─────────────────────── */
+:root:not(.dark)[data-palette="ocean"],
+.cb[data-cb-palette="ocean"]:not([data-cb-theme="dark"]) {
+  --cb-bg: #e4ebf0;
+  --cb-mesh-a: #b4d3ef;
+  --cb-mesh-b: #b6e2e6;
+  --cb-mesh-c: #cfe0f3;
+  --cb-sky: #9fcbef;
+  --cb-mint: #9fdce0;
+  --cb-lemon: #cfe3f5;
+  --cb-coral: #8fc6d6;
+  --cb-ocean: #173f5f;
+  --cb-oc-1: #9fcbef;
+  --cb-oc-2: #9fdce0;
+  --cb-oc-3: #ffffff;
+}
+
+:root.dark[data-palette="ocean"],
+.cb[data-cb-palette="ocean"][data-cb-theme="dark"] {
+  --cb-bg: #0a1118;
+  --cb-mesh-a: rgba(60, 130, 200, 0.34);
+  --cb-mesh-b: rgba(40, 160, 170, 0.24);
+  --cb-mesh-c: rgba(90, 140, 210, 0.16);
+  --cb-sky: #132d45;
+  --cb-mint: #12333b;
+  --cb-lemon: #173047;
+  --cb-coral: #132a38;
+  --cb-ocean: #193f5d;
+  --cb-oc-1: #9fcbef;
+  --cb-oc-2: #9fdce0;
+  --cb-oc-3: #ffffff;
+}
+
+/* ── Palette 4: Corbel Sage（鼠尾草绿 · 浅色 / 深色） ─────────────────────── */
+:root:not(.dark)[data-palette="sage"],
+.cb[data-cb-palette="sage"]:not([data-cb-theme="dark"]) {
+  --cb-bg: #e9ebe4;
+  --cb-mesh-a: #cfe3c8;
+  --cb-mesh-b: #e6e2c6;
+  --cb-mesh-c: #c9e2d6;
+  --cb-primary: #2f6b4f;
+  --cb-primary-2: #9ccdb2;
+  --cb-primary-ink: #245640;
+  --cb-primary-soft: #dcede3;
+  --cb-on-primary: #f3f7f5;
+  --cb-sky: #bfe0c4;
+  --cb-mint: #a9dcc6;
+  --cb-lemon: #ece2a8;
+  --cb-coral: #e9c9a7;
+  --cb-ocean: #234a3a;
+  --cb-oc-1: #bfe0c4;
+  --cb-oc-2: #ece2a8;
+  --cb-oc-3: #ffffff;
+  --cb-c1: #2f6b4f;
+  --cb-c2: #9ccdb2;
+  --cb-c3: #5c9a3e;
+  --cb-c4: #d0864f;
+  --cb-c5: #c79a2a;
+  --cb-hatch: rgba(47, 107, 79, 0.22);
+  --cb-hatch-bg: rgba(47, 107, 79, 0.05);
+  --cb-heat-0: #e5ebe3;
+  --cb-heat-1: #cfe5d6;
+  --cb-heat-2: #9fcbb0;
+  --cb-heat-3: #5f9e7c;
+  --cb-heat-4: #2f6b4f;
+}
+
+:root.dark[data-palette="sage"],
+.cb[data-cb-palette="sage"][data-cb-theme="dark"] {
+  --cb-bg: #0c120f;
+  --cb-mesh-a: rgba(80, 160, 110, 0.28);
+  --cb-mesh-b: rgba(200, 180, 90, 0.14);
+  --cb-mesh-c: rgba(60, 150, 130, 0.2);
+  --cb-primary: #8fd1ad;
+  --cb-primary-2: #b9e3c8;
+  --cb-primary-ink: #b9e3c8;
+  --cb-primary-soft: rgba(143, 209, 173, 0.15);
+  --cb-on-primary: #0c1712;
+  --cb-sky: #183024;
+  --cb-mint: #14322a;
+  --cb-lemon: #2d2a16;
+  --cb-coral: #332519;
+  --cb-ocean: #1f4536;
+  --cb-oc-1: #bfe0c4;
+  --cb-oc-2: #ece2a8;
+  --cb-oc-3: #ffffff;
+  --cb-c1: #489b72;
+  --cb-c2: #8fd1ad;
+  --cb-c3: #74ad52;
+  --cb-c4: #d68952;
+  --cb-c5: #cca03b;
+  --cb-hatch: rgba(150, 215, 175, 0.26);
+  --cb-hatch-bg: rgba(150, 215, 175, 0.06);
+  --cb-heat-0: #151d18;
+  --cb-heat-1: #1d3a2b;
+  --cb-heat-2: #295c43;
+  --cb-heat-3: #3f8d64;
+  --cb-heat-4: #8fd1ad;
+}
+
+/* ── 全局画布背景：纯 Corbel --cb-bg（无毛玻璃与滤镜） ────────────────────── */
+.cb-shell-bg {
+  background-color: var(--cb-bg);
+}
+
+.cb {
+  color: var(--cb-text);
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .cb-muted {
+    color: var(--cb-muted);
+  }
+  .cb-faint {
+    color: var(--cb-faint);
+  }
+  .cb-pane {
+    position: relative;
+    min-width: 0;
+    border-radius: 22px;
+    background: var(--cb-surface);
+    box-shadow:
+      inset 0 0 0 1px var(--cb-line),
+      var(--cb-shadow);
+  }
+  .cb-float {
+    background: var(--cb-float);
+    box-shadow:
+      var(--cb-shadow-pop),
+      inset 0 0 0 1px var(--cb-line);
+  }
+  .cb-well {
+    background: var(--cb-well);
+  }
+  .cb-row {
+    transition: background-color 0.15s;
+  }
+  .cb-row:hover {
+    background: var(--cb-surface-2);
+  }
+  .cb-delta {
+    display: inline-flex;
+    flex-shrink: 0;
+    white-space: nowrap;
+    align-items: center;
+    gap: 2px;
+    height: 20px;
+    padding: 0 7px 0 5px;
+    border-radius: 999px;
+    background: var(--cb-up-soft);
+    color: var(--cb-up);
+    font-size: var(--text-xs, 0.75rem);
+    font-weight: 700;
+  }
+  .cb-delta.is-down {
+    background: var(--cb-down-soft);
+    color: var(--cb-down);
+  }
+  .cb-delta.is-down svg {
+    transform: rotate(180deg);
+  }
+  .cb-delta.is-neutral {
+    background: var(--cb-well);
+    color: var(--cb-muted);
+  }
+
+  /* 实色瓦片：内部局部重映射语义 token，完全复刻 Corbel 原版 */
+  .cb-tile {
+    --cb-text: #14202a;
+    --cb-muted: rgba(20, 32, 42, 0.76);
+    --cb-faint: rgba(20, 32, 42, 0.7);
+    --cb-well: rgba(20, 32, 42, 0.08);
+    --cb-line: rgba(20, 32, 42, 0.12);
+    --cb-line-2: rgba(20, 32, 42, 0.2);
+    --cb-surface: rgba(255, 255, 255, 0.7);
+    --cb-up: #1b5e4a;
+    --cb-up-soft: rgba(255, 255, 255, 0.55);
+    --cb-down: #8f3220;
+    --cb-down-soft: rgba(255, 255, 255, 0.55);
+    --cb-primary: #14202a;
+    --cb-primary-ink: #14202a;
+    --cb-c1: #14202a;
+    --cb-c2: rgba(20, 32, 42, 0.32);
+    --cb-c3: #14202a;
+    --cb-rim: rgba(255, 255, 255, 0.4);
+    color: var(--cb-text);
+    border-radius: 22px;
+  }
+  .cb-sky {
+    background: var(--cb-sky);
+  }
+  .cb-mint {
+    background: var(--cb-mint);
+  }
+  .cb-lemon {
+    background: var(--cb-lemon);
+  }
+  .cb-coral {
+    background: var(--cb-coral);
+  }
+  :root:not(.dark)[data-palette="mono"] .cb-mint,
+  .cb[data-cb-palette="mono"]:not([data-cb-theme="dark"]) .cb-mint {
+    box-shadow: inset 0 0 0 1px var(--cb-line);
+  }
+
+  /* 深色模式实色瓦片与深海焦点卡 & Mono 浅色模式下的纯黑首卡 */
+  :root.dark .cb-tile,
+  .cb[data-cb-theme="dark"] .cb-tile,
+  .cb-ocean,
+  :root:not(.dark)[data-palette="mono"] .cb-sky,
+  .cb[data-cb-palette="mono"]:not([data-cb-theme="dark"]) .cb-sky {
+    --cb-text: #f3f7f8;
+    --cb-muted: rgba(243, 247, 248, 0.78);
+    --cb-faint: rgba(243, 247, 248, 0.68);
+    --cb-well: rgba(255, 255, 255, 0.1);
+    --cb-line: rgba(255, 255, 255, 0.12);
+    --cb-line-2: rgba(255, 255, 255, 0.22);
+    --cb-surface: var(--cb-ocean);
+    --cb-up: #6fd3b0;
+    --cb-up-soft: rgba(111, 211, 176, 0.16);
+    --cb-down: #ffb3a1;
+    --cb-down-soft: rgba(255, 179, 161, 0.16);
+    --cb-primary: #f3f7f8;
+    --cb-primary-ink: #f3f7f8;
+    --cb-c1: var(--cb-oc-1);
+    --cb-c2: var(--cb-oc-2);
+    --cb-c4: var(--cb-oc-3);
+    --cb-rim: rgba(255, 255, 255, 0.1);
+    color: var(--cb-text);
+  }
+  :root.dark .cb-tile,
+  .cb[data-cb-theme="dark"] .cb-tile {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+      var(--cb-shadow);
+  }
+  .cb-ocean {
+    background: var(--cb-ocean);
+    border-radius: 22px;
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+      var(--cb-shadow);
+  }
+
+  /* 顶部实时计数胶囊（浅色柔和薄荷底，深色通透翡翠高亮） */
+  .cb-live-pill {
+    background: var(--cb-mint);
+    color: #14202a;
+  }
+  :root:not(.dark)[data-palette="mono"] .cb-live-pill,
+  .cb[data-cb-palette="mono"]:not([data-cb-theme="dark"]) .cb-live-pill {
+    box-shadow: inset 0 0 0 1px var(--cb-line);
+  }
+  :root.dark .cb-live-pill,
+  .cb[data-cb-theme="dark"] .cb-live-pill {
+    background: var(--cb-up-soft);
+    color: var(--cb-up);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cb-up) 26%, transparent);
+  }
+  :root.dark[data-palette="mono"] .cb-live-pill,
+  .cb[data-cb-palette="mono"][data-cb-theme="dark"] .cb-live-pill {
+    background: var(--cb-glass-2);
+    color: var(--cb-text);
+    box-shadow: inset 0 0 0 1px var(--cb-line);
+  }
+
+  /* 斜纹柱状图填充与游走透镜 */
+  .cb-hatch {
+    background:
+      repeating-linear-gradient(
+        -45deg,
+        var(--cb-hatch) 0 2px,
+        transparent 2px 7px
+      ),
+      var(--cb-hatch-bg);
+  }
+  .cb-hatch-fc {
+    border: 1.5px dashed color-mix(in srgb, var(--cb-primary) 50%, transparent);
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--cb-hatch) 55%, transparent) 0 2px,
+      transparent 2px 7px
+    );
+  }
+  .cb-lens {
+    background: linear-gradient(
+      180deg,
+      var(--cb-primary-2),
+      var(--cb-primary) 40%,
+      var(--cb-primary-ink)
+    );
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  }
+  .cb-lens.is-fc {
+    background:
+      repeating-linear-gradient(
+        -45deg,
+        rgba(255, 255, 255, 0.28) 0 2px,
+        transparent 2px 7px
+      ),
+      linear-gradient(180deg, var(--cb-primary-2), var(--cb-primary));
+  }
+
+  /* 暗墨浮层提示框 */
+  .cb-tip {
+    background: var(--cb-pill);
+    color: var(--cb-on-pill);
+    box-shadow: var(--cb-shadow-pop);
+  }
+  .cb-tip .is-up {
+    color: #5ee6b4;
+  }
+  .cb-tip .is-down {
+    color: #ff9ea2;
+  }
+  :root.dark .cb-tip .is-up,
+  .cb[data-cb-theme="dark"] .cb-tip .is-up {
+    color: #08775a;
+  }
+  :root.dark .cb-tip .is-down,
+  .cb[data-cb-theme="dark"] .cb-tip .is-down {
+    color: #c22d34;
+  }
+
+  /* 活体脉冲点 */
+  .cb-ping::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    border: 1.5px solid currentColor;
+    opacity: 0;
+    animation: cb-ping 2.2s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  }
+  @keyframes cb-ping {
+    0% {
+      transform: scale(0.4);
+      opacity: 0.9;
+    }
+    80%,
+    100% {
+      transform: scale(1.5);
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cb-ping::after {
+      animation: none;
+    }
+  }
+}
+
+/* ── Liquid Charts 字体与语义令牌对齐 Corbel 色板与浅/深模式 ─────────────────── */
+:root {
+  --font-chart: var(
+    --font-sans,
+    "Plus Jakarta Sans",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif
+  );
+}
+
+.cb .lc-core-frame {
+  --chart-void: var(--cb-surface);
+  --chart-ink: var(--cb-text);
+  --chart-ink-2: var(--cb-muted);
+  --chart-ink-3: var(--cb-faint);
+  --chart-hair: var(--cb-line);
+  --chart-edge: var(--cb-line);
+  --chart-zero: var(--cb-line-2);
+  --chart-gain: var(--cb-up);
+  --chart-loss: var(--cb-down);
+  --chart-glass: var(--cb-float);
+  --chart-tip-edge: var(--cb-line-2);
+  --chart-tip-ink-2: var(--cb-muted);
+  --chart-tip-ink-3: var(--cb-faint);
+}
+
+/* 深海/黑曜焦点卡内的 Liquid Gauge 使用深色底与高对比文字令牌 */
+.cb .cb-ocean .lc-core-frame {
+  --chart-void: var(--cb-ocean);
+  --chart-ink: #f3f7f8;
+  --chart-ink-2: rgba(243, 247, 248, 0.78);
+  --chart-ink-3: rgba(243, 247, 248, 0.68);
+  --chart-hair: rgba(255, 255, 255, 0.14);
+  --chart-edge: rgba(255, 255, 255, 0.14);
+  --chart-zero: rgba(255, 255, 255, 0.24);
+  --chart-glass: rgba(14, 24, 34, 0.96);
+  --chart-tip-edge: rgba(255, 255, 255, 0.18);
+  --chart-tip-ink-2: rgba(243, 247, 248, 0.84);
+  --chart-tip-ink-3: rgba(243, 247, 248, 0.7);
+}
+
+/* KPI 瓦片内的微型 Liquid 图表适配紧凑容器宽度与环内百分比字号 */
+.cb .cb-tile .lc-core-frame {
+  width: 100%;
+  --chart-void: transparent;
+}
+.cb .cb-tile .lc-core-strut {
+  width: 100%;
+}
+.cb .cb-tile .lc-ring-centre,
+.cb .cb-tile .lc-ring-centre .lc-type-figure,
+.cb .cb-tile .lc-ring-centre .lc-type-figureL,
+.cb .cb-tile .lc-ring-centre .lc-type-figureS {
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}

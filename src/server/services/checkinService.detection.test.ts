@@ -519,14 +519,14 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it.each(['disabled', 'replaced-token'])('does not cache results after the probing account is %s', async (change) => {
+  it.each([{ status: 'disabled' }, { accessToken: 'replacement' }, { identityRevision: 2 }])('does not cache results after the probing account changes by %j', async (change) => {
     const { site, account } = await seed();
     let changed = false;
     reply = (res) => {
       if (changed) { json(res, { message: 'Cloudflare challenge' }, 403); return; }
       changed = true;
       void database.db.update(database.schema.accounts)
-        .set(change === 'disabled' ? { status: 'disabled' } : { accessToken: 'replacement' })
+        .set(change)
         .where(eq(database.schema.accounts.id, account.id)).run()
         .then(() => json(res, { message: 'Cloudflare challenge' }, 403));
     };

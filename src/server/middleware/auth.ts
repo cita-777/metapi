@@ -4,6 +4,7 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
 import { authorizeDownstreamToken, consumeManagedKeyRequest } from '../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
+import { getCurrentRequestLifecycle, throwIfRequestTerminated } from '../proxy-core/logicalRequestLifecycle.js';
 
 export interface ProxyAuthContext {
   token: string;
@@ -157,6 +158,13 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
     return;
   }
 
+  const lifecycle = getCurrentRequestLifecycle();
+  const inheritedAuth = lifecycle?.active ? lifecycle.auth : undefined;
+  if (inheritedAuth?.token === token) {
+    throwIfRequestTerminated();
+    proxyAuthContextByRequest.set(request, inheritedAuth);
+    return;
+  }
   const authResult = await authorizeDownstreamToken(token);
   if (!authResult.ok) {
     reply.code(authResult.statusCode).send({ error: authResult.error });

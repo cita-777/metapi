@@ -118,9 +118,58 @@ describe('surface 调试收尾、固定通道重试和请求头', () => {
       expectFinal('failed', status, null, { 'content-type': 'application/json' }, body);
       expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, error instanceof SiteApiEndpointRequestError
         ? { status, errorText: 'original', modelName: 'mapped' }
-        : { errorText: 'offline', modelName: 'mapped' });
+        : { errorText: 'offline', modelName: 'mapped' }, 33, undefined);
       expect(mocks.select).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('WebSocket 的 HTTP fallback 保留单终帧响应的 created / incomplete 顺序和原因', async () => {
+    mocks.select.mockResolvedValue(selected);
+    mocks.candidates.mockResolvedValue(['responses']);
+    const terminal = { type: 'response.incomplete', response: {
+      id: 'resp_partial', model: 'mapped', status: 'incomplete', output_text: 'partial',
+      output: [{ id: 'msg_a', type: 'message', content: [{ type: 'output_text', text: 'partial' }] }],
+      incomplete_details: { reason: 'max_output_tokens' }, usage: { input_tokens: 3, output_tokens: 2 },
+    } };
+    fetchMock.mockResolvedValue(new Response(`event: response.incomplete\ndata: ${JSON.stringify(terminal)}\n\ndata: [DONE]\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    const response = await app.inject({ method: 'POST', url: responses.path,
+      headers: { ...pinned, 'x-metapi-responses-websocket-transport': '1' }, payload: { ...responses.payload, stream: true } });
+    const frames = response.body.split('\n').filter((line) => line.startsWith('data: {')).map((line) => JSON.parse(line.slice(6)));
+    expect(frames.map((frame) => frame.type)).toEqual(['response.created', 'response.incomplete']);
+    expect(frames[1].response).toMatchObject({ output_text: 'partial', incomplete_details: { reason: 'max_output_tokens' } });
+  });
+
+  it('WebSocket 的 HTTP fallback 不必等到终帧才向下游交付首帧', async () => {
+    mocks.select.mockResolvedValue(selected);
+    mocks.candidates.mockResolvedValue(['responses']);
+    const complete = Promise.withResolvers<void>();
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_live","output":[]}}\n\n'));
+      },
+      async pull(controller) {
+        await complete.promise;
+        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_live","output":[]}}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    const response = app.inject({ method: 'POST', url: responses.path,
+      headers: { ...pinned, 'x-metapi-responses-websocket-transport': '1' },
+      payload: { ...responses.payload, stream: true }, payloadAsStream: true }).then((res) => res);
+    let first = '';
+    const consume = response.then(async (res) => {
+      for await (const chunk of res.stream()) if (!first) first = chunk.toString();
+    });
+    try {
+      await vi.waitFor(() => expect(first).toContain('response.created'));
+    } finally {
+      complete.resolve();
+      await consume;
+    }
   });
 
   it('Gemini 流中断的失败快照保留已发送的上游状态与 SSE 响应头', async () => {
@@ -139,7 +188,7 @@ describe('surface 调试收尾、固定通道重试和请求头', () => {
     expect(response.body).toContain('partial');
     expectFinal('failed', 201, '/v1beta/models/mapped:streamGenerateContent', headers,
       expect.objectContaining({ stream: true, error: 'stream interrupted', usage: expect.objectContaining({ totalTokens: 5 }) }));
-    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: 'stream interrupted' });
+    expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: 'stream interrupted' }, 33, undefined);
   });
 
   it.each([chat, responses])('$path 在 OAuth 刷新后用新账户信息重新生成 provider headers', async (testCase) => {
@@ -150,7 +199,7 @@ describe('surface 调试收尾、固定通道重试和请求头', () => {
     fetchMock.mockResolvedValueOnce(Response.json({ error: 'expired' }, { status: 401 }))
       .mockResolvedValueOnce(Response.json(testCase.upstream));
     expect((await inject(testCase)).statusCode).toBe(200);
-    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(33);
+    expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(33, undefined);
     const sent = fetchMock.mock.calls.map(([, options]) => new Headers(options.headers));
     expect(sent.map((headers) => headers.get('chatgpt-account-id'))).toEqual(['first-id', 'fresh-id']);
     expect(sent.map((headers) => headers.get('authorization'))).toEqual(['Bearer test-token', 'Bearer fresh-token']);

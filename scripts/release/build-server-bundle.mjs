@@ -7,12 +7,13 @@ import { build } from 'esbuild';
 import * as tar from 'tar';
 import { parseReleaseVersion } from '../runtime/update-contract.mjs';
 import { releaseMetadata } from './release-metadata.mjs';
+import { assertBuiltWebVersion, resolveWebRelease } from './web-release.mjs';
 
 const SCRIPT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_ARCHIVE_PATH_LENGTH = 4_096;
 
 function parseArgs(argv) {
-  const options = { version: '', arch: '', outDir: resolve(SCRIPT_ROOT, 'release-server'), allowCrossArch: false };
+  const options = { version: undefined, arch: '', outDir: resolve(SCRIPT_ROOT, 'release-server'), allowCrossArch: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--version') options.version = String(argv[++index] || '');
@@ -148,8 +149,11 @@ async function bundleServerEntries(staging) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const packageJson = JSON.parse(readFileSync(resolve(SCRIPT_ROOT, 'package.json'), 'utf8'));
-  const version = normalizeVersion(options.version || packageJson.version);
+  const packageContents = readFileSync(resolve(SCRIPT_ROOT, 'package.json'), 'utf8');
+  const { normalized: version } = resolveWebRelease(JSON.parse(packageContents).version);
+  if (options.version !== undefined && normalizeVersion(options.version) !== version) {
+    throw new Error(`--version ${options.version} does not match package.json version ${version}`);
+  }
   const arch = normalizeArch(options.arch || process.arch);
   assertNativeBuildTarget(arch, options.allowCrossArch);
   const artifactName = `metapi-server-v${version}-linux-${arch}.tar.gz`;
@@ -167,14 +171,14 @@ async function main() {
     }
     removeSymlinks(join(staging, 'dist'));
     removeRuntimeNoise(join(staging, 'dist'));
+    assertBuiltWebVersion(readFileSync(join(staging, 'dist/web/index.html'), 'utf8'), version);
     copyIfPresent(resolve(SCRIPT_ROOT, 'drizzle'), join(staging, 'drizzle'));
     copyIfPresent(resolve(SCRIPT_ROOT, 'node_modules'), join(staging, 'node_modules'));
     // npm creates convenience links under node_modules/.bin.  They are not
     // needed at runtime and are deliberately removed so the updater can
     // reject every symlink in an untrusted archive.
     removeSymlinks(join(staging, 'node_modules'));
-    ensureFile(resolve(SCRIPT_ROOT, 'package.json'), 'package.json');
-    cpSync(resolve(SCRIPT_ROOT, 'package.json'), join(staging, 'package.json'));
+    writeFileSync(join(staging, 'package.json'), packageContents);
     copyIfPresent(resolve(SCRIPT_ROOT, 'package-lock.json'), join(staging, 'package-lock.json'));
     await bundleServerEntries(staging);
     if (existsSync(join(staging, 'package-lock.json'))) {

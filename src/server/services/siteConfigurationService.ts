@@ -159,6 +159,14 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     return siteError('invalid', 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.');
   }
 
+  if (body.postRefreshProbeEnabled !== undefined) fields.postRefreshProbeEnabled = body.postRefreshProbeEnabled === true || body.postRefreshProbeEnabled === 1;
+  if (body.postRefreshProbeModel !== undefined) fields.postRefreshProbeModel = String(body.postRefreshProbeModel || '').trim();
+  if (body.postRefreshProbeScope !== undefined) fields.postRefreshProbeScope = body.postRefreshProbeScope === 'all' ? 'all' : 'single';
+  if (body.postRefreshProbeLatencyThresholdMs !== undefined) {
+    const ms = Number(body.postRefreshProbeLatencyThresholdMs);
+    fields.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
+  }
+
   const apiEndpoints = normalizeApiEndpoints(body.apiEndpoints);
   if (!apiEndpoints.success) return apiEndpoints;
   return {
@@ -370,7 +378,8 @@ export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' 
       .where(and(eq(schema.sites.id, site.id), exactTextMatch(schema.sites.url, site.url, runtimeDbDialect),
         eq(schema.sites.platform, site.platform), eq(schema.sites.status, site.status),
         exactTextMatch(schema.sites.checkinDetection, site.checkinDetection, runtimeDbDialect),
-        account ? exists(tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, account.siteId), exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
+        account ? exists(tx.select({ id: schema.accounts.id }).from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.siteId, account.siteId),
+          eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
           account.status == null ? isNull(schema.accounts.status) : eq(schema.accounts.status, account.status), exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect)))) : undefined))
       .run();
     return result.changes > 0;
@@ -400,13 +409,6 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     checkinDetection: url !== existing.url || platform !== existing.platform ? null : undefined,
     updatedAt: new Date().toISOString(),
   };
-  if (body.postRefreshProbeEnabled !== undefined) updates.postRefreshProbeEnabled = body.postRefreshProbeEnabled === true || body.postRefreshProbeEnabled === 1;
-  if (body.postRefreshProbeModel !== undefined) updates.postRefreshProbeModel = String(body.postRefreshProbeModel || '').trim();
-  if (body.postRefreshProbeScope !== undefined) updates.postRefreshProbeScope = body.postRefreshProbeScope === 'all' ? 'all' : 'single';
-  if (body.postRefreshProbeLatencyThresholdMs !== undefined) {
-    const ms = Number(body.postRefreshProbeLatencyThresholdMs);
-    updates.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
-  }
 
   try {
     const saved = await writeSite(async (tx) => {

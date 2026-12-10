@@ -104,7 +104,7 @@ describe('Models marketplace text', () => {
       expect(expandedText).toContain('站点');
       expect(expandedText).toContain('余额');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -175,7 +175,7 @@ describe('Models marketplace text', () => {
       expect(text).toContain('DeepL');
       expect(text).not.toContain('其他未归类的模型');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -268,7 +268,7 @@ describe('Models marketplace text', () => {
       expect(text).toContain('Groq');
       expect(text).not.toContain('其他未归类的模型');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -383,7 +383,7 @@ describe('Models marketplace text', () => {
       expect(text).toContain('LongCat');
       expect(text).not.toContain('其他未归类的模型');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -410,7 +410,7 @@ describe('Models marketplace text', () => {
 
       expect(collectText(root!.root)).toContain('筛选');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -540,7 +540,7 @@ describe('Models marketplace text', () => {
       expect(expandedText).not.toContain('user-b');
       expect(expandedText).not.toContain('token-b-1');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -662,7 +662,7 @@ describe('Models marketplace text', () => {
       expect(collectText(cards[0]!)).toContain('claude-3-5-sonnet');
       expect(collectText(cards[1]!)).toContain('gpt-4o');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 
@@ -738,7 +738,7 @@ describe('Models marketplace text', () => {
       expect(collectText(latencyBadge)).toContain('—');
       expect(collectText(root!.root)).not.toContain('680ms');
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 });

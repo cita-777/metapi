@@ -1,3 +1,4 @@
+import { projectManagementSite } from '../../services/managementResourceProjection.js';
 import { FastifyInstance } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { and, eq } from 'drizzle-orm';
@@ -101,28 +102,43 @@ function parseSiteId(value: string): number {
   return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : Number.NaN;
 }
 
+async function readSiteAccountSummaries(siteId?: number) {
+  const accountRows = await db.select({
+    siteId: schema.accounts.siteId,
+    balance: schema.accounts.balance,
+    extraConfig: schema.accounts.extraConfig,
+  }).from(schema.accounts).where(siteId === undefined ? undefined : eq(schema.accounts.siteId, siteId)).all();
+  const summaries = new Map<number, { accountCount: number; totalBalance: number; subscriptionSummary?: SiteSubscriptionAggregate }>();
+  for (const row of accountRows) {
+    const previous = summaries.get(row.siteId);
+    summaries.set(row.siteId, {
+      accountCount: (previous?.accountCount ?? 0) + 1,
+      totalBalance: roundMetric((previous?.totalBalance ?? 0) + Number(row.balance || 0)),
+      subscriptionSummary: aggregateSiteSubscription(previous?.subscriptionSummary, row.extraConfig),
+    });
+  }
+  return summaries;
+}
+
 export async function sitesRoutes(app: FastifyInstance) {
   // List all sites
-  app.get('/api/sites', async () => {
-    const siteRows = await db.select().from(schema.sites).all();
+  app.get<{ Querystring: { view?: string } }>('/api/sites', async (request, reply) => {
+    const siteRows: Array<typeof schema.sites.$inferSelect> = await db.select().from(schema.sites).all();
     const siteRowsWithApiEndpoints = await attachSiteApiEndpoints(siteRows);
-    const accountRows = await db.select({
-      siteId: schema.accounts.siteId,
-      balance: schema.accounts.balance,
-      extraConfig: schema.accounts.extraConfig,
-    }).from(schema.accounts).all();
+    const summaries = await readSiteAccountSummaries();
 
-    const totalBalanceBySiteId: Record<number, number> = {};
-    const subscriptionBySiteId: Record<number, SiteSubscriptionAggregate | undefined> = {};
-    for (const row of accountRows) {
-      totalBalanceBySiteId[row.siteId] = roundMetric((totalBalanceBySiteId[row.siteId] || 0) + Number(row.balance || 0));
-      subscriptionBySiteId[row.siteId] = aggregateSiteSubscription(subscriptionBySiteId[row.siteId], row.extraConfig);
+    if (request.query.view === 'management') {
+      reply.header('Cache-Control', 'no-store');
+      return siteRowsWithApiEndpoints.map((site) => projectManagementSite({
+        ...site,
+        totalBalance: summaries.get(site.id)?.totalBalance ?? 0,
+        accountCount: summaries.get(site.id)?.accountCount ?? 0,
+      }));
     }
-
     return siteRowsWithApiEndpoints.map((site) => ({
       ...site,
-      totalBalance: Math.round((totalBalanceBySiteId[site.id] || 0) * 1_000_000) / 1_000_000,
-      subscriptionSummary: subscriptionBySiteId[site.id] || null,
+      totalBalance: summaries.get(site.id)?.totalBalance ?? 0,
+      subscriptionSummary: summaries.get(site.id)?.subscriptionSummary ?? null,
     }));
   });
 
@@ -136,7 +152,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     return result.detection;
   });
 
-  app.get<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
       return reply.code(400).send({ error: 'Invalid site id' });
@@ -145,20 +161,26 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!site) {
       return reply.code(404).send({ error: 'Site not found' });
     }
+    if (request.query.view === 'management') {
+      const summary = (await readSiteAccountSummaries(id)).get(id);
+      reply.header('Cache-Control', 'no-store');
+      return projectManagementSite({ ...site, totalBalance: summary?.totalBalance ?? 0, accountCount: summary?.accountCount ?? 0 });
+    }
     return site;
   });
 
   // Add a site
-  app.post<{ Body: unknown }>('/api/sites', async (request, reply) => {
+  app.post<{ Body: unknown; Querystring: { view?: string } }>('/api/sites', async (request, reply) => {
     const parsed = parseSiteCreatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await createSiteConfiguration(parsed.data);
     if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
 
   // Update a site
-  app.put<{ Params: { id: string }; Body: unknown }>('/api/sites/:id', async (request, reply) => {
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) return reply.code(400).send({ error: 'Invalid site id' });
@@ -166,6 +188,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await updateSiteConfiguration(id, parsed.data);
     if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
 
@@ -305,11 +328,13 @@ export async function sitesRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Invalid site id' });
     }
     const body = request.body as Record<string, unknown> | null;
+    const accountId = typeof body?.accountId === 'number' && Number.isSafeInteger(body.accountId) && body.accountId > 0 ? body.accountId : undefined;
+    if (body?.accountId !== undefined && accountId === undefined) return reply.code(400).send({ error: 'Invalid account id' });
     const scope = body?.scope === 'all' ? 'all' : body?.scope === 'single' ? 'single' : undefined;
     const modelName = typeof body?.modelName === 'string' ? body.modelName.trim() : undefined;
     const parsedThresholdBody = Number(body?.latencyThresholdMs ?? 0);
     const latencyThresholdMsBody = Number.isFinite(parsedThresholdBody) && parsedThresholdBody > 0 ? Math.trunc(parsedThresholdBody) : undefined;
-    const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs: latencyThresholdMsBody });
+    const result = await probeSiteModels(id, { scope, modelName, accountId, latencyThresholdMs: latencyThresholdMsBody });
     if (!result.success) {
       return reply.code(422).send({ error: result.error });
     }

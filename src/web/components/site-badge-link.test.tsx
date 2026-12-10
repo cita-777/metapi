@@ -1,11 +1,11 @@
+import { renderWithAct } from '../test-utils/renderer.js';
 import { describe, expect, it } from 'vitest';
-import { create } from 'react-test-renderer';
 import { MemoryRouter } from 'react-router-dom';
 import SiteBadgeLink from './SiteBadgeLink.js';
 
 describe('SiteBadgeLink', () => {
   it('renders a focus-navigation link when site id is valid', () => {
-    const root = create(
+    const root = renderWithAct(
       <MemoryRouter>
         <SiteBadgeLink siteId={7} siteName="Demo Site" />
       </MemoryRouter>,
@@ -20,7 +20,7 @@ describe('SiteBadgeLink', () => {
   });
 
   it('falls back to plain badge text when site id is invalid', () => {
-    const root = create(
+    const root = renderWithAct(
       <MemoryRouter>
         <SiteBadgeLink siteId={0} siteName="Unknown Site" />
       </MemoryRouter>,

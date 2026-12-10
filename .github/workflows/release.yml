@@ -440,6 +440,7 @@ jobs:
           PORT="$port" RUNTIME_DIR="$smoke_root/runtime" EXPECTED_VERSION="$version" node --input-type=module <<'NODE'
           import { readFileSync, readlinkSync } from 'node:fs';
           import { join } from 'node:path';
+          import { verifyServedWebRelease } from './scripts/release/smoke-web-release.mjs';
 
           const runtime = process.env.RUNTIME_DIR;
           const version = process.env.EXPECTED_VERSION;
@@ -461,6 +462,7 @@ jobs:
               if (readlinkSync(join(runtime, 'current')) !== `releases/${version}`) {
                 throw new Error('runner current pointer mismatch');
               }
+              await verifyServedWebRelease(`http://127.0.0.1:${process.env.PORT}`, join(runtime, 'current/dist/web'), version);
               process.exit(0);
             } catch (error) {
               lastError = error;

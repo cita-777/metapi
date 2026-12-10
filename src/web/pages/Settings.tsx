@@ -1,4 +1,5 @@
 import { formInputStyle } from '../components/formStyles.js';
+import { showOperationResult } from './helpers/operationFeedback.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useToast } from '../components/Toast.js';
@@ -702,7 +703,7 @@ export default function Settings() {
   const saveSchedule = async () => {
     setSavingSchedule(true);
     try {
-      await api.updateRuntimeSettings({
+      const result = await api.updateRuntimeSettings({
         checkinCron: runtime.checkinCron,
         checkinScheduleMode: runtime.checkinScheduleMode,
         checkinIntervalHours: runtime.checkinIntervalHours,
@@ -712,7 +713,7 @@ export default function Settings() {
         logCleanupProgramLogsEnabled: runtime.logCleanupProgramLogsEnabled,
         logCleanupRetentionDays: runtime.logCleanupRetentionDays,
       });
-      toast.success('定时任务设置已保存');
+      showOperationResult(toast, result, '定时任务设置已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -743,7 +744,7 @@ export default function Settings() {
       const res = await api.updateRuntimeSettings({ proxyToken: `${PROXY_TOKEN_PREFIX}${suffix}` });
       setRuntime((prev) => ({ ...prev, proxyTokenMasked: res.proxyTokenMasked || prev.proxyTokenMasked }));
       setProxyTokenSuffix('');
-      toast.success('Proxy token updated');
+      showOperationResult(toast, res, 'Proxy token updated');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -763,7 +764,7 @@ export default function Settings() {
           ? res.systemProxyUrl
           : prev.systemProxyUrl,
       }));
-      toast.success('系统代理已保存');
+      showOperationResult(toast, res, '系统代理已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -787,7 +788,7 @@ export default function Settings() {
       setSavedModelAvailabilityProbeEnabled(nextEnabled);
       setModelAvailabilityProbeConfirmOpen(false);
       setModelAvailabilityProbeConfirmationInput('');
-      toast.success(nextEnabled ? '批量测活已开启' : '批量测活已关闭');
+      showOperationResult(toast, res, nextEnabled ? '批量测活已开启' : '批量测活已关闭');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -831,7 +832,7 @@ export default function Settings() {
           ? Math.trunc(Number(res.proxySessionChannelQueueWaitMs))
           : prev.proxySessionChannelQueueWaitMs,
       }));
-      toast.success('传输与会话并发设置已保存');
+      showOperationResult(toast, res, '传输与会话并发设置已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -883,7 +884,7 @@ export default function Settings() {
           : prev.proxyEmptyContentFailEnabled,
       }));
       setProxyErrorKeywordsText(nextKeywords.join('\n'));
-      toast.success('代理失败规则已保存');
+      showOperationResult(toast, res, '代理失败规则已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -907,7 +908,7 @@ export default function Settings() {
       });
       syncPayloadRuleDraftsFromObject(res?.payloadRules);
       syncPayloadVisualRulesFromObject(res?.payloadRules);
-      toast.success('Payload 规则已保存');
+      showOperationResult(toast, res, 'Payload 规则已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存 Payload 规则失败');
     } finally {
@@ -968,7 +969,7 @@ export default function Settings() {
   const saveRouting = async () => {
     setSavingRouting(true);
     try {
-      await api.updateRuntimeSettings({
+      const result = await api.updateRuntimeSettings({
         routingWeights: runtime.routingWeights,
         routingFallbackUnitCost: runtime.routingFallbackUnitCost,
         proxyFirstByteTimeoutSec: Number.isFinite(runtime.proxyFirstByteTimeoutSec)
@@ -980,7 +981,7 @@ export default function Settings() {
         ),
         disableCrossProtocolFallback: runtime.disableCrossProtocolFallback,
       });
-      toast.success('Routing weights saved');
+      showOperationResult(toast, result, 'Routing weights saved');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -1006,13 +1007,7 @@ export default function Settings() {
       const resolved = Array.isArray(result?.[field]) ? result[field] : values;
       setRuntime((prev) => ({ ...prev, [field]: resolved }));
       setValues(resolved);
-      toast.success(`${label}设置已保存`);
-      try {
-        await api.rebuildRoutes(false);
-        toast.success('路由已重建');
-      } catch {
-        toast.error(`${label}已保存，但路由重建失败，请手动重建`);
-      }
+      showOperationResult(toast, result, `${label}设置已保存`);
     } catch (err: any) {
       toast.error(err?.message || `保存${label}设置失败`);
     } finally {
@@ -1037,7 +1032,7 @@ export default function Settings() {
           ? res.currentAdminIp
           : prev.currentAdminIp,
       }));
-      toast.success('Security settings saved');
+      showOperationResult(toast, res, 'Security settings saved');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {

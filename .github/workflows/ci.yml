@@ -94,6 +94,18 @@ jobs:
       - name: Build web
         run: npm run build:web
 
+      - name: Build the other web release line in the same output directory
+        run: |
+          if [[ "$(node -p "require('./package.json').version.split('.')[0]")" == 1 ]]; then
+            test_version=2.0.0-dev.1
+          else
+            test_version=1.4.0-dev.1
+          fi
+          touch dist/web/previous-build
+          npm version --no-git-tag-version --ignore-scripts "$test_version"
+          npm run build:web
+          test ! -e dist/web/previous-build
+
   build-server:
     name: Build Server
     runs-on: ubuntu-latest

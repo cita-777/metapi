@@ -18,41 +18,14 @@ function deleteContractColumn(contract: SchemaContract, tableName: string, colum
   delete (contract.tables[tableName].columns as Record<string, unknown>)[columnName];
 }
 
-function createDbSchemaMock() {
-  return {
-    settings: { __table: 'settings' },
-    sites: { __table: 'sites' },
-    siteApiEndpoints: { __table: 'siteApiEndpoints' },
-    siteAnnouncements: { __table: 'siteAnnouncements' },
-    siteDisabledModels: { __table: 'siteDisabledModels' },
-    accounts: { __table: 'accounts' },
-    accountTokens: { __table: 'accountTokens' },
-    checkinLogs: { __table: 'checkinLogs' },
-    modelAvailability: { __table: 'modelAvailability' },
-    tokenModelAvailability: { __table: 'tokenModelAvailability' },
-    tokenRoutes: { __table: 'tokenRoutes' },
-    routeChannels: { __table: 'routeChannels' },
-    routeGroupSources: { __table: 'routeGroupSources' },
-    proxyLogs: { __table: 'proxyLogs' },
-    proxyVideoTasks: { __table: 'proxyVideoTasks' },
-    proxyFiles: { __table: 'proxyFiles' },
-    downstreamApiKeys: { __table: 'downstreamApiKeys' },
-    events: { __table: 'events' },
+function createDbMock(rowsByTable: Record<string, unknown[]>, tables: Record<string, unknown>) {
+  const keys = new Map(Object.entries(tables).map(([key, table]) => [table, key]));
+  const reader = {
+    select: () => ({
+      from: (table: unknown) => ({ all: async () => rowsByTable[keys.get(table)!] ?? [] }),
+    }),
   };
-}
-
-function createDbMock(rowsByTable: Record<string, unknown[]>) {
-  return {
-    select() {
-      return {
-        from(table: { __table: string }) {
-          return {
-            all: async () => rowsByTable[table.__table] ?? [],
-          };
-        },
-      };
-    },
-  };
+  return { transaction: (read: (tx: typeof reader) => unknown) => read(reader) };
 }
 
 describe('databaseMigrationService', () => {
@@ -1004,10 +977,8 @@ describe('databaseMigrationService', () => {
       close: vi.fn(async () => {}),
     };
 
-    vi.doMock('../db/index.js', () => ({
-      db: createDbMock(rowsByTable),
-      schema: createDbSchemaMock(),
-    }));
+    const schema = await import('../db/schema.js');
+    vi.doMock('../db/index.js', () => ({ db: createDbMock(rowsByTable, schema), schema }));
     vi.doMock('../db/runtimeSchemaBootstrap.js', () => ({
       createRuntimeSchemaClient: async () => client,
       ensureRuntimeDatabaseSchema: async () => {},
