@@ -16,6 +16,7 @@ function versionFixture(version: string) {
   for (const name of ['scripts', 'node_modules']) symlinkSync(resolve(root, name), resolve(dir, name), 'junction');
   for (const name of [
     'vite.config.ts',
+    'src/web/v2g/vite.config.ts',
     'src/shared/urlNormalization.js',
     'src/web/devProxyTarget.ts',
     'src/web/index.html',

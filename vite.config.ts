@@ -1,8 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { defineConfig, loadEnv, normalizePath } from 'vite';
-import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
+import webConfig from './src/web/v2g/vite.config';
 import { resolveDevProxyTarget } from './src/web/devProxyTarget';
 import { version } from './package.json';
 import { resolveWebRelease, webVersionMetaName } from './scripts/release/web-release.mjs';
@@ -26,8 +25,7 @@ export default defineConfig(({ mode }) => {
     envDir: projectRoot,
     publicDir: fileURLToPath(new URL('./src/web/public', import.meta.url)),
     plugins: [
-      react(),
-      tailwindcss(),
+      ...webConfig.plugins!,
       {
         name: 'metapi-web-release',
         transformIndexHtml: () => [{ tag: 'meta', attrs: { name: webVersionMetaName, content: version } }],
@@ -41,8 +39,8 @@ export default defineConfig(({ mode }) => {
       },
     ],
     resolve: {
-      alias: isV2 ? { '@': resolve(projectRoot, release.root, 'src') } : undefined,
-      dedupe: ['react', 'react-dom'],
+      ...webConfig.resolve,
+      alias: isV2 ? webConfig.resolve?.alias : undefined,
     },
     optimizeDeps: {
       entries: ['index.html'],
