@@ -121,6 +121,28 @@ describe('getAdapter platform aliases', () => {
     expect(gemini?.adapter.platformName).toBe('gemini');
   });
 
+  it('does not reintroduce URL substring matches through adapter fallback', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      for (const hint of [
+        'api.openai.com/v1',
+        'api.anthropic.com/v1',
+        'generativelanguage.googleapis.com',
+        'gemini.google.com',
+        'cloudcode-pa.googleapis.com',
+        'chatgpt.com/backend-api/codex',
+        'antigravity',
+        'anyrouter',
+        'onehub',
+        'donehub',
+        'sub2api',
+        'cliproxy',
+        'example.invalid:8317/',
+      ]) {
+        expect(await detectPlatform(`${baseUrl}/?next=https://${hint}`), hint).toBeUndefined();
+      }
+    });
+  });
+
   it('detects one-hub by title under custom domain before generic new-api', async () => {
     await withHttpServer((req, res) => {
       if (req.url === '/') {

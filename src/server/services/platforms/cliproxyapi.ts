@@ -1,3 +1,4 @@
+import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { fetch } from 'undici';
 import {
   StandardApiProviderAdapterBase,
@@ -11,13 +12,7 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
   protected override checkinUnsupportedMessage = 'CLIProxyAPI does not support checkin';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = url.toLowerCase();
-
-    if (/:8317(\/|$)/.test(normalized)) {
-      return true;
-    }
-
-    if (normalized.includes('cliproxy')) {
+    if (detectPlatformByUrlHint(url) === this.platformName) {
       return true;
     }
 
