@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import ts from 'typescript';
 import { classifyDrift, type DriftFinding, type DriftMatch } from './repo-drift-debt.js';
+import { checkTestRules } from './repo-drift-test-rules.js';
 
 type ReportFormat = 'text' | 'markdown';
 
@@ -29,7 +30,7 @@ type RunOptions = {
   writeBaseline: boolean;
 };
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 
 type HelperOwnerRule = {
   id: string;
@@ -107,11 +108,9 @@ function isFunctionInitializer(initializer?: ts.Expression): boolean {
   return ts.isFunctionExpression(initializer) || ts.isArrowFunction(initializer);
 }
 
-function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: string): DriftMatch[] {
+function checkHelperDefinitions(rule: HelperOwnerRule, ast: ts.SourceFile): DriftMatch[] {
   const { id, owners, replacements } = rule;
-  if (!rule.namePattern.test(source)) return [];
-
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
+  const { fileName: file, text: source } = ast;
   const findings: DriftMatch[] = [];
   function visit(node: ts.Node): void {
     if (
@@ -167,7 +166,7 @@ function walkFiles(root: string, currentDir = root): string[] {
     }
 
     const extension = extname(entry);
-    if (SOURCE_EXTENSIONS.has(extension) || extension === '.css' || extension === '.mjs') {
+    if (SOURCE_EXTENSIONS.has(extension) || extension === '.css') {
       files.push(fullPath);
     }
   }
@@ -176,10 +175,7 @@ function walkFiles(root: string, currentDir = root): string[] {
 }
 
 function isNonTestSource(file: string): boolean {
-  return !file.endsWith('.test.ts')
-    && !file.endsWith('.test.tsx')
-    && !file.endsWith('.test.js')
-    && !file.endsWith('.test.jsx');
+  return !/\.(?:test|spec)\.[^.\/]+$/.test(file);
 }
 
 function isTopLevelPageFile(file: string): boolean {
@@ -188,7 +184,7 @@ function isTopLevelPageFile(file: string): boolean {
 }
 
 function isWebPresentationSource(file: string): boolean {
-  return file.startsWith('src/web/') && /\.(?:tsx?|css)$/.test(file) && !file.includes('.test.');
+  return file.startsWith('src/web/') && /\.(?:tsx?|css)$/.test(file) && isNonTestSource(file);
 }
 
 function patternMatches(pattern: RegExp, include?: (match: RegExpMatchArray) => boolean) {
@@ -429,9 +425,13 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
   }
   const rules = createRules(cssTokens, controlVariants);
   for (const file of files) {
+    if (!SOURCE_EXTENSIONS.has(extname(file))) continue;
+    let parsed: ts.SourceFile | undefined;
+    const ast = () => parsed ??= ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
+    if (!isNonTestSource(file)) matches.push(...checkTestRules(ast()));
     for (const rule of HELPER_OWNER_RULES) {
-      if (file.startsWith(rule.scope) && SOURCE_EXTENSIONS.has(extname(file))) {
-        matches.push(...checkHelperDefinitions(rule, file, readSource(file)));
+      if (file.startsWith(rule.scope) && rule.namePattern.test(readSource(file))) {
+        matches.push(...checkHelperDefinitions(rule, ast()));
       }
     }
   }

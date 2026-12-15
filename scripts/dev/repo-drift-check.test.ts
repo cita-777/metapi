@@ -98,6 +98,75 @@ describe('repo drift check', () => {
     expect(runRepoDriftCheck({ root }).violations).toEqual(after.violations);
   });
 
+  it.each([
+    'await new Promise<void>(r => setTimeout(r, 0))',
+    'new Promise((done, reject) => { const timer = window.setTimeout(() => { done(1); }, ms); })',
+    'new Promise(function (finish) { return globalThis.setTimeout(function () { finish(); }, 2); })',
+    "import { setTimeout } from 'node:timers/promises'; await setTimeout(2)",
+    "import { setTimeout as delay } from 'node:timers/promises'; await (delay(ms))",
+    "import * as timers from 'node:timers/promises'; await timers.setTimeout(5)",
+    "const { setTimeout: wait } = require('node:timers/promises'); await wait(1)",
+  ])('识别测试中的固定等待：%s', source => {
+    write('test/server.spec.mts', '\n' + source);
+    expect(runRepoDriftCheck({ root }).violations).toMatchObject([
+      { ruleId: 'test-no-fixed-sleep', file: 'test/server.spec.mts', line: 2 },
+    ]);
+  });
+
+  it('忽略独立定时器、失败超时、未等待的调用、同名字符串和非测试文件', () => {
+    write('src/server/worker.ts', 'new Promise(r => setTimeout(r, 50))');
+    write('scripts/worker.test.ts', `
+      import { setImmediate, setTimeout as delay } from 'node:timers/promises';
+      const sample = "new Promise(done => setTimeout(done, 1))";
+      new Promise((resolve, reject) => { setTimeout(() => reject(), 2); resolve(); });
+      new Promise(done => setTimeout((done) => done(), 1));
+      setTimeout(callback, 1); delay(1); await setImmediate(); await setTimeout(1);
+    `);
+    expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
+  it.each([
+    'expect(node.props?.className).toContain("card")',
+    'expect(node["style"].height).toBe("auto")',
+    'expect(node.classList.contains("selected")).toBe(true)',
+    'expect(items.every(x => window.getComputedStyle(x).display)).toBeTruthy()',
+    'expect(node).not.toHaveClass("selected")',
+    'await expect(node).resolves.toHaveStyle({ color: "red" })',
+    'expect(node).toMatchObject({ style: {} })',
+    'expect(color).toBe(other.style.color)',
+    'expect(node).toHaveProperty("className")',
+  ])('只在 Web 测试的断言中检查样式：%s', source => {
+    write('src/web/example.spec.jsx', source);
+    write('test/example.spec.jsx', source);
+    expect(runRepoDriftCheck({ root }).violations).toMatchObject([
+      { ruleId: 'web-test-no-style-assertion', file: 'src/web/example.spec.jsx' },
+    ]);
+  });
+
+  it.each([
+    "import { act } from 'react-test-renderer'",
+    "import 'react-test-renderer'",
+    "const renderer = require('react-test-renderer')",
+    "vi.mock('react-test-renderer', () => ({}))",
+    "await import('react-test-renderer')",
+  ])('只在 Web 测试中禁止 react-test-renderer：%s', source => {
+    write('src/web/pages/example.test.tsx', source);
+    write('src/server/example.test.ts', source);
+    expect(runRepoDriftCheck({ root }).violations).toMatchObject([
+      { ruleId: 'web-test-no-react-test-renderer', file: 'src/web/pages/example.test.tsx' },
+    ]);
+  });
+
+  it('忽略断言外的样式访问、普通字符串和不相关的包', () => {
+    write('src/web/example.test.js', `
+      node.className = 'active'; node.classList.add('selected'); node.style.color = 'red';
+      getComputedStyle(node); helper.toHaveClass('active'); expect(node.textContent).toBe('className');
+      const example = "require('react-test-renderer')";
+      vi.mock('other'); require('react-test-renderer-extra'); log('react-test-renderer');
+    `);
+    expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
   it('accepts custom properties assigned by React styles or a DOM style setter', () => {
     write('src/web/v2g/src/Chart.tsx', `const geometry = { '--plot-left': '1px' };
       element.style.setProperty('--marker', 'red');`);
