@@ -12,6 +12,7 @@ export async function resolvePreview({ payload, repo }, github) {
   const repository = `${repo.owner}/${repo.repo}`;
   if (payload.action !== 'completed' || run?.event !== 'pull_request'
     || run.path !== '.github/workflows/ci.yml' || run.conclusion !== 'success'
+    || run.actor?.type === 'Bot' || run.triggering_actor?.type === 'Bot'
     || run.head_repository?.full_name !== repository || !validSha(run.head_sha)
     || !validId(run.id) || !run.head_branch) return null;
 
@@ -21,6 +22,7 @@ export async function resolvePreview({ payload, repo }, github) {
   const open = pulls.filter(pr => pr.state === 'open' && pr.head?.ref === run.head_branch
     && pr.head.repo?.full_name === repository && pr.base?.repo?.full_name === repository);
   if (open.length !== 1 || !validId(open[0].number) || open[0].head.sha !== run.head_sha) return null;
+  if (open[0].user?.type === 'Bot') return null;
 
   const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
     ...repo, run_id: run.id, name: 'static-preview', per_page: 100,

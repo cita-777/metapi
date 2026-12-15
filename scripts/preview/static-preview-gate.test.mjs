@@ -44,6 +44,25 @@ it('resolves one open PR and the artifact of the triggering CI run only', async 
   ]);
 });
 
+const dependabot = { login: 'dependabot[bot]', type: 'Bot' };
+const maintainer = { login: 'maintainer', type: 'User' };
+
+it.each([
+  ['Dependabot PR author', dependabot, maintainer, maintainer],
+  ['bot actor on a human PR', maintainer, bot, bot],
+  ['maintainer rerunning a Dependabot run', maintainer, dependabot, maintainer],
+  ['bot rerunning a human run', maintainer, maintainer, bot],
+])('skips %s before listing artifacts', async (_, author, actor, triggeringActor) => {
+  const { context, github, run, pulls, actions } = fixture();
+  pulls[0].user = author;
+  run.actor = actor;
+  run.triggering_actor = triggeringActor;
+  const listArtifacts = vi.spyOn(actions, 'listWorkflowRunArtifacts');
+
+  expect(await resolvePreview(context, github)).toBeNull();
+  expect(listArtifacts).not.toHaveBeenCalled();
+});
+
 it.each([
   ['push', f => { f.run.event = 'push'; }],
   ['different CI', f => { f.run.path = '.github/workflows/other.yml'; }],

@@ -13,6 +13,7 @@
 
 ## 两阶段与信任边界
 
+- **机器人账号**：PR 作者、CI 首次触发者或重跑者为机器人时不生成静态预览，因为自动依赖更新无需公开预览，也可避免因运行权限受限而上传失败。
 - **PR 构建**：`ci.yml` 的 `storybook` job 运行 PR 代码，无环境 secret。仅同仓 PR 在同一 runner 复用一次依赖安装，各构建一次 Storybook 和文档。上传一个 `static-preview`，含 `docs/`、`storybook/` 和只记录 head SHA、组成部分的 `manifest.json`，保留 3 天。fork 保留 Storybook 和按需的 `docs-build`，不上传。
 - **默认分支校验**：`static-preview.yml` 监听 [CI 的 workflow_run.completed](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。只接受同仓 PR 的成功 CI；取消或失败时保留上次成功预览。按 head 分支通过 API 查找唯一 open PR，核对仓库和当前 head SHA，并要求该 run 只有一个有效的同名 artifact。未命中则跳过。按 PR 并发，新任务取消旧任务。
 - **上传前**：只取默认分支的配置、脚本、锁文件。禁用凭据持久化和 npm 缓存恢复，在下载前安装独立工具，禁用安装脚本。再次检查 PR，按 ID 下载原始 ZIP 并核对 SHA-256。清单不解析；只把两个目录的普通文件解到新目录。拒绝越界、符号链接、重复路径、隐藏文件、`_headers` 和 `_redirects` 等。绝不运行包内脚本。
