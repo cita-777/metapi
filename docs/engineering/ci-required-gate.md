@@ -21,7 +21,8 @@
 
 **共享路径**命中任意一项即运行全部六条 lane：`package.json`、`package-lock.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`.nvmrc`、`.env.test`、`tsconfig*`（含 `tsconfig.desktop.json`）、`vite.config.ts`、`vitest.config.ts`、`.github/**`、`scripts/dev/**`。
 
-- 推送到 `main` 或 `master`（包括纯文档推送）、手动触发及其他非 PR 事件全部运行检查。只有 push 会发布 Docker 镜像。
+- 推送到 `main` 或 `master` 时，若改动仅限于 `docs/**`、`README.md`、`README_CN.md`、`CONTRIBUTING.md`、`SECURITY.md` 和 `CODE_OF_CONDUCT.md`，则不触发 CI。文档站由 `docs-pages.yml` 按自己的路径规则在 `main` 上单独构建。
+- 只要推送包含上述范围外的改动，CI 就会运行，所有 lane 均按 `true` 处理。手动触发（`workflow_dispatch`）也会全量运行检查。只有 push 会发布 Docker 镜像。
 - PR 使用 `pull-requests: read` 读取文件列表。[固定版本的 paths-filter](https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/main.ts#L225-L244) 同时匹配重命名前后的路径。超过 [API 的 3,000 个文件上限](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) 时跳过过滤，全量检查。
 - 未执行过滤步骤或缺少某条输出时，该 lane 默认为 `true`。下游只在对应输出明确为 `false` 时按路径跳过；检测失败会使聚合门禁失败。
 - `test-core`、`typecheck`、`repo-drift`、`qa-guards`、`build-web`、`build-server`、`schema-sqlite` 和 `audit` 不依赖路径判定。例：只改 `src/server/db/**` 时，除这些常规检查外还会运行两个外部数据库检查和 `e2e-proxy`。

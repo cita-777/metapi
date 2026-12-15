@@ -25,7 +25,12 @@ describe('CI change lanes', () => {
   const patterns = (lane: string) => rules[lane].flat(Infinity) as string[];
 
   it('runs all lanes outside PRs, above the PR files limit, or without filter outputs', () => {
-    expect(on.push).toEqual({ branches: ['main', 'master'] });
+    expect(on.push).toEqual({
+      branches: ['main', 'master'],
+      'paths-ignore': [
+        'docs/**', 'README.md', 'README_CN.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md',
+      ],
+    });
     expect(on).toHaveProperty('pull_request');
     expect(on).toHaveProperty('workflow_dispatch');
     expect(jobs.changes.if).toBeUndefined();
