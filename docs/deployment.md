@@ -343,12 +343,12 @@ your-domain.com {
 
 从 root 降权时，入口保留非零附加组（`group_add`），并将空的 HOME 或 `/root` 换为
 `/home/node`，供 cosign 写入签名校验缓存。自定义 HOME 会保留，请确保服务用户可写。
-指定非 root 的 Compose `user:` 或 Kubernetes `runAsUser` 时，入口保留该身份并跳过改属主。
+指定非 root 的 Compose `user:` 或 `docker run --user` 时，入口保留该身份并跳过改属主。
 该用户须能读写并进入两个挂载根目录、数据库目录、锁目录、`releases` 和 `staging`，
 能读写 SQLite 文件及 data 中的兼容记录，并能读取 runtime 状态文件和当前版本的程序文件。
 若已安装当前版本且无需复制新版本，`releases` 只读时会告警，但仍可启动；
 安装新版本需要恢复写权限。当前版本的目录只需可读、可进入，旧版本和暂存残留不阻塞启动。
-要求 `runAsNonRoot` 的 Pod 请显式设置非零 `runAsUser`。覆盖入口时也要自行指定非 root 用户。
+覆盖入口时也要自行指定非 root 用户。
 根文件系统可只读，但两个卷都需可写，且 runtime 不能以 `noexec` 挂载，否则无法加载原生模块。
 若仍报错，停服备份后按日志中的路径手动授权。下面以绑定挂载的默认 SQLite 文件为例，
 请按实际路径和 UID/GID 替换，先确认不是共享硬链接：

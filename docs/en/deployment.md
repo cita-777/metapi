@@ -350,7 +350,7 @@ When dropping root privileges, the entrypoint keeps nonzero supplementary groups
 It replaces an empty HOME or `/root` with `/home/node` for the cosign verification cache. If you set
 a different HOME, make sure the service user can write to it.
 
-An explicit non-root Compose `user:` or Kubernetes `runAsUser` is preserved and skips ownership
+An explicit non-root Compose `user:` or `docker run --user` is preserved and skips ownership
 changes. Grant that user read, write and search access to both mount roots, database and lock
 directories, `releases` and `staging`. SQLite files and compatibility records in data need read and
 write access. Runtime state and current release files need read access. Current release directories
@@ -358,8 +358,7 @@ need read and search access only. A read-only `releases` directory triggers a wa
 allows reuse of the current release. Restore write access to install new versions. Old releases
 and leftover staging files do not block startup.
 
-For Pods with `runAsNonRoot`, specify a nonzero `runAsUser`. Set a non-root user explicitly
-if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
+Set a non-root user explicitly if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
 and runtime must allow execution to load native modules. If a path still fails, stop the service
 and back up before granting access. This example uses the default SQLite bind mount. Substitute
 the reported path and your UID/GID, and check for shared hard links first:
