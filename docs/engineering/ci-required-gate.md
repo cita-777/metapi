@@ -11,6 +11,8 @@
 2. 在 GitHub 仓库的 **Settings → Rules → Rulesets** 中编辑保护目标分支的规则集。
 3. 在 **Require status checks to pass** 中添加来自 GitHub Actions 的 `All required checks pass`，移除原先逐项要求的检查，仅保留该项后保存。用新 PR 确认检查生效。
 
+同一规则集如果还保护 `release/*` 等维护分支，要先确认这些分支的 `ci.yml` 也有 `required` job。否则指向这些分支的 PR 永远等不到这项检查。可以把 `main` 拆成单独的规则集，也可以先把门禁移植到维护分支再切换。
+
 ## 本地运行
 
 在仓库根目录使用项目指定的 Node 版本，安装依赖后执行：
