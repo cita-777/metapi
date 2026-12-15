@@ -37,7 +37,7 @@ function mergeBase() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    requireProjectNode(`test:${process.argv[2]}`);
+    requireProjectNode(`test:${process.argv[2]}`, process.argv.slice(3));
     const options = parseArgs(process.argv.slice(2), process.env.METAPI_TEST_WORKERS);
     const base = options.mode === 'changed' ? mergeBase() : undefined;
     const vitest = resolve('node_modules/vitest/vitest.mjs');

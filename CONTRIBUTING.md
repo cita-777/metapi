@@ -100,7 +100,7 @@ npm run docs:preview     # Preview built docs / 预览构建的文档
 
 Run `npm run setup:worktree` first in a new worktree. It copies a missing `.env` from the main checkout, installs dependencies when needed and checks the native SQLite module. / 新工作树先运行 `npm run setup:worktree`。它从主检出补齐缺失的 `.env`，按需安装依赖，并检查 SQLite 原生模块。
 
-Setup and both scoped test commands check the Node.js major version against `.nvmrc`. On mismatch, switch with `fnm use` or `nvm use`, or use the printed `fnm exec` command. / 初始化和两个定向测试命令都会核对 `.nvmrc` 要求的 Node.js 主版本。不匹配时用 `fnm use`、`nvm use` 切换，或按提示用 `fnm exec` 运行。
+Setup and both scoped test commands check the Node.js major version against `.nvmrc`. On mismatch, switch with `fnm use` or `nvm use`, or run the printed `fnm exec` command, which keeps your original arguments. / 初始化和两个定向测试命令都会核对 `.nvmrc` 要求的 Node.js 主版本。不匹配时用 `fnm use`、`nvm use` 切换，或直接运行提示中的 `fnm exec` 命令（保留原有参数）。
 
 ```bash
 npm run test:changed     # Since the merge base with origin/main / 按与 origin/main 的合并基点选测

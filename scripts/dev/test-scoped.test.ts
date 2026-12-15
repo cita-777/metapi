@@ -17,6 +17,17 @@ describe('Node 主版本检查', () => {
     );
   });
 
+  it('重试命令保留原始文件和 Vitest 参数，并为特殊字符加引号', () => {
+    const args = ['src/two words.ts', "it's.ts", '--', '--reporter=verbose'];
+    expect(() => checkNodeVersion('26', 'v25.9.0', 'test:related', args)).toThrow(
+      "fnm exec --using=26 npm run test:related -- 'src/two words.ts' 'it'\\''s.ts' -- --reporter=verbose",
+    );
+  });
+
+  it('没有参数时不追加分隔符', () => {
+    expect(() => checkNodeVersion('26', 'v25.9.0', 'test:changed')).toThrow(/npm run test:changed$/);
+  });
+
   it.each(['', 'lts/*', '25beta', 'v25.1.x', '25\n26'])('拒绝非数字版本：%s', (version) => {
     expect(() => parseNodeMajor(version)).toThrow(/\.nvmrc.*数字/);
   });
