@@ -90,7 +90,9 @@ Or use a `.env` file.
 ### Q: Docker cannot find migrate.js or create .locks-database-floor after upgrading from 1.3.x {#q-docker-从-1-3-x-升级后提示找不到-migrate-js-或无法创建-locks-database-floor}
 
 **A:** A panel may have retained the old command, or the service user may lack write access to the old volume.
-Restore the image's default entrypoint and command and check that both data and runtime are writable.
+Restore the default entrypoint and command. Start once without `user:` to attempt ownership repair
+for Metapi files only. Other directories and backups are ignored. A non-root user needs read and
+write access to the database, locks and runtime directories, and read access to state and the current release.
 See [Upgrading from 1.3.x](./deployment.md#docker-upgrade-13) for automatic handling and manual repair commands.
 
 ### Q: Desktop version fails to start {#q-桌面版启动失败}

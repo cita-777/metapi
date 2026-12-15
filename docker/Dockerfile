@@ -71,6 +71,7 @@ ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
 COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
 COPY scripts/runtime/*.mjs ./
+COPY docker/volume-access.mjs ./
 
 RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
   && command -v setpriv \

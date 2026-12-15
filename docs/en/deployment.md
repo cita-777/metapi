@@ -335,36 +335,47 @@ Only images containing the fix for #685 handle these cases automatically:
   `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"` to the runner, which
   selects the release, checks database compatibility, runs migrations and starts the server.
 - `EACCES` accessing database compatibility records or locks: 1.3.x wrote files as root. Running
-  1.4 with `user: "0:0"` can also leave root-owned locks, state and installed releases. The default
-  entrypoint scans `/app/data` and `/app/runtime` recursively and transfers only UID 0 directories,
-  symlinks themselves and regular files with a single link to `1000:1000`. It skips nested mounts,
-  symlink targets, files with multiple hard links and entries owned by other users.
+  1.4 with `user: "0:0"` can also leave root-owned locks, state and installed releases. Stop the
+  service, back up, then start once without `--user` or Compose `user:`. The entrypoint tries to
+  transfer root-owned Metapi entries to `1000:1000`: the two default mount roots, the configured
+  SQLite database under data, its sidecars and parent directories, compatibility records, locks,
+  releases, staging, state, pointers and their temporary files.
+
+Unrelated entries such as `lost+found`, `@eaDir` and backups are neither changed nor checked.
+The entrypoint skips nested mounts, symlink targets, files with multiple hard links and entries
+owned by other users during repair. A failed repair logs a warning. Startup depends on the
+service user's actual access.
 
 When dropping root privileges, the entrypoint keeps nonzero supplementary groups (`group_add`).
 It replaces an empty HOME or `/root` with `/home/node` for the cosign verification cache. If you set
-a different HOME, make sure the service user can write to it. After switching users or starting as
-non-root, the entrypoint checks access to the default database, compatibility records, locks and
-runtime. If a path fails these checks, stop the service, back up and check for shared files and hard
-links before applying the permission fix shown in the logs.
+a different HOME, make sure the service user can write to it.
 
 An explicit non-root Compose `user:` or Kubernetes `runAsUser` is preserved and skips ownership
-changes. For Pods with `runAsNonRoot`, specify a nonzero `runAsUser`. Set a non-root user explicitly
+changes. Grant that user read, write and search access to both mount roots, database and lock
+directories, `releases` and `staging`. SQLite files and compatibility records in data need read and
+write access. Runtime state and current release files need read access. Current release directories
+need read and search access only. A read-only `releases` directory triggers a warning but still
+allows reuse of the current release. Restore write access to install new versions. Old releases
+and leftover staging files do not block startup.
+
+For Pods with `runAsNonRoot`, specify a nonzero `runAsUser`. Set a non-root user explicitly
 if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
-and runtime must allow execution to load native modules. For earlier images, restricted permissions
-or custom paths, stop the service and back up before adjusting ownership. Use the recursive command
-only for dedicated directories without shared files or nested mounts. Replace the paths and UID/GID:
+and runtime must allow execution to load native modules. If a path still fails, stop the service
+and back up before granting access. This example uses the default SQLite bind mount. Substitute
+the reported path and your UID/GID, and check for shared hard links first:
 
 ```bash
 docker compose stop metapi
-mkdir -p ./data ./runtime
-sudo chown -hR 1000:1000 ./data ./runtime
+sudo chown -h 1000:1000 ./data/hub.db
+sudo chmod u+rw ./data/hub.db
 docker compose pull metapi
 docker compose up -d --force-recreate metapi
 docker compose logs --tail=50 metapi
 ```
 
-For named volumes, replace the `mkdir` and `chown` steps with
-`docker compose run --rm --no-deps --user 0:0 --entrypoint chown metapi -hR 1000:1000 /app/data /app/runtime`.
+For named volumes, after stopping the service, change ownership of the specific file with
+`docker compose run --rm --no-deps --user 0:0 --entrypoint chown metapi -h 1000:1000 /app/data/hub.db`.
+Avoid recursive ownership changes on shared volumes.
 Do not delete volumes, locks or database compatibility records to bypass startup checks.
 
 ### Routine upgrades {#常规升级}
