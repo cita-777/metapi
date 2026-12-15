@@ -48,7 +48,12 @@ jobs:
               - 'CONTRIBUTING.md'
               - 'SECURITY.md'
               - 'CODE_OF_CONDUCT.md'
+              # Mirror every docs-pages.yml trigger path so dependency or brand changes build docs before merge.
               - '.github/workflows/docs-pages.yml'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
 
   test-core:
     name: Test Core
