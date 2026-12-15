@@ -94,7 +94,8 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   };
   const runtime = createCodexWebsocketRuntime({ sessionStore: { getOrCreate: () => session, take: () => session, list: () => [session] } });
   const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket,
-    { headers: { 'session-id': 'ws-test' } } as IncomingMessage, auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
+    { headers: { 'session-id': 'ws-test' }, socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage,
+    auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
   return { downstream, upstream, httpTurns: () => httpTurns, close: async () => {
     downstream.close();
     for (const complete of downstream.pendingWrites.splice(0)) complete();

@@ -5,6 +5,7 @@ import { ResourceIdentityError } from '../../services/accountIdentityService.js'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
+import { getRequestClientIp } from '../../middleware/clientIp.js';
 import {
   getOauthProviderDefaults,
   commitOauthIdentityChange,
@@ -112,7 +113,7 @@ function sendOauthSensitiveRateLimit(reply: FastifyReply, error: unknown): void 
 
 async function limitOauthSensitiveRoute(request: FastifyRequest, reply: FastifyReply) {
   try {
-    await oauthQuotaBatchRefreshLimiter.consume(request.ip);
+    await oauthQuotaBatchRefreshLimiter.consume(getRequestClientIp(request));
   } catch (error) {
     sendOauthSensitiveRateLimit(reply, error);
     return reply;
@@ -157,14 +158,18 @@ function resolveRequestOrigin(request: FastifyRequest): string | undefined {
 }
 
 export async function oauthRoutes(app: FastifyInstance) {
-  app.post<{ Params: { state: string } }>('/api/oauth/sessions/:state/commit-identity', async (request, reply) => {
-    try {
-      return await commitOauthIdentityChange(request.params.state, request.headers.authorization ?? '');
-    } catch (error) {
-      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
-      throw error;
-    }
-  });
+  app.post<{ Params: { state: string } }>(
+    '/api/oauth/sessions/:state/commit-identity',
+    { preHandler: [limitOauthSessionMutate] },
+    async (request, reply) => {
+      try {
+        return await commitOauthIdentityChange(request.params.state, request.headers.authorization ?? '');
+      } catch (error) {
+        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        throw error;
+      }
+    },
+  );
   app.get('/api/oauth/providers', { preHandler: [limitOauthProviderRead] }, async () => ({
     defaults: getOauthProviderDefaults(),
     providers: listOauthProviders(),
@@ -321,7 +326,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthProxyUpdateLimiter.consume(request.ip);
+        await oauthProxyUpdateLimiter.consume(getRequestClientIp(request));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -415,7 +420,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthImportLimiter.consume(request.ip);
+        await oauthImportLimiter.consume(getRequestClientIp(request));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -456,7 +461,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitCreateLimiter.consume(request.ip);
+        await oauthRouteUnitCreateLimiter.consume(getRequestClientIp(request));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -498,7 +503,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitUpdateLimiter.consume(request.ip);
+        await oauthRouteUnitUpdateLimiter.consume(getRequestClientIp(request));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -536,7 +541,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitDeleteLimiter.consume(request.ip);
+        await oauthRouteUnitDeleteLimiter.consume(getRequestClientIp(request));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;

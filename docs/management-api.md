@@ -35,6 +35,8 @@ Authorization: Bearer <AUTH_TOKEN>
 
 管理 API 不需要额外先调用“登录接口”；脚本直接带 `AUTH_TOKEN` 即可。
 
+同一可信客户端 IP 的管理端鉴权失败预算为每分钟 60 次。收到 `429` 时，按 `Retry-After` 响应头指定的秒数等待，并检查脚本中的令牌；成功鉴权会返还本次额度。详细规则见[鉴权失败限流](./configuration.md#鉴权失败限流)。
+
 推荐先准备两个环境变量：
 
 ```bash
