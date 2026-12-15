@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
 import { OpenAiAdapter } from './openai.js';
 import { ClaudeAdapter } from './claude.js';
