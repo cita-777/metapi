@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -6,11 +7,15 @@ import {
   type ReactNode,
 } from "react";
 import { Combobox as BaseCombobox } from "@animate-ui/react/primitives/base-ui/combobox";
+import { Combobox as PlainCombobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from '../../../../i18n';
 
 export const ComboboxRoot = BaseCombobox.Root;
+
+// Animate UI 挂载时会逐项读取高亮层和勾选图标的样式。
+const MAX_ANIMATED_ITEMS = 50;
 
 export function ComboboxInputGroup({
   className,
@@ -125,21 +130,25 @@ export function ComboboxList({
 export function ComboboxItem({
   children,
   className,
+  animateItem = true,
   ...props
-}: ComponentProps<typeof BaseCombobox.Item>) {
+}: ComponentProps<typeof BaseCombobox.Item> & { animateItem?: boolean }) {
+  const { Item, ItemIndicator } = animateItem ? BaseCombobox : PlainCombobox;
   return (
-    <BaseCombobox.Item
+    <Item
       {...props}
       className={cn(
         "flex min-h-7 cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-popover-foreground outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:opacity-50",
         className,
       )}
     >
-      <BaseCombobox.ItemIndicator className="flex size-3.5 shrink-0 items-center justify-center">
-        <Check className="size-3.5" strokeWidth={2.5} />
-      </BaseCombobox.ItemIndicator>
+      <span className="flex size-3.5 shrink-0 items-center justify-center">
+        <ItemIndicator>
+          <Check className="size-3.5" strokeWidth={2.5} />
+        </ItemIndicator>
+      </span>
       {children}
-    </BaseCombobox.Item>
+    </Item>
   );
 }
 
@@ -177,6 +186,13 @@ export function Combobox({
   "aria-label"?: string;
 }) {
   const [query, setQuery] = useState("");
+  // 按原始列表长度判断，避免搜索时切换组件并重新挂载匹配项。
+  const isLongList = options.length > MAX_ANIMATED_ITEMS;
+  const [closingItems, setClosingItems] = useState<ComboOption[] | null>(null);
+  // onOpenChangeComplete 触发时列表可能仍在 DOM 中，等实际卸载后再释放。
+  const listRef = useCallback((list: HTMLDivElement | null) => {
+    if (!list) setClosingItems(null);
+  }, []);
   const { t } = useI18n();
   useEffect(() => setQuery(""), [value]);
   const displayOptions = useMemo(() => options.map((option) => ({
@@ -184,24 +200,25 @@ export function Combobox({
     label: translateLabels && option.translate !== false ? t(option.label) : option.label,
   })), [options, t, translateLabels]);
   const selected = displayOptions.find((option) => option.value === value);
-  const shown = useMemo(
-    () =>
-      displayOptions
-        .filter((o) =>
-          `${o.label} ${o.value} ${o.description ?? ""}`
-            .toLowerCase()
-            .includes(query.toLowerCase()),
-        ),
-    [displayOptions, query],
-  );
+  const shown = useMemo(() => {
+    const filterQuery = query.toLowerCase();
+    if (!filterQuery) return displayOptions;
+    return displayOptions.filter((o) =>
+      `${o.label} ${o.value} ${o.description ?? ""}`.toLowerCase().includes(filterQuery),
+    );
+  }, [displayOptions, query]);
   return (
     <BaseCombobox.Root
       disabled={disabled}
-      items={displayOptions}
-      filteredItems={shown}
+      items={closingItems ?? displayOptions}
+      filteredItems={closingItems ?? shown}
       value={selected ?? null}
       isItemEqualToValue={(a, b) => a.value === b.value}
-      onOpenChange={(open) => { if (!open) setQuery(""); }}
+      onOpenChange={(open) => {
+        // Base UI 回填选中标签时可能绕过 filteredItems，退出期间让 items 也保留筛选结果。
+        setClosingItems(!open && isLongList && shown.length < displayOptions.length ? shown : null);
+        if (!open) setQuery("");
+      }}
       onValueChange={(o) => {
         if (o) { onValueChange(o.value); setQuery(""); }
       }}
@@ -224,9 +241,14 @@ export function Combobox({
       </ComboboxInputGroup>
       <ComboboxContent className="max-w-[calc(100vw-2rem)]">
         <ComboboxEmpty>{t(emptyText)}</ComboboxEmpty>
-        <ComboboxList>
+        <ComboboxList ref={listRef}>
           {(o: ComboOption) => (
-            <ComboboxItem key={o.value} value={o} disabled={o.disabled}>
+            <ComboboxItem
+              key={o.value}
+              value={o}
+              disabled={o.disabled}
+              animateItem={!isLongList}
+            >
               {o.icon}
               <span className="flex min-w-0 flex-col">
                 <span translate="no" title={o.label} className="truncate">{o.label}</span>

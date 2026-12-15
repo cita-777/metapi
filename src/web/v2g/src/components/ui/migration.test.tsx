@@ -374,6 +374,7 @@ describe('统一筛选组件', () => {
     const field = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
     await click(control('展开选项'));
     expect(document.querySelectorAll('[role="option"]').length).toBe(470);
+    expect(document.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe('route-0');
     await input(field, 'route-469');
     expect(document.querySelectorAll('[role="option"]').length).toBe(1);
     await key(field, 'ArrowDown');
@@ -381,6 +382,7 @@ describe('统一筛选组件', () => {
     expect(changes).toHaveBeenLastCalledWith('469');
     await click(control('展开选项'));
     expect(document.querySelectorAll('[role="option"]').length).toBe(470);
+    expect(document.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe('route-469');
   }, 15_000);
 
   it('短选项保持选择器，长选项翻译系统标签并保留用户名称', async () => {
