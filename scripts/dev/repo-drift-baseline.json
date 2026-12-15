@@ -1,0 +1,10 @@
+{
+  "tracked_debt": {
+    "web-page-to-page-import": 1
+  },
+  "allowlistedFiles": {
+    "web-page-to-page-import": [
+      "src/web/pages/Accounts.tsx"
+    ]
+  }
+}

@@ -1,11 +1,12 @@
 import { createTempDir } from '../../src/server/test-fixtures/tempDir.js';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { formatRepoDriftReport, runRepoDriftCheck } from './repo-drift-check.js';
 
 describe('repo drift check', () => {
   let root: string;
+  const baseline = 'scripts/dev/repo-drift-baseline.json';
   beforeEach(() => { root = createTempDir('metapi-repo-drift-'); });
 
   function write(file: string, source: string) {
@@ -49,7 +50,8 @@ describe('repo drift check', () => {
     ]);
   });
 
-  it('将 Accounts 跨页导入计为违规并显示位置', () => {
+  it('separates violations from tracked debt and renders their locations', () => {
+    write(baseline, JSON.stringify({ allowlistedFiles: { 'web-page-to-page-import': ['src/web/pages/Accounts.tsx'] } }));
     write('src/server/transformers/demo.ts', "import '../../routes/proxy/router.js';");
     write('src/server/proxy-core/surfaces/chatSurface.ts', 'const payload = await upstream.text();');
     write('src/server/proxy-core/surfaces/sharedSurface.ts', "import { router } from '../../routes/proxy/router.js';");
@@ -72,6 +74,28 @@ describe('repo drift check', () => {
     const report = runRepoDriftCheck({ root });
     expect(report.violations).toEqual([]);
     expect(report.trackedDebt).toEqual([]);
+  });
+
+  it('按规则和路径核对白名单，收紧时删除已修复和已删除的文件，保留新增违规', () => {
+    const id = 'web-page-to-page-import';
+    const kept = 'src/web/pages/Kept.tsx';
+    const fixed = 'src/web/pages/Fixed.tsx';
+    const removed = 'src/web/pages/Removed.tsx';
+    const added = 'src/web/pages/Added.tsx';
+    write(baseline, JSON.stringify({ allowlistedFiles: { [id]: [kept, fixed, removed] } }));
+    write(kept, "import './side-effect';\nimport X from './X';\nimport Y from './Y';");
+    write(fixed, 'export default <select />;');
+    write(added, "import X from './X';");
+    const before = runRepoDriftCheck({ root });
+    expect(before.trackedDebt.map(({ file }) => file)).toEqual([kept, kept]);
+    expect(before.violations.filter(item => item.ruleId === 'drift-baseline-stale').map(item => item.file))
+      .toEqual([fixed, removed]);
+    const after = runRepoDriftCheck({ root, writeBaseline: true });
+    expect(after.violations.map(item => item.file)).toEqual([fixed, added]);
+    expect(JSON.parse(readFileSync(join(root, baseline), 'utf8'))).toEqual({
+      tracked_debt: { [id]: 1 }, allowlistedFiles: { [id]: [kept] },
+    });
+    expect(runRepoDriftCheck({ root }).violations).toEqual(after.violations);
   });
 
   it('accepts custom properties assigned by React styles or a DOM style setter', () => {

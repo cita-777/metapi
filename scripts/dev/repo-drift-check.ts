@@ -3,18 +3,9 @@ import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import ts from 'typescript';
+import { classifyDrift, type DriftFinding, type DriftMatch } from './repo-drift-debt.js';
 
 type ReportFormat = 'text' | 'markdown';
-type Severity = 'violation' | 'tracked_debt';
-
-type DriftFinding = {
-  ruleId: string;
-  severity: Severity;
-  file: string;
-  line: number;
-  message: string;
-  excerpt: string;
-};
 
 type DriftReport = {
   root: string;
@@ -28,7 +19,6 @@ type RuleSpec = {
   description: string;
   fileFilter: (file: string) => boolean;
   message: string | ((file: string, line: string) => string);
-  allowlistedFiles?: Set<string>;
 } & (
   | { lineMatch: (line: string, file: string) => boolean }
   | { sourceMatches: (source: string) => Iterable<number> }
@@ -36,6 +26,7 @@ type RuleSpec = {
 
 type RunOptions = {
   root: string;
+  writeBaseline: boolean;
 };
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
@@ -116,12 +107,12 @@ function isFunctionInitializer(initializer?: ts.Expression): boolean {
   return ts.isFunctionExpression(initializer) || ts.isArrowFunction(initializer);
 }
 
-function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: string): DriftFinding[] {
+function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: string): DriftMatch[] {
   const { id, owners, replacements } = rule;
   if (!rule.namePattern.test(source)) return [];
 
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
-  const findings: DriftFinding[] = [];
+  const findings: DriftMatch[] = [];
   function visit(node: ts.Node): void {
     if (
       ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body)
@@ -138,7 +129,6 @@ function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: str
           const newline = source.indexOf('\n', start);
           findings.push({
             ruleId: id,
-            severity: 'violation',
             file,
             line: line + 1,
             message: `请使用 ${owner} 中的共享实现`,
@@ -410,12 +400,7 @@ function* matchingLines(rule: RuleSpec, source: string, file: string) {
 
 export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftReport {
   const root = resolve(options.root ?? process.cwd());
-  const report: DriftReport = {
-    root,
-    generatedAt: new Date().toISOString(),
-    violations: [],
-    trackedDebt: [],
-  };
+  const matches: DriftMatch[] = [];
 
   const files = walkFiles(root).map((file) => normalizeRelativePath(root, file));
   const sources = new Map<string, string>();
@@ -446,7 +431,7 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
   for (const file of files) {
     for (const rule of HELPER_OWNER_RULES) {
       if (file.startsWith(rule.scope) && SOURCE_EXTENSIONS.has(extname(file))) {
-        report.violations.push(...checkHelperDefinitions(rule, file, readSource(file)));
+        matches.push(...checkHelperDefinitions(rule, file, readSource(file)));
       }
     }
   }
@@ -456,25 +441,18 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
       if (!rule.fileFilter(file)) continue;
 
       for (const { lineNumber, text } of matchingLines(rule, readSource(file), file)) {
-        const finding: DriftFinding = {
+        matches.push({
           ruleId: rule.id,
-          severity: rule.allowlistedFiles?.has(file) ? 'tracked_debt' : 'violation',
           file,
           line: lineNumber,
           message: typeof rule.message === 'function' ? rule.message(file, text) : rule.message,
           excerpt: text.trim(),
-        };
-
-        if (finding.severity === 'tracked_debt') {
-          report.trackedDebt.push(finding);
-        } else {
-          report.violations.push(finding);
-        }
+        });
       }
     }
   }
 
-  return report;
+  return { root, generatedAt: new Date().toISOString(), ...classifyDrift(root, matches, options.writeBaseline ?? false) };
 }
 
 function formatFindingText(finding: DriftFinding): string {
@@ -546,6 +524,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
 }
 
 type CliOptions = {
+  writeBaseline: boolean;
   format: ReportFormat;
   output?: string;
   reportOnly: boolean;
@@ -554,6 +533,7 @@ type CliOptions = {
 
 function parseCliOptions(argv: string[]): CliOptions {
   const options: CliOptions = {
+    writeBaseline: false,
     format: 'text',
     reportOnly: false,
   };
@@ -568,6 +548,10 @@ function parseCliOptions(argv: string[]): CliOptions {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === '--write-baseline') {
+      options.writeBaseline = true;
+      continue;
+    }
     if (arg === '--format') {
       const value = readRequiredValue(arg, index);
       if (value !== 'text' && value !== 'markdown') {
@@ -613,7 +597,7 @@ const isMainModule = (() => {
 if (isMainModule) {
   try {
     const options = parseCliOptions(process.argv.slice(2));
-    const report = runRepoDriftCheck({ root: options.root });
+    const report = runRepoDriftCheck({ root: options.root, writeBaseline: options.writeBaseline });
     const contents = formatRepoDriftReport(report, options.format);
     maybeWriteReport(options.output, contents);
     console.log(contents);
