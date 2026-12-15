@@ -4,6 +4,7 @@ import type {
 } from '../proxy-core/orchestration/endpointFlow.js';
 import {
   finalizeProxyDebugTrace,
+  type HeadersLike,
   insertProxyDebugAttempt,
   normalizeProxyDebugResponseHeaders,
   startProxyDebugTraceSession,
@@ -155,18 +156,11 @@ export async function captureSurfaceProxyDebugSuccessResponseBody(
 }
 
 export function buildSurfaceProxyDebugResponseHeaders(
-  response:
-    | Headers
-    | Record<string, unknown>
-    | { headers?: Headers | Record<string, unknown> | null | undefined }
-    | null
-    | undefined,
+  response: HeadersLike | { headers?: HeadersLike },
 ): Record<string, unknown> | null {
   if (!response) return null;
   if ('headers' in response) {
-    const responseHeaders = (response as {
-      headers?: Headers | Record<string, unknown> | null | undefined;
-    }).headers;
+    const responseHeaders = (response as { headers?: HeadersLike }).headers;
     return normalizeProxyDebugResponseHeaders(responseHeaders ?? null);
   }
   return normalizeProxyDebugResponseHeaders(response);

@@ -12,7 +12,7 @@ declare const jsdom: { window: Window };
 
 beforeEach(() => {
   vi.useFakeTimers();
-  // Node 25 同名全局不是浏览器 Storage，使用 Vitest 创建的真实 jsdom Storage。
+  // Node 的同名全局不是浏览器 Storage，使用 Vitest 创建的真实 jsdom Storage。
   vi.stubGlobal('localStorage', jsdom.window.localStorage);
   localStorage.clear();
   persistAuthSession(undefined, 'token-a');

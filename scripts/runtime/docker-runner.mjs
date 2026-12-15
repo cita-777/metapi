@@ -1,7 +1,7 @@
 import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt } from './database-state.mjs';
 import { acquireRuntimeUpdateLock, withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from './runtime-state.mjs';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseReleaseVersion, compareReleaseVersions, normalizeDatabaseCompatibility, canRunDatabaseContract } from './update-contract.mjs';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ export const HEALTH_TIMEOUT_MS = 60_000;
 export const HEALTH_INTERVAL_MS = 500;
 const CHILD_STOP_GRACE_MS = 5_000;
 const RELEASE_SCHEMA_VERSION = 1;
+const runningNodeMajor = Number.parseInt(process.versions.node, 10);
 
 function normalize(value) {
   return String(value || '').trim();
@@ -83,7 +84,8 @@ function readJson(path) {
   }
 }
 
-function readManifest(root) {
+// Inventory may inspect a foreign ABI, but launch and rollback require readManifest.
+function inspectManifest(root) {
   const rootDetails = lstatSync(root);
   if (!rootDetails.isDirectory() || rootDetails.isSymbolicLink()) {
     throw new Error(`release root must be a real directory: ${root}`);
@@ -123,12 +125,8 @@ function readManifest(root) {
     }
   }
   const manifestNodeMajor = manifest.nodeMajor;
-  const runningNodeMajor = Number.parseInt(process.versions.node.split('.')[0] || '', 10);
   if (!Number.isSafeInteger(manifestNodeMajor) || manifestNodeMajor <= 0) {
     throw new Error('release manifest nodeMajor is required');
-  }
-  if (manifestNodeMajor !== runningNodeMajor) {
-    throw new Error(`release manifest requires Node ${manifestNodeMajor}`);
   }
   for (const [label, value] of [['entrypoint', entrypoint], ['migrationEntrypoint', migrationEntrypoint]]) {
     const target = join(root, value);
@@ -142,6 +140,14 @@ function readManifest(root) {
     entrypoint,
     migrationEntrypoint,
   };
+}
+
+function readManifest(root) {
+  const manifest = inspectManifest(root);
+  if (manifest.nodeMajor !== runningNodeMajor) {
+    throw new Error(`release manifest requires Node ${manifest.nodeMajor}; pull the matching Docker image and recreate the container`);
+  }
+  return manifest;
 }
 
 function pointerPath(runtime, name) {
@@ -176,7 +182,7 @@ function isCanonicalRuntimePointer(runtime, name) {
   }
 }
 
-function resolveSymlinkPointer(runtime, name) {
+function inspectPointer(runtime, name) {
   const pointer = pointerPath(runtime, name);
   const target = readlinkSafeSync(pointer);
   if (!target || target.startsWith('/') || target.includes('\\') || !target.startsWith('releases/')) return null;
@@ -216,12 +222,17 @@ function resolveSymlinkPointer(runtime, name) {
   if (!relativeVersion || relativeVersion !== relativeRelease || target !== `releases/${relativeVersion}`) return null;
   if (!existsSync(join(realRoot, 'release.json'))) return null;
   try {
-    const manifest = readManifest(root);
+    const manifest = inspectManifest(root);
     if (manifest.version !== relativeRelease) return null;
-    return root;
+    return { root, manifest };
   } catch {
     return null;
   }
+}
+
+function resolveSymlinkPointer(runtime, name) {
+  const pointer = inspectPointer(runtime, name);
+  return pointer?.manifest.nodeMajor === runningNodeMajor ? pointer.root : null;
 }
 
 function atomicPointer(runtime, name, target) {
@@ -247,8 +258,10 @@ export function switchPointers(runtime, nextRoot, previousRoot = null) {
     return relativePath;
   };
   const relativeNext = toPointerTarget(nextRoot);
-  const currentSnapshot = resolveSymlinkPointer(runtime, 'current');
-  const previousSnapshot = resolveSymlinkPointer(runtime, 'previous');
+  readManifest(nextRoot);
+  if (previousRoot) readManifest(previousRoot);
+  const currentSnapshot = inspectPointer(runtime, 'current')?.root;
+  const previousSnapshot = inspectPointer(runtime, 'previous')?.root;
   try {
     if (previousRoot) {
       atomicPointer(runtime, 'previous', toPointerTarget(previousRoot));
@@ -270,14 +283,41 @@ function restorePointer(runtime, name, releaseRoot) {
   rmSync(pointerPath(runtime, name), { force: true });
 }
 
+function installBootstrap(runtime, bootstrap, destination, replace) {
+  const staging = mkdtempSync(join(runtime, 'staging', '.bootstrap-'));
+  const old = join(staging, 'old');
+  try {
+    const next = join(staging, 'next');
+    cpSync(bootstrap, next, { recursive: true });
+    readManifest(next);
+    if (replace) {
+      // Never leave a dangling pointer across the two renames. On interruption
+      // a fresh runner can resume from the image even without a current link.
+      for (const name of ['current', 'previous']) {
+        if (inspectPointer(runtime, name)?.root === destination) rmSync(pointerPath(runtime, name));
+      }
+      renameSync(destination, old);
+    }
+    renameSync(next, destination);
+  } catch (error) {
+    if (existsSync(old)) renameSync(old, destination);
+    throw error;
+  } finally {
+    if (existsSync(destination) || !existsSync(old)) {
+      try { rmSync(staging, { recursive: true, force: true }); } catch {}
+    }
+  }
+}
+
 function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
   ensureRuntimeLayout(runtime);
-  const current = resolveSymlinkPointer(runtime, 'current');
   const manifest = readManifest(bootstrap);
+  const selected = inspectPointer(runtime, 'current');
+  const current = selected?.manifest.nodeMajor === runningNodeMajor ? selected.root : null;
   const pending = readPending(runtime);
   if (current && pending) return current;
   if (current) {
-    const currentManifest = readManifest(current);
+    const currentManifest = selected.manifest;
     // A container restart must not opt a user into another release channel.
     if (currentManifest.channel !== manifest.channel) return current;
     const comparison = compareVersions(currentManifest.version, manifest.version);
@@ -286,14 +326,20 @@ function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
     const previousVersion = pointerVersion(runtime, 'previous');
     if (previousVersion && compareVersions(previousVersion, manifest.version) >= 0) return current;
   }
-  if (current) {
-    try { assertDatabaseCompatibility(runtime, manifest, true); } catch (error) {
-      assertDatabaseCompatibility(runtime, readManifest(current));
-      setState(runtime, { lastError: error.message });
-      onSkipped(error.message);
-      return current;
+  try {
+    assertDatabaseCompatibility(runtime, manifest, true);
+  } catch (error) {
+    if (!current) {
+      throw new Error(`${error.message}; pull a newer compatible Metapi image and recreate the container, or restore a matching database and runtime backup`);
     }
+    assertDatabaseCompatibility(runtime, selected.manifest);
+    setState(runtime, { lastError: error.message });
+    onSkipped(error.message);
+    return current;
   }
+  // An old transaction must never be confirmed against a new image with the
+  // same application version. Staging is not an executable release source.
+  if (!current && pending) removePending(runtime);
   const destination = join(runtime, 'releases', manifest.version);
   let destinationReady = false;
   let destinationExists = false;
@@ -304,31 +350,32 @@ function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
     if (!destinationDetails.isDirectory() || destinationDetails.isSymbolicLink()) {
       throw new Error('release destination is not a real directory');
     }
-    const installedManifest = readManifest(destination);
+    const installedManifest = inspectManifest(destination);
     if (installedManifest.version !== manifest.version
       || JSON.stringify(installedManifest.databaseCompatibility) !== JSON.stringify(manifest.databaseCompatibility)) {
       throw new Error('installed bootstrap destination does not match image manifest');
     }
-    destinationReady = true;
+    destinationReady = installedManifest.nodeMajor === runningNodeMajor;
   } catch (error) {
     if (destinationExists) {
       if (destinationDetails?.isSymbolicLink()
         || ['current', 'previous'].some((name) => {
           const target = readlinkSafeSync(pointerPath(runtime, name));
-          return target && resolve(runtime, target) === destination;
+          if (!target || resolve(runtime, target) !== destination) return false;
+          const pointer = inspectPointer(runtime, name);
+          return !pointer || pointer.manifest.nodeMajor === runningNodeMajor;
         })) throw error;
-      rmSync(destination, { recursive: true, force: true });
     } else if ((error?.code ?? error?.cause?.code) !== 'ENOENT') {
       throw error;
     }
   }
-  if (!destinationReady) cpSync(bootstrap, destination, { recursive: true, force: true });
+  if (!destinationReady) installBootstrap(runtime, bootstrap, destination, destinationExists);
   if (current) {
     writePending(runtime, {
       schemaVersion: 1,
       taskId: `bootstrap-${process.pid}`,
       targetVersion: manifest.version,
-      previousVersion: readManifest(current).version,
+      previousVersion: selected.manifest.version,
       phase: 'health-check',
       rollbackBudget: 1,
       reason: 'bootstrap',
@@ -356,7 +403,7 @@ function finalizePendingFailure(runtime, pending, message) {
   });
 }
 
-function resolveInstalledRelease(runtime, version) {
+function inspectInstalledRelease(runtime, version) {
   const normalizedVersion = parseReleaseVersion(version)?.normalized;
   if (!normalizedVersion) return null;
   const root = join(runtime, 'releases', normalizedVersion);
@@ -367,9 +414,9 @@ function resolveInstalledRelease(runtime, version) {
     const releasesRoot = realpathSync(join(runtime, 'releases'));
     const relativeRelease = relative(releasesRoot, realRoot).replaceAll('\\', '/');
     if (!relativeRelease || relativeRelease.includes('/') || relativeRelease !== normalizedVersion) return null;
-    const manifest = readManifest(root);
+    const manifest = inspectManifest(root);
     if (manifest.version !== normalizedVersion) return null;
-    return root;
+    return { root, manifest };
   } catch {
     return null;
   }
@@ -390,10 +437,14 @@ function pruneRuntimeReleases(runtime, keepCount = 2) {
   const releasesRoot = join(runtime, 'releases');
   const protectedPaths = new Set(
     ['current', 'previous']
-      .map((name) => resolveSymlinkPointer(runtime, name))
+      .map((name) => inspectPointer(runtime, name)?.root)
       .filter(Boolean)
       .map((path) => resolve(path)),
   );
+  const pending = readPending(runtime);
+  for (const version of [pending?.targetVersion, pending?.previousVersion]) {
+    if (version) protectedPaths.add(resolve(releasesRoot, version));
+  }
   const installed = [];
   for (const entry of readdirSync(releasesRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
@@ -412,8 +463,12 @@ function pruneRuntimeReleases(runtime, keepCount = 2) {
   const removed = [];
   for (const entry of installed.slice(keep)) {
     if (protectedPaths.has(resolve(entry.path))) continue;
-    rmSync(entry.path, { recursive: true, force: true });
-    removed.push(entry.version);
+    try {
+      rmSync(entry.path, { recursive: true, force: true });
+      removed.push(entry.version);
+    } catch {
+      // One busy or read-only directory must not block the remaining cleanup.
+    }
   }
   return removed;
 }
@@ -433,10 +488,13 @@ function reconcilePending(runtime, current, pending) {
       return { current, pending };
     }
     if (pending.previousVersion && currentManifest.version === pending.previousVersion) {
-      const target = resolveInstalledRelease(runtime, pending.targetVersion);
+      const target = inspectInstalledRelease(runtime, pending.targetVersion);
       if (target) {
-        switchPointers(runtime, target, current);
-        return { current: target, pending };
+        if (target.manifest.nodeMajor !== runningNodeMajor) {
+          return { current, pending: null, invalid: true, error: 'pending release uses another Node major; pull the matching Docker image' };
+        }
+        switchPointers(runtime, target.root, current);
+        return { current: target.root, pending };
       }
     }
     return { current, pending: null, invalid: true };

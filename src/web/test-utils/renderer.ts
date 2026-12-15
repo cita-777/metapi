@@ -28,7 +28,7 @@ export async function flushMicrotasks(turns: 2 | 3 = 2): Promise<void> {
 export async function renderDom(element: ReactNode) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   if (typeof globalThis.localStorage?.getItem !== 'function') {
-    // Node 25 未配置存储文件时会遮住 jsdom 的 Storage。
+    // Node 未配置存储文件时会遮住 jsdom 的 Storage。
     const items = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => items.get(key) ?? null,

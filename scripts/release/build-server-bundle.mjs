@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import * as tar from 'tar';
-import { parseReleaseVersion } from '../runtime/update-contract.mjs';
+import { parseReleaseVersion, RELEASE_NODE_MAJOR } from '../runtime/update-contract.mjs';
 import { releaseMetadata } from './release-metadata.mjs';
 import { assertBuiltWebVersion, resolveWebRelease } from './web-release.mjs';
 
@@ -138,7 +138,7 @@ async function bundleServerEntries(staging) {
       bundle: true,
       platform: 'node',
       format: 'esm',
-      target: 'node25',
+      target: `node${RELEASE_NODE_MAJOR}`,
       packages: 'external',
       sourcemap: false,
       legalComments: 'none',
