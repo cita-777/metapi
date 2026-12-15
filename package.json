@@ -66,6 +66,8 @@
     "smoke:db:mysql": "tsx scripts/dev/db-smoke.ts --db-type mysql",
     "smoke:db:postgres": "tsx scripts/dev/db-smoke.ts --db-type postgres",
     "test": "vitest run --root .",
+    "test:changed": "node scripts/dev/test-scoped.mjs changed",
+    "test:related": "node scripts/dev/test-scoped.mjs related",
     "test:watch": "vitest --root ."
   },
   "dependencies": {
