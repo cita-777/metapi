@@ -26,6 +26,8 @@ npm 的 `package.json.overrides` 与 pnpm 的 `pnpm-workspace.yaml.overrides` �
 
 这条开发依赖需要等待兼容的上游修复，或另行交付可重复安装的消费代码适配。重新评估时必须使用全新的 headers 缓存验证下载、校验和原生编译；已有缓存下的 rebuild 不能覆盖该路径。
 
+`package-lock.json` 和 `pnpm-lock.yaml` 中的开发依赖链均为 `node-gyp 12.4.0 → tar 7.5.24`，与 `app-builder-lib` 使用的 `tar 8.1.2` 不同。升级前用 `npm view node-gyp@latest version dependencies.tar engines --json` 核对 tar 依赖范围和项目所用的 Node 版本是否都受支持。
+
 ## 验证
 
 - 在项目要求的 Node 版本下运行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`、`npm run docs:build` 和 `npm run repo:drift-check`。
