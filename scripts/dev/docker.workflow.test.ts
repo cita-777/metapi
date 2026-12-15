@@ -3,6 +3,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { load } from 'js-yaml';
+
+function composeHealthcheck() {
+  const compose = load(readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8')) as {
+    services: { metapi: { healthcheck: { test: string[] } } };
+  };
+  return compose.services.metapi.healthcheck.test;
+}
 
 describe('docker and release workflows', () => {
   it('uses Node 25 and only publishes amd64 and arm64 images', () => {
@@ -48,6 +56,8 @@ describe('docker and release workflows', () => {
     expect(dockerfile).not.toContain('/app/runtime/.persistent');
     expect(compose).toContain('./runtime:/app/runtime');
     expect(compose).toContain('UPDATE_CENTER_RUNTIME_PERSISTENT: "true"');
+    // 健康检查不经过 ENTRYPOINT，必须显式调用入口脚本才能降权。
+    expect(composeHealthcheck().slice(0, 4)).toEqual(['CMD', '/usr/local/bin/docker-entrypoint.sh', 'node', '-e']);
   });
 
   it('smoke-tests each native server bundle before publishing it', () => {
@@ -114,6 +124,10 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
       docker('run', '-d', '--name', name, ...options, ...(user === 'default' ? [] : ['--user', user]),
         '-e', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:.', image);
       ready();
+      // docker exec 与健康检查一样以容器用户运行、不经过 ENTRYPOINT，用它复现 Compose 健康检查。
+      const [, entry, ...probe] = composeHealthcheck();
+      docker('exec', name, entry, ...probe);
+      expect(docker('exec', name, entry, 'node', '-e', 'process.stdout.write(process.getuid() + ":" + process.getgid())')).toBe('1000:1000');
       docker('exec', '-u', '1000:1000', name, 'chmod', '555', '/app/runtime/releases', '/app/runtime/current/dist');
       docker('restart', name);
       ready();
