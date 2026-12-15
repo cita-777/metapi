@@ -3,8 +3,9 @@ import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import ts from 'typescript';
-import { classifyDrift, type DriftFinding, type DriftMatch } from './repo-drift-debt.js';
+import { classifyDrift, filesByRule, type DriftFinding, type DriftMatch } from './repo-drift-debt.js';
 import { checkTestRules } from './repo-drift-test-rules.js';
+import { findEscapeHatches, type EscapeLines } from './repo-drift-escape-hatches.js';
 
 type ReportFormat = 'text' | 'markdown';
 
@@ -31,6 +32,9 @@ type RunOptions = {
 };
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+const SKIP_DIRS = new Set([
+  '.git', '.worktrees', 'node_modules', 'dist', 'coverage', 'generated', 'vendor', 'third-party', 'third_party',
+]);
 
 type HelperOwnerRule = {
   id: string;
@@ -151,9 +155,7 @@ function walkFiles(root: string, currentDir = root): string[] {
   const files: string[] = [];
 
   for (const entry of entries) {
-    if (entry === '.git' || entry === '.worktrees' || entry === 'node_modules' || entry === 'dist' || entry === 'coverage') {
-      continue;
-    }
+    if (SKIP_DIRS.has(entry)) continue;
 
     const fullPath = resolve(currentDir, entry);
     const stat = lstatSync(fullPath);
@@ -424,10 +426,14 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
     }
   }
   const rules = createRules(cssTokens, controlVariants);
+  const escapeHatches = new Map<string, EscapeLines>();
   for (const file of files) {
     if (!SOURCE_EXTENSIONS.has(extname(file))) continue;
     let parsed: ts.SourceFile | undefined;
     const ast = () => parsed ??= ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
+    if (/^(?:src|scripts|test)\//.test(file)) {
+      escapeHatches.set(file, findEscapeHatches(readSource(file), ast));
+    }
     if (!isNonTestSource(file)) matches.push(...checkTestRules(ast()));
     for (const rule of HELPER_OWNER_RULES) {
       if (file.startsWith(rule.scope) && rule.namePattern.test(readSource(file))) {
@@ -452,7 +458,10 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
     }
   }
 
-  return { root, generatedAt: new Date().toISOString(), ...classifyDrift(root, matches, options.writeBaseline ?? false) };
+  return {
+    root, generatedAt: new Date().toISOString(),
+    ...classifyDrift(root, matches, escapeHatches, options.writeBaseline ?? false),
+  };
 }
 
 function formatFindingText(finding: DriftFinding): string {
@@ -466,6 +475,8 @@ function formatFindingMarkdownRow(finding: DriftFinding): string {
 }
 
 export function formatRepoDriftReport(report: DriftReport, format: ReportFormat = 'text'): string {
+  const summary = [...filesByRule(report.trackedDebt)].map(([id, files]) => `${id}: ${files.size}`).sort().join(', ');
+  const debtFiles = `Tracked files by rule: ${summary || 'none'}`;
   if (format === 'markdown') {
     const lines: string[] = [
       '# Repo Drift Report',
@@ -474,6 +485,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
       `- Generated at: \`${report.generatedAt}\``,
       `- Violations: **${report.violations.length}**`,
       `- Tracked debt: **${report.trackedDebt.length}**`,
+      `- ${debtFiles}`,
       '',
     ];
 
@@ -503,6 +515,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
   const lines: string[] = [
     `Repo drift report for ${report.root}`,
     `Generated at ${report.generatedAt}`,
+    debtFiles,
     '',
     `Violations: ${report.violations.length}`,
   ];
@@ -601,7 +614,7 @@ if (isMainModule) {
     const contents = formatRepoDriftReport(report, options.format);
     maybeWriteReport(options.output, contents);
     console.log(contents);
-    process.exit(report.violations.length > 0 && !options.reportOnly ? 1 : 0);
+    process.exitCode = report.violations.length > 0 && !options.reportOnly ? 1 : 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message);

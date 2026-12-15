@@ -93,7 +93,7 @@ describe('repo drift check', () => {
     const after = runRepoDriftCheck({ root, writeBaseline: true });
     expect(after.violations.map(item => item.file)).toEqual([fixed, added]);
     expect(JSON.parse(readFileSync(join(root, baseline), 'utf8'))).toEqual({
-      tracked_debt: { [id]: 1 }, allowlistedFiles: { [id]: [kept] },
+      tracked_debt: { [id]: 1 }, allowlistedFiles: { [id]: [kept] }, escapeHatches: {},
     });
     expect(runRepoDriftCheck({ root }).violations).toEqual(after.violations);
   });
@@ -165,6 +165,85 @@ describe('repo drift check', () => {
       vi.mock('other'); require('react-test-renderer-extra'); log('react-test-renderer');
     `);
     expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
+  it('逐类统计类型关键字和真实注释，等于基线时在两种报告中显示债务', () => {
+    const file = 'test/types.cts';
+    write(file, `
+      const x: any = foo as any;
+      const y = <any>foo;
+      type Rows = Map<string, any[]>;
+      type Item = Promise<any>;
+      const any = { any: "any" }; obj.any();
+      // @ts-ignore
+      f(/* @ts-expect-error */);
+      /* eslint-disable no-console */
+      // eslint-disable-next-line no-console
+      console.log('test'); // eslint-disable-line
+    `);
+    write(baseline, JSON.stringify({ escapeHatches: {
+      [file]: { any: 5, '@ts-ignore': 1, '@ts-expect-error': 1, 'eslint-disable': 3 },
+    } }));
+    const report = runRepoDriftCheck({ root });
+    expect(report.violations).toEqual([]);
+    expect(report.trackedDebt.map(item => item.message)).toEqual([
+      'any: 5', '@ts-ignore: 1', '@ts-expect-error: 1', 'eslint-disable: 3',
+    ]);
+    for (const format of ['text', 'markdown'] as const) {
+      const contents = formatRepoDriftReport(report, format);
+      expect(contents).toContain('escape-hatch-ratchet: 1');
+      expect(contents).toContain('test/types.cts:2');
+      expect(contents).toContain('eslint-disable: 3');
+    }
+  });
+
+  it('字符串、模板、正则和 JSX 文本中的注释指令不是逃生口', () => {
+    write('src/web/messages.tsx', [
+      'const msg = "// @ts-ignore";',
+      'const s = `// @ts-expect-error ${msg} /* eslint-disable */`;',
+      'const marker = /[//] @ts-ignore/;',
+      'const el = <p>// @ts-ignore</p>;',
+    ].join('\n'));
+    expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
+  it('同一文件的计数不能相互抵消，写回只收紧、删除过期项且不批准新文件', () => {
+    const file = 'src/a.ts';
+    write(baseline, JSON.stringify({ escapeHatches: {
+      'test/removed.ts': { any: 5 },
+      [file]: { any: 1, '@ts-ignore': 3, 'eslint-disable': 1 },
+    } }));
+    write(file, 'let x: any = y as any; // @ts-ignore');
+    write('scripts/new.mjs', '// @ts-expect-error');
+    const before = runRepoDriftCheck({ root });
+    expect(before.violations).toContainEqual(expect.objectContaining({
+      file: 'test/removed.ts', ruleId: 'drift-baseline-stale',
+    }));
+    expect(before.violations.filter(item => item.file === file).map(item => item.message)).toEqual([
+      expect.stringContaining('any: 1 → 2'),
+      expect.stringMatching(/@ts-ignore: 3 → 1.*--write-baseline/),
+      expect.stringMatching(/eslint-disable: 1 → 0.*--write-baseline/),
+    ]);
+    const after = runRepoDriftCheck({ root, writeBaseline: true });
+    expect(after.violations).toMatchObject([
+      { ruleId: 'escape-hatch-ratchet', file: 'scripts/new.mjs', message: expect.stringContaining('0 → 1') },
+      { ruleId: 'escape-hatch-ratchet', file, message: expect.stringContaining('1 → 2') },
+    ]);
+    const contents = readFileSync(join(root, baseline), 'utf8');
+    expect(JSON.parse(contents).escapeHatches).toEqual({ [file]: { any: 1, '@ts-ignore': 1 } });
+    write(file, 'let x: any; // @ts-ignore');
+    write('scripts/new.mjs', '');
+    expect(runRepoDriftCheck({ root, writeBaseline: true }).violations).toEqual([]);
+    expect(readFileSync(join(root, baseline), 'utf8')).toBe(contents);
+  });
+
+  it('扫描所有目标扩展名，排除生成物、第三方和未指定的目录', () => {
+    const files = ['src/a.ts', 'src/b.tsx', 'test/c.cts', 'src/d.mts', 'scripts/e.mjs', 'test/f.cjs', 'src/g.js', 'src/h.jsx'];
+    const ignored = ['src/server/db/generated/a.ts', 'scripts/dist/b.ts', 'test/node_modules/c.ts',
+      'src/vendor/d.ts', 'other/f.ts', 'test/style.css'];
+    for (const file of [...files, ...ignored]) write(file, '// @ts-ignore');
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations.map(item => item.file).sort()).toEqual(files.sort());
   });
 
   it('accepts custom properties assigned by React styles or a DOM style setter', () => {

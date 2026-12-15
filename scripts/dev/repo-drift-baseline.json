@@ -1,5 +1,6 @@
 {
   "tracked_debt": {
+    "escape-hatch-ratchet": 171,
     "test-no-fixed-sleep": 11,
     "web-page-to-page-import": 1,
     "web-test-no-react-test-renderer": 81,
@@ -137,5 +138,522 @@
       "src/web/pages/tokens.actions-layout.test.ts",
       "src/web/v2g/src/components/ui/command-palette.test.tsx"
     ]
+  },
+  "escapeHatches": {
+    "scripts/dev/db-smoke.ts": {
+      "any": 2
+    },
+    "scripts/runtime/runtime-state.test.ts": {
+      "@ts-expect-error": 1
+    },
+    "src/server/db/index.proxy-wrap.test.ts": {
+      "any": 6
+    },
+    "src/server/db/index.ts": {
+      "any": 14
+    },
+    "src/server/db/insertHelpers.ts": {
+      "any": 2
+    },
+    "src/server/db/runtimeSchemaBootstrap.ts": {
+      "any": 2
+    },
+    "src/server/db/upsertSetting.ts": {
+      "any": 1
+    },
+    "src/server/proxy-core/executors/types.ts": {
+      "any": 3
+    },
+    "src/server/proxy-core/orchestration/endpointFlow.test.ts": {
+      "any": 2
+    },
+    "src/server/proxy-core/surfaces/chatSurface.ts": {
+      "any": 2
+    },
+    "src/server/proxy-core/surfaces/openAiResponsesSurface.ts": {
+      "any": 1
+    },
+    "src/server/routes/api/accountTokens.batch.test.ts": {
+      "any": 1
+    },
+    "src/server/routes/api/accountTokens.sync.test.ts": {
+      "any": 18
+    },
+    "src/server/routes/api/accountTokens.ts": {
+      "any": 7
+    },
+    "src/server/routes/api/accounts.credentialMode.test.ts": {
+      "any": 3
+    },
+    "src/server/routes/api/accounts.todayRewardFallback.test.ts": {
+      "any": 5
+    },
+    "src/server/routes/api/accounts.ts": {
+      "any": 9
+    },
+    "src/server/routes/api/checkin.ts": {
+      "any": 8
+    },
+    "src/server/routes/api/downstreamApiKeys.test.ts": {
+      "any": 4
+    },
+    "src/server/routes/api/downstreamApiKeys.ts": {
+      "any": 12
+    },
+    "src/server/routes/api/events.ts": {
+      "any": 1
+    },
+    "src/server/routes/api/oauth.ts": {
+      "any": 8
+    },
+    "src/server/routes/api/settings.events.test.ts": {
+      "any": 8
+    },
+    "src/server/routes/api/settings.ts": {
+      "any": 10
+    },
+    "src/server/routes/api/sites.ts": {
+      "any": 1
+    },
+    "src/server/routes/api/stats.ts": {
+      "any": 4
+    },
+    "src/server/routes/api/tokens.ts": {
+      "any": 4
+    },
+    "src/server/routes/proxy/chat.codex-oauth.test.ts": {
+      "any": 8
+    },
+    "src/server/routes/proxy/chat.count-tokens.test.ts": {
+      "any": 6
+    },
+    "src/server/routes/proxy/chat.siteApiEndpoint.test.ts": {
+      "any": 9
+    },
+    "src/server/routes/proxy/chat.stream.test.ts": {
+      "any": 118
+    },
+    "src/server/routes/proxy/completions.ts": {
+      "any": 3
+    },
+    "src/server/routes/proxy/downstreamClientContext.routes.test.ts": {
+      "any": 13
+    },
+    "src/server/routes/proxy/embeddings.ts": {
+      "any": 3
+    },
+    "src/server/routes/proxy/images.edits.test.ts": {
+      "any": 3
+    },
+    "src/server/routes/proxy/images.ts": {
+      "any": 3
+    },
+    "src/server/routes/proxy/responses.codex-oauth.test.ts": {
+      "any": 26
+    },
+    "src/server/routes/proxy/responses.compact-upstream.test.ts": {
+      "any": 17
+    },
+    "src/server/routes/proxy/responses.websocket.test.ts": {
+      "any": 8
+    },
+    "src/server/routes/proxy/search.test.ts": {
+      "any": 3
+    },
+    "src/server/routes/proxy/search.ts": {
+      "any": 2
+    },
+    "src/server/routes/proxy/upstreamEndpoint.test.ts": {
+      "any": 19
+    },
+    "src/server/routes/proxy/videos.test.ts": {
+      "any": 1
+    },
+    "src/server/routes/proxy/videos.ts": {
+      "any": 3
+    },
+    "src/server/services/adminSnapshotStore.ts": {
+      "any": 2
+    },
+    "src/server/services/backgroundTaskService.ts": {
+      "any": 1
+    },
+    "src/server/services/backupService.test.ts": {
+      "any": 7
+    },
+    "src/server/services/backupService.ts": {
+      "any": 3
+    },
+    "src/server/services/balanceService.ts": {
+      "any": 2
+    },
+    "src/server/services/checkinScheduler.ts": {
+      "any": 2
+    },
+    "src/server/services/dashboardResourceSummary.test.ts": {
+      "any": 5
+    },
+    "src/server/services/databaseMigrationService.test.ts": {
+      "any": 10
+    },
+    "src/server/services/downstreamApiKeyTrendService.ts": {
+      "any": 1
+    },
+    "src/server/services/modelPricingService.ts": {
+      "any": 24
+    },
+    "src/server/services/modelService.discovery.test.ts": {
+      "any": 2
+    },
+    "src/server/services/notifyService.test.ts": {
+      "any": 32
+    },
+    "src/server/services/oauth/oauthAccount.test.ts": {
+      "any": 2
+    },
+    "src/server/services/oauth/quota.ts": {
+      "any": 1
+    },
+    "src/server/services/oauth/service.ts": {
+      "any": 2
+    },
+    "src/server/services/platforms/base.ts": {
+      "any": 4
+    },
+    "src/server/services/platforms/doneHub.ts": {
+      "any": 1
+    },
+    "src/server/services/platforms/gemini.ts": {
+      "any": 2
+    },
+    "src/server/services/platforms/newApi.ts": {
+      "any": 38
+    },
+    "src/server/services/platforms/oneApi.ts": {
+      "any": 9
+    },
+    "src/server/services/platforms/oneApiProtocol.ts": {
+      "any": 7
+    },
+    "src/server/services/platforms/oneHub.ts": {
+      "any": 2
+    },
+    "src/server/services/platforms/standardApiProvider.ts": {
+      "any": 4
+    },
+    "src/server/services/platforms/sub2api.test.ts": {
+      "any": 1
+    },
+    "src/server/services/platforms/sub2api.ts": {
+      "any": 37
+    },
+    "src/server/services/platforms/veloera.ts": {
+      "any": 2
+    },
+    "src/server/services/proxyFailureJudge.test.ts": {
+      "any": 1
+    },
+    "src/server/services/proxyFailureJudge.ts": {
+      "any": 19
+    },
+    "src/server/services/proxyFileStore.test.ts": {
+      "any": 1
+    },
+    "src/server/services/proxyUsageFallbackService.ts": {
+      "any": 4
+    },
+    "src/server/services/proxyUsageParser.ts": {
+      "any": 17
+    },
+    "src/server/services/runtimeModelProbe.test.ts": {
+      "any": 2
+    },
+    "src/server/services/siteAnnouncementStore.ts": {
+      "any": 2
+    },
+    "src/server/services/siteProxy.ts": {
+      "any": 2
+    },
+    "src/server/services/storedTimestampRepairService.ts": {
+      "any": 1
+    },
+    "src/server/services/tokenRouter.downstream-policy.test.ts": {
+      "any": 3
+    },
+    "src/server/services/upstreamEndpointDerivation.test.ts": {
+      "any": 1
+    },
+    "src/server/services/upstreamModelDescriptionService.ts": {
+      "any": 3
+    },
+    "src/server/services/usageAggregationService.ts": {
+      "any": 4
+    },
+    "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
+      "any": 1
+    },
+    "src/server/transformers/anthropic/messages/conversion.test.ts": {
+      "any": 2
+    },
+    "src/server/transformers/anthropic/messages/responseBridge.test.ts": {
+      "any": 1
+    },
+    "src/server/transformers/anthropic/messages/stream.test.ts": {
+      "any": 6
+    },
+    "src/server/transformers/canonical/openAiRequestBridge.test.ts": {
+      "any": 1
+    },
+    "src/server/transformers/openai/chat/index.test.ts": {
+      "any": 23
+    },
+    "src/server/transformers/openai/chat/responseBridge.test.ts": {
+      "any": 5
+    },
+    "src/server/transformers/openai/chat/streamBridge.test.ts": {
+      "any": 4
+    },
+    "src/server/transformers/openai/responses/aggregator.test.ts": {
+      "any": 20
+    },
+    "src/server/transformers/openai/responses/conversion.test.ts": {
+      "any": 2
+    },
+    "src/server/transformers/openai/responses/proxyStream.test.ts": {
+      "any": 2
+    },
+    "src/server/transformers/openai/responses/responseBridge.test.ts": {
+      "any": 5
+    },
+    "src/server/transformers/openai/responses/responseBridge.ts": {
+      "any": 8
+    },
+    "src/server/transformers/shared/chatFormatsCore.test.ts": {
+      "any": 3
+    },
+    "src/server/transformers/shared/chatFormatsCore.ts": {
+      "any": 78
+    },
+    "src/web/App.tsx": {
+      "any": 5
+    },
+    "src/web/api.test.ts": {
+      "any": 2
+    },
+    "src/web/api.ts": {
+      "any": 21
+    },
+    "src/web/components/ChangeKeyModal.tsx": {
+      "any": 1
+    },
+    "src/web/components/ModelAnalysisPanel.tsx": {
+      "any": 1
+    },
+    "src/web/components/ModernSelect.test.tsx": {
+      "any": 1
+    },
+    "src/web/components/NotificationPanel.tsx": {
+      "any": 3
+    },
+    "src/web/components/charts/DownstreamKeyTrendChart.tsx": {
+      "any": 1
+    },
+    "src/web/components/charts/SiteDistributionChart.tsx": {
+      "any": 1
+    },
+    "src/web/components/charts/SiteTrendChart.tsx": {
+      "any": 1
+    },
+    "src/web/domain/modelTesterSession.test.ts": {
+      "any": 1
+    },
+    "src/web/pages/Accounts.tsx": {
+      "any": 53
+    },
+    "src/web/pages/CheckinLog.tsx": {
+      "any": 2
+    },
+    "src/web/pages/Dashboard.tsx": {
+      "any": 11
+    },
+    "src/web/pages/DownstreamKeys.test.tsx": {
+      "any": 4
+    },
+    "src/web/pages/DownstreamKeys.tsx": {
+      "any": 7
+    },
+    "src/web/pages/ImportExport.tsx": {
+      "any": 14
+    },
+    "src/web/pages/ModelTester.tsx": {
+      "any": 45,
+      "eslint-disable": 1
+    },
+    "src/web/pages/Monitors.tsx": {
+      "any": 2
+    },
+    "src/web/pages/NotificationSettings.tsx": {
+      "any": 3
+    },
+    "src/web/pages/OAuthManagement.tsx": {
+      "any": 16
+    },
+    "src/web/pages/ProgramLogs.tsx": {
+      "any": 3
+    },
+    "src/web/pages/ProxyLogs.server-driven.test.tsx": {
+      "any": 3
+    },
+    "src/web/pages/ProxyLogs.tsx": {
+      "any": 8
+    },
+    "src/web/pages/Settings.tsx": {
+      "any": 23
+    },
+    "src/web/pages/SiteAnnouncements.tsx": {
+      "any": 4
+    },
+    "src/web/pages/Sites.tsx": {
+      "any": 20
+    },
+    "src/web/pages/TokenRoutes.tsx": {
+      "any": 15,
+      "eslint-disable": 1
+    },
+    "src/web/pages/Tokens.tsx": {
+      "any": 32
+    },
+    "src/web/pages/accounts.edit-panel.test.tsx": {
+      "any": 2
+    },
+    "src/web/pages/accounts.mobile-actions.test.tsx": {
+      "any": 2
+    },
+    "src/web/pages/accounts/AccountModelsModal.tsx": {
+      "any": 1
+    },
+    "src/web/pages/downstream-keys/DownstreamKeyDrawer.tsx": {
+      "any": 3
+    },
+    "src/web/pages/downstreamKeys.mobile-layout.test.tsx": {
+      "any": 4
+    },
+    "src/web/pages/helpers/accountConnection.ts": {
+      "any": 1
+    },
+    "src/web/pages/helpers/modelTesterSession.test.ts": {
+      "any": 1
+    },
+    "src/web/pages/settings/payloadRulesVisual.ts": {
+      "any": 2
+    },
+    "src/web/pages/token-routes/AddChannelModal.tsx": {
+      "any": 1
+    },
+    "src/web/pages/token-routes/RouteCard.test.tsx": {
+      "any": 1
+    },
+    "src/web/test-utils/testApiCompat.ts": {
+      "any": 7
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/bands/liquid-bands.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/beads/flat-dots.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/cells-material/liquid-cells.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/cells-material/tile-marks.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/area/use-liquid-area.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/area/use-liquid-layers.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/cells/cell-canvas.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/distribution/density.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/distribution/liquid-shapes.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/distribution/ridgeline.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/distribution/violin.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/hierarchy/circle-pack.tsx": {
+      "eslint-disable": 2
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/hierarchy/sankey.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/hierarchy/strata.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/hierarchy/sunburst.tsx": {
+      "eslint-disable": 2
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/hierarchy/treemap.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/radial/polar-area.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/radial/radar.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/radial/radial-bars.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/radial/radial-time.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/radial/use-radial-layer.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/relations/alluvial.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/relations/arc-diagram.tsx": {
+      "eslint-disable": 2
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/relations/chord-diagram.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/relations/ribbon-liquid.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/ring/donut-chart.tsx": {
+      "eslint-disable": 2
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/ring/gauge.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/charts/signal/request-spectrum.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/dots/dot-marks.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/drag/drag-handle.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/drag/draw.tsx": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/glass/marks.ts": {
+      "eslint-disable": 1
+    },
+    "src/web/v2g/src/components/liquid-charts/liquid/rings/ring-marks.ts": {
+      "eslint-disable": 1
+    }
   }
 }
