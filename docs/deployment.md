@@ -331,15 +331,21 @@ your-domain.com {
 - 找不到 `/app/dist/server/db/migrate.js`：面板可能沿用了 1.3.x 的启动命令。新版把程序放在
   `/app/bootstrap`。入口识别原版 `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"`
   后直接交给 Runner，由它选版本、检查数据库兼容记录、执行迁移并启动服务。
-- `EACCES` 创建 `/app/data/.locks-database-floor`：1.3.x 以 root 写入，服务用户可能无法写入旧卷。
-  默认入口以 root 初始化，只调整默认挂载根目录和默认 SQLite 文件（`hub.db` 及其 WAL、SHM、journal）
-  中属于 root 的项，然后降权到 `1000:1000`。不会递归修改已安装版本。
+- `EACCES` 读写数据库兼容记录或锁：1.3.x 默认以 root 写入。若 1.4 曾用 `user: "0:0"`
+  启动，锁、状态和已安装版本也可能属于 root。默认入口递归检查 `/app/data` 和 `/app/runtime`，
+  只将 UID 0 的目录、符号链接本身和单链接普通文件转给 `1000:1000`。不进入嵌套挂载，
+  不跟随符号链接，不改动多重硬链接文件或其他 UID 的内容。
+
+从 root 降权时，入口保留非零附加组（`group_add`），并将空的 HOME 或 `/root` 换为
+`/home/node`，供 cosign 写入签名校验缓存。自定义 HOME 会保留，请确保服务用户可写。
+降权后或直接以非 root 启动时，入口会检查默认数据库、兼容记录、锁及 runtime 的访问权限。
+若日志列出无权访问的路径，请先停服备份，核对硬链接及共享文件的用途，再按提示授权。
 
 指定非 root 的 Compose `user:` 或 Kubernetes `runAsUser` 时，入口保留该身份并跳过改属主。
 要求 `runAsNonRoot` 的 Pod 请显式设置非零 `runAsUser`。覆盖入口时也要自行指定非 root 用户。
 根文件系统可只读，但两个卷都需可写，且 runtime 不能以 `noexec` 挂载，否则无法加载原生模块。
-若镜像较旧、禁用了改属主权限或使用自定义路径，停服备份后手动授权。以下以专用绑定目录为例，
-请按实际路径和 UID/GID 替换：
+若镜像较旧、禁用了改属主权限或使用自定义路径，停服备份后手动授权。以下全目录改属主命令
+仅适用于没有共享文件或嵌套挂载的专用绑定目录，请按实际路径和 UID/GID 替换：
 
 ```bash
 docker compose stop metapi

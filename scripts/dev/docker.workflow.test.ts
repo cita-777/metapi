@@ -26,8 +26,12 @@ describe('docker and release workflows', () => {
     expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]');
     expect(dockerfile).toContain('CMD ["node", "/app/docker-runner.mjs"]');
     const entrypoint = readFileSync(resolve(process.cwd(), 'docker/docker-entrypoint.sh'), 'utf8');
-    expect(entrypoint).toContain('setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs');
-    expect(entrypoint).not.toMatch(/chown\s+-R/);
+    expect(entrypoint).toContain('setpriv --reuid=1000 --regid=1000 --no-new-privs');
+    expect(entrypoint).toContain('-xdev');
+    expect(entrypoint).toContain('-user 0');
+    expect(entrypoint).toContain('-type f -links 1');
+    expect(entrypoint).toContain('chown -h --from=0');
+    expect(entrypoint).not.toMatch(/chown\s+-\w*R/);
     expect(dockerfile).toContain('/usr/local/bin/cosign');
     expect(dockerfile).toContain('rm -rf node_modules/@resvg/resvg-js-linux-*-musl');
     expect(dockerfile).toContain('VOLUME ["/app/data", "/app/runtime"]');
@@ -99,10 +103,76 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
     expect(run([...options, '--user', '1234:1234'], 'id', '-u').stdout.trim()).toBe('1234');
   });
 
+  it('restores a writable service home without overriding an explicit HOME', () => {
+    const options = ['--tmpfs', '/app/data'];
+    for (const env of [[], ['-e', 'HOME=']]) {
+      const result = run([...options, ...env], 'sh', '-ec', 'mkdir "$HOME/.sigstore" && printenv HOME');
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe('/home/node');
+    }
+    expect(run([...options, '-e', 'HOME=/custom'], 'printenv', 'HOME').stdout.trim()).toBe('/custom');
+  });
+
+  it('preserves supplementary groups except root when dropping privileges', () => {
+    const result = run(['--tmpfs', '/app/data', '--group-add', '2000', '--group-add', '3000'], 'id', '-G');
+    expect(result.stdout.trim().split(/\s+/).sort()).toEqual(['1000', '2000', '3000']);
+  });
+
+  it('repairs a 1.4 root run without taking over shared files or traversing mounts and links', () => {
+    const result = run([
+      '--tmpfs', '/app/data:mode=755', '--tmpfs', '/app/data/nested:mode=755',
+      '-e', 'DATA_DIR=./data', '-e', 'UPDATE_CENTER_RUNTIME_DIR=/app/runtime/', '--entrypoint', 'sh',
+    ], '-ec', `
+      mkdir -m 700 /app/data/.locks-database-floor /app/runtime/.locks-state
+      mkdir -p /app/runtime/releases/1.4.0/dist
+      touch /app/data/.metapi-database-floor-test.json /app/runtime/releases/1.4.0/dist/server.js
+      echo '{"startupBlocked":true}' > /app/runtime/state.json
+      chmod 600 /app/data/.metapi-database-floor-test.json /app/runtime/state.json
+      ln -s releases/1.4.0 /app/runtime/current
+      touch /tmp/outside /app/data/shared /app/data/other /app/data/nested/file
+      ln -s /tmp/outside /app/data/link
+      ln /app/data/shared /app/data/second
+      chown 1234:1234 /app/data/other
+      docker-entrypoint.sh node /app/docker-runner.mjs || test "$?" = 1
+      stat -c %u /app/data/.metapi-database-floor-test.json /app/data/.locks-database-floor \
+        /app/runtime/.locks-state /app/runtime/state.json /app/runtime/releases/1.4.0/dist/server.js \
+        /app/runtime/current /app/data/link /tmp/outside /app/data/shared /app/data/other \
+        /app/data/nested /app/data/nested/file
+    `);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain('[metapi-runner] update transaction exhausted');
+    expect(result.stdout.trim().split(/\s+/)).toEqual([
+      '1000', '1000', '1000', '1000', '1000', '1000', '1000', '0', '0', '1234', '0', '0',
+    ]);
+  });
+
   it('reports the affected mount and effective user on permission errors', () => {
     const result = run(['--tmpfs', '/app/data:mode=755', '--user', '1234:1234']);
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/\/app\/data.*read-write.*1234:1234/);
+  });
+
+  it('reports a skipped hard link before the runner can attempt migration', () => {
+    const floor = '/app/data/.metapi-database-floor-test.json';
+    const result = run(['--tmpfs', '/app/data:mode=755', '--entrypoint', 'sh'], '-ec', `
+      touch ${floor}
+      ln ${floor} /app/data/shared
+      exec docker-entrypoint.sh node /app/docker-runner.mjs
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`chown -h 1000:1000 ${floor}`);
+    expect(result.stderr).not.toContain('[metapi-runner]');
+  });
+
+  it('checks nested permissions with the explicit service identity', () => {
+    const result = run(['--tmpfs', '/app/data:mode=755', '--entrypoint', 'sh'], '-ec', `
+      chown 1234:1234 /app/data /app/runtime
+      mkdir -m 700 /app/runtime/.locks-state
+      exec setpriv --reuid=1234 --regid=1234 --clear-groups docker-entrypoint.sh node /app/docker-runner.mjs
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('chown -h 1234:1234 /app/runtime/.locks-state');
+    expect(result.stderr).not.toContain('[metapi-runner]');
   });
 
   it('stops before migration and explains how to fix a read-only volume', () => {

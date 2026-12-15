@@ -11,38 +11,72 @@ if [ "$#" -eq 3 ] && { [ "$1" = sh ] || [ "$1" = /bin/sh ]; } && [ "$2" = -c ]; 
 fi
 
 uid=$(/usr/bin/id -u)
-check_mount() {
-    path=$1
-    if [ "$uid" = 0 ]; then
-        # Never recurse into releases, follow links, or take over another user's files.
-        /usr/bin/chown -h --from=0 1000:1000 "$path" && return
-        owner=1000:1000
-    else
-        if [ -w "$path" ] && { [ ! -d "$path" ] || [ -x "$path" ]; }; then return; fi
-        owner="$uid:$(/usr/bin/id -g)"
-    fi
-    echo "[metapi] Cannot write $path. Mount it read-write and grant $owner write access on the host (chown $owner on the corresponding path)." >&2
+permission_error() {
+    target=$(/usr/bin/printf '%q' "$1")
+    printf '[metapi] Cannot access %s. Mount it read-write and grant %s access.\n' "$target" "$2" >&2
+    echo "Stop Metapi, back up the volume and check for shared hard links. On the mounted volume as root:" >&2
+    printf 'chown -h %s %s && chmod u+rwX %s\n' "$2" "$target" "$target" >&2
     exit 1
 }
 
+check_mount() {
+    # Match equivalent paths in the runner's working directory without resolving symlinks.
+    [ "$(/usr/bin/realpath -sm -- "$1")" = "$2" ] || return 0
+    mount=$2
+    set -- -P "$mount" -xdev
+    # -xdev still visits the mount point itself and does not exclude same-device binds.
+    while read -r _ _ _ _ nested _; do
+        case "$nested" in
+            "$mount"/*) set -- "$@" -samefile "$(printf '%b' "$nested")" -prune -o ;;
+        esac
+    done < /proc/self/mountinfo
+
+    if [ "$uid" = 0 ]; then
+        # A previous root run can leave private locks, floor records and entire releases.
+        /usr/bin/find "$@" -user 0 \
+            \( -type d -o -type l -o \( -type f -links 1 \) \) \
+            -execdir /usr/bin/chown -h --from=0 1000:1000 -- {} + || permission_error "$mount" 1000:1000
+        return
+    fi
+
+    # Only inspect live database files in data. Release payloads are immutable;
+    # switching pointers and pruning releases require writable parent directories.
+    blocked=$(/usr/bin/find "$@" \
+        \( -path '/app/data/*' ! -path '/app/data/.locks-*' ! -name '.metapi-database-floor-*.json' \
+            ! -name 'hub.db' ! -name 'hub.db-wal' ! -name 'hub.db-shm' ! -name 'hub.db-journal' -prune \) -o \
+        \( \( -type d \( ! -readable -o ! -writable -o ! -executable \) \) -o \
+           \( -type f \( ! -readable -o \( ! -path '/app/runtime/releases/*' ! -writable \) \) \) \) \
+        -print -quit) || permission_error "$mount" "$uid:$(/usr/bin/id -g)"
+    if [ -n "$blocked" ]; then
+        permission_error "$blocked" "$uid:$(/usr/bin/id -g)"
+    fi
+}
+
 if [ "$#" -eq 2 ] && [ "$1" = node ] && [ "$2" = /app/docker-runner.mjs ]; then
-    if [ "${DATA_DIR:-}" = /app/data ]; then
-        check_mount /app/data
-        if [ -z "${DB_URL:-}" ]; then
-            for db in /app/data/hub.db /app/data/hub.db-wal /app/data/hub.db-shm /app/data/hub.db-journal; do
-                if [ ! -L "$db" ] && [ -f "$db" ] && [ "$(/usr/bin/stat -c %h "$db")" = 1 ]; then
-                    check_mount "$db"
-                fi
-            done
-        fi
-    fi
-    if [ "${UPDATE_CENTER_RUNTIME_DIR:-}" = /app/runtime ]; then
-        check_mount /app/runtime
-    fi
+    check_mount "${DATA_DIR:-/app/data}" /app/data
+    check_mount "${UPDATE_CENTER_RUNTIME_DIR:-/app/runtime}" /app/runtime
 fi
 
 if [ "$uid" = 0 ]; then
     # Recheck access as the service user before running any Node or custom command.
-    exec /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs /usr/local/bin/docker-entrypoint.sh "$@"
+    set -- /usr/local/bin/docker-entrypoint.sh "$@"
+    if [ -z "${HOME:-}" ] || [ "$HOME" = /root ]; then
+        service_home=$(/usr/bin/getent passwd 1000 | /usr/bin/cut -d: -f6)
+        set -- /usr/bin/env "HOME=${service_home:-/home/node}" "$@"
+    fi
+
+    # Preserve Docker group_add grants, but never retain the root group.
+    extra_groups=
+    for gid in $(/usr/bin/id -G); do
+        if [ "$gid" != 0 ]; then
+            extra_groups="${extra_groups:+$extra_groups,}$gid"
+        fi
+    done
+    if [ -n "$extra_groups" ]; then
+        set -- --groups "$extra_groups" "$@"
+    else
+        set -- --clear-groups "$@"
+    fi
+    exec /usr/bin/setpriv --reuid=1000 --regid=1000 --no-new-privs "$@"
 fi
 exec /usr/local/bin/node-entrypoint.sh "$@"

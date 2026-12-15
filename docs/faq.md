@@ -89,7 +89,7 @@ docker compose up -d
 
 ### Q: Docker 从 1.3.x 升级后提示找不到 migrate.js 或无法创建 .locks-database-floor
 
-前者通常是面板保留了旧启动命令，后者是旧卷对服务用户不可写。恢复镜像默认入口和命令，
+**A:** 前者通常是面板保留了旧启动命令，后者是旧卷对服务用户不可写。恢复镜像默认入口和命令，
 确认 data、runtime 都可写。自动处理范围和手动修复命令见 [1.3.x 升级说明](./deployment.md#docker-upgrade-13)。
 
 ### Q: 桌面版启动失败

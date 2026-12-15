@@ -334,16 +334,25 @@ Only images containing the fix for #685 handle these cases automatically:
   store the application under `/app/bootstrap`. The entrypoint redirects the original
   `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"` to the runner, which
   selects the release, checks database compatibility, runs migrations and starts the server.
-- `EACCES` creating `/app/data/.locks-database-floor`: 1.3.x wrote files as root. The default
-  entrypoint starts as root, changes ownership only for root-owned mount roots and default SQLite
-  files (`hub.db`, WAL, SHM and journal), then switches to `1000:1000`. It does not recursively
-  change ownership of installed releases.
+- `EACCES` accessing database compatibility records or locks: 1.3.x wrote files as root. Running
+  1.4 with `user: "0:0"` can also leave root-owned locks, state and installed releases. The default
+  entrypoint scans `/app/data` and `/app/runtime` recursively and transfers only UID 0 directories,
+  symlinks themselves and regular files with a single link to `1000:1000`. It skips nested mounts,
+  symlink targets, files with multiple hard links and entries owned by other users.
+
+When dropping root privileges, the entrypoint keeps nonzero supplementary groups (`group_add`).
+It replaces an empty HOME or `/root` with `/home/node` for the cosign verification cache. If you set
+a different HOME, make sure the service user can write to it. After switching users or starting as
+non-root, the entrypoint checks access to the default database, compatibility records, locks and
+runtime. If a path fails these checks, stop the service, back up and check for shared files and hard
+links before applying the permission fix shown in the logs.
 
 An explicit non-root Compose `user:` or Kubernetes `runAsUser` is preserved and skips ownership
 changes. For Pods with `runAsNonRoot`, specify a nonzero `runAsUser`. Set a non-root user explicitly
 if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
-and runtime must allow execution to load native modules. For earlier images, restricted permissions or custom paths, stop the
-service and back up before adjusting ownership. Replace these dedicated bind paths and UID/GID as needed:
+and runtime must allow execution to load native modules. For earlier images, restricted permissions
+or custom paths, stop the service and back up before adjusting ownership. Use the recursive command
+only for dedicated directories without shared files or nested mounts. Replace the paths and UID/GID:
 
 ```bash
 docker compose stop metapi
