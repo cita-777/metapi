@@ -442,10 +442,16 @@ describe('responses websocket transport', () => {
     const active = createClientSocket(baseUrl, headers);
     await waitForSocketOpen(active);
     for (let i = 0; i < 120; i++) {
-      const response = await app.inject({ url: '/v1/auth-check', headers, remoteAddress: '127.0.0.1' });
-      expect(response.statusCode).toBe(401);
+      authorizeDownstreamTokenMock.mockResolvedValueOnce({
+        ok: false, statusCode: 403, reason: 'invalid', error: 'Invalid API key',
+      });
+      const response = await app.inject({
+        url: '/v1/auth-check', headers: { ...headers, 'x-api-key': 'unknown' }, remoteAddress: '127.0.0.1',
+      });
+      expect(response.statusCode).toBe(403);
     }
 
+    authorizeDownstreamTokenMock.mockClear();
     const blocked = createClientSocket(baseUrl, headers);
     const [, rejection] = await once(blocked, 'unexpected-response');
     rejection.resume();
@@ -459,10 +465,10 @@ describe('responses websocket transport', () => {
     expect(await messages).toMatchObject([{
       type: 'error', status: 429, error: { type: 'rate_limit_error', retry_after: expect.any(Number) },
     }]);
-    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(1);
+    expect(authorizeDownstreamTokenMock).not.toHaveBeenCalled();
     const other = createClientSocket(baseUrl, { 'x-forwarded-for': '192.0.2.2' });
     await waitForSocketOpen(other);
-    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(2);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(1);
   });
 
   afterAll(async () => {

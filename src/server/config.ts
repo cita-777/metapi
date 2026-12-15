@@ -1,5 +1,5 @@
-import { stripTrailingSlashes } from '../shared/urlNormalization.js';
 import 'dotenv/config';
+import { stripTrailingSlashes } from '../shared/urlNormalization.js';
 import type { FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
 

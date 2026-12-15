@@ -5,14 +5,13 @@ import { config } from '../config.js';
 import { authorizeDownstreamToken, consumeManagedKeyRequest, type DownstreamTokenAuthResult } from '../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
 import { getCurrentRequestLifecycle, throwIfRequestTerminated } from '../proxy-core/logicalRequestLifecycle.js';
-import { createRateLimitReservation } from './requestRateLimit.js';
+import { createRateLimitCheck } from './requestRateLimit.js';
 import { getRequestClientIp, isIpAllowed } from './clientIp.js';
 
 export { extractClientIp, findInvalidIpAllowlistEntries, getRequestClientIp, isIpAllowed } from './clientIp.js';
 
-// 成功鉴权返还额度；失败和正在校验的请求按客户端 IP 共享一分钟预算。
-const reserveAdminAuthAttempt = createRateLimitReservation({ bucket: 'admin-auth', max: 60, windowMs: 60_000 });
-const reserveProxyAuthAttempt = createRateLimitReservation({ bucket: 'proxy-auth', max: 120, windowMs: 60_000 });
+const checkAdminFailures = createRateLimitCheck({ bucket: 'admin-auth', max: 60, windowMs: 60_000 });
+const checkProxyFailures = createRateLimitCheck({ bucket: 'proxy-auth', max: 120, windowMs: 60_000 });
 const AUTH_RATE_LIMIT_MESSAGE = 'Too many authentication attempts. Please try again later.';
 
 export interface ProxyAuthContext {
@@ -32,27 +31,26 @@ const proxyAuthContextByRequest = new WeakMap<FastifyRequest, ProxyAuthContext>(
 
 export async function authMiddleware(request: FastifyRequest, reply: FastifyReply) {
   const clientIp = getRequestClientIp(request);
-  const reservation = reserveAdminAuthAttempt(clientIp);
-  if (!reservation.allowed) {
-    reply.code(429).header('retry-after', String(reservation.retryAfterSec)).send({ error: AUTH_RATE_LIMIT_MESSAGE });
-    return;
-  }
   if (!isIpAllowed(clientIp, config.adminIpAllowlist)) {
     reply.code(403).send({ error: 'IP not allowed' });
     return;
   }
 
-  const auth = request.headers.authorization;
-  if (!auth) {
+  const token = request.headers.authorization?.replace(/^Bearer(?:\s+|$)/i, '');
+  if (!token?.trim()) {
     reply.code(401).send({ error: 'Missing Authorization header' });
     return;
   }
-  const token = auth.replace('Bearer ', '');
+  const limit = checkAdminFailures(clientIp);
+  if (!limit.allowed) {
+    reply.code(429).header('retry-after', String(limit.retryAfterSec)).send({ error: AUTH_RATE_LIMIT_MESSAGE });
+    return;
+  }
   if (token !== config.authToken) {
+    limit.record();
     reply.code(403).send({ error: 'Invalid token' });
     return;
   }
-  reservation.release();
 }
 
 type ProxyAuthResult = DownstreamTokenAuthResult
@@ -63,22 +61,16 @@ export async function authorizeProxyRequest(
   request: FastifyRequest | IncomingMessage,
   token: string,
 ): Promise<ProxyAuthResult> {
-  const reservation = reserveProxyAuthAttempt(getRequestClientIp(request));
-  if (!reservation.allowed) {
-    return { ok: false, statusCode: 429, error: AUTH_RATE_LIMIT_MESSAGE, retryAfterSec: reservation.retryAfterSec };
-  }
-  if (!token) {
+  if (!token.trim()) {
     return { ok: false, statusCode: 401, reason: 'missing', error: 'Missing Authorization, x-api-key, x-goog-api-key, or key query parameter' };
   }
-  try {
-    const result = await authorizeDownstreamToken(token);
-    if (result.ok) reservation.release();
-    return result;
-  } catch (error) {
-    // 数据库等基础设施故障不计入凭据失败。
-    reservation.release();
-    throw error;
+  const limit = checkProxyFailures(getRequestClientIp(request));
+  if (!limit.allowed) {
+    return { ok: false, statusCode: 429, error: AUTH_RATE_LIMIT_MESSAGE, retryAfterSec: limit.retryAfterSec };
   }
+  const result = await authorizeDownstreamToken(token);
+  if (!result.ok && result.reason === 'invalid') limit.record();
+  return result;
 }
 
 export async function proxyAuthMiddleware(request: FastifyRequest, reply: FastifyReply) {

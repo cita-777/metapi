@@ -1,7 +1,9 @@
+import type { IncomingMessage } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../config.js';
-import { authMiddleware, proxyAuthMiddleware } from './auth.js';
+import { authMiddleware, authorizeProxyRequest, proxyAuthMiddleware } from './auth.js';
 import { createAdminAuthHook } from './apiPath.js';
 import { resetRequestRateLimitStore } from './requestRateLimit.js';
 
@@ -13,6 +15,13 @@ vi.mock('../services/downstreamApiKeyService.js', () => ({
 
 const invalidKey = { ok: false, statusCode: 403, error: 'Invalid API key', reason: 'invalid' };
 const validKey = { ok: true, source: 'global', token: 'valid-proxy-key', key: null };
+const invalidAdmin = { url: '/api/ping', headers: { authorization: 'Bearer invalid' } };
+const invalidProxy = { url: '/v1/ping', headers: { 'x-api-key': 'invalid' } };
+
+function proxyRequest(remoteAddress = '192.0.2.1') {
+  return { headers: {}, socket: { remoteAddress } } as IncomingMessage;
+}
+
 const originalConfig = {
   authToken: config.authToken,
   adminIpAllowlist: config.adminIpAllowlist,
@@ -48,25 +57,31 @@ describe('authentication admission limits', () => {
     vi.restoreAllMocks();
   });
 
-  it('limits missing and invalid admin credentials before route handlers and restores the window', async () => {
+  it('limits mismatched admin tokens and restores the window', async () => {
     for (let i = 0; i < 60; i += 1) {
-      const response = await app.inject({
-        url: '/api/ping',
-        headers: i % 2 === 0 ? {} : { authorization: 'Bearer invalid' },
-      });
-      expect(response.statusCode).toBe(i % 2 === 0 ? 401 : 403);
+      expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
     }
     now += 10_000;
-    const blocked = await app.inject('/api/ping');
+    const blocked = await app.inject(invalidAdmin);
     expect(blocked.statusCode).toBe(429);
     expect(blocked.headers['retry-after']).toBe('50');
     expect(blocked.json()).toEqual({ error: expect.stringContaining('authentication') });
     now += 50_000;
-    expect((await app.inject('/api/ping')).statusCode).toBe(401);
+    expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
+  });
+
+  it('does not charge missing admin credentials or IP allowlist rejections', async () => {
+    for (let i = 0; i < 61; i++) expect((await app.inject('/api/ping')).statusCode).toBe(401);
+    config.adminIpAllowlist = ['192.0.2.5'];
+    for (let i = 0; i < 61; i++) expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
+    config.adminIpAllowlist = [];
+    const response = await app.inject({ url: '/api/ping', headers: { authorization: 'Bearer valid-admin-token' } });
+    expect(response.statusCode).toBe(200);
   });
 
   it('keeps admin and proxy budgets separate and stops blocked proxy lookups', async () => {
-    for (let i = 0; i < 60; i += 1) await app.inject('/api/ping');
+    for (let i = 0; i < 60; i += 1) await app.inject(invalidAdmin);
+    expect((await app.inject(invalidAdmin)).statusCode).toBe(429);
     for (let i = 0; i < 120; i += 1) {
       const response = await app.inject({ url: '/v1/ping', headers: { 'x-api-key': `invalid-${i}` } });
       expect(response.statusCode).toBe(403);
@@ -78,53 +93,71 @@ describe('authentication admission limits', () => {
     expect(consume).not.toHaveBeenCalled();
   });
 
-  it('counts missing proxy credentials without consulting the database', async () => {
-    for (let i = 0; i < 120; i += 1) expect((await app.inject('/v1/ping')).statusCode).toBe(401);
-    expect((await app.inject('/v1/ping')).statusCode).toBe(429);
+  it('does not look up or charge missing proxy credentials', async () => {
+    for (let i = 0; i < 121; i += 1) expect((await app.inject('/v1/ping')).statusCode).toBe(401);
     expect(authorize).not.toHaveBeenCalled();
+    expect((await app.inject(invalidProxy)).statusCode).toBe(403);
   });
 
-  it('allows repeated successful authentication without clearing previous failures', async () => {
-    for (let i = 0; i < 59; i += 1) await app.inject('/api/ping');
-    for (let i = 0; i < 119; i += 1) await app.inject('/v1/ping');
-    authorize.mockResolvedValue(validKey);
-    for (let i = 0; i < 150; i += 1) {
-      expect((await app.inject({ url: '/api/ping', headers: { authorization: 'Bearer valid-admin-token' } })).statusCode).toBe(200);
-      expect((await app.inject({ url: '/v1/ping', headers: { 'x-goog-api-key': 'valid-proxy-key' } })).statusCode).toBe(200);
-    }
-    expect((await app.inject('/api/ping')).statusCode).toBe(401);
-    expect((await app.inject('/api/ping')).statusCode).toBe(429);
-    expect((await app.inject('/v1/ping')).statusCode).toBe(401);
-    expect((await app.inject('/v1/ping')).statusCode).toBe(429);
+  it('keeps earlier failures across successful authentication and stops blocked lookups', async () => {
+    for (let i = 0; i < 59; i++) await app.inject(invalidAdmin);
+    for (let i = 0; i < 119; i++) await app.inject(invalidProxy);
+    authorize.mockResolvedValueOnce(validKey);
+    expect((await app.inject({ url: '/api/ping', headers: { authorization: 'Bearer valid-admin-token' } })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/v1/ping', headers: { 'x-goog-api-key': 'valid-proxy-key' } })).statusCode).toBe(200);
+    expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
+    expect((await app.inject(invalidAdmin)).statusCode).toBe(429);
+    expect((await app.inject(invalidProxy)).statusCode).toBe(403);
+    expect((await app.inject(invalidProxy)).statusCode).toBe(429);
+    expect(authorize).toHaveBeenCalledTimes(121);
   });
 
-  it('ignores spoofed forwarding headers and separates clients behind a trusted proxy', async () => {
-    for (let i = 0; i < 60; i += 1) {
-      await app.inject({ url: '/api/ping', remoteAddress: '203.0.113.1', headers: { 'x-forwarded-for': `198.51.100.${i}` } });
-    }
-    expect((await app.inject({ url: '/api/ping', remoteAddress: '203.0.113.1', headers: { 'x-forwarded-for': '127.0.0.1' } })).statusCode).toBe(429);
+  it('ignores untrusted forwarding headers and separates clients behind a trusted proxy', async () => {
+    const attempt = (remoteAddress: string, forwarded: string) => app.inject({
+      url: '/api/ping', remoteAddress, headers: { ...invalidAdmin.headers, 'x-forwarded-for': forwarded },
+    });
+    for (let i = 0; i < 60; i++) await attempt('203.0.113.1', `198.51.100.${i}`);
+    expect((await attempt('203.0.113.1', '127.0.0.1')).statusCode).toBe(429);
     config.trustedProxies = ['10.0.0.0/8'];
-    for (let i = 0; i < 60; i += 1) {
-      await app.inject({ url: '/api/ping', remoteAddress: '10.0.0.1', headers: { 'x-forwarded-for': '198.51.100.1' } });
-    }
-    expect((await app.inject({ url: '/api/ping', remoteAddress: '10.0.0.1', headers: { 'x-forwarded-for': '127.0.0.1, 198.51.100.1' } })).statusCode).toBe(429);
-    expect((await app.inject({ url: '/api/ping', remoteAddress: '10.0.0.1', headers: { 'x-forwarded-for': '198.51.100.2' } })).statusCode).toBe(401);
+    for (let i = 0; i < 60; i++) await attempt('10.0.0.1', '198.51.100.1');
+    expect((await attempt('10.0.0.1', '127.0.0.1, 198.51.100.1')).statusCode).toBe(429);
+    expect((await attempt('10.0.0.1', '198.51.100.2')).statusCode).toBe(403);
   });
 
-  it('reserves capacity before asynchronous authorization to bound concurrent invalid lookups', async () => {
-    const releases: Array<() => void> = [];
-    authorize.mockImplementation(() => new Promise((resolve) => releases.push(() => resolve(invalidKey))));
-    const requests = Array.from({ length: 125 }, () => app.inject({
-      url: '/v1/ping', headers: { 'x-api-key': 'invalid' },
-    }).then((response) => response.statusCode));
-    try {
-      await vi.waitFor(() => expect(authorize).toHaveBeenCalledTimes(120));
-    } finally {
-      releases.forEach((release) => release());
+  it('admits 200 simultaneous valid requests during asynchronous authorization', async () => {
+    authorize.mockImplementation(async () => {
+      await delay(5);
+      return validKey;
+    });
+    const results = await Promise.all(Array.from({ length: 200 }, () => authorizeProxyRequest(proxyRequest(), validKey.token)));
+    expect(results.filter((result) => result.ok)).toHaveLength(200);
+    expect(authorize).toHaveBeenCalledTimes(200);
+  });
+
+  it.each(['disabled', 'expired', 'over_cost', 'over_requests'])(
+    'does not block a different key sharing the IP after 120 %s responses',
+    async (reason) => {
+      authorize.mockResolvedValue({ ok: false, statusCode: 403, reason, error: reason });
+      for (let i = 0; i < 120; i++) {
+        const result = await authorizeProxyRequest(proxyRequest(), 'known-key');
+        expect(result).toMatchObject({ ok: false, reason });
+      }
+      authorize.mockResolvedValueOnce(validKey);
+      expect(await authorizeProxyRequest(proxyRequest(), validKey.token)).toEqual(validKey);
+    },
+  );
+
+  it('shares one failure budget across 300 addresses of a /64 and isolates the next prefix', async () => {
+    const statuses: number[] = [];
+    for (let i = 1; i <= 300; i++) {
+      const request = proxyRequest(`2001:db8:1:2::${i.toString(16)}`);
+      const result = await authorizeProxyRequest(request, 'unknown');
+      if (!result.ok) statuses.push(result.statusCode);
     }
-    const responses = await Promise.all(requests);
-    expect(responses.filter((status) => status === 403)).toHaveLength(120);
-    expect(responses.filter((status) => status === 429)).toHaveLength(5);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(180);
+    expect(authorize).toHaveBeenCalledTimes(120);
+    authorize.mockResolvedValueOnce(validKey);
+    expect(await authorizeProxyRequest(proxyRequest('2001:db8:1:3::1'), validKey.token)).toEqual(validKey);
   });
 
   it('does not charge database failures to the client authentication budget', async () => {

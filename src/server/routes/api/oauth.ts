@@ -4,7 +4,7 @@ import { AccountUpdateConflictError } from '../../services/accountIdentityTransa
 import { ResourceIdentityError } from '../../services/accountIdentityService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
-import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
+import { createRateLimitGuard, rateLimitClientKey } from '../../middleware/requestRateLimit.js';
 import { getRequestClientIp } from '../../middleware/clientIp.js';
 import {
   getOauthProviderDefaults,
@@ -113,7 +113,7 @@ function sendOauthSensitiveRateLimit(reply: FastifyReply, error: unknown): void 
 
 async function limitOauthSensitiveRoute(request: FastifyRequest, reply: FastifyReply) {
   try {
-    await oauthQuotaBatchRefreshLimiter.consume(getRequestClientIp(request));
+    await oauthQuotaBatchRefreshLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
   } catch (error) {
     sendOauthSensitiveRateLimit(reply, error);
     return reply;
@@ -326,7 +326,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthProxyUpdateLimiter.consume(getRequestClientIp(request));
+        await oauthProxyUpdateLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -420,7 +420,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthImportLimiter.consume(getRequestClientIp(request));
+        await oauthImportLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -461,7 +461,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitCreateLimiter.consume(getRequestClientIp(request));
+        await oauthRouteUnitCreateLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -503,7 +503,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitUpdateLimiter.consume(getRequestClientIp(request));
+        await oauthRouteUnitUpdateLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
@@ -541,7 +541,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     { preHandler: [limitOauthConnectionMutate] },
     async (request, reply) => {
       try {
-        await oauthRouteUnitDeleteLimiter.consume(getRequestClientIp(request));
+        await oauthRouteUnitDeleteLimiter.consume(rateLimitClientKey(getRequestClientIp(request)));
       } catch (error) {
         sendOauthSensitiveRateLimit(reply, error);
         return;
