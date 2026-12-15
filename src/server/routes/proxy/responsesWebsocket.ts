@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import { asTrimmedString } from '../../shared/values.js';
-import { headerValueToString } from '../../shared/headers.js';
+import { extractBearerToken, headerValueToString } from '../../shared/headers.js';
 import { authorizeProxyRequest } from '../../middleware/auth.js';
 import { createCodexWebsocketRuntime } from '../../proxy-core/runtime/codexWebsocketRuntime.js';
 import { handleResponsesWebsocketConnection } from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
@@ -13,8 +13,8 @@ const installedApps = new WeakSet<FastifyInstance>();
 const WS_TURN_STATE_HEADER = 'x-codex-turn-state';
 
 function extractWebsocketAuthToken(request: IncomingMessage, url: URL): string {
-  const auth = headerValueToString(request.headers.authorization);
-  if (auth) return auth.replace(/^Bearer\s+/i, '').trim();
+  const auth = extractBearerToken(request.headers.authorization);
+  if (auth !== undefined) return auth;
   const apiKey = headerValueToString(request.headers['x-api-key']);
   if (apiKey) return apiKey;
   const googApiKey = headerValueToString(request.headers['x-goog-api-key']);

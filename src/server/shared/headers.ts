@@ -27,6 +27,11 @@ export function headerValueToString(raw: unknown): string | null {
   return null;
 }
 
+// 仅缺少 Authorization 时返回 undefined；空凭据不能回退到其他鉴权头。
+export function extractBearerToken(authorization: string | undefined): string | undefined {
+  return authorization?.trim().replace(/^Bearer(?:\s+|$)/i, '');
+}
+
 export function getHeaderValues(headers: Record<string, unknown> | undefined, key: string): string[] {
   const values: string[] = [];
   for (const raw of matchingHeaderValues(headers, key, true)) values.push(...headerStrings(raw));

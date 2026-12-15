@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { getHeaderValue, getHeaderValues, getInputHeader, getRawStringHeader, getResponseHeader } from './headers.js';
+import { extractBearerToken, getHeaderValue, getHeaderValues, getInputHeader, getRawStringHeader, getResponseHeader } from './headers.js';
 
 describe('共享请求头读取', () => {
+  it.each([
+    ['Bearer abc', 'abc'],
+    ['bEaReR\t abc ', 'abc'],
+    ['Bearer', ''],
+    ['Bearer ', ''],
+    ['Bearerabc', 'Bearerabc'],
+    ['', ''],
+    [undefined, undefined],
+  ])('按方案名边界提取 Authorization：%s', (raw, expected) => {
+    expect(extractBearerToken(raw)).toBe(expected);
+  });
+
   it('保留大小写重复键、空字符串和空数组的查找顺序', () => {
     const headers = { ' X ': ' padded ', X: '', x: [' ', false, ' second ', 'third'] };
     expect(getHeaderValues(headers, 'x')).toEqual(['padded', 'second', 'third']);

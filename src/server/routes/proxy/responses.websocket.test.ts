@@ -436,12 +436,8 @@ describe('responses websocket transport', () => {
     trackedClientSockets.clear();
   });
 
-  it('shares the HTTP failure budget with upgrades and turns for the same trusted client only', async () => {
-    withConfig({ trustedProxies: ['127.0.0.1'] });
-    const headers = { 'x-forwarded-for': '192.0.2.1' };
-    const active = createClientSocket(baseUrl, headers);
-    await waitForSocketOpen(active);
-    for (let i = 0; i < 120; i++) {
+  async function recordHttpFailures(count: number, headers: Record<string, string>) {
+    for (let i = 0; i < count; i++) {
       authorizeDownstreamTokenMock.mockResolvedValueOnce({
         ok: false, statusCode: 403, reason: 'invalid', error: 'Invalid API key',
       });
@@ -452,11 +448,34 @@ describe('responses websocket transport', () => {
     }
 
     authorizeDownstreamTokenMock.mockClear();
+  }
+
+  async function rejectedUpgrade(headers: Record<string, string>) {
     const blocked = createClientSocket(baseUrl, headers);
     const [, rejection] = await once(blocked, 'unexpected-response');
     rejection.resume();
     blocked.on('error', () => {});
     blocked.terminate();
+    return rejection;
+  }
+
+  it('rejects a bare Bearer upgrade without spending the last available attempt', async () => {
+    await recordHttpFailures(119, {});
+    const rejection = await rejectedUpgrade({ Authorization: 'Bearer' });
+    expect(rejection.statusCode).toBe(401);
+    expect(authorizeDownstreamTokenMock).not.toHaveBeenCalled();
+    const valid = createClientSocket(baseUrl);
+    await waitForSocketOpen(valid);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the HTTP failure budget with upgrades and turns for the same trusted client only', async () => {
+    withConfig({ trustedProxies: ['127.0.0.1'] });
+    const headers = { 'x-forwarded-for': '192.0.2.1' };
+    const active = createClientSocket(baseUrl, headers);
+    await waitForSocketOpen(active);
+    await recordHttpFailures(120, headers);
+    const rejection = await rejectedUpgrade(headers);
     expect(rejection.statusCode).toBe(429);
     expect(Number(rejection.headers['retry-after'])).toBeGreaterThan(0);
 

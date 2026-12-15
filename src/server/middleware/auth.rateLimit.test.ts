@@ -99,6 +99,22 @@ describe('authentication admission limits', () => {
     expect((await app.inject(invalidProxy)).statusCode).toBe(403);
   });
 
+  it.each(['Bearer', 'Bearer '])('treats %j as missing without spending the proxy budget', async (authorization) => {
+    for (let i = 0; i < 121; i++) {
+      const response = await app.inject({ url: '/v1/ping', headers: { authorization } });
+      expect(response.statusCode).toBe(401);
+    }
+    const mixed = await app.inject({
+      url: '/v1/ping?key=query', headers: { authorization, 'x-api-key': 'other', 'x-goog-api-key': 'another' },
+    });
+    expect(mixed.statusCode).toBe(401);
+    expect(authorize).not.toHaveBeenCalled();
+    authorize.mockResolvedValueOnce(validKey);
+    const valid = await app.inject({ url: '/v1/ping', headers: { 'x-api-key': validKey.token } });
+    expect(valid.statusCode).toBe(200);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(validKey.token);
+  });
+
   it('keeps earlier failures across successful authentication and stops blocked lookups', async () => {
     for (let i = 0; i < 59; i++) await app.inject(invalidAdmin);
     for (let i = 0; i < 119; i++) await app.inject(invalidProxy);

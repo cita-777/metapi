@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { IncomingMessage } from 'node:http';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../config.js';
+import { extractBearerToken } from '../shared/headers.js';
 import { authorizeDownstreamToken, consumeManagedKeyRequest, type DownstreamTokenAuthResult } from '../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
 import { getCurrentRequestLifecycle, throwIfRequestTerminated } from '../proxy-core/logicalRequestLifecycle.js';
@@ -36,8 +37,8 @@ export async function authMiddleware(request: FastifyRequest, reply: FastifyRepl
     return;
   }
 
-  const token = request.headers.authorization?.replace(/^Bearer(?:\s+|$)/i, '');
-  if (!token?.trim()) {
+  const token = extractBearerToken(request.headers.authorization);
+  if (!token) {
     reply.code(401).send({ error: 'Missing Authorization header' });
     return;
   }
@@ -74,9 +75,6 @@ export async function authorizeProxyRequest(
 }
 
 export async function proxyAuthMiddleware(request: FastifyRequest, reply: FastifyReply) {
-  const auth = typeof request.headers.authorization === 'string'
-    ? request.headers.authorization
-    : '';
   const apiKeyHeader = typeof request.headers['x-api-key'] === 'string'
     ? request.headers['x-api-key']
     : '';
@@ -90,9 +88,8 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
   )
     ? String((request.query as Record<string, unknown>).key).trim()
     : '';
-  const token = auth
-    ? auth.replace(/^Bearer\s+/i, '').trim()
-    : (apiKeyHeader.trim() || googApiKeyHeader.trim() || queryKey);
+  const token = extractBearerToken(request.headers.authorization)
+    ?? (apiKeyHeader.trim() || googApiKeyHeader.trim() || queryKey);
 
   // 同一逻辑请求的内部转发已经鉴权，不按回环地址再次计费或限流。
   const lifecycle = getCurrentRequestLifecycle();
