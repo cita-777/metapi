@@ -17,6 +17,11 @@
 
 Docker Compose 部署可在 **设置 → 更新中心** 升级和回滚，无需额外的集群组件或宿主机权限。
 
+> **从 Node.js 25 升到 26 LTS 必须[拉取新镜像并重建容器](#升级)。**
+> 1.4.x 旧镜像的更新中心仍可能显示新版本。下载并解压后，旧服务在核对
+> `release.json` 时会报 `NODE_VERSION_MISMATCH`（`release requires Node 26, running Node 25`）。
+> 此时尚未切换版本，也不会请求重启，原服务继续运行。
+
 首次部署时请把两个目录都挂载出来：
 
 ```yaml
@@ -36,7 +41,7 @@ Runner 和服务默认以 UID/GID `1000:1000` 运行。使用绑定挂载时，�
 再校验对应架构的服务器制品。
 
 `/app/runtime` 保存版本目录、当前/上一版本指针和跨重启事务状态；
-容器重建不会覆盖已经安装的版本。应用只从 Metapi 官方 GitHub Release
+同一 Node 主版本下可复用已安装的版本。应用只从 Metapi 官方 GitHub Release
 下载与当前 Linux `amd64`/`arm64` 匹配的服务器制品，并在切换前完成
 HTTPS、域名、大小、SHA-256、归档、架构和 Node 主版本校验。
 
@@ -369,16 +374,19 @@ docker compose logs --tail=50 metapi
 
 ### 常规升级
 
+||||||| parent of 807e2567 (docs: 说明 Docker 跨 Node 主版本升级与回滚限制)
+
+先同时备份数据库、`data` 和 `runtime`。若固定了镜像标签，先改用包含 Node.js 26
+的目标版本，保留原有的两个卷挂载，再在 Compose 目录执行：
+
 ```bash
-# 拉取最新镜像
 docker compose pull
-
-# 重新启动（数据不受影响）
 docker compose up -d
-
-# 清理旧镜像
-docker image prune -f
 ```
+
+首次切换 Node 主版本时，若旧 `current` 无法运行，Runner 使用镜像自带的版本，
+即使应用版本号相同也会替换旧包。旧事务不会续装，旧 Node 包不能用来回滚。
+若提示 `DATABASE_INCOMPATIBLE`，请使用兼容现有数据库的更新镜像，或按下节恢复整套备份。
 
 ## 回滚
 

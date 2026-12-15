@@ -10,7 +10,7 @@ Kubectl 或 Deploy Helper 路径。
 - Trigger：修改更新中心 API、`updateCenter*Service`、`scripts/runtime/docker-runner.mjs`、
   Release Bundle 构建、`docker/Dockerfile`、Compose runtime 卷或对应前端状态时，必须
   同步遵守本规范。
-- Scope：官方 GitHub Release 发现、Linux `amd64`/`arm64` Bundle、Node 25 运行时、
+- Scope：官方 GitHub Release 发现、Linux `amd64`/`arm64` Bundle、Node 26 运行时、
   `runtime/current` 与 `runtime/previous` 指针、持久化事务状态、健康确认和一次性
   自动回滚。
 - Non-scope：任意用户提供的下载源、Docker Socket/CLI、特权容器、Bun/Node SEA、
@@ -125,7 +125,7 @@ Runner 以 UID/GID `1000:1000` 运行，是容器 PID 1，使用 `UPDATE_CENTER_
   "channel": "stable",
   "platform": "linux",
   "arch": "amd64",
-  "nodeMajor": 25,
+  "nodeMajor": 26,
   "entrypoint": "dist/server/index.js",
   "migrationEntrypoint": "dist/server/db/migrate.js",
   "artifactName": "metapi-server-v1.2.3-linux-amd64.tar.gz",
@@ -138,9 +138,9 @@ Runner 以 UID/GID `1000:1000` 运行，是容器 PID 1，使用 `UPDATE_CENTER_
 }
 ```
 
-Bundle 由 esbuild 以 `platform=node`、ESM、`target=node25` 构建。动态运行依赖和
+Bundle 由 esbuild 以 `platform=node`、ESM、`target=node26` 构建。动态运行依赖和
 `better-sqlite3` 保留在生产依赖树中。发布任务在目标架构的原生 runner 上使用
-与生产 Docker 镜像相同的 `node:25-bookworm-slim` 基础环境编译并冒烟，确保原生模块
+与生产 Docker 镜像相同的 `node:26-bookworm-slim` 基础环境编译并冒烟，确保原生模块
 即使从源码构建也以 Bookworm 的 glibc 为基线。`artifactSha256` 记录 Bundle payload
 摘要，`checksums.txt` 记录整个归档的摘要。
 
@@ -182,7 +182,17 @@ restarting | health-check`、时间戳和安全整数 `rollbackBudget`（只允�
 上一版本前把本次事务的预算持久化为 `0`。后续每笔升级使用自身的预算，即使稳定
 Runner 进程持续运行。
 
-Runner 先恢复已写入的 pending 事务。没有 pending 时，内置 Bundle 仅在版本同时
+发布主版本由 `scripts/runtime/update-contract.mjs` 的 `RELEASE_NODE_MAJOR` 定义。
+更新中心在解包后、发布目录和写入 pending 前核对实际 Node 主版本，不一致时返回
+`NODE_VERSION_MISMATCH`。跨主版本需要拉取新镜像并保留 data、runtime 卷重建容器。
+
+若 `current` 的 Node 主版本不匹配，先校验镜像内置 Bundle 与数据库高水位，
+不兼容时保留指针和事务并提示恢复方式。兼容时放弃旧事务，使用镜像版本；
+同版冲突先完整暂存新包，再解除旧链接并替换目录。禁止从 staging 直接启动，
+禁止切回不同 Node 主版本的 previous。健康确认后的清理须保护指针和 pending
+两端的版本，删除失败不得导致回滚。
+
+同一 Node 主版本下，Runner 先恢复已写入的 pending 事务。没有 pending 时，内置 Bundle 仅在版本同时
 高于 `current` 与已有的 `previous` 时进入切换。回滚后的 `previous` 指向离开的版本，
 因此用同一镜像重新启动或重建容器会继续运行已回滚的版本。普通重启保留与当前版本
 匹配的完成状态、任务编号和错误。
@@ -218,7 +228,7 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
 
 | 条件 | 必须结果 | 允许的领域错误/HTTP |
 | --- | --- | --- |
-| 非 Linux、非 `amd64`/`arm64`、Node 非 25 | capability `supported=false`，不下载 | `UNSUPPORTED_PLATFORM`、`UNSUPPORTED_ARCHITECTURE`、`NODE_VERSION_MISMATCH`；API `409` |
+| 非 Linux、非 `amd64`/`arm64`、Node 非 26 | capability `supported=false`，不下载 | `UNSUPPORTED_PLATFORM`、`UNSUPPORTED_ARCHITECTURE`、`NODE_VERSION_MISMATCH`；API `409` |
 | runtime 未持久化、不可写或布局含危险链接 | 不创建更新事务、不改指针 | `RUNTIME_NOT_PERSISTENT`、`RUNTIME_NOT_WRITABLE`、`RUNTIME_PATH_UNSAFE`；API `409` |
 | 非对象 body（如 null）/未知字段/移除字段 | route 立即拒绝 | `400`，稳定 `message` |
 | target 不是支持的正式或开发 SemVer | 不启动后台任务 | `400`、`INVALID_VERSION` |
@@ -268,7 +278,7 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
   pending reconcile、一次性回滚和危险 releases 链接。通过真实子进程覆盖迁移失败、
   健康失败且忽略 `SIGTERM`、同一 Runner 连续处理两笔失败升级，以及同镜像重启后的
   版本选择与终态保留。
-- `build-server-bundle.test.ts`：资产命名、Node 25 manifest、amd64/arm64 目标、无
+- `build-server-bundle.test.ts`：资产命名、Node 26 manifest、amd64/arm64 目标、无
   `.d.ts`、旧 Helper/K3s 产物及 glibc 服务器归档中随可选依赖安装的 musl addon。
   发布工作流在每种目标架构上调用生产 `validateUpdateCenterBundle()`，
   并单独执行 `better-sqlite3` 查询及 Runner 健康探针。
