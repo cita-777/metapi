@@ -27,9 +27,9 @@ export function headerValueToString(raw: unknown): string | null {
   return null;
 }
 
-// 仅缺少 Authorization 时返回 undefined；空凭据不能回退到其他鉴权头。
+// 空头或纯空白视同缺失（undefined），允许回退；只有 Bearer 方案名视同空凭据（''），不回退。
 export function extractBearerToken(authorization: string | undefined): string | undefined {
-  return authorization?.trim().replace(/^Bearer(?:\s+|$)/i, '');
+  return asNonEmptyString(authorization)?.replace(/^Bearer(?:\s+|$)/i, '');
 }
 
 export function getHeaderValues(headers: Record<string, unknown> | undefined, key: string): string[] {

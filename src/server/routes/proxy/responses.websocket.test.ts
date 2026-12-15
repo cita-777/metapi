@@ -459,6 +459,12 @@ describe('responses websocket transport', () => {
     return rejection;
   }
 
+  it('upgrades with x-api-key when Authorization is empty', async () => {
+    const socket = createClientSocket(baseUrl, { Authorization: '', 'x-api-key': 'valid-proxy-key' });
+    await waitForSocketOpen(socket);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledExactlyOnceWith('valid-proxy-key');
+  });
+
   it('rejects a bare Bearer upgrade without spending the last available attempt', async () => {
     await recordHttpFailures(119, {});
     const rejection = await rejectedUpgrade({ Authorization: 'Bearer' });

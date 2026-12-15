@@ -8,7 +8,9 @@ describe('共享请求头读取', () => {
     ['Bearer', ''],
     ['Bearer ', ''],
     ['Bearerabc', 'Bearerabc'],
-    ['', ''],
+    ['', undefined],
+    ['   ', undefined],
+    ['\t', undefined],
     [undefined, undefined],
   ])('按方案名边界提取 Authorization：%s', (raw, expected) => {
     expect(extractBearerToken(raw)).toBe(expected);

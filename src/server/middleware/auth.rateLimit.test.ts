@@ -70,6 +70,12 @@ describe('authentication admission limits', () => {
     expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
   });
 
+  it('treats an empty admin Authorization header as missing', async () => {
+    const response = await app.inject({ url: '/api/ping', headers: { authorization: '' } });
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual({ error: 'Missing Authorization header' });
+  });
+
   it('does not charge missing admin credentials or IP allowlist rejections', async () => {
     for (let i = 0; i < 61; i++) expect((await app.inject('/api/ping')).statusCode).toBe(401);
     config.adminIpAllowlist = ['192.0.2.5'];
@@ -97,6 +103,23 @@ describe('authentication admission limits', () => {
     for (let i = 0; i < 121; i += 1) expect((await app.inject('/v1/ping')).statusCode).toBe(401);
     expect(authorize).not.toHaveBeenCalled();
     expect((await app.inject(invalidProxy)).statusCode).toBe(403);
+  });
+
+  it.each([
+    { source: 'x-api-key', url: '/v1/ping', headers: { 'x-api-key': validKey.token } },
+    { source: 'x-goog-api-key', url: '/v1/ping', headers: { 'x-goog-api-key': validKey.token } },
+    { source: 'key query', url: `/v1/ping?key=${validKey.token}`, headers: {} },
+  ])('falls back to $source when Authorization is empty', async ({ url, headers }) => {
+    authorize.mockResolvedValueOnce(validKey);
+    const response = await app.inject({ url, headers: { authorization: '', ...headers } });
+    expect(response.statusCode).toBe(200);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(validKey.token);
+  });
+
+  it('rejects an empty Authorization header without another proxy credential', async () => {
+    const response = await app.inject({ url: '/v1/ping', headers: { authorization: '' } });
+    expect(response.statusCode).toBe(401);
+    expect(authorize).not.toHaveBeenCalled();
   });
 
   it.each(['Bearer', 'Bearer '])('treats %j as missing without spending the proxy budget', async (authorization) => {
