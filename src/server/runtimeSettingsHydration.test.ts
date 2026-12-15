@@ -9,6 +9,14 @@ import { applyRuntimeSettings } from './runtimeSettingsHydration.js';
 beforeEach(() => withConfig(structuredClone(config)));
 
 describe('applyRuntimeSettings', () => {
+  it('retains the stored notification target while limiting new settings and imports', () => {
+    const value = 'https://example.org/' + 'a'.repeat(8192);
+    applyRuntimeSettings(new Map([['telegram_api_base_url', JSON.stringify(value)]]));
+    expect(config.telegramApiBaseUrl).toBe(value);
+    expect(() => prepareRuntimeSettings({ telegramApiBaseUrl: value })).toThrow('8192');
+    expect(() => prepareImportedRuntimeSettings([{ key: 'telegram_api_base_url', value }])).toThrow('8192');
+  });
+
   it('hydrates persisted runtime settings that should survive restarts', () => {
     config.disableCrossProtocolFallback = false;
     config.responsesCompactFallbackToResponsesEnabled = false;

@@ -1,7 +1,9 @@
+import { stripTrailingSlashes } from '../shared/urlNormalization.js';
+
 type ProxyEnv = Record<string, string | undefined>;
 
 function normalizeTarget(raw: string): string {
-  return raw.trim().replace(/\/+$/, '');
+  return stripTrailingSlashes(raw.trim());
 }
 
 export function resolveDevProxyTarget(env: ProxyEnv): string {

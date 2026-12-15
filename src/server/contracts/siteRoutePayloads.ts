@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { createPayloadParser } from './payloadParser.js';
-import { batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSchemas.js';
+import { batchActionPayloadSchema, configUrlText, modelsPayloadSchema } from './sharedPayloadSchemas.js';
 
 const requiredTrimmedString = z.string().trim().min(1);
 const unknownField = z.unknown().optional();
 
 const siteCreatePayloadSchema = z.object({
   name: requiredTrimmedString,
-  url: requiredTrimmedString,
+  url: configUrlText.min(1),
   platform: z.string().trim().optional(),
   initializationPresetId: z.union([z.string(), z.null()]).optional(),
   proxyUrl: unknownField,
@@ -25,7 +25,7 @@ const siteCreatePayloadSchema = z.object({
 
 const siteUpdatePayloadSchema = z.object({
   name: requiredTrimmedString.optional(),
-  url: requiredTrimmedString.optional(),
+  url: configUrlText.min(1).optional(),
   platform: requiredTrimmedString.optional(),
   proxyUrl: unknownField,
   useSystemProxy: unknownField,
@@ -41,7 +41,7 @@ const siteUpdatePayloadSchema = z.object({
 }).passthrough();
 
 const siteDetectPayloadSchema = z.object({
-  url: requiredTrimmedString,
+  url: configUrlText.min(1),
 }).passthrough();
 
 export type SiteBatchPayload = z.output<typeof batchActionPayloadSchema>;
@@ -62,6 +62,7 @@ function formatSitePayloadError(error: z.ZodError): string {
     return 'Invalid name. Expected non-empty string.';
   }
   if (firstPath === 'url') {
+    if (error.issues[0].code === 'too_big') return error.issues[0].message;
     return 'Invalid url. Expected non-empty string.';
   }
   if (firstPath === 'platform') {

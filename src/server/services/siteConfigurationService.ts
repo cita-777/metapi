@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -118,7 +119,7 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     if (trimmed) {
       const parsed = URL.canParse(trimmed) ? new URL(trimmed) : null;
       if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return siteError('invalid', error);
-      fields.externalCheckinUrl = parsed.toString().replace(/\/+$/, '');
+      fields.externalCheckinUrl = stripTrailingSlashes(parsed.toString());
     }
   }
 

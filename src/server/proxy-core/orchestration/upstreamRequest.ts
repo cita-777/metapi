@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { isNonNullObject, isRecord } from '../../shared/values.js';
 import { collapseWhitespace, extractHtmlTitle } from '../../shared/html.js';
 export type UpstreamEndpoint = 'chat' | 'messages' | 'responses';
@@ -60,7 +61,7 @@ function formatUrlOrigin(url: URL): string {
 }
 
 function joinPath(basePath: string, requestPath: string): string {
-  const base = basePath.replace(/\/+$/, '');
+  const base = stripTrailingSlashes(basePath);
   const path = requestPath.startsWith('/') ? requestPath : `/${requestPath}`;
 
   if (!base) return path;
@@ -91,7 +92,7 @@ export function summarizeUpstreamError(status: number, rawErrorText: string): st
 export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
   const baseRaw = siteUrl.trim();
   const pathRaw = requestPath.trim();
-  const fallbackBase = baseRaw.replace(/\/+$/, '');
+  const fallbackBase = stripTrailingSlashes(baseRaw);
   const requestHashIndex = pathRaw.indexOf('#');
   const requestHash = requestHashIndex >= 0 ? pathRaw.slice(requestHashIndex) : '';
   const pathWithQuery = requestHashIndex >= 0 ? pathRaw.slice(0, requestHashIndex) : pathRaw;
@@ -118,7 +119,7 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
 
   try {
     const parsed = new URL(baseRaw);
-    let basePath = parsed.pathname.replace(/\/+$/, '');
+    let basePath = stripTrailingSlashes(parsed.pathname);
     // Native Gemini fallbacks use /v1beta/models even when the configured
     // compatibility base is /v1beta/openai. Remove only that known suffix so
     // the request is not sent to /v1beta/openai/v1beta/models.
@@ -126,9 +127,9 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
     if (nativeGeminiPath) {
       const compatibilitySuffix = basePath.match(/\/(?:api\/)?v\d+(?:beta)?\/openai$/i);
       if (compatibilitySuffix?.index !== undefined) {
-        basePath = basePath.slice(0, compatibilitySuffix.index).replace(/\/+$/, '');
+        basePath = stripTrailingSlashes(basePath.slice(0, compatibilitySuffix.index));
       } else if (/\/openai$/i.test(basePath)) {
-        basePath = basePath.slice(0, -'/openai'.length).replace(/\/+$/, '');
+        basePath = stripTrailingSlashes(basePath.slice(0, -'/openai'.length));
       }
     }
     const baseVersionMatch = basePath.match(/\/(?:api\/)?(v\d+(?:beta)?)$/i);

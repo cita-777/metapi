@@ -13,7 +13,13 @@ function versionFixture(version: string) {
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'metapi-web-version-')));
   fixtures.push(dir);
   for (const name of ['scripts', 'node_modules']) symlinkSync(resolve(root, name), resolve(dir, name), 'junction');
-  for (const name of ['vite.config.ts', 'src/web/devProxyTarget.ts', 'src/web/index.html', 'src/web/v2g/index.html']) {
+  for (const name of [
+    'vite.config.ts',
+    'src/shared/urlNormalization.js',
+    'src/web/devProxyTarget.ts',
+    'src/web/index.html',
+    'src/web/v2g/index.html',
+  ]) {
     const target = resolve(dir, name);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(resolve(root, name), target);

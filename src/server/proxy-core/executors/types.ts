@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
   brotliDecompressSync,
   createBrotliDecompress,
@@ -59,7 +60,7 @@ export function withRequestBody(
 }
 
 function buildUpstreamUrl(siteUrl: string, path: string): string {
-  const normalizedBase = siteUrl.replace(/\/+$/, '');
+  const normalizedBase = stripTrailingSlashes(siteUrl);
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${normalizedBase}${normalizedPath}`;
 }
