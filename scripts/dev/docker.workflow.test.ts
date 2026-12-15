@@ -1,16 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { load } from 'js-yaml';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { load } from 'js-yaml';
-
-function composeHealthcheck() {
-  const compose = load(readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8')) as {
-    services: { metapi: { healthcheck: { test: string[] } } };
-  };
-  return compose.services.metapi.healthcheck.test;
-}
 
 describe('docker and release workflows', () => {
   it('uses Node 25 and only publishes amd64 and arm64 images', () => {
@@ -288,3 +281,10 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
     expect(result.stderr).toMatch(/\/app\/data.*read-write.*1000:1000/);
   });
 });
+
+function composeHealthcheck() {
+  const compose = load(readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8')) as {
+    services: { metapi: { healthcheck: { test: string[] } } };
+  };
+  return compose.services.metapi.healthcheck.test;
+}
