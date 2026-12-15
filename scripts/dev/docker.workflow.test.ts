@@ -11,7 +11,7 @@ describe('docker and release workflows', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
     const major = String(RELEASE_NODE_MAJOR);
     const minimum = `${major}.0.0`;
-    expect(readFileSync('.nvmrc', 'utf8').trim()).toBe(minimum);
+    expect(readFileSync('.nvmrc', 'utf8').trim()).toBe(major);
     expect(JSON.parse(readFileSync('package.json', 'utf8')).engines.node).toBe(`>=${minimum}`);
     const image = `node:${major}-bookworm-slim`;
     expect(dockerfile.match(/^FROM .+$/gm)).toEqual([`FROM ${image} AS builder`, `FROM ${image}`]);
