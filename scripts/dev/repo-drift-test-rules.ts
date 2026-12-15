@@ -94,9 +94,29 @@ function timerImports(ast: ts.SourceFile) {
   };
 }
 
-function importsRenderer(node: ts.Node) {
+function rendererHelperBindings(node: ts.Node) {
+  if (!ts.isImportDeclaration(node) || !ts.isStringLiteralLike(node.moduleSpecifier)
+    || !/(?:^|\/)test-utils\/renderer(?:\.js)?$/.test(node.moduleSpecifier.text)
+    || node.importClause?.isTypeOnly) return undefined;
+  return node.importClause?.namedBindings;
+}
+
+function importsRenderer(node: ts.Node, ast: ts.SourceFile) {
   const renderer = 'react-test-renderer';
-  if (ts.isImportDeclaration(node)) return isLiteral(node.moduleSpecifier, renderer);
+  if (ts.isImportDeclaration(node)) {
+    if (isLiteral(node.moduleSpecifier, renderer)) return true;
+    const bindings = rendererHelperBindings(node);
+    return bindings && ts.isNamedImports(bindings) && bindings.elements.some(
+      item => !item.isTypeOnly && (item.propertyName ?? item.name).text === 'renderWithAct',
+    );
+  }
+  if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && memberName(node) === 'renderWithAct') {
+    const target = unwrap(node.expression);
+    return ast.statements.some(statement => {
+      const bindings = rendererHelperBindings(statement);
+      return bindings && ts.isNamespaceImport(bindings) && isName(target, bindings.name.text);
+    });
+  }
   if (ts.isExternalModuleReference(node)) return isLiteral(node.expression, renderer);
   if (!ts.isCallExpression(node) || !isLiteral(node.arguments[0], renderer)) return false;
   const target = unwrap(node.expression);
@@ -161,7 +181,7 @@ export function checkTestRules(ast: ts.SourceFile): DriftMatch[] {
     if (web && ts.isCallExpression(node) && isStyleAssertion(node)) {
       report(node, 'web-test-no-style-assertion', '请断言用户可见的内容或行为');
     }
-    if (web && importsRenderer(node)) {
+    if (web && importsRenderer(node, ast)) {
       report(node, 'web-test-no-react-test-renderer', '请使用 @testing-library/react 和 jsdom');
     }
     ts.forEachChild(node, visit);

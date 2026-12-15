@@ -149,12 +149,25 @@ describe('repo drift check', () => {
     "const renderer = require('react-test-renderer')",
     "vi.mock('react-test-renderer', () => ({}))",
     "await import('react-test-renderer')",
+    "import { renderWithAct } from '../test-utils/renderer.js'",
+    "import { collectText, renderWithAct as render } from '../../test-utils/renderer'",
+    "import * as ns from './test-utils/renderer.js'; ns.renderWithAct(view)",
   ])('只在 Web 测试中禁止 react-test-renderer：%s', source => {
     write('src/web/pages/example.test.tsx', source);
     write('src/server/example.test.ts', source);
     expect(runRepoDriftCheck({ root }).violations).toMatchObject([
       { ruleId: 'web-test-no-react-test-renderer', file: 'src/web/pages/example.test.tsx' },
     ]);
+  });
+
+  it.each([
+    "import { renderDom } from '../test-utils/renderer.js'",
+    "import { renderDom as renderWithAct, collectText, flushMicrotasks } from '../test-utils/renderer'",
+    "import * as ns from './test-utils/renderer.js'; ns.renderPage(view); other.renderWithAct(view)",
+    "import { renderWithAct } from '../other/renderer.js'",
+  ])('允许其他辅助导出和无关模块的同名方法：%s', source => {
+    write('src/web/example.test.tsx', source);
+    expect(runRepoDriftCheck({ root }).violations).toEqual([]);
   });
 
   it('忽略断言外的样式访问、普通字符串和不相关的包', () => {
