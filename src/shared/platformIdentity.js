@@ -63,7 +63,7 @@ export function normalizePlatformAlias(platform) {
   return getPlatformAlias(raw) ?? raw;
 }
 
-export function detectPlatformByUrlHint(url) {
+export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false } = {}) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) return undefined;
   const { hostname: host, port } = parsed;
@@ -92,8 +92,11 @@ export function detectPlatformByUrlHint(url) {
   if (host.includes('onehub') || host.includes('one-hub')) return 'one-hub';
   if (host.includes('veloera')) return 'veloera';
   if (host.includes('sub2api')) return 'sub2api';
-  if (port === '8317' || host.includes('cliproxy')) return 'cliproxyapi';
+  if (host.includes('cliproxy')) return 'cliproxyapi';
   if (host.includes('antigravity')) return 'antigravity';
+  if (port === '8317' && (allowRemoteCliProxyPort || ['localhost', '127.0.0.1', '[::1]'].includes(host))) {
+    return 'cliproxyapi';
+  }
 
   return undefined;
 }

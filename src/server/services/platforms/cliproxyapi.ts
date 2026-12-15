@@ -12,7 +12,8 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
   protected override checkinUnsupportedMessage = 'CLIProxyAPI does not support checkin';
 
   async detect(url: string): Promise<boolean> {
-    if (detectPlatformByUrlHint(url) === this.platformName) {
+    // 远端端口仅作兜底，避免在站点标题识别前抢先命中。
+    if (detectPlatformByUrlHint(url, { allowRemoteCliProxyPort: true }) === this.platformName) {
       return true;
     }
 

@@ -40,7 +40,8 @@ describe('platformIdentity', () => {
     ['https://googleapis.com/v1beta/openai/models', 'gemini'],
     ['https://service.googleapis.com/v1beta/openai/models', 'gemini'],
     ['https://cloudcode-pa.googleapis.com/v1internal', 'gemini-cli'],
-    ['https://gateway.example.com:8317/v1', 'cliproxyapi'],
+    ['http://localhost:8317/v1', 'cliproxyapi'],
+    ['http://[::1]:8317/v1', 'cliproxyapi'],
     ['https://api.orcarouter.ai:8317/v1', 'orcarouter'],
     ['https://api.cheaperinference.com:8317/v1', 'cheaperinference'],
     ['https://cliproxy.example.com/v1', 'cliproxyapi'],
@@ -68,10 +69,19 @@ describe('platformIdentity', () => {
     'file://api.anthropic.com/v1',
     'javascript://gemini.google.com',
     'https://example.invalid/?next=cliproxy',
+    'https://gateway.example.com:8317/v1',
     'https://example.invalid/?next=example.invalid:8317/',
     'https://example.invalid/#antigravity',
     'not a URL',
   ])('does not infer an official provider from unrelated URL components: %s', (url) => {
     expect(detectPlatformByUrlHint(url)).toBeUndefined();
+  });
+
+  it.each([
+    'https://gateway.invalid/user:8317/',
+    'https://gateway.invalid/?next=example.invalid:8317/',
+    'https://cliproxy@gateway.invalid:8317/v1',
+  ])('ignores unrelated or credentialed markers in the remote port fallback: %s', (url) => {
+    expect(detectPlatformByUrlHint(url, { allowRemoteCliProxyPort: true })).toBeUndefined();
   });
 });
