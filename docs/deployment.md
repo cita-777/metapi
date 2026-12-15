@@ -29,9 +29,8 @@ services:
       UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
 ```
 
-镜像以 UID/GID `1000:1000` 启动。使用绑定挂载时，先创建 `./data` 和
-`./runtime` 并确保该 UID/GID 可读写。旧容器若以 root 写入过这些目录，先停容器并备份，
-再在部署目录中执行 `sudo chown -R 1000:1000 ./data ./runtime`。
+Runner 和服务默认以 UID/GID `1000:1000` 运行。使用绑定挂载时，先创建 `./data` 和
+`./runtime` 并确保该 UID/GID 可读写。旧卷的处理方式见 [从 1.3.x 升级](#docker-upgrade-13)。
 
 官方发布流程使用 Sigstore 对校验清单签名。应用先核对签名标识和目标 tag，
 再校验对应架构的服务器制品。
@@ -322,6 +321,40 @@ your-domain.com {
 ```
 
 ## 升级
+
+### 从 Docker 1.3.x 升级到 1.4+ {#docker-upgrade-13}
+
+先停服，备份数据库、data 和已有的 runtime。保留原数据卷，按上面的示例增加可持久化的
+`/app/runtime`，再更换完整镜像。1Panel 请恢复镜像默认入口和启动命令，Compose 请移除旧的
+`entrypoint:`、`command:` 覆盖。只有包含 #685 修复的镜像才会自动处理以下情况：
+
+- 找不到 `/app/dist/server/db/migrate.js`：面板可能沿用了 1.3.x 的启动命令。新版把程序放在
+  `/app/bootstrap`。入口识别原版 `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"`
+  后直接交给 Runner，由它选版本、检查数据库兼容记录、执行迁移并启动服务。
+- `EACCES` 创建 `/app/data/.locks-database-floor`：1.3.x 以 root 写入，服务用户可能无法写入旧卷。
+  默认入口以 root 初始化，只调整默认挂载根目录和默认 SQLite 文件（`hub.db` 及其 WAL、SHM、journal）
+  中属于 root 的项，然后降权到 `1000:1000`。不会递归修改已安装版本。
+
+指定非 root 的 Compose `user:` 或 Kubernetes `runAsUser` 时，入口保留该身份并跳过改属主。
+要求 `runAsNonRoot` 的 Pod 请显式设置非零 `runAsUser`。覆盖入口时也要自行指定非 root 用户。
+根文件系统可只读，但两个卷都需可写，且 runtime 不能以 `noexec` 挂载，否则无法加载原生模块。
+若镜像较旧、禁用了改属主权限或使用自定义路径，停服备份后手动授权。以下以专用绑定目录为例，
+请按实际路径和 UID/GID 替换：
+
+```bash
+docker compose stop metapi
+mkdir -p ./data ./runtime
+sudo chown -hR 1000:1000 ./data ./runtime
+docker compose pull metapi
+docker compose up -d --force-recreate metapi
+docker compose logs --tail=50 metapi
+```
+
+使用命名卷时，将 `mkdir` 和 `chown` 两步换为
+`docker compose run --rm --no-deps --user 0:0 --entrypoint chown metapi -hR 1000:1000 /app/data /app/runtime`。
+不要删除卷、锁或数据库兼容记录来绕过启动检查。
+
+### 常规升级
 
 ```bash
 # 拉取最新镜像

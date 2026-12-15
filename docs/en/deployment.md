@@ -29,9 +29,9 @@ services:
       UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
 ```
 
-The image runs as UID/GID `1000:1000`. When using bind mounts, first create `./data` and
-`./runtime` and ensure that this UID/GID can read and write them. If an old container has written to these directories as root, stop the container and make a backup first,
-then run `sudo chown -R 1000:1000 ./data ./runtime` in the deployment directory.
+The runner and server default to UID/GID `1000:1000`. For bind mounts, create `./data` and
+`./runtime` and grant this user read and write access. For existing volumes, see
+[Upgrading from 1.3.x](#docker-upgrade-13).
 
 The official release process uses Sigstore to sign the checksum manifest. The application first verifies the signing identity and target tag,
 then verifies the server artifact for the corresponding architecture.
@@ -322,6 +322,43 @@ your-domain.com {
 ```
 
 ## Upgrade {#升级}
+
+### Upgrading Docker from 1.3.x to 1.4+ {#docker-upgrade-13}
+
+Stop the service and back up the database, data and any existing runtime together. Keep the data
+volume, persist `/app/runtime` as shown above, and replace the full image. In 1Panel, restore the
+image's default entrypoint and command. In Compose, remove old `entrypoint:` and `command:` overrides.
+Only images containing the fix for #685 handle these cases automatically:
+
+- Missing `/app/dist/server/db/migrate.js`: a panel may have kept the 1.3.x command. New images
+  store the application under `/app/bootstrap`. The entrypoint redirects the original
+  `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"` to the runner, which
+  selects the release, checks database compatibility, runs migrations and starts the server.
+- `EACCES` creating `/app/data/.locks-database-floor`: 1.3.x wrote files as root. The default
+  entrypoint starts as root, changes ownership only for root-owned mount roots and default SQLite
+  files (`hub.db`, WAL, SHM and journal), then switches to `1000:1000`. It does not recursively
+  change ownership of installed releases.
+
+An explicit non-root Compose `user:` or Kubernetes `runAsUser` is preserved and skips ownership
+changes. For Pods with `runAsNonRoot`, specify a nonzero `runAsUser`. Set a non-root user explicitly
+if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
+and runtime must allow execution to load native modules. For earlier images, restricted permissions or custom paths, stop the
+service and back up before adjusting ownership. Replace these dedicated bind paths and UID/GID as needed:
+
+```bash
+docker compose stop metapi
+mkdir -p ./data ./runtime
+sudo chown -hR 1000:1000 ./data ./runtime
+docker compose pull metapi
+docker compose up -d --force-recreate metapi
+docker compose logs --tail=50 metapi
+```
+
+For named volumes, replace the `mkdir` and `chown` steps with
+`docker compose run --rm --no-deps --user 0:0 --entrypoint chown metapi -hR 1000:1000 /app/data /app/runtime`.
+Do not delete volumes, locks or database compatibility records to bypass startup checks.
+
+### Routine upgrades {#常规升级}
 
 ```bash
 # 拉取最新镜像

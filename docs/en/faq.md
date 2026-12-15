@@ -87,6 +87,12 @@ docker compose up -d
 
 Or use a `.env` file.
 
+### Q: Docker cannot find migrate.js or create .locks-database-floor after upgrading from 1.3.x {#q-docker-从-1-3-x-升级后提示找不到-migrate-js-或无法创建-locks-database-floor}
+
+A panel may have retained the old command, or the service user may lack write access to the old volume.
+Restore the image's default entrypoint and command and check that both data and runtime are writable.
+See [Upgrading from 1.3.x](./deployment.md#docker-upgrade-13) for automatic handling and manual repair commands.
+
 ### Q: Desktop version fails to start {#q-桌面版启动失败}
 
 **A:** Troubleshooting steps:

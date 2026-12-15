@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -22,8 +23,11 @@ describe('docker and release workflows', () => {
   it('keeps the runtime volume and stable runner in the Compose image', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
     const compose = readFileSync(resolve(process.cwd(), 'docker/docker-compose.yml'), 'utf8');
-    expect(dockerfile).toContain('docker-runner.mjs');
-    expect(dockerfile).toContain('USER 1000:1000');
+    expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]');
+    expect(dockerfile).toContain('CMD ["node", "/app/docker-runner.mjs"]');
+    const entrypoint = readFileSync(resolve(process.cwd(), 'docker/docker-entrypoint.sh'), 'utf8');
+    expect(entrypoint).toContain('setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs');
+    expect(entrypoint).not.toMatch(/chown\s+-R/);
     expect(dockerfile).toContain('/usr/local/bin/cosign');
     expect(dockerfile).toContain('rm -rf node_modules/@resvg/resvg-js-linux-*-musl');
     expect(dockerfile).toContain('VOLUME ["/app/data", "/app/runtime"]');
@@ -64,5 +68,46 @@ describe('docker and release workflows', () => {
     const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
     expect(ciWorkflow).toContain('DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi');
     expect(releaseWorkflow).toContain('DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi');
+  });
+});
+
+// 设置 METAPI_TEST_DOCKER_IMAGE 为本地构建的镜像名后运行，不下载镜像或创建持久卷。
+const image = process.env.METAPI_TEST_DOCKER_IMAGE || '';
+describe.runIf(image)('Docker upgrade entrypoint', () => {
+  function run(options: string[], ...command: string[]) {
+    const result = spawnSync('docker', [
+      'run', '--rm', '--pull=never', '--name', `metapi-685-test-${process.pid}`,
+      '--network', 'none', '--tmpfs', '/app/runtime:mode=755', ...options, image, ...command,
+    ], { encoding: 'utf8', timeout: 15_000 });
+    if (result.error) throw result.error;
+    return result;
+  }
+
+  it('honors the runner startup block even with a root-owned database and 1.3.x Cmd', () => {
+    const result = run(['--tmpfs', '/app/data:mode=755', '--entrypoint', 'sh'], '-ec', `
+      touch /app/data/hub.db /app/data/hub.db-wal
+      echo '{"startupBlocked":true}' > /app/runtime/state.json
+      exec docker-entrypoint.sh sh -c 'node dist/server/db/migrate.js && node dist/server/index.js'
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('[metapi-runner] update transaction exhausted');
+  });
+
+  it('drops root for custom commands and honors an explicit non-root user', () => {
+    const options = ['--tmpfs', '/app/data'];
+    expect(run(options, 'sh', '-c', 'id -u').stdout.trim()).toBe('1000');
+    expect(run([...options, '--user', '1234:1234'], 'id', '-u').stdout.trim()).toBe('1234');
+  });
+
+  it('reports the affected mount and effective user on permission errors', () => {
+    const result = run(['--tmpfs', '/app/data:mode=755', '--user', '1234:1234']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/\/app\/data.*read-write.*1234:1234/);
+  });
+
+  it('stops before migration and explains how to fix a read-only volume', () => {
+    const result = run(['--tmpfs', '/app/data:ro,mode=755']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/\/app\/data.*read-write.*1000:1000/);
   });
 });
