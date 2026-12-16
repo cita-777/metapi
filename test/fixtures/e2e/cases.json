@@ -71,7 +71,7 @@
         "stream": true,
         "messages": [{ "role": "user", "content": "ping" }]
       },
-      "expect": { "status": 200, "chatStream": { "content": "ok" } }
+      "expect": { "status": 200, "chatStream": { "content": "ok mock-chat" } }
     },
     {
       "id": "proxy-billing-log",
