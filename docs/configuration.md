@@ -180,6 +180,7 @@ Metapi 当前有三类主要配置入口：
 | `MODEL_AVAILABILITY_PROBE_TIMEOUT_MS` | 按需模型探测单次超时（毫秒） | `30000` |
 | `PROXY_FIRST_BYTE_TIMEOUT_SEC` | 单次通道首字超时（秒）；0 关闭 | `30` |
 | `PROXY_STICKY_SESSION_TTL_MS` | soft sticky / 会话粘性 TTL（毫秒） | `30000` |
+| `PROXY_STICKY_CACHE_TTL_MS` | 有 session id 的会话粘性 TTL（毫秒），用于覆盖厂商提示缓存窗口 | `300000` |
 | `PROXY_CHANNEL_FAILOVER_BUDGET_MS` | 多通道 failover 总预算（毫秒）；0 用 soft 默认 30s | `0` |
 
 

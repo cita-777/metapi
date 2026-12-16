@@ -45,6 +45,7 @@ vi.mock('drizzle-orm', () => ({
 describe('proxyChannelCoordinator', () => {
   const originalStickyEnabled = config.proxyStickySessionEnabled;
   const originalStickyTtlMs = config.proxyStickySessionTtlMs;
+  const originalStickyCacheTtlMs = config.proxyStickyCacheTtlMs;
   const originalConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
   const originalQueueWaitMs = config.proxySessionChannelQueueWaitMs;
   const originalLeaseTtlMs = config.proxySessionChannelLeaseTtlMs;
@@ -54,6 +55,7 @@ describe('proxyChannelCoordinator', () => {
     vi.useFakeTimers();
     config.proxyStickySessionEnabled = true;
     config.proxyStickySessionTtlMs = 31_000;
+    config.proxyStickyCacheTtlMs = 31_000;
     config.proxySessionChannelConcurrencyLimit = 1;
     config.proxySessionChannelQueueWaitMs = 200;
     config.proxySessionChannelLeaseTtlMs = 100;
@@ -66,6 +68,7 @@ describe('proxyChannelCoordinator', () => {
   afterEach(() => {
     config.proxyStickySessionEnabled = originalStickyEnabled;
     config.proxyStickySessionTtlMs = originalStickyTtlMs;
+    config.proxyStickyCacheTtlMs = originalStickyCacheTtlMs;
     config.proxySessionChannelConcurrencyLimit = originalConcurrencyLimit;
     config.proxySessionChannelQueueWaitMs = originalQueueWaitMs;
     config.proxySessionChannelLeaseTtlMs = originalLeaseTtlMs;
@@ -88,6 +91,37 @@ describe('proxyChannelCoordinator', () => {
 
     await vi.advanceTimersByTimeAsync(31_100);
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
+  });
+
+  it('keeps a named session for the prompt-cache window while soft keys expire early', async () => {
+    config.proxyStickySessionTtlMs = 30_000;
+    config.proxyStickyCacheTtlMs = 300_000;
+    const namedKey = proxyChannelCoordinator.buildStickySessionKey({
+      clientKind: 'generic',
+      sessionId: 'pi-session-123',
+      requestedModel: 'deepseek-v4-flash',
+      downstreamPath: '/v1/chat/completions',
+      downstreamApiKeyId: 9,
+    });
+    const softKey = proxyChannelCoordinator.buildStickySessionKey({
+      clientKind: 'generic',
+      sessionId: null,
+      requestedModel: 'deepseek-v4-flash',
+      downstreamPath: '/v1/chat/completions',
+      downstreamApiKeyId: 9,
+    });
+    expect(namedKey).not.toContain('|soft');
+    expect(softKey).toContain('|soft');
+
+    proxyChannelCoordinator.bindStickyChannel(namedKey, 42);
+    proxyChannelCoordinator.bindStickyChannel(softKey, 43);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(proxyChannelCoordinator.getStickyChannelId(namedKey)).toBe(42);
+    expect(proxyChannelCoordinator.getStickyChannelId(softKey)).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(250_000);
+    expect(proxyChannelCoordinator.getStickyChannelId(namedKey)).toBeNull();
   });
 
   it('stores sticky bindings for apikey channels so successful free routes stick across turns', () => {

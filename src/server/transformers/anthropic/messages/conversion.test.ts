@@ -7,6 +7,7 @@ import {
   convertOpenAiToolsToAnthropic,
   flattenAnthropicToolInputSchema,
   sanitizeAnthropicMessagesBody,
+  stripClaudeBillingHeaderLine,
 } from './conversion.js';
 import { anthropicMessagesInbound } from './inbound.js';
 import { anthropicMessagesTransformer } from './index.js';
@@ -844,6 +845,74 @@ describe('convertOpenAiBodyToAnthropicMessagesBody', () => {
         ],
       },
     ]);
+  });
+
+  it('keeps a client cache breakpoint and its 1-hour ttl instead of moving it', () => {
+    const result = sanitizeAnthropicMessagesBody({
+      model: 'claude-opus-4-6',
+      system: [
+        { type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      ],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'prefix' },
+            { type: 'text', text: 'latest', cache_control: { type: 'ephemeral' } },
+          ],
+        },
+      ],
+    }, { preserveClientCacheControls: true });
+
+    expect(result.system).toEqual([
+      { type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ]);
+    expect(result.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'prefix' },
+          { type: 'text', text: 'latest', cache_control: { type: 'ephemeral' } },
+        ],
+      },
+    ]);
+  });
+
+  it('adds the requested ttl to every cache anchor it builds', () => {
+    const result = sanitizeAnthropicMessagesBody({
+      model: 'claude-opus-4-6',
+      tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+      system: 'system',
+      messages: [{ role: 'user', content: 'hello' }],
+    }, { cacheControlTtl: '1h' });
+
+    expect(result.tools).toEqual([
+      { name: 'lookup', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ]);
+    expect(result.system).toEqual([
+      { type: 'text', text: 'system', cache_control: { type: 'ephemeral', ttl: '1h' } },
+    ]);
+    expect(result.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'hello', cache_control: { type: 'ephemeral', ttl: '1h' } },
+        ],
+      },
+    ]);
+  });
+
+  it('strips Claude Code billing lines from a non-Anthropic prompt', () => {
+    expect(stripClaudeBillingHeaderLine({
+      system: 'x-anthropic-billing-header: cc_version=2.1.1; cch=abc;\nYou are Claude Code',
+    })).toEqual({ system: 'You are Claude Code' });
+
+    expect(stripClaudeBillingHeaderLine({
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.1; cch=abc;' },
+        { type: 'text', text: 'You are Claude Code' },
+      ],
+    })).toEqual({ system: [{ type: 'text', text: 'You are Claude Code' }] });
   });
 
   it('preserves tool_reference blocks inside tool_result content arrays', () => {

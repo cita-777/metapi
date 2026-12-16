@@ -136,11 +136,22 @@ function toPositiveInteger(value: unknown): number | null {
   return Math.trunc(numberValue);
 }
 
+export type AnthropicCacheControlTtl = '5m' | '1h';
+
+function normalizeCacheControlTtl(value: unknown): AnthropicCacheControlTtl | undefined {
+  const ttl = asTrimmedString(value).toLowerCase();
+  return ttl === '5m' || ttl === '1h' ? ttl : undefined;
+}
+
 function sanitizeCacheControl(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
   const type = asTrimmedString(value.type).toLowerCase();
   if (type !== 'ephemeral') return undefined;
-  return { type };
+  // Anthropic's breakpoint TTL is part of the client's contract: Claude Code
+  // asks for 1h on long-lived conversations, and dropping it would silently
+  // rewrite every turn after a 5-minute pause. Keep a valid ttl as sent.
+  const ttl = normalizeCacheControlTtl(value.ttl);
+  return ttl ? { type, ttl } : { type };
 }
 
 function sanitizeAnthropicOutputConfig(
@@ -637,7 +648,16 @@ function normalizeAnthropicSystemPrompts(body: Record<string, unknown>) {
   ];
 }
 
-function ensureStructuralAnthropicCacheControls(body: Record<string, unknown>): number {
+function cacheControlForTtl(ttl?: AnthropicCacheControlTtl): Record<string, unknown> {
+  // Five minutes is Anthropic's default; spelling it out changes the payload
+  // for no benefit. Only the non-default hour is sent explicitly.
+  return ttl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' };
+}
+
+function ensureStructuralAnthropicCacheControls(
+  body: Record<string, unknown>,
+  ttl?: AnthropicCacheControlTtl,
+): number {
   let count = 0;
 
   if (Array.isArray(body.tools) && body.tools.length > 0) {
@@ -646,7 +666,7 @@ function ensureStructuralAnthropicCacheControls(body: Record<string, unknown>): 
     if (isRecord(lastTool)) {
       body.tools[lastIndex] = {
         ...lastTool,
-        cache_control: { type: 'ephemeral' },
+        cache_control: cacheControlForTtl(ttl),
       };
       count += 1;
     }
@@ -658,7 +678,7 @@ function ensureStructuralAnthropicCacheControls(body: Record<string, unknown>): 
     if (isRecord(lastPrompt)) {
       body.system[lastIndex] = {
         ...lastPrompt,
-        cache_control: { type: 'ephemeral' },
+        cache_control: cacheControlForTtl(ttl),
       };
       count += 1;
     }
@@ -707,10 +727,13 @@ function collectAnthropicCacheableMessageRefs(body: Record<string, unknown>): An
   return refs;
 }
 
-function addEphemeralCacheControl(item: Record<string, unknown>): Record<string, unknown> {
+function addEphemeralCacheControl(
+  item: Record<string, unknown>,
+  ttl?: AnthropicCacheControlTtl,
+): Record<string, unknown> {
   return {
     ...item,
-    cache_control: { type: 'ephemeral' },
+    cache_control: cacheControlForTtl(ttl),
   };
 }
 
@@ -731,12 +754,73 @@ function sanitizeUnsupportedAnthropicCacheControls(body: Record<string, unknown>
   });
 }
 
-function optimizeAnthropicCacheControls(body: Record<string, unknown>) {
+function sanitizeExistingAnthropicCacheControls(body: Record<string, unknown>): number {
+  let count = 0;
+  let seenFiveMinuteMark = false;
+
+  const keepMark = (item: Record<string, unknown>): Record<string, unknown> => {
+    const cacheControl = sanitizeCacheControl(item.cache_control);
+    if (!cacheControl) {
+      const next = { ...item };
+      delete next.cache_control;
+      return next;
+    }
+    // Anthropic refuses a 1h mark that follows a 5m mark (breakpoints are
+    // read tools -> system -> messages). Downgrade such a late 1h mark rather
+    // than sending a request the upstream will reject.
+    if (seenFiveMinuteMark && cacheControl.ttl === '1h') {
+      delete cacheControl.ttl;
+    }
+    if (cacheControl.ttl !== '1h') seenFiveMinuteMark = true;
+    count += 1;
+    return { ...item, cache_control: cacheControl };
+  };
+
+  if (Array.isArray(body.tools)) {
+    body.tools = body.tools.map((tool) => (isRecord(tool) ? keepMark(tool) : tool));
+  }
+  if (Array.isArray(body.system)) {
+    body.system = body.system.map((entry) => (isRecord(entry) ? keepMark(entry) : entry));
+  }
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  body.messages = rawMessages.map((message) => {
+    if (!isRecord(message) || !Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((item) => (
+        isRecord(item) && isCacheableAnthropicMessageBlock(item) ? keepMark(item) : item
+      )),
+    };
+  });
+
+  return count;
+}
+
+function optimizeAnthropicCacheControls(
+  body: Record<string, unknown>,
+  options: {
+    cacheControlTtl?: AnthropicCacheControlTtl;
+    preserveClientCacheControls?: boolean;
+  } = {},
+) {
   normalizeAnthropicMessageContents(body);
   normalizeAnthropicSystemPrompts(body);
-  clearAnthropicCacheControls(body);
 
-  const structuralAnchors = ensureStructuralAnthropicCacheControls(body);
+  if (options.preserveClientCacheControls) {
+    // A client that already chose its breakpoints (Claude Code asks for 1h
+    // where its turns are far apart) knows the conversation better than this
+    // function: keep its marks and only drop what Anthropic cannot cache.
+    const existing = sanitizeExistingAnthropicCacheControls(body);
+    if (existing > 0) {
+      sanitizeUnsupportedAnthropicCacheControls(body);
+      return;
+    }
+  } else {
+    clearAnthropicCacheControls(body);
+  }
+
+  const ttl = options.cacheControlTtl;
+  const structuralAnchors = ensureStructuralAnthropicCacheControls(body, ttl);
   const remaining = Math.max(0, MAX_ANTHROPIC_CACHE_CONTROL_BREAKPOINTS - structuralAnchors);
   if (remaining <= 0) {
     sanitizeUnsupportedAnthropicCacheControls(body);
@@ -756,7 +840,7 @@ function optimizeAnthropicCacheControls(body: Record<string, unknown>) {
   const applyAnchor = (index: number) => {
     if (index < 0 || index >= refs.length || usedIndexes.has(index)) return;
     usedIndexes.add(index);
-    refs[index].value = addEphemeralCacheControl(refs[index].value);
+    refs[index].value = addEphemeralCacheControl(refs[index].value, ttl);
   };
 
   applyAnchor(refs.length - 1);
@@ -809,7 +893,11 @@ function convertOpenAiContentToAnthropicBlocks(content: unknown): Array<Record<s
 
 export function sanitizeAnthropicMessagesBody(
   body: Record<string, unknown>,
-  options: { autoOptimizeCacheControls?: boolean } = {},
+  options: {
+    autoOptimizeCacheControls?: boolean;
+    cacheControlTtl?: AnthropicCacheControlTtl;
+    preserveClientCacheControls?: boolean;
+  } = {},
 ): Record<string, unknown> {
   const sanitized: Record<string, unknown> = { ...body };
   const autoOptimizeCacheControls = options.autoOptimizeCacheControls !== false;
@@ -856,7 +944,10 @@ export function sanitizeAnthropicMessagesBody(
   }
 
   if (autoOptimizeCacheControls) {
-    optimizeAnthropicCacheControls(sanitized);
+    optimizeAnthropicCacheControls(sanitized, {
+      cacheControlTtl: options.cacheControlTtl,
+      preserveClientCacheControls: options.preserveClientCacheControls,
+    });
   } else {
     sanitizeUnsupportedAnthropicCacheControls(sanitized);
   }
@@ -895,6 +986,61 @@ function resolveOpenAiReasoningSettings(
   }
 
   return result;
+}
+
+const CLAUDE_BILLING_LINE_PREFIX = 'x-anthropic-billing-header:';
+
+function stripBillingLineFromText(text: string): string {
+  const lines = text.split(/\r?\n/);
+  if (lines.length <= 0) return text;
+  if (!lines[0].trimStart().toLowerCase().startsWith(CLAUDE_BILLING_LINE_PREFIX)) return text;
+  lines.shift();
+  while (lines.length > 0 && lines[0].trim() === '') lines.shift();
+  return lines.join('\n');
+}
+
+/**
+ * Claude Code begins its system prompt with a billing line whose `cch` changes
+ * every turn. Anthropic reads it as metadata, but any other vendor reads it as
+ * the prompt's first words: its prefix cache then misses from byte 0 on every
+ * turn (magpie measured 4% -> 96-99% after dropping it). Keep the line only
+ * for a Claude model asked on Anthropic Messages; the caller decides that and
+ * calls this for every other route.
+ */
+export function stripClaudeBillingHeaderLine(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const system = body.system;
+  if (typeof system === 'string') {
+    const stripped = stripBillingLineFromText(system);
+    if (stripped === system) return body;
+    const next = { ...body };
+    if (stripped.trim()) next.system = stripped;
+    else delete next.system;
+    return next;
+  }
+  if (!Array.isArray(system)) return body;
+  let changed = false;
+  const entries: unknown[] = [];
+  for (const entry of system) {
+    if (!isRecord(entry)) {
+      entries.push(entry);
+      continue;
+    }
+    const text = asTrimmedString(entry.text);
+    const stripped = stripBillingLineFromText(text);
+    if (stripped === text) {
+      entries.push(entry);
+      continue;
+    }
+    changed = true;
+    if (stripped.trim()) entries.push({ ...entry, text: stripped });
+  }
+  if (!changed) return body;
+  const next = { ...body };
+  if (entries.length > 0) next.system = entries;
+  else delete next.system;
+  return next;
 }
 
 export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
@@ -1219,7 +1365,11 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
 
 export function validateAnthropicMessagesBody(
   body: Record<string, unknown>,
-  options: { autoOptimizeCacheControls?: boolean } = {},
+  options: {
+    autoOptimizeCacheControls?: boolean;
+    cacheControlTtl?: AnthropicCacheControlTtl;
+    preserveClientCacheControls?: boolean;
+  } = {},
 ): { sanitizedBody?: Record<string, unknown>; error?: { statusCode: number; payload: unknown } } {
   const thinkingResult = sanitizeAnthropicThinkingConfig(body.thinking);
   if (thinkingResult.error) {

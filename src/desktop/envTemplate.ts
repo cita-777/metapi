@@ -34,6 +34,8 @@ export const DESKTOP_ENV_TEMPLATE = `# ─────────────�
 # PROXY_FIRST_BYTE_TIMEOUT_SEC=30
 # 粘性会话 TTL（毫秒），默认 30000。调低可让流量更均衡地分散到各站点。
 # PROXY_STICKY_SESSION_TTL_MS=30000
+# 命名会话（有 session id）的缓存粘性 TTL，默认 300000。让同一会话活过厂商 5 分钟提示缓存窗口。
+# PROXY_STICKY_CACHE_TTL_MS=300000
 
 # ── 通知 ────────────────────────────────────────────────────
 # 通知渠道建议在后台「通知设置」页面配置；如需脚本注入可在此覆盖。

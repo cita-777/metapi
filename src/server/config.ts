@@ -210,6 +210,12 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     proxyStickySessionEnabled: parseBoolean(env.PROXY_STICKY_SESSION_ENABLED, true),
     // Soft sticky default 30s so dense same-key traffic rebalances across sites.
     proxyStickySessionTtlMs: Math.max(30_000, Math.trunc(parseNumber(env.PROXY_STICKY_SESSION_TTL_MS, 30_000))),
+    // A named client session is kept on its channel long enough to outlive the
+    // vendor's 5-minute prompt cache (Anthropic/OpenAI default). Without this,
+    // a 30s sticky TTL silently moves the next turn to another channel and
+    // pays for the whole prompt again. Soft (no session id) keys keep the
+    // shorter TTL above so dense same-key traffic still rebalances.
+    proxyStickyCacheTtlMs: Math.max(30_000, Math.trunc(parseNumber(env.PROXY_STICKY_CACHE_TTL_MS, 300_000))),
     // Consecutive last-success uses before one balanced-v2 exploration. The
     // last-success channel remains a fallback if exploration fails.
     proxyLastSuccessExplorationInterval: Math.max(

@@ -14,6 +14,7 @@ import { isCodexGatedPlatform, isCodexGroupGatedPlatform } from '../shared/codex
 import {
   convertOpenAiBodyToAnthropicMessagesBody,
   sanitizeAnthropicMessagesBody,
+  stripClaudeBillingHeaderLine,
 } from '../transformers/anthropic/messages/conversion.js';
 import {
   buildGeminiGenerateContentRequestFromOpenAi,
@@ -46,6 +47,29 @@ function resolveRequestedModelForPayloadRules(input: {
 
 function normalizePlatformName(platform: unknown): string {
   return asTrimmedString(platform).toLowerCase();
+}
+
+function isClaudeModelName(modelName: unknown): boolean {
+  return /(^|[/.\s-])claude([/.\s-]|$)/i.test(asTrimmedString(modelName));
+}
+
+/**
+ * Codex/Responses turns are often more than five minutes apart, so their
+ * translated Claude requests use Anthropic's 1-hour cache TTL (when the
+ * upstream is a Claude model). A client that asked to keep its prompt in
+ * memory only keeps the default five minutes; other clients keep five too.
+ */
+function wantsHourCacheTtl(input: {
+  modelName: string;
+  downstreamFormat: DownstreamFormat | 'responses';
+  responsesOriginalBody?: Record<string, unknown>;
+  openaiBody: Record<string, unknown>;
+}): boolean {
+  if (input.downstreamFormat !== 'responses') return false;
+  if (!isClaudeModelName(input.modelName)) return false;
+  const retention = input.responsesOriginalBody?.prompt_cache_retention
+    ?? input.openaiBody.prompt_cache_retention;
+  return asTrimmedString(retention) !== 'in_memory';
 }
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -703,14 +727,28 @@ export function buildUpstreamEndpointRequest(input: {
         ...stripClaudeMessagesContinuationFields(input.claudeOriginalBody),
         model: input.modelName,
         stream: input.stream,
-      })
+      }, { preserveClientCacheControls: true })
       : null;
     const sanitizedBody = nativeClaudeBody
       ?? normalizedClaudeBody
       ?? sanitizeAnthropicMessagesBody(
         convertOpenAiBodyToAnthropicMessagesBody(openaiBody, input.modelName, input.stream),
+        {
+          cacheControlTtl: wantsHourCacheTtl({
+            modelName: input.modelName,
+            downstreamFormat: input.downstreamFormat,
+            responsesOriginalBody: input.responsesOriginalBody,
+            openaiBody,
+          }) ? '1h' : '5m',
+        },
       );
-    const configuredClaudeBody = applyConfiguredPayloadRules(sanitizedBody);
+    // Claude Code's billing line changes every turn. On a non-Claude model it
+    // is just the prompt's first bytes, so every turn would miss the vendor's
+    // prefix cache. Keep it only where Anthropic reads it as metadata.
+    const cacheStableClaudeBody = input.downstreamFormat === 'claude' && !isClaudeModelName(input.modelName)
+      ? stripClaudeBillingHeaderLine(sanitizedBody)
+      : sanitizedBody;
+    const configuredClaudeBody = applyConfiguredPayloadRules(cacheStableClaudeBody);
 
     if (providerProfile?.id === 'claude') {
       return providerProfile.prepareRequest({

@@ -27,6 +27,49 @@ describe('upstreamRequestBuilder', () => {
     expect(request.headers['Content-Type']).toBe('application/json');
   });
 
+  it('strips Claude Code billing lines from a non-Claude Messages upstream', () => {
+    const request = buildUpstreamEndpointRequest({
+      endpoint: 'messages',
+      modelName: 'deepseek-v4-flash',
+      stream: false,
+      tokenValue: 'sk-test',
+      sitePlatform: 'generic',
+      siteUrl: 'https://relay.example.com',
+      openaiBody: { model: 'deepseek-v4-flash', messages: [] },
+      claudeOriginalBody: {
+        model: 'deepseek-v4-flash',
+        max_tokens: 32,
+        system: [
+          { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.1; cch=abc;' },
+          { type: 'text', text: 'You are Claude Code' },
+        ],
+        messages: [{ role: 'user', content: 'hello' }],
+      },
+      downstreamFormat: 'claude',
+    });
+    expect((request.body as Record<string, unknown>).system).toEqual([
+      { type: 'text', text: 'You are Claude Code' },
+    ]);
+  });
+
+  it('marks a Responses-to-Claude translation for the one-hour cache window', () => {
+    const request = buildUpstreamEndpointRequest({
+      endpoint: 'messages',
+      modelName: 'claude-opus-4-6',
+      stream: false,
+      tokenValue: '',
+      sitePlatform: 'generic',
+      siteUrl: 'https://api.example.com',
+      openaiBody: { model: 'claude-opus-4-6', messages: [{ role: 'user', content: 'hello' }] },
+      downstreamFormat: 'responses',
+    });
+    const messages = (request.body as Record<string, unknown>).messages as Array<Record<string, unknown>>;
+    const content = messages[0].content as Array<Record<string, unknown>>;
+    expect(content[content.length - 1]).toMatchObject({
+      cache_control: { type: 'ephemeral', ttl: '1h' },
+    });
+  });
+
   it('injects stream_options.include_usage for streaming chat requests and preserves explicit values', () => {
     const injected = buildUpstreamEndpointRequest({
       endpoint: 'chat',

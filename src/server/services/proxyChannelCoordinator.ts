@@ -173,6 +173,20 @@ function getStickySessionTtlMs(): number {
   return Math.max(30_000, Math.trunc(config.proxyStickySessionTtlMs || 0));
 }
 
+/**
+ * A named client session (a real session id, not the `|soft` fallback) is kept
+ * on its channel for the vendor's prompt-cache window. The 30s soft TTL is
+ * deliberately shorter: without a session identity, long stickiness would
+ * starve the balanced pool for every anonymous caller sharing one key.
+ */
+function getStickyCacheTtlMs(): number {
+  return Math.max(getStickySessionTtlMs(), Math.trunc(config.proxyStickyCacheTtlMs || 0));
+}
+
+function stickyTtlForSessionKey(stickySessionKey: string): number {
+  return stickySessionKey.endsWith('|soft') ? getStickySessionTtlMs() : getStickyCacheTtlMs();
+}
+
 function getChannelLeaseTtlMs(): number {
   return Math.max(5_000, Math.trunc(config.proxySessionChannelLeaseTtlMs || 0));
 }
@@ -490,12 +504,18 @@ class ProxyChannelCoordinator {
     if (!normalizedKey || !Number.isFinite(channelId) || channelId <= 0) return;
     cleanupExpiredStickyBindings();
     const previous = stickySessionBindings.get(normalizedKey);
+    const sameChannel = previous?.channelId === Math.trunc(channelId);
+    const nowMs = Date.now();
     touchAffinityEntry(stickySessionBindings, normalizedKey, {
       channelId: Math.trunc(channelId),
-      expiresAtMs: Date.now() + getStickySessionTtlMs(),
+      // A warm conversation refreshes its TTL after every turn; never shorten
+      // an entry that is still within its cache window.
+      expiresAtMs: sameChannel
+        ? Math.max(previous?.expiresAtMs ?? 0, nowMs + stickyTtlForSessionKey(normalizedKey))
+        : nowMs + stickyTtlForSessionKey(normalizedKey),
       // Successful sticky dispatch refreshes TTL after every turn; preserve its
       // hit count when the channel has not changed so the cap can take effect.
-      hitCount: previous?.channelId === Math.trunc(channelId) ? (previous.hitCount ?? 0) : 0,
+      hitCount: sameChannel ? (previous?.hitCount ?? 0) : 0,
     });
     scheduleProxyChannelAffinityPersistence();
   }

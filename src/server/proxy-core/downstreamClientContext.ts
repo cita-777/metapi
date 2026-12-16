@@ -76,6 +76,33 @@ function normalizeHeaders(headers?: Record<string, unknown>): NormalizedClientHe
   return normalized;
 }
 
+/**
+ * Session identity for clients without a dedicated CLI profile (Pi, omp and
+ * other OpenAI/Anthropic SDK users). These headers name the conversation, not
+ * one request: `x-session-affinity` is what magpie's Pi/omp wiring sends,
+ * `session_id` is what Codex sends, and the conversation ids cover gateways
+ * that forward their own. Never use per-request ids such as `x-request-id`:
+ * a new key every turn is worse than no key at all.
+ */
+const GENERIC_SESSION_HEADERS = [
+  'x-session-affinity',
+  'session_id',
+  'x-session-id',
+  'conversation_id',
+  'conversation-id',
+  'x-conversation-id',
+] as const;
+
+function detectGenericSessionId(headers: NormalizedClientHeaders): string | null {
+  for (const key of GENERIC_SESSION_HEADERS) {
+    const value = (headers[key] || [])[0]?.trim();
+    // `|` separates the sticky-affinity key parts; a session id containing it
+    // would make different conversations collide.
+    if (value && value.length <= 200 && !value.includes('|')) return value;
+  }
+  return null;
+}
+
 function headerEquals(headers: NormalizedClientHeaders, key: string, expected: string): boolean {
   const normalizedExpected = expected.trim().toLowerCase();
   return (headers[key.trim().toLowerCase()] || []).some((value) => value.trim().toLowerCase() === normalizedExpected);
@@ -287,6 +314,9 @@ export function detectDownstreamClientContext(input: {
 }): DownstreamClientContext {
   const detected = detectCliProfile(input);
   const normalizedHeaders = normalizeHeaders(input.headers);
+  const genericSessionId = detected.sessionId ? null : detectGenericSessionId(normalizedHeaders);
+  const sessionId = detected.sessionId || genericSessionId || undefined;
+  const traceHint = detected.traceHint || genericSessionId || undefined;
   const explicitSelfReport = detectExplicitClientSelfReport(normalizedHeaders);
   const fingerprint = detectDownstreamClientFingerprint(input);
   const profileClientApp = fingerprint || explicitSelfReport
@@ -305,8 +335,8 @@ export function detectDownstreamClientContext(input: {
     : detectUserAgentClient(normalizedHeaders);
   return {
     clientKind: detected.id,
-    ...(detected.sessionId ? { sessionId: detected.sessionId } : {}),
-    ...(detected.traceHint ? { traceHint: detected.traceHint } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(traceHint ? { traceHint } : {}),
     ...(explicitSelfReport || fingerprint || profileClientApp || userAgentClient || {}),
   };
 }
