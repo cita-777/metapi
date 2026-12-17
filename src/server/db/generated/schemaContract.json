@@ -5,66 +5,77 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "token": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "source": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "'manual'",
           "primaryKey": false
         },
         "enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "is_default": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "token_group": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "value_status": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'ready'",
           "primaryKey": false
         }
@@ -75,114 +86,133 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "username": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "access_token": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "api_token": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "balance": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "balance_used": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "quota": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "unit_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "value_score": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "'active'",
           "primaryKey": false
         },
         "checkin_enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "last_checkin_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_balance_refresh": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "extra_config": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "is_pinned": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "sort_order": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         }
@@ -193,54 +223,63 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "namespace": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "snapshot_key": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "payload": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "generated_at": {
           "logicalType": "datetime",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "expires_at": {
           "logicalType": "datetime",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "stale_until": {
           "logicalType": "datetime",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -251,102 +290,119 @@
         "projector_key": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "time_zone": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'Local'",
           "primaryKey": false
         },
         "last_proxy_log_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "watermark_created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recompute_from_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recompute_requested_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recompute_reason": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recompute_started_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recompute_completed_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_projected_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_successful_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_error": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "lease_owner": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "lease_token": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "lease_expires_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -357,36 +413,42 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "message": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "reward": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -397,186 +459,217 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "key": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "description": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "expires_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "max_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "used_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "max_requests": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "used_requests": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "supported_models": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "allowed_route_ids": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "site_weight_multipliers": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_used_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "group_name": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "tags": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "excluded_site_ids": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "excluded_credential_refs": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "max_rpm": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "max_daily_requests": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "max_daily_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "daily_used_requests": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "daily_used_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "daily_window_date": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "sensitive_word_detection": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_mappings": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "max_inflight": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "allowed_site_ids": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "allowed_credential_refs": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -587,54 +680,63 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "type": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "title": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "message": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "level": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'info'",
           "primaryKey": false
         },
         "read": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "related_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "related_type": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -645,72 +747,84 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "available": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "checked_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "is_manual": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "connectivity": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "consecutive_hard_failures": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "consecutive_successes": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "hard_failure_bits": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "hard_failure_samples": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         }
@@ -721,78 +835,91 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "local_day": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "total_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "success_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "failed_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_tokens": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_spend": {
           "logicalType": "real",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_latency_ms": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "latency_count": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -803,72 +930,84 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "question_category": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "question_text": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "response_text": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "tokens_used": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "error_message": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -879,108 +1018,126 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "trace_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "attempt_index": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "endpoint": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_path": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "target_url": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "runtime_executor": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_headers_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_body_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "response_status": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "response_headers_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "response_body_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "raw_error_text": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "recover_applied": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "downgrade_decision": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "downgrade_reason": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "memory_write_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -991,156 +1148,182 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "downstream_path": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "client_kind": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "session_id": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "trace_hint": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "requested_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "downstream_api_key_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_headers_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_body_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "sticky_session_key": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "sticky_hit_channel_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "selected_channel_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "selected_route_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "selected_account_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "selected_site_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "selected_site_platform": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "endpoint_candidates_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "endpoint_runtime_state_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "decision_summary_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "final_status": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "final_http_status": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "final_upstream_path": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "final_response_headers_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "final_response_body_json": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -1151,78 +1334,91 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "public_id": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "owner_type": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "owner_id": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "filename": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "mime_type": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "purpose": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "byte_size": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "sha256": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "content_base64": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "deleted_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1233,180 +1429,210 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "route_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "channel_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_requested": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_actual": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "http_status": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "prompt_tokens": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "completion_tokens": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "total_tokens": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "estimated_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "error_message": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "retry_count": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "billing_details": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "downstream_api_key_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "client_family": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "client_app_id": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "client_app_name": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "client_confidence": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "is_stream": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "first_byte_latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_trace_id": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "cache_read_tokens": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "cache_creation_tokens": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "reasoning_effort": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "token_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "response_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1417,91 +1643,194 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "public_id": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "upstream_video_id": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "site_url": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "token_value": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "requested_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "actual_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "channel_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "status_snapshot": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "upstream_response_meta": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_upstream_status": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_polled_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "redaction_records": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "nullable": false,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "downstream_path": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "model_requested": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "model_actual": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_name": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "agent": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "client_kind": {
+          "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "masked": {
+          "logicalType": "integer",
+          "notNull": true,
+          "nullable": false,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "blocked": {
+          "logicalType": "boolean",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": "false",
+          "primaryKey": false
+        },
+        "values_json": {
+          "logicalType": "json",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
           "primaryKey": false
         }
       }
@@ -1511,120 +1840,140 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "route_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "token_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "source_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "priority": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "weight": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "10",
           "primaryKey": false
         },
         "enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "manual_override": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "success_count": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "fail_count": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_cost": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "last_used_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_selected_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_fail_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "consecutive_fail_count": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "cooldown_level": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "cooldown_until": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "request_override_rules": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1635,18 +1984,21 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "group_route_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "source_route_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1657,12 +2009,14 @@
         "key": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "value": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1673,102 +2027,119 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "platform": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "source_key": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "title": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "content": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "level": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'info'",
           "primaryKey": false
         },
         "source_url": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "starts_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "ends_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "upstream_created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "upstream_updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "first_seen_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "last_seen_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "read_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "dismissed_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "raw_payload": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1779,66 +2150,77 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "url": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "sort_order": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "cooldown_until": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_selected_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_failed_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "last_failure_reason": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -1849,78 +2231,91 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "local_day": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "total_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "success_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "failed_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_tokens": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_summary_spend": {
           "logicalType": "real",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_site_spend": {
           "logicalType": "real",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_latency_ms": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "latency_count": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -1931,30 +2326,35 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "account_id": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -1965,78 +2365,91 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "bucket_start_utc": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "total_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "success_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "failed_calls": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_tokens": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_summary_spend": {
           "logicalType": "real",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_site_spend": {
           "logicalType": "real",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "total_latency_ms": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "latency_count": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "0",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         }
@@ -2047,66 +2460,77 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "site_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name_raw": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "context_limit": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "source": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'error'",
           "primaryKey": false
         },
         "observed_max_prompt": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "note": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "conversation_turn_limit": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -2117,127 +2541,155 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "url": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "platform": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": "'active'",
           "primaryKey": false
         },
         "api_key": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "is_pinned": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "sort_order": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "proxy_url": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "custom_headers": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "external_checkin_url": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "global_weight": {
           "logicalType": "real",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "1",
           "primaryKey": false
         },
         "post_refresh_probe_enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "post_refresh_probe_model": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "''",
           "primaryKey": false
         },
         "post_refresh_probe_scope": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "'single'",
           "primaryKey": false
         },
         "post_refresh_probe_latency_threshold_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "0",
           "primaryKey": false
         },
         "custom_headers_override_request_headers": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "false",
           "primaryKey": false
         },
         "protocol_profile": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "param_override": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
+          "primaryKey": false
+        },
+        "unredacted": {
+          "logicalType": "integer",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": "0",
           "primaryKey": false
         }
       }
@@ -2247,42 +2699,49 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "token_id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_name": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "available": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "latency_ms": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "checked_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "connectivity": {
           "logicalType": "integer",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         }
@@ -2293,66 +2752,77 @@
         "id": {
           "logicalType": "integer",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": true
         },
         "model_pattern": {
           "logicalType": "text",
           "notNull": true,
+          "nullable": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "model_mapping": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "enabled": {
           "logicalType": "boolean",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "true",
           "primaryKey": false
         },
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "updated_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "display_name": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "display_icon": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "decision_snapshot": {
           "logicalType": "json",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "decision_refreshed_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "nullable": true,
           "defaultValue": null,
           "primaryKey": false
         },
         "route_mode": {
           "logicalType": "text",
           "notNull": false,
+          "nullable": true,
           "defaultValue": "'pattern'",
           "primaryKey": false
         }
@@ -2810,6 +3280,23 @@
       "table": "proxy_video_tasks",
       "columns": [
         "upstream_video_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "redaction_records_created_at_idx",
+      "table": "redaction_records",
+      "columns": [
+        "created_at"
+      ],
+      "unique": false
+    },
+    {
+      "name": "redaction_records_site_created_at_idx",
+      "table": "redaction_records",
+      "columns": [
+        "site_id",
+        "created_at"
       ],
       "unique": false
     },

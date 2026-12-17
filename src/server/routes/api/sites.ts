@@ -793,6 +793,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       proxyUrl,
       customHeaders,
       customHeadersOverrideRequestHeaders,
+      unredacted,
       paramOverride,
       externalCheckinUrl,
       status,
@@ -843,6 +844,10 @@ export async function sitesRoutes(app: FastifyInstance) {
         error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.',
       });
     }
+    const normalizedUnredacted = normalizePinnedFlag(unredacted);
+    if (unredacted !== undefined && normalizedUnredacted === null) {
+      return reply.code(400).send({ error: 'Invalid unredacted value. Expected boolean.' });
+    }
     const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(apiEndpoints);
     if (!normalizedApiEndpoints.valid) {
       return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
@@ -877,6 +882,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           proxyUrl: normalizedProxyUrl.proxyUrl,
           customHeaders: normalizedCustomHeaders.customHeaders,
           customHeadersOverrideRequestHeaders: normalizedCustomHeadersOverrideRequestHeaders ?? false,
+          unredacted: normalizedUnredacted ?? false,
           paramOverride: normalizedParamOverride.paramOverride,
           protocolProfile: typeof (createBody as any).protocolProfile === 'string' ? (createBody as any).protocolProfile : null,
           externalCheckinUrl: normalizedExternalCheckinUrl.url,
@@ -983,6 +989,10 @@ export async function sitesRoutes(app: FastifyInstance) {
         error: 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.',
       });
     }
+    const normalizedUnredacted = normalizePinnedFlag(body.unredacted);
+    if (body.unredacted !== undefined && normalizedUnredacted === null) {
+      return reply.code(400).send({ error: 'Invalid unredacted value. Expected boolean.' });
+    }
     const normalizedApiEndpoints = normalizeSiteApiEndpointsInput(body.apiEndpoints);
     if (!normalizedApiEndpoints.valid) {
       return reply.code(400).send({ error: normalizedApiEndpoints.error || 'Invalid apiEndpoints.' });
@@ -1016,6 +1026,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (normalizedCustomHeaders.present) updates.customHeaders = normalizedCustomHeaders.customHeaders;
     if (body.customHeadersOverrideRequestHeaders !== undefined) {
       updates.customHeadersOverrideRequestHeaders = normalizedCustomHeadersOverrideRequestHeaders;
+    }
+    if (body.unredacted !== undefined) {
+      updates.unredacted = normalizedUnredacted;
     }
     if (body.paramOverride !== undefined) {
       const normalizedParamOverride = parseSiteParamOverrideInput(body.paramOverride);

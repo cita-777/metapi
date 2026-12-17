@@ -102,6 +102,7 @@ type SiteRow = {
   proxyUrl?: string | null;
   customHeaders?: string | null;
   customHeadersOverrideRequestHeaders?: boolean | null;
+  unredacted?: boolean | null;
   globalWeight?: number;
   isPinned?: boolean;
   sortOrder?: number;
@@ -610,6 +611,7 @@ export default function Sites() {
       apiEndpoints: selectedOauthProvider ? [] : serializedApiEndpoints.apiEndpoints,
       customHeaders: selectedOauthProvider ? '' : serializedCustomHeaders.customHeaders,
       customHeadersOverrideRequestHeaders: selectedOauthProvider ? false : !!form.customHeadersOverrideRequestHeaders,
+      unredacted: selectedOauthProvider ? false : !!form.unredacted,
       paramOverride: selectedOauthProvider ? null : (String(form.paramOverride ?? '').trim() || null),
       globalWeight: Number(parsedGlobalWeight.toFixed(3)),
       protocolProfile: selectedOauthProvider
@@ -1515,6 +1517,14 @@ export default function Sites() {
           </div>
 
           <div style={{ display: selectedOauthProvider ? 'none' : 'grid', gridTemplateColumns: '1fr', gap: 12 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', padding: 14, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+              <input
+                type="checkbox"
+                checked={form.unredacted}
+                onChange={(e) => setForm((prev) => ({ ...prev, unredacted: e.target.checked }))}
+              />
+              {tr('从不脱敏本站请求（用于自己的中转服务）')}
+            </label>
             <div style={{ padding: 14, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)' }}>
               <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{tr('请求体参数覆盖（paramOverride）')}</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: 8 }}>{tr('JSON 对象，转发请求时合并进上游请求体（顶层字段覆盖客户端传参）。例如：')}<code style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{'{"max_tokens": 64, "temperature": 0}'}</code>{tr('。留空表示不覆盖。')}</div>

@@ -3,6 +3,7 @@ import {
   normalizeTokenRouterFailureCooldownMaxSec,
 } from './config.js';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
+import { normalizeRedactionSettings } from './services/redactionSettings.js';
 import { normalizeRouteRoutingStrategy } from './services/routeRoutingStrategy.js';
 import { normalizeLogCleanupRetentionDays } from './shared/logCleanupRetentionDays.js';
 
@@ -106,6 +107,14 @@ export function applyRuntimeSettings(settingsMap: Map<string, string>) {
 
   if (settingsMap.has('payload_rules')) {
     config.payloadRules = normalizePayloadRulesConfig(parseSettingFromMap<unknown>(settingsMap, 'payload_rules'));
+  }
+
+  if (settingsMap.has('redaction_settings')) {
+    try {
+      config.redaction = normalizeRedactionSettings(parseSettingFromMap<unknown>(settingsMap, 'redaction_settings'));
+    } catch {
+      // a row written by hand that no longer validates keeps masking off
+    }
   }
 
   const checkinCron = parseSettingFromMap<string>(settingsMap, 'checkin_cron');

@@ -21,6 +21,7 @@ import {
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyRequest.js';
 import {executeEndpointFlow} from '../orchestration/endpointFlow.js';
+import { createRedactionSession } from '../redactionRuntime.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import {
   clampBuiltBodyToEffortCeiling,
@@ -691,6 +692,9 @@ export async function handleChatSurfaceRequest(
         enforceEffortCeiling: (body, endpoint) => {
           clampBuiltBodyToEffortCeiling(body, selected.site.id, endpoint);
         },
+        maskRequestBody: redaction
+          ? (body) => redaction.maskBody(body) as Record<string, unknown>
+          : undefined,
         shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
           ctx.response.status,
           ctx.rawErrText || ctx.errText,
@@ -864,6 +868,14 @@ export async function handleChatSurfaceRequest(
     }
     const channelLease = leaseResult.lease;
     currentChannelLease = channelLease;
+    const redaction = createRedactionSession(selected.site, {
+      downstreamPath: request.url,
+      modelRequested: requestedModel,
+      modelActual: modelName,
+      siteId: selected.site.id,
+      siteName: selected.site.name,
+      clientKind: downstreamFormat,
+    });
 
     try {
       const endpointResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
@@ -964,15 +976,21 @@ export async function handleChatSurfaceRequest(
             upstreamHeaders: upstream.headers,
           });
 
+        const writeOut = (chunk: string) => {
+          const restorer = redaction?.stream();
+          reply.raw.write(restorer ? restorer.push(chunk) : chunk);
+        };
         const writeLines = (lines: string[]) => {
           startSseResponse();
           for (const line of lines) {
-            reply.raw.write(line);
+            writeOut(line);
           }
         };
         const streamResponse = {
           end() {
             if (streamStarted) {
+              const rest = redaction?.stream().finish();
+              if (rest) reply.raw.write(rest);
               reply.raw.end();
             }
           },
@@ -990,7 +1008,7 @@ export async function handleChatSurfaceRequest(
           writeLines,
           writeRaw: (chunk) => {
             startSseResponse();
-            reply.raw.write(chunk);
+            writeOut(chunk);
           },
         });
         let rawText = '';
@@ -1339,7 +1357,7 @@ export async function handleChatSurfaceRequest(
             downstreamApiKeyId,
           });
 
-      return reply.send(downstreamResponse);
+      return reply.send(redaction ? redaction.restoreBody(downstreamResponse) : downstreamResponse);
     } catch (err: any) {
       clearSurfaceStickyChannel({
             stickySessionKey,
@@ -1353,6 +1371,19 @@ export async function handleChatSurfaceRequest(
       if (isClientDisconnectError(err)) {
         console.warn(`[proxy/chat] client disconnected before completion: ${err?.message || 'client disconnect'}`);
         return;
+      }
+      if (err?.redactionBlocked === true) {
+        const kind = typeof err?.kind === 'string' ? err.kind : '';
+        const payload = {
+          error: {
+            message: 'privacy masking blocked this request',
+            type: 'privacy_masking_blocked',
+            kind,
+          },
+        };
+        await finalizeDebugFailure(503, payload, null);
+        sendReplyIfWritable(reply, 503, payload);
+        return reply;
       }
       // Same failure-invalidates-last-success rule as the responses surface:
       // an execution error (transport / site endpoint failure) that escapes the

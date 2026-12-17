@@ -16,15 +16,19 @@ import { findInvalidIpAllowlistEntries, getTrustedClientIp, isIpAllowed } from '
 import { normalizeLogCleanupRetentionDays } from '../../shared/logCleanupRetentionDays.js';
 import { stopProxyLogRetentionService } from '../../services/proxyLogRetentionService.js';
 import { parsePayloadRulesConfigInput } from '../../services/payloadRules.js';
+import { normalizeRedactionSettings } from '../../services/redactionSettings.js';
+import type { RedactionSettings } from '../../shared/redaction/index.js';
 import { appendSettingsEvent } from './settingsShared.js';
 import { registerSettingsMaintenanceRoutes } from './settingsMaintenance.js';
 import { registerSettingsDatabaseRoutes } from './settingsDatabase.js';
 import { registerSettingsBackupRoutes } from './settingsBackup.js';
+import { registerSettingsRedactionRoutes } from './settingsRedaction.js';
 
 type RoutingWeights = typeof config.routingWeights;
 
 interface RuntimeSettingsBody {
   payloadRules?: unknown;
+  redaction?: unknown;
   sensitiveWordDetectionEnabled?: boolean;
   antiProbeMinTextLength?: number;
   codexUpstreamWebsocketEnabled?: boolean;
@@ -656,6 +660,7 @@ async function getRuntimeSettingsResponse(currentAdminIp = '', tunnelClientView 
     tunnelClientView,
     serverTimeZone: getResolvedTimeZone(),
     payloadRules: config.payloadRules,
+    redaction: config.redaction,
     proxyErrorKeywords: config.proxyErrorKeywords,
     proxyEmptyContentFailEnabled: config.proxyEmptyContentFailEnabled,
   };
@@ -727,6 +732,7 @@ export async function settingsRoutes(app: FastifyInstance) {
       }
     }
     let pendingPayloadRules: typeof config.payloadRules | undefined;
+    let pendingRedaction: RedactionSettings | undefined;
 
     const webhookTouched = body.webhookUrl !== undefined || body.webhookEnabled !== undefined;
     const nextWebhookUrl = body.webhookUrl !== undefined
@@ -991,6 +997,22 @@ export async function settingsRoutes(app: FastifyInstance) {
         changedLabels.push('Payload 规则');
       }
       pendingPayloadRules = parsedPayloadRules.normalized;
+    }
+
+    if (body.redaction !== undefined) {
+      let nextRedaction: RedactionSettings;
+      try {
+        nextRedaction = normalizeRedactionSettings(body.redaction);
+      } catch (error) {
+        return reply.code(400).send({
+          success: false,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (JSON.stringify(nextRedaction) !== JSON.stringify(config.redaction)) {
+        changedLabels.push('隐私脱敏设置');
+      }
+      pendingRedaction = nextRedaction;
     }
 
     if (body.sensitiveWordDetectionEnabled !== undefined) {
@@ -1663,6 +1685,11 @@ export async function settingsRoutes(app: FastifyInstance) {
       await upsertSetting('payload_rules', pendingPayloadRules);
     }
 
+    if (pendingRedaction !== undefined) {
+      config.redaction = pendingRedaction;
+      await upsertSetting('redaction_settings', pendingRedaction);
+    }
+
     if (changedLabels.length > 0) {
       let eventType: 'checkin' | 'balance' | 'proxy' | 'status' | 'token' = 'status';
       if (changedLabels.length === 1) {
@@ -1712,4 +1739,5 @@ export async function settingsRoutes(app: FastifyInstance) {
   registerSettingsMaintenanceRoutes(app);
   registerSettingsDatabaseRoutes(app);
   registerSettingsBackupRoutes(app, { applyImportedSetting: applyImportedSettingToRuntime });
+  registerSettingsRedactionRoutes(app);
 }

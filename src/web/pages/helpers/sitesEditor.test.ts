@@ -33,6 +33,7 @@ describe('buildSiteSaveAction', () => {
         ],
         customHeaders: '{"x-site-token":"alpha"}',
         customHeadersOverrideRequestHeaders: true,
+        unredacted: false,
 
         globalWeight: 1.2,
       },
@@ -51,6 +52,7 @@ describe('buildSiteSaveAction', () => {
         ],
         customHeaders: '{"x-site-token":"alpha"}',
         customHeadersOverrideRequestHeaders: true,
+        unredacted: false,
 
         globalWeight: 1.2,
       },
@@ -69,6 +71,7 @@ describe('buildSiteSaveAction', () => {
         apiEndpoints: [],
         customHeaders: '',
         customHeadersOverrideRequestHeaders: false,
+        unredacted: false,
         globalWeight: 0.8,
       },
     );
@@ -85,6 +88,7 @@ describe('buildSiteSaveAction', () => {
         apiEndpoints: [],
         customHeaders: '',
         customHeadersOverrideRequestHeaders: false,
+        unredacted: false,
         globalWeight: 0.8,
       },
     });
@@ -103,6 +107,7 @@ describe('buildSiteSaveAction', () => {
           apiEndpoints: [],
           customHeaders: '',
           customHeadersOverrideRequestHeaders: false,
+        unredacted: false,
           globalWeight: 1,
         },
       ),

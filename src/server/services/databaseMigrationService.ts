@@ -353,7 +353,7 @@ function buildStatements(
   for (const row of snapshot.accounts.sites) {
     statements.push({
       table: 'sites',
-      columns: ['id', 'name', 'url', 'external_checkin_url', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
+      columns: ['id', 'name', 'url', 'external_checkin_url', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'unredacted', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
       values: [
         asNumber(row.id, 0),
         asNullableString(row.name),
@@ -364,6 +364,7 @@ function buildStatements(
         serializeColumnValue('sites', 'custom_headers', row.customHeaders, contract),
         serializeColumnValue('sites', 'param_override', row.paramOverride, contract),
         asBoolean(row.customHeadersOverrideRequestHeaders, false),
+        asBoolean(row.unredacted, false),
         serializeColumnValue('sites', 'protocol_profile', row.protocolProfile, contract),
         asNullableString(row.status) ?? 'active',
         asBoolean(row.isPinned, false),

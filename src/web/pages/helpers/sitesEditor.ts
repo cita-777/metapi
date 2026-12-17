@@ -20,6 +20,8 @@ export type SiteForm = {
   apiEndpoints: SiteApiEndpointField[];
   customHeaders: SiteCustomHeaderField[];
   customHeadersOverrideRequestHeaders: boolean;
+  /** Never mask this site's requests (the user's own relay). */
+  unredacted: boolean;
   /** JSON string merged into every outbound JSON request body (top-level keys win). */
   paramOverride: string;
   globalWeight: string;
@@ -49,6 +51,7 @@ export type SiteSavePayload = {
   }>;
   customHeaders: string;
   customHeadersOverrideRequestHeaders: boolean;
+  unredacted: boolean;
   paramOverride?: string | null;
   globalWeight: number;
   protocolProfile?: string | null;
@@ -250,6 +253,7 @@ export function emptySiteForm(): SiteForm {
     apiEndpoints: [emptySiteApiEndpoint()],
     customHeaders: [emptySiteCustomHeader()],
     customHeadersOverrideRequestHeaders: false,
+    unredacted: false,
     paramOverride: '',
     protocolProfile: {
       preferResponses: false,
@@ -309,7 +313,8 @@ function parseApiEndpointsForEditor(raw: unknown): SiteApiEndpointField[] {
   return ensureSiteApiEndpointRows(rows);
 }
 
-export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'customHeadersOverrideRequestHeaders' | 'globalWeight' | 'proxyUrl'>> & {
+export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'customHeadersOverrideRequestHeaders' | 'globalWeight' | 'proxyUrl' | 'unredacted'>> & {
+  unredacted?: boolean | null;
   proxyUrl?: string | null;
   customHeadersOverrideRequestHeaders?: boolean | null;
   apiEndpoints?: Array<{
@@ -331,6 +336,7 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
     apiEndpoints: parseApiEndpointsForEditor(site.apiEndpoints),
     customHeaders: parseCustomHeadersForEditor(site.customHeaders),
     customHeadersOverrideRequestHeaders: !!site.customHeadersOverrideRequestHeaders,
+    unredacted: !!site.unredacted,
     paramOverride: typeof (site as any).paramOverride === 'string' ? (site as any).paramOverride : '',
     protocolProfile: (() => {
       try {

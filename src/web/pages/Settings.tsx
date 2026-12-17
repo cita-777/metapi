@@ -19,6 +19,11 @@ import {
 } from './settings/payloadRulesVisual.js';
 import { PAYLOAD_RULE_PROTOCOL_OPTIONS } from './settings/payloadRuleProtocolOptions.js';
 import UpdateCenterSection from './settings/UpdateCenterSection.js';
+import RedactionSettingsCard, {
+  emptyRedactionDraft,
+  normalizeRedactionDraft,
+  type RedactionSettingsDraft,
+} from './settings/RedactionSettingsCard.js';
 import {
   applyRoutingProfilePreset,
   resolveRoutingProfilePreset,
@@ -54,6 +59,7 @@ const FACTORY_RESET_CONFIRM_SECONDS = 3;
 type SettingsPillTone = 'neutral' | 'primary' | 'danger' | 'warning';
 
 type RuntimeSettings = {
+  redaction: RedactionSettingsDraft;
   tunnelDashboardAccess?: boolean;
   tunnelEnabled?: boolean;
   checkinCron: string;
@@ -133,6 +139,7 @@ export default function Settings() {
   const [serverTunnelClientView, setServerTunnelClientView] = useState<boolean | null>(null);
   const isTunnelClientView = useTunnelClientView(serverTunnelClientView);
   const [runtime, setRuntime] = useState<RuntimeSettings>({
+    redaction: emptyRedactionDraft(),
     tunnelDashboardAccess: false,
     tunnelEnabled: false,
     checkinCron: '0 8 * * *',
@@ -448,6 +455,7 @@ export default function Settings() {
         logCleanupRetentionDays: Number(runtimeInfo.logCleanupRetentionDays) >= 1
           ? Math.trunc(Number(runtimeInfo.logCleanupRetentionDays))
           : 30,
+        redaction: normalizeRedactionDraft(runtimeInfo.redaction),
         sensitiveWordDetectionEnabled: runtimeInfo.sensitiveWordDetectionEnabled !== false,
         antiProbeMinTextLength: Number(runtimeInfo.antiProbeMinTextLength) >= 1
           ? Math.trunc(Number(runtimeInfo.antiProbeMinTextLength))
@@ -834,6 +842,23 @@ export default function Settings() {
       toast.error(errMessage || tr('清理缓存失败'));
     } finally {
       setClearingCache(false);
+    }
+  };
+
+  const saveRedactionSettings = async (next: RedactionSettingsDraft) => {
+    setSavingSecurity(true);
+    try {
+      const res = await api.updateRuntimeSettings({ redaction: next });
+      setRuntime((prev) => ({
+        ...prev,
+        redaction: normalizeRedactionDraft(res?.redaction ?? next),
+      }));
+      toast.success(tr('隐私脱敏设置已保存'));
+    } catch (err) {
+      const errMessage = err instanceof Error ? err.message : String(err);
+      toast.error(errMessage || tr('保存失败'));
+    } finally {
+      setSavingSecurity(false);
     }
   };
 
@@ -2219,6 +2244,16 @@ export default function Settings() {
               {savingSecurity ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> {tr('保存中...')}</> : tr('保存反探测设置')}
             </button>
           </div>
+        </div>
+
+        <div style={{ gridColumn: '1 / -1' }}>
+          <RedactionSettingsCard
+            settings={runtime.redaction}
+            setSettings={(next) => setRuntime((prev) => ({ ...prev, redaction: next }))}
+            onSave={saveRedactionSettings}
+            saving={savingSecurity}
+            disabled={isTunnelClientView}
+          />
         </div>
       </div>
       <FactoryResetModal

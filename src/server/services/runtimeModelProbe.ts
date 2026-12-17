@@ -1,4 +1,5 @@
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { scrubLogJson } from './logScrub.js';
 import { dispatchRuntimeRequest } from './runtimeDispatch.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
 import {
@@ -798,7 +799,7 @@ export async function probeRuntimeModel(input: {
               modelName: input.modelName,
               questionCategory: probeQuestion.category,
               questionText: probeQuestion.question,
-              responseText: extractAssistantText(folded) || null,
+              responseText: scrubText(extractAssistantText(folded)) || null,
               status: 'success',
               latencyMs: probeLatencyMs,
               tokensUsed,
@@ -838,7 +839,7 @@ export async function probeRuntimeModel(input: {
         status: 'failed',
         latencyMs,
         tokensUsed: null,
-        errorMessage: failureReason,
+        errorMessage: scrubText(failureReason),
       }).catch((err: unknown) => console.error('[probe-log] Failed to insert probe log:', err));
 
       return {
@@ -862,7 +863,7 @@ export async function probeRuntimeModel(input: {
       status: logStatus,
       latencyMs,
       tokensUsed: null,
-      errorMessage: classifyProbeFailureReason(result.status || 0, rawErrorText),
+      errorMessage: scrubText(classifyProbeFailureReason(result.status || 0, rawErrorText)),
     }).catch((err: unknown) => console.error('[probe-log] Failed to insert probe log:', err));
 
     return {
@@ -893,7 +894,7 @@ export async function probeRuntimeModel(input: {
       status: isTimeout ? 'timeout' : 'failed',
       latencyMs,
       tokensUsed: null,
-      errorMessage,
+      errorMessage: scrubText(errorMessage),
     }).catch((err: unknown) => console.error('[probe-log] Failed to insert probe log:', err));
 
     const recentProbeStatuses = isTimeout
@@ -922,4 +923,11 @@ export async function probeRuntimeModel(input: {
         : errorMessage,
     };
   }
+}
+
+/** Probe and check-in logs are kept text too: no secret may land in them. */
+function scrubText(text: string | null | undefined): string | null {
+  if (text == null) return null;
+  const value = String(text);
+  return value ? scrubLogJson(value) : null;
 }
