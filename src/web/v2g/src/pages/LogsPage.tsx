@@ -342,22 +342,41 @@ export default function LogsPage() {
               <TableRow key={log.id}>
                 <TableCell>
                   <button onClick={() => setDetail(log.id)} className="text-left">
-                    <span className="flex items-center gap-2">
+                    {/* 长模型名单行截断，悬停看全文，不把结果、消费等列挤出可视区。 */}
+                    <span className="flex max-w-72 items-center gap-2 lg:max-w-96">
                       <BrandAvatar model={log.modelRequested ?? 'unknown'} size={18} />
-                      {log.modelRequested ? <span translate="no">{log.modelRequested}</span> : '未知模型'}
+                      {log.modelRequested ? (
+                        <span translate="no" title={log.modelRequested} className="truncate">
+                          {log.modelRequested}
+                        </span>
+                      ) : (
+                        '未知模型'
+                      )}
                     </span>
                     <span className="text-xs text-muted-foreground">{formatDateTimeLocal(log.createdAt)}</span>
                   </button>
                 </TableCell>
                 <TableCell>
-                  <p>
-                    {(() => {
-                      const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
-                      return <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>;
-                    })()}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {log.siteName ? <span translate="no">{log.siteName}</span> : '历史未采集'} · <EnumLabel kind="accessType" value={log.accessType} />
+                  {(() => {
+                    const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
+                    return (
+                      <p title={identity.label} className="max-w-64 truncate">
+                        <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>
+                      </p>
+                    );
+                  })()}
+                  {/* 只截断站点名，接入方式始终可见。 */}
+                  <p className="flex max-w-64 gap-1 text-xs text-muted-foreground">
+                    {log.siteName ? (
+                      <span translate="no" title={log.siteName} className="truncate">
+                        {log.siteName}
+                      </span>
+                    ) : (
+                      '历史未采集'
+                    )}
+                    <span className="shrink-0">
+                      · <EnumLabel kind="accessType" value={log.accessType} />
+                    </span>
                   </p>
                 </TableCell>
                 <TableCell>
