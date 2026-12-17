@@ -48,11 +48,12 @@ function LogDetail({ id, onClose }: { id: number; onClose: () => void }) {
             <Badge variant="outline"><EnumLabel kind="accessType" value={detail.accessType} /></Badge>
           </div>
           {detail.errorMessage && (
-            <p translate="no" className="rounded-2xl bg-[var(--cb-down-soft)] p-3.5 text-sm">
+            <p translate="no" className="break-words rounded-2xl bg-[var(--cb-down-soft)] p-3.5 text-sm">
               {detail.errorMessage}
             </p>
           )}
-          <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--cb-line)] p-4 text-sm">
+          {/* 无空格的长模型名、站点名在字段内断行，不撑出边框。 */}
+          <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--cb-line)] p-4 text-sm [&>dd]:break-words">
             <dt>请求 / 实际模型</dt>
             <dd>
               {detail.modelRequested ? <span translate="no">{detail.modelRequested}</span> : '未知'} /{' '}
