@@ -190,5 +190,21 @@ describe('changelog fragment CLI', () => {
     commit('good fragment');
     expect(cli(['pr', '--base', base, '--head', 'HEAD', '--branch', 'fix/a'], root)).toMatchObject({ code: 0, out: 'changelog 片段检查通过：changelog.d/fix-a.md' });
     expect(cli(['pr', '--base', base, '--branch', 'fix/other'], root).out).toContain('提示：片段文件名建议与分支一致：changelog.d/fix-other.md');
+
+    // 校验 --head 版本里的片段内容，不读工作树。
+    const good = git('rev-parse', 'HEAD');
+    writeFileSync(join(root, 'changelog.d/fix-a.md'), '## Fixes\n- fix a\n');
+    expect(cli(['pr', '--base', base, '--head', good, '--branch', 'fix/a'], root).code).toBe(0);
+    rmSync(join(root, 'changelog.d/fix-a.md'));
+    expect(cli(['pr', '--base', base, '--head', good, '--branch', 'fix/a'], root).code).toBe(0);
+    commit('drop fragment');
+    expect(cli(['pr', '--base', good, '--head', 'HEAD'], root).code).toBe(1);
+
+    // 非 ASCII 文件名不被 git 转义，按原名报告文件名问题。
+    writeFileSync(join(root, 'changelog.d/修复.md'), '### 修复\n- 修复 B\n');
+    commit('non-ascii fragment name');
+    expect(cli(['pr', '--base', good], root)).toMatchObject({
+      code: 1, err: expect.stringContaining('changelog.d/修复.md:1: 文件名用分支名'),
+    });
   });
 });

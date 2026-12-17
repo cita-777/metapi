@@ -192,8 +192,11 @@ export function listFragmentFiles(root) {
   return { files, problems };
 }
 
-/** 读取并校验指定片段。路径相对 root；README 会被跳过。 */
-export function checkFragmentFiles(root, paths) {
+/**
+ * 读取并校验指定片段。路径相对 root；README 会被跳过。
+ * read 默认读工作树；pr 模式传入按 --head 版本读取的函数，保证校验的内容与比较的提交一致。
+ */
+export function checkFragmentFiles(root, paths, read = (path) => readFileSync(resolve(root, path), 'utf8')) {
   const fragments = [];
   const problems = [];
   for (const input of paths) {
@@ -206,9 +209,9 @@ export function checkFragmentFiles(root, paths) {
     if (name === FRAGMENT_README) continue;
     let text;
     try {
-      text = readFileSync(resolve(root, path), 'utf8');
+      text = read(path);
     } catch (error) {
-      problems.push({ path, line: 1, message: `无法读取：${error?.code ?? error}` });
+      problems.push({ path, line: 1, message: `无法读取：${error?.code ?? error?.message ?? error}` });
       continue;
     }
     for (const error of validateFragment({ name, text })) problems.push({ path, ...error });
@@ -256,12 +259,21 @@ function parseOptions(args, names) {
   return { options, rest };
 }
 
-function gitChangedPaths(root, base, head) {
-  const output = execFileSync('git', ['diff', '--name-only', '--no-renames', '--diff-filter=AM', base, head], {
-    cwd: root,
-    encoding: 'utf8',
-  });
-  return output.split('\n').filter(Boolean);
+const git = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+// -z 关闭路径转义，非 ASCII 文件名也按原样交给文件名规则校验。
+const gitChangedPaths = (root, base, head) => git(root, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base, head])
+  .split('\0')
+  .filter(Boolean);
+
+function gitRevisionReader(root, revision) {
+  return (path) => {
+    try {
+      return git(root, ['cat-file', 'blob', `${revision}:${path}`]);
+    } catch {
+      throw new Error(`${revision} 中没有这个文件`);
+    }
+  };
 }
 
 const USAGE = '用法：changelog-fragments.mjs check [片段...] | compose | pr --base <rev> [--head <rev>] [--branch <分支名>]';
@@ -294,8 +306,9 @@ export function runCli(args, { root = process.cwd(), log = console.log, error = 
     if (command === 'pr') {
       const { options, rest: extra } = parseOptions(rest, ['base', 'head', 'branch']);
       if (!options.base || extra.length > 0) throw new UsageError(USAGE);
+      const head = options.head ?? 'HEAD';
       const result = evaluatePullRequestFragments({
-        changedPaths: gitChangedPaths(root, options.base, options.head ?? 'HEAD'),
+        changedPaths: gitChangedPaths(root, options.base, head),
         branch: options.branch,
       });
       if (result.missing) {
@@ -305,7 +318,7 @@ export function runCli(args, { root = process.cwd(), log = console.log, error = 
         if (process.env.GITHUB_ACTIONS === 'true') log('::error::缺少 changelog 片段；不需要片段的 PR 请加 no-changelog 标签');
         return 1;
       }
-      const { problems } = checkFragmentFiles(root, result.fragments);
+      const { problems } = checkFragmentFiles(root, result.fragments, gitRevisionReader(root, head));
       if (problems.length > 0) {
         reportProblems(problems, output);
         error(README_HINT);
