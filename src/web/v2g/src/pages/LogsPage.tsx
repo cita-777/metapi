@@ -321,7 +321,7 @@ export default function LogsPage() {
       )}
       {resource.loading && <p role="status">正在读取日志…</p>}
       <Card className="overflow-x-auto">
-        <Table>
+        <Table className="[&_td]:px-3 [&_th]:px-3">
           <TableHeader>
             <TableRow>
               {[
@@ -341,9 +341,9 @@ export default function LogsPage() {
             {(resource.data?.items ?? []).map((log) => (
               <TableRow key={log.id}>
                 <TableCell>
-                  <button onClick={() => setDetail(log.id)} className="text-left">
+                  <button onClick={() => setDetail(log.id)} className="max-w-full text-left">
                     {/* 长模型名单行截断，悬停看全文，不把结果、消费等列挤出可视区。 */}
-                    <span className="flex max-w-72 items-center gap-2 lg:max-w-96">
+                    <span className="flex max-w-52 items-center gap-2 xl:max-w-64">
                       <BrandAvatar model={log.modelRequested ?? 'unknown'} size={18} />
                       {log.modelRequested ? (
                         <span translate="no" title={log.modelRequested} className="truncate">
@@ -360,19 +360,19 @@ export default function LogsPage() {
                   {(() => {
                     const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
                     return (
-                      <p title={identity.label} className="max-w-64 truncate">
+                      <p title={identity.label} className="max-w-44 truncate xl:max-w-52">
                         <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>
                       </p>
                     );
                   })()}
                   {/* 只截断站点名，接入方式始终可见。 */}
-                  <p className="flex max-w-64 gap-1 text-xs text-muted-foreground">
+                  <p className="flex max-w-44 items-center gap-1 overflow-hidden text-xs text-muted-foreground xl:max-w-52">
                     {log.siteName ? (
-                      <span translate="no" title={log.siteName} className="truncate">
+                      <span translate="no" title={log.siteName} className="min-w-0 truncate">
                         {log.siteName}
                       </span>
                     ) : (
-                      '历史未采集'
+                      <span className="min-w-0 truncate">历史未采集</span>
                     )}
                     <span className="shrink-0">
                       · <EnumLabel kind="accessType" value={log.accessType} />
@@ -382,11 +382,11 @@ export default function LogsPage() {
                 <TableCell>
                   <LogStatusBadge status={log.status} terminationReason={log.terminationReason} />
                 </TableCell>
-                <TableCell>{formatDurationMs(log.latencyMs)}</TableCell>
-                <TableCell>
+                <TableCell className="tabular-nums">{formatDurationMs(log.latencyMs)}</TableCell>
+                <TableCell className="tabular-nums">
                   {formatInteger(log.promptTokens)} / {formatInteger(log.completionTokens)}
                 </TableCell>
-                <TableCell title={formatUsd(log.estimatedCost, { exact: true })}>
+                <TableCell className="tabular-nums" title={formatUsd(log.estimatedCost, { exact: true })}>
                   {formatUsd(log.estimatedCost)}
                 </TableCell>
                 <TableCell>

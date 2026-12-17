@@ -44,6 +44,10 @@ export type RouteItem = {
   decision?: RouteDecision;
   previewChannelIds?: Record<number, string | number>;
 };
+/** 路由列表表头与数据行共用的响应式列模板，预留足够宽度容纳中英文策略与状态徽标。 */
+export const ROUTE_LIST_GRID_COLS =
+  'grid-cols-[2.25rem_minmax(0,1fr)_auto] lg:grid-cols-[2.25rem_minmax(0,1.8fr)_7.5rem_8.5rem_7rem_4.25rem_4.5rem]';
+
 export const STRATEGIES: Record<Strategy, { label: string; short: string; desc: string }> = {
   weighted: {
     label: '权重随机',
