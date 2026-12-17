@@ -1,5 +1,33 @@
 import type { KnipConfig } from 'knip';
 
+function extractVueScripts(source: string): string {
+  const lower = source.toLowerCase();
+  const blocks: string[] = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    const open = lower.indexOf('<script', cursor);
+    if (open < 0) break;
+    const afterName = lower[open + 7];
+    if (afterName && !/[\s/>]/.test(afterName)) {
+      cursor = open + 7;
+      continue;
+    }
+    const openEnd = source.indexOf('>', open + 7);
+    if (openEnd < 0) break;
+    if (source[openEnd - 1] === '/') {
+      cursor = openEnd + 1;
+      continue;
+    }
+    const close = lower.indexOf('</script', openEnd + 1);
+    if (close < 0) break;
+    const closeEnd = source.indexOf('>', close + 8);
+    if (closeEnd < 0) break;
+    blocks.push(source.slice(openEnd + 1, close));
+    cursor = closeEnd + 1;
+  }
+  return blocks.join('\n');
+}
+
 export default {
   project: [
     '{src,scripts,test}/**/*.{js,mjs,ts,tsx,mts,css}',
@@ -10,7 +38,7 @@ export default {
   paths: { '@/*': ['./src/web/v2g/src/*'] },
   // Vue 由 VitePress 间接安装，Knip 不会自动启用 Vue 插件。主题组件均使用内联 script。
   compilers: {
-    vue: source => Array.from(source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi), match => match[1]).join('\n'),
+    vue: extractVueScripts,
   },
   // 与同名 .mjs 配对，TypeScript 解析导入时隐式使用这些声明文件。
   ignoreFiles: ['scripts/runtime/{database-state,runtime-state,runtime-state-async,update-contract}.d.mts'],
