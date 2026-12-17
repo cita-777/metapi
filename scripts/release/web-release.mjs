@@ -2,6 +2,8 @@ import { parseReleaseVersion } from '../runtime/update-contract.mjs';
 
 const webRoots = new Map([[1, 'src/web'], [2, 'src/web/v2g']]);
 export const webVersionMetaName = 'metapi-release-version';
+// 演示模式（vite --mode demo）固定构建 2.x 管理端，与 package.json 当前主版本无关。
+export const demoWebRoot = webRoots.get(2);
 
 export function resolveWebRelease(packageVersion) {
   const parsed = parseReleaseVersion(packageVersion);
