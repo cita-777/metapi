@@ -697,10 +697,30 @@ export type InsetsInput = {
   valueAxis?: boolean;
   /** Labels sit inside the bars (100% stacks), so no room is kept beyond them. */
   inside?: boolean;
+  /** Rows: the names' column, px (`rowNameColumn`), in place of the widest name's estimate. */
+  nameColumn?: number;
 };
 
 const widest = (texts: readonly string[], size: number) =>
   texts.reduce((w, text) => Math.max(w, textWidth(text, size)), 0);
+
+/** Row names take at most this share of the frame's width, and never less than `ROW_NAME_MIN`. */
+const ROW_NAME_SHARE = 0.4;
+const ROW_NAME_MIN = 48;
+
+/**
+ * The row names' column, px: as wide as the widest name (`measured` as set in the page, estimated
+ * until then), but no more than its share of a frame `width` wide. A longer name ends in an
+ * ellipsis (whole in the tooltip and the data table) instead of pushing the bars off the card.
+ */
+export function rowNameColumn(
+  categories: readonly string[],
+  width: number,
+  measured = 0,
+): number {
+  const name = measured > 0 ? measured : Math.ceil(widest(categories, TYPE.label));
+  return Math.min(name, Math.max(ROW_NAME_MIN, Math.floor(width * ROW_NAME_SHARE)));
+}
 
 /**
  * Insets that fit the axes: columns reserve the widest tick on the left, a line of category names
@@ -718,6 +738,7 @@ export function barInsets({
   targetLabel = null,
   valueAxis = false,
   inside = false,
+  nameColumn,
 }: InsetsInput): Insets {
   const tile = density === "tile";
   const labelled = labels !== "none" && !inside;
@@ -737,7 +758,7 @@ export function barInsets({
       bottom: names + (negative && labelled ? lossRoom : 0),
     };
   }
-  const name = Math.ceil(widest(categories, TYPE.label));
+  const name = nameColumn ?? Math.ceil(widest(categories, TYPE.label));
   const value = labelled ? Math.ceil(figureWidth(valueLabel, TYPE.figure) * 1.22) + 14 : 0;
   return {
     left: name + 16 + (negative ? value : 0),
