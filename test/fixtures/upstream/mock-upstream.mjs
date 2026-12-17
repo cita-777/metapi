@@ -12,7 +12,7 @@ const data = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
 const event = (type, payload = {}) => `event: ${type}\n${data({ type, ...payload })}`;
 const error = { type: 'server_error', code: 'server_error', message: 'mock stream interrupted' };
 
-function chat({ model, text, parts, usage, failed }) {
+function chat({ model, text, parts, usage, failed, hold }) {
   const base = { id: 'chatcmpl-mock', model, created: 1706000000 };
   const chunk = (delta, finish_reason = null, tokens) => data({
     ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], usage: tokens,
@@ -23,15 +23,17 @@ function chat({ model, text, parts, usage, failed }) {
       choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
       usage,
     },
-    frames: [
-      chunk({ role: 'assistant' }),
-      ...parts.map((content) => chunk({ content })),
-      ...(failed ? [data({ type: 'error', error })] : [chunk({}, 'stop', usage), 'data: [DONE]\n\n']),
-    ],
+    frames: hold
+      ? [chunk({ role: 'assistant' }), chunk({ content: parts[0] })]
+      : [
+        chunk({ role: 'assistant' }),
+        ...parts.map((content) => chunk({ content })),
+        ...(failed ? [data({ type: 'error', error })] : [chunk({}, 'stop', usage), 'data: [DONE]\n\n']),
+      ],
   };
 }
 
-function responses({ model, text, parts, usage, failed }) {
+function responses({ model, text, parts, usage, failed, hold }) {
   const part = { type: 'output_text', text, annotations: [], logprobs: [] };
   const item = { type: 'message', role: 'assistant', id: 'msg_mock', status: 'completed', content: [part] };
   const active = { ...item, status: 'in_progress', content: [] };
@@ -46,50 +48,60 @@ function responses({ model, text, parts, usage, failed }) {
   const index = { item_id: item.id, output_index: 0, content_index: 0 };
   let sequence_number = 0;
   const frame = (type, fields) => event(type, { ...fields, sequence_number: sequence_number++ });
+  const prefix = [
+    frame('response.created', { response: start }),
+    frame('response.in_progress', { response: start }),
+    frame('response.output_item.added', { output_index: 0, item: active }),
+    frame('response.content_part.added', { ...index, part: { ...part, text: '' } }),
+  ];
   return {
     body,
-    frames: [
-      frame('response.created', { response: start }),
-      frame('response.in_progress', { response: start }),
-      frame('response.output_item.added', { output_index: 0, item: active }),
-      frame('response.content_part.added', { ...index, part: { ...part, text: '' } }),
-      ...parts.map((delta) => frame('response.output_text.delta', { ...index, delta, logprobs: [] })),
-      ...(failed ? [frame('response.failed', { response: { ...start, status: 'failed', error } })] : [
-        frame('response.output_text.done', { ...index, text, logprobs: [] }),
-        frame('response.content_part.done', { ...index, part }),
-        frame('response.output_item.done', { output_index: 0, item }),
-        frame('response.completed', { response: body }),
-      ]),
-    ],
+    frames: hold
+      ? [...prefix, frame('response.output_text.delta', { ...index, delta: parts[0], logprobs: [] })]
+      : [
+        ...prefix,
+        ...parts.map((delta) => frame('response.output_text.delta', { ...index, delta, logprobs: [] })),
+        ...(failed ? [frame('response.failed', { response: { ...start, status: 'failed', error } })] : [
+          frame('response.output_text.done', { ...index, text, logprobs: [] }),
+          frame('response.content_part.done', { ...index, part }),
+          frame('response.output_item.done', { output_index: 0, item }),
+          frame('response.completed', { response: body }),
+        ]),
+      ],
   };
 }
 
-function messages({ model, text, parts, usage, failed }) {
+function messages({ model, text, parts, usage, failed, hold }) {
   const start = {
     id: 'msg_mock', model, type: 'message', role: 'assistant', content: [],
     stop_reason: null, stop_sequence: null, usage: usage && { input_tokens: 3, output_tokens: 0 },
   };
+  const prefix = [
+    event('message_start', { message: start }),
+    event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+  ];
   return {
     body: {
       ...start, content: [{ type: 'text', text }], stop_reason: 'end_turn',
       usage: usage && { input_tokens: 3, output_tokens: 1 },
     },
-    frames: [
-      event('message_start', { message: start }),
-      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
-      ...parts.map((text) => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })),
-      ...(failed ? [event('error', { error: { type: 'api_error', message: error.message } })] : [
-        event('content_block_stop', { index: 0 }),
-        event('message_delta', {
-          delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: usage && { output_tokens: 1 },
-        }),
-        event('message_stop'),
-      ]),
-    ],
+    frames: hold
+      ? [...prefix, event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: parts[0] } })]
+      : [
+        ...prefix,
+        ...parts.map((text) => event('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })),
+        ...(failed ? [event('error', { error: { type: 'api_error', message: error.message } })] : [
+          event('content_block_stop', { index: 0 }),
+          event('message_delta', {
+            delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: usage && { output_tokens: 1 },
+          }),
+          event('message_stop'),
+        ]),
+      ],
   };
 }
 
-function gemini({ model, text, parts, usage, failed }) {
+function gemini({ model, text, parts, usage, failed, hold }) {
   const chunk = (text, final) => ({
     modelVersion: model,
     candidates: [{
@@ -99,18 +111,21 @@ function gemini({ model, text, parts, usage, failed }) {
   });
   return {
     body: chunk(text, true),
-    frames: [
-      ...parts.map((part, i) => data(chunk(part, !failed && i === parts.length - 1))),
-      ...(failed ? [data({ error: { code: 500, status: 'INTERNAL', message: error.message } })] : []),
-    ],
+    frames: hold
+      ? [data(chunk(parts[0], false))]
+      : [
+        ...parts.map((part, i) => data(chunk(part, !failed && i === parts.length - 1))),
+        ...(failed ? [data({ error: { code: 500, status: 'INTERNAL', message: error.message } })] : []),
+      ],
   };
 }
 
 function scenario(protocol, model) {
   const failed = model === 'mock-500-midstream';
+  const hold = model === 'mock-hold';
   const parts = failed ? ['partial', ' answer'] : ['ok ', model];
   return protocol({
-    model, text: parts.join(''), parts, failed,
+    model, text: parts.join(''), parts, failed, hold,
     usage: model === 'mock-no-usage' ? undefined : { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
   });
 }
@@ -194,6 +209,13 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
       }
       if (response.destroyed) return;
       response.write(frame);
+    }
+    if (model === 'mock-hold') {
+      await new Promise((resolveHold) => {
+        if (controller.signal.aborted) return resolveHold(undefined);
+        controller.signal.addEventListener('abort', () => resolveHold(undefined), { once: true });
+      });
+      if (response.destroyed) return;
     }
     response.end();
   });

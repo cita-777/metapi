@@ -85,15 +85,31 @@ export async function registerStagingUpstream({
   return { siteId, accountId, name, platform: body.platform, upstream: body.url };
 }
 
-function parseArgs(argv) {
+function requireOptionValue(argv, index, flag) {
+  const value = argv[index + 1];
+  if (!value || !value.trim() || value.startsWith('--')) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
+}
+
+export function parseArgs(argv) {
   const options = { name: 'metapi-staging-mock', platform: 'openai', dryRun: false, base: '', upstream: '' };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--base') options.base = argv[++index];
-    else if (arg === '--upstream') options.upstream = argv[++index];
-    else if (arg === '--name') options.name = argv[++index];
-    else if (arg === '--platform') options.platform = argv[++index];
-    else if (arg === '--dry-run') options.dryRun = true;
+    if (arg === '--base') {
+      options.base = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--upstream') {
+      options.upstream = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--name') {
+      options.name = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--platform') {
+      options.platform = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--dry-run') options.dryRun = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!options.upstream) throw new Error('--upstream is required');

@@ -188,7 +188,7 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
   it.each([false, true])('returns content and bills once (stream=%s)', (stream) => checkSuccess(row, stream));
 
   it('propagates a client abort to the upstream socket', async () => {
-    const { model, key, first, logs } = await fixture(row.platform, 'mock-slow');
+    const { model, key, first, logs } = await fixture(row.platform, 'mock-hold');
     const controller = new AbortController();
     const response = await send(row.downstream, model, key.key, true, controller.signal);
     expect(response.status).toBe(200);
@@ -199,7 +199,7 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     reader.releaseLock();
     await vi.waitFor(async () => {
       expect(primary.requests).toMatchObject([{
-        ...expectedRequest(row, 'mock-slow', true), aborted: true,
+        ...expectedRequest(row, 'mock-hold', true), aborted: true,
       }]);
       expect(await logs()).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'client_abort' }]);
     }, { interval: 10, timeout: 2000 });

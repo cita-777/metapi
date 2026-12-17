@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
+import { parseArgs, registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
 
 describe('staging upstream registration helper', () => {
   it('builds a loopback site and does not write a seed', () => {
@@ -52,5 +52,11 @@ describe('staging upstream registration helper', () => {
       },
     })).rejects.toThrow(/loopback --base/);
     expect(calls).toBe(0);
+  });
+
+  it('rejects missing --platform values before consuming another option and defaults when omitted', () => {
+    expect(() => parseArgs(['--upstream', 'http://127.0.0.1:9', '--platform', '--dry-run'])).toThrow(/--platform requires a value/);
+    expect(() => parseArgs(['--upstream', 'http://127.0.0.1:9', '--dry-run', '--platform'])).toThrow(/--platform requires a value/);
+    expect(parseArgs(['--upstream', 'http://127.0.0.1:9', '--dry-run'])).toMatchObject({ platform: 'openai', dryRun: true });
   });
 });

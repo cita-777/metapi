@@ -5,6 +5,7 @@ import {
   type NormalizedFinalResponse,
 } from '../../shared/normalized.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
+import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
 import {
   applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate,
 } from '../../openai/chat/aggregator.js';
@@ -366,6 +367,25 @@ export function serializeNormalizedFinalToGemini(input: {
   return response;
 }
 
+function syncContextToolCalls(
+  context: ReturnType<typeof createStreamTransformContext>,
+  toolCallDeltas: NonNullable<ReturnType<typeof normalizeUpstreamStreamEvent>['toolCallDeltas']> | undefined,
+) {
+  if (!toolCallDeltas?.length) return;
+  for (const toolDelta of toolCallDeltas) {
+    const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
+    const existing = context.toolCalls[index] || {};
+    const id = toolDelta.id || existing.id;
+    const name = toolDelta.name || existing.name;
+    const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
+    context.toolCalls[index] = {
+      ...(id ? { id } : {}),
+      ...(name ? { name } : {}),
+      arguments: nextArguments,
+    };
+  }
+}
+
 /** 兼容上游的增量不能当作一整段 JSON 解析；工具参数和用量要等末帧才完整。 */
 export async function streamCompatibleGemini(input: {
   model: string;
@@ -380,9 +400,10 @@ export async function streamCompatibleGemini(input: {
   const finish = () => {
     // 没有任何终止标记就断开时属于截断，不能伪造 STOP 让客户端以为已完成。
     if (!finished) throw new Error('Incomplete upstream stream');
+    const flushed = flushThinkTaggedText(context.thinkTagParser);
     const normalized = finalizeOpenAiChatAggregate(aggregate, {
       id: context.id, model: context.model, created: context.created,
-      content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop',
+      content: flushed.content, reasoningContent: flushed.reasoning, toolCalls: [], finishReason: 'stop',
     });
     input.write(serializeNormalizedFinalToGemini({ normalized, usage: input.usage() }));
   };
@@ -410,6 +431,7 @@ export async function streamCompatibleGemini(input: {
         throw new Error(payload.response?.error?.message || payload.error?.message || 'Upstream stream failed');
       }
       const delta = normalizeUpstreamStreamEvent(payload, context, input.model);
+      syncContextToolCalls(context, delta.toolCallDeltas);
       applyOpenAiChatStreamEvent(aggregate, { toolCallDeltas: delta.toolCallDeltas, finishReason: delta.finishReason });
       finished ||= Boolean(delta.finishReason || delta.done);
       if (delta.contentDelta || delta.reasoningDelta) {

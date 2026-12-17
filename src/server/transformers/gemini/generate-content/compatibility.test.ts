@@ -66,6 +66,81 @@ describe('geminiGenerateContentTransformer.compatibility.streamCompatibleGemini'
     expect((await stream(`${chunk({ content: 'partial' })}${failed}`)).error).toBe('upstream broke');
     expect((await stream(`data: ${JSON.stringify({ error: { message: 'chat broke' } })}\n\n`)).error).toBe('chat broke');
   });
+
+  it('flushes pending think-tag prefix text before the terminal frame', async () => {
+    const { candidates, error } = await stream([
+      chunk({ content: 'a <' }),
+      chunk({}, 'stop'),
+      'data: [DONE]\n\n',
+    ].join(''));
+
+    expect(error).toBeUndefined();
+    expect(candidates.map((candidate) => candidate.content)).toEqual([
+      { role: 'model', parts: [{ text: 'a ' }] },
+      { role: 'model', parts: [{ text: '<' }] },
+    ]);
+    expect(candidates.at(-1)?.finishReason).toBe('STOP');
+  });
+
+  it('cancels an open upstream reader when an error frame throws mid-stream', async () => {
+    let cancelled = false;
+    const reader = {
+      async read() {
+        return {
+          done: false,
+          value: new TextEncoder().encode(`data: ${JSON.stringify({ error: { message: 'midstream error' } })}\n\n`),
+        };
+      },
+      async cancel() {
+        cancelled = true;
+      },
+      releaseLock() {},
+    };
+    await expect(geminiGenerateContentTransformer.compatibility.streamCompatibleGemini({
+      model: 'gemini-test',
+      reader,
+      onPayload: () => {},
+      usage: () => undefined,
+      write: () => {},
+    })).rejects.toThrow('midstream error');
+    expect(cancelled).toBe(true);
+  });
+
+  it('keeps context.toolCalls synchronized so Responses delta + done do not duplicate arguments', async () => {
+    const sse = [
+      `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup' },
+      })}\n\n`,
+      `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+        type: 'response.function_call_arguments.delta',
+        output_index: 0,
+        item_id: 'fc_1',
+        call_id: 'call_1',
+        delta: '{"x":1}',
+      })}\n\n`,
+      `event: response.function_call_arguments.done\ndata: ${JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        output_index: 0,
+        item_id: 'fc_1',
+        call_id: 'call_1',
+        arguments: '{"x":1}',
+      })}\n\n`,
+      `event: response.completed\ndata: ${JSON.stringify({
+        type: 'response.completed',
+        response: { id: 'resp_1', status: 'completed' },
+      })}\n\n`,
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const { candidates, error } = await stream(sse);
+    expect(error).toBeUndefined();
+    expect(candidates.at(-1)?.content).toEqual({
+      role: 'model',
+      parts: [{ functionCall: { id: 'call_1', name: 'lookup', args: { x: 1 } } }],
+    });
+  });
 });
 
 describe('geminiGenerateContentTransformer.stream.getStreamError', () => {
