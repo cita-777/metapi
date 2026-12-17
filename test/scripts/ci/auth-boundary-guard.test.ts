@@ -1,16 +1,16 @@
 import { createTempDir } from '../../../src/server/test-fixtures/tempDir.js';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
 import {
+  ALLOW_FILE,
   compareBoundary,
   decideAuthBoundary,
+  evaluateAuthBoundary,
   extractIsPublicApiRoute,
   extractTrustProxyPortion,
-  readAllowReason,
 } from './auth-boundary-guard.mjs';
 
 const desktop = readFileSync(join(process.cwd(), 'src/server/desktop.ts'), 'utf8');
@@ -30,11 +30,9 @@ describe('auth boundary guard', () => {
     expect(extractIsPublicApiRoute(desktop)).toContain('export function isPublicApiRoute');
     expect(extractTrustProxyPortion(config)).toContain('trustProxy:');
     expect(extractTrustProxyPortion(config)).toContain('trustedProxies:');
-    expect(readAllowReason('# only a comment\n\n')).toBe('');
-    expect(readAllowReason('# note\nreviewed API rename\n')).toBe('reviewed API rename');
   });
 
-  it('fails a changed boundary unless a reason is present', () => {
+  it('requires an exact path and a nonempty reason for every changed boundary', () => {
     const base = {
       'src/server/middleware/apiPath.ts': 'same\n',
       'src/server/middleware/auth.ts': 'same\n',
@@ -44,12 +42,30 @@ describe('auth boundary guard', () => {
     const head = { ...base, 'src/server/middleware/auth.ts': 'changed\n' };
     const changes = compareBoundary(base, head);
     expect(changes.map((item: { id: string }) => item.id)).toEqual(['auth']);
-    expect(decideAuthBoundary(changes, '').ok).toBe(false);
-    expect(decideAuthBoundary(changes, 'reviewed API rename').ok).toBe(true);
-    expect(decideAuthBoundary([], '').ok).toBe(true);
+    const auth = 'src/server/middleware/auth.ts';
+    const api = 'src/server/middleware/apiPath.ts';
+    for (const text of ['', '# only a comment\n\n', 'reviewed API rename', auth, auth + '.bak rename', api + ' rename']) {
+      expect(decideAuthBoundary(changes, text).ok, text).toBe(false);
+    }
+    const entry = auth + ' review auth changes';
+    expect(decideAuthBoundary(changes, entry).ok).toBe(true);
+    const both = compareBoundary(base, { ...head, [api]: 'changed\n' });
+    expect(decideAuthBoundary(both, entry)).toMatchObject({ ok: false, uncovered: [{ path: api }] });
+    const approvals = entry + '\n' + api + ' rename';
+    expect(decideAuthBoundary(both, approvals).ok).toBe(true);
+    expect(decideAuthBoundary(both, approvals, entry).ok).toBe(false);
+    expect(decideAuthBoundary([], entry, entry)).toMatchObject({ ok: true, allowed: false });
   });
 
-  it('exits 0 for identical trees and 1 after an unapproved edit', () => {
+  it('ignores inherited reasons even after reordering, duplication or whitespace edits', () => {
+    const path = 'src/server/middleware/auth.ts';
+    const original = path + ' review auth changes';
+    const inherited = '# note\r\n  ' + path + '\t review   auth changes \r\n' + original;
+    expect(decideAuthBoundary([{ path }], inherited, original + '\n# note').ok).toBe(false);
+    expect(decideAuthBoundary([{ path }], path + ' new reason', original).ok).toBe(true);
+  });
+
+  it('checks reasons against the same base and head trees as the protected portions', () => {
     const root = createTempDir('metapi-auth-guard-');
     const base = join(root, 'base');
     const head = join(root, 'head');
@@ -57,13 +73,20 @@ describe('auth boundary guard', () => {
     writeTree(base, body);
     writeTree(head, body);
     const script = fileURLToPath(new URL('./auth-boundary-guard.mjs', import.meta.url));
-    const same = spawnSync(process.execPath, [script, '--base-root', base, '--head-root', head, '--root', head], { encoding: 'utf8' });
-    expect(same.status).toBe(0);
+    const run = () => spawnSync(process.execPath, [script, '--base-root', base, '--head-root', head], { encoding: 'utf8' });
+    expect(run().status).toBe(0);
     writeTree(head, 'export function isPublicApiRoute(url: string): boolean {\n  return true;\n}\n');
-    const changed = spawnSync(process.execPath, [script, '--base-root', base, '--head-root', head, '--root', head], { encoding: 'utf8' });
+    const changed = run();
     expect(changed.status).toBe(1);
     expect(changed.stdout).toContain('src/server/desktop.ts');
     expect(changed.stdout).not.toContain('return true');
+    const entry = 'src/server/desktop.ts review public routes\n';
+    mkdirSync(join(head, 'test/ci'), { recursive: true });
+    writeFileSync(join(head, ALLOW_FILE), entry);
+    expect(evaluateAuthBoundary({ baseRoot: base, headRoot: head }).ok).toBe(true);
+    mkdirSync(join(base, 'test/ci'), { recursive: true });
+    writeFileSync(join(base, ALLOW_FILE), entry);
+    expect(evaluateAuthBoundary({ baseRoot: base, headRoot: head }).ok).toBe(false);
   });
 });
 
