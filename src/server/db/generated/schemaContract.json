@@ -2692,18 +2692,18 @@
           "defaultValue": null,
           "primaryKey": false
         },
-        "checkin_config": {
-          "logicalType": "json",
-          "notNull": false,
-          "nullable": true,
-          "defaultValue": null,
-          "primaryKey": false
-        },
         "unredacted": {
           "logicalType": "integer",
           "notNull": false,
           "nullable": true,
           "defaultValue": "0",
+          "primaryKey": false
+        },
+        "checkin_config": {
+          "logicalType": "json",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
           "primaryKey": false
         }
       }

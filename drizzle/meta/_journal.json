@@ -362,22 +362,22 @@
     {
       "idx": 51,
       "version": "6",
-      "when": 1797408000000,
-      "tag": "0052_site_custom_checkin",
-      "breakpoints": true
-    },
-    {
-      "idx": 52,
-      "version": "6",
       "when": 1797413825866,
       "tag": "0053_site_unredacted",
       "breakpoints": true
     },
     {
-      "idx": 53,
+      "idx": 52,
       "version": "6",
       "when": 1797423910261,
       "tag": "0054_redaction_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797479863292,
+      "tag": "0055_site_custom_checkin",
       "breakpoints": true
     }
   ]
