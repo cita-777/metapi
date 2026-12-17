@@ -68,6 +68,7 @@
     "repo:drift-check": "tsx scripts/dev/repo-drift-check.ts",
     "readme:contributors": "tsx scripts/dev/update-readme-contributors.ts",
     "changelog:check": "node scripts/release/changelog-fragments.mjs check",
+    "release:prepare": "node scripts/release/release-prepare.mjs",
     "test:schema:parity": "vitest run --root . src/server/db/schemaParity.live.test.ts",
     "test:schema:upgrade": "vitest run --root . src/server/db/schemaUpgrade.live.test.ts",
     "test:schema:runtime": "vitest run --root . src/server/db/runtimeSchemaBootstrap.live.test.ts",
