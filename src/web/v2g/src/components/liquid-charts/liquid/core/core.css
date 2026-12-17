@@ -540,6 +540,9 @@ SOFTWARE.
   display: grid;
   gap: 5px;
   min-width: 160px;
+  /* Never wider than the plot (inside the 4px every placement keeps clear of its edges): a long
+   * title, such as a model name with no spaces, wraps in the card rather than widening the page. */
+  max-width: calc(100% - 8px);
   padding: 9px 11px 10px;
   box-sizing: border-box;
   border-radius: 10px;
@@ -586,6 +589,7 @@ SOFTWARE.
 /* The title reads like the casing's labels: the casing type role, set by the component. */
 .lc-core-tooltipTitle {
   color: var(--chart-ink-3);
+  overflow-wrap: anywhere;
 }
 .lc-core-tooltipRow {
   display: grid;
