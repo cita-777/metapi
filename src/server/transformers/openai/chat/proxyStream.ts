@@ -285,6 +285,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           force: isFailurePayload,
         },
       );
+      if (isFailurePayload) {
+        finalize();
+        return true;
+      }
       return input.downstreamFormat === 'claude' && claudeContext.doneSent;
     }
 

@@ -1369,26 +1369,18 @@ export function normalizeUpstreamStreamEvent(
     return { role: 'assistant' };
   }
 
-  if (type === 'response.incomplete' || type === 'response.failed' || type === 'error') {
-    const responsePayload = isNonNullObject((payload as any).response) ? (payload as any).response : null;
-    let finishReason: string;
-    if (type === 'response.incomplete') {
-      finishReason = responsesStatusToChatFinishReason(
-        'incomplete',
-        (responsePayload as any)?.incomplete_details ?? (payload as any).incomplete_details,
-        false,
-      );
-    } else if (type === 'response.failed') {
-      finishReason = responsesStatusToChatFinishReason('failed', null, false);
-    } else {
-      finishReason = normalizeStopReason(
-        (responsePayload as any)?.status
-        ?? (payload as any).status
-        ?? (payload as any).type,
-      ) || 'error';
-    }
+  if (type === 'response.failed' || type === 'error') {
+    return { finishReason: 'error', done: true };
+  }
+
+  if (type === 'response.incomplete') {
+    const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
     return {
-      finishReason,
+      finishReason: responsesStatusToChatFinishReason(
+        'incomplete',
+        responsePayload?.incomplete_details ?? payload.incomplete_details,
+        false,
+      ),
       done: true,
     };
   }

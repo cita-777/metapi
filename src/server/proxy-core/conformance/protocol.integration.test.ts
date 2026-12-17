@@ -241,9 +241,8 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     const events = frames(raw);
     const last = events.filter((event) => event !== '[DONE]').at(-1);
     if (row.downstream === 'chat') {
-      // 现有 Chat 兼容契约把 response.failed 映射成 stop；仍须记失败日志。
       expect(events.at(-1)).toBe('[DONE]');
-      expect(last.choices[0].finish_reason).toBe(row.upstream === 'responses' ? 'stop' : 'error');
+      expect(last.choices[0].finish_reason).toBe('error');
     } else if (row.downstream === 'responses') {
       expect(last.type).toBe('response.failed');
       expect(raw).not.toContain('response.completed');
