@@ -5,6 +5,7 @@ import { upsertSetting } from '../../db/upsertSetting.js';
 import { eq, desc } from 'drizzle-orm';
 import { buildCheckinSummaryMessage, checkinAccount, checkinAll } from '../../services/checkinService.js';
 import { readAccountCheckinStatus } from '../../services/customAccountCheckinService.js';
+import { detectSiteCheckinConfig } from '../../services/siteCheckinDetectionService.js';
 import { updateCheckinSchedule } from '../../services/checkinScheduler.js';
 import { startBackgroundTask, summarizeCheckinResults } from '../../services/backgroundTaskService.js';
 import { classifyFailureReason } from '../../services/failureReasonService.js';
@@ -22,6 +23,25 @@ export async function checkinRoutes(app: FastifyInstance) {
     }
     const result = await readAccountCheckinStatus(siteId, accountId);
     if (!result) return reply.code(404).send({ error: 'Account does not belong to this site' });
+    return result;
+  });
+  // Detect a site's check-in protocol from one read-only status fetch so the
+  // connection form only asks for the status and claim endpoints.
+  app.post<{ Params: { id: string }; Body: { accountId?: unknown; statusPath?: unknown; claimPath?: unknown } }>('/api/sites/:id/checkin/detect', async (request, reply) => {
+    const siteId = Number(request.params.id);
+    const body = request.body ?? {};
+    const accountId = body.accountId;
+    const statusPath = body.statusPath;
+    const claimPath = body.claimPath;
+    if (!Number.isSafeInteger(siteId) || siteId <= 0
+      || typeof accountId !== 'number' || !Number.isSafeInteger(accountId) || accountId <= 0) {
+      return reply.code(400).send({ error: 'Invalid site or account id' });
+    }
+    if (typeof statusPath !== 'string' || typeof claimPath !== 'string') {
+      return reply.code(400).send({ error: 'Invalid check-in endpoints' });
+    }
+    const result = await detectSiteCheckinConfig({ siteId, accountId, statusPath, claimPath });
+    if (!result.ok) return reply.code(422).send(result);
     return result;
   });
   // Trigger check-in for all accounts

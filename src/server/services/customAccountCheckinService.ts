@@ -28,7 +28,7 @@ export async function runCustomAccountCheckin(account: Account, site: Site, conf
   if (canRefresh && isManagedSub2ApiTokenDue(managed?.tokenExpiresAt)) {
     try { await refresh(); } catch { /* Existing AT may still be valid. */ }
   }
-  if (config.schedule.mode === 'daily' && await hasUncertainDailyClaimToday(account.id, config.schedule.timeZone) && !statusOnly) {
+  if (!statusOnly && await hasUncertainDailyClaimToday(account.id, config.timeZone)) {
     return { success: false, outcome: 'claim_uncertain', claimUncertain: true, message: '今日领取结果不明确；不会自动重试，请先读取本站签到状态' };
   }
   let outcome = await executeCustomCheckin({ account: current, site, config, statusOnly });

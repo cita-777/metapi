@@ -111,6 +111,9 @@ function createTokenForm(credentialMode: 'session' | 'apikey' = 'session') {
     tokenExpiresAt: '',
     credentialMode,
     skipModelFetch: false,
+    checkinEnabled: false,
+    checkinStatusPath: '',
+    checkinClaimPath: '',
   };
 }
 
@@ -590,6 +593,19 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
         } catch (seedErr) {
           const seedErrMessage = seedErr instanceof Error ? seedErr.message : String(seedErr);
           toast.error(seedErrMessage || tr('连接已添加，但推荐模型补录失败'));
+        }
+      }
+      if (tokenForm.checkinEnabled && createdAccountId > 0 && isSub2ApiSelected) {
+        try {
+          const detection = await api.detectSiteCheckin(tokenForm.siteId, {
+            accountId: createdAccountId,
+            statusPath: tokenForm.checkinStatusPath.trim(),
+            claimPath: tokenForm.checkinClaimPath.trim(),
+          });
+          await api.updateSite(tokenForm.siteId, { checkinConfig: detection.config });
+          toast.success(`签到已启用（识别为 ${detection.presetName}）`);
+        } catch {
+          toast.error(tr('连接已添加，但未能识别签到接口；请检查两条路径是否正确'));
         }
       }
       closeAddPanel();
@@ -1714,6 +1730,59 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                     )}
                     {isSub2ApiSelected && (
                       <>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            padding: 10,
+                            borderRadius: 8,
+                            background: 'var(--color-bg-inset)',
+                          }}
+                        >
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                            <input
+                              type="checkbox"
+                              checked={tokenForm.checkinEnabled}
+                              onChange={(e) =>
+                                setTokenForm((f) => ({
+                                  ...f,
+                                  checkinEnabled: e.target.checked,
+                                }))
+                              }
+                            />
+                            {tr('启用自定义签到（该站点所有连接共用）')}
+                          </label>
+                          {tokenForm.checkinEnabled && (
+                            <>
+                              <input
+                                placeholder={tr('签到状态接口，如 /api/checkin/status')}
+                                value={tokenForm.checkinStatusPath}
+                                onChange={(e) =>
+                                  setTokenForm((f) => ({
+                                    ...f,
+                                    checkinStatusPath: e.target.value.trim(),
+                                  }))
+                                }
+                                style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                              />
+                              <input
+                                placeholder={tr('签到领取接口，如 /api/checkin')}
+                                value={tokenForm.checkinClaimPath}
+                                onChange={(e) =>
+                                  setTokenForm((f) => ({
+                                    ...f,
+                                    checkinClaimPath: e.target.value.trim(),
+                                  }))
+                                }
+                                style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                              />
+                              <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+                                {tr('保存时读取一次状态接口自动识别协议；定时沿用全局签到任务。')}
+                              </div>
+                            </>
+                          )}
+                        </div>
                         <div
                           style={{
                             display: 'flex',

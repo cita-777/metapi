@@ -13,8 +13,6 @@ import { buildDailySummaryNotification, collectDailySummaryMetrics } from './dai
 import { cleanupConfiguredLogs } from './logCleanupService.js';
 import { startModelsDevPriceSync, stopModelsDevPriceSync } from './modelPriceCatalogService.js';
 import { normalizeLogCleanupRetentionDays } from '../shared/logCleanupRetentionDays.js';
-import { startSiteCheckinScheduler, stopSiteCheckinScheduler } from './siteCheckinScheduler.js';
-import { checkinClock, parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 
 export type CheckinScheduleMode = 'cron' | 'interval';
 
@@ -275,19 +273,7 @@ async function executeIntervalCheckinPass(now = new Date()) {
   const dueAccountIds = selectDueIntervalCheckinAccountIds(
     rows
       .filter((row: any) => row.accounts?.checkinEnabled === true && row.sites?.status !== 'disabled')
-      .map((row: any) => ({ id: row.accounts.id, lastCheckinAt: row.accounts.lastCheckinAt }))
-      .filter((candidate: any) => {
-        const row = rows.find((item: any) => item.accounts?.id === candidate.id);
-        if (!row?.sites?.checkinConfig) return true;
-        try {
-        const parsed = parseSiteCheckinConfig(row.sites.checkinConfig);
-        if (parsed?.mode !== 'custom' || parsed.schedule.mode !== 'daily') return true;
-        const clock = checkinClock(now, parsed.schedule.timeZone);
-        if (clock.time < parsed.schedule.at) return false;
-        if (candidate.lastCheckinAt && Number.isFinite(Date.parse(candidate.lastCheckinAt)) && checkinClock(new Date(candidate.lastCheckinAt), parsed.schedule.timeZone).day === clock.day) return false;
-        return true;
-        } catch { return true; }
-      }),
+      .map((row: any) => ({ id: row.accounts.id, lastCheckinAt: row.accounts.lastCheckinAt })),
     config.checkinIntervalHours,
     now,
   );
@@ -603,7 +589,6 @@ export async function startScheduler() {
   dailySummaryTask?.stop();
   logCleanupTask?.stop();
   startCheckinSchedule();
-  startSiteCheckinScheduler();
   balanceTask = createBalanceTask(activeBalanceCron);
   modelRefreshTask = createModelRefreshTask(activeModelRefreshCron);
   dailySummaryTask = createDailySummaryTask(activeDailySummaryCron);
@@ -686,7 +671,6 @@ export function updateLogCleanupSettings(input: {
  */
 export function stopScheduler() {
   stopCheckinSchedule();
-  stopSiteCheckinScheduler();
   balanceTask?.stop();
   modelRefreshTask?.stop();
   dailySummaryTask?.stop();
@@ -700,7 +684,6 @@ export function stopScheduler() {
 
 export function __resetCheckinSchedulerForTests() {
   stopCheckinSchedule();
-  stopSiteCheckinScheduler();
   balanceTask?.stop();
   modelRefreshTask?.stop();
   dailySummaryTask?.stop();

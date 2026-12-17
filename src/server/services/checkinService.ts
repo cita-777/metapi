@@ -19,7 +19,7 @@ import { decryptAccountPassword } from './accountCredentialService.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { parseSiteCheckinConfig, isSiteCheckinDue } from '../shared/siteCheckin.js';
+import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 import { runCustomAccountCheckin } from './customAccountCheckinService.js';
 import { persistCustomCheckinOutcome } from './customCheckinPersistenceService.js';
 
@@ -253,10 +253,14 @@ async function performCheckinAccount(accountId: number, options?: {
   catch { return { success: false, status: 'failed' as const, message: '已保存的签到配置无效，请在站点签到设置中修正' }; }
   if (parsed?.mode === 'disabled') return persistCustomCheckinOutcome(account, site, { success: false, outcome: 'inactive', message: '站点已停用自动签到' }, options);
   if (parsed?.mode === 'custom') {
-    if (options?.source !== 'manual' && parsed.schedule.mode === 'daily' && !isSiteCheckinDue(parsed, account.lastCheckinAt, new Date())) {
-      return persistCustomCheckinOutcome(account, site, { success: false, outcome: 'not_due', message: '当前未到本站设定的每日签到时间' }, options);
+    const customOutcome = await runCustomAccountCheckin(account, site, parsed, false);
+    const persisted = await persistCustomCheckinOutcome(account, site, customOutcome, options);
+    // Match native check-in behaviour: after a confirmed claim, refresh the
+    // account balance so the site list balance column reflects the change.
+    if (customOutcome.outcome === 'claimed' || customOutcome.outcome === 'already_done') {
+      try { await refreshBalance(account.id); } catch { /* keep the check-in result */ }
     }
-    return persistCustomCheckinOutcome(account, site, await runCustomAccountCheckin(account, site, parsed, false), options);
+    return persisted;
   }
   if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
 

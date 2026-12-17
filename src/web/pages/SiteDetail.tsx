@@ -5,7 +5,6 @@ import { useToast } from '../components/Toast.js';
 import { platformBadgeClass } from './sites/sitePresentation.js';
 import { StatusPill } from '../components/StatusText.js';
 import { tr } from '../i18n.js';
-import SiteCheckinSettings from './sites/SiteCheckinSettings.js';
 
 const Accounts = lazy(() => import('./Accounts.js'));
 
@@ -19,6 +18,44 @@ type SiteDetail = {
   // check-in request. Never evaluate user-provided code.
   checkinConfig?: unknown | null;
 };
+
+type CheckinConfigShape = {
+  statusRequest?: { path?: string } | null;
+  claimRequest?: { path?: string };
+};
+
+function CheckinSummary({ site }: { site: SiteDetail }) {
+  const raw = site.checkinConfig;
+  const config = (raw && typeof raw === 'object' ? raw : null) as CheckinConfigShape | null;
+  if (!config) {
+    return (
+      <div className="card" style={{ padding: 16, display: 'grid', gap: 8 }}>
+        <div style={{ fontWeight: 600 }}>{tr('签到')}</div>
+        <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
+          {tr('当前使用平台自带签到。要启用自定义签到，请在「连接管理 → 添加 Session 连接」时勾选启用签到，并填写状态接口与领取接口。')}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="card" style={{ padding: 16, display: 'grid', gap: 8 }}>
+      <div style={{ fontWeight: 600 }}>{tr('签到')}</div>
+      <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
+        {tr('自定义签到已启用，该站点所有连接共用；定时沿用全局签到任务。要修改请到「连接管理」。')}
+      </div>
+      <div style={{ display: 'grid', gap: 4, fontSize: 13 }}>
+        <div>
+          <span style={{ color: 'var(--color-text-muted)' }}>{tr('状态接口')}：</span>
+          <code style={{ fontFamily: 'var(--font-mono)' }}>{config.statusRequest?.path || '—'}</code>
+        </div>
+        <div>
+          <span style={{ color: 'var(--color-text-muted)' }}>{tr('领取接口')}：</span>
+          <code style={{ fontFamily: 'var(--font-mono)' }}>{config.claimRequest?.path || '—'}</code>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function SiteDetail() {
   const { id } = useParams<{ id: string }>();
@@ -36,18 +73,6 @@ export default function SiteDetail() {
     if (!id) return;
     loadSite();
   }, [id]);
-
-  const saveCheckinConfig = async (checkinConfig: unknown | null) => {
-    if (!site) return;
-    try {
-      const updated = await api.updateSite(site.id, { checkinConfig });
-      setSite(updated);
-      toast.success(tr('签到设置已保存'));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : tr('保存签到设置失败'));
-      throw error;
-    }
-  };
 
   const loadSite = async () => {
     if (!id) return;
@@ -107,7 +132,7 @@ export default function SiteDetail() {
         </div>
         <div className="pill-tabs" role="tablist" aria-label={tr('站点详情')} style={{ marginTop: 18, width: '100%' }}>
           <button type="button" role="tab" aria-selected={activeTab === 'connections'} className={`pill-tab ${activeTab === 'connections' ? 'active' : ''}`} onClick={() => setActiveTab('connections')}>{tr('连接管理')}</button>
-          <button type="button" role="tab" aria-selected={activeTab === 'checkin'} className={`pill-tab ${activeTab === 'checkin' ? 'active' : ''}`} onClick={() => setActiveTab('checkin')}>{tr('签到设置')}</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'checkin'} className={`pill-tab ${activeTab === 'checkin' ? 'active' : ''}`} onClick={() => setActiveTab('checkin')}>{tr('签到')}</button>
         </div>
       </div>
 
@@ -115,7 +140,7 @@ export default function SiteDetail() {
         <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px' }}>{tr('加载中...')}</div>}>
           <Accounts siteId={site.id} />
         </Suspense>
-      ) : <SiteCheckinSettings site={site} onSave={saveCheckinConfig} />}
+      ) : <CheckinSummary site={site} />}
     </div>
   );
 }

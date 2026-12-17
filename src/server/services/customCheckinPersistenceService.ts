@@ -66,7 +66,7 @@ export async function persistCustomCheckinOutcome(
   if (claimUncertain) {
     try {
       const config = parseSiteCheckinConfig(site.checkinConfig);
-      if (config?.mode === 'custom' && config.schedule.mode === 'daily') rememberUncertainDailyClaim(account.id, config.schedule.timeZone);
+      if (config?.mode === 'custom') rememberUncertainDailyClaim(account.id, config.timeZone);
     } catch {}
   }
   const createdAt = formatUtcSqlDateTime(new Date());

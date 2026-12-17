@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createCheckinPreset, CHECKIN_PRESETS, parseSiteCheckinConfig, resolveCheckinUrl,
-  matchesCheckinRule, isSiteCheckinDue,
+  matchesCheckinRule, buildCheckinConfig, inferCheckinPreset,
 } from './siteCheckin.js';
 
 describe('site check-in configuration', () => {
@@ -37,11 +37,26 @@ describe('site check-in configuration', () => {
     expect(matchesCheckinRule({ available: 0.02 }, { path: 'available', op: 'gte', value: 0.01 })).toBe(true);
     expect(matchesCheckinRule({}, { path: 'available', op: 'gte', value: 0.01 })).toBe(false);
   });
-  it('honors daily time, timezone and a persisted already-completed day', () => {
-    const config = createCheckinPreset('claim');
-    expect(isSiteCheckinDue(config, null, new Date('2026-12-16T15:58:00Z'))).toBe(false);
-    expect(isSiteCheckinDue(config, null, new Date('2026-12-16T15:59:00Z'))).toBe(true);
-    expect(isSiteCheckinDue(config, '2026-12-16T10:00:00Z', new Date('2026-12-16T15:59:00Z'))).toBe(false);
-    expect(isSiteCheckinDue(config, '2026-12-15T15:59:00Z', new Date('2026-12-16T15:59:00Z'))).toBe(true);
+  it('keeps legacy rows with a per-site schedule parseable while ignoring it', () => {
+    const legacy = {
+      ...createCheckinPreset('claim'),
+      schedule: { mode: 'daily', at: '23:59', timeZone: 'Asia/Shanghai' },
+    };
+    const parsed = parseSiteCheckinConfig(JSON.stringify(legacy));
+    expect(parsed?.mode).toBe('custom');
+    expect(parsed && 'schedule' in parsed).toBe(false);
+    expect(parsed && parsed.timeZone).toBe('Asia/Shanghai');
+  });
+  it('infers the protocol from a status response so users only supply two endpoints', () => {
+    expect(inferCheckinPreset({ code: 0, data: { claimed_today: false } })).toBe('panel');
+    expect(inferCheckinPreset({ code: 0, data: { checked_in: false } })).toBe('redeem');
+    expect(inferCheckinPreset({ code: 0, data: { checked_in_today: false } })).toBe('signin');
+    expect(inferCheckinPreset({ code: 0, data: { can_checkin: true } })).toBe('custom');
+    expect(inferCheckinPreset({ claimed_today: false, available: 0.5 })).toBe('claim');
+    expect(inferCheckinPreset({ checkin: { done: true }, user: { banned: false } })).toBe('perks');
+    expect(inferCheckinPreset({ unexpected: true })).toBeNull();
+    const config = buildCheckinConfig('claim', '/claim/api/status', '/claim/api/daily');
+    expect(config.claimRequest.path).toBe('/claim/api/daily');
+    expect(parseSiteCheckinConfig(config)).toEqual(config);
   });
 });

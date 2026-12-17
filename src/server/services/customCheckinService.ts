@@ -1,6 +1,6 @@
 import { ZodError } from 'zod';
 import {
-  getCheckinField, matchesCheckinRule, parseSiteCheckinConfig, resolveCheckinUrl,
+  buildCheckinConfig, getCheckinField, matchesCheckinRule, parseSiteCheckinConfig, resolveCheckinUrl,
   type CustomCheckinConfig, type CustomCheckinResult, type CheckinRequest,
 } from '../shared/siteCheckin.js';
 import { getCredentialModeFromExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
@@ -149,6 +149,25 @@ export async function executeCustomCheckin(input: {
     // message: any of them can contain web-session credentials.
     return result(error instanceof SyntaxError || error instanceof ZodError ? 'config_error' : 'failed', '自定义签到配置或网络请求失败；领取结果不明确时请先查询状态');
   }
+}
+
+/**
+ * One read-only status fetch used while configuring a site: it validates the
+ * account's web session, resolves the same-origin path and returns the raw JSON
+ * so the caller can recognise the protocol without the user filling rules.
+ */
+export async function readRawCheckinStatus(input: {
+  site: Site; account: Account; statusPath: string; claimPath: string;
+}): Promise<Record<string, unknown>> {
+  const token = input.account.accessToken?.trim().replace(/^Bearer\s+/i, '');
+  if (!token || /[\r\n]/.test(token) || getCredentialModeFromExtraConfig(input.account.extraConfig) === 'apikey') {
+    throw new CheckinRequestError('auth_required', '此账号缺少网页会话令牌，不能读取签到状态');
+  }
+  const config = buildCheckinConfig('claim', input.statusPath, input.claimPath);
+  resolveCheckinUrl(input.site.url, config.statusRequest!.path, config.timeZone);
+  resolveCheckinUrl(input.site.url, config.claimRequest.path, config.timeZone);
+  const packet = await request({ site: input.site, account: input.account, token, config, endpoint: config.statusRequest!, now: new Date() });
+  return packet.root;
 }
 
 // Rules use own-properties only, including checks of false-valued status flags.
