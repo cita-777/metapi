@@ -140,4 +140,93 @@ describe('Accounts segmented connections view', () => {
       root?.unmount();
     }
   });
+
+  it('shows the token value column between balance and sign-in in the apikey segment', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 2,
+        username: '',
+        accessToken: '',
+        apiToken: 'sk-apikey-value',
+        status: 'active',
+        credentialMode: 'apikey',
+        capabilities: { canCheckin: false, canRefreshBalance: false, proxyOnly: true },
+        site: { id: 11, name: 'Key Site', platform: 'new-api', status: 'active', url: 'https://key.example.com' },
+      },
+    ]);
+    apiMock.getSites.mockResolvedValue([
+      { id: 11, name: 'Key Site', platform: 'new-api', status: 'active' },
+    ]);
+    apiMock.getAccountTokens.mockResolvedValue([]);
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts?segment=apikey']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+
+      // The header carries the new column exactly where the operator asked:
+      // between 余额 and 签到.
+      const thead = root.root.find((node) => node.type === 'thead');
+      const headerRow = (thead?.children || []).find(
+        (node): node is ReactTestInstance => typeof node !== 'string' && node.type === 'tr',
+      );
+      const thTexts = (headerRow?.children || [])
+        .filter((node): node is ReactTestInstance => typeof node !== 'string' && node.type === 'th')
+        .map((node) => collectText(node));
+      expect(thTexts).toEqual(['连接名称', '站点', '运行健康状态', '余额', '令牌值', '签到', '操作']);
+
+      // The row shows the token value the snapshot already masked.
+      expect(JSON.stringify(root.toJSON())).toContain('sk-apikey-value');
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('keeps the token column out of the session segment', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 1,
+        username: 'session-user',
+        accessToken: 'session-token',
+        apiToken: 'sk-session',
+        status: 'active',
+        credentialMode: 'session',
+        capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+        site: { id: 10, name: 'Session Site', platform: 'new-api', status: 'active', url: 'https://session.example.com' },
+      },
+    ]);
+    apiMock.getSites.mockResolvedValue([
+      { id: 10, name: 'Session Site', platform: 'new-api', status: 'active' },
+    ]);
+    apiMock.getAccountTokens.mockResolvedValue([]);
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+
+      const rendered = JSON.stringify(root.toJSON());
+      expect(rendered).toContain('session-user');
+      expect(rendered).not.toContain('令牌值');
+      expect(rendered).not.toContain('sk-session');
+    } finally {
+      root?.unmount();
+    }
+  });
 });

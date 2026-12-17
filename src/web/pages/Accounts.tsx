@@ -2426,6 +2426,16 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                             </div>
                           }
                         />
+                        {activeSegment === 'apikey' && (
+                          <MobileField
+                            label={tr('令牌值')}
+                            value={
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, wordBreak: 'break-all' }}>
+                                {a.apiToken || a.accessToken || '—'}
+                              </span>
+                            }
+                          />
+                        )}
                         {isExpanded ? (
                           <div className="mobile-card-extra">
                             <MobileField
@@ -2587,6 +2597,9 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                       <th>{tr('站点')}</th>
                       <th>{tr('运行健康状态')}</th>
                       <th style={{ textAlign: 'left' }}>{tr('余额')}</th>
+                      {activeSegment === 'apikey' && (
+                        <th>{tr('令牌值')}</th>
+                      )}
                       <th>{tr('签到')}</th>
                       <th className="accounts-actions-col">{tr('操作')}</th>
                     </tr>
@@ -2703,6 +2716,11 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                               )}
                             </div>
                           </td>
+                          {activeSegment === 'apikey' && (
+                            <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>
+                              {a.apiToken || a.accessToken || '—'}
+                            </td>
+                          )}
                           <td>
                             {capabilities.canCheckin ? (
                               <StatusToggle
