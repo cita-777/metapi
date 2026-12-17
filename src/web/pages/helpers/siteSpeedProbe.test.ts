@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { probeSiteSpeeds } from './siteSpeedProbe.js';
+
+const sites = Array.from({ length: 9 }, (_, i) => ({ url: `/site-${i}` }));
+
+describe('probeSiteSpeeds', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each([[undefined, 4], [2, 2], [8, 4]])('limits concurrency with option %s', async (concurrency, limit) => {
+    let active = 0;
+    let peak = 0;
+    const fetch = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active--;
+      return { type: 'opaque', ok: false };
+    });
+    vi.stubGlobal('fetch', fetch);
+    const onResult = vi.fn();
+    const pending = probeSiteSpeeds(sites, { signal: new AbortController().signal, concurrency, onResult });
+    expect(fetch).toHaveBeenCalledTimes(limit);
+    expect(fetch).toHaveBeenCalledWith('/site-0/v1/models', expect.objectContaining({ method: 'GET', mode: 'no-cors' }));
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(peak).toBe(limit);
+    expect(onResult).toHaveBeenCalledTimes(sites.length);
+    sites.forEach((_, index) => expect(onResult).toHaveBeenCalledWith(index, { status: 'done', ms: 20 }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts each timed out site and gives the next one its own deadline', async () => {
+    const fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    const onResult = vi.fn();
+    const pending = probeSiteSpeeds(sites.slice(0, 2), {
+      signal: new AbortController().signal, concurrency: 1, timeoutMs: 50, onResult,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetch.mock.calls[1][1].signal.aborted).toBe(false);
+    expect(onResult).toHaveBeenCalledExactlyOnceWith(0, { status: 'timeout' });
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+    expect(onResult).toHaveBeenLastCalledWith(1, { status: 'timeout' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts active requests without publishing results or starting queued sites', async () => {
+    const fetch = vi.fn().mockImplementation(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const onResult = vi.fn();
+    const pending = probeSiteSpeeds(sites, { signal: controller.signal, onResult });
+    controller.abort();
+    await pending;
+    expect(fetch).toHaveBeenCalledTimes(4);
+    for (const [, options] of fetch.mock.calls) expect(options.signal.aborted).toBe(true);
+    expect(onResult).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('publishes network and HTTP failures independently and continues probing', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: false, type: 'basic' })
+      .mockResolvedValueOnce({ ok: true }));
+    const onResult = vi.fn();
+    await probeSiteSpeeds(sites.slice(0, 3), { signal: new AbortController().signal, concurrency: 1, onResult });
+    expect(onResult.mock.calls).toEqual([
+      [0, { status: 'failed' }],
+      [1, { status: 'failed' }],
+      [2, { status: 'done', ms: 0 }],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
