@@ -114,3 +114,9 @@ make small, consistent changes without re-learning the codebase each time.
 - [连接与路由筛选](.trellis/spec/frontend/account-route-controls.md)：禁用项筛选与批量选择、连接代理字段、模型用量展示和路由调用次数排序。
 - [品牌与官网](.trellis/spec/frontend/brand-presentation.md)：Pi 图形与状态反馈、图标生成、官网主题和动效、双语内容与浏览器验收。
 - [管理前端发行选择](.trellis/spec/frontend/release-ui-build.md)：按根包主版本选择 Web 入口，校验构建产物、发布标签和最终交付的界面。
+
+项目工作流 skill（Codex / `.agents/skills/`）：
+
+- [metapi-release](.agents/skills/metapi-release/SKILL.md)：执行发版预检、路径触发的安全 gate、正式版本地 Live E2E 与 `release:prepare`，打 tag 前停下确认。
+- [metapi-box-e2e](.agents/skills/metapi-box-e2e/SKILL.md)：本地构建并运行代理黑盒 E2E（`e2e:proxy`）、解读报告与按需补跑协议一致性矩阵和录制回放。
+- [metapi-v2g-real-data-check](.agents/skills/metapi-v2g-real-data-check/SKILL.md)：在系统临时目录使用脱敏真实数据库副本验收 V2g UI，结合 Storybook 与演示模式交叉核查并确保零泄漏。
