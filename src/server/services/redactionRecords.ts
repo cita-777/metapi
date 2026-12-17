@@ -174,10 +174,11 @@ function restoreWithMemory(text: string | null): string | null {
   return out;
 }
 
-export async function listRedactionRecords(limit = 50): Promise<RedactionRecordRow[]> {
+export async function listRedactionRecords(limit = 50, offset = 0): Promise<RedactionRecordRow[]> {
   const rows = await db.select().from(schema.redactionRecords)
     .orderBy(desc(schema.redactionRecords.id))
     .limit(Math.max(1, Math.min(200, Math.trunc(limit))))
+    .offset(Math.max(0, Math.trunc(offset)))
     .all();
   const byId = new Map(recentTexts.map((entry) => [entry.id, entry]));
   return rows.map((row) => {
@@ -196,6 +197,12 @@ export async function listRedactionRecords(limit = 50): Promise<RedactionRecordR
       restoredText: recent?.restoredText ?? null,
     };
   });
+}
+
+/** How many records the table holds, for server-driven pagination. */
+export async function countRedactionRecords(): Promise<number> {
+  const row = await db.select({ n: sql<number>`count(*)` }).from(schema.redactionRecords).get();
+  return Number(row?.n ?? 0);
 }
 
 export interface RedactionSummary {

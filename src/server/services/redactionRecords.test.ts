@@ -109,5 +109,21 @@ describe('redactionRecords', () => {
     const list = await records.listRedactionRecords(10);
     expect(list[0]?.maskedText).toBe(`mail ${email} and key sk-proj-abcdEFGH1234ijklMNOP5678qrst`);
   });
+
+  it('pages newest first and counts the whole table', async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await records.recordRedaction({
+        hits: [{ kind: 'API_KEY', by: 'rule', placeholder: `{{API_KEY_${'a'.repeat(8)}}}`, action: '', head: 'sk-', len: 8 }],
+        sentText: `key ${i}`,
+      });
+    }
+    expect(await records.countRedactionRecords()).toBe(3);
+    const first = await records.listRedactionRecords(2, 0);
+    const second = await records.listRedactionRecords(2, 2);
+    expect(first).toHaveLength(2);
+    expect(second).toHaveLength(1);
+    expect(first[0]!.id).toBeGreaterThan(first[1]!.id);
+    expect(second[0]!.id).toBeLessThan(first[1]!.id);
+  });
 });
 

@@ -15,6 +15,7 @@ const zhToEn: Record<string, string> = {
   '按类型': 'By kind',
   '逐请求记录': 'Request by request',
   '还没有脱敏记录。开启设置 → 隐私脱敏后，真实请求会出现在这里。': 'No masking records yet. Turn on Settings → Privacy masking and real requests will show up here.',
+  '本页没有记录。': 'No records on this page.',
   '处': 'places',
   '已拦截': 'Blocked',
   '厂商实际收到': 'What the vendor received',

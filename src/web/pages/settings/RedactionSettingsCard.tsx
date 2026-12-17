@@ -286,12 +286,12 @@ export default function RedactionSettingsCard({ settings, setSettings, onSave, s
         </div>
         <div>
           <div style={sectionTitleStyle}>{tr('找到值后做什么（默认脱敏）')}</div>
-          <div style={{ display: 'grid', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8 }}>
             {REDACTION_KIND_ACTIONS.map((item) => (
-              <label key={item.kind} style={{ ...labelStyle, justifyContent: 'space-between' }}>
+              <label key={item.kind} style={{ ...labelStyle, justifyContent: 'space-between', gap: 8 }}>
                 <span>{tr(item.label)}</span>
                 <select
-                  style={inputStyle}
+                  style={{ ...inputStyle, flex: '0 0 auto', maxWidth: 150 }}
                   disabled={disabled}
                   value={settings.redactActions[item.kind] ?? 'mask'}
                   onChange={(e) => {
