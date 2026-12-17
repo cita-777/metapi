@@ -83,6 +83,21 @@ describe('useIsMobile', () => {
     }
   });
 
+  it('reads and detaches from the window that received the resize listener', async () => {
+    const original = window;
+    let root!: WebTestRenderer;
+    await act(async () => { root = create(<Probe />); });
+    try {
+      vi.stubGlobal('window', { innerWidth: 768, removeEventListener: vi.fn() });
+      original.innerWidth = 1024;
+      await act(async () => { original.dispatchEvent(new Event('resize')); });
+      expect(root.root.findByType('div').props['data-mobile']).toBe('false');
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+    expect(listeners.get('resize')?.size).toBe(0);
+  });
+
   it('treats 767 and 768 as mobile, but 769 as desktop', async () => {
     let root!: WebTestRenderer;
 
