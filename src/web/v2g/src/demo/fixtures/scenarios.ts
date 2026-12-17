@@ -1,3 +1,4 @@
+// Storybook 与演示模式共用的合成数据，只能放虚构内容；改动会同时影响两边的渲染。
 export type Scenario = 'Normal' | 'ExtremeNumbers' | 'LongText' | 'Empty' | 'Loading' | 'Error';
 
 export const generatedAt = '2026-01-15T08:00:00.000Z';
@@ -15,6 +16,12 @@ export function sample(scenario: Scenario, index = 0) {
     amount: (extreme ? 999_999_999.99 : 28.56) / n,
     unitPrice: extreme ? 0.12345678901234567 : 0.042,
   };
+}
+
+// .invalid 是保留顶级域，地址永远不会被解析；长文本场景用超长路径检查截断。
+export function siteUrl(scenario: Scenario, index = 0) {
+  const n = index + 1;
+  return scenario === 'LongText' ? `https://ap-east-${n}.invalid/${unbroken}/v1` : `https://site-${n}.invalid`;
 }
 
 export function rows(scenario: Scenario) {

@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Stats } from '@/components/shared/ManagementUi';
 import { ResourceFeedback } from '@/pages/management/ResourceFeedback';
-import { sample, yuan } from '../fixtures/scenarios';
-import type { Scenario } from '../fixtures/scenarios';
+import { sample, yuan } from '@/demo/fixtures/scenarios';
+import type { Scenario } from '@/demo/fixtures/scenarios';
 
 const meta = {
   title: 'v2g/统计卡',
