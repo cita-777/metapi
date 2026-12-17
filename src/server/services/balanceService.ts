@@ -1,4 +1,5 @@
 import { db, schema } from '../db/index.js';
+import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 import { getAdapter } from './platforms/index.js';
 import { eq, or } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
@@ -15,7 +16,7 @@ import {
 } from './accountExtraConfig.js';
 import { decryptAccountPassword } from './accountCredentialService.js';
 import { extractRuntimeHealth, setAccountRuntimeHealth } from './accountHealthService.js';
-import { updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
+import { updateBalanceDeltaIncome, updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
 import type { BalanceInfo } from './platforms/base.js';
 import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import { withManagementRequestTimeout } from './platforms/upstreamRequestTimeout.js';
@@ -469,6 +470,15 @@ export async function refreshBalance(accountId: number) {
   let nextExtraConfig = activeExtraConfig;
   if (typeof balanceInfo.todayIncome === 'number' && Number.isFinite(balanceInfo.todayIncome)) {
     nextExtraConfig = updateTodayIncomeSnapshot(nextExtraConfig, balanceInfo.todayIncome);
+  }
+  // Sub2API panels expose no today's income; usage is usually topped up by
+  // redemption codes, so track positive balance changes for display.
+  if (isSub2ApiPlatform(site.platform) && typeof balanceInfo.balance === 'number' && Number.isFinite(balanceInfo.balance)) {
+    let hasCustomCheckin = false;
+    try { hasCustomCheckin = parseSiteCheckinConfig(site.checkinConfig)?.mode === 'custom'; } catch { /* ignore malformed config */ }
+    if (!hasCustomCheckin) {
+      nextExtraConfig = updateBalanceDeltaIncome(nextExtraConfig, balanceInfo.balance);
+    }
   }
   if (balanceInfo.subscriptionSummary && isSub2ApiPlatform(site.platform)) {
     nextExtraConfig = mergeAccountExtraConfig(nextExtraConfig, {

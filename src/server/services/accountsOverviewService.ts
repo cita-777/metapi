@@ -18,7 +18,7 @@ import {
   readSnapshotCache,
   type SnapshotEnvelope,
 } from './snapshotCacheService.js';
-import { estimateRewardWithTodayIncomeFallback } from './todayIncomeRewardService.js';
+import { estimateRewardWithTodayIncomeFallback, getBalanceDeltaIncomeValue } from './todayIncomeRewardService.js';
 import {
   createAdminSnapshotPersistence,
   deleteAdminSnapshot,
@@ -199,15 +199,18 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
           1_000_000,
         todayReward:
           Math.round(
-            estimateRewardWithTodayIncomeFallback({
-              day: localDay,
-              successCount: successCountByAccount[row.accounts.id] || 0,
-              parsedRewardCount:
-                parsedRewardCountByAccount[row.accounts.id] || 0,
-              rewardSum: rewardByAccount[row.accounts.id] || 0,
-              suppressIncomeFallback: hasExplicitCustomRewardByAccount[row.accounts.id] || false,
-              extraConfig: row.accounts.extraConfig,
-            }) * 1_000_000,
+            Math.max(
+              estimateRewardWithTodayIncomeFallback({
+                day: localDay,
+                successCount: successCountByAccount[row.accounts.id] || 0,
+                parsedRewardCount:
+                  parsedRewardCountByAccount[row.accounts.id] || 0,
+                rewardSum: rewardByAccount[row.accounts.id] || 0,
+                suppressIncomeFallback: hasExplicitCustomRewardByAccount[row.accounts.id] || false,
+                extraConfig: row.accounts.extraConfig,
+              }),
+              getBalanceDeltaIncomeValue(row.accounts.extraConfig, localDay),
+            ) * 1_000_000,
           ) / 1_000_000,
         runtimeHealth: buildRuntimeHealthForAccount({
           accountStatus: row.accounts.status,

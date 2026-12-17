@@ -5,7 +5,7 @@ import { and, asc, eq, inArray, gte, lt, sql } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime, getLocalDayRangeUtc } from '../../services/localTimeService.js';
-import { getTodayIncomeValue } from '../../services/todayIncomeRewardService.js';
+import { getBalanceDeltaIncomeValue, getTodayIncomeValue } from '../../services/todayIncomeRewardService.js';
 import { resolveCheckinRewardAmount } from '../../services/checkinRewardParser.js';
 import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
 import { invalidateModelPricingCache } from '../../services/modelPricingService.js';
@@ -616,7 +616,10 @@ export async function sitesRoutes(app: FastifyInstance) {
       // account snapshot; use the greater of it and parsed local reward so
       // the same credited income is never counted twice.
       const todayIncome = getTodayIncomeValue(row.extraConfig, localDay);
-      const accountReward = Math.max(rewardByAccount[row.id] || 0, todayIncome);
+      // Sub2API sites credit balance via redemption codes; the balance refresh
+      // keeps a display-only positive delta so the balance column shows it.
+      const balanceDeltaIncome = getBalanceDeltaIncomeValue(row.extraConfig, localDay);
+      const accountReward = Math.max(rewardByAccount[row.id] || 0, todayIncome, balanceDeltaIncome);
       totalTodayRewardBySiteId[row.siteId] = roundMetric((totalTodayRewardBySiteId[row.siteId] || 0) + accountReward);
       totalTodaySpendBySiteId[row.siteId] = roundMetric((totalTodaySpendBySiteId[row.siteId] || 0) + (spendByAccount[row.id] || 0));
       subscriptionBySiteId[row.siteId] = aggregateSiteSubscription(subscriptionBySiteId[row.siteId], row.extraConfig);

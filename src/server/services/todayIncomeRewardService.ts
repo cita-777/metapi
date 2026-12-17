@@ -131,3 +131,67 @@ export function estimateRewardWithTodayIncomeFallback(input: EstimateRewardInput
   const incomeValue = getTodayIncomeValue(input.extraConfig, input.day);
   return incomeValue > rewardSum ? incomeValue : rewardSum;
 }
+
+type BalanceDeltaIncome = {
+  day: string;
+  income: number;
+  lastBalance: number;
+};
+
+function normalizeBalanceDelta(raw: unknown): BalanceDeltaIncome | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const day = typeof record.day === 'string' ? record.day.trim() : '';
+  const income = toNonNegativeNumber(record.income);
+  const lastBalance = toNonNegativeNumber(record.lastBalance);
+  if (!day || income == null || lastBalance == null) return null;
+  return { day, income, lastBalance };
+}
+
+/**
+ * Display-only daily income estimate for sites that never report today's
+ * income (Sub2API panels, manual redemption codes). Only positive balance
+ * changes are accumulated; spending and downward corrections are ignored.
+ */
+export function getBalanceDeltaIncomeValue(
+  extraConfig: string | Record<string, unknown> | null | undefined,
+  day: string,
+): number {
+  if (!day) return 0;
+  const parsed = parseObject(extraConfig);
+  const snapshot = normalizeBalanceDelta(parsed.balanceDeltaIncome);
+  if (!snapshot || snapshot.day !== day) return 0;
+  return snapshot.income;
+}
+
+export function updateBalanceDeltaIncome(
+  extraConfig: string | Record<string, unknown> | null | undefined,
+  balance: number,
+  now = new Date(),
+): string | null {
+  const nextBalance = toNonNegativeNumber(balance);
+  if (nextBalance == null) {
+    if (typeof extraConfig === 'string') return extraConfig || null;
+    if (extraConfig == null) return null;
+    return JSON.stringify(parseObject(extraConfig));
+  }
+  const day = formatLocalDate(now);
+  const parsed = parseObject(extraConfig);
+  const existing = normalizeBalanceDelta(parsed.balanceDeltaIncome);
+  let income = 0;
+  let lastBalance = nextBalance;
+  if (existing && existing.day === day) {
+    income = existing.income;
+    lastBalance = existing.lastBalance;
+    const delta = nextBalance - lastBalance;
+    if (Number.isFinite(delta) && delta > 0) income += delta;
+  }
+  return mergeAccountExtraConfig(extraConfig, {
+    balanceDeltaIncome: {
+      day,
+      income,
+      lastBalance: nextBalance,
+      updatedAt: now.toISOString(),
+    },
+  });
+}

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   estimateRewardWithTodayIncomeFallback,
   getTodayIncomeDelta,
+  getBalanceDeltaIncomeValue,
   getTodayIncomeValue,
+  updateBalanceDeltaIncome,
   updateTodayIncomeSnapshot,
 } from './todayIncomeRewardService.js';
 import { formatLocalDate } from './localTimeService.js';
@@ -84,5 +86,31 @@ describe('today income reward service', () => {
     expect(updateTodayIncomeSnapshot('', Number.NaN)).toBeNull();
     expect(updateTodayIncomeSnapshot('{"demo":true}', Number.NaN)).toBe('{"demo":true}');
     expect(updateTodayIncomeSnapshot({ demo: true }, Number.NaN)).toBe('{"demo":true}');
+  });
+
+  it('accumulates only positive balance changes for same-day display income', () => {
+    const morning = new Date('2026-02-25T01:00:00.000Z');
+    const noon = new Date('2026-02-25T04:00:00.000Z');
+    const nextDay = new Date('2026-02-26T01:00:00.000Z');
+    const day = formatLocalDate(morning);
+
+    // First observation only establishes the baseline.
+    const base = updateBalanceDeltaIncome(null, 10, morning);
+    expect(getBalanceDeltaIncomeValue(base, day)).toBe(0);
+
+    // A redemption raises the balance: the delta is today's income.
+    const redeemed = updateBalanceDeltaIncome(base, 15, noon);
+    expect(getBalanceDeltaIncomeValue(redeemed, day)).toBe(5);
+
+    // Spending is ignored, a later top-up adds on top of the earlier income.
+    const spent = updateBalanceDeltaIncome(redeemed, 12, noon);
+    expect(getBalanceDeltaIncomeValue(spent, day)).toBe(5);
+    const toppedUp = updateBalanceDeltaIncome(spent, 14, noon);
+    expect(getBalanceDeltaIncomeValue(toppedUp, day)).toBe(7);
+
+    // A new day starts from a fresh baseline.
+    expect(getBalanceDeltaIncomeValue(toppedUp, formatLocalDate(nextDay))).toBe(0);
+    const next = updateBalanceDeltaIncome(toppedUp, 14, nextDay);
+    expect(getBalanceDeltaIncomeValue(next, formatLocalDate(nextDay))).toBe(0);
   });
 });
