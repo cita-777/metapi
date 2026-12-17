@@ -51,6 +51,26 @@ const cardStyle: React.CSSProperties = {
   borderRadius: 12,
 };
 
+const paneLabelStyle: React.CSSProperties = {
+  fontSize: 12,
+  fontWeight: 600,
+  marginBottom: 6,
+};
+
+const paneStyle: React.CSSProperties = {
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-all',
+  fontSize: 12,
+  margin: 0,
+  padding: 10,
+  borderRadius: 8,
+  minHeight: 56,
+  maxHeight: 260,
+  overflow: 'auto',
+  background: 'var(--color-bg-subtle, rgba(0,0,0,0.04))',
+  border: '1px solid var(--color-border, #e5e7eb)',
+};
+
 export default function RedactionPage() {
   const [records, setRecords] = useState<RedactionRecord[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -119,26 +139,31 @@ export default function RedactionPage() {
           <div key={record.id} style={{ borderTop: '1px solid var(--color-border, #eee)', padding: '12px 0' }}>
             <button
               type="button"
-              style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', width: '100%', padding: 0, color: 'inherit' }}
+              style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', width: '100%', padding: 0, color: 'inherit', display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 14px' }}
               onClick={() => setExpanded(expanded === record.id ? null : record.id)}
             >
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)', marginRight: 12 }}>{record.createdAt}</span>
-              <span style={{ fontSize: 13 }}>{record.downstreamPath || '—'}</span>
-              <span style={{ fontSize: 12, marginLeft: 12 }}>{record.modelRequested || ''}</span>
-              <span style={{ fontSize: 12, marginLeft: 12, fontWeight: 600 }}>{record.masked} {tr('处')}</span>
-              {record.blocked && <span style={{ fontSize: 12, marginLeft: 8, color: 'var(--color-danger)' }}>{tr('已拦截')}</span>}
+              <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{record.createdAt}</span>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{record.downstreamPath || '—'}</span>
+              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{record.modelRequested || ''}</span>
+              <span style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'baseline' }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{record.masked} {tr('处')}</span>
+                {record.blocked && <span style={{ fontSize: 12, color: 'var(--color-danger)' }}>{tr('已拦截')}</span>}
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{expanded === record.id ? '▴' : '▾'}</span>
+              </span>
             </button>
             {expanded === record.id && (
-              <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>{tr('厂商实际收到')}</div>
-                  <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>{record.maskedText || '—'}</pre>
+              <div style={{ marginTop: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))', gap: 12 }}>
+                  <div>
+                    <div style={paneLabelStyle}>{tr('厂商实际收到')}</div>
+                    <pre style={paneStyle}>{record.maskedText || '—'}</pre>
+                  </div>
+                  <div>
+                    <div style={paneLabelStyle}>{tr('你看到的内容（原值已从内存换回）')}</div>
+                    <pre style={paneStyle}>{record.restoredText || '—'}</pre>
+                  </div>
                 </div>
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>{tr('你看到的内容（原值已从内存换回）')}</div>
-                  <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>{record.restoredText || '—'}</pre>
-                </div>
-                <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
                   {record.values.map((v) => (
                     <span key={v.p} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 999, border: '1px solid var(--color-border, #ccc)' }}>
                       {v.k} · {v.b} · {v.h}{'…'} · {v.l} · ×{v.n}{v.a ? ` · ${v.a}` : ''}
