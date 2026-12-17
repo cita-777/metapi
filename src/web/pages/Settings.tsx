@@ -2246,7 +2246,7 @@ export default function Settings() {
           </div>
         </div>
 
-        <div style={{ gridColumn: '1 / -1' }}>
+        <div style={{ gridColumn: '1 / -1', order: 5 }}>
           <RedactionSettingsCard
             settings={runtime.redaction}
             setSettings={(next) => setRuntime((prev) => ({ ...prev, redaction: next }))}

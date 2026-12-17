@@ -154,6 +154,26 @@ const labelStyle: React.CSSProperties = {
   cursor: 'pointer',
 };
 
+const sectionTitleStyle: React.CSSProperties = {
+  fontSize: 13,
+  fontWeight: 600,
+  marginBottom: 8,
+};
+
+const previewPaneStyle: React.CSSProperties = {
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-all',
+  fontSize: 12,
+  margin: 0,
+  padding: 10,
+  borderRadius: 8,
+  minHeight: 56,
+  maxHeight: 220,
+  overflow: 'auto',
+  background: 'var(--color-bg-subtle, rgba(0,0,0,0.04))',
+  border: '1px solid var(--color-border, #e5e7eb)',
+};
+
 function lines(value: string): string[] {
   return value.split('\n').map((line) => line.trim()).filter(Boolean);
 }
@@ -164,13 +184,17 @@ function draftList(values: string[]): string {
 
 export default function RedactionSettingsCard({ settings, setSettings, onSave, saving, disabled }: Props) {
   const toast = useToast();
-  const [previewText, setPreviewText] = useState('key: sk-proj-abcdEFGH1234ijklMNOP5678qrst\nmail: rina@example.org');
-  const [preview, setPreview] = useState<{ out: string; hits: PreviewHit[] } | null>(null);
+  const [previewText, setPreviewText] = useState('key: sk-proj-abcdEFGH1234ijklMNOP5678qrst\nmail: alice.wong@acme-corp.cn');
+  const [preview, setPreview] = useState<{ input: string; out: string; hits: PreviewHit[] } | null>(null);
   const [previewing, setPreviewing] = useState(false);
 
   useEffect(() => {
-    if (!settings.redact && !settings.redactPersonal) setPreview(null);
-  }, [settings.redact, settings.redactPersonal]);
+    if (!settings.enabled
+      || (!settings.redact && !settings.redactPersonal
+        && settings.redactWords.length === 0 && settings.redactRules.length === 0)) {
+      setPreview(null);
+    }
+  }, [settings.enabled, settings.redact, settings.redactPersonal, settings.redactWords.length, settings.redactRules.length]);
 
   const patch = (part: Partial<RedactionSettingsDraft>) => setSettings({ ...settings, ...part });
 
@@ -179,7 +203,7 @@ export default function RedactionSettingsCard({ settings, setSettings, onSave, s
     setPreviewing(true);
     try {
       const res = await api.previewRedaction({ text: previewText, settings });
-      setPreview({ out: String(res?.out ?? ''), hits: (res?.hits ?? []) as PreviewHit[] });
+      setPreview({ input: previewText, out: String(res?.out ?? ''), hits: (res?.hits ?? []) as PreviewHit[] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tr('预览失败'));
     } finally {
@@ -242,51 +266,58 @@ export default function RedactionSettingsCard({ settings, setSettings, onSave, s
         </label>
       </div>
 
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('细分类别（在「脱敏个人信息」开启时生效）')}</div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8, marginBottom: 14 }}>
-        {REDACTION_CATEGORIES.map((category) => (
-          <label key={category.id} style={labelStyle}>
-            <input
-              type="checkbox"
-              disabled={disabled}
-              checked={settings.redactKinds[category.id] ?? category.on}
-              onChange={(e) => patch({
-                redactKinds: { ...settings.redactKinds, [category.id]: e.target.checked },
-              })}
-            />{tr(category.label)}
-          </label>
-        ))}
-      </div>
-
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('找到值后做什么（默认脱敏）')}</div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, marginBottom: 14 }}>
-        {REDACTION_KIND_ACTIONS.map((item) => (
-          <label key={item.kind} style={{ ...labelStyle, justifyContent: 'space-between' }}>
-            <span>{tr(item.label)}</span>
-            <select
-              style={inputStyle}
-              disabled={disabled}
-              value={settings.redactActions[item.kind] ?? 'mask'}
-              onChange={(e) => {
-                const next = { ...settings.redactActions };
-                if (e.target.value === 'mask') delete next[item.kind];
-                else next[item.kind] = e.target.value;
-                patch({ redactActions: next });
-              }}
-            >
-              <option value="mask">{tr('脱敏')}</option>
-              <option value="warn">{tr('只提醒（原样发出）')}</option>
-              <option value="block">{tr('拦截请求')}</option>
-            </select>
-          </label>
-        ))}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: 16, marginBottom: 14 }}>
+        <div>
+          <div style={sectionTitleStyle}>{tr('细分类别（在「脱敏个人信息」开启时生效）')}</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+            {REDACTION_CATEGORIES.map((category) => (
+              <label key={category.id} style={labelStyle}>
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={settings.redactKinds[category.id] ?? category.on}
+                  onChange={(e) => patch({
+                    redactKinds: { ...settings.redactKinds, [category.id]: e.target.checked },
+                  })}
+                />{tr(category.label)}
+              </label>
+            ))}
+          </div>
+        </div>
+        <div>
+          <div style={sectionTitleStyle}>{tr('找到值后做什么（默认脱敏）')}</div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {REDACTION_KIND_ACTIONS.map((item) => (
+              <label key={item.kind} style={{ ...labelStyle, justifyContent: 'space-between' }}>
+                <span>{tr(item.label)}</span>
+                <select
+                  style={inputStyle}
+                  disabled={disabled}
+                  value={settings.redactActions[item.kind] ?? 'mask'}
+                  onChange={(e) => {
+                    const next = { ...settings.redactActions };
+                    if (e.target.value === 'mask') delete next[item.kind];
+                    else next[item.kind] = e.target.value;
+                    patch({ redactActions: next });
+                  }}
+                >
+                  <option value="mask">{tr('脱敏')}</option>
+                  <option value="warn">{tr('只提醒（原样发出）')}</option>
+                  <option value="block">{tr('拦截请求')}</option>
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 14 }}>
         <label style={{ display: 'block', fontSize: 13 }}>
           {tr('自定义词（每行一个）')}
           <textarea
-            style={{ ...inputStyle, width: '100%', minHeight: 72, marginTop: 6, resize: 'vertical' }}
+            rows={3}
+            placeholder={tr('例如：内部项目名\nacme_sk_')}
+            style={{ ...inputStyle, width: '100%', minHeight: 56, marginTop: 6, resize: 'vertical' }}
             disabled={disabled}
             value={draftList(settings.redactWords)}
             onChange={(e) => patch({ redactWords: lines(e.target.value) })}
@@ -295,7 +326,9 @@ export default function RedactionSettingsCard({ settings, setSettings, onSave, s
         <label style={{ display: 'block', fontSize: 13 }}>
           {tr('从不脱敏（每行一个，原样放出）')}
           <textarea
-            style={{ ...inputStyle, width: '100%', minHeight: 72, marginTop: 6, resize: 'vertical' }}
+            rows={3}
+            placeholder={tr('例如：localhost\n127.0.0.1')}
+            style={{ ...inputStyle, width: '100%', minHeight: 56, marginTop: 6, resize: 'vertical' }}
             disabled={disabled}
             value={draftList(settings.redactAllow)}
             onChange={(e) => patch({ redactAllow: lines(e.target.value) })}
@@ -356,36 +389,63 @@ export default function RedactionSettingsCard({ settings, setSettings, onSave, s
         >{tr('添加规则')}</button>
       </div>
 
-      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('试一试')}</div>
-      <textarea
-        style={{ ...inputStyle, width: '100%', minHeight: 72, resize: 'vertical' }}
-        value={previewText}
-        onChange={(e) => setPreviewText(e.target.value)}
-      />
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-        <button type="button" className="btn btn-secondary" disabled={previewing} onClick={tryPreview}>
-          {previewing ? tr('预览中...') : tr('预览脱敏结果')}
-        </button>
-        <button type="button" className="btn btn-primary" disabled={disabled || saving} onClick={() => onSave(settings)}>
-          {saving ? tr('保存中...') : tr('保存隐私脱敏设置')}
-        </button>
-      </div>
-      {preview && (
-        <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: 'var(--color-bg-subtle, rgba(0,0,0,0.04))' }}>
-          <div style={{ fontSize: 12, marginBottom: 6 }}>{tr('厂商实际会收到：')}</div>
-          <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12, margin: 0 }}>{preview.out}</pre>
-          <div style={{ fontSize: 12, marginTop: 10 }}>
-            {tr('找到 %n 处：').replace('%n', String(preview.hits.length))}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-            {preview.hits.map((hit, i) => (
-              <span key={i} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 999, border: '1px solid var(--color-border, #ccc)' }}>
-                {hit.kind} · {hit.action || tr('脱敏')} · {hit.len}
-              </span>
-            ))}
-          </div>
+      <div style={{ borderTop: '1px solid var(--color-border, #eee)', marginTop: 4, paddingTop: 14 }}>
+        <div style={sectionTitleStyle}>{tr('试一试')}</div>
+        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
+          {tr('粘贴一段文本，看看按当前设置厂商会收到什么。预览不会记住任何值。')}
         </div>
-      )}
+        <textarea
+          style={{ ...inputStyle, width: '100%', minHeight: 64, resize: 'vertical', fontFamily: 'var(--font-mono)' }}
+          value={previewText}
+          onChange={(e) => setPreviewText(e.target.value)}
+        />
+        <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary" disabled={previewing} onClick={tryPreview}>
+            {previewing ? tr('预览中...') : tr('预览脱敏结果')}
+          </button>
+          <button type="button" className="btn btn-primary" disabled={disabled || saving} onClick={() => onSave(settings)}>
+            {saving ? tr('保存中...') : tr('保存隐私脱敏设置')}
+          </button>
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 8, lineHeight: 1.55 }}>
+          {tr('提示：example.com / example.org / example.net 等保留示例域名不会脱敏；请用普通域名测试个人信息。')}
+        </div>
+        {!settings.enabled && (
+          <div style={{ fontSize: 12, color: 'var(--color-warning)', marginTop: 6, lineHeight: 1.55 }}>
+            {tr('总开关未开启：预览会原样显示，因为真实请求也不会脱敏。开启总开关后再试。')}
+          </div>
+        )}
+        {settings.enabled && !settings.redact && !settings.redactPersonal
+          && settings.redactWords.length === 0 && settings.redactRules.length === 0 && (
+          <div style={{ fontSize: 12, color: 'var(--color-warning)', marginTop: 6, lineHeight: 1.55 }}>
+            {tr('当前没有启用任何脱敏项（密钥、个人信息、自定义词/规则都为空），预览不会改变内容。')}
+          </div>
+        )}
+        {preview && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>{tr('你输入的内容')}</div>
+                <pre style={previewPaneStyle}>{preview.input}</pre>
+              </div>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--color-primary)' }}>{tr('厂商会收到（脱敏后）')}</div>
+                <pre style={{ ...previewPaneStyle, borderColor: 'var(--color-primary)' }}>{preview.out}</pre>
+              </div>
+            </div>
+            <div style={{ fontSize: 12, marginTop: 10 }}>
+              {tr('找到 %n 处：').replace('%n', String(preview.hits.length))}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+              {preview.hits.map((hit, i) => (
+                <span key={i} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 999, border: '1px solid var(--color-border, #ccc)' }}>
+                  {hit.kind} · {hit.action || tr('脱敏')} · {hit.len}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
