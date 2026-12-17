@@ -6,9 +6,11 @@
  * vendor received; the "restored" view puts values back from the running
  * masker's memory, where they are still kept.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { tr } from '../i18n.js';
+import PaginationControls from '../components/PaginationControls.js';
+import { usePersistedPageSize } from '../components/usePersistedPageSize.js';
 
 type RecordValue = {
   p: string;
@@ -71,21 +73,87 @@ const paneStyle: React.CSSProperties = {
   border: '1px solid var(--color-border, #e5e7eb)',
 };
 
+const PLACEHOLDER_RE = /\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}/g;
+
+type Span = { start: number; end: number };
+
+/** The placeholder spans in the masked text — the values the vendor saw replaced. */
+function placeholderSpans(text: string): Span[] {
+  return Array.from(text.matchAll(PLACEHOLDER_RE), (m) => ({
+    start: m.index ?? 0,
+    end: (m.index ?? 0) + m[0].length,
+  }));
+}
+
+/**
+ * The original-value spans in the restored text.
+ *
+ * The two texts differ only by the values swapped for placeholders, so walking
+ * the literal text between placeholders in both strings recovers each value's
+ * position without ever learning the value from the database.
+ */
+function originalSpans(masked: string, restored: string): Span[] {
+  const marks = [...masked.matchAll(PLACEHOLDER_RE)];
+  if (marks.length === 0) return [];
+  const spans: Span[] = [];
+  let maskedCursor = 0;
+  let restoredCursor = 0;
+  for (let i = 0; i < marks.length; i += 1) {
+    const mark = marks[i];
+    const start = mark.index ?? 0;
+    const end = start + mark[0].length;
+    const before = masked.slice(maskedCursor, start);
+    const found = before ? restored.indexOf(before, restoredCursor) : restoredCursor;
+    if (found < 0) return spans;
+    const valueStart = found + before.length;
+    const nextStart = i + 1 < marks.length ? (marks[i + 1].index ?? masked.length) : masked.length;
+    const after = masked.slice(end, nextStart);
+    const nextFound = after ? restored.indexOf(after, valueStart) : restored.length;
+    if (nextFound < 0) return spans;
+    if (nextFound > valueStart) spans.push({ start: valueStart, end: nextFound });
+    restoredCursor = nextFound;
+    maskedCursor = end;
+  }
+  return spans;
+}
+
+function Highlighted({ text, spans }: { text: string; spans: Span[] }) {
+  if (spans.length === 0) return <>{text}</>;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  spans.forEach((span, index) => {
+    if (span.start > cursor) parts.push(text.slice(cursor, span.start));
+    parts.push(
+      <mark
+        key={index}
+        style={{ background: '#fde68a', color: 'inherit', borderRadius: 3, padding: '0 2px' }}
+      >
+        {text.slice(span.start, span.end)}
+      </mark>,
+    );
+    cursor = span.end;
+  });
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return <>{parts}</>;
+}
+
 export default function RedactionPage() {
   const [records, setRecords] = useState<RedactionRecord[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [total, setTotal] = useState(0);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = usePersistedPageSize('redactionRecords');
+
+  const leftRef = useRef<HTMLPreElement | null>(null);
+  const rightRef = useRef<HTMLPreElement | null>(null);
+  const syncing = useRef(false);
 
   useEffect(() => {
     let alive = true;
-    Promise.all([
-      api.getRedactionRecords(100),
-      api.getRedactionSummary(7),
-    ]).then(([list, stats]) => {
-      if (!alive) return;
-      setRecords(Array.isArray(list?.records) ? list.records : []);
-      setSummary(stats as Summary);
+    api.getRedactionSummary(7).then((stats) => {
+      if (alive) setSummary(stats as Summary);
     }).catch((err) => {
       if (alive) setError(err instanceof Error ? err.message : String(err));
     });
@@ -93,6 +161,41 @@ export default function RedactionPage() {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    setExpanded(null);
+    api.getRedactionRecords(pageSize, (page - 1) * pageSize).then((list) => {
+      if (!alive) return;
+      const rows = Array.isArray(list?.records) ? list.records : [];
+      setRecords(rows);
+      const count = Number(list?.total);
+      setTotal(Number.isFinite(count) ? count : rows.length);
+    }).catch((err) => {
+      if (alive) setError(err instanceof Error ? err.message : String(err));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [page, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const syncScroll = (from: 'left' | 'right') => {
+    if (syncing.current) return;
+    const source = from === 'left' ? leftRef.current : rightRef.current;
+    const target = from === 'left' ? rightRef.current : leftRef.current;
+    if (!source || !target) return;
+    syncing.current = true;
+    target.scrollTop = source.scrollTop;
+    target.scrollLeft = source.scrollLeft;
+    globalThis.setTimeout(() => {
+      syncing.current = false;
+    }, 0);
+  };
 
   return (
     <div className="page animate-slide-up" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -133,48 +236,86 @@ export default function RedactionPage() {
       <div style={{ ...cardStyle, padding: 16 }}>
         <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 12 }}>{tr('逐请求记录')}</div>
         {records.length === 0 && (
-          <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>{tr('还没有脱敏记录。开启设置 → 隐私脱敏后，真实请求会出现在这里。')}</div>
-        )}
-        {records.map((record) => (
-          <div key={record.id} style={{ borderTop: '1px solid var(--color-border, #eee)', padding: '12px 0' }}>
-            <button
-              type="button"
-              style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', width: '100%', padding: 0, color: 'inherit', display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 14px' }}
-              onClick={() => setExpanded(expanded === record.id ? null : record.id)}
-            >
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{record.createdAt}</span>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{record.downstreamPath || '—'}</span>
-              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{record.modelRequested || ''}</span>
-              <span style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'baseline' }}>
-                <span style={{ fontSize: 12, fontWeight: 600 }}>{record.masked} {tr('处')}</span>
-                {record.blocked && <span style={{ fontSize: 12, color: 'var(--color-danger)' }}>{tr('已拦截')}</span>}
-                <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{expanded === record.id ? '▴' : '▾'}</span>
-              </span>
-            </button>
-            {expanded === record.id && (
-              <div style={{ marginTop: 12 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))', gap: 12 }}>
-                  <div>
-                    <div style={paneLabelStyle}>{tr('厂商实际收到')}</div>
-                    <pre style={paneStyle}>{record.maskedText || '—'}</pre>
-                  </div>
-                  <div>
-                    <div style={paneLabelStyle}>{tr('你看到的内容（原值已从内存换回）')}</div>
-                    <pre style={paneStyle}>{record.restoredText || '—'}</pre>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-                  {record.values.map((v) => (
-                    <span key={v.p} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 999, border: '1px solid var(--color-border, #ccc)' }}>
-                      {v.k} · {v.b} · {v.h}{'…'} · {v.l} · ×{v.n}{v.a ? ` · ${v.a}` : ''}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
+          <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
+            {total === 0
+              ? tr('还没有脱敏记录。开启设置 → 隐私脱敏后，真实请求会出现在这里。')
+              : tr('本页没有记录。')}
           </div>
-        ))}
+        )}
+        {records.map((record) => {
+          const maskedSpans = record.maskedText ? placeholderSpans(record.maskedText) : [];
+          const restoredSpans = record.maskedText && record.restoredText
+            ? originalSpans(record.maskedText, record.restoredText)
+            : [];
+          return (
+            <div key={record.id} style={{ borderTop: '1px solid var(--color-border, #eee)', padding: '12px 0' }}>
+              <button
+                type="button"
+                style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', width: '100%', padding: 0, color: 'inherit', display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 14px' }}
+                onClick={() => setExpanded(expanded === record.id ? null : record.id)}
+              >
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{record.createdAt}</span>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>{record.downstreamPath || '—'}</span>
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{record.modelRequested || ''}</span>
+                <span style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'baseline' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>{record.masked} {tr('处')}</span>
+                  {record.blocked && <span style={{ fontSize: 12, color: 'var(--color-danger)' }}>{tr('已拦截')}</span>}
+                  <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{expanded === record.id ? '▴' : '▾'}</span>
+                </span>
+              </button>
+              {expanded === record.id && (
+                <div style={{ marginTop: 12 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))', gap: 12 }}>
+                    <div>
+                      <div style={paneLabelStyle}>{tr('厂商实际收到')}</div>
+                      <pre ref={leftRef} onScroll={() => syncScroll('left')} style={paneStyle}>
+                        {record.maskedText
+                          ? <Highlighted text={record.maskedText} spans={maskedSpans} />
+                          : '—'}
+                      </pre>
+                    </div>
+                    <div>
+                      <div style={paneLabelStyle}>{tr('你看到的内容（原值已从内存换回）')}</div>
+                      <pre ref={rightRef} onScroll={() => syncScroll('right')} style={paneStyle}>
+                        {record.restoredText
+                          ? <Highlighted text={record.restoredText} spans={restoredSpans} />
+                          : '—'}
+                      </pre>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                    {record.values.map((v) => (
+                      <span key={v.p} style={{ fontSize: 11, padding: '2px 6px', borderRadius: 999, border: '1px solid var(--color-border, #ccc)' }}>
+                        {v.k} · {v.b} · {v.h}{'…'} · {v.l} · ×{v.n}{v.a ? ` · ${v.a}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
+
+      {total > 0 && (
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          onPageChange={(next) => {
+            setPage((current) => {
+              const resolved = typeof next === 'function' ? next(current) : next;
+              return Math.max(1, Math.min(totalPages, resolved));
+            });
+          }}
+          totalItems={total}
+          pageSize={pageSize}
+          pageSizeOptions={[10, 20, 50]}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+        />
+      )}
     </div>
   );
 }

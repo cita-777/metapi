@@ -1045,7 +1045,7 @@ export const api = {
   getRuntimeSettings: () => request('/api/settings/runtime'),
   previewRedaction: (data: { text: string; settings?: RedactionSettingsPayload }) =>
     request('/api/settings/redaction/preview', { method: 'POST', body: JSON.stringify(data) }),
-  getRedactionRecords: (limit = 50) => request(`/api/redaction/records?limit=${encodeURIComponent(String(limit))}`),
+  getRedactionRecords: (limit = 50, offset = 0) => request(`/api/redaction/records?limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`),
   getRedactionSummary: (days = 7) => request(`/api/redaction/summary?days=${encodeURIComponent(String(days))}`),
   getTunnelStatus: () => request('/api/tunnel/status'),
   enableTunnel: () =>

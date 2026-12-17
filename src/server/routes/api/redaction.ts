@@ -6,12 +6,17 @@
  * built from the running masker's memory.
  */
 import type { FastifyInstance } from 'fastify';
-import { listRedactionRecords, redactionSummary } from '../../services/redactionRecords.js';
+import { countRedactionRecords, listRedactionRecords, redactionSummary } from '../../services/redactionRecords.js';
 
 export async function redactionRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { limit?: string } }>('/api/redaction/records', async (request) => {
+  app.get<{ Querystring: { limit?: string; offset?: string } }>('/api/redaction/records', async (request) => {
     const limit = Number.parseInt(String(request.query?.limit ?? ''), 10);
-    return { records: await listRedactionRecords(Number.isFinite(limit) ? limit : 50) };
+    const offset = Number.parseInt(String(request.query?.offset ?? ''), 10);
+    const [records, total] = await Promise.all([
+      listRedactionRecords(Number.isFinite(limit) ? limit : 50, Number.isFinite(offset) ? offset : 0),
+      countRedactionRecords(),
+    ]);
+    return { records, total };
   });
 
   app.get<{ Querystring: { days?: string } }>('/api/redaction/summary', async (request) => {
