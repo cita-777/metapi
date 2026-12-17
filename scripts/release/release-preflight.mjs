@@ -110,12 +110,12 @@ export function matchGates(gates, paths) {
  * 上一个 tag：已合入 HEAD、版本低于目标的最高 tag。正式版只和正式版比较，
  * 开发版可以以更早的开发版为基线。v1.0 这类不规范的旧 tag 不参与。
  */
-export function selectBaselineTag(tags, target) {
+export function selectBaselineTag(tags, target, { includeDev = false } = {}) {
   let best = null;
   for (const tag of tags) {
     const parsed = parseReleaseVersion(tag);
     if (!parsed || tag !== `v${parsed.normalized}`) continue;
-    if (target.channel === 'stable' && parsed.channel !== 'stable') continue;
+    if (!includeDev && target.channel === 'stable' && parsed.channel !== 'stable') continue;
     if (compareReleaseVersions(parsed, target.version) >= 0) continue;
     if (!best || compareReleaseVersions(parsed, best.parsed) > 0) best = { tag, parsed };
   }
@@ -356,10 +356,12 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
   });
 
   let baseline = null;
+  let migrationBaseline = null;
   let changes = null;
   check('上一个 tag', () => {
     const tags = git(['tag', '--merged', 'HEAD', '--list', 'v*']).split('\n').map((line) => line.trim()).filter(Boolean);
     baseline = selectBaselineTag(tags, target);
+    migrationBaseline = selectBaselineTag(tags, target, { includeDev: true });
     if (!baseline) {
       add(HUMAN, '上一个 tag', `HEAD 上没有低于 ${tag} 的${stable ? '正式版 ' : ' '}tag，无法确定改动范围，gate 全部按触发处理`);
       return;
@@ -372,16 +374,24 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
     add(PASS, '上一个 tag', `${baseline}，此后有 ${changes.length} 个文件改动${note}`);
   });
 
-  if (baseline && changes) {
+  const migrationBaselines = [...new Set([baseline, migrationBaseline].filter(Boolean))];
+  if (migrationBaselines.length > 0) {
     check('已发布迁移', () => {
       const tagsOf = (text) => JSON.parse(text).entries.map((entry) => entry.tag);
-      const problems = checkReleasedMigrations({
-        baseTags: tagsOf(git(['show', `${baseline}:drizzle/meta/_journal.json`])),
-        headTags: tagsOf(git(['show', 'HEAD:drizzle/meta/_journal.json'])),
-        changes,
-      });
+      const headTags = tagsOf(git(['show', 'HEAD:drizzle/meta/_journal.json']));
+      const problems = [];
+      for (const ref of migrationBaselines) {
+        const refChanges = ref === baseline && changes
+          ? changes
+          : parseNameStatus(git(['diff', '--name-status', '--no-renames', '-z', ref, 'HEAD']));
+        problems.push(...checkReleasedMigrations({
+          baseTags: tagsOf(git(['show', `${ref}:drizzle/meta/_journal.json`])),
+          headTags,
+          changes: refChanges,
+        }));
+      }
       if (problems.length > 0) add(STOP, '已发布迁移', problems.join('；'));
-      else add(PASS, '已发布迁移', `${baseline} 的迁移序列是当前序列的前缀，旧迁移 SQL 没有改动`);
+      else add(PASS, '已发布迁移', `${migrationBaselines.join('、')} 的迁移序列是当前序列的前缀，旧迁移 SQL 没有改动`);
     });
   } else {
     add(HUMAN, '已发布迁移', '没有可对比的上一个 tag，请人工确认没有改写已发布的迁移');

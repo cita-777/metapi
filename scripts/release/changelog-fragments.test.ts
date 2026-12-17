@@ -75,8 +75,9 @@ describe('changelog fragment format', () => {
     expect(messages(text)).toContain(expected);
   });
 
-  it('allows autolinks and markup inside inline code', () => {
-    expect(messages('### 变更\n- 文档见 <https://example.com/docs>，配置项 `<model>` 与 `{{ x }}` 保持原样')).toEqual([]);
+  it('allows autolinks and markup inside inline code, and rejects unmatched backtick runs', () => {
+    expect(messages('### 变更\n- 文档见 <https://example.com/docs>，配置项 `<model>` 与 `` `<model>` `` 保持原样')).toEqual([]);
+    expect(messages('### 修复\n- 修复 `<model>`` 显示')).toContain('2: 尖括号标签和 {{ 要放进反引号，否则发布说明会吞掉或误解析它们');
   });
 
   it('requires the file name to follow the branch naming rule', () => {
@@ -126,7 +127,10 @@ describe('pull request fragment rule', () => {
     expect(selectFragmentPaths([
       'changelog.d/README.md', 'changelog.d/b.md', 'changelog.d\\a.md', 'changelog.d/nested/c.md',
       'changelog.d/notes.txt', 'docs/changelog.d/d.md', 'changelog.d/b.md',
-    ])).toEqual(['changelog.d/a.md', 'changelog.d/b.md']);
+    ])).toEqual(['changelog.d/b.md']);
+    expect(selectFragmentPaths([
+      'changelog.d/README.md', 'changelog.d/b.md', 'changelog.d\\a.md',
+    ], { normalizeSeparators: true })).toEqual(['changelog.d/a.md', 'changelog.d/b.md']);
   });
 
   it('requires a fragment and only hints when its name differs from the branch', () => {
@@ -189,7 +193,16 @@ describe('changelog fragment CLI', () => {
     writeFileSync(join(root, 'changelog.d/fix-a.md'), '### 修复\n- 修复 A\n');
     commit('good fragment');
     expect(cli(['pr', '--base', base, '--head', 'HEAD', '--branch', 'fix/a'], root)).toMatchObject({ code: 0, out: 'changelog 片段检查通过：changelog.d/fix-a.md' });
-    expect(cli(['pr', '--base', base, '--branch', 'fix/other'], root).out).toContain('提示：片段文件名建议与分支一致：changelog.d/fix-other.md');
+    const prevGa = process.env.GITHUB_ACTIONS;
+    try {
+      delete process.env.GITHUB_ACTIONS;
+      expect(cli(['pr', '--base', base, '--branch', 'fix/other'], root).out).toContain('提示：片段文件名建议与分支一致：changelog.d/fix-other.md');
+      process.env.GITHUB_ACTIONS = 'true';
+      expect(cli(['pr', '--base', base, '--branch', 'fix/other'], root).out).toContain('::warning::片段文件名建议与分支一致：changelog.d/fix-other.md');
+    } finally {
+      if (prevGa === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGa;
+    }
 
     // 校验 --head 版本里的片段内容，不读工作树。
     const good = git('rev-parse', 'HEAD');
@@ -205,6 +218,32 @@ describe('changelog fragment CLI', () => {
     commit('non-ascii fragment name');
     expect(cli(['pr', '--base', good], root)).toMatchObject({
       code: 1, err: expect.stringContaining('changelog.d/修复.md:1: 文件名用分支名'),
+    });
+
+    // 嵌套子目录或非 .md 文件即使同 PR 有合法片段也会被拒绝。
+    const badLayoutBase = git('rev-parse', 'HEAD');
+    mkdirSync(join(root, 'changelog.d/nested'), { recursive: true });
+    writeFileSync(join(root, 'changelog.d/nested/b.md'), '### 修复\n- 修复嵌套\n');
+    writeFileSync(join(root, 'changelog.d/fix-c.md'), '### 修复\n- 修复 C\n');
+    commit('nested fragment');
+    expect(cli(['pr', '--base', badLayoutBase, '--branch', 'fix/c'], root)).toMatchObject({
+      code: 1, err: expect.stringContaining('changelog.d/nested/b.md:1: 片段目录不支持子目录'),
+    });
+
+    // 符号链接替换为普通文件（T）应计入；普通文件替换为符号链接应被拒绝。
+    const typeBase = git('rev-parse', 'HEAD');
+    git('rm', '-q', '-rf', 'changelog.d/nested');
+    execFileSync('ln', ['-s', 'fix-c.md', join(root, 'changelog.d/link.md')]);
+    commit('add symlink');
+    expect(cli(['pr', '--base', typeBase], root)).toMatchObject({
+      code: 1, err: expect.stringContaining('changelog.d/link.md:1: 片段必须是普通文件'),
+    });
+    const symlinkCommit = git('rev-parse', 'HEAD');
+    rmSync(join(root, 'changelog.d/link.md'));
+    writeFileSync(join(root, 'changelog.d/link.md'), '### 修复\n- 符号链接改为普通文件\n');
+    commit('replace symlink with regular file');
+    expect(cli(['pr', '--base', symlinkCommit, '--branch', 'link'], root)).toMatchObject({
+      code: 0, out: 'changelog 片段检查通过：changelog.d/link.md',
     });
   });
 });

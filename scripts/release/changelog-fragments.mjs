@@ -29,7 +29,39 @@ export function fragmentNameForBranch(branch) {
 }
 
 function stripInlineCode(text) {
-  return text.replace(/(`+)[\s\S]*?\1/g, '');
+  let result = '';
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== '`') {
+      result += text[index];
+      index += 1;
+      continue;
+    }
+    let openLen = 0;
+    while (index + openLen < text.length && text[index + openLen] === '`') openLen += 1;
+    let cursor = index + openLen;
+    let closedAt = -1;
+    while (cursor < text.length) {
+      if (text[cursor] !== '`') {
+        cursor += 1;
+        continue;
+      }
+      let closeLen = 0;
+      while (cursor + closeLen < text.length && text[cursor + closeLen] === '`') closeLen += 1;
+      if (closeLen === openLen) {
+        closedAt = cursor + closeLen;
+        break;
+      }
+      cursor += closeLen;
+    }
+    if (closedAt >= 0) {
+      index = closedAt;
+    } else {
+      result += text.slice(index, index + openLen);
+      index += openLen;
+    }
+  }
+  return result;
 }
 
 /**
@@ -149,21 +181,48 @@ export function composeReleaseNotes(fragments) {
 }
 
 /** 从改动路径中挑出直接位于 changelog.d/ 下的片段，README 不算。 */
-export function selectFragmentPaths(paths) {
-  return [...new Set(paths.map((path) => path.replaceAll('\\', '/')))].filter((path) => (
+export function selectFragmentPaths(paths, { normalizeSeparators = false } = {}) {
+  const mapped = normalizeSeparators ? paths.map((path) => path.replaceAll('\\', '/')) : paths;
+  return [...new Set(mapped)].filter((path) => (
     posix.dirname(path) === FRAGMENT_DIR && path.endsWith('.md') && posix.basename(path) !== FRAGMENT_README
   )).sort();
 }
 
 /**
- * changelog workflow 的判定：PR 必须新增或修改至少一个片段。
+ * changelog workflow 的判定：PR 必须新增或修改至少一个片段，且不能引入 changelog.d/ 下的非法条目。
  * 片段名与分支不一致只提示，不失败，方便修正别人的片段。
  */
-export function evaluatePullRequestFragments({ changedPaths, branch = '' }) {
-  const fragments = selectFragmentPaths(changedPaths);
+export function evaluatePullRequestFragments({ changedPaths = [], changedEntries, branch = '' }) {
+  const entries = changedEntries ?? changedPaths.map((path) => ({ path, mode: '100644' }));
+  const fragments = [];
+  const problems = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    const path = entry.path;
+    if (seen.has(path)) continue;
+    seen.add(path);
+    if (!path.startsWith(`${FRAGMENT_DIR}/`)) continue;
+    const base = posix.basename(path);
+    if (posix.dirname(path) === FRAGMENT_DIR && (base === FRAGMENT_README || base.startsWith('.'))) continue;
+    if (posix.dirname(path) !== FRAGMENT_DIR) {
+      problems.push({ path, line: 1, message: '片段目录不支持子目录' });
+      continue;
+    }
+    if (!path.endsWith('.md')) {
+      problems.push({ path, line: 1, message: '片段必须是 .md 文件' });
+      continue;
+    }
+    if (entry.mode && entry.mode !== '100644' && entry.mode !== '100755') {
+      problems.push({ path, line: 1, message: '片段必须是普通文件，不能是符号链接' });
+      continue;
+    }
+    fragments.push(path);
+  }
+  fragments.sort();
   const expected = fragmentNameForBranch(branch);
   return {
     fragments,
+    problems,
     expected: expected ? `${FRAGMENT_DIR}/${expected}` : '',
     missing: fragments.length === 0,
     nameMismatch: Boolean(expected) && fragments.length > 0 && !fragments.includes(`${FRAGMENT_DIR}/${expected}`),
@@ -196,11 +255,16 @@ export function listFragmentFiles(root) {
  * 读取并校验指定片段。路径相对 root；README 会被跳过。
  * read 默认读工作树；pr 模式传入按 --head 版本读取的函数，保证校验的内容与比较的提交一致。
  */
-export function checkFragmentFiles(root, paths, read = (path) => readFileSync(resolve(root, path), 'utf8')) {
+export function checkFragmentFiles(
+  root,
+  paths,
+  read = (path) => readFileSync(resolve(root, path), 'utf8'),
+  { rawPaths = false } = {},
+) {
   const fragments = [];
   const problems = [];
   for (const input of paths) {
-    const path = relative(root, resolve(root, input)).replaceAll('\\', '/');
+    const path = rawPaths ? input : relative(root, resolve(root, input)).replaceAll('\\', '/');
     if (posix.dirname(path) !== FRAGMENT_DIR) {
       problems.push({ path, line: 1, message: `不是 ${FRAGMENT_DIR}/ 下的片段` });
       continue;
@@ -261,10 +325,20 @@ function parseOptions(args, names) {
 
 const git = (root, args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
-// -z 关闭路径转义，非 ASCII 文件名也按原样交给文件名规则校验。
-const gitChangedPaths = (root, base, head) => git(root, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base, head])
-  .split('\0')
-  .filter(Boolean);
+// -z 关闭路径转义，raw 输出同时带出目标文件 mode（区分普通文件与符号链接）并包含类型变更 T。
+const gitChangedEntries = (root, base, head) => {
+  const raw = git(root, ['diff', '--raw', '-z', '--no-renames', '--diff-filter=AMT', base, head]);
+  const tokens = raw.split('\0');
+  const entries = [];
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const meta = tokens[index];
+    const path = tokens[index + 1];
+    if (!meta || !path) continue;
+    const mode = meta.trim().split(/\s+/)[1] ?? '';
+    entries.push({ path, mode });
+  }
+  return entries;
+};
 
 function gitRevisionReader(root, revision) {
   return (path) => {
@@ -308,9 +382,14 @@ export function runCli(args, { root = process.cwd(), log = console.log, error = 
       if (!options.base || extra.length > 0) throw new UsageError(USAGE);
       const head = options.head ?? 'HEAD';
       const result = evaluatePullRequestFragments({
-        changedPaths: gitChangedPaths(root, options.base, head),
+        changedEntries: gitChangedEntries(root, options.base, head),
         branch: options.branch,
       });
+      if (result.problems.length > 0) {
+        reportProblems(result.problems, output);
+        error(README_HINT);
+        return 1;
+      }
       if (result.missing) {
         error(`这个 PR 没有新增或修改 ${FRAGMENT_DIR}/*.md。用户可见的改动请补一个片段${result.expected ? `，建议文件名 ${result.expected}` : ''}；`
           + '只改 CI、测试、内部重构或文档的 PR 请加 no-changelog 标签。');
@@ -318,7 +397,7 @@ export function runCli(args, { root = process.cwd(), log = console.log, error = 
         if (process.env.GITHUB_ACTIONS === 'true') log('::error::缺少 changelog 片段；不需要片段的 PR 请加 no-changelog 标签');
         return 1;
       }
-      const { problems } = checkFragmentFiles(root, result.fragments, gitRevisionReader(root, head));
+      const { problems } = checkFragmentFiles(root, result.fragments, gitRevisionReader(root, head), { rawPaths: true });
       if (problems.length > 0) {
         reportProblems(problems, output);
         error(README_HINT);

@@ -10,6 +10,8 @@ type Step = { name?: string; uses?: string; run?: string; with?: Record<string, 
 type Workflow = { on: unknown; permissions?: unknown; jobs: Record<string, { if?: string; steps: Step[] }> };
 
 const repoRoot = process.cwd();
+const hasBash = process.platform !== 'win32' || spawnSync('bash', ['--version'], { stdio: 'ignore' }).status === 0;
+const itWithBash = it.skipIf(!hasBash);
 const readYaml = <T>(path: string) => load(readFileSync(resolve(repoRoot, path), 'utf8')) as T;
 const directories: string[] = [];
 afterEach(() => {
@@ -49,7 +51,7 @@ describe('changelog workflow', () => {
     expect(readFileSync(resolve(repoRoot, '.github/workflows/ci.yml'), 'utf8')).not.toContain('changelog');
   });
 
-  it('checks only the pull request changes on the merge commit', () => {
+  itWithBash('checks only the pull request changes on the merge commit', () => {
     const root = temporary('metapi-changelog-workflow-');
     const git = (...args: string[]) => execFileSync('git', [
       '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args,
@@ -122,14 +124,14 @@ describe('release notes on the GitHub release', () => {
     return readFileSync(join(root, 'gh.log'), 'utf8').trim().split('\n').find((line) => line.startsWith('[release][create]'));
   }
 
-  it('puts the composed notes first and keeps the generated pull request list as an appendix', () => {
+  itWithBash('puts the composed notes first and keeps the generated pull request list as an appendix', () => {
     expect(step.env).toMatchObject({ RELEASE_TAG: '${{ github.ref_name }}' });
     expect(createArguments('## 修复\n\n- 修复 A\n')).toBe(
       '[release][create][v1.5.0][--verify-tag][--draft][--prerelease=false][--latest=false][--notes-file][docs/releases/v1.5.0.md][--generate-notes]',
     );
   });
 
-  it('keeps the generated notes alone when release:prepare was not run', () => {
+  itWithBash('keeps the generated notes alone when release:prepare was not run', () => {
     expect(createArguments(null)).toBe('[release][create][v1.5.0][--verify-tag][--draft][--prerelease=false][--latest=false][--generate-notes]');
   });
 

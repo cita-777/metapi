@@ -111,6 +111,8 @@ function scenario({ tag = 'v1.5.0', baseline = 'v1.4.0', overrides = {} as Recor
     [`git show ${baseline}:package-lock.json`]: lock('1.4.0'),
     'git show HEAD:package-lock.json': lock(version),
     [`git show ${baseline}:drizzle/meta/_journal.json`]: journal(['0000_init', '0001_next']),
+    'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
+    'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0src/server/index.ts\0',
     'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
     ...overrides,
   };
@@ -360,6 +362,33 @@ describe('release preflight', () => {
     expect(development.row('发布说明')).toMatchObject({ verdict: 'pass', detail: expect.stringContaining('开发版保留 1 个片段') });
     expect(development.row('上一个 tag')?.detail).toContain('v1.5.0-dev.1');
     expect(development.report.exitCode).toBe(0);
+  });
+
+  it('checks dev-published migrations before a stable release while keeping stable baseline for scope', () => {
+    const blocked = preflight({
+      responses: scenario({
+        overrides: {
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': 'A\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+        },
+      }),
+    });
+    expect(blocked.row('上一个 tag')?.detail).toContain('v1.4.0');
+    expect(blocked.row('已发布迁移')).toMatchObject({ verdict: 'stop', detail: expect.stringContaining('drizzle/0002_dev.sql 已发布，不能修改') });
+
+    const preserved = preflight({
+      responses: scenario({
+        overrides: {
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': 'A\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': '',
+          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+        },
+      }),
+    });
+    expect(preserved.row('已发布迁移')?.verdict).toBe('pass');
   });
 });
 
