@@ -1,3 +1,4 @@
+import { serializeSse } from '../../shared/streamEvents.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   createClaudeDownstreamContext,
@@ -178,6 +179,9 @@ export const openAiChatStream = {
     }
 
     return lines;
+  },
+  serializeError(message: string): string {
+    return serializeSse('', { type: 'error', error: { message } });
   },
   serializeDone(
     context: StreamTransformContext,

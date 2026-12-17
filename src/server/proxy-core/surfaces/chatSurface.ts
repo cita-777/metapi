@@ -153,7 +153,6 @@ function createGeminiNativeOpenAiStreamReader(
   };
 
   const serializePayload = (payload: unknown): string => {
-    onPayload(payload);
     const normalized = buildOpenAiFinalFromGeminiNativePayload(payload, modelName);
     if (!stableId) stableId = normalized.id;
 
@@ -210,6 +209,12 @@ function createGeminiNativeOpenAiStreamReader(
     );
     buffer = parsed.rest;
     for (const payload of parsed.events) {
+      onPayload(payload);
+      const failure = geminiGenerateContentTransformer.stream.getStreamError([payload]);
+      if (failure) {
+        queued.push(encoder.encode(openAiChatTransformer.stream.serializeError(failure)));
+        break;
+      }
       const line = serializePayload(payload);
       if (line) queued.push(encoder.encode(line));
     }
