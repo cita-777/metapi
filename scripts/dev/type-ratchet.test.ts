@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -112,6 +112,24 @@ describe('服务端 noImplicitAny 基线', () => {
     const { source, check } = fixture({ 'a.ts': 1 }, { noImplicitAny: true });
     source('a.ts', one);
     expect(check(true)).toMatchObject({ ok: false, output: expect.stringContaining('TS7006') });
+  });
+
+  it('在 noImplicitAny 关闭时先运行磁盘配置检查，阻止 TS2345 漏过且不写基线', () => {
+    const { source, check, read } = fixture({ 'a.ts': 1 });
+    source('a.ts', 'export {}; const xs = []; xs.push(1);');
+    const before = read();
+    expect(check()).toMatchObject({ ok: false, output: expect.stringContaining('TS2345') });
+    expect(check(true)).toMatchObject({ ok: false, output: expect.stringContaining('TS2345') });
+    expect(read()).toBe(before);
+  });
+
+  it('原子写入基线后不残留临时文件', () => {
+    const { root, source, check, read } = fixture({ 'a.ts': 2 });
+    source('a.ts', one);
+    expect(check(true).ok).toBe(true);
+    expect(JSON.parse(read())).toEqual({ noImplicitAny: { 'a.ts': 1 } });
+    const leftover = readdirSync(join(root, 'scripts/dev')).filter((name) => name.includes('.tmp'));
+    expect(leftover).toEqual([]);
   });
 });
 

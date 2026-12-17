@@ -7,8 +7,9 @@
  * 新文件额度为零，超出或低于基线都失败。--write 只收紧已有计数，删除归零项。
  * 调高只能手改基线。全部清零后请在 tsconfig.server.json 中打开该选项。
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 
 const PROJECT = 'tsconfig.server.json';
@@ -38,6 +39,17 @@ function readBaseline(path: string): TypeBaseline {
   return baseline;
 }
 
+function writeFileAtomic(filePath: string, content: string) {
+  const tmpPath = join(dirname(filePath), `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmpPath, content);
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+}
+
 export function runTypeRatchet({ root, write = false, pretty = false }: {
   root: string;
   write?: boolean;
@@ -59,12 +71,41 @@ export function runTypeRatchet({ root, write = false, pretty = false }: {
   });
   if (!parsed) return { ok: false, output: format(errors) };
   const enabled = parsed.options.noImplicitAny ?? parsed.options.strict ?? false;
-  parsed.options.noImplicitAny = true;
+  const configDiagnostics = ts.getConfigFileParsingDiagnostics(parsed);
+
+  const sourceCache = new Map<string, ts.SourceFile | undefined>();
+  const baseHost = ts.createCompilerHost(parsed.options);
+  const sharedHost: ts.CompilerHost = {
+    ...baseHost,
+    getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) {
+      if (!shouldCreateNewSourceFile && sourceCache.has(fileName)) {
+        return sourceCache.get(fileName);
+      }
+      const sf = baseHost.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile);
+      sourceCache.set(fileName, sf);
+      return sf;
+    },
+  };
+
+  if (!enabled) {
+    const configuredProgram = ts.createProgram({
+      rootNames: parsed.fileNames,
+      options: parsed.options,
+      projectReferences: parsed.projectReferences,
+      configFileParsingDiagnostics: configDiagnostics,
+      host: sharedHost,
+    });
+    const configuredDiagnostics = ts.getPreEmitDiagnostics(configuredProgram);
+    if (configuredDiagnostics.length) return { ok: false, output: format(configuredDiagnostics) };
+  }
+
+  const ratchetOptions: ts.CompilerOptions = { ...parsed.options, noImplicitAny: true };
   const program = ts.createProgram({
     rootNames: parsed.fileNames,
-    options: parsed.options,
+    options: ratchetOptions,
     projectReferences: parsed.projectReferences,
-    configFileParsingDiagnostics: ts.getConfigFileParsingDiagnostics(parsed),
+    configFileParsingDiagnostics: configDiagnostics,
+    host: sharedHost,
   });
 
   const byFile = new Map<string, ts.Diagnostic[]>();
@@ -109,7 +150,7 @@ export function runTypeRatchet({ root, write = false, pretty = false }: {
     if (write) {
       if (Object.keys(tightened).length) baseline.noImplicitAny = tightened;
       else delete baseline.noImplicitAny;
-      writeFileSync(path, JSON.stringify(baseline, null, 2) + '\n');
+      writeFileAtomic(path, JSON.stringify(baseline, null, 2) + '\n');
       lines.push(`已收紧 ${BASELINE}。`, ...decreases);
     } else {
       lines.push('noImplicitAny 计数已降低或基线已清空，请运行 npm run types:ratchet -- --write 收紧基线。', ...decreases);
