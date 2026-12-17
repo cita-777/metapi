@@ -25,8 +25,15 @@ export function useSessionPersistence() {
   }, [discard]);
 
   useLayoutEffect(() => {
+    const page = typeof document !== 'undefined' ? document : null;
+    const onVisibilityChange = () => {
+      if (page?.visibilityState === 'hidden') flush();
+    };
+    // Backgrounded mobile tabs can be discarded without pagehide or an unmount.
+    page?.addEventListener?.('visibilitychange', onVisibilityChange);
     if (typeof window !== 'undefined') window.addEventListener('pagehide', flush);
     return () => {
+      page?.removeEventListener?.('visibilitychange', onVisibilityChange);
       if (typeof window !== 'undefined') window.removeEventListener('pagehide', flush);
       flush();
     };

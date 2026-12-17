@@ -110,6 +110,23 @@ describe('ModelTester request ownership', () => {
       expect(write).toHaveBeenCalledTimes(3);
     });
 
+    it('flushes the latest draft when the page is hidden before the save timer runs', async () => {
+      const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+      vi.stubGlobal('document', page);
+      const write = vi.spyOn(localStorage, 'setItem');
+      await mount();
+      act(() => { composer().props.onInputChange('latest draft'); });
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(write).not.toHaveBeenCalled();
+
+      page.visibilityState = 'hidden';
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(readSession().input).toBe('latest draft');
+      window.dispatchEvent(new Event('pagehide'));
+      vi.advanceTimersByTime(250);
+      expect(write).toHaveBeenCalledOnce();
+    });
+
     it('never restores a discarded draft when clear and unmount happen together', async () => {
       await mount();
       act(() => { composer().props.onInputChange('discard me'); });
