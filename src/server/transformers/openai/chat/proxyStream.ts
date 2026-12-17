@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isRecord } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { type DownstreamFormat, type ParsedSseEvent } from '../../shared/normalized.js';
@@ -264,8 +265,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     }
 
     if (parsedPayload && typeof parsedPayload === 'object') {
-      const payloadType = (parsedPayload as Record<string, unknown>).type;
-      const isFailurePayload = payloadType === 'response.failed' || payloadType === 'error';
+      const record = parsedPayload as Record<string, unknown>;
+      // Chat-compatible gateways may omit the type and emit just { error: { message } }.
+      const isFailurePayload = record.type === 'response.failed' || record.type === 'error'
+        || eventBlock.event === 'error' || isRecord(record.error);
       if (isFailurePayload) {
         markFailed(parsedPayload);
         if (input.downstreamFormat === 'claude') {
@@ -274,7 +277,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           return true;
         }
       }
-      const normalizedEvent = downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
+      const normalizedEvent = isFailurePayload
+        ? { finishReason: 'error', done: true }
+        : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
       if (chatAggregateState) {
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }

@@ -28,7 +28,7 @@ function chat({ model, text, parts, usage, failed, hold }) {
       : [
         chunk({ role: 'assistant' }),
         ...parts.map((content) => chunk({ content })),
-        ...(failed ? [data({ type: 'error', error })] : [chunk({}, 'stop', usage), 'data: [DONE]\n\n']),
+        ...(failed ? [data(model === 'mock-500-midstream-untyped' ? { error } : { type: 'error', error })] : [chunk({}, 'stop', usage), 'data: [DONE]\n\n']),
       ],
   };
 }
@@ -121,7 +121,7 @@ function gemini({ model, text, parts, usage, failed, hold }) {
 }
 
 function scenario(protocol, model) {
-  const failed = model === 'mock-500-midstream';
+  const failed = model === 'mock-500-midstream' || model === 'mock-500-midstream-untyped';
   const hold = model === 'mock-hold';
   const parts = failed ? ['partial', ' answer'] : ['ok ', model];
   return protocol({

@@ -254,8 +254,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
 it.each([
   ...matrix,
   { downstream: 'chat' as const, platform: 'gemini', upstream: 'gemini' },
+  { downstream: 'chat' as const, platform: 'new-api', upstream: 'chat', source: 'mock-500-midstream-untyped' },
 ])('terminates an interrupted $downstream stream via $upstream with an error', async (row) => {
-  const source = 'mock-500-midstream';
+  const source = 'source' in row ? row.source : 'mock-500-midstream';
   const { model, key, first, logs } = await fixture(row.platform, source);
   const nativeGeminiChat = row.downstream === 'chat' && row.upstream === 'gemini';
   if (nativeGeminiChat) {
