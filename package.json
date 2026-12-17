@@ -26,6 +26,7 @@
   },
   "type": "module",
   "scripts": {
+    "prepare": "node -e \"import('./scripts/dev/install-git-hooks.mjs').then(m => m.installGitHooks()).catch(err => console.warn('[prepare]', err.message))\"",
     "setup:worktree": "node scripts/dev/prepare-worktree.mjs",
     "dev:server": "tsx scripts/dev/run-server.ts --watch",
     "dev": "concurrently \"npm run dev:server\" \"vite\"",

@@ -89,6 +89,7 @@ make small, consistent changes without re-learning the codebase each time.
 ## 本地检查
 
 - 新工作树先运行 `npm run setup:worktree`。初始化和定向测试都会核对 `.nvmrc` 的 Node.js 主版本；不匹配时按提示切换后重试。
+- 提交前的 hook 检查 Node.js 主版本、`repo:drift-check` 和暂存的 changelog 片段。漂移检查扫描整个工作树，未暂存的改动也会影响结果。失败时修复问题再提交，禁止使用 `--no-verify` 跳过检查。
 - 默认运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，再按改动范围选择 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server` 或 `npm run typecheck:desktop`。全量测试和构建交给 CI。
 - 修改 schema 时补跑 `npm run smoke:db`、`npm run test:schema:parity`、`npm run test:schema:upgrade` 和 `npm run test:schema:runtime`，使用隔离的测试库。发版另走[发布流程](CONTRIBUTING.md#版本与发布维护)。
 
