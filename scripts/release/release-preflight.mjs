@@ -329,7 +329,8 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
     return add(STOP, item, `${branch}（${short(head)}）与 origin/${branch}（${short(remoteSha)}）不一致：${detail}`);
   });
 
-  const runs = exec('gh', ['run', 'list', '--commit', head, '--json', CI_FIELDS, '--limit', '100']);
+  // 由服务端按 push 过滤：提交停在 main 上时 schedule、workflow_run 等运行会持续累积，可能把 push 运行挤出 --limit。
+  const runs = exec('gh', ['run', 'list', '--commit', head, '--event', 'push', '--json', CI_FIELDS, '--limit', '100']);
   let parsedRuns = null;
   try {
     if (succeeded(runs)) parsedRuns = JSON.parse(runs.stdout);

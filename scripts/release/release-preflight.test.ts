@@ -28,7 +28,7 @@ type Response = RunResult | string;
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const HEAD = 'a'.repeat(40);
 const OTHER = 'c'.repeat(40);
-const GH_KEY = `gh run list --commit ${HEAD} --json databaseId,workflowName,event,status,conclusion,createdAt,url --limit 100`;
+const GH_KEY = `gh run list --commit ${HEAD} --event push --json databaseId,workflowName,event,status,conclusion,createdAt,url --limit 100`;
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const pkg = (version: string) => json({ name: 'metapi', version, private: true, scripts: { test: 'vitest' } });
