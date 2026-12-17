@@ -242,6 +242,7 @@ function buildSqliteTables(sqlite: Database.Database): Record<string, SchemaCont
       return [row.name, {
         logicalType,
         notNull: row.notnull === 1,
+        nullable: row.notnull !== 1,
         defaultValue: normalizeDefaultValueForColumn(row.dflt_value, logicalType),
         primaryKey: row.pk > 0,
       } satisfies SchemaContractColumn];
@@ -406,6 +407,7 @@ async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<S
       tableMap.get(tableName)!.columns[columnName] = {
         logicalType,
         notNull: isNullable === 'NO',
+        nullable: isNullable !== 'NO',
         defaultValue: primaryKeys.has(`${tableName}.${columnName}`)
           ? null
           : normalizeDefaultValueForColumn(columnDefault, logicalType),
@@ -558,6 +560,7 @@ async function introspectPostgresSchema(input: SchemaIntrospectionInput): Promis
       tableMap.get(row.table_name)!.columns[row.column_name] = {
         logicalType,
         notNull: row.is_nullable === 'NO',
+        nullable: row.is_nullable !== 'NO',
         defaultValue: primaryKeys.has(`${row.table_name}.${row.column_name}`)
           ? null
           : normalizeDefaultValueForColumn(row.column_default, logicalType),

@@ -36,6 +36,7 @@ import { peerRoutes } from './routes/api/peer.js';
 import { siteAnnouncementsRoutes } from './routes/api/siteAnnouncements.js';
 import { updateCenterRoutes } from './routes/api/updateCenter.js';
 import { registerProbeLogsRoutes } from './routes/api/probeLogs.js';
+import { redactionRoutes } from './routes/api/redaction.js';
 import { proxyRoutes } from './routes/proxy/router.js';
 import { startScheduler, stopScheduler } from './services/checkinScheduler.js';
 import * as routeRefreshWorkflow from './services/routeRefreshWorkflow.js';
@@ -389,6 +390,7 @@ await app.register(peerRoutes);
 
 // Register probe logs routes
 await app.register(registerProbeLogsRoutes);
+await app.register(redactionRoutes);
 
 // Register OpenAI-compatible proxy routes
 await app.register(proxyRoutes);

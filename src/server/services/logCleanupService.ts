@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { db, schema, checkpointSqliteWal } from '../db/index.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { normalizeLogCleanupRetentionDays } from '../shared/logCleanupRetentionDays.js';
+import { pruneRedactionRecords } from './redactionRecords.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -50,6 +51,10 @@ export async function cleanupUsageLogs(retentionDays: number, nowMs = Date.now()
       .run()
   ).changes;
 
+  // Masking records share the usage-log retention: same operational history,
+  // same window, and they hold no original value to keep longer.
+  const redactionDeleted = await pruneRedactionRecords(normalizedDays);
+
   // Probe logs share the usage-log retention: they are operational history
   // with no separate setting, and leaving them unbounded grows the DB forever
   // (6613 rows / 28 days observed 2026-10-08).
@@ -62,7 +67,7 @@ export async function cleanupUsageLogs(retentionDays: number, nowMs = Date.now()
   return {
     retentionDays: normalizedDays,
     cutoffUtc,
-    deleted: deleted + probeDeleted,
+    deleted: deleted + probeDeleted + redactionDeleted,
   };
 }
 

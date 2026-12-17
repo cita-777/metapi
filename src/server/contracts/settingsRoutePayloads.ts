@@ -17,6 +17,7 @@ const runtimeSettingsPayloadSchema = z.object({
   turnstileSolverBaseUrl: z.string().optional(),
   turnstileSolverApiKey: z.string().optional(),
   turnstileSolverTimeoutSeconds: z.number().optional(),
+  redaction: z.unknown().optional(),
 }).passthrough();
 
 const databaseMigrationPayloadSchema = z.object({

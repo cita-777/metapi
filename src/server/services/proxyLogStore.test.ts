@@ -117,6 +117,18 @@ describe('proxyLogStore', () => {
     });
   });
 
+  it('scrubs secrets out of the kept error text, whatever the masking settings say', async () => {
+    await insertProxyLog({
+      modelRequested: 'gpt-4o-mini',
+      status: 'failed',
+      errorMessage: 'upstream said: {"error":{"api_key":"sk-proj-abcdEFGH1234ijklMNOP5678qrst"}}',
+    } as unknown as Parameters<typeof insertProxyLog>[0]);
+
+    const values = dbInsertValuesMock.mock.calls[0][0] as Record<string, unknown>;
+    expect(String(values.errorMessage)).not.toContain('sk-proj-abcdEFGH1234ijklMNOP5678qrst');
+    expect(String(values.errorMessage)).toContain('[REDACTED');
+  });
+
   it('persists cache tokens lifted from billing details', async () => {
     hasProxyLogCacheTokensColumnsMock.mockResolvedValue(true);
     hasProxyLogBillingDetailsColumnMock.mockResolvedValue(true);

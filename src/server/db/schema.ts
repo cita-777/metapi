@@ -63,6 +63,9 @@ export const sites = sqliteTable('sites', {
   customHeaders: text('custom_headers'),
   paramOverride: text('param_override'), // JSON: merged into outbound JSON request body (top-level keys win)
   customHeadersOverrideRequestHeaders: integer('custom_headers_override_request_headers', { mode: 'boolean' }).default(false),
+  // Settings → Privacy masking: never mask requests to this site (it is the
+  // user's own relay or gateway, whose text is its own). Magpie's provider.unredacted.
+  unredacted: integer('unredacted', { mode: 'boolean' }).default(false),
   protocolProfile: text('protocol_profile'), // JSON: preferResponses/requireCodexClient/credentialMode
   status: text('status').notNull().default('active'), // 'active' | 'disabled'
   isPinned: integer('is_pinned', { mode: 'boolean' }).default(false),
@@ -645,6 +648,31 @@ export const siteAnnouncements = sqliteTable('site_announcements', {
   siteSourceKeyUnique: uniqueIndex('site_announcements_site_source_key_unique').on(table.siteId, table.sourceKey),
   siteIdFirstSeenAtIdx: index('site_announcements_site_id_first_seen_at_idx').on(table.siteId, table.firstSeenAt),
   readAtIdx: index('site_announcements_read_at_idx').on(table.readAt),
+}));
+
+// What privacy masking swapped for placeholders before a request went upstream,
+// for Observability › Privacy masking: which kinds, found by which finder, going
+// to which site and model. A value is never written down — only its placeholder,
+// its kind, its finder and a hint (a key's prefix, a length). The masked request
+// text is kept (placeholders and all), never the original.
+export const redactionRecords = sqliteTable('redaction_records', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  createdAt: text('created_at').default(sql`(datetime('now'))`),
+  downstreamPath: text('downstream_path'),
+  modelRequested: text('model_requested'),
+  modelActual: text('model_actual'),
+  siteId: integer('site_id'),
+  siteName: text('site_name'),
+  agent: text('agent'),
+  clientKind: text('client_kind'),
+  masked: integer('masked').notNull().default(0),
+  blocked: integer('blocked', { mode: 'boolean' }).default(false),
+  valuesJson: text('values_json'), // JSON: [{ p, k, b, h, l, n, a }]
+  // No request text column on purpose: a warn/allowed value would be written
+  // down verbatim. The page's two-pane view lives in process memory instead.
+}, (table) => ({
+  createdAtIdx: index('redaction_records_created_at_idx').on(table.createdAt),
+  siteCreatedIdx: index('redaction_records_site_created_at_idx').on(table.siteId, table.createdAt),
 }));
 
 export const events = sqliteTable('events', {

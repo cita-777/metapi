@@ -19,6 +19,7 @@ import {
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyRequest.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createRedactionSession } from '../redactionRuntime.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
@@ -854,6 +855,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
           enforceEffortCeiling: (body, endpoint) => {
             clampBuiltBodyToEffortCeiling(body, selected.site.id, endpoint);
           },
+          maskRequestBody: redaction
+            ? (body) => redaction.maskBody(body) as Record<string, unknown>
+            : undefined,
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
             ctx.response.status,
             ctx.rawErrText || ctx.errText,
@@ -1031,6 +1035,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
       }
       const channelLease = leaseResult.lease;
       currentChannelLease = channelLease;
+      const redaction = createRedactionSession(selected.site, {
+        downstreamPath: request.url,
+        modelRequested: requestedModel,
+        modelActual: modelName,
+        siteId: selected.site.id,
+        siteName: selected.site.name,
+        clientKind: 'responses',
+      });
 
       try {
         const endpointResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
@@ -1163,14 +1175,26 @@ requestStartedAtMs: startTime,
             }, successfulUpstreamPath);
             return 'terminal';
           };
+          const writeOut = (chunk: string) => {
+            const restorer = redaction?.stream();
+            reply.raw.write(restorer ? restorer.push(chunk) : chunk);
+          };
           const writeLines = (lines: string[]) => {
             if (lines.length === 0) return;
             startSseResponse();
-            for (const line of lines) reply.raw.write(line);
+            for (const line of lines) writeOut(line);
           };
           const streamResponse = {
             end() {
-              if (streamStarted) reply.raw.end();
+              if (streamStarted) {
+                const rest = redaction?.stream().finish();
+                if (rest) reply.raw.write(rest);
+                {
+                  const rest = redaction?.stream().finish();
+                  if (rest) reply.raw.write(rest);
+                }
+                reply.raw.end();
+              }
             },
           };
           const websocketTransportRequest = isResponsesWebsocketTransportRequest(request.headers as Record<string, unknown>);
@@ -1190,7 +1214,7 @@ requestStartedAtMs: startTime,
             writeLines,
             writeRaw: (chunk) => {
               startSseResponse();
-              reply.raw.write(chunk);
+              writeOut(chunk);
             },
           });
           if (!upstreamContentType.includes('text/event-stream')) {
@@ -1318,6 +1342,10 @@ finalizeTerminalRetry: () => finalizeRetryAsUpstreamFailure(failure.status, fail
                 ]);
                 if (codexSessionStoreKey) {
                   rememberCodexSessionResponseId(codexSessionStoreKey, collectedPayload);
+                }
+                {
+                  const rest = redaction?.stream().finish();
+                  if (rest) reply.raw.write(rest);
                 }
                 reply.raw.end();
                 const latency = Date.now() - startTime;
@@ -1527,7 +1555,7 @@ requestStartedAtMs: startTime,
             requestedModel,
             downstreamApiKeyId,
           });
-	        return reply.send(downstreamData);
+	        return reply.send(redaction ? redaction.restoreBody(downstreamData) : downstreamData);
 	      } catch (err: any) {
 	        clearSurfaceStickyChannel({
             stickySessionKey,
@@ -1540,6 +1568,19 @@ requestStartedAtMs: startTime,
             if (isClientDisconnectError(err)) {
               console.warn(`[proxy/responses] client disconnected before completion: ${err?.message || 'client disconnect'}`);
               return;
+            }
+            if (err?.redactionBlocked === true) {
+              const kind = typeof err?.kind === 'string' ? err.kind : '';
+              const payload = {
+                error: {
+                  message: 'privacy masking blocked this request',
+                  type: 'privacy_masking_blocked',
+                  kind,
+                },
+              };
+              await finalizeDebugFailure(503, payload, null);
+              sendReplyIfWritable(reply, 503, payload);
+              return reply;
             }
             // Failure invalidates last-success affinity for this channel.
             proxyChannelCoordinator.clearLastSuccessChannel({

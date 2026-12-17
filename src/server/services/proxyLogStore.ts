@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { scrubLogJson } from './logScrub.js';
 import {
   db,
   schema,
@@ -593,7 +594,7 @@ export async function insertProxyLog(input: ProxyLogInsertInput): Promise<void> 
     completionTokens: input.completionTokens ?? null,
     totalTokens: input.totalTokens ?? null,
     estimatedCost: input.estimatedCost ?? null,
-    errorMessage: input.errorMessage ?? null,
+    errorMessage: input.errorMessage == null ? null : scrubLogJson(String(input.errorMessage)),
     retryCount: input.retryCount ?? 0,
     createdAt: input.createdAt ?? null,
   };

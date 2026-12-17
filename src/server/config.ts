@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import type { FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
+import { defaultRedactionSettings } from './shared/redaction/settings.js';
 import { normalizeRouteRoutingStrategy } from './services/routeRoutingStrategy.js';
 
 // Request body size is intentionally not capped at the application layer —
@@ -297,6 +298,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
       betaFeatures: parseOptionalSecret(env.CODEX_HEADER_DEFAULTS_BETA_FEATURES),
     },
     payloadRules: normalizePayloadRulesConfig(parseJsonValue(env.PAYLOAD_RULES_JSON || env.PAYLOAD_RULES)),
+    // Settings → Privacy masking: off by default; hydrated from the settings row at boot.
+    redaction: defaultRedactionSettings(),
     routingWeights: {
       baseWeightFactor: parseClampedWeight(env.BASE_WEIGHT_FACTOR, 0.5),
       valueScoreFactor: parseClampedWeight(env.VALUE_SCORE_FACTOR, 0.5),

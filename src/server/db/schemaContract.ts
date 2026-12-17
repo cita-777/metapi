@@ -13,6 +13,8 @@ export type { LogicalColumnType } from './schemaMetadata.js';
 export interface SchemaContractColumn {
   logicalType: LogicalColumnType;
   notNull: boolean;
+  /** Derived from `notNull`; kept for readable contract consumers. */
+  nullable?: boolean;
   defaultValue: string | null;
   primaryKey: boolean;
 }
@@ -146,6 +148,7 @@ function readTables(sqlite: Database.Database): Record<string, SchemaContractTab
       return [row.name, {
         logicalType: normalizeLogicalType(row.name, row.type, defaultValue),
         notNull: row.notnull === 1,
+        nullable: row.notnull !== 1,
         defaultValue,
         primaryKey: row.pk > 0,
       } satisfies SchemaContractColumn];

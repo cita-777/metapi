@@ -138,11 +138,14 @@ describe('proxyDebugTraceStore', () => {
     });
 
     const detail = await store.getProxyDebugTraceDetail(trace.id);
-    expect(detail?.trace.requestHeadersJson || '').toContain('Bearer developer-token');
+    // Secrets are scrubbed on the way into the trace (never kept in the DB).
+    expect(detail?.trace.requestHeadersJson || '').not.toContain('Bearer developer-token');
+    expect(detail?.trace.requestHeadersJson || '').toContain('[REDACTED]');
     expect(detail?.trace.requestBodyJson || '').toContain('"hello"');
     expect(detail?.trace.finalResponseBodyJson || '').toContain('Channel busy');
     expect(detail?.attempts).toHaveLength(1);
-    expect(detail?.attempts[0]?.requestHeadersJson || '').toContain('developer-token');
+    expect(detail?.attempts[0]?.requestHeadersJson || '').not.toContain('developer-token');
+    expect(detail?.attempts[0]?.requestHeadersJson || '').toContain('[REDACTED]');
     expect(detail?.attempts[0]?.responseBodyJson || '').toContain('forbidden');
     expect(detail?.attempts[0]).toMatchObject({
       endpoint: 'responses',
@@ -158,8 +161,9 @@ describe('proxyDebugTraceStore', () => {
       clientKind: 'codex',
       requestedModel: 'gpt-5.4',
       requestHeaders: {
-        authorization: `Bearer ${'x'.repeat(5000)}`,
-        'x-client': 'Codex Desktop',
+        authorization: 'Bearer secret-token',
+        // long and not secret: what needs truncating now that secrets are scrubbed
+        'x-client': 'Codex Desktop '.repeat(400),
       },
       requestBody: {
         model: 'gpt-5.4',
@@ -176,13 +180,38 @@ describe('proxyDebugTraceStore', () => {
       __metapiTruncated: true,
     });
     expect(typeof headersPayload.preview).toBe('string');
-    expect(headersPayload.preview).toContain('authorization');
+    expect(headersPayload.preview).toContain('x-client');
 
     expect(bodyPayload).toMatchObject({
       __metapiTruncated: true,
     });
     expect(typeof bodyPayload.preview).toBe('string');
     expect(bodyPayload.preview).toContain('"model": "gpt-5.4"');
+  });
+
+  it('scrubs personal data as well as secrets out of stored traces', async () => {
+    const trace = await store.createProxyDebugTrace({
+      downstreamPath: '/v1/chat/completions',
+      clientKind: 'openai',
+      sessionId: 'sess-pii',
+      traceHint: 'trace-pii',
+      requestedModel: 'gpt-4o',
+      requestHeaders: {
+        authorization: 'Bearer developer-token',
+      },
+      requestBody: {
+        model: 'gpt-4o',
+        messages: [{ role: 'user', content: 'mail rina.k@fastmail.com or call 13800138000, key sk-proj-abcdEFGH1234ijklMNOP5678qrst' }],
+      },
+    });
+    const detail = await store.getProxyDebugTraceDetail(trace.id);
+    const stored = detail?.trace.requestBodyJson || '';
+    expect(stored).not.toContain('rina.k@fastmail.com');
+    expect(stored).not.toContain('13800138000');
+    expect(stored).not.toContain('sk-proj-');
+    expect(stored).toContain('[REDACTED:EMAIL]');
+    expect(stored).toContain('[REDACTED:PHONE]');
+    expect(stored).toContain('[REDACTED:API_KEY]');
   });
 
   it('normalizes undici response headers for proxy debug capture', () => {

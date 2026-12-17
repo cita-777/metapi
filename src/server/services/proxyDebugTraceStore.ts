@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
+import { scrubLogJson } from './logScrub.js';
 
 import type { Headers as UndiciHeaders } from 'undici';
 
@@ -61,6 +62,10 @@ function stringifyDebugValue(value: unknown, maxBytes: number): string | null {
   }
 
   if (!text) return null;
+  // Privacy masking's scrubbing: what is kept of a request must never hold a
+  // secret, whether masking was on for it or not. A body is scrubbed string by
+  // string (a field named for a secret wholly), a text as text.
+  text = scrubLogJson(text);
   const buffer = Buffer.from(text, 'utf8');
   if (buffer.length <= maxBytes) {
     return text;
@@ -333,7 +338,7 @@ export async function insertProxyDebugAttempt(input: {
     responseStatus: input.responseStatus ?? null,
     responseHeadersJson: serializeHeaders(input.responseHeaders, maxBodyBytes),
     responseBodyJson: stringifyDebugValue(input.responseBody, maxBodyBytes),
-    rawErrorText: input.rawErrorText ?? null,
+    rawErrorText: input.rawErrorText == null ? null : scrubLogJson(String(input.rawErrorText)),
     recoverApplied: input.recoverApplied === true,
     downgradeDecision: input.downgradeDecision === true,
     downgradeReason: input.downgradeReason ?? null,
@@ -355,7 +360,9 @@ export async function updateProxyDebugAttempt(traceId: number, attemptIndex: num
   await db.update(schema.proxyDebugAttempts).set({
     ...(input.downgradeDecision !== undefined ? { downgradeDecision: input.downgradeDecision } : {}),
     ...(input.downgradeReason !== undefined ? { downgradeReason: input.downgradeReason } : {}),
-    ...(input.rawErrorText !== undefined ? { rawErrorText: input.rawErrorText } : {}),
+    ...(input.rawErrorText !== undefined
+      ? { rawErrorText: input.rawErrorText == null ? null : scrubLogJson(String(input.rawErrorText)) }
+      : {}),
   }).where(and(
     eq(schema.proxyDebugAttempts.traceId, traceId),
     eq(schema.proxyDebugAttempts.attemptIndex, attemptIndex),

@@ -298,8 +298,22 @@ export type RuntimeRoutingWeightsPayload = {
   usageWeight?: number;
 };
 
+export type RedactionSettingsPayload = {
+  enabled: boolean;
+  redact: boolean;
+  redactPersonal: boolean;
+  redactKinds: Record<string, boolean>;
+  redactWords: string[];
+  redactWordsAnyCase: boolean;
+  redactRules: Array<{ kind: string; prefix?: string; regex?: string }>;
+  redactActions: Record<string, string>;
+  redactAllow: string[];
+  redactShape: boolean;
+};
+
 export type RuntimeSettingsPayload = {
   payloadRules?: Record<string, unknown> | null;
+  redaction?: RedactionSettingsPayload;
   sensitiveWordDetectionEnabled?: boolean;
   antiProbeMinTextLength?: number;
   codexUpstreamWebsocketEnabled?: boolean;
@@ -1029,6 +1043,10 @@ export const api = {
       body: JSON.stringify({ oldToken, newToken }),
     }),
   getRuntimeSettings: () => request('/api/settings/runtime'),
+  previewRedaction: (data: { text: string; settings?: RedactionSettingsPayload }) =>
+    request('/api/settings/redaction/preview', { method: 'POST', body: JSON.stringify(data) }),
+  getRedactionRecords: (limit = 50) => request(`/api/redaction/records?limit=${encodeURIComponent(String(limit))}`),
+  getRedactionSummary: (days = 7) => request(`/api/redaction/summary?days=${encodeURIComponent(String(days))}`),
   getTunnelStatus: () => request('/api/tunnel/status'),
   enableTunnel: () =>
     request('/api/tunnel/enable', {

@@ -107,6 +107,13 @@ export type ExecuteEndpointFlowInput = {
    * retry, which would burn the only bounded redispach on the same 400.
    */
   enforceEffortCeiling?: (body: Record<string, unknown>, endpoint: UpstreamEndpoint) => void;
+  /**
+   * Privacy masking: the last transformation before dispatch. Returns the body
+   * as it may go to the vendor, and throws RedactionBlockedError for a value of
+   * a kind the user set to block — the request is then held back, never sent
+   * as written, and the surface answers 503.
+   */
+  maskRequestBody?: (body: Record<string, unknown>, endpoint: UpstreamEndpoint) => Record<string, unknown>;
   onDowngrade?: (ctx: EndpointAttemptContext & { errText: string }) => void | Promise<void>;
   onAttemptFailure?: (ctx: EndpointAttemptContext & { errText: string }) => void | Promise<void>;
   onAttemptSuccess?: (ctx: EndpointAttemptSuccessContext) => void | Promise<void>;
@@ -169,6 +176,9 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
     // Last gate before dispatch: clamp the FINAL body (overrides included) to
     // the site's learned effort ceiling.
     input.enforceEffortCeiling?.(request.body, endpoint);
+    if (input.maskRequestBody) {
+      request.body = input.maskRequestBody(request.body, endpoint);
+    }
     const defaultTarget = buildUpstreamUrl(input.siteUrl, request.path);
     // proxyUrl doubles as an upstream-base override ONLY on the default fetch
     // path (no dispatch hook). Flows that supply dispatchRequest already apply

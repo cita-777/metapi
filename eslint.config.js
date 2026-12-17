@@ -16,6 +16,7 @@ export default [
       'node_modules/**',
       'release/**',
       'src/server/db/generated/**',
+      '**/*.d.ts',
       'docs/.vitepress/**',
     ],
   },

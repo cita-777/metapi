@@ -13,6 +13,7 @@ import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getDownstreamRoutingPolicy } from '../../services/downstreamPolicyRequest.js';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createRedactionSession } from '../redactionRuntime.js';
 import { composeProxyLogMessage, proxyLogFailureLocator } from '../../services/proxyLogMessage.js';
 import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import {
@@ -800,6 +801,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         return reply;
       }
       const channelLease = leaseResult.lease;
+      const redaction = createRedactionSession(selected.site, {
+        downstreamPath: request.url,
+        modelRequested: requestedModel,
+        modelActual: actualModel,
+        siteId: selected.site.id,
+        siteName: selected.site.name,
+      });
 
       try {
         if (isDirectGeminiFamily) {
@@ -854,6 +862,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               : {
                 'Content-Type': 'application/json',
               };
+            const maskedRequestBody = redaction
+              ? redaction.maskBody(requestBody)
+              : requestBody;
             const targetUrl = isInternalGemini
               ? `${selected.site.url}${upstreamPath}`
               : geminiGenerateContentTransformer.resolveActionUrl(
@@ -868,7 +879,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               : 'default';
 
             return {
-              requestBody,
+              requestBody: maskedRequestBody as Record<string, unknown>,
               requestHeaders,
               targetUrl,
               runtimeExecutor,
@@ -882,7 +893,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                       endpoint: 'chat',
                       path: upstreamPath,
                       headers: requestHeaders,
-                      body: requestBody as Record<string, unknown>,
+                      body: maskedRequestBody as Record<string, unknown>,
                       runtime: {
                         executor: isGeminiCli ? 'gemini-cli' : 'antigravity',
                         modelName: actualModel,
@@ -899,7 +910,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   : fetch(targetUrl, {
                     method: 'POST',
                     headers: requestHeaders,
-                    body: JSON.stringify(requestBody),
+                    body: JSON.stringify(maskedRequestBody),
                     signal,
                   })
               ),
@@ -1082,7 +1093,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 );
                 rest = consumed.rest;
                 for (const line of consumed.lines) {
-                  reply.raw.write(line);
+                  const restorer = redaction?.stream();
+                  reply.raw.write(restorer ? restorer.push(line) : line);
                 }
               }
               const tail = decoder.decode();
@@ -1095,9 +1107,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   rest + tail,
                 );
                 for (const line of consumed.lines) {
-                  reply.raw.write(line);
+                  const restorer = redaction?.stream();
+                  reply.raw.write(restorer ? restorer.push(line) : line);
                 }
               }
+              const streamRest = redaction?.stream().finish();
+              if (streamRest) reply.raw.write(streamRest);
               const parsedUsage = parseProxyUsage(aggregateState);
               const latency = Date.now() - startTime;
               const responseBody = captureStreamChunks
@@ -1345,7 +1360,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               buildSurfaceProxyDebugResponseHeaders(upstream),
               text,
             );
-            return reply.code(upstream.status).type(contentType || 'application/json').send(text);
+            return reply.code(upstream.status).type(contentType || 'application/json').send(redaction ? redaction.restoreBody(text) : text);
           }
         }
 
@@ -1473,6 +1488,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           endpointCandidates,
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
           dispatchRequest,
+          maskRequestBody: redaction
+            ? (body) => redaction.maskBody(body) as Record<string, unknown>
+            : undefined,
           tryRecover: endpointStrategy.tryRecover,
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
             ctx.response.status,
@@ -1623,7 +1641,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               reader,
               modelName: actualModel,
               responseId: `chatcmpl-meta-${Date.now()}`,
-              write: (line) => reply.raw.write(line),
+              write: (line) => {
+                const restorer = redaction?.stream();
+                reply.raw.write(restorer ? restorer.push(line) : line);
+              },
               wrapResponsePayload: isGeminiCliDownstream,
             });
             const latency = Date.now() - startTime;
@@ -1709,6 +1730,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             await finalizeDebugFailure(502, { error: { message: errorMessage } }, upstreamPath).catch(() => undefined);
             return reply;
           } finally {
+            const rest = redaction?.stream().finish();
+            if (rest && !reply.raw.writableEnded) reply.raw.write(rest);
             unwireStreamCancel();
             if (!reply.raw.writableEnded) {
               reply.raw.end();
@@ -1772,10 +1795,19 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply
             .code(upstream.status)
             .type('text/event-stream; charset=utf-8')
-            .send(geminiGenerateContentTransformer.stream.serializeSsePayload(downstreamPayload));
+            .send(geminiGenerateContentTransformer.stream.serializeSsePayload(redaction ? redaction.restoreBody(downstreamPayload) : downstreamPayload));
         }
-        return reply.code(upstream.status).send(downstreamPayload);
-      } catch (error) {
+        return reply.code(upstream.status).send(redaction ? redaction.restoreBody(downstreamPayload) : downstreamPayload);
+      } catch (error: any) {
+        if (error?.redactionBlocked === true) {
+          const kind = typeof error?.kind === 'string' ? error.kind : '';
+          const blockedPayload = {
+            error: { message: 'privacy masking blocked this request', type: 'privacy_masking_blocked', kind },
+          };
+          await finalizeDebugFailure(503, blockedPayload, null);
+          sendReplyIfWritable(reply, 503, blockedPayload);
+          return reply;
+        }
         lastStatus = 502;
         lastContentType = 'application/json';
         lastText = JSON.stringify({

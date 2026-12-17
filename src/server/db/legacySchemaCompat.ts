@@ -38,6 +38,7 @@ export interface LegacySchemaCompatInspector extends
   SharedIndexSchemaInspector {}
 
 const BOOTSTRAP_OWNED_LEGACY_TABLES = [
+  'redaction_records',
   'account_tokens',
   'token_model_availability',
   'proxy_video_tasks',
@@ -48,6 +49,7 @@ const BOOTSTRAP_OWNED_LEGACY_TABLES = [
 
 const BOOTSTRAP_OWNED_LEGACY_COLUMNS = [
   'sites.status',
+  'sites.unredacted',
   'route_channels.token_id',
   'proxy_video_tasks.status_snapshot',
   'proxy_video_tasks.upstream_response_meta',
@@ -74,6 +76,8 @@ const BOOTSTRAP_OWNED_LEGACY_COLUMNS = [
 ];
 
 const BOOTSTRAP_OWNED_LEGACY_INDEXES = [
+  'redaction_records_created_at_idx',
+  'redaction_records_site_created_at_idx',
   'token_model_availability_token_model_unique',
   'proxy_video_tasks_public_id_unique',
   'proxy_video_tasks_upstream_video_id_idx',
