@@ -27,7 +27,7 @@ function LocationProbe() {
 
 describe('SearchModal results', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    apiMock.search.mockReset();
     vi.useFakeTimers();
     Object.defineProperty(globalThis, 'window', {
       value: globalThis,
@@ -48,6 +48,58 @@ describe('SearchModal results', () => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     vi.clearAllMocks();
+  });
+
+  it('aborts stale searches immediately, ignores late results and cancels on close', async () => {
+    let finishOld!: (value: unknown) => void;
+    apiMock.search
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce({ sites: [{ id: 1, name: '最新结果' }] })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const modal = (open: boolean) => <MemoryRouter><SearchModal open={open} onClose={() => {}} /></MemoryRouter>;
+    let root!: WebTestRenderer;
+    await act(async () => { root = create(modal(true)); });
+    const input = (value: string) => act(async () => {
+      root.root.findByType('input').props.onChange({ target: { value } });
+    });
+    const tick = () => act(async () => { vi.advanceTimersByTime(300); });
+    try {
+      await input('q1');
+      await tick();
+      await input('q2');
+      expect(apiMock.search.mock.calls[0][1].signal.aborted).toBe(true);
+      await tick();
+      await act(async () => { finishOld({ sites: [{ id: 2, name: '过期结果' }] }); });
+      expect(collectText(root.root)).toContain('最新结果');
+      expect(collectText(root.root)).not.toContain('过期结果');
+      await input('q3');
+      await tick();
+      await act(async () => { root.update(modal(false)); });
+      expect(apiMock.search.mock.calls[2][1].signal.aborted).toBe(true);
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
+  it('distinguishes failed searches from empty results and clears pending work on unmount', async () => {
+    apiMock.search.mockRejectedValueOnce(new Error('offline'));
+    let root!: WebTestRenderer;
+    await act(async () => {
+      root = create(<MemoryRouter><SearchModal open onClose={() => {}} /></MemoryRouter>);
+    });
+    try {
+      const input = root.root.findByType('input');
+      await act(async () => { input.props.onChange({ target: { value: 'q1' } }); });
+      await act(async () => { vi.advanceTimersByTime(300); });
+      expect(collectText(root.root)).toContain('请求失败');
+      expect(collectText(root.root)).not.toContain('没有找到匹配结果');
+      await act(async () => { input.props.onChange({ target: { value: 'q2' } }); });
+      expect(collectText(root.root)).not.toContain('请求失败');
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+    vi.advanceTimersByTime(300);
+    expect(apiMock.search).toHaveBeenCalledTimes(1);
   });
 
   it('renders account token results and navigates API key accounts to the apikey segment', async () => {
@@ -92,6 +144,8 @@ describe('SearchModal results', () => {
       const input = root.root.findByType('input');
       await act(async () => {
         input.props.onChange({ target: { value: 'search' } });
+      });
+      await act(async () => {
         vi.advanceTimersByTime(300);
         await Promise.resolve();
       });
