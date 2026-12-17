@@ -235,6 +235,13 @@ describe('checkinScheduler', () => {
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('updates the check-in cadence in interval mode', async () => {
+    const scheduler = await import('./checkinScheduler.js');
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    scheduler.updateCheckinSchedule({ mode: 'interval', intervalHours: 3 });
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(scheduleMock).not.toHaveBeenCalled();
+  });
   it('deduplicates overlapping interval check-in passes and sends one summary', async () => {
     let releaseCheckin!: () => void;
     allMock.mockImplementation(() => new Promise<unknown[]>((resolve) => {
@@ -250,7 +257,7 @@ describe('checkinScheduler', () => {
     const first = checkinCallback();
     const second = checkinCallback();
     expect(allMock).toHaveBeenCalledTimes(1);
-    expect(allMock).toHaveBeenCalledWith({ scheduleMode: 'cron' });
+    expect(allMock).toHaveBeenCalledWith({ scheduleMode: 'cron', source: 'scheduled' });
     releaseCheckin();
     await Promise.all([first, second]);
     expect(sendNotificationMock).toHaveBeenCalledTimes(1);
@@ -288,7 +295,7 @@ describe('checkinScheduler', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(selectAllMock).toHaveBeenCalledTimes(1);
       expect(allMock).toHaveBeenCalledTimes(1);
-      expect(allMock).toHaveBeenCalledWith({ accountIds: [201], scheduleMode: 'interval' });
+      expect(allMock).toHaveBeenCalledWith({ accountIds: [201], scheduleMode: 'interval', source: 'scheduled' });
 
       // Polls during the first 20min share the wedged pass (fires at 60s..1140s).
       await vi.advanceTimersByTimeAsync(20 * 60_000 - 60_000);

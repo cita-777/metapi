@@ -891,7 +891,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         tokenType: 'session',
         credentialMode: 'session',
         capabilities: latest
-          ? buildCapabilitiesForAccount(latest)
+          ? buildCapabilitiesForAccount(latest, site)
           : buildCapabilitiesFromCredentialMode('session', true),
         apiTokenFound: !!nextApiToken,
       };
@@ -1020,7 +1020,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...created.account,
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account),
+        capabilities: buildCapabilitiesForAccount(created.account, site),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,

@@ -353,12 +353,13 @@ function buildStatements(
   for (const row of snapshot.accounts.sites) {
     statements.push({
       table: 'sites',
-      columns: ['id', 'name', 'url', 'external_checkin_url', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'unredacted', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
+      columns: ['id', 'name', 'url', 'external_checkin_url', 'checkin_config', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'unredacted', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
       values: [
         asNumber(row.id, 0),
         asNullableString(row.name),
         asNullableString(row.url),
         asNullableString(row.externalCheckinUrl),
+        serializeColumnValue('sites', 'checkin_config', row.checkinConfig, contract),
         asNullableString(row.platform),
         asNullableString(row.proxyUrl),
         serializeColumnValue('sites', 'custom_headers', row.customHeaders, contract),
@@ -522,13 +523,14 @@ function buildStatements(
   for (const row of snapshot.accounts.checkinLogs) {
     statements.push({
       table: 'checkin_logs',
-      columns: ['id', 'account_id', 'status', 'message', 'reward', 'created_at'],
+      columns: ['id', 'account_id', 'status', 'message', 'reward', 'reward_details', 'created_at'],
       values: [
         asNumber(row.id, 0),
         asNumber(row.accountId, 0),
         asNullableString(row.status) ?? 'success',
         asNullableString(row.message),
         asNullableString(row.reward),
+        serializeColumnValue('checkin_logs', 'reward_details', row.rewardDetails, contract),
         asNullableString(row.createdAt),
       ],
     });

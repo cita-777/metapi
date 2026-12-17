@@ -70,6 +70,7 @@ describe('backupService', () => {
       paramOverride: JSON.stringify({ tags: ['roundtrip'] }),
       customHeadersOverrideRequestHeaders: true,
       protocolProfile: JSON.stringify({ preferMessages: true }),
+      checkinConfig: JSON.stringify({ version: 1, mode: 'custom', statusRequest: null, claimRequest: { method: 'POST', path: '/claim' }, response: { envelope: 'raw', claimSuccess: { path: 'ok', op: 'eq', value: true } }, schedule: { mode: 'inherit' }, timeZone: 'Asia/Shanghai', reward: { unit: 'CNY', multiplier: 0.1 } }),
       status: 'active',
       isPinned: true,
       sortOrder: 9,
@@ -297,6 +298,7 @@ describe('backupService', () => {
     expect(restoredSite?.sortOrder).toBe(9);
     expect(restoredSite?.paramOverride).toBe('{"tags":["roundtrip"]}');
     expect(restoredSite?.protocolProfile).toBe('{"preferMessages":true}');
+    expect(JSON.parse(restoredSite?.checkinConfig || 'null')).toEqual(JSON.parse(site.checkinConfig || 'null'));
 
     expect(restoredAccount?.isPinned).toBe(true);
     expect(restoredAccount?.sortOrder).toBe(7);
@@ -504,6 +506,7 @@ describe('backupService', () => {
       status: 'success',
       message: 'local-checkin',
       reward: '1.5',
+      rewardDetails: JSON.stringify({ outcome: 'claimed', rawAmount: 3, unit: 'CNY', normalizedAmount: 1.5 }),
       createdAt: localRuntimeAt,
     }).run();
 
@@ -552,6 +555,7 @@ describe('backupService', () => {
     expect(restoredCheckinLogs).toHaveLength(1);
     expect(restoredCheckinLogs[0]?.accountId).toBe(account.id);
     expect(restoredCheckinLogs[0]?.message).toBe('local-checkin');
+    expect(JSON.parse(restoredCheckinLogs[0]?.rewardDetails || 'null')).toMatchObject({ outcome: 'claimed', rawAmount: 3, unit: 'CNY', normalizedAmount: 1.5 });
   });
 
   it('preserves local-only state while replacing backup-owned config during account imports', async () => {
@@ -888,6 +892,7 @@ describe('backupService', () => {
       status: 'success',
       message: 'local-checkin',
       reward: '1.5',
+      rewardDetails: JSON.stringify({ outcome: 'claimed', rawAmount: 3, unit: 'CNY', normalizedAmount: 1.5 }),
       createdAt: localRuntimeAt,
     }).run();
 

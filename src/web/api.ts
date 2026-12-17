@@ -748,6 +748,8 @@ export const api = {
   triggerCheckinAll: () => request('/api/checkin/trigger', { method: 'POST' }),
   triggerCheckin: (id: number) =>
     request(`/api/checkin/trigger/${id}`, { method: 'POST' }),
+  getSiteCheckinStatus: (siteId: number, accountId: number) =>
+    request(`/api/sites/${siteId}/checkin/status`, { method: 'POST', body: JSON.stringify({ accountId }) }),
   getCheckinLogs: (params?: string) =>
     request(`/api/checkin/logs${params ? '?' + params : ''}`),
   updateCheckinSchedule: (cron: string) =>

@@ -70,6 +70,23 @@ export const SITE_COLUMN_COMPATIBILITY_SPECS: SiteColumnCompatibilitySpec[] = [
     },
   },
   {
+    column: 'checkin_config',
+    addSql: {
+      sqlite: 'ALTER TABLE sites ADD COLUMN checkin_config text;',
+      mysql: 'ALTER TABLE `sites` ADD COLUMN `checkin_config` TEXT NULL',
+      postgres: 'ALTER TABLE "sites" ADD COLUMN "checkin_config" TEXT',
+    },
+  },
+  {
+    table: 'checkin_logs',
+    column: 'reward_details',
+    addSql: {
+      sqlite: 'ALTER TABLE checkin_logs ADD COLUMN reward_details text;',
+      mysql: 'ALTER TABLE `checkin_logs` ADD COLUMN `reward_details` TEXT NULL',
+      postgres: 'ALTER TABLE "checkin_logs" ADD COLUMN "reward_details" TEXT',
+    },
+  },
+  {
     column: 'global_weight',
     addSql: {
       sqlite: 'ALTER TABLE sites ADD COLUMN global_weight real DEFAULT 1;',

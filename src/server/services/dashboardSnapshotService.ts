@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { buildModelAnalysisFromDailyUsage } from './modelAnalysisService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { resolveCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   formatUtcSqlDateTime,
   getLocalDayRangeUtc,
@@ -211,6 +211,7 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
   const rewardByAccount: Record<number, number> = {};
   const successCountByAccount: Record<number, number> = {};
   const parsedRewardCountByAccount: Record<number, number> = {};
+  const hasExplicitCustomRewardByAccount: Record<number, boolean> = {};
   for (const row of todayCheckinRows) {
     const checkin = row.checkin_logs;
     const siteId = row.sites.id;
@@ -229,9 +230,9 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
     const accountId = row.accounts.id;
     successCountByAccount[accountId] =
       (successCountByAccount[accountId] || 0) + 1;
-    const rewardValue =
-      parseCheckinRewardAmount(checkin.reward) ||
-      parseCheckinRewardAmount(checkin.message);
+    const parsedReward = resolveCheckinRewardAmount({ reward: checkin.reward, message: checkin.message, rewardDetails: checkin.rewardDetails });
+    const rewardValue = parsedReward.amount;
+    if (checkin.rewardDetails) hasExplicitCustomRewardByAccount[accountId] = true;
     if (rewardValue <= 0) continue;
     rewardByAccount[accountId] =
       (rewardByAccount[accountId] || 0) + rewardValue;
@@ -263,6 +264,7 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
         successCount: successCountByAccount[account.id] || 0,
         parsedRewardCount: parsedRewardCountByAccount[account.id] || 0,
         rewardSum: rewardByAccount[account.id] || 0,
+        suppressIncomeFallback: hasExplicitCustomRewardByAccount[account.id] || false,
         extraConfig: account.extraConfig,
       }),
     0,

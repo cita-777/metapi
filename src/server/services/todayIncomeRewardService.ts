@@ -13,6 +13,7 @@ type EstimateRewardInput = {
   successCount: number;
   parsedRewardCount: number;
   rewardSum: number;
+  suppressIncomeFallback?: boolean;
   extraConfig?: string | Record<string, unknown> | null;
 };
 
@@ -121,6 +122,7 @@ export function updateTodayIncomeSnapshot(
 
 export function estimateRewardWithTodayIncomeFallback(input: EstimateRewardInput): number {
   const rewardSum = Number.isFinite(input.rewardSum) && input.rewardSum > 0 ? input.rewardSum : 0;
+  if (input.suppressIncomeFallback) return rewardSum;
   if (!Number.isFinite(input.successCount) || input.successCount <= 0) return rewardSum;
 
   const hasMissingReward = input.parsedRewardCount < input.successCount;

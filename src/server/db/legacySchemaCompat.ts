@@ -50,6 +50,8 @@ const BOOTSTRAP_OWNED_LEGACY_TABLES = [
 const BOOTSTRAP_OWNED_LEGACY_COLUMNS = [
   'sites.status',
   'sites.unredacted',
+  'sites.checkin_config',
+  'checkin_logs.reward_details',
   'route_channels.token_id',
   'proxy_video_tasks.status_snapshot',
   'proxy_video_tasks.upstream_response_meta',

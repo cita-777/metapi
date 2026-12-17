@@ -11,6 +11,7 @@ export const zhToEnSupplemental: Record<string, string> = {
   '飞书': 'Feishu',
   '企业微信': 'WeCom',
   '自定义': 'Custom',
+  '领取接口路径': 'Claim endpoint path',
   '禁用模型': 'Disabled models',
   '屏蔽模型': 'Block model',
   '探测后可用模型': 'Available models after probe',

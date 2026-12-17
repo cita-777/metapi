@@ -480,6 +480,15 @@ function ensureSiteCustomHeadersOverrideRequestHeadersSchema() {
   `);
 }
 
+function ensureSiteCheckinSchema() {
+  if (tableExists('sites') && !tableColumnExists('sites', 'checkin_config')) {
+    execSqliteLegacyCompat('ALTER TABLE sites ADD COLUMN checkin_config text;');
+  }
+  if (tableExists('checkin_logs') && !tableColumnExists('checkin_logs', 'reward_details')) {
+    execSqliteLegacyCompat('ALTER TABLE checkin_logs ADD COLUMN reward_details text;');
+  }
+}
+
 function ensureSiteExternalCheckinUrlSchema() {
   if (!tableExists('sites')) {
     return;
@@ -1951,6 +1960,7 @@ function initSqliteDb() {
   ensureSiteCustomHeadersSchema();
   ensureSiteCustomHeadersOverrideRequestHeadersSchema();
   ensureSiteExternalCheckinUrlSchema();
+  ensureSiteCheckinSchema();
   ensureSiteGlobalWeightSchema();
   ensureRouteGroupingSchema();
   ensureDownstreamApiKeySchema();

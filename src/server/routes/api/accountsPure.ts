@@ -1,4 +1,5 @@
 import type { schema } from '../../db/index.js';
+import { parseSiteCheckinConfig } from '../../shared/siteCheckin.js';
 import {
   getCredentialModeFromExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
@@ -16,6 +17,7 @@ import type { AccountCreatePayload } from '../../contracts/accountsRoutePayloads
 
 export type AccountCapabilities = {
   canCheckin: boolean;
+  customCheckin: boolean;
   canRefreshBalance: boolean;
   proxyOnly: boolean;
 };
@@ -61,6 +63,7 @@ export function buildCapabilitiesFromCredentialMode(
         : hasSessionToken;
   return {
     canCheckin: sessionCapable,
+    customCheckin: false,
     canRefreshBalance: sessionCapable,
     proxyOnly: !sessionCapable,
   };
@@ -68,12 +71,16 @@ export function buildCapabilitiesFromCredentialMode(
 
 export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
+  site?: Pick<typeof schema.sites.$inferSelect, 'checkinConfig'>,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
-  return buildCapabilitiesFromCredentialMode(
+  const base = buildCapabilitiesFromCredentialMode(
     credentialMode,
     hasSessionTokenValue(account.accessToken),
   );
+  let customCheckin = false;
+  try { customCheckin = parseSiteCheckinConfig(site?.checkinConfig)?.mode === 'custom'; } catch { /* malformed config is not a capability */ }
+  return { ...base, customCheckin, canCheckin: customCheckin ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey' : base.canCheckin };
 }
 
 export function normalizeBatchIds(input: unknown): number[] {

@@ -1,7 +1,7 @@
 import { and, eq, gte, lt } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { getLocalDayRangeUtc, formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { resolveCheckinRewardAmount } from './checkinRewardParser.js';
 import { estimateRewardWithTodayIncomeFallback } from './todayIncomeRewardService.js';
 import { getProxyLogBaseSelectFields } from './proxyLogStore.js';
 
@@ -68,6 +68,34 @@ export function summarizeSiteCheckinOutcomes(
   };
 }
 
+export function estimateDailyCheckinReward(input: {
+  day: string;
+  accounts: Array<{ id: number; extraConfig?: string | Record<string, unknown> | null }>;
+  logs: Array<{ accountId: number; status?: string | null; reward?: unknown; message?: unknown; rewardDetails?: unknown }>;
+}): number {
+  const rewardByAccount: Record<number, number> = {};
+  const successCountByAccount: Record<number, number> = {};
+  const parsedRewardCountByAccount: Record<number, number> = {};
+  const suppressIncomeFallbackByAccount: Record<number, boolean> = {};
+  for (const log of input.logs) {
+    if (log.status !== 'success') continue;
+    successCountByAccount[log.accountId] = (successCountByAccount[log.accountId] || 0) + 1;
+    if (log.rewardDetails) suppressIncomeFallbackByAccount[log.accountId] = true;
+    const reward = resolveCheckinRewardAmount(log);
+    if (reward.amount <= 0) continue;
+    rewardByAccount[log.accountId] = (rewardByAccount[log.accountId] || 0) + reward.amount;
+    parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
+  }
+  return input.accounts.reduce((sum, account) => sum + estimateRewardWithTodayIncomeFallback({
+    day: input.day,
+    successCount: successCountByAccount[account.id] || 0,
+    parsedRewardCount: parsedRewardCountByAccount[account.id] || 0,
+    rewardSum: rewardByAccount[account.id] || 0,
+    suppressIncomeFallback: suppressIncomeFallbackByAccount[account.id] || false,
+    extraConfig: account.extraConfig,
+  }), 0);
+}
+
 export async function collectDailySummaryMetrics(now = new Date()): Promise<DailySummaryMetrics> {
   const proxyLogBaseFields = getProxyLogBaseSelectFields();
   const { localDay, startUtc, endUtc } = getLocalDayRangeUtc(now);
@@ -102,20 +130,6 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
   // published summary uses site-level totals (checkinSkipped is always 0 there).
   const checkinSkipped = 0;
 
-  const rewardByAccount: Record<number, number> = {};
-  const successCountByAccount: Record<number, number> = {};
-  const parsedRewardCountByAccount: Record<number, number> = {};
-  for (const row of todayCheckinRows) {
-    const checkin = row.checkin_logs;
-    if (checkin.status !== 'success') continue;
-    const accountId = row.accounts.id;
-    successCountByAccount[accountId] = (successCountByAccount[accountId] || 0) + 1;
-    const rewardValue = parseCheckinRewardAmount(checkin.reward) || parseCheckinRewardAmount(checkin.message);
-    if (rewardValue <= 0) continue;
-    rewardByAccount[accountId] = (rewardByAccount[accountId] || 0) + rewardValue;
-    parsedRewardCountByAccount[accountId] = (parsedRewardCountByAccount[accountId] || 0) + 1;
-  }
-
   const todayProxyRows = await db.select({
     proxy_logs: proxyLogBaseFields,
     accounts: schema.accounts,
@@ -135,13 +149,17 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
   const proxyTotalTokens = todayProxyLogs.reduce((sum: any, log: any) => sum + (log.totalTokens || 0), 0);
   const todaySpend = todayProxyLogs.reduce((sum: any, log: any) => sum + (typeof log.estimatedCost === 'number' ? log.estimatedCost : 0), 0);
 
-  const todayReward = accounts.reduce((sum: any, account: any) => sum + estimateRewardWithTodayIncomeFallback({
+  const todayReward = estimateDailyCheckinReward({
     day: localDay,
-    successCount: successCountByAccount[account.id] || 0,
-    parsedRewardCount: parsedRewardCountByAccount[account.id] || 0,
-    rewardSum: rewardByAccount[account.id] || 0,
-    extraConfig: account.extraConfig,
-  }), 0);
+    accounts,
+    logs: todayCheckinRows.map((row: any) => ({
+      accountId: row.accounts.id,
+      status: row.checkin_logs.status,
+      reward: row.checkin_logs.reward,
+      message: row.checkin_logs.message,
+      rewardDetails: row.checkin_logs.rewardDetails,
+    })),
+  });
 
   return {
     localDay,

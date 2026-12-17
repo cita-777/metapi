@@ -451,6 +451,13 @@
           "nullable": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
+        },
+        "reward_details": {
+          "logicalType": "json",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     },
@@ -2680,6 +2687,13 @@
         },
         "param_override": {
           "logicalType": "text",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "checkin_config": {
+          "logicalType": "json",
           "notNull": false,
           "nullable": true,
           "defaultValue": null,

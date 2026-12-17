@@ -19,6 +19,9 @@ import { decryptAccountPassword } from './accountCredentialService.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
+import { parseSiteCheckinConfig, isSiteCheckinDue } from '../shared/siteCheckin.js';
+import { runCustomAccountCheckin } from './customAccountCheckinService.js';
+import { persistCustomCheckinOutcome } from './customCheckinPersistenceService.js';
 
 type CheckinExecutionStatus = 'success' | 'failed' | 'skipped';
 
@@ -179,7 +182,24 @@ async function tryAutoRelogin(account: any, site: any): Promise<string | null> {
 export async function checkinAccount(accountId: number, options?: {
   skipEvent?: boolean;
   scheduleMode?: 'cron' | 'interval';
+  source?: 'scheduled' | 'manual';
 }) {
+  const existing = accountCheckinInFlight.get(accountId);
+  if (existing) return existing;
+  const pending = performCheckinAccount(accountId, options).finally(() => {
+    if (accountCheckinInFlight.get(accountId) === pending) accountCheckinInFlight.delete(accountId);
+  });
+  accountCheckinInFlight.set(accountId, pending);
+  return pending;
+}
+const accountCheckinInFlight = new Map<number, Promise<unknown>>();
+
+async function performCheckinAccount(accountId: number, options?: {
+  skipEvent?: boolean;
+  scheduleMode?: 'cron' | 'interval';
+  source?: 'scheduled' | 'manual';
+}) {
+
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -228,6 +248,16 @@ export async function checkinAccount(accountId: number, options?: {
   }
 
   const adapter = getAdapter(site.platform);
+  let parsed: ReturnType<typeof parseSiteCheckinConfig>;
+  try { parsed = parseSiteCheckinConfig(site.checkinConfig); }
+  catch { return { success: false, status: 'failed' as const, message: '已保存的签到配置无效，请在站点签到设置中修正' }; }
+  if (parsed?.mode === 'disabled') return persistCustomCheckinOutcome(account, site, { success: false, outcome: 'inactive', message: '站点已停用自动签到' }, options);
+  if (parsed?.mode === 'custom') {
+    if (options?.source !== 'manual' && parsed.schedule.mode === 'daily' && !isSiteCheckinDue(parsed, account.lastCheckinAt, new Date())) {
+      return persistCustomCheckinOutcome(account, site, { success: false, outcome: 'not_due', message: '当前未到本站设定的每日签到时间' }, options);
+    }
+    return persistCustomCheckinOutcome(account, site, await runCustomAccountCheckin(account, site, parsed, false), options);
+  }
   if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
 
   const storedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
@@ -267,6 +297,7 @@ export async function checkinAccount(accountId: number, options?: {
     ? ((unsupportedCheckin || manualVerificationRequired) ? 'skipped' : 'success')
     : 'failed';
   let logReward = result.reward;
+  let rewardDetails: string | null = null;
   let refreshedBalanceInfo: Awaited<ReturnType<typeof refreshBalance>> | null = null;
 
   if (effectiveSuccess) {
@@ -309,12 +340,16 @@ export async function checkinAccount(accountId: number, options?: {
       } catch {}
     }
 
-    const parsedReward = parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message);
+    let parsedReward = parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message);
     if (directCheckinSuccess && parsedReward <= 0) {
       const inferredReward = inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance);
       if (inferredReward > 0) {
         logReward = inferredReward.toString();
+        parsedReward = inferredReward;
       }
+    }
+    if (directCheckinSuccess) {
+      rewardDetails = JSON.stringify({ outcome: 'claimed', rawAmount: parsedReward > 0 ? parsedReward : null, unit: 'credit', normalizedAmount: parsedReward, aggregatable: parsedReward > 0 });
     }
   }
 
@@ -324,6 +359,7 @@ export async function checkinAccount(accountId: number, options?: {
     status: normalizedStatus,
     message: logMessage,
     reward: logReward,
+    rewardDetails,
     createdAt,
   }).run();
 
@@ -374,7 +410,7 @@ export async function checkinAccount(accountId: number, options?: {
 }
 
 export async function checkinAll(
-  options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval' },
+  options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval'; source?: 'scheduled' | 'manual' },
 ): Promise<CheckinTaskResultItem[]> {
   const rows = await db
     .select()
@@ -402,12 +438,13 @@ export async function checkinAll(
       const r = await checkinAccount(row.accounts.id, {
         skipEvent: true,
         scheduleMode: options?.scheduleMode,
+        source: options?.source ?? 'scheduled',
       });
       results.push({
         accountId: row.accounts.id,
         username: row.accounts.username,
         site: row.sites.name,
-        result: r,
+        result: r as CheckinTaskResultItem['result'],
       });
     }
   });

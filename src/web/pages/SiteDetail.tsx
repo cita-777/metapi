@@ -5,6 +5,7 @@ import { useToast } from '../components/Toast.js';
 import { platformBadgeClass } from './sites/sitePresentation.js';
 import { StatusPill } from '../components/StatusText.js';
 import { tr } from '../i18n.js';
+import SiteCheckinSettings from './sites/SiteCheckinSettings.js';
 
 const Accounts = lazy(() => import('./Accounts.js'));
 
@@ -14,6 +15,9 @@ type SiteDetail = {
   url: string;
   platform?: string;
   status?: string;
+  // Configuration is persisted JSON and parsed by the server before any
+  // check-in request. Never evaluate user-provided code.
+  checkinConfig?: unknown | null;
 };
 
 export default function SiteDetail() {
@@ -26,11 +30,24 @@ export default function SiteDetail() {
 
   const [site, setSite] = useState<SiteDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<'connections' | 'checkin'>('connections');
 
   useEffect(() => {
     if (!id) return;
     loadSite();
   }, [id]);
+
+  const saveCheckinConfig = async (checkinConfig: unknown | null) => {
+    if (!site) return;
+    try {
+      const updated = await api.updateSite(site.id, { checkinConfig });
+      setSite(updated);
+      toast.success(tr('签到设置已保存'));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : tr('保存签到设置失败'));
+      throw error;
+    }
+  };
 
   const loadSite = async () => {
     if (!id) return;
@@ -88,11 +105,17 @@ export default function SiteDetail() {
             {site.status === 'disabled' ? tr('禁用') : tr('启用')}
           </StatusPill>
         </div>
+        <div className="pill-tabs" role="tablist" aria-label={tr('站点详情')} style={{ marginTop: 18, width: '100%' }}>
+          <button type="button" role="tab" aria-selected={activeTab === 'connections'} className={`pill-tab ${activeTab === 'connections' ? 'active' : ''}`} onClick={() => setActiveTab('connections')}>{tr('连接管理')}</button>
+          <button type="button" role="tab" aria-selected={activeTab === 'checkin'} className={`pill-tab ${activeTab === 'checkin' ? 'active' : ''}`} onClick={() => setActiveTab('checkin')}>{tr('签到设置')}</button>
+        </div>
       </div>
 
-      <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px' }}>{tr('加载中...')}</div>}>
-        <Accounts siteId={site.id} />
-      </Suspense>
+      {activeTab === 'connections' ? (
+        <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px' }}>{tr('加载中...')}</div>}>
+          <Accounts siteId={site.id} />
+        </Suspense>
+      ) : <SiteCheckinSettings site={site} onSave={saveCheckinConfig} />}
     </div>
   );
 }

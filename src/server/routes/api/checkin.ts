@@ -4,6 +4,7 @@ import { db, schema } from '../../db/index.js';
 import { upsertSetting } from '../../db/upsertSetting.js';
 import { eq, desc } from 'drizzle-orm';
 import { buildCheckinSummaryMessage, checkinAccount, checkinAll } from '../../services/checkinService.js';
+import { readAccountCheckinStatus } from '../../services/customAccountCheckinService.js';
 import { updateCheckinSchedule } from '../../services/checkinScheduler.js';
 import { startBackgroundTask, summarizeCheckinResults } from '../../services/backgroundTaskService.js';
 import { classifyFailureReason } from '../../services/failureReasonService.js';
@@ -12,6 +13,17 @@ import { normalizePageOffset, normalizePageSize } from './paginationNormalizers.
 const singleAccountCheckinInFlight = new Map<number, Promise<unknown>>();
 
 export async function checkinRoutes(app: FastifyInstance) {
+  // Only an explicitly selected account's read-only state is fetched here.
+  app.post<{ Params: { id: string }; Body: { accountId?: unknown } }>('/api/sites/:id/checkin/status', async (request, reply) => {
+    const siteId = Number(request.params.id);
+    const accountId = request.body?.accountId;
+    if (!Number.isSafeInteger(siteId) || siteId <= 0 || typeof accountId !== 'number' || !Number.isSafeInteger(accountId) || accountId <= 0) {
+      return reply.code(400).send({ error: 'Invalid site or account id' });
+    }
+    const result = await readAccountCheckinStatus(siteId, accountId);
+    if (!result) return reply.code(404).send({ error: 'Account does not belong to this site' });
+    return result;
+  });
   // Trigger check-in for all accounts
   app.post('/api/checkin/trigger', async (_, reply) => {
     const { task, reused } = startBackgroundTask(
@@ -36,7 +48,7 @@ export async function checkinRoutes(app: FastifyInstance) {
         failureMessage: (currentTask) => `全部账号签到任务失败：${currentTask.error || 'unknown error'}`,
       },
       async () => {
-        const results = await checkinAll({ scheduleMode: config.checkinScheduleMode });
+        const results = await checkinAll({ scheduleMode: config.checkinScheduleMode, source: 'manual' });
         return {
           summary: summarizeCheckinResults(results),
           total: results.length,
@@ -77,7 +89,7 @@ export async function checkinRoutes(app: FastifyInstance) {
         message: '该账号签到任务执行中，请稍后查看签到日志',
       });
     }
-    const pending = checkinAccount(id, { scheduleMode: config.checkinScheduleMode })
+    const pending = checkinAccount(id, { scheduleMode: config.checkinScheduleMode, source: 'manual' })
       .finally(() => {
         singleAccountCheckinInFlight.delete(id);
       });

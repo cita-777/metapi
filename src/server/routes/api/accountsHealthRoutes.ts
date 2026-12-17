@@ -59,7 +59,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
 
   if (
     (row.accounts.status || 'active') === 'disabled' ||

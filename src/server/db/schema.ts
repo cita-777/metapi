@@ -58,6 +58,7 @@ export const sites = sqliteTable('sites', {
   name: text('name').notNull(),
   url: text('url').notNull(),
   externalCheckinUrl: text('external_checkin_url'),
+  checkinConfig: text('checkin_config'), // Versioned declarative HTTP check-in configuration
   platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'sub2api' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
   proxyUrl: text('proxy_url'),
   customHeaders: text('custom_headers'),
@@ -192,6 +193,7 @@ export const checkinLogs = sqliteTable('checkin_logs', {
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
   message: text('message'),
   reward: text('reward'),
+  rewardDetails: text('reward_details'), // JSON: custom outcome, original amount/unit and normalized reward
   createdAt: text('created_at').default(sql`(datetime('now'))`),
 }, (table) => ({
   accountCreatedIdx: index('checkin_logs_account_created_at_idx').on(table.accountId, table.createdAt),

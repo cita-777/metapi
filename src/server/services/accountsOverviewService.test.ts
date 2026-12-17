@@ -130,7 +130,8 @@ describe('accountsOverviewService', () => {
       accountId: 1,
       status: 'success',
       reward: '1.00',
-      message: '签到成功 +1.00',
+      message: '签到成功 连签3天',
+      rewardDetails: JSON.stringify({ outcome: 'claimed', rawAmount: 3, unit: 'CNY', normalizedAmount: 1.5, aggregatable: true }),
       createdAt: storedNow,
     }).run();
 
@@ -143,6 +144,7 @@ describe('accountsOverviewService', () => {
     const a1 = byUsername.get('user-a');
     expect(a1).toBeDefined();
     expect(a1?.todaySpend).toBe(1.5);
+    expect(a1?.todayReward).toBe(1.5);
     expect(a1?.capabilities.canCheckin).toBe(true);
     expect(a1?.capabilities.canRefreshBalance).toBe(true);
     expect(a1?.capabilities.proxyOnly).toBe(false);

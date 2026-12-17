@@ -4,11 +4,13 @@ import {
   getCredentialModeFromExtraConfig,
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
+import { presentSiteCheckinConfig } from './siteCheckinConfigService.js';
+import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 import {
   buildRuntimeHealthForAccount,
   type RuntimeHealthInfo,
 } from './accountHealthService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { resolveCheckinRewardAmount } from './checkinRewardParser.js';
 import { getLocalDayRangeUtc } from './localTimeService.js';
 import { maskToken } from './accountTokenService.js';
 import {
@@ -24,6 +26,7 @@ import {
 
 export type AccountCapabilities = {
   canCheckin: boolean;
+  customCheckin: boolean;
   canRefreshBalance: boolean;
   proxyOnly: boolean;
 };
@@ -73,6 +76,7 @@ function buildCapabilitiesFromCredentialMode(
         : hasSessionToken;
   return {
     canCheckin: sessionCapable,
+    customCheckin: false,
     canRefreshBalance: sessionCapable,
     proxyOnly: !sessionCapable,
   };
@@ -80,12 +84,16 @@ function buildCapabilitiesFromCredentialMode(
 
 function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
+  site: typeof schema.sites.$inferSelect,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
-  return buildCapabilitiesFromCredentialMode(
-    credentialMode,
-    hasSessionTokenValue(account.accessToken),
-  );
+  const base = buildCapabilitiesFromCredentialMode(credentialMode, hasSessionTokenValue(account.accessToken));
+  const parsed = (() => {
+    try { return parseSiteCheckinConfig(site.checkinConfig); }
+    catch { return null; }
+  })();
+  const customCheckin = parsed?.mode === 'custom';
+  return { ...base, customCheckin, canCheckin: customCheckin ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey' : base.canCheckin };
 }
 
 async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
@@ -128,6 +136,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
       .select({
         accountId: schema.checkinLogs.accountId,
         reward: schema.checkinLogs.reward,
+        rewardDetails: schema.checkinLogs.rewardDetails,
         message: schema.checkinLogs.message,
       })
       .from(schema.checkinLogs)
@@ -156,12 +165,13 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   const rewardByAccount: Record<number, number> = {};
   const successCountByAccount: Record<number, number> = {};
   const parsedRewardCountByAccount: Record<number, number> = {};
+  const hasExplicitCustomRewardByAccount: Record<number, boolean> = {};
   for (const log of todayCheckins) {
     successCountByAccount[log.accountId] =
       (successCountByAccount[log.accountId] || 0) + 1;
-    const rewardNum =
-      parseCheckinRewardAmount(log.reward) ||
-      parseCheckinRewardAmount(log.message);
+    const parsedReward = resolveCheckinRewardAmount({ reward: log.reward, message: log.message, rewardDetails: log.rewardDetails });
+    const rewardNum = parsedReward.amount;
+    if (log.rewardDetails) hasExplicitCustomRewardByAccount[log.accountId] = true;
     if (rewardNum <= 0) continue;
     rewardByAccount[log.accountId] =
       (rewardByAccount[log.accountId] || 0) + rewardNum;
@@ -172,12 +182,12 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   return {
     accounts: rows.map((row: any) => {
       const credentialMode = resolveStoredCredentialMode(row.accounts);
-      const capabilities = buildCapabilitiesForAccount(row.accounts);
+      const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
       return {
         ...row.accounts,
         accessToken: maskToken(row.accounts.accessToken, row.sites.platform),
         apiToken: maskToken(row.accounts.apiToken, row.sites.platform),
-        site: row.sites,
+        site: { ...row.sites, ...presentSiteCheckinConfig(row.sites.checkinConfig) },
         credentialMode,
         capabilities,
         todaySpend:
@@ -191,6 +201,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
               parsedRewardCount:
                 parsedRewardCountByAccount[row.accounts.id] || 0,
               rewardSum: rewardByAccount[row.accounts.id] || 0,
+              suppressIncomeFallback: hasExplicitCustomRewardByAccount[row.accounts.id] || false,
               extraConfig: row.accounts.extraConfig,
             }) * 1_000_000,
           ) / 1_000_000,

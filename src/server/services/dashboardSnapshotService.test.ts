@@ -72,7 +72,8 @@ describe('dashboardSnapshotService', () => {
     // Check-in: 1 success on site-a (account 1), 1 failed on site-a (account 2).
     await db.insert(schema.checkinLogs).values([
       { id: 1, accountId: 1, status: 'success', reward: '0.50', message: '签到成功 +0.50', createdAt: now },
-      { id: 2, accountId: 2, status: 'failed', reward: '', message: '签到失败', createdAt: now },
+      { id: 2, accountId: 1, status: 'success', reward: '0', message: '签到成功 连签3天', rewardDetails: JSON.stringify({ outcome: 'claimed', rawAmount: 0, unit: 'credit', normalizedAmount: 0, aggregatable: false }), createdAt: now },
+      { id: 3, accountId: 2, status: 'failed', reward: '', message: '签到失败', createdAt: now },
     ]).run();
 
     const envelope = await service.getDashboardSummarySnapshot({ forceRefresh: true });
@@ -85,6 +86,7 @@ describe('dashboardSnapshotService', () => {
     expect(payload.totalAccounts).toBe(4); // all accounts, including disabled site's
 
     expect(payload.todaySpend).toBe(1.5); // from site_day_usage
+    expect(payload.todayReward).toBe(0.5); // legacy monetary reward remains countable; explicit display-only custom reward does not add/fallback
 
     // proxy24h excludes the disabled site.
     expect(payload.proxy24h.total).toBe(3);

@@ -745,6 +745,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       name: asString(input.name) || normalizedUrl,
       url: normalizedUrl,
       externalCheckinUrl: null,
+      checkinConfig: null,
       platform: input.platform,
       proxyUrl: null,
       customHeaders: null,
@@ -989,6 +990,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
         name: siteName,
         url: siteUrl,
         externalCheckinUrl: null,
+        checkinConfig: null,
         platform,
         proxyUrl: null,
           customHeaders: null,
@@ -1609,6 +1611,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         name: row.name,
         url: row.url,
         externalCheckinUrl: row.externalCheckinUrl ?? null,
+        checkinConfig: row.checkinConfig ?? null,
         platform: row.platform,
         proxyUrl: row.proxyUrl ?? null,
         customHeaders: row.customHeaders ?? null,
@@ -1926,6 +1929,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         status: row.status,
         message: row.message ?? null,
         reward: row.reward ?? null,
+        rewardDetails: row.rewardDetails ?? null,
         createdAt: row.createdAt,
       }).run();
     }

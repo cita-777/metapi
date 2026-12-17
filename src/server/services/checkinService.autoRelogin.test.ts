@@ -206,6 +206,7 @@ describe('checkinService auto relogin', () => {
     expect(result.success).toBe(true);
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('success');
+    expect(JSON.parse(String(firstInsertPayload?.rewardDetails))).toMatchObject({ outcome: 'claimed', normalizedAmount: 0, aggregatable: false });
   });
 
   it('infers reward from balance delta when checkin reward text is empty', async () => {
@@ -236,6 +237,7 @@ describe('checkinService auto relogin', () => {
 
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(Number(firstInsertPayload?.reward)).toBeCloseTo(2.5, 6);
+    expect(JSON.parse(String(firstInsertPayload?.rewardDetails))).toMatchObject({ normalizedAmount: 2.5, aggregatable: true });
   });
 
   it('does not send a per-account failure alert — the run summary owns messaging', async () => {

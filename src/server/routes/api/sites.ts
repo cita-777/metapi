@@ -6,12 +6,14 @@ import { detectSite } from '../../services/siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import { formatUtcSqlDateTime, getLocalDayRangeUtc } from '../../services/localTimeService.js';
 import { getTodayIncomeValue } from '../../services/todayIncomeRewardService.js';
+import { resolveCheckinRewardAmount } from '../../services/checkinRewardParser.js';
 import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
 import { invalidateModelPricingCache } from '../../services/modelPricingService.js';
 import { scheduleRouteDecisionRefresh } from '../../services/routeDecisionRefreshScheduler.js';
 import { parseSiteParamOverrideInput } from '../../services/siteParamOverride.js';
 import { parseSiteCustomHeadersInput } from '../../services/siteCustomHeaders.js';
 import { getCredentialModeFromExtraConfig, getSub2ApiSubscriptionFromExtraConfig } from '../../services/accountExtraConfig.js';
+import { normalizeSiteCheckinConfig, presentSiteCheckinConfig } from '../../services/siteCheckinConfigService.js';
 import {
   aggregateSiteRuntimeHealth,
   extractRuntimeHealth,
@@ -298,6 +300,7 @@ async function attachSiteApiEndpoints<T extends { id: number }>(siteRows: T[]) {
   const bySiteId = await loadSiteApiEndpointsBySiteIds(siteRows.map((row) => row.id));
   return siteRows.map((row) => ({
     ...row,
+    ...presentSiteCheckinConfig((row as T & { checkinConfig?: unknown }).checkinConfig),
     apiEndpoints: bySiteId.get(row.id) || [],
   }));
 }
@@ -572,6 +575,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       db.select({
         accountId: schema.checkinLogs.accountId,
         reward: schema.checkinLogs.reward,
+        rewardDetails: schema.checkinLogs.rewardDetails,
         message: schema.checkinLogs.message,
       }).from(schema.checkinLogs)
         .where(and(gte(schema.checkinLogs.createdAt, startUtc), lt(schema.checkinLogs.createdAt, endUtc), eq(schema.checkinLogs.status, 'success')))
@@ -587,9 +591,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     const rewardByAccount: Record<number, number> = {};
     for (const log of todayCheckinRows) {
       if (log.accountId == null) continue;
-      const rewardNum = parseFloat(log.reward || '') || 0;
-      if (rewardNum > 0) {
-        rewardByAccount[log.accountId] = (rewardByAccount[log.accountId] || 0) + rewardNum;
+      const reward = resolveCheckinRewardAmount({ reward: log.reward, message: log.message, rewardDetails: log.rewardDetails });
+      if (reward.amount > 0) {
+        rewardByAccount[log.accountId] = (rewardByAccount[log.accountId] || 0) + reward.amount;
       }
     }
 
@@ -857,6 +861,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     const maxSortOrder = existingSites.reduce((max, site) => Math.max(max, site.sortOrder || 0), -1);
     const analyzedPrimarySiteUrl = analyzePrimarySiteUrl(url);
     const canonicalUrl = analyzedPrimarySiteUrl.persistedUrl;
+    let checkinConfig: string | null;
+    try { checkinConfig = normalizeSiteCheckinConfig(createBody.checkinConfig, canonicalUrl); }
+    catch { return reply.code(400).send({ error: 'Invalid checkinConfig. Check paths, response rules and timezone.' }); }
     const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
     const canonicalPlatform = normalizeSitePlatform(platform);
     let detectedPlatform = canonicalPlatform;
@@ -886,6 +893,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           paramOverride: normalizedParamOverride.paramOverride,
           protocolProfile: typeof (createBody as any).protocolProfile === 'string' ? (createBody as any).protocolProfile : null,
           externalCheckinUrl: normalizedExternalCheckinUrl.url,
+          checkinConfig,
           status: normalizedStatus ?? 'active',
           isPinned: normalizedPinned ?? false,
           sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
@@ -1019,6 +1027,10 @@ export async function sitesRoutes(app: FastifyInstance) {
       }
     }
 
+    if (body.checkinConfig !== undefined || (body.url !== undefined && existingSite.checkinConfig)) {
+      try { updates.checkinConfig = normalizeSiteCheckinConfig(body.checkinConfig === undefined ? existingSite.checkinConfig : body.checkinConfig, nextUrl); }
+      catch { return reply.code(400).send({ error: 'Invalid checkinConfig. Check paths, response rules and timezone.' }); }
+    }
     if (body.name !== undefined) updates.name = body.name;
     if (body.url !== undefined) updates.url = nextUrl;
     if (body.platform !== undefined) updates.platform = nextPlatform;
