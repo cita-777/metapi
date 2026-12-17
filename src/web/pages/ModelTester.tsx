@@ -2,7 +2,8 @@ import { parseSseBlock } from '../domain/sse.js';
 import { parseNumberInput } from '../numberFormat.js';
 import { PiStatus } from '../components/PiMascot.js';
 import { useRequestPi, REQUEST_PI_WORKING, REQUEST_PI_SUCCESS, REQUEST_PI_STOPPED, REQUEST_PI_INCOMPLETE } from './model-tester/useRequestPi.js';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSessionPersistence } from './model-tester/useSessionPersistence.js';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import {
   DEBUG_TABS,
@@ -28,7 +29,6 @@ import {
   parseModelTesterSession,
   processThinkTags,
   resolveConversationReplayFiles,
-  serializeModelTesterSession,
   syncCustomRequestBodyToMessages,
   syncMessagesToCustomRequestBody,
   type ChatMessage,
@@ -675,6 +675,7 @@ export default function ModelTester() {
   const restoredSessionRef = useRef<ReturnType<typeof parseModelTesterSession>>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamStopRequestedRef = useRef(false);
+  const { schedule: scheduleSession, clear: clearSession } = useSessionPersistence();
   useEffect(() => () => streamAbortRef.current?.abort(), []);
   const conversationFileCapability = useMemo(
     () => resolveConversationFileCapability(inputs.protocol),
@@ -866,9 +867,9 @@ export default function ModelTester() {
     };
   }, [customRequestMode, forcedChannelHydrationReady, inputs.mode, inputs.model]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!inputs.model) return;
-    localStorage.setItem(MODEL_TESTER_STORAGE_KEY, serializeModelTesterSession({
+    scheduleSession({
       input,
       inputs,
       parameterEnabled,
@@ -892,10 +893,10 @@ export default function ModelTester() {
       customRequestBody,
       showDebugPanel,
       activeDebugTab,
-    }));
+    });
   }, [
+    scheduleSession,
     activeDebugTab,
-    customRequestBody,
     customRequestMode,
     forcedChannelId,
     input,
@@ -2140,9 +2141,9 @@ export default function ModelTester() {
     setImageSourceFile(null);
     setImageMaskFile(null);
     setConversationFiles([]);
-    localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
+    clearSession();
     pushDebug('info', '对话已清除。');
-  }, [abortActiveStream, pendingJobId, pushDebug, resetPi]);
+  }, [abortActiveStream, clearSession, pendingJobId, pushDebug, resetPi]);
 
   const toggleReasoning = useCallback((messageId: string) => {
     setMessages((prev) => prev.map((message) => {
