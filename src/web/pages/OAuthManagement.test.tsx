@@ -98,6 +98,29 @@ describe('OAuthManagement page', () => {
     vi.clearAllMocks();
   });
 
+  it('focuses the requested OAuth account by id even when the names match', async () => {
+    apiMock.getOAuthProviders.mockResolvedValue({ providers: [] });
+    const connection = (accountId: number) => ({
+      accountId, username: 'same', email: `user${accountId}@example.com`, provider: 'codex',
+      modelCount: 0, modelsPreview: [], status: 'healthy',
+    });
+    apiMock.getOAuthConnections
+      .mockResolvedValueOnce({ total: 201, items: Array.from({ length: 200 }, (_, index) => connection(index + 8)) })
+      .mockResolvedValueOnce({ total: 201, items: [connection(7)] });
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(<MemoryRouter initialEntries={['/oauth?focusAccountId=7']}><ToastProvider><OAuthManagement /></ToastProvider></MemoryRouter>);
+      });
+      await flushMicrotasks();
+      expect(apiMock.getOAuthConnections).toHaveBeenLastCalledWith({ limit: 200, offset: 200 });
+      expect(collectText(root.root)).toContain('user7@example.com');
+      expect(collectText(root.root)).not.toContain('user70@example.com');
+    } finally {
+      root?.unmount();
+    }
+  });
+
   it('renders available oauth providers and existing oauth connections', async () => {
     apiMock.getOAuthProviders.mockResolvedValue({
       providers: [

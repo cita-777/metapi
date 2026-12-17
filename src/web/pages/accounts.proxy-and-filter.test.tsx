@@ -58,6 +58,9 @@ describe('Accounts connection proxy and enabled filter', () => {
       const verifyButton = root.root.find((node) => node.type === 'button' && collectText(node).includes('验证') && !collectText(node).includes('添加'));
       await act(async () => { await verifyButton.props.onClick(); });
       await act(async () => { await button(root, '添加连接').props.onClick(); });
+      expect(apiMock.getAccountsSnapshot).toHaveBeenNthCalledWith(1, expect.objectContaining({ includeOauth: false }));
+      expect(apiMock.getAccountsSnapshot).toHaveBeenLastCalledWith({ refresh: true, includeOauth: false });
+      expect(collectText(root.root)).toContain('OAuth 管理');
       expect(apiMock.verifyToken).toHaveBeenCalledWith(expect.objectContaining({ siteId: 10, proxyUrl: 'http://localhost:7890', credentialMode: mode }));
       expect(apiMock.addAccount).toHaveBeenCalledWith(expect.objectContaining({ siteId: 10, proxyUrl: 'http://localhost:7890', credentialMode: mode }));
     } finally { act(() => root.unmount()); }

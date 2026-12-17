@@ -109,6 +109,7 @@ describe('SearchModal results', () => {
       checkinLogs: [],
       proxyLogs: [],
       accounts: [
+        { id: 7, username: 'oauth-user', isOauth: true, status: 'expired' },
         {
           id: 8,
           username: '',
@@ -157,6 +158,9 @@ describe('SearchModal results', () => {
       expect(rendered).toContain('API Key 连接');
 
       const buttons = root.root.findAll((node) => node.type === 'button');
+      const oauthButton = buttons.find((node) => collectText(node).includes('oauth-user'));
+      await act(async () => { oauthButton!.props.onClick(); });
+      expect(collectText(root.root.findByProps({ id: 'location-probe' }))).toBe('/oauth?focusAccountId=7');
       const accountButton = buttons.find((node) => collectText(node).includes('API Key 连接'));
       expect(accountButton).toBeTruthy();
 

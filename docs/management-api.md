@@ -311,10 +311,12 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 `GET /api/accounts`
 
+默认包含 OAuth 连接。传入 `includeOauth=false` 可只获取普通账号和 API Key 连接，站点列表不受影响。该参数也适用于 `view=management`，可与 `refresh=1` 同时使用。
+
 返回账号快照对象，而不是裸数组。响应里包含：
 
 - `generatedAt`：快照生成时间
-- `accounts`：当前全部账号，以及关联站点、凭证模式、能力信息、今日花费、运行健康状态等聚合字段
+- `accounts`：本次查询返回的账号，以及关联站点、凭证模式、能力信息、今日花费、运行健康状态等聚合字段
 - `sites`：前端常用的站点列表快照
 
 示例：

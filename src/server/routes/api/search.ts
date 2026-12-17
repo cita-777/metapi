@@ -3,7 +3,7 @@ import { FastifyInstance } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { and, like, desc, eq, or } from 'drizzle-orm';
 import { getProxyLogBaseSelectFields } from '../../services/proxyLogStore.js';
-import { getCredentialModeFromExtraConfig, supportsDirectAccountRoutingConnection } from '../../services/accountExtraConfig.js';
+import { getCredentialModeFromExtraConfig, hasOauthProvider, supportsDirectAccountRoutingConnection } from '../../services/accountExtraConfig.js';
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from '../../services/accountTokenService.js';
 
 function resolveAccountSearchSegment(account: typeof schema.accounts.$inferSelect): 'session' | 'apikey' {
@@ -74,6 +74,7 @@ export async function searchRoutes(app: FastifyInstance) {
         .all()
       : [];
     const accounts = [...new Map([...accountResults, ...apiKeyAccountResults].map((r) => [r.accounts.id, ({
+      isOauth: hasOauthProvider(r.accounts),
       ...r.accounts,
       segment: resolveAccountSearchSegment(r.accounts),
       site: r.sites,

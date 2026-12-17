@@ -218,9 +218,10 @@ export default function Accounts() {
 
   const load = async (forceRefresh = false) => {
     try {
-      const snapshot = await api.getAccountsSnapshot(
-        forceRefresh ? { refresh: true } : undefined,
-      );
+      const snapshot = await api.getAccountsSnapshot({
+        refresh: forceRefresh,
+        includeOauth: false,
+      });
       const nextAccounts = snapshot.accounts;
       const nextSites = snapshot.sites;
       setAccounts(nextAccounts);
@@ -1285,7 +1286,12 @@ export default function Accounts() {
   return (
     <div className="animate-fade-in">
       <div className="page-header">
-        <h2 className="page-title">{tr("连接管理")}</h2>
+        <div>
+          <h2 className="page-title">{tr("连接管理")}</h2>
+          {activeSegment !== "tokens" && (
+            <div className="page-subtitle">{tr("OAuth 连接请前往「OAuth 管理」维护。")}</div>
+          )}
+        </div>
         {activeSegment !== "tokens" && (
           <div className="page-actions accounts-page-actions">
             {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}

@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { readFocusAccountIntent } from './helpers/navigationFocus.js';
 import { useLocation } from 'react-router-dom';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
@@ -754,7 +755,14 @@ export default function OAuthManagement() {
       limit: CONNECTION_PAGE_LIMIT,
       offset: 0,
     });
-    const nextItems = response.items;
+    const byId = new Map(response.items.map((item) => [item.accountId, item]));
+    // 普通连接页不再显示 OAuth，搜索和筛选需要覆盖首屏以外的连接。
+    for (let offset = CONNECTION_PAGE_LIMIT; offset < response.total; offset += CONNECTION_PAGE_LIMIT) {
+      const page = await api.getOAuthConnections({ limit: CONNECTION_PAGE_LIMIT, offset });
+      if (!page.items.length) break;
+      for (const item of page.items) byId.set(item.accountId, item);
+    }
+    const nextItems = Array.from(byId.values());
     setConnections(nextItems);
     setSelectedConnectionIds((current) => current.filter((id) => nextItems.some((item) => item.accountId === id)));
     return nextItems;
@@ -903,6 +911,15 @@ export default function OAuthManagement() {
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
   }, [connections]);
 
+  useEffect(() => {
+    const { accountId } = readFocusAccountIntent(location.search);
+    if (!accountId) return;
+    setProviderFilter('');
+    setStatusFilter('');
+    setSiteFilter('');
+    setSearchQuery(`#${accountId}`);
+  }, [location.search]);
+
   const filteredConnections = useMemo(() => {
     const search = searchQuery.trim().toLowerCase();
     return connections.filter((connection) => {
@@ -910,6 +927,7 @@ export default function OAuthManagement() {
       if (statusFilter && connection.status !== statusFilter) return false;
       if (siteFilter && String(connection.site?.id || '') !== siteFilter) return false;
       if (!search) return true;
+      if (/^#\d+$/.test(search)) return search === `#${connection.accountId}`;
       const haystack = [
         resolveConnectionPrimaryTitle(connection),
         resolveConnectionEmailLabel(connection),
