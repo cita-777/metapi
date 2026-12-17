@@ -816,7 +816,9 @@ export function RouteInspector({
                                           weight: nextWeight,
                                         });
                                       }}
-                                      className="h-8 w-16 px-2 text-center font-mono text-xs tabular-nums md:text-xs"
+                                      // 按位数加宽且不被滑块挤压，长权重也能完整显示；三位以内保持原宽度。
+                                      style={{ width: `max(4rem, calc(${String(ch.weight).length}ch + 2.5rem))` }}
+                                      className="h-8 shrink-0 px-2 text-center font-mono text-xs tabular-nums md:text-xs"
                                     />
                                   </div>
                                 </div>
