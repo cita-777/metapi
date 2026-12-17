@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { expect, it, vi } from 'vitest';
 import { buttonByText, installStylesheet, renderPage } from '../test-utils/renderer.js';
 import Accounts from './Accounts.js';
-import { TokensPanel } from './Tokens.js';
+import { TokensPanel } from './tokens/TokensPanel.js';
 
 const stylesheet = readFileSync('src/web/index.css', 'utf8');
 
