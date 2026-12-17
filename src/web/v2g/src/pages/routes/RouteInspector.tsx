@@ -708,10 +708,10 @@ export function RouteInspector({
                                     )}
                                   />
                                   <div className="min-w-0">
-                                    <p className="truncate text-sm font-medium">
+                                    <p title={conn?.name} className="truncate text-sm font-medium">
                                       {conn ? <span translate="no">{conn.name}</span> : '连接已移除'}
                                     </p>
-                                    <p className="truncate text-xs text-muted-foreground">
+                                    <p title={conn?.site ?? String(ch.connId)} className="truncate text-xs text-muted-foreground">
                                       <span translate="no">{conn?.site ?? ch.connId}</span>
                                       {conn && (
                                         <>
