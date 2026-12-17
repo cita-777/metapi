@@ -108,6 +108,11 @@ make small, consistent changes without re-learning the codebase each time.
 
 子目录有 `AGENTS.md` 时，以路径上更深一层的规则为准。
 
+- [协议转换](src/server/transformers/AGENTS.md)：导入边界、请求与响应契约、纯函数单测。
+- [代理编排](src/server/proxy-core/AGENTS.md)：端点回退、共享记账、响应读取和黑盒 E2E。
+- [数据库契约与迁移](src/server/db/AGENTS.md)：迁移冻结、生成命令和隔离库检查。
+- [V2g 管理端](src/web/v2g/AGENTS.md)：设计依据、组件复用和验收数据。
+
 - [账户与路由维护](.trellis/spec/backend/account-routing-contracts.md)：账户代理、身份验证、令牌同步、路由计数与粘性绑定，以及桌面版本和 Codex 客户端身份的传递。
 - [更新中心本地升级](.trellis/spec/backend/update-center-local-upgrade.md)：Docker/Compose 的 Release Bundle 校验、持久化升级事务、数据库兼容性、健康确认与回滚。
 - [URL 规范化](.trellis/spec/backend/url-normalization.md)：站点与 API 地址共用的线性尾斜杠处理，以及调用方对根路径和非法 URL 的处理。
