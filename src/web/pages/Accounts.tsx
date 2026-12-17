@@ -1808,9 +1808,6 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                               }
                               style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
                             />
-                            <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-                              {tr('保存时会用这个连接读取一次状态接口，自动识别协议；不定时，跟随全局签到任务。')}
-                            </div>
                           </>
                         )}
                       </div>

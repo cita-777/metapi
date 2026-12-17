@@ -26,7 +26,7 @@ describe('custom check-in execution', () => {
     const json = config.response.envelope === 'raw' ? Response.json : envelope;
     fetchMock.mockResolvedValueOnce(json(status)).mockResolvedValueOnce(json(claim));
     const result = await executeCustomCheckin({ site, account, config });
-    expect(result).toMatchObject({ outcome: 'claimed', rawReward: 2, rewardUnit: 'credit', reward: '0', rewardAggregatable: false });
+    expect(result).toMatchObject({ outcome: 'claimed', rawReward: 2, rewardUnit: 'credit', reward: '2', rewardAggregatable: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const headers = new Headers(fetchMock.mock.calls[1][1].headers);
     expect(headers.get('authorization')).toBe('Bearer fixture-session');
