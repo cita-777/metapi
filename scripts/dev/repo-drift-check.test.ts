@@ -67,6 +67,13 @@ describe('repo drift check', () => {
     expect(markdown).toContain('src/web/pages/Accounts.tsx:1');
   });
 
+  it('允许页面导入自身领域子目录下的组件且不计入债务', () => {
+    write('src/web/pages/Accounts.tsx', "import { TokensPanel } from './tokens/TokensPanel.js';");
+    const report = runRepoDriftCheck({ root });
+    expect(report.violations).toEqual([]);
+    expect(report.trackedDebt).toEqual([]);
+  });
+
   it('accepts custom properties assigned by React styles or a DOM style setter', () => {
     write('src/web/v2g/src/Chart.tsx', `const geometry = { '--plot-left': '1px' };
       element.style.setProperty('--marker', 'red');`);
