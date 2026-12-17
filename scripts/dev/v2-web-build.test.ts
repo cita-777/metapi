@@ -62,7 +62,62 @@ describe('按发行版本选择管理前端', () => {
       }
       expect(readFileSync(resolve(config.root!, 'index.html'), 'utf8')).toContain(`src="${entry}"`);
       expect(config.plugins?.flat().some((plugin) => plugin && 'name' in plugin && /snapshot/i.test(plugin.name))).toBe(false);
+      expect(config.define).toEqual({ __METAPI_DEMO__: 'false' });
+      expect(config.plugins?.flat().some((plugin) => plugin && 'name' in plugin && plugin.name === 'metapi-demo-worker')).toBe(false);
+      expect(config.preview).toBeUndefined();
     }
+  });
+
+  it.each(['1.4.0', '2.0.0'])('%s 的演示模式固定构建 2.x 管理端，接口全部交给 MSW', async (version) => {
+    const dir = versionFixture(version);
+    vi.stubEnv('DEV_PROXY_TARGET', 'http://127.0.0.1:4401');
+    vi.stubEnv('FRONTEND_PORT', '5182');
+    for (const command of ['serve', 'build'] as const) {
+      const config = (await loadConfigFromFile({ command, mode: 'demo' }, resolve(dir, 'vite.config.ts')))!.config;
+      expect(config.root).toBe(resolve(dir, 'src/web/v2g'));
+      expect(config.resolve?.alias).toEqual({ '@': resolve(dir, 'src/web/v2g/src') });
+      expect(config.build?.outDir).toBe(resolve(dir, 'dist/web-demo'));
+      expect(config.define).toEqual({ __METAPI_DEMO__: 'true' });
+      expect(config.server?.proxy).toBeUndefined();
+      expect(config.server?.port).toBe(5174);
+      expect(config.preview?.port).toBe(4174);
+      expect(config.plugins?.flat().filter((plugin) => plugin && 'name' in plugin && plugin.name === 'metapi-demo-worker')).toHaveLength(1);
+    }
+  });
+
+  it('正式构建删掉演示分支和 Worker，演示构建才包含它们', async () => {
+    const dir = versionFixture('2.0.0');
+    const source = resolve(dir, 'src/web/v2g/src');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(resolve(source, 'demo-only.js'), "export const marker = 'metapi-demo-only-marker';");
+    const entry = resolve(source, 'gate.js');
+    writeFileSync(entry, [
+      'if (__METAPI_DEMO__) {',
+      "  void import('./demo-only.js').then(({ marker }) => console.log(marker));",
+      '} else {',
+      "  console.log('formal');",
+      '}',
+    ].join('\n'));
+    const outputs = async (mode: string) => {
+      const result = await build({
+        configFile: resolve(dir, 'vite.config.ts'),
+        mode,
+        logLevel: 'silent',
+        build: { write: false, rollupOptions: { input: entry } },
+      });
+      return (Array.isArray(result) ? result : [result]).flatMap((item) => 'output' in item ? item.output : []);
+    };
+    const hasMarker = (items: Awaited<ReturnType<typeof outputs>>) =>
+      items.some((item) => item.type === 'chunk' && item.code.includes('metapi-demo-only-marker'));
+
+    const formal = await outputs('production');
+    expect(formal.map((item) => item.fileName)).not.toContain('mockServiceWorker.js');
+    expect(formal.filter((item) => item.type === 'chunk')).toHaveLength(1);
+    expect(hasMarker(formal)).toBe(false);
+
+    const demo = await outputs('demo');
+    expect(demo.map((item) => item.fileName)).toContain('mockServiceWorker.js');
+    expect(hasMarker(demo)).toBe(true);
   });
 
   it.each(['v2.0.0', '1.0.0-rc.1', '3.0.0'])('无法映射 %s 时停止构建', async (version) => {
@@ -166,6 +221,7 @@ describe('按发行版本选择管理前端', () => {
     expect(existsSync(resolve(root, 'src/web/v2g/node_modules'))).toBe(false);
     const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
     expect(manifest.scripts['build:web']).toContain('vite build');
+    expect(manifest.scripts['build:demo']).toBe('vite build --mode demo');
     expect(manifest.scripts['install:v2g']).toBeUndefined();
   });
 });
