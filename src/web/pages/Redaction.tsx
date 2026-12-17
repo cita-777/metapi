@@ -11,6 +11,7 @@ import { api } from '../api.js';
 import { tr } from '../i18n.js';
 import PaginationControls from '../components/PaginationControls.js';
 import { usePersistedPageSize } from '../components/usePersistedPageSize.js';
+import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 
 type RecordValue = {
   p: string;
@@ -254,7 +255,7 @@ export default function RedactionPage() {
                 style={{ background: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', width: '100%', padding: 0, color: 'inherit', display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 14px' }}
                 onClick={() => setExpanded(expanded === record.id ? null : record.id)}
               >
-                <span style={{ fontSize: 12, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>{record.createdAt}</span>
+                <span style={{ fontSize: 13, color: 'var(--color-text-secondary)', fontVariantNumeric: 'tabular-nums' }}>{formatDateTimeLocal(record.createdAt)}</span>
                 <span style={{ fontSize: 13, fontWeight: 600 }}>{record.downstreamPath || '—'}</span>
                 <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{record.modelRequested || ''}</span>
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'baseline' }}>

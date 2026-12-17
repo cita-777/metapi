@@ -7,6 +7,7 @@ const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
   '隐私脱敏': 'Privacy masking',
+  '脱敏日志': 'Redaction logs',
   '启用隐私脱敏（总开关）': 'Enable privacy masking (master switch)',
   '脱敏观测': 'Privacy masking observability',
   '每个请求在离开网关前被换掉的值。只记录类型、长度和开头字符，原值不落盘。': 'The values swapped before a request left the gateway. Only the kind, length and first characters are recorded — never the value.',
