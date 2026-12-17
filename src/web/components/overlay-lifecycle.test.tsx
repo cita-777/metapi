@@ -58,7 +58,7 @@ describe('overlay lifecycle', () => {
     expect(document.activeElement?.tagName).toBe('INPUT');
   });
 
-  it('keeps scrolling locked until the last overlay closes, even out of order', () => {
+  it('preserves the lock and original focus target when overlays close out of order', () => {
     document.body.style.overflow = 'scroll';
     const render = (modal: boolean, drawer: boolean) => act(() => {
       root.render(<>
@@ -69,8 +69,10 @@ describe('overlay lifecycle', () => {
     render(true, false);
     render(true, true);
     render(false, true);
+    expect(document.querySelector('.mobile-drawer-panel')?.contains(document.activeElement)).toBe(true);
     expect(document.body.style.overflow).toBe('hidden');
     render(false, false);
     expect(document.body.style.overflow).toBe('scroll');
+    expect(document.activeElement).toBe(trigger);
   });
 });

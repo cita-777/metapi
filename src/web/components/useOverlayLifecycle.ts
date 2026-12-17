@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
-const locks = new WeakMap<HTMLElement, { count: number; overflow: string }>();
+type FocusOrigin = { previous: Element | null };
+const locks = new WeakMap<HTMLElement, { origins: Set<FocusOrigin>; overflow: string }>();
 
 export function useOverlayLifecycle(active: boolean) {
   const ref = useRef<HTMLDivElement>(null);
@@ -9,13 +10,13 @@ export function useOverlayLifecycle(active: boolean) {
     if (!active || typeof document === 'undefined' || !document.body) return;
     const panel = ref.current;
     const body = document.body;
-    const lock = locks.get(body) ?? { count: 0, overflow: body.style.overflow };
+    const lock = locks.get(body) ?? { origins: new Set<FocusOrigin>(), overflow: body.style.overflow };
     locks.set(body, lock);
-    lock.count++;
+    const origin: FocusOrigin = { previous: document.activeElement };
+    lock.origins.add(origin);
     body.style.overflow = 'hidden';
 
-    const previous = document.activeElement;
-    if (panel && !panel.contains(previous)) {
+    if (panel && !panel.contains(origin.previous)) {
       const controls = panel.querySelectorAll<HTMLElement>(
         'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]',
       );
@@ -28,11 +29,17 @@ export function useOverlayLifecycle(active: boolean) {
     }
 
     return () => {
-      if (--lock.count === 0) {
+      lock.origins.delete(origin);
+      // If a lower overlay closes first, its opener becomes the upper overlay's return target.
+      for (const remaining of lock.origins) {
+        if (panel?.contains(remaining.previous)) remaining.previous = origin.previous;
+      }
+      if (lock.origins.size === 0) {
         body.style.overflow = lock.overflow;
         locks.delete(body);
       }
       const focused = body.ownerDocument?.activeElement;
+      const previous = origin.previous;
       if (panel && (focused === body || panel.contains(focused)) && previous instanceof HTMLElement
         && previous.isConnected && !panel.contains(previous) && !previous.closest('[inert]')) {
         previous.focus({ preventScroll: true });
