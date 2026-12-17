@@ -41,11 +41,13 @@ rollbackPendingUpdateCenter(error?, runtimeDir?): Promise<UpdateCenterRuntimeSta
 `restartRequired: true`；服务不得在当前进程仍运行时把候选版本标记为最终健康。
 
 安装与回滚共用 `.update.lock`。`installUpdateCenterRelease` 直接调用
-`acquireUpdateCenterLock`，在 `finally` 中释放锁。`rollbackUpdateCenter` 和
-`rollbackPendingUpdateCenter` 通过 `withUpdateCenterLock` 获取并释放同一把锁。
-Runner 通过健康检查后，尝试获取更新锁清理旧版本。随后写入健康状态和清除
-pending 的操作不依赖更新锁。Runner 与服务端分别用 `state` 和 `pending` 文件锁
-保护对 `state.json` 和 `pending.json` 的修改。
+`acquireUpdateCenterLock`，在 `finally` 中释放锁；`rollbackUpdateCenter`
+通过 `withUpdateCenterLock` 执行回滚事务。`rollbackPendingUpdateCenter` 先读取
+pending：没有待处理事务时直接记为失败；有事务时取得更新锁，在锁内重读后再决定是否回滚。
+
+Runner 通过健康检查后尝试获取更新锁清理旧版本；即使拿不到锁，仍会继续处理启动结果。
+记录状态和清除已完成的 pending 不要求持有更新锁。无论 Runner 还是服务端，更新
+`state.json` 都用 `state` 文件锁，写入或删除 `pending.json` 都用 `pending` 文件锁。
 
 ### HTTP API
 
