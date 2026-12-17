@@ -160,6 +160,11 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
         if (!hasToken(request, url)) return json(401, { error: { message: 'missing token' } });
         return json(200, { object: 'list', data: models.map((id) => ({ id, object: 'model' })) });
       }
+      // Gemini 原生模型列表：gemini 平台先查这里，key 放在查询参数里。
+      if (path === '/v1beta/models') {
+        if (!hasToken(request, url)) return json(401, { error: { message: 'missing token' } });
+        return json(200, { models: models.map((id) => ({ name: `models/${id}` })) });
+      }
       if (path === '/api/pricing') {
         return json(200, { data: models.map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })) });
       }

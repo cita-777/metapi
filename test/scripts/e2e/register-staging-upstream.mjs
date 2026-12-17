@@ -25,11 +25,11 @@ export function siteBody(upstream, name, platform = 'openai') {
   };
 }
 
-export function accountBody(siteId) {
+export function accountBody(siteId, apiKey) {
   return {
     siteId,
     username: 'staging-mock',
-    accessToken: 'staging-mock-key',
+    accessToken: apiKey,
     credentialMode: 'apikey',
     checkinEnabled: false,
   };
@@ -54,9 +54,39 @@ async function send(fetchImpl, base, token, method, path, body) {
     payload = null;
   }
   if (response.status >= 400) {
-    throw new Error(`${method} ${path} returned ${response.status}`);
+    // 异常不携带响应正文，避免回显账户信息。
+    throw Object.assign(new Error(`${method} ${path} returned ${response.status}`), {
+      status: response.status,
+    });
   }
   return payload;
+}
+
+/**
+ * 在运行中的本地 metapi 上登记一个站点和 API key 账户。只校验 base 是回环地址；
+ * 上游地址由调用方决定：staging 只允许回环 Fake 上游，e2e:live 使用维护者显式配置的真实上游。
+ */
+export async function registerSiteAccount({ base, token, site, apiKey, model, fetchImpl = fetch }) {
+  assertLoopbackBase(base);
+  if (!token) throw new Error('AUTH_TOKEN is required');
+  if (!apiKey) throw new Error('API key is required');
+  const created = await send(fetchImpl, base, token, 'POST', '/api/sites', site);
+  const siteId = Number(created?.id);
+  if (!Number.isInteger(siteId) || siteId <= 0) {
+    throw new Error('POST /api/sites did not return an id');
+  }
+  const body = accountBody(siteId, apiKey);
+  // live 只为显式模型建路由，避免刷新整个上游的模型列表。
+  if (model) body.skipModelFetch = true;
+  const account = await send(fetchImpl, base, token, 'POST', '/api/accounts', body);
+  const accountId = Number(account?.id);
+  if (!Number.isInteger(accountId) || accountId <= 0) {
+    throw new Error('POST /api/accounts did not return an id');
+  }
+  if (model) {
+    await send(fetchImpl, base, token, 'POST', `/api/accounts/${accountId}/models/manual`, { models: [model] });
+  }
+  return { siteId, accountId };
 }
 
 export async function registerStagingUpstream({
@@ -70,17 +100,9 @@ export async function registerStagingUpstream({
   assertLoopbackBase(base);
   assertLoopbackUpstream(upstream);
   const body = siteBody(upstream, name, platform);
-  if (!token) throw new Error('AUTH_TOKEN is required');
-  const site = await send(fetchImpl, base, token, 'POST', '/api/sites', body);
-  const siteId = Number(site?.id);
-  if (!Number.isInteger(siteId) || siteId <= 0) {
-    throw new Error('POST /api/sites did not return an id');
-  }
-  const account = await send(fetchImpl, base, token, 'POST', '/api/accounts', accountBody(siteId));
-  const accountId = Number(account?.id);
-  if (!Number.isInteger(accountId) || accountId <= 0) {
-    throw new Error('POST /api/accounts did not return an id');
-  }
+  const { siteId, accountId } = await registerSiteAccount({
+    base, token, site: body, apiKey: 'staging-mock-key', fetchImpl,
+  });
   await send(fetchImpl, base, token, 'POST', '/api/routes/rebuild', { refreshModels: true, wait: true });
   return { siteId, accountId, name, platform: body.platform, upstream: body.url };
 }
