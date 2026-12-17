@@ -107,6 +107,171 @@
           }
         }
       ]
+    },
+    {
+      "id": "proxy-responses",
+      "title": "POST /v1/responses returns text and usage",
+      "tags": ["proxy", "billing"],
+      "method": "POST",
+      "path": "/v1/responses",
+      "auth": "proxy",
+      "body": { "model": "mock-chat", "input": "ping" },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": "ok mock-chat",
+        "chatUsage": { "input_tokens": 3, "output_tokens": 1, "total_tokens": 4 }
+      }
+    },
+    {
+      "id": "proxy-responses-stream-billing-log",
+      "title": "Streaming Responses ends with response.completed and records stream usage",
+      "tags": ["proxy", "stream", "billing"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1/responses",
+          "auth": "proxy",
+          "body": { "model": "mock-chat", "input": "ping", "stream": true },
+          "expect": { "status": 200, "bodyIncludes": "\"type\":\"response.completed\"" }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "mock-chat",
+              "status": "success",
+              "httpStatus": 200,
+              "isStream": true,
+              "promptTokens": 3,
+              "completionTokens": 1,
+              "totalTokens": 4,
+              "usageSource": "upstream"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "proxy-messages",
+      "title": "POST /v1/messages returns text and usage",
+      "tags": ["proxy", "billing"],
+      "method": "POST",
+      "path": "/v1/messages",
+      "auth": "proxy",
+      "body": {
+        "model": "mock-chat",
+        "max_tokens": 16,
+        "messages": [{ "role": "user", "content": "ping" }]
+      },
+      "expect": {
+        "status": 200,
+        "bodyIncludes": "ok mock-chat",
+        "chatUsage": { "input_tokens": 3, "output_tokens": 1 }
+      }
+    },
+    {
+      "id": "proxy-messages-stream-billing-log",
+      "title": "Streaming Messages ends with message_stop and records stream usage",
+      "tags": ["proxy", "stream", "billing"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "auth": "proxy",
+          "body": {
+            "model": "mock-chat",
+            "max_tokens": 16,
+            "stream": true,
+            "messages": [{ "role": "user", "content": "ping" }]
+          },
+          "expect": { "status": 200, "bodyIncludes": "\"type\":\"message_stop\"" }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "mock-chat",
+              "status": "success",
+              "httpStatus": 200,
+              "isStream": true,
+              "promptTokens": 3,
+              "completionTokens": 1,
+              "totalTokens": 4,
+              "usageSource": "upstream"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "proxy-gemini-billing-log",
+      "title": "Gemini generateContent returns text and records usage",
+      "tags": ["proxy", "billing"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/mock-chat:generateContent",
+          "auth": "proxy",
+          "body": { "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }] },
+          "expect": { "status": 200, "bodyIncludes": "ok mock-chat" }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "mock-chat",
+              "status": "success",
+              "httpStatus": 200,
+              "isStream": false,
+              "promptTokens": 3,
+              "completionTokens": 1,
+              "totalTokens": 4,
+              "usageSource": "upstream"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "proxy-gemini-stream-billing-log",
+      "title": "Gemini streamGenerateContent ends with STOP and records stream usage",
+      "tags": ["proxy", "stream", "billing"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/mock-chat:streamGenerateContent?alt=sse",
+          "auth": "proxy",
+          "body": { "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }] },
+          "expect": { "status": 200, "bodyIncludes": "\"finishReason\":\"STOP\"" }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "mock-chat",
+              "status": "success",
+              "httpStatus": 200,
+              "isStream": true,
+              "promptTokens": 3,
+              "completionTokens": 1,
+              "totalTokens": 4,
+              "usageSource": "upstream"
+            }
+          }
+        }
+      ]
     }
   ]
 }
