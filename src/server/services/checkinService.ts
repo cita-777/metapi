@@ -251,6 +251,18 @@ async function performCheckinAccount(accountId: number, options?: {
   let parsed: ReturnType<typeof parseSiteCheckinConfig>;
   try { parsed = parseSiteCheckinConfig(site.checkinConfig); }
   catch { return { success: false, status: 'failed' as const, message: '已保存的签到配置无效，请在站点签到设置中修正' }; }
+  // Sub2API ships no native check-in and its adapter always reports
+  // "not supported". Without a saved custom config there is nothing to call, so
+  // skip silently instead of writing a failure row on every scheduled pass.
+  if (!parsed && String(site.platform || '').toLowerCase() === 'sub2api') {
+    return {
+      success: false,
+      status: 'skipped' as const,
+      skipped: true,
+      reason: 'unsupported',
+      message: '该站点未配置签到接口（Sub2API 无原生签到）',
+    };
+  }
   if (parsed?.mode === 'disabled') return persistCustomCheckinOutcome(account, site, { success: false, outcome: 'inactive', message: '站点已停用自动签到' }, options);
   if (parsed?.mode === 'custom') {
     const customOutcome = await runCustomAccountCheckin(account, site, parsed, false);

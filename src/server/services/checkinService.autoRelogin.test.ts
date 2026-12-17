@@ -222,6 +222,31 @@ describe('checkinService auto relogin', () => {
   });
 
 
+  it('skips silently for a Sub2API site without a custom check-in config', async () => {
+    selectAllMock.mockReturnValue([
+      {
+        accounts: { id: 43, username: 'plain-sub2api', accessToken: 'session-token', status: 'active', extraConfig: null },
+        sites: {
+          id: 43,
+          name: 'plain-sub2api-site',
+          url: 'https://plain.example.com',
+          platform: 'sub2api',
+          status: 'active',
+          checkinConfig: null,
+        },
+      },
+    ]);
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const outcome = await checkinAccount(43) as any;
+
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.reason).toBe('unsupported');
+    expect(adapterMock.checkin).not.toHaveBeenCalled();
+    expect(insertValuesMock).not.toHaveBeenCalled();
+    expect(refreshBalanceMock).not.toHaveBeenCalled();
+  });
+
   it('refreshes the balance after a custom check-in so the site balance column matches native sites', async () => {
     selectAllMock.mockReturnValue([
       {
@@ -503,7 +528,7 @@ describe('checkinService auto relogin', () => {
     expect(firstInsertPayload?.status).toBe('skipped');
   });
 
-  it('treats sub2api checkin unsupported message as skipped', async () => {
+  it('skips sub2api check-in without a custom config before calling the native adapter', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -522,18 +547,13 @@ describe('checkinService auto relogin', () => {
       },
     ]);
 
-    adapterMock.checkin.mockResolvedValue({
-      success: false,
-      message: 'Check-in is not supported by Sub2API',
-    });
-
     const { checkinAccount } = await import('./checkinService.js');
-    const result = await checkinAccount(15);
+    const result = await checkinAccount(15) as any;
 
-    expect(result.success).toBe(true);
     expect(result.status).toBe('skipped');
-    const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(firstInsertPayload?.status).toBe('skipped');
+    expect(result.reason).toBe('unsupported');
+    expect(adapterMock.checkin).not.toHaveBeenCalled();
+    expect(insertValuesMock).not.toHaveBeenCalled();
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     expect(notifyMock).not.toHaveBeenCalled();
   });

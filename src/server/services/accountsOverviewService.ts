@@ -93,7 +93,11 @@ function buildCapabilitiesForAccount(
     catch { return null; }
   })();
   const customCheckin = parsed?.mode === 'custom';
-  return { ...base, customCheckin, canCheckin: customCheckin ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey' : base.canCheckin };
+  const platformSupportsCheckin = String(site.platform || '').toLowerCase() !== 'sub2api';
+  const canCheckin = customCheckin
+    ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey'
+    : base.canCheckin && platformSupportsCheckin;
+  return { ...base, customCheckin, canCheckin };
 }
 
 async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {

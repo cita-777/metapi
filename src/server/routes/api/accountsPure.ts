@@ -71,7 +71,7 @@ export function buildCapabilitiesFromCredentialMode(
 
 export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
-  site?: Pick<typeof schema.sites.$inferSelect, 'checkinConfig'>,
+  site?: Pick<typeof schema.sites.$inferSelect, 'checkinConfig' | 'platform'>,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
   const base = buildCapabilitiesFromCredentialMode(
@@ -80,7 +80,13 @@ export function buildCapabilitiesForAccount(
   );
   let customCheckin = false;
   try { customCheckin = parseSiteCheckinConfig(site?.checkinConfig)?.mode === 'custom'; } catch { /* malformed config is not a capability */ }
-  return { ...base, customCheckin, canCheckin: customCheckin ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey' : base.canCheckin };
+  // Sub2API has no native check-in endpoint; without a saved custom config the
+  // account simply cannot check in, so do not offer the toggle.
+  const platformSupportsCheckin = String(site?.platform || '').toLowerCase() !== 'sub2api';
+  const canCheckin = customCheckin
+    ? hasSessionTokenValue(account.accessToken) && credentialMode !== 'apikey'
+    : base.canCheckin && platformSupportsCheckin;
+  return { ...base, customCheckin, canCheckin };
 }
 
 export function normalizeBatchIds(input: unknown): number[] {

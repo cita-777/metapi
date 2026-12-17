@@ -48,6 +48,20 @@ function extractPlatformUserId(account: any): string {
   return Number.isFinite(guessed) && guessed > 0 ? String(guessed) : '';
 }
 
+function readSiteCheckinPaths(account: any): { statusPath: string; claimPath: string } | null {
+  const raw = account?.site?.checkinConfig;
+  if (!raw) return null;
+  let parsed: any = raw;
+  if (typeof raw === 'string') {
+    try { parsed = JSON.parse(raw); } catch { return null; }
+  }
+  if (!parsed || parsed.mode !== 'custom') return null;
+  return {
+    statusPath: parsed.statusRequest?.path || '',
+    claimPath: parsed.claimRequest?.path || '',
+  };
+}
+
 type EditAccountModalProps = {
   open: boolean;
   account: any | null;
@@ -66,6 +80,8 @@ export default function EditAccountModal({
     username: '',
     status: 'active' as 'active' | 'disabled' | 'expired',
     checkinEnabled: true,
+    checkinStatusPath: '',
+    checkinClaimPath: '',
     unitCost: '',
     accessToken: '',
     apiToken: '',
@@ -81,12 +97,20 @@ export default function EditAccountModal({
   if (account && account.id !== lastAccountIdRef.current) {
     lastAccountIdRef.current = account.id;
     const managedAuth = extractManagedSub2ApiAuth(account);
+    const siteCheckin = readSiteCheckinPaths(account);
+    // Sub2API has no native check-in: without a saved site config the switch
+    // stays off instead of offering a check-in that can never run.
+    const isSub2ApiAccount = (account?.site?.platform || '').toLowerCase() === 'sub2api';
     const nextForm = {
       username: account?.username || '',
       status: (account?.status === 'disabled' || account?.status === 'expired'
         ? account.status
         : 'active') as 'active' | 'disabled' | 'expired',
-      checkinEnabled: account?.checkinEnabled !== false,
+      checkinEnabled: isSub2ApiAccount
+        ? Boolean(siteCheckin) && account?.checkinEnabled !== false
+        : account?.checkinEnabled !== false,
+      checkinStatusPath: siteCheckin?.statusPath || '',
+      checkinClaimPath: siteCheckin?.claimPath || '',
       unitCost:
         account?.unitCost === null || account?.unitCost === undefined
           ? ''
@@ -113,6 +137,16 @@ export default function EditAccountModal({
 
   const handleSave = async () => {
     if (!account) return;
+    const siteSupportsCheckin = (account?.site?.platform || '').toLowerCase() === 'sub2api';
+    if (siteSupportsCheckin && editForm.checkinEnabled) {
+      const statusPath = editForm.checkinStatusPath.trim();
+      const claimPath = editForm.checkinClaimPath.trim();
+      if (!statusPath.startsWith('/') || !claimPath.startsWith('/')) {
+        toast.error(tr('请填写以 / 开头的签到状态接口与领取接口，或取消勾选启用签到'));
+        setSavingEdit(false);
+        return;
+      }
+    }
     setSavingEdit(true);
     try {
       const nextAccessToken = editForm.accessToken.trim();
@@ -160,6 +194,33 @@ export default function EditAccountModal({
             ? Number.parseInt(editForm.platformUserId.trim(), 10)
             : null,
         });
+        const supportsSiteCheckin =
+          (account?.site?.platform || '').toLowerCase() === 'sub2api';
+        if (supportsSiteCheckin) {
+          const previous = readSiteCheckinPaths(account);
+          const nextStatusPath = editForm.checkinStatusPath.trim();
+          const nextClaimPath = editForm.checkinClaimPath.trim();
+          const pathsChanged =
+            editForm.checkinEnabled &&
+            nextStatusPath.startsWith('/') &&
+            nextClaimPath.startsWith('/') &&
+            (!previous ||
+              previous.statusPath !== nextStatusPath ||
+              previous.claimPath !== nextClaimPath);
+          if (pathsChanged) {
+            try {
+              const detection = await api.detectSiteCheckin(account.siteId, {
+                accountId: account.id,
+                statusPath: nextStatusPath,
+                claimPath: nextClaimPath,
+              });
+              await api.updateSite(account.siteId, { checkinConfig: detection.config });
+              toast.success(`签到接口已保存（识别为 ${detection.presetName}）`);
+            } catch {
+              toast.error(tr('签到接口未能识别，账号其他信息已保存'));
+            }
+          }
+        }
         toast.success(tr('账号已更新'));
       }
       handleClose();
@@ -266,8 +327,40 @@ export default function EditAccountModal({
                 }))
               }
             />
-            {tr('启用签到')}
+            {(account?.site?.platform || '').toLowerCase() === 'sub2api'
+              ? tr('启用签到（该站点所有连接共用接口）')
+              : tr('启用签到')}
           </label>
+          {(account?.site?.platform || '').toLowerCase() === 'sub2api' &&
+            editForm.checkinEnabled && (
+              <>
+                <input
+                  placeholder={tr('签到状态接口，如 /api/checkin/status')}
+                  value={editForm.checkinStatusPath}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      checkinStatusPath: e.target.value.trim(),
+                    }))
+                  }
+                  style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                />
+                <input
+                  placeholder={tr('签到领取接口，如 /api/checkin')}
+                  value={editForm.checkinClaimPath}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      checkinClaimPath: e.target.value.trim(),
+                    }))
+                  }
+                  style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                />
+                <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+                  {tr('保存时会用这个连接读取一次状态接口，自动识别协议；不定时，跟随全局签到任务。')}
+                </div>
+              </>
+            )}
           <input
             placeholder={tr('Access Token（留空保持不变）')}
             value={editForm.accessToken}

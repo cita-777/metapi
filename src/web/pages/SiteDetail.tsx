@@ -14,48 +14,7 @@ type SiteDetail = {
   url: string;
   platform?: string;
   status?: string;
-  // Configuration is persisted JSON and parsed by the server before any
-  // check-in request. Never evaluate user-provided code.
-  checkinConfig?: unknown | null;
 };
-
-type CheckinConfigShape = {
-  statusRequest?: { path?: string } | null;
-  claimRequest?: { path?: string };
-};
-
-function CheckinSummary({ site }: { site: SiteDetail }) {
-  const raw = site.checkinConfig;
-  const config = (raw && typeof raw === 'object' ? raw : null) as CheckinConfigShape | null;
-  if (!config) {
-    return (
-      <div className="card" style={{ padding: 16, display: 'grid', gap: 8 }}>
-        <div style={{ fontWeight: 600 }}>{tr('签到')}</div>
-        <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
-          {tr('当前使用平台自带签到。要启用自定义签到，请在「连接管理 → 添加 Session 连接」时勾选启用签到，并填写状态接口与领取接口。')}
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="card" style={{ padding: 16, display: 'grid', gap: 8 }}>
-      <div style={{ fontWeight: 600 }}>{tr('签到')}</div>
-      <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
-        {tr('自定义签到已启用，该站点所有连接共用；定时沿用全局签到任务。要修改请到「连接管理」。')}
-      </div>
-      <div style={{ display: 'grid', gap: 4, fontSize: 13 }}>
-        <div>
-          <span style={{ color: 'var(--color-text-muted)' }}>{tr('状态接口')}：</span>
-          <code style={{ fontFamily: 'var(--font-mono)' }}>{config.statusRequest?.path || '—'}</code>
-        </div>
-        <div>
-          <span style={{ color: 'var(--color-text-muted)' }}>{tr('领取接口')}：</span>
-          <code style={{ fontFamily: 'var(--font-mono)' }}>{config.claimRequest?.path || '—'}</code>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export default function SiteDetail() {
   const { id } = useParams<{ id: string }>();
@@ -67,7 +26,6 @@ export default function SiteDetail() {
 
   const [site, setSite] = useState<SiteDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'connections' | 'checkin'>('connections');
 
   useEffect(() => {
     if (!id) return;
@@ -130,17 +88,11 @@ export default function SiteDetail() {
             {site.status === 'disabled' ? tr('禁用') : tr('启用')}
           </StatusPill>
         </div>
-        <div className="pill-tabs" role="tablist" aria-label={tr('站点详情')} style={{ marginTop: 18, width: '100%' }}>
-          <button type="button" role="tab" aria-selected={activeTab === 'connections'} className={`pill-tab ${activeTab === 'connections' ? 'active' : ''}`} onClick={() => setActiveTab('connections')}>{tr('连接管理')}</button>
-          <button type="button" role="tab" aria-selected={activeTab === 'checkin'} className={`pill-tab ${activeTab === 'checkin' ? 'active' : ''}`} onClick={() => setActiveTab('checkin')}>{tr('签到')}</button>
-        </div>
       </div>
 
-      {activeTab === 'connections' ? (
-        <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px' }}>{tr('加载中...')}</div>}>
-          <Accounts siteId={site.id} />
-        </Suspense>
-      ) : <CheckinSummary site={site} />}
+      <Suspense fallback={<div style={{ textAlign: 'center', padding: '40px' }}>{tr('加载中...')}</div>}>
+        <Accounts siteId={site.id} />
+      </Suspense>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
+import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { extractRuntimeHealth, setAccountRuntimeHealth } from './accountHealthService.js';
@@ -185,6 +186,11 @@ function buildQueuedAccountInitializationMessage(
   return '已添加为 API Key 账号，后台正在同步模型和路由信息。';
 }
 
+function hasCustomCheckinConfig(input: unknown): boolean {
+  try { return parseSiteCheckinConfig(input)?.mode === 'custom'; }
+  catch { return false; }
+}
+
 export async function createManualAccount({
   body,
   site,
@@ -315,7 +321,9 @@ export async function createManualAccount({
       username: username || undefined,
       accessToken,
       apiToken: apiToken || undefined,
-      checkinEnabled: tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
+      checkinEnabled: tokenType === 'session'
+        ? (body.checkinEnabled ?? (String(site.platform || '').toLowerCase() === 'sub2api' ? hasCustomCheckinConfig(site.checkinConfig) : true))
+        : false,
       extraConfig,
       isPinned: false,
       sortOrder: await getNextAccountSortOrder(),
