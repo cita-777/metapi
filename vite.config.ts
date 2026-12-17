@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       rollupOptions: isV2 ? undefined : {
         output: {
+          // 只把显式匹配的模块打入图表包，避免 React 等共享依赖把它带回首屏。
+          onlyExplicitManualChunks: true,
           manualChunks(id) {
             if (id.includes('/@visactor/')) return 'vchart-vendor';
           },
