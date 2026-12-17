@@ -2,7 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { build, loadConfigFromFile } from 'vite';
+import { JSDOM } from 'jsdom';
+import { build, loadConfigFromFile, normalizePath } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const root = process.cwd();
@@ -79,6 +80,43 @@ describe('按发行版本选择管理前端', () => {
       build: { write: false, rollupOptions: { input: entry } },
     })).rejects.toThrow(/module from the other web release/);
   });
+
+  it('原版首屏静态依赖不含 VisActor，图表分包不携带共享运行时', async () => {
+    const dir = versionFixture('1.4.0');
+    vi.stubEnv('NODE_ENV', 'production');
+    const result = await build({
+      root: resolve(root, 'src/web'),
+      configFile: resolve(dir, 'vite.config.ts'),
+      logLevel: 'silent',
+      build: { write: false },
+    });
+    if (Array.isArray(result) || !('output' in result)) throw new Error('应生成单份 Web 构建产物');
+    const html = result.output.find((file) => file.fileName === 'index.html');
+    if (html?.type !== 'asset') throw new Error('缺少入口 HTML');
+    const document = JSDOM.fragment(String(html.source));
+    const chunks = result.output.filter((file) => file.type === 'chunk');
+    const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+    const initial = new Set<string>();
+    for (const tag of document.querySelectorAll('script[src], link[rel~="modulepreload"][href]')) {
+      const path = tag.getAttribute('src') ?? tag.getAttribute('href')!;
+      initial.add(path.replace(/^\.?\//, ''));
+    }
+    expect(initial.size).toBeGreaterThan(0);
+    // Set 迭代也会访问新增的依赖。只跟随静态 imports，允许图表组件动态加载。
+    for (const name of initial) {
+      const chunk = byName.get(name);
+      if (!chunk) throw new Error('找不到入口依赖 ' + name);
+      for (const dependency of chunk.imports) initial.add(dependency);
+    }
+
+    const charts = chunks.filter((chunk) => chunk.moduleIds.some((id) => normalizePath(id).includes('/@visactor/')));
+    expect(charts.length).toBeGreaterThan(0);
+    for (const chunk of charts) {
+      expect.soft(initial).not.toContain(chunk.fileName);
+      const runtime = chunk.moduleIds.map(normalizePath).filter((id) => /\/node_modules\/(react|react-dom|scheduler)\//.test(id));
+      expect.soft(runtime, chunk.fileName).toEqual([]);
+    }
+  }, 60_000);
 
   it('原版 Tailwind 只生成本系列的工具类', async () => {
     const dir = versionFixture('1.4.0');
