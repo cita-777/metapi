@@ -33,14 +33,19 @@ getUpdateCenterLocalStatus(runtimeDir?): Promise<{
 }>
 installUpdateCenterRelease(input: UpdateCenterInstallInput): Promise<UpdateCenterInstallResult>
 rollbackUpdateCenter(input?: UpdateCenterRollbackInput): Promise<UpdateCenterRollbackResult>
-markUpdateCenterHealthy(runtimeDir?): Promise<UpdateCenterRuntimeState>
 markUpdateCenterFailed(error, runtimeDir?): Promise<UpdateCenterRuntimeState>
 rollbackPendingUpdateCenter(error?, runtimeDir?): Promise<UpdateCenterRuntimeState>
 ```
 
 `installUpdateCenterRelease` 和 `rollbackUpdateCenter` 成功时都返回
 `restartRequired: true`；服务不得在当前进程仍运行时把候选版本标记为最终健康。
-`withUpdateCenterLock(runtimeDir, taskId, callback)` 是所有 runtime 写操作的互斥边界。
+
+安装与回滚共用 `.update.lock`。`installUpdateCenterRelease` 直接调用
+`acquireUpdateCenterLock`，在 `finally` 中释放锁。`rollbackUpdateCenter` 和
+`rollbackPendingUpdateCenter` 通过 `withUpdateCenterLock` 获取并释放同一把锁。
+Runner 通过健康检查后，尝试获取更新锁清理旧版本。随后写入健康状态和清除
+pending 的操作不依赖更新锁。Runner 与服务端分别用 `state` 和 `pending` 文件锁
+保护对 `state.json` 和 `pending.json` 的修改。
 
 ### HTTP API
 
@@ -251,8 +256,10 @@ unsupported`；同时保存当前/上一版本、安装列表、`restartPending`
 - `updateCenterLocalUpdateService.test.ts`：下载上限、HTTPS/allowlist/重定向、checksum、
   tar 路径安全、manifest/架构/Node/native addon、锁、原子指针、重复安装、回滚和
   保留策略；断言失败时 `current` 未改变。
-- `updateCenterLocalUpdateService.architecture.test.ts`：service 所有权、旧 Helper/K3s
-  文件不存在和禁止的依赖方向。
+- `scripts/dev/repo-drift-check.ts` 中的 `update-center-route-io` 禁止
+  `src/server/routes/api/updateCenter.ts` 直接导入 `fs`、`crypto`、`tar` 或 `undici`。
+  `runtime-lock-nonblocking` 禁止 `scripts/runtime/runtime-state-async.mjs` 使用
+  `Atomics.wait` 或 `execFileSync`，避免阻塞服务端事件循环。
 - `updateCenterRuntimeStateService.test.ts`：JSON 原子写入、state/pending 归一化、
   pointer realpath 边界、损坏状态清理和持久化标记。
 - `scripts/runtime/docker-runner.test.ts`：bootstrap、manifest 校验、信号/健康轮询、
