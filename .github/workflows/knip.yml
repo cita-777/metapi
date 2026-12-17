@@ -1,0 +1,31 @@
+name: Knip
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 生成 Knip 摘要
+        run: npm run --silent knip -- --reporter markdown --output-file "$RUNNER_TEMP/knip.md"
+      - name: 写入检查结果
+        if: always()
+        run: |
+          if [[ "${{ job.status }}" == success && -s "$RUNNER_TEMP/knip.md" ]]; then
+            cat "$RUNNER_TEMP/knip.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Knip 未能完成分析，详见运行日志。' >> "$GITHUB_STEP_SUMMARY"
+          fi
