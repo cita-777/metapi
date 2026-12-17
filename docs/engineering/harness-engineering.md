@@ -46,7 +46,7 @@ If a helper is imported outside a single route file, that helper should move to
 
 Transformers are the protocol boundary. They may depend on canonical/shared
 contracts, but they should not reach back into route files, Fastify handlers,
-OAuth services, token routing, or runtime dispatch details.
+credential services, token routing, or runtime dispatch details.
 
 In practice this means:
 
@@ -65,7 +65,7 @@ Current preferred path:
 - endpoint ranking and request shaping via `upstreamEndpoint.ts`
 - endpoint-attempt loops via `executeEndpointFlow()`
 - whole-body response decoding via `readRuntimeResponseText()`
-- OAuth refresh, sticky/lease behavior, billing, and proxy logging via
+- Credential refresh, sticky/lease behavior, billing, and proxy logging via
   `sharedSurface.ts`
 - Codex header/session semantics via provider profiles and header utils
 - Codex websocket transport via the dedicated websocket runtime, not generic

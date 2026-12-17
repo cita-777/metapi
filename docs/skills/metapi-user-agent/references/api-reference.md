@@ -98,15 +98,9 @@
 - `GET /api/site-announcements` · `POST /api/site-announcements/sync`
 - `GET /api/tunnel/status` · `POST /api/tunnel/enable|disable` · `PUT /api/tunnel/dashboard-access`
 
-## OAuth
+## OAuth（当前不可用）
 
-- `GET /api/oauth/providers` — 可用 OAuth 提供商
-- `POST /api/oauth/providers/:provider/start` — 发起 OAuth
-- `GET /api/oauth/sessions/:state` — 会话状态
-- `POST /api/oauth/connections/:accountId/rebind` — 重绑
-- `DELETE /api/oauth/connections/:accountId` — 断开
-- `POST /api/oauth/connections/quota/refresh-batch` — 批量刷新配额
-- `POST /api/oauth/route-units` · `DELETE /api/oauth/route-units/:routeUnitId` — 路由单元
+当前版本不支持 OAuth 连接，`/api/oauth/*` 相关接口不再作为可用能力。
 
 ## 对外代理接口（downstream key）
 

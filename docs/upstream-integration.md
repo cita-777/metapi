@@ -1,6 +1,6 @@
 # 🔌 上游接入指南
 
-本文档详细说明如何将不同类型的 AI 中转站、官方兼容入口和 OAuth 连接接入 Metapi。
+本文档详细说明如何将不同类型的 AI 中转站和官方兼容入口接入 Metapi。
 
 [返回文档中心](./README.md)
 
@@ -8,17 +8,16 @@
 
 ## 概述
 
-Metapi 当前支持三类上游接入方式：
+Metapi 当前支持两类上游接入方式：
 
 1. **中转聚合平台** — New API / One API / Sub2API / CPA 等
-2. **官方 API 端点** — OpenAI / Claude (Anthropic) / Gemini (Google) 直连
-3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope 等官方兼容入口，以及 Codex / Claude / Gemini CLI / Antigravity 的浏览器授权登录
+2. **官方 API 端点与官方预设** — OpenAI / Claude (Anthropic) / Gemini (Google) 直连，以及 Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope 等官方兼容入口
 
 其中：
 
 - **平台类型** 决定协议适配和管理能力
 - **官方预设** 还是落在 `openai` / `claude` 这类平台上，但会自动带出官方地址和推荐模型
-- **OAuth 连接** 不在「站点管理」里手填账号密码，而是在「OAuth 管理」里单独授权
+- **OAuth 连接** 当前版本不支持（Codex、Claude、Gemini CLI、Antigravity）
 
 每种接入方式略有不同，本文档按类型分别说明。
 
@@ -32,7 +31,7 @@ Metapi 当前支持三类上游接入方式：
 2. **进入站点管理** — 点击左侧菜单「站点管理」
 3. **添加站点** — 点击「添加站点」按钮
 4. **填写站点信息** — 根据站点类型填写对应字段；如果是官方入口，也可以直接选择预设
-5. **添加连接** — 按场景继续添加账号、API Key，或改去「OAuth 管理」授权
+5. **添加连接** — 按场景继续添加账号或 API Key
 6. **验证连接** — 系统自动验证账号可用性并获取模型列表
 
 ### 一句话判断该走哪条路
@@ -42,7 +41,6 @@ Metapi 当前支持三类上游接入方式：
 | 有后台面板的聚合站 | 站点管理 | 先加站点，再加账号 / Session |
 | 只有 Base URL + API Key 的兼容接口 | 站点管理 | 先加站点，再加 API Key |
 | 官方 Coding / API 兼容入口 | 站点管理 | 直接选择官方预设 |
-| Codex / Claude / Gemini CLI / Antigravity 的 provider 账号 | OAuth 管理 | 直接浏览器授权 |
 
 ---
 
@@ -318,33 +316,11 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
-## 🔐 OAuth 连接接入
+## 🔐 OAuth 连接（当前不支持）
 
-有些 provider 更适合在左侧菜单 **OAuth 管理** 里直接授权，而不是在「站点管理 → 账号管理」里手填凭证。
+当前版本不支持通过 OAuth 授权 Codex、Claude、Gemini CLI、Antigravity 的 provider 账号，也没有「OAuth 管理」页面。
 
-### 当前推荐走 OAuth 的 provider
-
-| Provider | 对应平台 | 自动创建的站点名 | 适用说明 |
-|------|------|------|------|
-| Codex | `codex` | `ChatGPT Codex OAuth` | 直接授权 Codex 账号 |
-| Claude | `claude` | `Anthropic Claude OAuth` | 直接授权 Claude / Anthropic 账号 |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | 支持浏览器授权，可选 Project ID |
-| Antigravity | `antigravity` | `Google Antigravity OAuth` | 适合 Antigravity provider 登录 |
-
-#### 什么时候应该走 OAuth
-
-- 你接的不是一个普通面板站，而是 provider 自己的账号
-- 你不想手填 Cookie / Session / API Key
-- 你希望后续刷新、重绑也继续走 provider 官方授权流程
-
-#### 使用建议
-
-1. 进入左侧菜单 **OAuth 管理**
-2. 选择对应 provider 发起授权
-3. 如果是远程部署，按页面提示使用 SSH 隧道或手动回填 callback URL
-4. 授权成功后，Metapi 会自动创建或复用对应站点与连接
-
-完整流程见 [OAuth 管理](./oauth.md)。
+如果这些 provider 有可用的 API Key 或兼容端点，请按对应平台（`openai` / `claude` / `gemini` 或官方预设）在「站点管理」中接入。详见 [OAuth 连接说明](./oauth.md)。
 
 ---
 
@@ -542,14 +518,15 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 - 直接使用 API Key 模式
 - 不要再按「用户名密码登录 + 自动签到」的思路排查
 
-### 问题：什么时候不该再用账号管理，而应该去 OAuth 管理
+### 问题：Codex / Claude / Gemini CLI / Antigravity 怎么接
 
-**原因：** 你接的不是普通面板站，而是 provider 自己的授权账号。
+**原因：** 当前版本不支持这些 provider 的 OAuth 连接，也没有「OAuth 管理」页面。
 
 **解决方法：**
 
-- Codex / Claude / Gemini CLI / Antigravity 这类连接直接去左侧 **OAuth 管理**
-- 不要在账号管理里反复尝试 Cookie / Session / API Key 兜底
+- 有 API Key 或兼容端点时，按普通站点 / API Key 方式接入
+- 没有可用 API Key 时，当前版本无法接入这类账号
+- 不要在账号管理里反复尝试 Cookie / Session 兜底
 
 ### 问题：签到失败
 
@@ -585,7 +562,6 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 | 个人站点，需要完整功能 | 用户名密码 / Access Token | 支持自动签到、账号令牌管理 |
 | 共享账号，只读权限 | Access Token | 避免密码泄露 |
 | 仅用于模型调用 | API Token | 最小权限原则 |
-| Provider 原生账号 | OAuth | 更适合后续刷新、重绑与统一管理 |
 
 ### 2. 站点命名规范
 
@@ -603,10 +579,9 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 
 ### 3. 代理配置策略
 
-- **国内访问 OpenAI / Claude / Gemini / 部分 OAuth provider：** 通常需要代理
+- **国内访问 OpenAI / Claude / Gemini：** 通常需要代理
 - **国内中转站：** 通常不需要代理
 - **海外中转站：** 根据网络情况选择
-- **远程 OAuth 部署：** 除了代理，还要考虑回调端口连通性
 
 ### 4. 定期维护
 
@@ -620,7 +595,7 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 ## 🔗 相关文档
 
 - [配置说明](./configuration.md) — 环境变量与路由参数
-- [OAuth 管理](./oauth.md) — Codex / Claude / Gemini CLI / Antigravity 授权接入
+- [OAuth 连接说明](./oauth.md) — 当前不支持的范围与替代接法
 - [客户端接入](./client-integration.md) — 下游应用配置
 - [常见问题](./faq.md) — 故障排查与优化建议
 

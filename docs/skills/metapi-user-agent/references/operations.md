@@ -103,7 +103,7 @@ curl -fsS -H "Authorization: Bearer $AUTH_TOKEN" "$BASE/api/accounts" | jq '.acc
 curl -fsS -H "Authorization: Bearer $AUTH_TOKEN" "$BASE/api/accounts/1/models" | jq
 ```
 
-凭据模式速查：session=支持签到/余额/token 管理；apikey=仅转发，不支持签到；OAuth=由 OAuth 流程管理。
+凭据模式速查：session=支持签到/余额/token 管理；apikey=仅转发，不支持签到；OAuth 连接当前不支持。
 
 ## 4. 管理 token（session 账号）
 

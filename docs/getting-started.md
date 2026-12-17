@@ -150,7 +150,7 @@ npm run dev
 
 ![站点管理](./screenshots/site-management.png)
 
-### 步骤 2：添加连接（账号 / API Key / OAuth）
+### 步骤 2：添加连接（账号 / API Key）
 
 这一步不要再死记“所有站点都先加账号”。现在推荐按场景分流：
 
@@ -190,16 +190,10 @@ npm run dev
 - `cliproxyapi`
 - 所有官方预设（Coding Plan、DeepSeek、Moonshot、MiniMax、ModelScope 等）
 
-#### 2C. Provider 原生授权：走 OAuth 管理
+#### 2C. Provider 原生账号（当前不支持 OAuth）
 
-如果你要接的是：
-
-- Codex
-- Claude provider 账号
-- Gemini CLI
-- Antigravity
-
-那就不要在这里手填普通账号，而是直接去左侧菜单 **OAuth 管理** 完成授权，详见 [OAuth 管理](/oauth)。
+当前版本不支持通过 OAuth 连接 Codex、Claude、Gemini CLI、Antigravity 等 provider 账号。  
+如果这些 provider 有可用的 API Key 或兼容端点，请按 2B 的方式接入；如果没有，则当前版本无法接入这类账号。
 
 ### 步骤 3：同步账号令牌（可选，仅面板型站点）
 
@@ -211,7 +205,7 @@ npm run dev
 
   ![Token管理](./screenshots/token-management.png)
 
-如果你走的是 API Key-only 或 OAuth 流程，这一步通常不是必需的。
+如果你走的是 API Key-only 流程，这一步通常不是必需的。
 
 ### 步骤 4：路由管理
 

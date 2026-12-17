@@ -6,7 +6,7 @@
 
 <a id="account-auth-guide"></a>
 
-## 账号认证方式与兼容性（Session / API Key / OAuth）
+## 账号认证方式与兼容性（Session / API Key）
 
 ### Q: Access Token、Cookie、API Key、OAuth 应该选哪个？
 
@@ -17,39 +17,33 @@
 | **Access Token（系统访问令牌）** | 稳定、适合长期使用、适合多账号 | 标准 New API / One API / Sub2API 等面板站 |
 | **Cookie（浏览器登录态）** | 兼容性强，但更容易过期 | Access Token 不可用或存在特殊防护的兜底场景 |
 | **API Key** | 最简单，适合代理调用 | OpenAI / Claude / Gemini 兼容入口、CPA、各类官方预设 |
-| **OAuth** | 不手填普通凭证，走浏览器授权 | Codex、Claude、Gemini CLI、Antigravity |
+| **OAuth** | 当前版本不支持 | — |
 
 结论：
 
 1. 面板型站点优先 **Access Token**
 2. Access Token 拿不到时再考虑 **Cookie**
 3. 兼容接口、CPA、官方预设优先 **API Key**
-4. Provider 原生授权优先 **OAuth**
+4. Codex / Claude / Gemini CLI / Antigravity 这类 provider 原生账号当前不支持 OAuth；有 API Key 或兼容端点时按普通站点接入
 
 ### Q: 在 Metapi 里怎么切换认证方式？
 
-**A:** 入口已经分成两条：
+**A:** 当前只有一条入口：
 
 1. **普通站点**：在「账号管理 / API Key 管理」里选择 Session 或 API Key
-2. **OAuth provider**：在左侧「OAuth 管理」里完成授权
 
-如果你不确定该去哪一页，先看 [上游接入](/upstream-integration)。
+当前版本不提供「OAuth 管理」页面；Codex / Claude / Gemini CLI / Antigravity 的 OAuth 连接不可用。  
+如果你不确定该怎么接，先看 [上游接入](/upstream-integration)。
 
 ### Q: 以 NewAPI 为例，Access Token 在哪里生成？
 
 **A:** 通常路径是：**控制台 → 个人设置 → 安全设置 → 系统访问令牌**。  
 如果你确实需要 Cookie 兜底，可在浏览器 `F12 → Application → Cookie` 获取对应登录态。
 
-### Q: 什么情况下应该直接走 OAuth？
+### Q: 可以走 OAuth 吗？
 
-**A:** 当你接的不是一个普通面板站，而是 provider 自己的账号授权时：
-
-- Codex
-- Claude
-- Gemini CLI
-- Antigravity
-
-这时不要再把它当成“账号管理里的一条普通 Session”去处理，直接看 [OAuth 管理](/oauth)。
+**A:** 当前版本不支持 OAuth 连接（Codex、Claude、Gemini CLI、Antigravity）。  
+如果这些 provider 有可用的 API Key 或兼容端点，请按普通站点 / API Key 方式接入；没有的话当前版本无法接入。详见 [OAuth 连接说明](/oauth)。
 
 
 ### Q: CPA / CLIProxyAPI 应该怎么接？
