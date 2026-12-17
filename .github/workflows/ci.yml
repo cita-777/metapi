@@ -164,7 +164,7 @@ jobs:
         run: npm run build-storybook
 
       # 同仓 PR 共用一次安装和一个工作目录，不通过缓存或中间 artifact 传递产物。
-      - name: Build docs and stage both previews
+      - name: Build docs and demo, then stage all previews
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -172,10 +172,14 @@ jobs:
           npm run docs:build
           test -s docs/.vitepress/dist/index.html
           test -s storybook-static/index.html
+          npm run build:demo
+          test -s dist/web-demo/index.html
+          test -s dist/web-demo/mockServiceWorker.js
           mkdir "$RUNNER_TEMP/static-preview"
           mv docs/.vitepress/dist "$RUNNER_TEMP/static-preview/docs"
           mv storybook-static "$RUNNER_TEMP/static-preview/storybook"
-          jq -n --arg sha "$HEAD_SHA" '{head_sha: $sha, parts: ["docs", "storybook"]}' > "$RUNNER_TEMP/static-preview/manifest.json"
+          mv dist/web-demo "$RUNNER_TEMP/static-preview/demo"
+          jq -n --arg sha "$HEAD_SHA" '{head_sha: $sha, parts: ["docs", "storybook", "demo"]}' > "$RUNNER_TEMP/static-preview/manifest.json"
 
       - name: Upload static preview
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

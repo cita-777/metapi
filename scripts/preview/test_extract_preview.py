@@ -12,7 +12,9 @@ extract = preview["extract"]
 
 
 def entries():
-    return [zipfile.ZipInfo(name) for name in ("manifest.json", "docs/index.html", "storybook/index.html")]
+    return [zipfile.ZipInfo(name) for name in (
+        "manifest.json", "docs/index.html", "storybook/index.html", "demo/index.html", "demo/mockServiceWorker.js",
+    )]
 
 
 class PreviewTest(unittest.TestCase):
@@ -25,6 +27,7 @@ class PreviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "dist"
             extract(data, target)
+            self.assertEqual((target / "demo/mockServiceWorker.js").read_bytes(), b"untrusted")
             self.assertFalse((target / "manifest.json").exists())
             self.assertEqual((target / "docs/assets/example.js").read_bytes(), b"throw Error()")
             with self.assertRaises(FileExistsError):
@@ -34,11 +37,14 @@ class PreviewTest(unittest.TestCase):
         for name in ("docs/../file", "docs/a/../../file", "docs/./test", "/docs/file",
                      "docs/a\\b", "docs/a\x00b", "docs/index.html", "docs//a",
                      "docs/.assetsignore", "docs/_headers", "storybook/_redirects",
-                     "docs/_worker.js", "docs/x\nfile", "other/foo"):
+                     "demo/_worker.js", "demo/_routes.json", "docs/_worker.js", "docs/x\nfile", "other/foo"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 check(entries() + [zipfile.ZipInfo(name)])
-        with self.assertRaises(ValueError):
-            check(entries()[:-1])
+
+    def test_all_sites_and_demo_worker_required(self):
+        for missing in entries():
+            with self.subTest(name=missing.filename), self.assertRaises(ValueError):
+                check([item for item in entries() if item.filename != missing.filename])
 
     def test_special_files(self):
         for kind in (stat.S_IFLNK, stat.S_IFDIR, stat.S_IFIFO):

@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 
-export const sites = ['docs', 'storybook'];
+export const sites = ['docs', 'storybook', 'demo'];
+
+// 演示站是 v2g 单页应用，直接打开 /routes 等深链接时要回落到 index.html；
+// 文档和 Storybook 保持默认的纯静态行为。
+const singlePageSites = new Set(['demo']);
 
 export function checkConfig(site, config) {
   const date = config?.compatibility_date;
@@ -10,7 +14,9 @@ export function checkConfig(site, config) {
     || !isDeepStrictEqual(config, {
       name: `metapi-${site}-preview`,
       compatibility_date: date,
-      assets: { directory: `./dist/${site}` },
+      assets: singlePageSites.has(site)
+        ? { directory: `./dist/${site}`, not_found_handling: 'single-page-application' }
+        : { directory: `./dist/${site}` },
       workers_dev: true,
       preview_urls: true,
     })) {

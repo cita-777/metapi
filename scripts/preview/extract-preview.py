@@ -12,7 +12,7 @@ from pathlib import Path
 MAX_FILES = 20_000
 MAX_FILE = 25 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
-SITES = ("docs", "storybook")
+SITES = ("docs", "storybook", "demo")
 CONTROL_FILES = {"_headers", "_redirects", "_worker.js", "_routes.json"}
 
 
@@ -40,7 +40,8 @@ def check_entries(entries):
         total += item.file_size
         if counts[parts[0]] > MAX_FILES or total > MAX_TOTAL:
             raise ValueError("Too many assets")
-    if "manifest.json" not in seen or any(f"{site}/index.html" not in seen for site in SITES):
+    required = {"manifest.json", "demo/mockServiceWorker.js"} | {f"{site}/index.html" for site in SITES}
+    if not required.issubset(seen):
         raise ValueError("Incomplete preview")
 
 
