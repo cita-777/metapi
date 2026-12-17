@@ -52,7 +52,7 @@ function isValidGlob(glob) {
 
 /**
  * 解析规范里 release-gates 标记之间的三列表格。格式不对就抛错：这张表是唯一来源，不能静默跳过。
- * @returns {{ id: string, name: string, globs: string[] }[]}
+ * @returns {{ id: string, name: string, globs: string[], stableOnly?: boolean }[]}
  */
 export function parseReleaseGates(markdown) {
   const begin = markdown.indexOf(GATE_BEGIN);
@@ -69,11 +69,13 @@ export function parseReleaseGates(markdown) {
     const id = cells?.length === 3 ? GATE_ID.exec(cells[0])?.[1] : undefined;
     const globs = id ? [...cells[2].matchAll(/`([^`]+)`/g)].map((match) => match[1]) : [];
     const leftover = id ? cells[2].replace(/`[^`]+`/g, '').replace(/[\s、]+/g, '') : '';
-    if (!id || !cells[1] || globs.length === 0 || leftover !== '' || !globs.every(isValidGlob)) {
+    const stableOnly = id === 'live-e2e';
+    const validTrigger = stableOnly ? cells[2] === '`@stable`' : globs.length > 0 && globs.every(isValidGlob);
+    if (!id || !cells[1] || leftover !== '' || !validTrigger) {
       throw new Error(`gate 表的这一行格式不对：${row}`);
     }
     if (gates.some((gate) => gate.id === id)) throw new Error(`gate 重复：${id}`);
-    gates.push({ id, name: cells[1], globs });
+    gates.push(stableOnly ? { id, name: cells[1], globs: [], stableOnly } : { id, name: cells[1], globs });
   }
   if (gates.length === 0) throw new Error('gate 表没有任何 gate');
   return gates;
@@ -437,6 +439,10 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
   }
   for (const gate of matchGates(gates, changes?.map(({ path }) => path) ?? [])) {
     const item = `gate：${gate.name}（${gate.id}）`;
+    if (gate.stableOnly) {
+      if (stable) add(HUMAN, item, '正式版打 tag 前在本机运行 npm run e2e:live，人工确认报告结论');
+      continue;
+    }
     const howTo = `按 ${GATE_SPEC_PATH} 的 ${gate.id} 小节执行并记录结论`;
     if (!changes) add(HUMAN, item, `改动范围未知，按触发处理。${howTo}`);
     else if (gate.matched.length > 0) add(HUMAN, item, `${gate.matched.length} 个改动文件命中，例如 ${sample(gate.matched)}。${howTo}`);
