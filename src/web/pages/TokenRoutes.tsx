@@ -91,6 +91,7 @@ const EMPTY_ROUTE_FORM: RouteEditorForm = {
   sourceRouteIds: [],
   advancedOpen: false,
 };
+const DISCOVERED_PREVIEW_LIMIT = 800;
 const DESKTOP_DETAIL_ENTER_MS = 260;
 const DESKTOP_DETAIL_COLLAPSE_MS = 200;
 
@@ -455,27 +456,22 @@ export default function TokenRoutes() {
     return !!form.modelPattern.trim() && !getModelPatternError(form.modelPattern);
   }, [form.displayName, form.modelPattern, form.routeMode, form.sourceRouteIds.length, saving]);
 
-  const previewModelSamples = useMemo(() => {
-    if (!showManual) return [];
-    const names = new Set<string>();
-    for (const modelName of Object.keys(modelCandidates)) {
-      const normalized = modelName.trim();
-      if (normalized) names.add(normalized);
-    }
-    for (const route of routeSummaries) {
-      if (!isRouteExactModel(route)) continue;
-      const normalized = route.modelPattern.trim();
-      if (normalized) names.add(normalized);
-    }
-    return Array.from(names)
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-      .slice(0, 800);
-  }, [showManual, modelCandidates, routeSummaries]);
-
   const exactSourceRouteOptions = useMemo(
     () => routeSummaries.filter((route) => isRouteExactModel(route)),
     [routeSummaries],
   );
+
+  const previewModelSamples = useMemo(() => {
+    if (!showManual) return [];
+    const exact = new Set(exactSourceRouteOptions.map((route) => route.modelPattern.trim()).filter(Boolean));
+    const discovered = new Set<string>();
+    for (const key of Object.keys(modelCandidates)) {
+      const name = key.trim();
+      if (name && !exact.has(name)) discovered.add(name);
+    }
+    const compare = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+    return [...Array.from(exact).sort(compare), ...Array.from(discovered).sort(compare).slice(0, DISCOVERED_PREVIEW_LIMIT)];
+  }, [showManual, modelCandidates, exactSourceRouteOptions]);
 
   const resetRouteForm = () => {
     setForm(EMPTY_ROUTE_FORM);
