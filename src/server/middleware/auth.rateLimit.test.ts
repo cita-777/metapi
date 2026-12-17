@@ -1,5 +1,4 @@
 import type { IncomingMessage } from 'node:http';
-import { setTimeout as delay } from 'node:timers/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../config.js';
@@ -164,11 +163,12 @@ describe('authentication admission limits', () => {
   });
 
   it('admits 200 simultaneous valid requests during asynchronous authorization', async () => {
-    authorize.mockImplementation(async () => {
-      await delay(5);
-      return validKey;
-    });
-    const results = await Promise.all(Array.from({ length: 200 }, () => authorizeProxyRequest(proxyRequest(), validKey.token)));
+    const gate = Promise.withResolvers<typeof validKey>();
+    authorize.mockReturnValue(gate.promise);
+    const pending = Array.from({ length: 200 }, () => authorizeProxyRequest(proxyRequest(), validKey.token));
+    expect(authorize).toHaveBeenCalledTimes(200);
+    gate.resolve(validKey);
+    const results = await Promise.all(pending);
     expect(results.filter((result) => result.ok)).toHaveLength(200);
     expect(authorize).toHaveBeenCalledTimes(200);
   });

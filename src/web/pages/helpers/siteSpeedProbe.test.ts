@@ -13,9 +13,10 @@ describe('probeSiteSpeeds', () => {
   it.each([[undefined, 4], [2, 2], [8, 4]])('limits concurrency with option %s', async (concurrency, limit) => {
     let active = 0;
     let peak = 0;
+    const responses: Array<() => void> = [];
     const fetch = vi.fn(async () => {
       peak = Math.max(peak, ++active);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise<void>((resolve) => responses.push(resolve));
       active--;
       return { type: 'opaque', ok: false };
     });
@@ -24,7 +25,13 @@ describe('probeSiteSpeeds', () => {
     const pending = probeSiteSpeeds(sites, { signal: new AbortController().signal, concurrency, onResult });
     expect(fetch).toHaveBeenCalledTimes(limit);
     expect(fetch).toHaveBeenCalledWith('/site-0/v1/models', expect.objectContaining({ method: 'GET', mode: 'no-cors' }));
-    await vi.runAllTimersAsync();
+    // 分批完成当前请求，每批只推进虚拟时钟。
+    for (let i = 0; i < sites.length; i += limit) {
+      expect(responses).toHaveLength(Math.min(limit, sites.length - i));
+      vi.advanceTimersByTime(20);
+      responses.splice(0).forEach(resolve => resolve());
+      await vi.advanceTimersByTimeAsync(0);
+    }
     await pending;
     expect(peak).toBe(limit);
     expect(onResult).toHaveBeenCalledTimes(sites.length);
