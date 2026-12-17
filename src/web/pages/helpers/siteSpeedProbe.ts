@@ -15,9 +15,13 @@ async function probeSite(
   parent: AbortSignal,
   timeoutMs: number,
 ): Promise<SiteSpeedResult> {
-  const timeout = new AbortController();
-  const signal = AbortSignal.any([parent, timeout.signal]);
-  const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  const probe = new AbortController();
+  const signal = AbortSignal.any([parent, probe.signal]);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    probe.abort();
+  }, timeoutMs);
   // 即使底层请求没有及时响应取消，也要让队列继续并释放定时器。
   const aborted = new Promise<never>((_, reject) => {
     signal.onabort = () => reject(signal.reason);
@@ -32,10 +36,11 @@ async function probeSite(
     if (response.type !== 'opaque' && !response.ok) return { status: 'failed' };
     return { status: 'done', ms: Math.round(performance.now() - start) };
   } catch {
-    return { status: timeout.signal.aborted ? 'timeout' : 'failed' };
+    return { status: timedOut ? 'timeout' : 'failed' };
   } finally {
     clearTimeout(timer);
     signal.onabort = null;
+    probe.abort();
   }
 }
 

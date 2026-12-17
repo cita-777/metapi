@@ -77,4 +77,22 @@ describe('probeSiteSpeeds', () => {
     ]);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('aborts the per-probe signal after headers arrive before starting the next site', async () => {
+    const observedSignals: AbortSignal[] = [];
+    const fetch = vi.fn(async (_url: string, init: { signal: AbortSignal }) => {
+      for (const prev of observedSignals) expect(prev.aborted).toBe(true);
+      observedSignals.push(init.signal);
+      return { type: 'opaque', ok: false };
+    });
+    vi.stubGlobal('fetch', fetch);
+    const onResult = vi.fn();
+    await probeSiteSpeeds(sites.slice(0, 2), { signal: new AbortController().signal, concurrency: 1, onResult });
+    expect(observedSignals).toHaveLength(2);
+    for (const sig of observedSignals) expect(sig.aborted).toBe(true);
+    expect(onResult.mock.calls).toEqual([
+      [0, { status: 'done', ms: 0 }],
+      [1, { status: 'done', ms: 0 }],
+    ]);
+  });
 });
