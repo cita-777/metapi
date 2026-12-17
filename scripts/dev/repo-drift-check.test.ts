@@ -106,6 +106,8 @@ describe('repo drift check', () => {
     "import { setTimeout as delay } from 'node:timers/promises'; await (delay(ms))",
     "import * as timers from 'node:timers/promises'; await timers.setTimeout(5)",
     "const { setTimeout: wait } = require('node:timers/promises'); await wait(1)",
+    "it('wait', async () => { const { setTimeout: delay } = require('node:timers/promises'); await delay(100); });",
+    "it('wait', async () => { const timers = require('node:timers/promises'); await timers.setTimeout(100); });",
   ])('识别测试中的固定等待：%s', source => {
     write('test/server.spec.mts', '\n' + source);
     expect(runRepoDriftCheck({ root }).violations).toMatchObject([
@@ -123,6 +125,28 @@ describe('repo drift check', () => {
       setTimeout(callback, 1); delay(1); await setImmediate(); await setTimeout(1);
     `);
     expect(runRepoDriftCheck({ root }).violations).toEqual([]);
+  });
+
+  it('忽略被局部参数或变量遮蔽的定时器与渲染器命名空间', () => {
+    write('src/web/shadow.test.tsx', `
+      import { setTimeout as delay } from 'node:timers/promises';
+      import * as timers from 'node:timers/promises';
+      import * as ns from './test-utils/renderer.js';
+
+      async function check(delay: () => Promise<void>, timers: { setTimeout: () => Promise<void> }) {
+        await delay();
+        await timers.setTimeout();
+      }
+      function render(ns: { renderWithAct: () => void }) {
+        ns.renderWithAct();
+      }
+      async function unshadowed() {
+        await delay(10);
+      }
+    `);
+    expect(runRepoDriftCheck({ root }).violations).toMatchObject([
+      { ruleId: 'test-no-fixed-sleep', file: 'src/web/shadow.test.tsx', line: 14 },
+    ]);
   });
 
   it.each([
