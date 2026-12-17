@@ -148,6 +148,12 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
       if (path === '/api/pricing') {
         return json(200, { data: models.map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })) });
       }
+      if (path === '/api/available_model') {
+        const price = { type: 'tokens', input: 2, output: 2 };
+        return json(200, { data: Object.fromEntries(models.map((model) => [model, { price }])) });
+      }
+      if (path === '/api/user_group_map') return json(200, { data: { default: { ratio: 1 } } });
+      if (path === '/api/log/self' || path === '/api/v1/usage') return json(200, { data: [] });
     }
     const native = /^\/v1(?:beta)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/.exec(path);
     const protocol = native ? gemini : {

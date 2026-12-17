@@ -15,6 +15,35 @@ it('only binds to loopback and serves health and authenticated models', async ()
   expect(await result.json()).toMatchObject({ data: [{ id: MOCK_MODEL }] });
 });
 
+it('serves the pricing and usage lookups that billing queries', async () => {
+  const get = async (path: string) => (await fetch(server.url + path)).json();
+  expect(await get('/api/pricing')).toEqual({ data: [{ model_name: MOCK_MODEL, model_ratio: 1, completion_ratio: 1 }] });
+  expect(await get('/api/available_model')).toEqual({
+    data: { [MOCK_MODEL]: { price: { type: 'tokens', input: 2, output: 2 } } },
+  });
+  expect(await get('/api/user_group_map')).toEqual({ data: { default: { ratio: 1 } } });
+  for (const path of ['/api/log/self', '/api/v1/usage']) expect(await get(path)).toEqual({ data: [] });
+});
+
+it('waits the configured delay between mock-slow frames', async () => {
+  // 下界大于默认 100ms 时的总耗时，才能证明用的是传入的 delayMs。
+  const delayMs = 120;
+  const slow = await startMockUpstream({ delayMs });
+  try {
+    const started = performance.now();
+    const response = await fetch(slow.url + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fake', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'mock-slow', stream: true }),
+    });
+    const frames = (await response.text()).trimEnd().split('\n\n');
+    expect(frames.at(-1)).toBe('data: [DONE]');
+    expect(performance.now() - started).toBeGreaterThanOrEqual((frames.length - 1) * (delayMs - 2));
+  } finally {
+    await slow.close();
+  }
+});
+
 describe.each(['chat/completions', 'responses', 'messages', 'gemini'])('%s', (protocol) => {
   function send(model: string, stream: boolean, token = 'fixture-secret') {
     const path = protocol === 'gemini'
