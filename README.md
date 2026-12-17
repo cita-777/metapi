@@ -44,9 +44,8 @@
 
 - 聚合面板： [New API](https://github.com/QuantumNous/new-api)、[One API](https://github.com/songquanpeng/one-api)、[Sub2API](https://github.com/Wei-Shaw/sub2api)
 - 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints
-- OAuth 连接：Codex、Claude、Gemini CLI、Antigravity
 
-详细接法见 [上游接入](./docs/upstream-integration.md) 与 [OAuth 管理](./docs/oauth.md)。
+详细接法见 [上游接入](./docs/upstream-integration.md)。
 
 | 痛点                                  | Metapi 怎么解决                                                        |
 | ------------------------------------- | ---------------------------------------------------------------------- |
@@ -87,7 +86,7 @@
 | **Claude**    | `claude`    | 通用 Anthropic 兼容端点 |
 | **Gemini**    | `gemini`    | 通用 Google 兼容端点 |
 
-OAuth 平台：Codex、Claude、Gemini CLI、Antigravity
+> 当前版本不支持 OAuth 连接（Codex、Claude、Gemini CLI、Antigravity）。
 
 各平台适配器覆盖模型枚举、余额查询、Token 管理、代理接入等通用能力；登录、签到、用户信息等能力按平台而异。
 
