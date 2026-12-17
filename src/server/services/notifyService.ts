@@ -295,8 +295,25 @@ export async function sendNotification(
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: form.toString(),
           });
+          let payload: { code?: unknown } | null = null;
+          try {
+            payload = await response.json() as { code?: unknown };
+          } catch {
+            payload = null;
+          }
+          const businessCode = typeof payload?.code === 'number' ? payload.code : null;
           if (!response.ok) {
-            throw new Error(`Server酱响应状态 ${response.status}`);
+            throw new Error(
+              businessCode === null
+                ? `Server酱响应状态 ${response.status}`
+                : `Server酱响应状态 ${response.status}，业务码 ${businessCode}`,
+            );
+          }
+          if (businessCode === null) {
+            throw new Error('Server酱返回了无效响应');
+          }
+          if (businessCode !== 0) {
+            throw new Error(`Server酱推送失败，业务码 ${businessCode}`);
           }
         },
       },
@@ -416,7 +433,10 @@ function sanitizeNotificationError(error: unknown): string {
   const providerCode = message.match(/(企业微信|飞书) Webhook 返回错误 (\d+)/);
   if (providerCode) return `${providerCode[1]} 返回错误 ${providerCode[2]}`;
   const httpStatus = message.match(/响应状态 (\d{3})/);
+  const businessCode = message.match(/业务码 (\d+)/);
+  if (httpStatus && businessCode) return `通知渠道响应 HTTP ${httpStatus[1]}（业务码 ${businessCode[1]}）`;
   if (httpStatus) return `通知渠道响应 HTTP ${httpStatus[1]}`;
+  if (businessCode) return `通知渠道返回业务码 ${businessCode[1]}`;
   if (/timeout|timed out|ETIMEDOUT/i.test(message)) return '通知渠道连接超时';
   if (/ECONNREFUSED/.test(message)) return '通知渠道拒绝连接';
   if (/ENOTFOUND|EAI_AGAIN/.test(message)) return '通知渠道域名解析失败';

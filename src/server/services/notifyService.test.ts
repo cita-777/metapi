@@ -405,7 +405,11 @@ describe('notifyService', () => {
     config.serverChanEnabled = true;
     config.serverChanKey = '  scx-12345-AbCdEfGhIjKlMnOpQrStUvWx  ';
 
-    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ code: 0 }),
+    });
 
     const { resolveServerChanUrl, sendNotification } = await import('./notifyService.js');
     expect(resolveServerChanUrl('scx-12345-AbCdEfGhIjKlMnOpQrStUvWx'))
@@ -435,7 +439,11 @@ describe('notifyService', () => {
     config.serverChanEnabled = true;
     config.serverChanKey = 'sctp12345tAbCdEf';
 
-    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ code: 0 }),
+    });
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'sc3-body', 'info', { bypassThrottle: true, throwOnFailure: true });
@@ -461,7 +469,11 @@ describe('notifyService', () => {
     config.serverChanEnabled = true;
     config.serverChanKey = 'SCT12345TAbCdEf';
 
-    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ code: 0 }),
+    });
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'turbo-body', 'info', { bypassThrottle: true, throwOnFailure: true });
@@ -520,6 +532,84 @@ describe('notifyService', () => {
     const { resolveServerChanUrl } = await import('./notifyService.js');
     expect(() => resolveServerChanUrl('')).toThrow();
     expect(() => resolveServerChanUrl('   ')).toThrow();
+  });
+
+  it.each([
+    'sctp12345tAbCdEf',
+    'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx',
+  ])('treats HTTP 200 with non-zero business code as failure for ServerChan key %s without leaking upstream text', async (serverChanKey) => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = serverChanKey;
+
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockResolvedValue({ code: 10001, error: 'invalid title upstream-secret-detail' }),
+    });
+
+    const { sendNotification } = await import('./notifyService.js');
+
+    let caughtError: Error | null = null;
+    try {
+      await sendNotification('测试通知', 'body', 'info', { bypassThrottle: true, throwOnFailure: true });
+    } catch (error) {
+      caughtError = error as Error;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect(caughtError?.message || '').toContain('10001');
+    expect(caughtError?.message || '').not.toContain('invalid title');
+    expect(caughtError?.message || '').not.toContain('upstream-secret-detail');
+    expect(caughtError?.message || '').not.toContain(serverChanKey);
+  });
+
+  it('keeps HTTP status and business code without echoing upstream text on ServerChan error response', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx';
+
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: vi.fn().mockResolvedValue({ code: 20001, message: '[INPUT]标题不能为空 upstream-secret-detail' }),
+    });
+
+    const { sendNotification } = await import('./notifyService.js');
+
+    let caughtError: Error | null = null;
+    try {
+      await sendNotification('测试通知', 'body', 'info', { bypassThrottle: true, throwOnFailure: true });
+    } catch (error) {
+      caughtError = error as Error;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect(caughtError?.message || '').toContain('400');
+    expect(caughtError?.message || '').toContain('20001');
+    expect(caughtError?.message || '').not.toContain('标题不能为空');
+    expect(caughtError?.message || '').not.toContain('upstream-secret-detail');
+  });
+
+  it('treats HTTP 200 ServerChan response without a numeric business code as failure', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = 'scx-12345-AbCdEfGhIjKlMnOpQrStUvWx';
+
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockRejectedValue(new Error('unexpected non-json body')),
+    });
+
+    const { sendNotification } = await import('./notifyService.js');
+
+    await expect(
+      sendNotification('测试通知', 'body', 'info', { bypassThrottle: true, throwOnFailure: true }),
+    ).rejects.toThrow(/通知发送失败/);
   });
 
 });
