@@ -100,8 +100,13 @@ function demoLog(index: number, now: number, routes: ReturnType<typeof buildRout
     username: connectionName(entity + 1),
     status: retried ? 'retried' : base.status,
     retryCount: retried ? 1 + (index % 2) : 0,
-    latencyMs: 400 + ((index * 7_919) % 2_600),
-    firstByteLatencyMs: 80 + ((index * 104_729) % 900),
+    ...(() => {
+      const latencyMs = 400 + ((index * 7_919) % 2_600);
+      return {
+        latencyMs,
+        firstByteLatencyMs: Math.min(latencyMs, 80 + ((index * 104_729) % Math.max(1, Math.min(900, latencyMs - 80)))),
+      };
+    })(),
   };
 }
 

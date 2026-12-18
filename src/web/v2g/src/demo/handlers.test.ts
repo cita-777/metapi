@@ -139,4 +139,14 @@ describe('demo handlers', () => {
     expect(again.insights('all')).toEqual(dataset.insights('all'));
     expect(again.decisions).toEqual(dataset.decisions);
   });
+
+  it('keeps firstByteLatencyMs within [0, latencyMs] across all 10,000 demo logs', () => {
+    const logs = dataset.logs();
+    expect(logs.length).toBe(10_000);
+    for (const row of logs) {
+      expect(row.latencyMs).not.toBeNull();
+      expect(row.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
+      expect(row.firstByteLatencyMs).toBeLessThanOrEqual(row.latencyMs!);
+    }
+  });
 });
