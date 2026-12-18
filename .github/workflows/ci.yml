@@ -11,13 +11,14 @@ on:
       - 'SECURITY.md'
       - 'CODE_OF_CONDUCT.md'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_VERSION: 25
@@ -26,23 +27,81 @@ env:
 
 jobs:
   changes:
-    name: Detect Docs Changes
-    if: github.event_name == 'pull_request'
+    name: Detect Changes
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    # 非 PR、超出 API 上限或缺少输出时全跑。下游也只在明确为 false 时跳过。
     outputs:
-      docs: ${{ steps.filter.outputs.docs }}
+      server: ${{ steps.filter.outputs.server || 'true' }}
+      web: ${{ steps.filter.outputs.web || 'true' }}
+      desktop: ${{ steps.filter.outputs.desktop || 'true' }}
+      db: ${{ steps.filter.outputs.db || 'true' }}
+      e2e: ${{ steps.filter.outputs.e2e || 'true' }}
+      docs: ${{ steps.filter.outputs.docs || 'true' }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Detect docs-related changes
+      # PR API 最多返回 3000 个文件。此版本将重命名拆成旧路径删除和新路径新增。
+      - name: Detect changed paths
         id: filter
+        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files <= 3000
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            shared: &shared
+              - 'package.json'
+              - 'package-lock.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - '.nvmrc'
+              - '.env.test'
+              - 'tsconfig*'
+              - 'vite.config.ts'
+              - 'vitest.config.ts'
+              - '.github/**'
+              - 'scripts/dev/**'
+            server: &server
+              - *shared
+              - 'src/server/**'
+              - 'src/shared/**'
+              - 'drizzle/**'
+              - 'drizzle.config.ts'
+              - 'scripts/runtime/**'
+            web:
+              - *shared
+              - 'src/web/**'
+              - 'src/shared/**'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
+              - 'scripts/desktop/generate-icons.mjs'
+              - 'scripts/release/web-release.mjs'
+              - 'scripts/runtime/update-contract.mjs'
+            desktop:
+              - *shared
+              - 'src/desktop/**'
+              - 'electron-builder.yml'
+              - 'scripts/desktop/**'
+              - 'scripts/runtime/**'
+              - 'scripts/brand/**'
+              - 'build/**'
+            db:
+              - *shared
+              - 'drizzle/**'
+              - 'drizzle.config.ts'
+              - 'src/server/db/**'
+              - 'src/server/runtimeDatabaseBootstrap.ts'
+              - 'src/server/services/updateCenterDatabaseCompatibility.ts'
+              - 'src/server/test-fixtures/tempDir.ts'
+              - 'scripts/runtime/**'
+            e2e:
+              - *server
+              - 'test/**'
             docs:
+              - *shared
               - 'docs/**'
+              - 'scripts/docs/**'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
               - 'README.md'
               - 'README_CN.md'
               - 'CONTRIBUTING.md'
@@ -134,6 +193,8 @@ jobs:
 
   e2e-proxy:
     name: E2E Proxy
+    needs: changes
+    if: needs.changes.outputs.e2e != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -169,6 +230,8 @@ jobs:
 
   build-desktop:
     name: Build Desktop
+    needs: changes
+    if: needs.changes.outputs.desktop != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -288,6 +351,8 @@ jobs:
 
   schema-mysql:
     name: Schema Check (MySQL)
+    needs: changes
+    if: needs.changes.outputs.db != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -331,6 +396,8 @@ jobs:
 
   schema-postgres:
     name: Schema Check (Postgres)
+    needs: changes
+    if: needs.changes.outputs.db != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -375,8 +442,8 @@ jobs:
 
   docs-build:
     name: Build Docs
-    if: github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true'
     needs: changes
+    if: needs.changes.outputs.docs != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
