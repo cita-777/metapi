@@ -11,18 +11,27 @@ export function useSessionPersistence() {
   const pending = useRef<ModelTesterSessionState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const discard = useCallback(() => {
+  const cancelTimer = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
-    pending.current = null;
   }, []);
+
+  const discard = useCallback(() => {
+    cancelTimer();
+    pending.current = null;
+  }, [cancelTimer]);
 
   const flush = useCallback(() => {
     const session = pending.current;
     if (!session) return;
-    discard();
-    localStorage.setItem(MODEL_TESTER_STORAGE_KEY, serializeModelTesterSession(session));
-  }, [discard]);
+    cancelTimer();
+    try {
+      localStorage.setItem(MODEL_TESTER_STORAGE_KEY, serializeModelTesterSession(session));
+      if (pending.current === session) pending.current = null;
+    } catch {
+      // Preserve pending snapshot so a later visibilitychange/pagehide/unmount can retry.
+    }
+  }, [cancelTimer]);
 
   useLayoutEffect(() => {
     const page = typeof document !== 'undefined' ? document : null;
@@ -47,7 +56,11 @@ export function useSessionPersistence() {
 
   const clear = useCallback(() => {
     discard();
-    localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
+    try {
+      localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors during explicit clear.
+    }
   }, [discard]);
 
   return { schedule, clear };
