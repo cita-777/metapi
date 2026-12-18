@@ -27,6 +27,11 @@ export function headerValueToString(raw: unknown): string | null {
   return null;
 }
 
+// 空头或纯空白视同缺失（undefined），允许回退；只有 Bearer 方案名视同空凭据（''），不回退。
+export function extractBearerToken(authorization: string | undefined): string | undefined {
+  return asNonEmptyString(authorization)?.replace(/^Bearer(?:\s+|$)/i, '');
+}
+
 export function getHeaderValues(headers: Record<string, unknown> | undefined, key: string): string[] {
   const values: string[] = [];
   for (const raw of matchingHeaderValues(headers, key, true)) values.push(...headerStrings(raw));

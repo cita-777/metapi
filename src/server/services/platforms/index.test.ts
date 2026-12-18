@@ -2,6 +2,7 @@ import '../../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
 import { detectPlatform, getAdapter } from './index.js';
 
 async function withHttpServer(
@@ -119,6 +120,46 @@ describe('getAdapter platform aliases', () => {
     expect(openai?.adapter.platformName).toBe('openai');
     expect(claude?.adapter.platformName).toBe('claude');
     expect(gemini?.adapter.platformName).toBe('gemini');
+  });
+
+  it('does not reintroduce URL substring matches through adapter fallback', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      for (const hint of [
+        'api.openai.com/v1',
+        'api.anthropic.com/v1',
+        'generativelanguage.googleapis.com',
+        'gemini.google.com',
+        'cloudcode-pa.googleapis.com',
+        'chatgpt.com/backend-api/codex',
+        'antigravity',
+        'anyrouter',
+        'onehub',
+        'donehub',
+        'sub2api',
+        'cliproxy',
+        'example.invalid:8317/',
+      ]) {
+        expect(await detectPlatform(`${baseUrl}/?next=https://${hint}`), hint).toBeUndefined();
+      }
+    });
+  });
+
+  it('prefers the Sub2API title over a remote CLIProxyAPI port', async () => {
+    const origin = 'https://gateway.invalid:8317';
+    const previous = getGlobalDispatcher();
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    agent.get(origin).intercept({ path: '/', method: 'GET' }).reply(200, '<title>Sub2API</title>', {
+      headers: { 'content-type': 'text/html' },
+    });
+    setGlobalDispatcher(agent);
+    try {
+      expect((await detectPlatform(origin))?.adapter.platformName).toBe('sub2api');
+      agent.assertNoPendingInterceptors();
+    } finally {
+      setGlobalDispatcher(previous);
+      await agent.close();
+    }
   });
 
   it('detects one-hub by title under custom domain before generic new-api', async () => {

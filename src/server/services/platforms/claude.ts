@@ -1,3 +1,4 @@
+import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
 import { CLAUDE_DEFAULT_ANTHROPIC_VERSION } from '../oauth/claudeProvider.js';
@@ -12,8 +13,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'claude';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = url.toLowerCase();
-    return normalized.includes('api.anthropic.com') || normalized.includes('anthropic.com/v1');
+    return detectPlatformByUrlHint(url) === this.platformName;
   }
 
   async getModels(baseUrl: string, apiToken: string, _platformUserId?: number, contextSourceScope?: string): Promise<string[]> {

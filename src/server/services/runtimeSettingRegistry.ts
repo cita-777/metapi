@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import cron from 'node-cron';
 import { z } from 'zod';
 import { config, normalizeTokenRouterFailureCooldownMaxSec } from '../config.js';
@@ -11,9 +13,12 @@ import { getResolvedTimeZone } from './localTimeService.js';
 type Config = typeof config;
 export type RuntimeEffect = 'checkin' | 'balance' | 'cleanup' | 'proxy' | 'probe' | 'routes';
 export type RuntimeSettingChange = { label: string; field: string; key: string; value: unknown; effect?: RuntimeEffect; apply(): void };
-type SettingDefinition = { field: keyof Config; key: string; secret: boolean; read(): unknown; parse(input: unknown, persisted?: boolean): RuntimeSettingChange };
+type SettingSource = 'request' | 'backup' | 'stored';
+type SettingDefinition = { field: keyof Config; key: string; secret: boolean; read(): unknown; parse(input: unknown, source: SettingSource): RuntimeSettingChange };
 
 const text = z.string().trim();
+const legacyToken = z.string().min(1);
+const telegramBase = (value: string) => stripTrailingSlashes(value) || 'https://api.telegram.org';
 const flag = z.boolean();
 const integer = (min: number, max = Number.MAX_SAFE_INTEGER) => z.number().finite().min(min).max(max).transform(Math.trunc);
 const cronExpression = text.refine((value) => cron.validate(value), 'Cron 表达式无效');
@@ -34,13 +39,14 @@ const labels: Partial<Record<keyof Config, string>> = {
 function define<K extends keyof Config>(
   field: K,
   schema: z.ZodType<Config[K]>,
-  options: { key?: string; secret?: boolean; effect?: RuntimeEffect; persistedSchema?: z.ZodType<Config[K]> } = {},
+  options: { key?: string; secret?: boolean; effect?: RuntimeEffect; storedSchema?: z.ZodType<Config[K]>; backupSchema?: z.ZodType<Config[K]> } = {},
 ): SettingDefinition {
   const key = options.key ?? field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
   return {
     field, key, secret: options.secret === true, read: () => config[field],
-    parse(input, persisted = false) {
-      const result = (persisted && options.persistedSchema ? options.persistedSchema : schema).safeParse(input);
+    parse(input, source) {
+      const override = source === 'stored' ? options.storedSchema : source === 'backup' ? options.backupSchema : undefined;
+      const result = (override ?? schema).safeParse(input);
       if (!result.success) throw new RuntimeSettingsValidationError(field === 'payloadRules' ? result.error.issues[0]?.message || 'Payload 规则无效' : `${labels[field] ?? field}: ${result.error.issues[0]?.message || '格式无效'}`);
       const value = result.data;
       return { label: labels[field] ?? field, field, key, value, effect: options.effect, apply: () => { config[field] = value; } };
@@ -58,7 +64,7 @@ const definitions: SettingDefinition[] = [
   define('proxyMaxChannelAttempts', z.number().int().min(1)),
   define('proxyGlobalConcurrencyLimit', z.number().int().min(0).max(1000)),
   // 旧版可从环境变量或恢复出厂设置保存任意非空代理密钥。
-  define('proxyToken', text.min(6).startsWith('sk-'), { secret: true, persistedSchema: z.string().min(1) }),
+  define('proxyToken', text.min(6).startsWith('sk-'), { secret: true, storedSchema: legacyToken, backupSchema: legacyToken }),
   define('systemProxyUrl', text.transform((value, ctx) => {
     if (!value) return '';
     const normalized = normalizeSiteProxyUrl(value);
@@ -86,9 +92,11 @@ const definitions: SettingDefinition[] = [
   define('logCleanupCron', cronExpression, { effect: 'cleanup' }),
   define('logCleanupUsageLogsEnabled', flag, { effect: 'cleanup' }), define('logCleanupProgramLogsEnabled', flag, { effect: 'cleanup' }),
   define('logCleanupRetentionDays', z.number().finite().min(1).transform((value) => normalizeLogCleanupRetentionDays(value)), { effect: 'cleanup' }),
-  define('webhookUrl', text), define('barkUrl', text), define('webhookEnabled', flag), define('barkEnabled', flag),
+  define('webhookUrl', configUrlText, { storedSchema: text }), define('barkUrl', configUrlText, { storedSchema: text }),
+  define('webhookEnabled', flag), define('barkEnabled', flag),
   define('serverChanEnabled', flag, { key: 'serverchan_enabled' }), define('serverChanKey', text, { key: 'serverchan_key', secret: true }),
-  define('telegramEnabled', flag), define('telegramApiBaseUrl', text.transform((value) => value.replace(/\/+$/, '') || 'https://api.telegram.org')),
+  define('telegramEnabled', flag),
+  define('telegramApiBaseUrl', configUrlText.transform(telegramBase), { storedSchema: text.transform(telegramBase) }),
   define('telegramBotToken', text, { secret: true }), define('telegramChatId', text), define('telegramUseSystemProxy', flag),
   define('telegramMessageThreadId', text.refine((value) => !value || /^[1-9]\d*$/.test(value), 'Telegram Topic ID 格式无效，需要正整数')),
   define('smtpEnabled', flag), define('smtpHost', text), define('smtpPort', integer(1, 65535)), define('smtpSecure', flag),
@@ -140,12 +148,12 @@ export function prepareRuntimeSettings(input: unknown, options: { currentAdminIp
     const entry = byField.get(field);
     if (!entry) throw new RuntimeSettingsValidationError(`未知设置字段：${field}`);
     if (entry.secret && value === '' && !options.imported && !clearSecrets.includes(field)) continue;
-    changes.push(entry.parse(value, options.imported));
+    changes.push(entry.parse(value, options.imported ? 'backup' : 'request'));
   }
   for (const field of clearSecrets) {
     const entry = byField.get(field);
     if (!entry?.secret || field === 'proxyToken') throw new RuntimeSettingsValidationError(`不能清除该字段：${field}`);
-    if (!changes.some((change) => change.field === field)) changes.push(entry.parse(''));
+    if (!changes.some((change) => change.field === field)) changes.push(entry.parse('', 'request'));
   }
   validateGroups(changes, options.currentAdminIp);
   return changes;
@@ -163,7 +171,7 @@ export function hydrateRegisteredRuntimeSettings(settings: Map<string, string>) 
   for (const [key, raw] of settings) {
     const entry = byKey.get(key);
     if (!entry) continue;
-    try { entry.parse(JSON.parse(raw), true).apply(); } catch { /* 无效的旧值保留环境默认值。 */ }
+    try { entry.parse(JSON.parse(raw), 'stored').apply(); } catch { /* 无效的旧值保留环境默认值。 */ }
   }
 }
 
@@ -177,7 +185,7 @@ export function getPersistedRuntimeSettingsView(rows: Array<{key:string;value:st
     const entry = byKey.get(row.key);
     if (!entry || row.value === null) return [];
     try {
-      const value = entry.parse(JSON.parse(row.value), true).value;
+      const value = entry.parse(JSON.parse(row.value), 'stored').value;
       return [[entry.secret ? `${entry.field}Masked` : entry.field, entry.secret ? maskSecret(String(value)) : value]];
     } catch { return []; }
   }));

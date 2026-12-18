@@ -1,7 +1,9 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
+import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import type { SiteCreatePayload, SiteUpdatePayload } from '../contracts/siteRoutePayloads.js';
 import { getSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
@@ -62,7 +64,12 @@ function normalizeApiEndpoints(input: unknown): SiteResult<ApiEndpointInput[] | 
     if (!row || typeof row !== 'object') {
       return siteError('invalid', 'Invalid apiEndpoints item. Expected an object.');
     }
-    const url = normalizeSiteApiEndpointBaseUrl(typeof row.url === 'string' ? row.url : '');
+    const rawUrl = typeof row.url === 'string' ? row.url : '';
+    const parsedUrl = configUrlText.safeParse(rawUrl);
+    if (!parsedUrl.success) {
+      return siteError('invalid', 'Invalid apiEndpoints url. Expected a valid http(s) URL within length limits.');
+    }
+    const url = normalizeSiteApiEndpointBaseUrl(parsedUrl.data);
     let valid = false;
     try {
       const { protocol } = new URL(url);
@@ -118,7 +125,7 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     if (trimmed) {
       const parsed = URL.canParse(trimmed) ? new URL(trimmed) : null;
       if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return siteError('invalid', error);
-      fields.externalCheckinUrl = parsed.toString().replace(/\/+$/, '');
+      fields.externalCheckinUrl = stripTrailingSlashes(parsed.toString());
     }
   }
 

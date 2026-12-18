@@ -99,6 +99,16 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     invalidateSiteProxyCache();
   });
 
+  it('shares the session write limit between manual callback and identity confirmation', async () => {
+    for (let i = 0; i < 30; i++) {
+      const result = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/manual-callback', payload: {} });
+      expect(result.statusCode).toBe(400);
+    }
+    const blocked = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/commit-identity' });
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
   it('lists multi-provider oauth metadata', async () => {
     const response = await app.inject({
       method: 'GET',

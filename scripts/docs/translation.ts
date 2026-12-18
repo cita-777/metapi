@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { MarkdownRenderer } from 'vitepress';
+import { stripTrailingSlashes } from '../../src/shared/urlNormalization.js';
 
 export const contentHash = (text: string) => createHash('sha256').update(text).digest('hex');
 export type TranslationConfig = { key: string; baseUrl: string; model: string };
 
 export async function translateText(config: TranslationConfig, source: string, existing = '', fetcher = fetch): Promise<string> {
-  const endpoint = new URL(config.baseUrl.replace(/\/+$/, '') + '/chat/completions');
+  const endpoint = new URL(stripTrailingSlashes(config.baseUrl) + '/chat/completions');
   if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('Translation endpoint must use HTTP or HTTPS');
   const response = await fetcher(endpoint, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),

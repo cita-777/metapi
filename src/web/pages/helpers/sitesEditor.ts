@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+
 export type SiteCustomHeaderField = {
   key: string;
   value: string;
@@ -186,9 +188,9 @@ function normalizeSiteApiEndpointUrl(raw: string): string {
     const parsed = new URL(trimmed);
     parsed.search = '';
     parsed.hash = '';
-    return parsed.toString().replace(/\/+$/, '');
+    return stripTrailingSlashes(parsed.toString());
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return stripTrailingSlashes(trimmed);
   }
 }
 

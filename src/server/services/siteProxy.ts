@@ -328,7 +328,7 @@ export function normalizeSiteProxyUrl(input: unknown): string | null {
     if (!SUPPORTED_PROXY_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
       return null;
     }
-    return parsed.toString().replace(/\/+$/, '');
+    return stripTrailingSlashes(parsed.toString());
   } catch {
     return null;
   }

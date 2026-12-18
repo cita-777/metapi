@@ -1,3 +1,4 @@
+import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { fetch } from 'undici';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
@@ -583,7 +584,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   async detect(url: string): Promise<boolean> {
-    return url.toLowerCase().includes('sub2api') || !!await this.detectPrimaryUrl(url);
+    return detectPlatformByUrlHint(url) === this.platformName || !!await this.detectPrimaryUrl(url);
   }
 
   async detectPrimaryUrl(url: string): Promise<string | undefined> {
