@@ -539,7 +539,7 @@ SOFTWARE.
   z-index: 2;
   display: grid;
   gap: 5px;
-  min-width: 160px;
+  min-width: min(160px, calc(100% - 8px));
   /* Never wider than the plot (inside the 4px every placement keeps clear of its edges): a long
    * title, such as a model name with no spaces, wraps in the card rather than widening the page. */
   max-width: calc(100% - 8px);
@@ -589,16 +589,21 @@ SOFTWARE.
 /* The title reads like the casing's labels: the casing type role, set by the component. */
 .lc-core-tooltipTitle {
   color: var(--chart-ink-3);
+  min-width: 0;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .lc-core-tooltipRow {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
 }
 .lc-core-tooltipLabel {
   color: var(--chart-ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .lc-core-tooltipFoot {
   color: var(--chart-ink-3);
@@ -608,12 +613,15 @@ SOFTWARE.
 .lc-core-tooltipExtra {
   display: grid;
   gap: 3px;
-  max-width: 232px;
+  min-width: 0;
+  max-width: min(232px, 100%);
   margin-top: 2px;
   padding-top: 7px;
   border-top: 1px solid var(--chart-hair);
   color: var(--chart-ink-2);
   white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Light lines: a canvas over the plot, under labels and the tooltip. */
