@@ -82,3 +82,28 @@ updates:
       docker:
         patterns:
           - "*"
+
+  - package-ecosystem: npm
+    directory: /tools/preview
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 6
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+    groups:
+      preview-npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      preview-npm-updates:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch

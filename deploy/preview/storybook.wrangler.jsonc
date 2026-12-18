@@ -1,0 +1,9 @@
+{
+  "name": "metapi-storybook-preview",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/storybook"
+  },
+  "workers_dev": true,
+  "preview_urls": true
+}

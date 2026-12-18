@@ -1,0 +1,7 @@
+{
+  "name": "metapi-static-preview",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.173.1"
+  }
+}

@@ -137,14 +137,19 @@ jobs:
           DB_PARITY_SKIP_LIVE_SCHEMA: 'true'
         run: npm test
 
+      - name: Test static preview archive checks
+        run: python3 -I -B scripts/preview/test_extract_preview.py
+
   storybook:
     name: Build Storybook
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -157,6 +162,30 @@ jobs:
 
       - name: Build Storybook
         run: npm run build-storybook
+
+      # 同仓 PR 共用一次安装和一个工作目录，不通过缓存或中间 artifact 传递产物。
+      - name: Build docs and stage both previews
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npm run docs:build
+          test -s docs/.vitepress/dist/index.html
+          test -s storybook-static/index.html
+          mkdir "$RUNNER_TEMP/static-preview"
+          mv docs/.vitepress/dist "$RUNNER_TEMP/static-preview/docs"
+          mv storybook-static "$RUNNER_TEMP/static-preview/storybook"
+          jq -n --arg sha "$HEAD_SHA" '{head_sha: $sha, parts: ["docs", "storybook"]}' > "$RUNNER_TEMP/static-preview/manifest.json"
+
+      - name: Upload static preview
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: static-preview
+          path: ${{ runner.temp }}/static-preview/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   build-web:
     name: Build Web
@@ -464,13 +493,16 @@ jobs:
   docs-build:
     name: Build Docs
     needs: changes
-    if: needs.changes.outputs.docs != 'false'
+    # 同仓 PR 的文档已在 storybook job 中构建；fork 仍按原有路径过滤检查。
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && needs.changes.outputs.docs != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
