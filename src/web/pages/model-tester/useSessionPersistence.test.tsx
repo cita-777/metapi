@@ -14,12 +14,14 @@ function Harness({ onReady }: { onReady: (api: ReturnType<typeof useSessionPersi
 describe('useSessionPersistence', () => {
   let store: Map<string, string>;
   let shouldThrowOnSet = false;
+  let shouldThrowOnRemove = false;
 
   beforeEach(() => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
     store = new Map();
     shouldThrowOnSet = false;
+    shouldThrowOnRemove = false;
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => {
@@ -27,6 +29,7 @@ describe('useSessionPersistence', () => {
         store.set(key, value);
       },
       removeItem: (key: string) => {
+        if (shouldThrowOnRemove) throw new Error('SecurityError');
         store.delete(key);
       },
       clear: () => {
@@ -67,6 +70,12 @@ describe('useSessionPersistence', () => {
     });
 
     expect(store.get(MODEL_TESTER_STORAGE_KEY)).toContain('hello');
+
+    expect(api.clear()).toBe(true);
+    expect(store.get(MODEL_TESTER_STORAGE_KEY)).toBeUndefined();
+
+    shouldThrowOnRemove = true;
+    expect(api.clear()).toBe(false);
 
     act(() => {
       root.unmount();

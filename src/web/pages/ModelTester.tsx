@@ -2141,8 +2141,8 @@ export default function ModelTester() {
     setImageSourceFile(null);
     setImageMaskFile(null);
     setConversationFiles([]);
-    clearSession();
-    pushDebug('info', '对话已清除。');
+    const cleared = clearSession();
+    pushDebug('info', cleared ? '对话已清除。' : '对话已清除，但本地缓存清理失败。');
   }, [abortActiveStream, clearSession, pendingJobId, pushDebug, resetPi]);
 
   const toggleReasoning = useCallback((messageId: string) => {

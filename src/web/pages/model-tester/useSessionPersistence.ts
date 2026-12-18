@@ -58,8 +58,9 @@ export function useSessionPersistence() {
     discard();
     try {
       localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
+      return true;
     } catch {
-      // Ignore storage access errors during explicit clear.
+      return false;
     }
   }, [discard]);
 
