@@ -268,11 +268,11 @@ async function main(args) {
     for (const name of Object.keys(process.env)) delete process.env[name];
     Object.assign(process.env, env);
     const recorder = await startRecorder({ ...options, key });
-    console.log(`recording on ${recorder.url}`);
     const stopped = new Promise((stop) => {
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
     });
+    console.log(`recording on ${recorder.url}`);
     await Promise.race([recorder.done, stopped]);
     await recorder.close();
     const { skipped, aborted, failed } = recorder.stats;
