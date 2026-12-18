@@ -1,32 +1,5 @@
 import type { KnipConfig } from 'knip';
-
-function extractVueScripts(source: string): string {
-  const lower = source.toLowerCase();
-  const blocks: string[] = [];
-  let cursor = 0;
-  while (cursor < source.length) {
-    const open = lower.indexOf('<script', cursor);
-    if (open < 0) break;
-    const afterName = lower[open + 7];
-    if (afterName && !/[\s/>]/.test(afterName)) {
-      cursor = open + 7;
-      continue;
-    }
-    const openEnd = source.indexOf('>', open + 7);
-    if (openEnd < 0) break;
-    if (source[openEnd - 1] === '/') {
-      cursor = openEnd + 1;
-      continue;
-    }
-    const close = lower.indexOf('</script', openEnd + 1);
-    if (close < 0) break;
-    const closeEnd = source.indexOf('>', close + 8);
-    if (closeEnd < 0) break;
-    blocks.push(source.slice(openEnd + 1, close));
-    cursor = closeEnd + 1;
-  }
-  return blocks.join('\n');
-}
+import { extractVueScripts } from './scripts/dev/vueScriptExtractor.js';
 
 export default {
   project: [
