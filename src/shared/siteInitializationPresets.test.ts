@@ -26,6 +26,7 @@ describe('siteInitializationPresets', () => {
       'orcarouter-openai',
       'infistar-openai',
       'cheaperinference-openai',
+      'nodecode-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -158,6 +159,17 @@ describe('siteInitializationPresets', () => {
       recommendedSkipModelFetch: false,
     });
     expect(cheaperInferencePreset?.recommendedModels).toEqual(['gpt-5.4-mini']);
+
+    const nodecodePreset = getSiteInitializationPreset('nodecode-openai');
+    expect(nodecodePreset).toMatchObject({
+      id: 'nodecode-openai',
+      platform: 'nodecode',
+      defaultUrl: 'https://api.nodecode.ai/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://nodecode.ai/abliterated',
+    });
+    expect(nodecodePreset?.recommendedModels).toEqual(['nodecode-cyber-v1']);
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -251,6 +263,15 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://api.cheaperinference.com')).toMatchObject({
       id: 'cheaperinference-openai',
       platform: 'cheaperinference',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.nodecode.ai/v1')).toMatchObject({
+      id: 'nodecode-openai',
+      platform: 'nodecode',
+    });
+    expect(detectSiteInitializationPreset('https://api.nodecode.ai')).toMatchObject({
+      id: 'nodecode-openai',
+      platform: 'nodecode',
     });
   });
 

@@ -127,8 +127,8 @@ Go to **Site Management** and add the upstream relay station you use:
 - Fill in the site name (call it whatever you like) and the URL
 - Choose based on the upstream form you have:
   - Has a backend panel: `new-api` / `one-api` / `one-hub` / `done-hub` / `veloera` / `anyrouter` / `sub2api`
-  - Generic compatible interface: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference`
-  - Official entry points: just select the corresponding **official preset** from the dropdown, for example Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference
+  - Generic compatible interface: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
+  - Official entry points: just select the corresponding **official preset** from the dropdown, for example Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference, Nodecode
 - The platform can usually be detected automatically; if detection fails because of a protection page, a reverse proxy, or a special path, select it manually.
 - Optionally enable the system proxy, which makes it easier for domestic machines to access overseas relay sites.
 - Optionally set the site weight; the higher the site weight, the more frequently routing will use models from this site.
@@ -182,6 +182,7 @@ Platforms suited to this branch:
 - `openai`
 - `orcarouter`
 - `cheaperinference`
+- `nodecode`
 - `claude`
 - `gemini`
 - `cliproxyapi`

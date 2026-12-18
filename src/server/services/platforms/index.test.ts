@@ -78,6 +78,10 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('cheaperinference')?.platformName).toBe('cheaperinference');
   });
 
+  it('supports the dedicated nodecode adapter', () => {
+    expect(getAdapter('nodecode')?.platformName).toBe('nodecode');
+  });
+
   it('detects anyrouter URL before generic new-api adapter', async () => {
     const result = await detectPlatform('https://anyrouter.top');
     expect(result?.adapter.platformName).toBe('anyrouter');
@@ -109,6 +113,18 @@ describe('getAdapter platform aliases', () => {
     await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
       const result = await detectPlatform(`${baseUrl}/cheaperinference`);
       expect(result?.adapter.platformName).not.toBe('cheaperinference');
+    });
+  });
+
+  it('detects nodecode URL via the dedicated adapter', async () => {
+    const adapter = await detectPlatform('https://api.nodecode.ai');
+    expect(adapter?.adapter.platformName).toBe('nodecode');
+  });
+
+  it('does not detect Nodecode from an unrelated URL component', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/nodecode`);
+      expect(result?.adapter.platformName).not.toBe('nodecode');
     });
   });
 

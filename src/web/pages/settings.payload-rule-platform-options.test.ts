@@ -11,6 +11,7 @@ describe('payload rule platform options', () => {
       'sub2api',
       'orcarouter',
       'cheaperinference',
+      'nodecode',
       'new-api',
       'one-api',
       'cliproxyapi',

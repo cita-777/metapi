@@ -334,6 +334,37 @@ For sites like CPA, it is recommended to use **API Key** directly:
 
 ---
 
+### Nodecode {#nodecode}
+
+**Applicable platform:** [Nodecode](https://nodecode.ai/abliterated) official OpenAI-compatible gateway
+
+#### Site Configuration {#nodecode-site-configuration}
+
+| Field | Description | Example |
+|------|------|------|
+| **Site Name** | Custom name | `Nodecode Gateway` |
+| **Site URL** | Nodecode API endpoint (**excluding** the `/v1` suffix) | `https://api.nodecode.ai` |
+| **Platform Type** | Select `nodecode` | - |
+
+#### Account Credentials {#nodecode-account-credentials}
+
+**API Key only:**
+
+- Enter the following in the "API Token" field: `sk-nc-xxxxxxxxxxxxxx`
+- Username/password login is not supported (Nodecode does not provide this interface).
+
+#### Feature Limitations {#nodecode-feature-limitations}
+
+| Feature | Support |
+|------|----------|
+| Model list retrieval | ✅ Supported (`/v1/models`) |
+| Proxy calls | ✅ Supported |
+| Balance query | ❌ Not supported (Nodecode has no public API) |
+| Automatic check-in | ❌ Not applicable |
+| Account token management | ❌ Not applicable |
+
+---
+
 ### Claude (Anthropic) {#claude-anthropic}
 
 **Use case:** Direct connection to the Anthropic Claude API

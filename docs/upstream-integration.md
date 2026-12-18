@@ -334,6 +334,37 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
+### Nodecode
+
+**适用平台：** [Nodecode](https://nodecode.ai/abliterated) 官方 OpenAI 兼容网关
+
+#### 站点配置
+
+| 字段 | 说明 | 示例 |
+|------|------|------|
+| **站点名称** | 自定义名称 | `Nodecode 网关` |
+| **站点 URL** | Nodecode API 端点（**不含** `/v1` 后缀） | `https://api.nodecode.ai` |
+| **平台类型** | 选择 `nodecode` | - |
+
+#### 账号凭证
+
+**仅支持 API Key：**
+
+- 在「API Token」字段填入：`sk-nc-xxxxxxxxxxxxxx`
+- 不支持用户名密码登录（Nodecode 无此接口）
+
+#### 功能限制
+
+| 功能 | 支持情况 |
+|------|----------|
+| 模型列表获取 | ✅ 支持（`/v1/models`） |
+| 代理调用 | ✅ 支持 |
+| 余额查询 | ❌ 不支持（Nodecode 无公开接口） |
+| 自动签到 | ❌ 不适用 |
+| 账号令牌管理 | ❌ 不适用 |
+
+---
+
 ### Claude (Anthropic)
 
 **适用场景：** 直连 Anthropic Claude API

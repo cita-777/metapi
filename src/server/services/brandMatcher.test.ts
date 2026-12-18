@@ -7,6 +7,7 @@ describe('brandMatcher', () => {
 
     expect(brands).toContain('OpenRouter');
     expect(brands).toContain('OrcaRouter');
+    expect(brands).toContain('Nodecode');
     expect(brands).toContain('Groq');
     expect(brands).toContain('DeepInfra');
     expect(brands).toContain('Fireworks');
@@ -37,6 +38,7 @@ describe('brandMatcher', () => {
     expect(isModelBlockedByBrand('groq/compound-beta', providerRules)).toBe(true);
     expect(isModelBlockedByBrand('dashscope/wanx2.1-t2i-turbo', providerRules)).toBe(true);
     expect(isModelBlockedByBrand('LongCat-Flash-Lite', providerRules)).toBe(true);
+    expect(isModelBlockedByBrand('nodecode-cyber-v1', getBlockedBrandRules(['Nodecode']))).toBe(true);
 
     const vendorRules = getBlockedBrandRules(['Anthropic', 'Meta', 'Google', 'OpenAI', 'Arcee', 'Xiaomi MiMo']);
     expect(isModelBlockedByBrand('openrouter/anthropic/claude-3-7-sonnet', vendorRules)).toBe(true);

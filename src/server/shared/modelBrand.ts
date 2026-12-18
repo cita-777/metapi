@@ -522,6 +522,16 @@ const BRAND_DEFINITIONS: BrandDefinition[] = [
     ],
   },
   {
+    name: 'Nodecode',
+    icon: 'nodecode',
+    color: 'linear-gradient(135deg, #f97316, #ea580c)',
+    rules: [
+      { keyword: 'nodecode-', mode: 'startsWith' },
+      { keyword: 'nodecode/', mode: 'startsWith' },
+      { keyword: 'nodecode', mode: 'boundary' },
+    ],
+  },
+  {
     name: 'Groq',
     icon: 'groq',
     color: 'linear-gradient(135deg, #111827, #374151)',
