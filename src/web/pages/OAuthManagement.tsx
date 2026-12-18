@@ -1722,15 +1722,6 @@ export default function OAuthManagement() {
             {autoRefreshSeconds > 0 ? (
               <div className="oauth-toolbar-meta">下次刷新 {autoRefreshCountdown}s</div>
             ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
             <div className="oauth-column-menu-anchor">
               <button
                 type="button"
@@ -1753,15 +1744,6 @@ export default function OAuthManagement() {
                   ))}
                 </div>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
             </div>
           </div>
         </div>
@@ -1889,41 +1871,14 @@ export default function OAuthManagement() {
                     {emailLabel && emailLabel !== primaryTitle ? (
                       <div className="oauth-cell-secondary oauth-identity-secondary" title={emailLabel}>{emailLabel}</div>
                     ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                     {connection.accountKey ? (
                       <div className="oauth-cell-tertiary oauth-identity-key" title={connection.accountKey}>
                         连接: {compactAccountKey(connection.accountKey)}
                       </div>
                     ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                   </div>
                 </td>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
               {visibleColumns.site ? (
                 <td className="oauth-col-site">
                   <div className="oauth-cell-stack">
@@ -1933,27 +1888,9 @@ export default function OAuthManagement() {
                     {sitePlatform && sitePlatform !== connection.provider ? (
                       <div className="oauth-cell-secondary">{sitePlatform}</div>
                     ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                   </div>
                 </td>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
               {visibleColumns.status ? (
                 <td className="oauth-col-status">
                   <div className="oauth-status-stack">
@@ -1967,15 +1904,6 @@ export default function OAuthManagement() {
                       {modelSyncDetail ? (
                         <div className="oauth-status-detail" title={modelSyncDetail}>{modelSyncDetail}</div>
                       ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                     </div>
                     <div className="oauth-status-item">
                       <div className="oauth-status-line">
@@ -1987,28 +1915,10 @@ export default function OAuthManagement() {
                       {quotaSyncDetail ? (
                         <div className="oauth-status-detail" title={quotaSyncDetail}>{quotaSyncDetail}</div>
                       ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                     </div>
                   </div>
                 </td>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
               {visibleColumns.quota ? (
                 <td className="oauth-col-quota">
                   {quota ? (
@@ -2027,15 +1937,6 @@ export default function OAuthManagement() {
                   )}
                 </td>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
               {visibleColumns.proxy ? (
                 <td className="oauth-col-proxy">
                   <div className="oauth-cell-stack">
@@ -2052,15 +1953,6 @@ export default function OAuthManagement() {
                   </div>
                 </td>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
               <td className="oauth-actions-cell">
                 <div className="oauth-row-actions">
                   <button
@@ -2156,15 +2048,6 @@ export default function OAuthManagement() {
                     {resolveModelSyncDetail(connection) ? (
                       <div className="oauth-status-detail">{resolveModelSyncDetail(connection)}</div>
                     ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                   </div>
                   <div className="oauth-status-item">
                     <div className="oauth-status-line">
@@ -2174,15 +2057,6 @@ export default function OAuthManagement() {
                     {resolveQuotaSyncDetail(quota) ? (
                       <div className="oauth-status-detail">{resolveQuotaSyncDetail(quota)}</div>
                     ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                   </div>
                 </div>
               )}
@@ -2247,15 +2121,6 @@ export default function OAuthManagement() {
             </button>
           </div>
         ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
       </div>
 
       {sessionFeedback ? (
@@ -2278,15 +2143,6 @@ export default function OAuthManagement() {
               </div>
             </div>
           ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
         </div>
       ) : null}
 
@@ -2352,15 +2208,6 @@ export default function OAuthManagement() {
                 合并参与路由
               </button>
             ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
             {canSplitSelectedRouteUnit ? (
               <button
                 type="button"
@@ -2371,15 +2218,6 @@ export default function OAuthManagement() {
                 {actionLoadingKey === 'route-unit:delete' ? '拆分中...' : '拆回单体'}
               </button>
             ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
             <button
               type="button"
               className="btn btn-link btn-link-danger"
@@ -2390,15 +2228,6 @@ export default function OAuthManagement() {
             </button>
           </ResponsiveBatchActionBar>
         ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
 
         {!loaded ? (
           <div className="empty-state oauth-empty-state">
@@ -2477,15 +2306,6 @@ export default function OAuthManagement() {
                   />
                 </div>
               ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
 
               <div className="oauth-form-note">
                 {drawerIntent.mode === 'proxy'
@@ -2612,15 +2432,6 @@ export default function OAuthManagement() {
                           {renderCodeBlock(activeSession.instructions.sshTunnelKeyCommand)}
                         </>
                       ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
                     </div>,
                   )
                   : renderGuideCard(
@@ -2665,15 +2476,6 @@ export default function OAuthManagement() {
               </div>
             </div>
           ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
         </div>
       </SideDrawer>
 
@@ -2841,26 +2643,8 @@ export default function OAuthManagement() {
             {!importPreviewSummary.canImport ? (
               <div className="oauth-import-preview-note">请先修正无效 JSON，再点击“添加”。</div>
             ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
           </div>
         ) : null}
-
-      {connectionsPartialWarning ? (
-        <div className="card oauth-page-message oauth-page-message-error">
-          <div className="oauth-page-message-head">
-            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
-            <span className="badge badge-error">失败</span>
-          </div>
-        </div>
-      ) : null}
       </CenteredModal>
 
       <CenteredModal

@@ -209,6 +209,7 @@ export default function Accounts() {
   const isMountedRef = useRef(true);
   const focusLookupRef = useRef<{ accountId: number; token: number } | null>(null);
   const focusLookupSeqRef = useRef(0);
+  const completedFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -1232,17 +1233,18 @@ export default function Accounts() {
 
   useEffect(() => {
     const { accountId, openRebind } = readFocusAccountIntent(location.search);
-    if (!accountId || !loaded || activeSegment === "tokens") {
+    if (!accountId || !loaded || activeSegment === "tokens" || location.pathname === "/oauth") {
       focusLookupSeqRef.current += 1;
       focusLookupRef.current = null;
       return;
     }
 
+    const focusKey = `${location.key}:${accountId}`;
     const target = visibleAccounts.find((account) => account.id === accountId);
     const row = rowRefs.current.get(accountId);
     const cleanedSearch = clearFocusParams(location.search);
     if (!target || !row) {
-      if (focusLookupRef.current?.accountId === accountId) return;
+      if (focusLookupRef.current?.accountId === accountId || completedFocusKeyRef.current === focusKey) return;
       const token = focusLookupSeqRef.current + 1;
       focusLookupSeqRef.current = token;
       focusLookupRef.current = { accountId, token };
@@ -1254,6 +1256,7 @@ export default function Accounts() {
       void api.getOAuthConnections({ accountId, limit: 1 })
         .then((res) => {
           if (!isCurrentOwner()) return;
+          completedFocusKeyRef.current = focusKey;
           if (res.items.some((item) => item.accountId === accountId)) {
             navigate(
               { pathname: "/oauth", search: `?focusAccountId=${accountId}` },
@@ -1267,14 +1270,17 @@ export default function Accounts() {
           );
         })
         .catch(() => {
-          if (focusLookupRef.current?.token === token) {
-            focusLookupRef.current = null;
-          }
           if (!isCurrentOwner()) return;
+          completedFocusKeyRef.current = focusKey;
           navigate(
             { pathname: location.pathname, search: cleanedSearch },
             { replace: true },
           );
+        })
+        .finally(() => {
+          if (focusLookupRef.current?.token === token) {
+            focusLookupRef.current = null;
+          }
         });
       return;
     }
@@ -1309,6 +1315,7 @@ export default function Accounts() {
   }, [
     activeSegment,
     loaded,
+    location.key,
     location.pathname,
     location.search,
     navigate,
