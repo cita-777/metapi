@@ -612,4 +612,18 @@ describe('notifyService', () => {
     ).rejects.toThrow(/通知发送失败/);
   });
 
+  it('fails explicitly when ServerChan is enabled with a whitespace-only SendKey', async () => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.serverChanEnabled = true;
+    config.serverChanKey = '   ';
+
+    const { sendNotification } = await import('./notifyService.js');
+
+    await expect(
+      sendNotification('测试通知', 'body', 'info', { bypassThrottle: true, throwOnFailure: true }),
+    ).rejects.toThrow(/通知发送失败：serverchan/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
 });

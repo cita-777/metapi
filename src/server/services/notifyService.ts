@@ -279,8 +279,8 @@ export async function sendNotification(
     });
   }
 
-  const serverChanKey = String(config.serverChanKey || '').trim();
-  if (config.serverChanEnabled && serverChanKey) {
+  const serverChanKey = typeof config.serverChanKey === 'string' ? config.serverChanKey : '';
+  if (config.serverChanEnabled && serverChanKey.length > 0) {
     const form = new URLSearchParams({
       title,
       desp: `${resolvedMessage}\n\nLevel: ${level}\n${timeFootnote}`,
