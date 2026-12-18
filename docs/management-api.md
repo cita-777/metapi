@@ -35,6 +35,10 @@ Authorization: Bearer <AUTH_TOKEN>
 
 管理 API 不需要额外先调用“登录接口”；脚本直接带 `AUTH_TOKEN` 即可。
 
+管理端每分钟最多允许 60 次错误令牌尝试。只有非空令牌与 `AUTH_TOKEN` 不符时才计数。代理端单独限流，每分钟 120 次，只统计未知令牌（`invalid`）；已知 key 被禁用、过期、费用或次数超额均不计数。两端缺失凭据、管理员 IP 白名单拒绝、成功鉴权和数据库异常都不计数，在途请求不占额度。
+
+限流按单进程内的客户端 IPv4 地址或 IPv6 `/64` 前缀统计。反向代理部署需正确设置 `TRUSTED_PROXIES`。收到 `429` 时，检查脚本中的令牌，并按 `Retry-After` 响应头指定的秒数等待。详见[鉴权失败限流](./configuration.md#鉴权失败限流)。
+
 推荐先准备两个环境变量：
 
 ```bash
@@ -307,10 +311,12 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 `GET /api/accounts`
 
+默认包含 OAuth 连接。传入 `includeOauth=false` 可只获取普通账号和 API Key 连接，站点列表不受影响。该参数也适用于 `view=management`，可与 `refresh=1` 同时使用。
+
 返回账号快照对象，而不是裸数组。响应里包含：
 
 - `generatedAt`：快照生成时间
-- `accounts`：当前全部账号，以及关联站点、凭证模式、能力信息、今日花费、运行健康状态等聚合字段
+- `accounts`：本次查询返回的账号，以及关联站点、凭证模式、能力信息、今日花费、运行健康状态等聚合字段
 - `sites`：前端常用的站点列表快照
 
 示例：

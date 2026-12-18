@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { chatStreamChunks } from '../../fixtures/upstream/mock-upstream.mjs';
-import { executeCases, loadCases, selectCases } from './box-staging-runner.mjs';
+import { buildReport, executeCases, loadCases, selectCases } from './box-staging-runner.mjs';
 
 const catalog = loadCases(new URL('../../fixtures/e2e/cases.json', import.meta.url));
 
@@ -13,8 +16,16 @@ describe('box staging e2e runner', () => {
     expect(catalog.cases.every((item: { id: string; tags: string[] }) => item.id && item.tags.length > 0)).toBe(true);
     expect(JSON.stringify(catalog)).not.toContain('monitor-proxy');
     const proxy = selectCases(catalog.cases, ['proxy']);
-    expect(proxy.map((item: { id: string }) => item.id)).toEqual(['proxy-chat', 'proxy-stream', 'proxy-billing-log']);
-    expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual(['proxy-stream']);
+    expect(proxy.map((item: { id: string }) => item.id)).toEqual([
+      'proxy-chat', 'proxy-stream', 'proxy-billing-log',
+      'proxy-responses', 'proxy-responses-stream-billing-log',
+      'proxy-messages', 'proxy-messages-stream-billing-log',
+      'proxy-gemini-billing-log', 'proxy-gemini-stream-billing-log',
+    ]);
+    expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual([
+      'proxy-stream', 'proxy-responses-stream-billing-log',
+      'proxy-messages-stream-billing-log', 'proxy-gemini-stream-billing-log',
+    ]);
   });
 
   it('runs a tagged subset and does not print tokens', async () => {
@@ -64,8 +75,31 @@ describe('box staging e2e runner', () => {
           return { status: 200, text: async () => 'ok' };
         },
       });
-      expect(results).toEqual([{ id: 'ping', ok: true, detail: '' }]);
+      expect(results).toMatchObject([{ id: 'ping', ok: true, detail: '' }]);
     }
+  });
+
+  it('keeps headers, bodies and environment values out of results even on transport errors', async () => {
+    const env = { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy', OTHER: 'private-env' };
+    const results = await executeCases([
+      { id: 'ok', auth: 'admin', path: '/', tags: ['smoke'], expect: { status: 200 } },
+      { id: 'err', auth: 'proxy', path: '/', tags: ['proxy'] },
+    ], {
+      base: 'http://127.0.0.1', env,
+      fetchImpl: async (_url: string, init: RequestInit) => {
+        if (new Headers(init.headers).get('authorization') === 'Bearer fixture-admin') {
+          return new Response(JSON.stringify(env));
+        }
+        throw new Error(JSON.stringify({ ...init, env }));
+      },
+    });
+    const report = buildReport(results, 'start', 'end');
+    expect(report.summary).toEqual({ total: 2, passed: 1, failed: 1 });
+    expect(report.cases).toMatchObject([
+      { id: 'ok', tags: ['smoke'], status: 'passed', failureReason: null },
+      { id: 'err', tags: ['proxy'], status: 'failed', failureReason: 'request failed' },
+    ]);
+    expect(JSON.stringify({ results, report })).not.toMatch(/authorization|Bearer|fixture-admin|fixture-proxy|private-env|AUTH_TOKEN|PROXY_TOKEN/);
   });
 
   it.each([
@@ -139,6 +173,32 @@ describe('box staging e2e runner', () => {
       },
     });
     expect(result[0].ok).toBe(true); expect(polls).toBe(3); expect(proxyRequests).toBe(1);
+  });
+
+  it('writes a filtered report on CLI failure without request data', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'runner-report-'));
+    try {
+      const cases = join(dir, 'cases.json');
+      const report = join(dir, 'output', 'report.json');
+      writeFileSync(cases, JSON.stringify({ cases: [
+        { id: 'bad', tags: ['proxy'], auth: 'proxy', path: '/', body: 'sensitive-body' },
+        { id: 'ignored', tags: ['other'] },
+      ] }));
+      const script = fileURLToPath(new URL('./box-staging-runner.mjs', import.meta.url));
+      const result = spawnSync(process.execPath, [script, '--base', 'http://127.0.0.1:9', '--tag', 'proxy', '--cases', cases, '--report', report], {
+        encoding: 'utf8', env: { PROXY_TOKEN: 'fixture-proxy', AUTH_TOKEN: 'fixture-admin' },
+      });
+      expect(result.status).toBe(1);
+      const raw = readFileSync(report, 'utf8');
+      expect(raw + result.stdout + result.stderr).not.toMatch(/fixture-|authorization|sensitive-body|Bearer/i);
+      const data = JSON.parse(raw);
+      expect(data.runnerSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(Date.parse(data.finishedAt)).toBeGreaterThanOrEqual(Date.parse(data.startedAt));
+      expect(data.summary).toEqual({ total: 1, passed: 0, failed: 1 });
+      expect(data.cases).toEqual([{ id: 'bad', tags: ['proxy'], status: 'failed', durationMs: expect.any(Number), failureReason: 'request failed' }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns a nonzero CLI exit when an unknown tag selects no cases', () => {

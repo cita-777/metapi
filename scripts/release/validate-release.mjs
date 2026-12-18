@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseReleaseVersion } from '../runtime/update-contract.mjs';
 import { resolveWebRelease } from './web-release.mjs';
 
 export function validateRelease(tag, packageVersion) {
@@ -8,6 +9,14 @@ export function validateRelease(tag, packageVersion) {
     throw new Error('Expected vX.Y.Z or vX.Y.Z-dev.N matching package.json');
   }
   return { version: version.normalized, channel: version.channel, prerelease: version.channel === 'development' };
+}
+
+// release:prepare 和 release:preflight 的目标版本，可带前缀 v。规则与打 tag 时的校验相同。
+export function resolveReleaseTarget(input) {
+  const parsed = parseReleaseVersion(input);
+  if (!parsed) throw new Error(`版本号无效：${input}。只接受 X.Y.Z 或 X.Y.Z-dev.N，可带前缀 v`);
+  const release = validateRelease(undefined, parsed.normalized);
+  return { ...release, tag: `v${release.version}` };
 }
 
 // 手工镜像允许自定义标签。带完整版本号的标签也会成为对外的版本声明。

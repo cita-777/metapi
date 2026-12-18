@@ -8,7 +8,7 @@ import Models from './Models.js';
 import ProgramLogs from './ProgramLogs.js';
 import Sites from './Sites.js';
 import TokenRoutes from './TokenRoutes.js';
-import { TokensPanel } from './Tokens.js';
+import { TokensPanel } from './tokens/TokensPanel.js';
 
 vi.mock('../api.js', () => ({
   api: {

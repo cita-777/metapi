@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { useAnimatedVisibility } from './useAnimatedVisibility.js';
+import { useOverlayLifecycle } from './useOverlayLifecycle.js';
 
 type CenteredModalProps = {
   open: boolean;
@@ -9,6 +10,10 @@ type CenteredModalProps = {
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: number;
+  fullWidth?: boolean;
+  danger?: boolean;
+  describeByBody?: boolean;
+  busy?: boolean;
   bodyStyle?: React.CSSProperties;
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
@@ -22,6 +27,10 @@ export default function CenteredModal({
   children,
   footer,
   maxWidth = 860,
+  fullWidth = true,
+  danger = false,
+  describeByBody = false,
+  busy,
   bodyStyle,
   closeOnBackdrop = false,
   closeOnEscape = false,
@@ -33,14 +42,9 @@ export default function CenteredModal({
     && typeof document.body.appendChild === 'function'
     && typeof document.body.removeChild === 'function';
 
-  useEffect(() => {
-    if (!open || !canUsePortal) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [canUsePortal, open]);
+  const titleId = useId();
+  const bodyId = describeByBody ? `${titleId}-body` : undefined;
+  const panelRef = useOverlayLifecycle(open && canUsePortal && presence.shouldRender);
 
   useEffect(() => {
     if (!open || !closeOnEscape || !canUsePortal) return;
@@ -62,12 +66,24 @@ export default function CenteredModal({
       onClick={closeOnBackdrop ? onClose : undefined}
     >
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
+        aria-busy={busy}
+        tabIndex={-1}
+        inert={!open}
         className={`modal-content ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-        style={{ width: '100%', maxWidth }}
+        style={{
+          width: fullWidth ? '100%' : undefined,
+          maxWidth,
+          border: danger ? '1px solid color-mix(in srgb, var(--color-danger) 35%, var(--color-border))' : undefined,
+        }}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="modal-header">
-          <div className="modal-title">{title}</div>
+        <div className="modal-header" style={danger ? { color: 'var(--color-danger)' } : undefined}>
+          <div className="modal-title" id={titleId}>{title}</div>
           {showCloseButton ? (
             <button
               type="button"
@@ -79,7 +95,7 @@ export default function CenteredModal({
             </button>
           ) : null}
         </div>
-        <div className="modal-body" style={bodyStyle}>
+        <div id={bodyId} className="modal-body" style={bodyStyle}>
           {children}
         </div>
         {footer ? <div className="modal-footer">{footer}</div> : null}

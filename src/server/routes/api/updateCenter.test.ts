@@ -1,4 +1,5 @@
 import { migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { RELEASE_NODE_MAJOR } from '../../../../scripts/runtime/update-contract.mjs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -81,7 +82,7 @@ function supportedLocalStatus(overrides: Record<string, unknown> = {}) {
       runtimeDir: '/tmp/metapi-runtime',
       architecture: 'amd64',
       platform: 'linux',
-      nodeMajor: 25,
+      nodeMajor: RELEASE_NODE_MAJOR,
       persistent: true,
       writable: true,
       currentVersion: '1.2.3',

@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, Headers } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord } from '../shared/values.js';
@@ -129,7 +130,7 @@ export async function refreshSub2ApiManagedSession(params: {
 
   const siteUrl = parseSiteUrl(params.site.url);
   if (!siteUrl) throw new Error('Invalid Sub2API site URL');
-  siteUrl.pathname = `${siteUrl.pathname.replace(/\/+$/, '')}/api/v1/auth/refresh`;
+  siteUrl.pathname = `${stripTrailingSlashes(siteUrl.pathname)}/api/v1/auth/refresh`;
   let status = 0;
   let rawText = '';
   let payload: unknown = null;

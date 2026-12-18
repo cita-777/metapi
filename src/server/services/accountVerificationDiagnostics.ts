@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { isRecord } from '../shared/values.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 
@@ -217,7 +218,7 @@ export async function diagnoseAccountVerificationFailure(
 
   const endpoint = options.baseUrl;
   result.endpoint = endpoint;
-  const requestBaseUrl = endpoint.replace(/\/+$/, '');
+  const requestBaseUrl = stripTrailingSlashes(endpoint);
   const fetchImpl = options.fetchImpl ?? fetch;
 
   const headerVariants = buildAccountVerificationHeaderVariants(

@@ -4,6 +4,7 @@ import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import TokenRoutes from './TokenRoutes.js';
+import ManualRoutePanel from './token-routes/ManualRoutePanel.js';
 import { ROUTE_ICON_NONE_VALUE } from './token-routes/utils.js';
 
 const { apiMock, getBrandMock } = vi.hoisted(() => ({
@@ -1366,6 +1367,7 @@ describe('TokenRoutes grouped source models', () => {
       });
       await flushMicrotasks();
 
+      expect(collectText(root.root)).toContain('模型重定向');
       expect(findInputByPlaceholder(root.root, '搜索来源模型')).toBeTruthy();
 
       await act(async () => {
@@ -1384,7 +1386,6 @@ describe('TokenRoutes grouped source models', () => {
       });
       await flushMicrotasks();
 
-      expect(collectText(root.root)).toContain('模型重定向');
       expect(apiMock.addRoute).toHaveBeenCalledWith(expect.objectContaining({
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -1460,6 +1461,37 @@ describe('TokenRoutes grouped source models', () => {
         sourceRouteIds: [11],
         displayIcon: ROUTE_ICON_NONE_VALUE,
       }));
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('keeps exact routes outside the discovery limit and counts overlapping names once', async () => {
+    apiMock.getRoutesSummary.mockResolvedValue(['z-exact', 'a-000'].map((modelPattern, id) => ({
+      id: id + 1, modelPattern, routeMode: 'pattern', enabled: true, sourceRouteIds: [],
+      channelCount: 1, enabledChannelCount: 1, siteNames: ['site-a'],
+    })));
+    apiMock.getModelTokenCandidates.mockResolvedValue({
+      models: Object.fromEntries(Array.from({ length: 902 }, (_, i) => [`a-${String(i).padStart(3, '0')}`, []])),
+    });
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(<MemoryRouter initialEntries={['/routes']}><ToastProvider><TokenRoutes /></ToastProvider></MemoryRouter>);
+      });
+      await flushMicrotasks();
+      for (const label of ['新建群组', '改用高级规则']) {
+        await act(async () => { findButtonByText(root.root, label).props.onClick(); });
+        await flushMicrotasks();
+      }
+      await act(async () => {
+        findInputByPlaceholder(root.root, '模型匹配').props.onChange({ target: { value: 're:^(z-exact|a-000|a-800|a-801)$' } });
+      });
+      const preview = root.root.findByType(ManualRoutePanel).findAllByType('code').map(collectText);
+      expect(preview).toEqual(expect.arrayContaining(['z-exact', 'a-000', 'a-800']));
+      expect(preview).not.toContain('a-801');
+      expect(collectText(root.root)).toMatch(/命中样本\s*3\s*\/\s*802/);
     } finally {
       root?.unmount();
     }

@@ -283,6 +283,42 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
   });
 
+  it('filters OAuth identities per request without narrowing the shared snapshot', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Mixed', url: 'https://mixed.example.com', platform: 'new-api',
+    }).returning().get();
+    const base = { siteId: site.id, accessToken: 'session' };
+    await db.insert(schema.accounts).values([
+      { ...base, username: 'regular' },
+      { ...base, username: 'key', accessToken: '', apiToken: 'key', extraConfig: JSON.stringify({ credentialMode: 'apikey' }) },
+      { ...base, username: 'structured', oauthProvider: 'codex' },
+      { ...base, username: 'legacy', extraConfig: JSON.stringify({ oauth: { provider: 'codex' } }) },
+    ]).run();
+
+    const list = async (query: string) => {
+      const response = await app.inject({ url: `/api/accounts${query}` });
+      expect(response.statusCode).toBe(200);
+      const data = response.json();
+      expect(data.generatedAt).toBeTruthy();
+      if (!query.includes('view=management')) {
+        expect(data.sites).toMatchObject([{ id: site.id }]);
+      }
+      return data.accounts.map((account: { username: string }) => account.username).sort();
+    };
+    const all = ['key', 'legacy', 'regular', 'structured'];
+    expect(await list('?refresh=1&includeOauth=false')).toEqual(['key', 'regular']);
+    expect(await list('')).toEqual(all);
+    expect(await list('?includeOauth=0')).toEqual(['key', 'regular']);
+    expect(await list('?includeOauth=true')).toEqual(all);
+    expect(await list('?view=management&includeOauth=off')).toEqual(['key', 'regular']);
+  });
+
+  it.each(['invalid', '', 'false&includeOauth=true'])('rejects ambiguous includeOauth=%s', async (value) => {
+    const response = await app.inject({ url: `/api/accounts?includeOauth=${value}` });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().message).toContain('includeOauth');
+  });
+
   it('uses structured oauth columns when listing oauth account capabilities and runtime health', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Structured Codex Site',

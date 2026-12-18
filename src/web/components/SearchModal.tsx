@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import { formatDateLocal, formatDateTimeMinuteLocal } from '../pages/helpers/checkinLogTime.js';
 import { buildAccountFocusPath, buildSiteFocusPath, buildTokenFocusPath } from '../pages/helpers/navigationFocus.js';
 import { useI18n } from '../i18n.js';
 import { useAnimatedVisibility } from './useAnimatedVisibility.js';
+import { useAsyncResource } from './useAsyncResource.js';
 
 interface SiteResult {
   id: number;
@@ -13,6 +14,7 @@ interface SiteResult {
 }
 
 interface AccountResult {
+  isOauth?: boolean;
   id: number;
   username: string | null;
   status?: string | null;
@@ -69,48 +71,43 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
   const { t } = useI18n();
   const presence = useAnimatedVisibility(open, 180);
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult | null>(null);
-  const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const timerRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (open) {
-      setQuery('');
-      setResults(null);
-      setTimeout(() => inputRef.current?.focus(), 100);
-    }
-  }, [open]);
-
-  const doSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
-      setResults(null);
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await api.search(q);
-      setResults({
+  const { data: results, loading, error, reload, reset } = useAsyncResource<SearchResult>(
+    async (signal) => {
+      const res = await api.search(query, { signal });
+      return {
         models: Array.isArray(res?.models) ? res.models : [],
         accounts: Array.isArray(res?.accounts) ? res.accounts : [],
         accountTokens: Array.isArray(res?.accountTokens) ? res.accountTokens : [],
         sites: Array.isArray(res?.sites) ? res.sites : [],
         checkinLogs: Array.isArray(res?.checkinLogs) ? res.checkinLogs : [],
         proxyLogs: Array.isArray(res?.proxyLogs) ? res.proxyLogs : [],
-      });
-    } catch {
-      // ignore search errors in modal
-    } finally {
-      setLoading(false);
+      };
+    },
+    { autoLoad: false, enabled: open },
+  );
+
+  useEffect(() => {
+    if (!open) {
+      reset();
+      setQuery('');
+      return;
     }
-  }, []);
+    const timer = setTimeout(() => inputRef.current?.focus(), 100);
+    return () => clearTimeout(timer);
+  }, [open, reset]);
+
+  useEffect(() => {
+    if (!open || !query.trim()) return;
+    const timer = setTimeout(() => { void reload(); }, 300);
+    return () => clearTimeout(timer);
+  }, [open, query, reload]);
 
   const handleInput = (val: string) => {
+    if (val === query) return;
+    reset();
     setQuery(val);
-    clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => doSearch(val), 300);
   };
 
   const goTo = (path: string) => {
@@ -156,7 +153,12 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
         </div>
 
         <div style={{ maxHeight: 400, overflow: 'auto', padding: '8px 0' }}>
-          {query && !loading && !hasResults && (
+          {error && (
+            <div role="alert" style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--color-danger)', fontSize: 13 }}>
+              {t('请求失败')}
+            </div>
+          )}
+          {results && !hasResults && (
             <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: 13 }}>
               {t('没有找到匹配结果')}
             </div>
@@ -205,7 +207,7 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
                 <button
                   key={a.id}
                   className="search-result-item"
-                  onClick={() => goTo(buildAccountFocusPath(a.id, {
+                  onClick={() => goTo(a.isOauth ? `/oauth?focusAccountId=${a.id}` : buildAccountFocusPath(a.id, {
                     openRebind: a.status === 'expired',
                     segment: a.segment,
                   }))}

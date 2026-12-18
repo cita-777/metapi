@@ -31,7 +31,7 @@ import {
   clearFocusParams,
   readFocusAccountIntent,
 } from "./helpers/navigationFocus.js";
-import { TokensPanel } from "./Tokens.js";
+import { TokensPanel } from "./tokens/TokensPanel.js";
 import { tr } from "../i18n.js";
 import {
   buildCustomReorderUpdates,
@@ -206,6 +206,16 @@ export default function Accounts() {
   });
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+  const focusLookupRef = useRef<{ accountId: number; token: number } | null>(null);
+  const focusLookupSeqRef = useRef(0);
+  const completedFocusKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const lastRebindTargetRef = useRef<any | null>(null);
   const modelModalRequestSeqRef = useRef(0);
   const rebindOperationRef = useRef(0);
@@ -218,9 +228,10 @@ export default function Accounts() {
 
   const load = async (forceRefresh = false) => {
     try {
-      const snapshot = await api.getAccountsSnapshot(
-        forceRefresh ? { refresh: true } : undefined,
-      );
+      const snapshot = await api.getAccountsSnapshot({
+        refresh: forceRefresh,
+        includeOauth: false,
+      });
       const nextAccounts = snapshot.accounts;
       const nextSites = snapshot.sites;
       setAccounts(nextAccounts);
@@ -1222,18 +1233,60 @@ export default function Accounts() {
 
   useEffect(() => {
     const { accountId, openRebind } = readFocusAccountIntent(location.search);
-    if (!accountId || !loaded || activeSegment === "tokens") return;
+    if (!accountId || !loaded || activeSegment === "tokens" || location.pathname === "/oauth") {
+      focusLookupSeqRef.current += 1;
+      focusLookupRef.current = null;
+      return;
+    }
 
+    const focusKey = `${location.key}:${accountId}`;
     const target = visibleAccounts.find((account) => account.id === accountId);
     const row = rowRefs.current.get(accountId);
     const cleanedSearch = clearFocusParams(location.search);
     if (!target || !row) {
-      navigate(
-        { pathname: location.pathname, search: cleanedSearch },
-        { replace: true },
-      );
+      if (focusLookupRef.current?.accountId === accountId || completedFocusKeyRef.current === focusKey) return;
+      const token = focusLookupSeqRef.current + 1;
+      focusLookupSeqRef.current = token;
+      focusLookupRef.current = { accountId, token };
+      const isCurrentOwner = () =>
+        isMountedRef.current
+        && focusLookupSeqRef.current === token
+        && focusLookupRef.current?.accountId === accountId;
+
+      void api.getOAuthConnections({ accountId, limit: 1 })
+        .then((res) => {
+          if (!isCurrentOwner()) return;
+          completedFocusKeyRef.current = focusKey;
+          if (res.items.some((item) => item.accountId === accountId)) {
+            navigate(
+              { pathname: "/oauth", search: `?focusAccountId=${accountId}` },
+              { replace: true },
+            );
+            return;
+          }
+          navigate(
+            { pathname: location.pathname, search: cleanedSearch },
+            { replace: true },
+          );
+        })
+        .catch(() => {
+          if (!isCurrentOwner()) return;
+          completedFocusKeyRef.current = focusKey;
+          navigate(
+            { pathname: location.pathname, search: cleanedSearch },
+            { replace: true },
+          );
+        })
+        .finally(() => {
+          if (focusLookupRef.current?.token === token) {
+            focusLookupRef.current = null;
+          }
+        });
       return;
     }
+
+    focusLookupSeqRef.current += 1;
+    focusLookupRef.current = null;
 
     row.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightAccountId(accountId);
@@ -1262,6 +1315,7 @@ export default function Accounts() {
   }, [
     activeSegment,
     loaded,
+    location.key,
     location.pathname,
     location.search,
     navigate,
@@ -1285,7 +1339,12 @@ export default function Accounts() {
   return (
     <div className="animate-fade-in">
       <div className="page-header">
-        <h2 className="page-title">{tr("连接管理")}</h2>
+        <div>
+          <h2 className="page-title">{tr("连接管理")}</h2>
+          {activeSegment !== "tokens" && (
+            <div className="page-subtitle">{tr("OAuth 连接请前往「OAuth 管理」维护。")}</div>
+          )}
+        </div>
         {activeSegment !== "tokens" && (
           <div className="page-actions accounts-page-actions">
             {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}

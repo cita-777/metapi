@@ -5,7 +5,7 @@ import { and, eq } from 'drizzle-orm';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
 import { db, schema } from '../../db/index.js';
-import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
@@ -805,6 +805,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 for (const line of consumed.lines) {
                   reply.raw.write(line);
                 }
+                const failure = geminiGenerateContentTransformer.stream.getStreamError(consumed.events);
+                if (failure) throw new Error(failure);
               }
               const tail = decoder.decode();
               if (tail) {
@@ -818,6 +820,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 for (const line of consumed.lines) {
                   reply.raw.write(line);
                 }
+                const failure = geminiGenerateContentTransformer.stream.getStreamError(consumed.events);
+                if (failure) throw new Error(failure);
               }
               const parsedUsage = parseProxyUsage(aggregateState);
               const latency = Date.now() - startTime;
@@ -1206,6 +1210,46 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         upstreamPath = endpointResult.upstreamPath;
         const upstream = endpointResult.upstream;
         const firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
+        if (wantsSseEnvelope && geminiGenerateContentTransformer.stream.isSseContentType(upstream.headers.get('content-type'))) {
+          reply.hijack();
+          reply.raw.statusCode = upstream.status;
+          reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          let usage = parseProxyUsage(null);
+          let present = false;
+          let failure: string | undefined;
+          const write = (payload: unknown) => reply.raw.write(geminiGenerateContentTransformer.stream.serializeSsePayload(payload));
+          try {
+            await geminiGenerateContentTransformer.compatibility.streamCompatibleGemini({
+              model: actualModel,
+              reader: getRuntimeResponseReader(upstream),
+              onPayload(payload) {
+                present ||= hasProxyUsagePayload(payload);
+                usage = mergeProxyUsage(usage, parseProxyUsage(payload));
+              },
+              usage: () => present ? usage : undefined,
+              write: (payload) => write(isGeminiCliDownstream ? { response: payload } : payload),
+            });
+          } catch (error) {
+            failure = error instanceof Error ? error.message : 'Upstream stream failed';
+            write({ error: { code: 502, status: 'INTERNAL', message: failure } });
+          } finally {
+            reply.raw.end();
+          }
+          await recordMeteredSurfaceOutcome({
+            ...attemptLog, upstreamHeaders: upstream.headers,
+            parsedUsage: usage, upstreamUsagePresent: present, failure,
+            httpStatus: failure ? 502 : upstream.status, latencyMs: Date.now() - startTime,
+            upstreamPath, firstByteLatencyMs,
+          });
+          const headers = buildSurfaceProxyDebugResponseHeaders(upstream);
+          if (failure) {
+            await tokenRouter.recordFailure(selected.channel.id, { status: 502, errorText: failure }, selected.account.id, selected.sourceSnapshot);
+            await finalizeDebugFailure(502, { stream: true, usage, error: failure }, upstreamPath, headers);
+          } else {
+            await finalizeDebugSuccess(upstream.status, upstreamPath, headers, { stream: true, usage });
+          }
+          return;
+        }
         const rawText = await readRuntimeResponseText(upstream);
         let upstreamData: unknown = rawText;
         try {

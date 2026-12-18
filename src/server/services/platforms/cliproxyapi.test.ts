@@ -1,5 +1,6 @@
 import '../../test-fixtures/isolatedDb.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
@@ -35,6 +36,21 @@ describe('CliProxyApiAdapter detect', () => {
 
   it('detects known default cliproxy port', async () => {
     expect(await adapter.detect('http://127.0.0.1:8317')).toBe(true);
+  });
+
+  it('recognizes a remote default port without probing the management endpoint', async () => {
+    const previous = getGlobalDispatcher();
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    const dispatch = vi.spyOn(agent, 'dispatch');
+    setGlobalDispatcher(agent);
+    try {
+      expect(await adapter.detect('https://gateway.invalid:8317/v1')).toBe(true);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      setGlobalDispatcher(previous);
+      await agent.close();
+    }
   });
 
   it('does not treat generic 401 response as cliproxy', async () => {

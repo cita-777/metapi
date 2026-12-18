@@ -533,7 +533,7 @@ describe('updateCenterLocalUpdateService', () => {
       channel: 'stable',
       platform: 'linux',
       arch: 'amd64',
-      nodeMajor: 22,
+      nodeMajor: runtimeNodeMajor,
       entrypoint: 'dist/server/index.js',
       migrationEntrypoint: 'dist/server/migrate.js',
       artifactName: 'metapi-server-v1.2.3-linux-amd64.tar.gz',
@@ -549,11 +549,10 @@ describe('updateCenterLocalUpdateService', () => {
       architecture: 'amd64',
       enforcePersistent: false,
       validateNativeModules: false,
-      expectedNodeMajor: 22,
     })).rejects.toMatchObject({ code: 'CHECKSUM_MISMATCH' });
   });
 
-  it('revalidates a local bundle before a manual rollback', async () => {
+  it('blocks an incompatible previous in status, pending recovery and manual rollback', async () => {
     const root = await makeTempRoot();
     const runtime = join(root, 'runtime');
     const first = await makeArchive(root, '1.2.3');
@@ -568,12 +567,17 @@ describe('updateCenterLocalUpdateService', () => {
     await installUpdateCenterRelease({ ...options, archivePath: first, targetVersion: '1.2.3' });
     await clearUpdateCenterPendingState(runtime);
     await installUpdateCenterRelease({ ...options, archivePath: second, targetVersion: '1.3.0' });
-    await clearUpdateCenterPendingState(runtime);
     await writeFile(join(runtime, 'releases', '1.2.3', 'release.json'), JSON.stringify({
       ...JSON.parse(await readFile(join(runtime, 'releases', '1.2.3', 'release.json'), 'utf8')),
-      nodeMajor: 99,
+      nodeMajor: runtimeNodeMajor - 1,
     }));
 
+    const { installedVersions } = await getUpdateCenterLocalStatus(runtime);
+    expect(installedVersions.find(entry => entry.previous)?.switchBlockedReason).toContain('Docker image');
+    await expect(rollbackPendingUpdateCenter(new Error('candidate failed'), runtime)).resolves.toMatchObject({
+      updateState: 'failed', restartPending: false, lastError: expect.stringContaining('Docker image'),
+    });
+    expect(await loadUpdateCenterPendingState(runtime)).toBeNull();
     await expect(rollbackUpdateCenter({ ...options, targetVersion: '1.2.3' })).rejects.toMatchObject({
       code: 'NODE_VERSION_MISMATCH',
     });

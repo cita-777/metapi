@@ -3,18 +3,11 @@ import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import ts from 'typescript';
+import { classifyDrift, filesByRule, type DriftFinding, type DriftMatch } from './repo-drift-debt.js';
+import { checkTestRules } from './repo-drift-test-rules.js';
+import { findEscapeHatches, type EscapeLines } from './repo-drift-escape-hatches.js';
 
 type ReportFormat = 'text' | 'markdown';
-type Severity = 'violation' | 'tracked_debt';
-
-type DriftFinding = {
-  ruleId: string;
-  severity: Severity;
-  file: string;
-  line: number;
-  message: string;
-  excerpt: string;
-};
 
 type DriftReport = {
   root: string;
@@ -28,7 +21,6 @@ type RuleSpec = {
   description: string;
   fileFilter: (file: string) => boolean;
   message: string | ((file: string, line: string) => string);
-  allowlistedFiles?: Set<string>;
 } & (
   | { lineMatch: (line: string, file: string) => boolean }
   | { sourceMatches: (source: string) => Iterable<number> }
@@ -36,12 +28,12 @@ type RuleSpec = {
 
 type RunOptions = {
   root: string;
+  writeBaseline: boolean;
 };
 
-const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
-
-const TOP_LEVEL_PAGE_IMPORT_ALLOWLIST = new Set([
-  'src/web/pages/Accounts.tsx',
+const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
+const SKIP_DIRS = new Set([
+  '.git', '.worktrees', 'node_modules', 'dist', 'coverage', 'generated', 'vendor', 'third-party', 'third_party',
 ]);
 
 type HelperOwnerRule = {
@@ -120,12 +112,10 @@ function isFunctionInitializer(initializer?: ts.Expression): boolean {
   return ts.isFunctionExpression(initializer) || ts.isArrowFunction(initializer);
 }
 
-function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: string): DriftFinding[] {
+function checkHelperDefinitions(rule: HelperOwnerRule, ast: ts.SourceFile): DriftMatch[] {
   const { id, owners, replacements } = rule;
-  if (!rule.namePattern.test(source)) return [];
-
-  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
-  const findings: DriftFinding[] = [];
+  const { fileName: file, text: source } = ast;
+  const findings: DriftMatch[] = [];
   function visit(node: ts.Node): void {
     if (
       ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body)
@@ -142,7 +132,6 @@ function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: str
           const newline = source.indexOf('\n', start);
           findings.push({
             ruleId: id,
-            severity: 'violation',
             file,
             line: line + 1,
             message: `请使用 ${owner} 中的共享实现`,
@@ -166,9 +155,7 @@ function walkFiles(root: string, currentDir = root): string[] {
   const files: string[] = [];
 
   for (const entry of entries) {
-    if (entry === '.git' || entry === '.worktrees' || entry === 'node_modules' || entry === 'dist' || entry === 'coverage') {
-      continue;
-    }
+    if (SKIP_DIRS.has(entry)) continue;
 
     const fullPath = resolve(currentDir, entry);
     const stat = lstatSync(fullPath);
@@ -181,7 +168,7 @@ function walkFiles(root: string, currentDir = root): string[] {
     }
 
     const extension = extname(entry);
-    if (SOURCE_EXTENSIONS.has(extension) || extension === '.css' || extension === '.mjs') {
+    if (SOURCE_EXTENSIONS.has(extension) || extension === '.css') {
       files.push(fullPath);
     }
   }
@@ -190,10 +177,7 @@ function walkFiles(root: string, currentDir = root): string[] {
 }
 
 function isNonTestSource(file: string): boolean {
-  return !file.endsWith('.test.ts')
-    && !file.endsWith('.test.tsx')
-    && !file.endsWith('.test.js')
-    && !file.endsWith('.test.jsx');
+  return !/\.(?:test|spec)\.[^.\/]+$/.test(file);
 }
 
 function isTopLevelPageFile(file: string): boolean {
@@ -202,7 +186,7 @@ function isTopLevelPageFile(file: string): boolean {
 }
 
 function isWebPresentationSource(file: string): boolean {
-  return file.startsWith('src/web/') && /\.(?:tsx?|css)$/.test(file) && !file.includes('.test.');
+  return file.startsWith('src/web/') && /\.(?:tsx?|css)$/.test(file) && isNonTestSource(file);
 }
 
 function patternMatches(pattern: RegExp, include?: (match: RegExpMatchArray) => boolean) {
@@ -391,7 +375,6 @@ function createRules(cssTokens: Set<string>, controlVariants: Set<string>): Rule
         const imported = match?.[1] ?? 'another page file';
         return `top-level page imports ${imported}`;
       },
-      allowlistedFiles: TOP_LEVEL_PAGE_IMPORT_ALLOWLIST,
     },
   ];
 }
@@ -415,12 +398,7 @@ function* matchingLines(rule: RuleSpec, source: string, file: string) {
 
 export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftReport {
   const root = resolve(options.root ?? process.cwd());
-  const report: DriftReport = {
-    root,
-    generatedAt: new Date().toISOString(),
-    violations: [],
-    trackedDebt: [],
-  };
+  const matches: DriftMatch[] = [];
 
   const files = walkFiles(root).map((file) => normalizeRelativePath(root, file));
   const sources = new Map<string, string>();
@@ -448,10 +426,18 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
     }
   }
   const rules = createRules(cssTokens, controlVariants);
+  const escapeHatches = new Map<string, EscapeLines>();
   for (const file of files) {
+    if (!SOURCE_EXTENSIONS.has(extname(file))) continue;
+    let parsed: ts.SourceFile | undefined;
+    const ast = () => parsed ??= ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
+    if (/^(?:src|scripts|test)\//.test(file)) {
+      escapeHatches.set(file, findEscapeHatches(readSource(file), ast));
+    }
+    if (!isNonTestSource(file)) matches.push(...checkTestRules(ast()));
     for (const rule of HELPER_OWNER_RULES) {
-      if (file.startsWith(rule.scope) && SOURCE_EXTENSIONS.has(extname(file))) {
-        report.violations.push(...checkHelperDefinitions(rule, file, readSource(file)));
+      if (file.startsWith(rule.scope) && rule.namePattern.test(readSource(file))) {
+        matches.push(...checkHelperDefinitions(rule, ast()));
       }
     }
   }
@@ -461,25 +447,21 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
       if (!rule.fileFilter(file)) continue;
 
       for (const { lineNumber, text } of matchingLines(rule, readSource(file), file)) {
-        const finding: DriftFinding = {
+        matches.push({
           ruleId: rule.id,
-          severity: rule.allowlistedFiles?.has(file) ? 'tracked_debt' : 'violation',
           file,
           line: lineNumber,
           message: typeof rule.message === 'function' ? rule.message(file, text) : rule.message,
           excerpt: text.trim(),
-        };
-
-        if (finding.severity === 'tracked_debt') {
-          report.trackedDebt.push(finding);
-        } else {
-          report.violations.push(finding);
-        }
+        });
       }
     }
   }
 
-  return report;
+  return {
+    root, generatedAt: new Date().toISOString(),
+    ...classifyDrift(root, matches, escapeHatches, options.writeBaseline ?? false),
+  };
 }
 
 function formatFindingText(finding: DriftFinding): string {
@@ -493,6 +475,8 @@ function formatFindingMarkdownRow(finding: DriftFinding): string {
 }
 
 export function formatRepoDriftReport(report: DriftReport, format: ReportFormat = 'text'): string {
+  const summary = [...filesByRule(report.trackedDebt)].map(([id, files]) => `${id}: ${files.size}`).sort().join(', ');
+  const debtFiles = `Tracked files by rule: ${summary || 'none'}`;
   if (format === 'markdown') {
     const lines: string[] = [
       '# Repo Drift Report',
@@ -501,6 +485,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
       `- Generated at: \`${report.generatedAt}\``,
       `- Violations: **${report.violations.length}**`,
       `- Tracked debt: **${report.trackedDebt.length}**`,
+      `- ${debtFiles}`,
       '',
     ];
 
@@ -530,6 +515,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
   const lines: string[] = [
     `Repo drift report for ${report.root}`,
     `Generated at ${report.generatedAt}`,
+    debtFiles,
     '',
     `Violations: ${report.violations.length}`,
   ];
@@ -551,6 +537,7 @@ export function formatRepoDriftReport(report: DriftReport, format: ReportFormat 
 }
 
 type CliOptions = {
+  writeBaseline: boolean;
   format: ReportFormat;
   output?: string;
   reportOnly: boolean;
@@ -559,6 +546,7 @@ type CliOptions = {
 
 function parseCliOptions(argv: string[]): CliOptions {
   const options: CliOptions = {
+    writeBaseline: false,
     format: 'text',
     reportOnly: false,
   };
@@ -573,6 +561,10 @@ function parseCliOptions(argv: string[]): CliOptions {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === '--write-baseline') {
+      options.writeBaseline = true;
+      continue;
+    }
     if (arg === '--format') {
       const value = readRequiredValue(arg, index);
       if (value !== 'text' && value !== 'markdown') {
@@ -618,11 +610,11 @@ const isMainModule = (() => {
 if (isMainModule) {
   try {
     const options = parseCliOptions(process.argv.slice(2));
-    const report = runRepoDriftCheck({ root: options.root });
+    const report = runRepoDriftCheck({ root: options.root, writeBaseline: options.writeBaseline });
     const contents = formatRepoDriftReport(report, options.format);
     maybeWriteReport(options.output, contents);
     console.log(contents);
-    process.exit(report.violations.length > 0 && !options.reportOnly ? 1 : 0);
+    process.exitCode = report.violations.length > 0 && !options.reportOnly ? 1 : 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message);

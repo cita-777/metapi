@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { parseRouteRoutingConfig } from './routeRoutingPreset.js';
 
 const id = z.number().int().positive();
@@ -10,9 +11,9 @@ const token = base.extend({ accountId: id, name: z.string(), token: z.string(), 
 const route = base.extend({ modelPattern: z.string().min(1), routingConfig: z.string().refine((value) => parseRouteRoutingConfig(value) !== null, '路由策略快照无效').nullable().optional() });
 const channel = base.extend({ routeId: id, accountId: id, tokenId: id.nullable().optional(), oauthRouteUnitId: id.nullable().optional(), sortOrder: z.number().int().optional(), enabled: z.boolean().optional() });
 const sectionSchema = z.object({
-  sites: z.array(base.extend({ name: z.string(), url: z.string().url(), platform: z.string().min(1), maxConcurrency: z.number().int().min(0).optional() })),
+  sites: z.array(base.extend({ name: z.string(), url: configUrlText.url(), platform: z.string().min(1), maxConcurrency: z.number().int().min(0).optional() })),
   accounts: z.array(account), accountTokens: z.array(token), tokenRoutes: z.array(route), routeChannels: z.array(channel),
-  siteApiEndpoints: z.array(base.extend({ siteId: id, url: z.string().url() })).optional(),
+  siteApiEndpoints: z.array(base.extend({ siteId: id, url: configUrlText.url() })).optional(),
   routeGroupSources: z.array(base.extend({ groupRouteId: id, sourceRouteId: id })),
   oauthRouteUnits: z.array(base.extend({ siteId: id, name: z.string(), provider: z.string(), strategy: z.enum(['round_robin', 'stick_until_unavailable']).optional() })).optional(),
   oauthRouteUnitMembers: z.array(base.extend({ unitId: id, accountId: id })).optional(),

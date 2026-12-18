@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { extract as tarExtract, list as tarList } from 'tar';
-import { normalizeDatabaseCompatibility, compareReleaseVersions, isUpdateTaskId, type DatabaseCompatibility, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
+import { normalizeDatabaseCompatibility, compareReleaseVersions, isUpdateTaskId, RELEASE_NODE_MAJOR, type DatabaseCompatibility, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
 import { updateCenterDatabaseBlockReason } from './updateCenterDatabaseCompatibility.js';
 import { ReleaseSignatureVerificationError, RELEASE_CHECKSUM_SIGNATURE_ASSET, verifyOfficialReleaseChecksums } from './updateCenterReleaseSignature.js';
 
@@ -44,7 +44,7 @@ export const UPDATE_CENTER_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 export const UPDATE_CENTER_MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
 export const UPDATE_CENTER_MAX_ARCHIVE_ENTRIES = 100_000;
 export const UPDATE_CENTER_MAX_REDIRECTS = 5;
-export const UPDATE_CENTER_REQUIRED_NODE_MAJOR = 25;
+export const UPDATE_CENTER_REQUIRED_NODE_MAJOR = RELEASE_NODE_MAJOR;
 export const UPDATE_CENTER_RELEASE_HOSTS = Object.freeze([
   'github.com',
   'api.github.com',
@@ -118,7 +118,6 @@ export type UpdateCenterInstallInput = {
   runtimeDir?: string;
   taskId?: string;
   signal?: AbortSignal;
-  expectedNodeMajor?: number;
   architecture?: 'amd64' | 'arm64';
   platform?: NodeJS.Platform;
   enforcePersistent?: boolean;
@@ -194,6 +193,11 @@ function normalizeTaskId(value: unknown): string {
 function nodeMajor(value = process.versions.node): number {
   const parsed = Number.parseInt(value.split('.')[0], 10);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function nodeBlockReason(required: number, running = nodeMajor()): string | null {
+  return required === running ? null
+    : `release requires Node ${required}, running Node ${running}; pull the matching Docker image and recreate the container with the same data and runtime volumes`;
 }
 
 function isRedirect(status: number): boolean {
@@ -629,10 +633,8 @@ export async function validateUpdateCenterBundle(input: {
   if (input.architecture && manifest.arch !== input.architecture) {
     throw new UpdateCenterLocalUpdateError('ARCHITECTURE_MISMATCH', `release targets ${manifest.arch}, expected ${input.architecture}`);
   }
-  const expectedNode = input.expectedNodeMajor ?? nodeMajor();
-  if (manifest.nodeMajor !== expectedNode) {
-    throw new UpdateCenterLocalUpdateError('NODE_VERSION_MISMATCH', `release requires Node ${manifest.nodeMajor}, running Node ${expectedNode}`);
-  }
+  const nodeBlock = nodeBlockReason(manifest.nodeMajor, input.expectedNodeMajor);
+  if (nodeBlock) throw new UpdateCenterLocalUpdateError('NODE_VERSION_MISMATCH', nodeBlock);
   if (input.artifactName && manifest.artifactName !== input.artifactName) {
     throw new UpdateCenterLocalUpdateError('ARTIFACT_MISMATCH', 'release manifest artifact name does not match downloaded asset');
   }
@@ -1133,7 +1135,7 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       bundleDir: bundlePath,
       targetVersion: target.version,
       architecture: ready.architecture,
-      expectedNodeMajor: input.expectedNodeMajor ?? ready.nodeMajor,
+      expectedNodeMajor: ready.nodeMajor,
       artifactName: target.asset?.name,
       validateNativeModules: input.validateNativeModules,
     });
@@ -1352,10 +1354,12 @@ export async function rollbackPendingUpdateCenter(
       return await markUpdateCenterFailed(error || new Error('pending release pointers do not match'), root);
     }
     const previousManifest = normalizeManifest(JSON.parse(await readFile(join(previousPath, MANIFEST_FILE), 'utf8')));
-    const databaseBlockReason = await updateCenterDatabaseBlockReason(root, previousManifest?.databaseCompatibility);
-    if (!previousManifest || databaseBlockReason) {
+    const blockReason = previousManifest
+      ? nodeBlockReason(previousManifest.nodeMajor) || await updateCenterDatabaseBlockReason(root, previousManifest.databaseCompatibility)
+      : 'previous manifest is invalid';
+    if (blockReason) {
       await clearUpdateCenterPendingState(root);
-      return markUpdateCenterFailed(databaseBlockReason || 'previous manifest is invalid', root);
+      return markUpdateCenterFailed(blockReason, root);
     }
     try {
       await switchCurrentPointer(root, previousPath);
@@ -1388,7 +1392,8 @@ export async function getUpdateCenterLocalStatus(runtimeDir?: string): Promise<{
     listInstalledUpdateCenterVersions(root),
   ]);
   await Promise.all(installedVersions.map(async (entry) => {
-    entry.switchBlockedReason = await updateCenterDatabaseBlockReason(root, entry.manifest.databaseCompatibility);
+    entry.switchBlockedReason = nodeBlockReason(entry.manifest.nodeMajor, capability.nodeMajor)
+      || await updateCenterDatabaseBlockReason(root, entry.manifest.databaseCompatibility);
   }));
   return { capability, state, pending, installedVersions };
 }

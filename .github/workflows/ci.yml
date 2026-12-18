@@ -11,44 +11,108 @@ on:
       - 'SECURITY.md'
       - 'CODE_OF_CONDUCT.md'
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NODE_VERSION: 25
+  NODE_VERSION: 26
   # Non-desktop CI jobs do not need the Electron runtime binary.
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
 jobs:
   changes:
-    name: Detect Docs Changes
-    if: github.event_name == 'pull_request'
+    name: Detect Changes
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    # 非 PR、超出 API 上限或缺少输出时全跑。下游也只在明确为 false 时跳过。
     outputs:
-      docs: ${{ steps.filter.outputs.docs }}
+      server: ${{ steps.filter.outputs.server || 'true' }}
+      web: ${{ steps.filter.outputs.web || 'true' }}
+      desktop: ${{ steps.filter.outputs.desktop || 'true' }}
+      db: ${{ steps.filter.outputs.db || 'true' }}
+      e2e: ${{ steps.filter.outputs.e2e || 'true' }}
+      docs: ${{ steps.filter.outputs.docs || 'true' }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Detect docs-related changes
+      # PR API 最多返回 3000 个文件。此版本将重命名拆成旧路径删除和新路径新增。
+      - name: Detect changed paths
         id: filter
+        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files <= 3000
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            shared: &shared
+              - 'package.json'
+              - 'package-lock.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - '.nvmrc'
+              - '.env.test'
+              - 'tsconfig*'
+              - 'vite.config.ts'
+              - 'vitest.config.ts'
+              - '.github/**'
+              - 'scripts/dev/**'
+            server: &server
+              - *shared
+              - 'src/server/**'
+              - 'src/shared/**'
+              - 'drizzle/**'
+              - 'drizzle.config.ts'
+              - 'scripts/runtime/**'
+            web:
+              - *shared
+              - 'src/web/**'
+              - 'src/shared/**'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
+              - 'scripts/desktop/generate-icons.mjs'
+              - 'scripts/release/web-release.mjs'
+              - 'scripts/runtime/update-contract.mjs'
+            desktop:
+              - *shared
+              - 'src/desktop/**'
+              - 'electron-builder.yml'
+              - 'scripts/desktop/**'
+              - 'scripts/runtime/**'
+              - 'scripts/brand/**'
+              - 'build/**'
+            db:
+              - *shared
+              - 'drizzle/**'
+              - 'drizzle.config.ts'
+              - 'src/server/db/**'
+              - 'src/server/runtimeDatabaseBootstrap.ts'
+              - 'src/server/services/updateCenterDatabaseCompatibility.ts'
+              - 'src/server/test-fixtures/tempDir.ts'
+              - 'scripts/runtime/**'
+            e2e:
+              - *server
+              - 'test/**'
             docs:
+              - *shared
               - 'docs/**'
+              - 'scripts/docs/**'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
               - 'README.md'
               - 'README_CN.md'
               - 'CONTRIBUTING.md'
               - 'SECURITY.md'
               - 'CODE_OF_CONDUCT.md'
+              # Mirror every docs-pages.yml trigger path so dependency or brand changes build docs before merge.
               - '.github/workflows/docs-pages.yml'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'src/brand/**'
+              - 'scripts/brand/**'
 
   test-core:
     name: Test Core
@@ -72,6 +136,63 @@ jobs:
         env:
           DB_PARITY_SKIP_LIVE_SCHEMA: 'true'
         run: npm test
+
+      - name: Test static preview archive checks
+        run: python3 -I -B scripts/preview/test_extract_preview.py
+
+  storybook:
+    name: Build Storybook
+    needs: changes
+    # 同仓 PR 的静态预览包含文档，所以 docs 通道也会触发本 job；fork PR、push 和手动触发时本 job 只构建 Storybook，文档由 docs-build 构建。
+    if: needs.changes.outputs.web != 'false' || needs.changes.outputs.docs != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Storybook
+        run: npm run build-storybook
+
+      # 同仓 PR 共用一次安装和一个工作目录，不通过缓存或中间 artifact 传递产物。
+      - name: Build docs and demo, then stage all previews
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npm run docs:build
+          test -s docs/.vitepress/dist/index.html
+          test -s storybook-static/index.html
+          npm run build:demo
+          test -s dist/web-demo/index.html
+          test -s dist/web-demo/mockServiceWorker.js
+          mkdir "$RUNNER_TEMP/static-preview"
+          mv docs/.vitepress/dist "$RUNNER_TEMP/static-preview/docs"
+          mv storybook-static "$RUNNER_TEMP/static-preview/storybook"
+          mv dist/web-demo "$RUNNER_TEMP/static-preview/demo"
+          jq -n --arg sha "$HEAD_SHA" '{head_sha: $sha, parts: ["docs", "storybook", "demo"]}' > "$RUNNER_TEMP/static-preview/manifest.json"
+
+      - name: Upload static preview
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: static-preview
+          path: ${{ runner.temp }}/static-preview/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   build-web:
     name: Build Web
@@ -127,8 +248,47 @@ jobs:
       - name: Build server
         run: npm run build:server
 
+  e2e-proxy:
+    name: E2E Proxy
+    needs: changes
+    if: needs.changes.outputs.e2e != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Build server and web for the homepage smoke check
+        run: |
+          npm run build:server
+          npm run build:web
+
+      - name: Run proxy E2E
+        run: npm run e2e:proxy
+
+      - name: Upload proxy E2E report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-proxy-report
+          path: tmp/e2e-proxy/report.json
+          retention-days: 7
+          if-no-files-found: error
+
   build-desktop:
     name: Build Desktop
+    needs: changes
+    if: needs.changes.outputs.desktop != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -204,7 +364,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -248,6 +408,8 @@ jobs:
 
   schema-mysql:
     name: Schema Check (MySQL)
+    needs: changes
+    if: needs.changes.outputs.db != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -291,6 +453,8 @@ jobs:
 
   schema-postgres:
     name: Schema Check (Postgres)
+    needs: changes
+    if: needs.changes.outputs.db != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -335,14 +499,17 @@ jobs:
 
   docs-build:
     name: Build Docs
-    if: github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true'
     needs: changes
+    # 同仓 PR 的文档已在 storybook job 中构建；fork 仍按原有路径过滤检查。
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && needs.changes.outputs.docs != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -510,3 +677,41 @@ jobs:
               "${tag}-amd64" \
               "${tag}-arm64"
           done <<< "${{ steps.meta.outputs.tags }}"
+
+  required:
+    name: All required checks pass
+    if: always()
+    needs:
+      - changes
+      - test-core
+      - storybook
+      - build-web
+      - build-server
+      - e2e-proxy
+      - build-desktop
+      - typecheck
+      - repo-drift
+      - qa-guards
+      - schema-sqlite
+      - schema-mysql
+      - schema-postgres
+      - docs-build
+      - audit
+      - publish-docker-arch
+      - publish-docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check all job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node test/scripts/ci/required-checks-gate.mjs

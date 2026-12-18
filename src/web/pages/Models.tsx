@@ -170,6 +170,8 @@ export default function Models() {
   const [metadataHydrating, setMetadataHydrating] = useState(false);
   const isMobile = useIsMobile();
   const filterPanelPresence = useAnimatedVisibility(!isMobile && !filterCollapsed, 220);
+  const metadataTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPrimaryRequestRef = useRef(0);
   const latestMetadataRequestRef = useRef(0);
   const location = useLocation();
@@ -185,38 +187,6 @@ export default function Models() {
     }
     return index;
   }, [data.models]);
-
-  const loadBaseMarketplace = useCallback(async (refresh = false) => {
-    const requestId = ++latestPrimaryRequestRef.current;
-    latestMetadataRequestRef.current += 1;
-    setMetadataHydrating(false);
-    setLoading(true);
-    try {
-      const res = await api.getModelsMarketplace({
-        refresh,
-        includePricing: false,
-      });
-      if (requestId !== latestPrimaryRequestRef.current) return null;
-      const next = res as ModelsMarketplaceResponse;
-      setData(next);
-      if (refresh && next.meta?.refreshRequested) {
-        if (next.meta.refreshReused) {
-          toast.info(tr('模型广场刷新进行中'));
-        } else if (next.meta.refreshQueued) {
-          toast.info(tr('已开始刷新模型广场'));
-        }
-      }
-      return next;
-    } catch {
-      if (requestId !== latestPrimaryRequestRef.current) return null;
-      setData({ models: [] });
-      return null;
-    } finally {
-      if (requestId === latestPrimaryRequestRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [toast]);
 
   const hydrateMarketplaceMetadata = useCallback(async (baseModels: ModelRow[]) => {
     if (!shouldHydrateMarketplaceMetadata(baseModels)) return;
@@ -246,6 +216,41 @@ export default function Models() {
     }
   }, []);
 
+  const loadBaseMarketplace = useCallback(async (refresh = false) => {
+    if (metadataTimerRef.current !== null) clearTimeout(metadataTimerRef.current);
+    const requestId = ++latestPrimaryRequestRef.current;
+    latestMetadataRequestRef.current += 1;
+    setMetadataHydrating(false);
+    setLoading(true);
+    try {
+      const res = await api.getModelsMarketplace({
+        refresh,
+        includePricing: false,
+      });
+      if (requestId !== latestPrimaryRequestRef.current) return;
+      const next = res as ModelsMarketplaceResponse;
+      setData(next);
+      if (refresh && next.meta?.refreshRequested) {
+        if (next.meta.refreshReused) {
+          toast.info(tr('模型广场刷新进行中'));
+        } else if (next.meta.refreshQueued) {
+          toast.info(tr('已开始刷新模型广场'));
+        }
+      }
+      metadataTimerRef.current = setTimeout(() => {
+        metadataTimerRef.current = null;
+        void hydrateMarketplaceMetadata(next.models);
+      }, refresh ? 600 : 1200);
+    } catch {
+      if (requestId !== latestPrimaryRequestRef.current) return;
+      setData({ models: [] });
+    } finally {
+      if (requestId === latestPrimaryRequestRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [hydrateMarketplaceMetadata, toast]);
+
   useEffect(() => {
     if (!isMobile) return;
     if (viewMode !== 'card') {
@@ -257,34 +262,14 @@ export default function Models() {
   }, [filterCollapsed, isMobile, viewMode]);
 
   useEffect(() => {
-    let cancelled = false;
-    let metadataTimer: ReturnType<typeof setTimeout> | null = null;
-    const bootstrap = async () => {
-      const initial = await loadBaseMarketplace(false);
-      if (!initial || cancelled) return;
-      metadataTimer = setTimeout(() => {
-        if (!cancelled) {
-          void hydrateMarketplaceMetadata(initial.models);
-        }
-      }, 1200);
-    };
-    void bootstrap();
+    void loadBaseMarketplace();
     return () => {
-      cancelled = true;
-      if (metadataTimer) clearTimeout(metadataTimer);
+      latestPrimaryRequestRef.current += 1;
       latestMetadataRequestRef.current += 1;
+      if (metadataTimerRef.current !== null) clearTimeout(metadataTimerRef.current);
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
-  }, [hydrateMarketplaceMetadata, loadBaseMarketplace]);
-
-  const handleRefresh = useCallback(() => {
-    void (async () => {
-      const refreshed = await loadBaseMarketplace(true);
-      if (!refreshed) return;
-      setTimeout(() => {
-        void hydrateMarketplaceMetadata(refreshed.models);
-      }, 600);
-    })();
-  }, [hydrateMarketplaceMetadata, loadBaseMarketplace]);
+  }, [loadBaseMarketplace]);
 
   useEffect(() => {
     const q = new URLSearchParams(location.search).get('q') || '';
@@ -398,7 +383,11 @@ export default function Models() {
   const copyName = (name: string) => {
     navigator.clipboard.writeText(name).catch(() => { });
     setCopied(name);
-    setTimeout(() => setCopied(null), 1500);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(null);
+    }, 1500);
   };
 
   const filterControls = (
@@ -584,7 +573,7 @@ export default function Models() {
                 {tr('筛选')}
               </button>
             )}
-            <button onClick={handleRefresh} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}>
+            <button aria-label={tr('刷新')} onClick={() => void loadBaseMarketplace(true)} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}>
               <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>

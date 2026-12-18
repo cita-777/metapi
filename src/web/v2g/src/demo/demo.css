@@ -1,0 +1,20 @@
+/* 演示横幅占用页面顶部 1rem 留白：侧栏和顶栏都从 1rem 处开始，横幅不会遮住它们。
+   文字靠左并与侧栏对齐，右侧抽屉打开时也不会把文字截成半句。 */
+.metapi-demo-banner {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 45;
+  height: 1rem;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1rem;
+  padding-inline: 1rem;
+  text-align: start;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  color: var(--cb-warn);
+  background: linear-gradient(var(--cb-warn-soft), var(--cb-warn-soft)), var(--cb-surface);
+  box-shadow: inset 0 -1px 0 var(--cb-line);
+}

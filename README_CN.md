@@ -26,7 +26,7 @@
   <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/1467078763/metapi?style=flat&logo=docker&label=Docker%20Pulls">
 </a><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
-</a><img alt="Node.js" src="https://img.shields.io/badge/Node.js-25.0.0%2B-339933?logo=node.js&style=flat"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
+</a><img alt="Node.js" src="https://img.shields.io/badge/Node.js-26.0.0%2B-339933?logo=node.js&style=flat"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
 </p>
 
 <p align="center">
@@ -417,11 +417,11 @@ Docker Compose、桌面安装包、反向代理、升级与数据库选项等详
 | 层                   | 技术                                                              |
 | -------------------- | ----------------------------------------------------------------- |
 | **后端框架**   | [Fastify](https://fastify.dev) — 高性能 Node.js 后端框架            |
-| **前端框架**   | [React 18](https://react.dev) + [Vite](https://vitejs.dev)              |
+| **前端框架**   | [React 19](https://react.dev) + [Vite](https://vitejs.dev)              |
 | **语言**       | [TypeScript](https://www.typescriptlang.org) — 端到端类型安全       |
 | **样式**       | [Tailwind CSS v4](https://tailwindcss.com) — 原子化样式框架         |
 | **数据库**     | SQLite / MySQL / PostgreSQL +[Drizzle ORM](https://orm.drizzle.team) |
-| **数据可视化** | [VChart](https://visactor.io/vchart) (@visactor/react-vchart)        |
+| **数据可视化** | 1.x · [VChart](https://visactor.io/vchart) / 2.x · [Liquid Charts](https://liquid.ojieame.design)        |
 | **定时任务**   | [node-cron](https://github.com/node-cron/node-cron)                  |
 | **容器化**     | Docker (Debian slim) + Docker Compose                             |
 | **测试**       | [Vitest](https://vitest.dev)                                         |

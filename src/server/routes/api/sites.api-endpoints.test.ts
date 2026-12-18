@@ -241,4 +241,40 @@ describe('sites api endpoints', () => {
     expect(invalid.statusCode).toBe(400);
     expect((invalid.json() as { error?: string }).error).toContain('0 to 100000');
   });
+
+  it('rejects oversized apiEndpoints urls on create and update', async () => {
+    const oversizedUrl = `https://api.example.com/${'a'.repeat(10_000)}`;
+    const createdInvalid = await app.inject({
+      method: 'POST',
+      url: '/api/sites',
+      payload: {
+        name: 'oversized-endpoint-create',
+        url: 'https://panel.example.com',
+        platform: 'new-api',
+        apiEndpoints: [{ url: oversizedUrl }],
+      },
+    });
+    expect(createdInvalid.statusCode).toBe(400);
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/sites',
+      payload: {
+        name: 'oversized-endpoint-update',
+        url: 'https://panel.example.com',
+        platform: 'new-api',
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    const site = created.json() as { id: number };
+
+    const updatedInvalid = await app.inject({
+      method: 'PUT',
+      url: `/api/sites/${site.id}`,
+      payload: {
+        apiEndpoints: [{ url: oversizedUrl }],
+      },
+    });
+    expect(updatedInvalid.statusCode).toBe(400);
+  });
 });

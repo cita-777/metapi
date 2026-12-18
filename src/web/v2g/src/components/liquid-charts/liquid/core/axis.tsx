@@ -267,6 +267,8 @@ export function CategoryAxis({
   groups,
   step = 0,
   contain = false,
+  width,
+  onMeasure,
 }: {
   labels: readonly ReactNode[];
   position: (index: number) => number;
@@ -283,6 +285,11 @@ export function CategoryAxis({
   /** Measure bottom names in their actual face and keep them inside the frame. Group bands
    * remain tied to their original slots; only the text moves. */
   contain?: boolean;
+  /** Left names: the column's width, px. A longer name ends in an ellipsis. */
+  width?: number;
+  /** Left names: hears the widest name's width as set, before any ellipsis, px, so a chart can
+   * fit the column to it. */
+  onMeasure?: (widest: number) => void;
 }) {
   const grouped = orientation === "bottom" && groups && groups.length > 0;
   const starts = new Set(grouped ? groups.map((group) => group.from) : []);
@@ -300,6 +307,16 @@ export function CategoryAxis({
           name.style.textOverflow =
             "";
       });
+      if (orientation !== "left") return;
+      // Measured whole; offsetWidth rounds, so one px more keeps a name that fits from an ellipsis.
+      if (onMeasure)
+        onMeasure(names.reduce((w, name) => Math.max(w, name.textContent ? name.offsetWidth + 1 : 0), 0));
+      if (width !== undefined)
+        names.forEach((name) => {
+          name.style.maxWidth = `${Math.max(0, width)}px`;
+          name.style.overflow = "hidden";
+          name.style.textOverflow = "ellipsis";
+        });
       return;
     }
     const place = () => {
@@ -329,7 +346,7 @@ export function CategoryAxis({
     observer.observe(element);
     names.forEach((name) => observer.observe(name));
     return () => observer.disconnect();
-  }, [contain, orientation, labels, position, active]);
+  }, [contain, orientation, labels, position, active, width, onMeasure]);
   return (
     <div
       ref={root}

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { stripTrailingSlashes } from '../shared/urlNormalization.js';
 import type { FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
 
@@ -102,7 +103,7 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     serverChanKey: env.SERVERCHAN_KEY || '',
     telegramEnabled: parseBoolean(env.TELEGRAM_ENABLED, false),
     telegramApiBaseUrl:
-      (env.TELEGRAM_API_BASE_URL || '').trim().replace(/\/+$/, '') || 'https://api.telegram.org',
+      stripTrailingSlashes((env.TELEGRAM_API_BASE_URL || '').trim()) || 'https://api.telegram.org',
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     telegramChatId: env.TELEGRAM_CHAT_ID || '',
     telegramUseSystemProxy: parseBoolean(env.TELEGRAM_USE_SYSTEM_PROXY, false),

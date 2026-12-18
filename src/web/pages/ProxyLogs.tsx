@@ -22,6 +22,7 @@ import {
   type ProxyLogStatusFilter,
   type ProxyLogUsageSource,
 } from "../api.js";
+import { useAsyncResource } from "../components/useAsyncResource.js";
 import { useToast } from "../components/Toast.js";
 import { showOperationResult } from "./helpers/operationFeedback.js";
 import { ModelBadge } from "../components/BrandIcon.js";
@@ -737,10 +738,7 @@ export default function ProxyLogs() {
     () => readProxyLogsRouteState(location.search),
     [location.search],
   );
-  const [logs, setLogs] = useState<ProxyLogListItem[]>([]);
   const [summary, setSummary] = useState<ProxyLogsSummary>(EMPTY_SUMMARY);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<ProxyLogStatusFilter>(
     initialRouteState.status,
   );
@@ -789,7 +787,6 @@ export default function ProxyLogs() {
   >({});
   const isMobile = useIsMobile(768);
   const toast = useToast();
-  const loadSeq = useRef(0);
   const metaLoadSeq = useRef(0);
   const selectedDebugTraceIdRef = useRef<number | null>(null);
   const debugDetailByIdRef = useRef<Record<number, ProxyDebugTraceDetailState>>(
@@ -857,6 +854,49 @@ export default function ProxyLogs() {
     toInput,
   ]);
 
+  const filters = useMemo(
+    () => ({
+      status: statusFilter,
+      search: deferredSearchInput,
+      ...(clientFilter ? { client: clientFilter } : {}),
+      ...(siteFilter ? { siteId: siteFilter } : {}),
+      ...(fromApiBoundary ? { from: fromApiBoundary } : {}),
+      ...(toApiBoundaryValue ? { to: toApiBoundaryValue } : {}),
+    }),
+    [
+      clientFilter,
+      deferredSearchInput,
+      fromApiBoundary,
+      siteFilter,
+      statusFilter,
+      toApiBoundaryValue,
+    ],
+  );
+  const lastQueryWasPoll = useRef(false);
+  const {
+    data: result,
+    loading,
+    reload: load,
+    cancel,
+    reset,
+  } = useAsyncResource<{ items: ProxyLogListItem[]; total: number }>(
+    (signal, { silent }) => {
+      lastQueryWasPoll.current = silent;
+      return api.getProxyLogsQuery(
+        { ...filters, limit: pageSize, offset: currentOffset },
+        { signal },
+      );
+    },
+    {
+      autoLoad: false,
+      enabled: !hasInvalidTimeRange,
+      onError: (error, { silent }) => {
+        if (!silent) toast.error(error.message || "加载日志失败");
+      },
+    },
+  );
+  const logs = result?.items ?? [];
+  const total = result?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, totalPages);
   const currentOffset = (safePage - 1) * pageSize;
@@ -949,53 +989,6 @@ export default function ProxyLogs() {
     return index;
   }, [sites]);
 
-  const load = useCallback(
-    async (silent = false) => {
-      const seq = ++loadSeq.current;
-      if (hasInvalidTimeRange) {
-        setLogs([]);
-        setTotal(0);
-        setSummary(EMPTY_SUMMARY);
-        if (seq === loadSeq.current) setLoading(false);
-        return;
-      }
-      if (!silent) setLoading(true);
-      try {
-        const params = {
-          limit: pageSize,
-          offset: currentOffset,
-          status: statusFilter,
-          search: deferredSearchInput,
-          ...(clientFilter ? { client: clientFilter } : {}),
-          ...(siteFilter ? { siteId: siteFilter } : {}),
-          ...(fromApiBoundary ? { from: fromApiBoundary } : {}),
-          ...(toApiBoundaryValue ? { to: toApiBoundaryValue } : {}),
-        };
-        const data = await api.getProxyLogsQuery(params);
-        if (seq !== loadSeq.current) return;
-        setLogs(data.items);
-        setTotal(data.total);
-      } catch (e: any) {
-        if (seq !== loadSeq.current) return;
-        if (!silent) toast.error(e.message || "加载日志失败");
-      } finally {
-        if (seq === loadSeq.current) setLoading(false);
-      }
-    },
-    [
-      clientFilter,
-      currentOffset,
-      deferredSearchInput,
-      fromApiBoundary,
-      hasInvalidTimeRange,
-      pageSize,
-      siteFilter,
-      statusFilter,
-      toApiBoundaryValue,
-      toast,
-    ],
-  );
-
   const loadMeta = useCallback(
     async (forceRefresh = false) => {
       const seq = ++metaLoadSeq.current;
@@ -1007,12 +1000,7 @@ export default function ProxyLogs() {
 
       try {
         const data = await api.getProxyLogsMeta({
-          status: statusFilter,
-          search: deferredSearchInput,
-          ...(clientFilter ? { client: clientFilter } : {}),
-          ...(siteFilter ? { siteId: siteFilter } : {}),
-          ...(fromApiBoundary ? { from: fromApiBoundary } : {}),
-          ...(toApiBoundaryValue ? { to: toApiBoundaryValue } : {}),
+          ...filters,
           ...(forceRefresh ? { refresh: 1 } : {}),
         });
         if (seq !== metaLoadSeq.current) return;
@@ -1035,32 +1023,52 @@ export default function ProxyLogs() {
         console.error("Failed to load proxy log meta:", error);
       }
     },
-    [
-      clientFilter,
-      deferredSearchInput,
-      fromApiBoundary,
-      hasInvalidTimeRange,
-      siteFilter,
-      statusFilter,
-      toApiBoundaryValue,
-    ],
+    [filters, hasInvalidTimeRange],
   );
 
   useEffect(() => {
+    if (hasInvalidTimeRange) {
+      reset();
+      return;
+    }
     void load();
-  }, [load]);
+  }, [currentOffset, filters, hasInvalidTimeRange, load, pageSize, reset]);
 
   useEffect(() => {
     void loadMeta();
   }, [loadMeta]);
 
   useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = setInterval(() => {
-      void load(true);
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [autoRefresh, load]);
+    if (!autoRefresh || hasInvalidTimeRange) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const visible = () =>
+      typeof document === "undefined" || document.visibilityState === "visible";
+    const refresh = () => {
+      if (visible()) void load({ silent: true, dedupe: true });
+    };
+    const stop = () => {
+      clearInterval(timer);
+      timer = undefined;
+      // 切到后台或关闭轮询时，保留手动刷新和筛选触发的请求。
+      if (lastQueryWasPoll.current) cancel();
+    };
+    const syncVisibility = () => {
+      if (!visible()) {
+        stop();
+      } else if (timer === undefined) {
+        refresh();
+        timer = setInterval(refresh, 2000);
+      }
+    };
+    if (visible()) timer = setInterval(refresh, 2000);
+    if (typeof document !== "undefined")
+      document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      stop();
+      if (typeof document !== "undefined")
+        document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, [autoRefresh, cancel, hasInvalidTimeRange, load]);
 
   useEffect(() => {
     if (page <= totalPages) return;

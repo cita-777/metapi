@@ -138,7 +138,7 @@ describe('ModelTester fixed channel behavior', () => {
       await act(async () => { await root.root.findByType(ConversationComposer).props.onSend(); });
       expect(apiMock.startProxyTestJob).toHaveBeenCalledWith(expect.objectContaining({ forcedChannelId: 77 }));
     } finally {
-      root?.unmount();
+      await act(async () => { root?.unmount(); });
     }
   });
 });

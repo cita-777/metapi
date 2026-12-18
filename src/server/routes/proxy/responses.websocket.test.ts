@@ -3,9 +3,11 @@ import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
+import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
+import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
 
 const selectChannelMock = vi.fn();
@@ -312,7 +314,9 @@ describe('responses websocket transport', () => {
 
   beforeAll(async () => {
     const { responsesProxyRoute } = await import('./responses.js');
+    const { proxyAuthMiddleware } = await import('../../middleware/auth.js');
     app = Fastify();
+    app.get('/v1/auth-check', { onRequest: proxyAuthMiddleware }, async () => ({ ok: true }));
     await app.register(responsesProxyRoute);
     await app.listen({ port: 0, host: '127.0.0.1' });
     const address = app.server.address() as AddressInfo;
@@ -423,12 +427,73 @@ describe('responses websocket transport', () => {
   });
 
   afterEach(() => {
+    resetRequestRateLimitStore();
     for (const socket of trackedClientSockets) {
       try {
         socket.terminate();
       } catch {}
     }
     trackedClientSockets.clear();
+  });
+
+  async function recordHttpFailures(count: number, headers: Record<string, string>) {
+    for (let i = 0; i < count; i++) {
+      authorizeDownstreamTokenMock.mockResolvedValueOnce({
+        ok: false, statusCode: 403, reason: 'invalid', error: 'Invalid API key',
+      });
+      const response = await app.inject({
+        url: '/v1/auth-check', headers: { ...headers, 'x-api-key': 'unknown' }, remoteAddress: '127.0.0.1',
+      });
+      expect(response.statusCode).toBe(403);
+    }
+
+    authorizeDownstreamTokenMock.mockClear();
+  }
+
+  async function rejectedUpgrade(headers: Record<string, string>) {
+    const blocked = createClientSocket(baseUrl, headers);
+    const [, rejection] = await once(blocked, 'unexpected-response');
+    rejection.resume();
+    blocked.on('error', () => {});
+    blocked.terminate();
+    return rejection;
+  }
+
+  it('upgrades with x-api-key when Authorization is empty', async () => {
+    const socket = createClientSocket(baseUrl, { Authorization: '', 'x-api-key': 'valid-proxy-key' });
+    await waitForSocketOpen(socket);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledExactlyOnceWith('valid-proxy-key');
+  });
+
+  it('rejects a bare Bearer upgrade without spending the last available attempt', async () => {
+    await recordHttpFailures(119, {});
+    const rejection = await rejectedUpgrade({ Authorization: 'Bearer' });
+    expect(rejection.statusCode).toBe(401);
+    expect(authorizeDownstreamTokenMock).not.toHaveBeenCalled();
+    const valid = createClientSocket(baseUrl);
+    await waitForSocketOpen(valid);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the HTTP failure budget with upgrades and turns for the same trusted client only', async () => {
+    withConfig({ trustedProxies: ['127.0.0.1'] });
+    const headers = { 'x-forwarded-for': '192.0.2.1' };
+    const active = createClientSocket(baseUrl, headers);
+    await waitForSocketOpen(active);
+    await recordHttpFailures(120, headers);
+    const rejection = await rejectedUpgrade(headers);
+    expect(rejection.statusCode).toBe(429);
+    expect(Number(rejection.headers['retry-after'])).toBeGreaterThan(0);
+
+    const messages = waitForSocketMessages(active, 1);
+    active.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.4', input: [] }));
+    expect(await messages).toMatchObject([{
+      type: 'error', status: 429, error: { type: 'rate_limit_error', retry_after: expect.any(Number) },
+    }]);
+    expect(authorizeDownstreamTokenMock).not.toHaveBeenCalled();
+    const other = createClientSocket(baseUrl, { 'x-forwarded-for': '192.0.2.2' });
+    await waitForSocketOpen(other);
+    expect(authorizeDownstreamTokenMock).toHaveBeenCalledTimes(1);
   });
 
   afterAll(async () => {

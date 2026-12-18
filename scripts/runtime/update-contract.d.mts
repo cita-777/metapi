@@ -1,3 +1,4 @@
+export const RELEASE_NODE_MAJOR: number;
 export type ReleaseChannel = 'stable' | 'development';
 export type ReleaseVersion = { raw: string; normalized: string; major: number; minor: number; patch: number; development: number | null; channel: ReleaseChannel };
 export type DatabaseCompatibility = { schemaFingerprint: string; migrations: Array<{ id: string; hash: string }> };

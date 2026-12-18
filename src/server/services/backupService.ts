@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord, maskSecret } from '../shared/values.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
@@ -636,8 +638,15 @@ function normalizeOriginUrl(raw: string): string {
   try {
     return new URL(trimmed).origin;
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return stripTrailingSlashes(trimmed);
   }
+}
+
+// 在提取 origin 之前检查原始字段，防止长路径在校验站点时已被丢弃。
+function parseImportedUrl(raw: unknown): string {
+  const parsed = configUrlText.safeParse(asString(raw));
+  if (!parsed.success) throw new Error(`备份校验失败：${parsed.error.issues[0].message}`);
+  return parsed.data;
 }
 
 function resolveImportedPlatform(rawPlatform: unknown, rawUrl: string): string {
@@ -806,7 +815,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
 
     const createdAt = toIsoString(row.created_at);
     const updatedAt = toIsoString(row.updated_at);
-    const siteUrl = normalizeOriginUrl(asString(row.site_url));
+    const siteUrl = normalizeOriginUrl(parseImportedUrl(row.site_url));
     const siteName = asString(row.site_name) || siteUrl;
     const platform = resolveImportedPlatform(row.site_type, siteUrl);
     const authType = asString(row.authType).toLowerCase();
@@ -920,7 +929,8 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
   for (const profile of profiles) {
     if (!isRecord(profile)) continue;
 
-    const baseUrl = normalizeOriginUrl(asString(profile.baseUrl));
+    const rawBaseUrl = parseImportedUrl(profile.baseUrl);
+    const baseUrl = normalizeOriginUrl(rawBaseUrl);
     const apiKey = asString(profile.apiKey);
     if (!baseUrl || !apiKey) {
       warnings.push(`跳过 ALL-API-Hub API 凭据 ${asString(profile.id) || asString(profile.name) || 'unknown'}：baseUrl 或 apiKey 缺失`);
@@ -929,7 +939,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
 
     const createdAt = toIsoString(profile.createdAt);
     const updatedAt = toIsoString(profile.updatedAt);
-    const platform = resolveImportedProfilePlatform(profile.apiType, asString(profile.baseUrl));
+    const platform = resolveImportedProfilePlatform(profile.apiType, rawBaseUrl);
     const siteId = ensureSite({
       platform,
       url: baseUrl,
@@ -1007,7 +1017,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
   for (const item of rows) {
     if (!isRecord(item)) continue;
 
-    const siteUrl = asString(item.site_url);
+    const siteUrl = parseImportedUrl(item.site_url);
     if (!siteUrl) continue;
 
     const platform = normalizeLegacyPlatform(asString(item.site_type));

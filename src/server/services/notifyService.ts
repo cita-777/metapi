@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { errorMessage } from '../shared/errors.js';
 import { fetch } from 'undici';
 import { config } from '../config.js';
@@ -239,7 +240,7 @@ export async function sendNotification(
   }
 
   if (config.barkEnabled && config.barkUrl) {
-    const barkBase = config.barkUrl.replace(/\/+$/, '');
+    const barkBase = stripTrailingSlashes(config.barkUrl);
     const url = `${barkBase}/${encodeURIComponent(title)}/${encodeURIComponent(resolvedMessage)}?group=AllApiHub&level=${encodeURIComponent(level)}`;
     tasks.push({
       channel: 'bark',
@@ -276,7 +277,7 @@ export async function sendNotification(
   }
 
   if (config.telegramEnabled && config.telegramBotToken && config.telegramChatId) {
-    const telegramApiBaseUrl = (config.telegramApiBaseUrl || 'https://api.telegram.org').replace(/\/+$/, '');
+    const telegramApiBaseUrl = stripTrailingSlashes(config.telegramApiBaseUrl || 'https://api.telegram.org');
     const telegramApiUrl = `${telegramApiBaseUrl}/bot${config.telegramBotToken}/sendMessage`;
     const text = buildTelegramText(title, resolvedMessage, level, timeFootnote);
     const telegramMessageThreadId = Number.parseInt(config.telegramMessageThreadId.trim(), 10);

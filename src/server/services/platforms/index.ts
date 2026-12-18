@@ -40,6 +40,10 @@ const adapters: PlatformAdapter[] = [
   new OneApiAdapter(),
 ];
 
+export function listRegisteredPlatforms(): string[] {
+  return adapters.map((adapter) => adapter.platformName);
+}
+
 function normalizePlatform(platform: string): string {
   return normalizePlatformAlias(platform);
 }

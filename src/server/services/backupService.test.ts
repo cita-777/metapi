@@ -1101,6 +1101,19 @@ describe('backupService', () => {
     expect(restoredDownstreamKeys[0]?.key).toBe('local-downstream-key');
   });
 
+  it('rejects oversized URLs before normalizing an origin or committing any backup section', async () => {
+    const url = 'https://example.org' + '/'.repeat(8192);
+    const timestamp = Date.now();
+    for (const data of [
+      { timestamp, version: '2.0', accounts: { accounts: [{ site_url: url }] } },
+      { timestamp, preferences: { settings: [{ key: 'telegram_api_base_url', value: url }] } },
+    ]) {
+      await expect(backupService.importBackup(data)).rejects.toMatchObject({
+        statusCode: 400, message: expect.stringContaining('8192'), result: { committedSections: [] },
+      });
+    }
+  });
+
   it('imports ALL-API-Hub style payload with accounts and preferences', async () => {
     const payload = {
       timestamp: Date.now(),
@@ -1814,5 +1827,13 @@ describe('backupService', () => {
       scheduleSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it('rejects oversized siteApiEndpoints urls in backup validation', async () => {
+    const { validateBackupAccountsSection } = await import('./backupValidation.js');
+    const oversizedUrl = `https://api.example.com/${'a'.repeat(10_000)}`;
+    expect(() => validateBackupAccountsSection({
+      siteApiEndpoints: [{ id: 1, siteId: 1, url: oversizedUrl }],
+    })).toThrow();
   });
 });

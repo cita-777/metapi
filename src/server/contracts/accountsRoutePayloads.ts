@@ -4,6 +4,15 @@ import { batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSc
 
 const accountCredentialModeSchema = z.enum(['auto', 'session', 'apikey']);
 
+const accountListQuerySchema = z.object({
+  includeOauth: z.string().trim().pipe(z.stringbool({
+    truthy: ['1', 'true', 'yes', 'on'],
+    falsy: ['0', 'false', 'no', 'off'],
+  })).optional(),
+  refresh: z.string().optional(),
+  view: z.string().optional(),
+});
+
 const accountCreatePayloadSchema = z.object({
   siteId: z.number().int().positive(),
   username: z.string().optional(),
@@ -158,6 +167,9 @@ function formatAccountsPayloadError(error: z.ZodError): string {
 
 const parserOptions = { formatError: formatAccountsPayloadError };
 
+export const parseAccountListQuery = createPayloadParser(accountListQuerySchema, {
+  formatError: (error) => `Invalid ${String(error.issues[0]?.path[0] ?? 'account query')}`,
+});
 export const parseAccountCreatePayload = createPayloadParser(accountCreatePayloadSchema, parserOptions);
 export const parseAccountUpdatePayload = createPayloadParser(accountUpdatePayloadSchema, parserOptions);
 export const parseAccountBatchPayload = createPayloadParser(batchActionPayloadSchema, parserOptions);

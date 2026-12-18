@@ -1,4 +1,5 @@
 import { normalizePending } from '../../../scripts/runtime/runtime-state.mjs';
+import { RELEASE_NODE_MAJOR } from '../../../scripts/runtime/update-contract.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -101,7 +102,7 @@ describe('updateCenterRuntimeStateService', () => {
       channel: 'stable',
       platform: 'linux',
       arch: process.arch === 'arm64' ? 'arm64' : 'amd64',
-      nodeMajor: 25,
+      nodeMajor: RELEASE_NODE_MAJOR,
       entrypoint: 'dist/server/index.js',
       migrationEntrypoint: 'dist/server/db/migrate.js',
     }));
@@ -123,7 +124,7 @@ describe('updateCenterRuntimeStateService', () => {
       channel: 'stable',
       platform: 'linux',
       arch: process.arch === 'arm64' ? 'arm64' : 'amd64',
-      nodeMajor: 25,
+      nodeMajor: RELEASE_NODE_MAJOR,
       entrypoint: 'dist/server/index.js',
       migrationEntrypoint: 'dist/server/db/migrate.js',
     }));

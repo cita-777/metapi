@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { normalizeDatabaseCompatibility, parseReleaseVersion } from '../runtime/update-contract.mjs';
+import { normalizeDatabaseCompatibility, parseReleaseVersion, RELEASE_NODE_MAJOR } from '../runtime/update-contract.mjs';
 
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -31,7 +31,7 @@ export function releaseMetadata({ root, version, arch, artifactName = null, arti
     channel: parsed.channel,
     platform: 'linux',
     arch,
-    nodeMajor: 25,
+    nodeMajor: RELEASE_NODE_MAJOR,
     entrypoint: 'dist/server/index.js',
     migrationEntrypoint: 'dist/server/db/migrate.js',
     artifactName,

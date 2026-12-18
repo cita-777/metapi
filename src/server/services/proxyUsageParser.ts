@@ -342,18 +342,14 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
   const baseCacheCreationTokens = roundNonNegativeInteger(base.cacheCreationTokens);
   const incomingCacheReadTokens = roundNonNegativeInteger(incoming.cacheReadTokens);
   const incomingCacheCreationTokens = roundNonNegativeInteger(incoming.cacheCreationTokens);
-  const baseScore = base.totalTokens > 0
-    ? (base.totalTokens * 10_000 + base.promptTokens + base.completionTokens + baseCacheReadTokens + baseCacheCreationTokens)
-    : (base.promptTokens + base.completionTokens + baseCacheReadTokens + baseCacheCreationTokens);
-  const incomingScore = incoming.totalTokens > 0
-    ? (incoming.totalTokens * 10_000 + incoming.promptTokens + incoming.completionTokens + incomingCacheReadTokens + incomingCacheCreationTokens)
-    : (incoming.promptTokens + incoming.completionTokens + incomingCacheReadTokens + incomingCacheCreationTokens);
 
-  if (incomingScore > baseScore) return normalizeUsage(incoming);
-
-  const promptTokens = Math.max(base.promptTokens, incoming.promptTokens);
-  const completionTokens = Math.max(base.completionTokens, incoming.completionTokens);
-  const totalTokens = Math.max(base.totalTokens, incoming.totalTokens, promptTokens + completionTokens);
+  const promptTokens = Math.max(roundNonNegativeInteger(base.promptTokens), roundNonNegativeInteger(incoming.promptTokens));
+  const completionTokens = Math.max(roundNonNegativeInteger(base.completionTokens), roundNonNegativeInteger(incoming.completionTokens));
+  const totalTokens = Math.max(
+    roundNonNegativeInteger(base.totalTokens),
+    roundNonNegativeInteger(incoming.totalTokens),
+    promptTokens + completionTokens,
+  );
   const cacheReadTokens = Math.max(baseCacheReadTokens, incomingCacheReadTokens);
   const cacheCreationTokens = Math.max(baseCacheCreationTokens, incomingCacheCreationTokens);
   const promptTokensIncludeCache = incoming.promptTokensIncludeCache ?? base.promptTokensIncludeCache;

@@ -42,23 +42,20 @@ function getPlatformAlias(raw) {
     : undefined;
 }
 
-function normalizeUrlCandidate(url) {
-  return typeof url === 'string' ? url.trim() : '';
+function parseUrlCandidate(url) {
+  const normalized = typeof url === 'string' ? url.trim() : '';
+  if (!normalized) return null;
+  try {
+    const parsed = new URL(normalized.includes('://') ? normalized : `https://${normalized}`);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
-function parseUrlCandidate(url) {
-  const normalized = normalizeUrlCandidate(url);
-  if (!normalized) return null;
-
-  const candidates = normalized.includes('://')
-    ? [normalized]
-    : [`https://${normalized}`];
-  for (const candidate of candidates) {
-    try {
-      return new URL(candidate);
-    } catch {}
-  }
-  return null;
+function hasPathPrefix(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 export function normalizePlatformAlias(platform) {
@@ -67,31 +64,23 @@ export function normalizePlatformAlias(platform) {
   return getPlatformAlias(raw) ?? raw;
 }
 
-export function detectPlatformByUrlHint(url) {
-  const normalized = normalizeUrlCandidate(url).toLowerCase();
-  if (!normalized) return undefined;
-  const parsed = parseUrlCandidate(normalized);
-  const host = parsed?.hostname?.trim().toLowerCase() || '';
-  const port = parsed?.port?.trim() || '';
-  const path = parsed?.pathname?.trim().toLowerCase() || '';
+export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false } = {}) {
+  const parsed = parseUrlCandidate(url);
+  if (!parsed) return undefined;
+  const { hostname: host, port } = parsed;
+  const path = parsed.pathname.toLowerCase();
 
   if (host === 'api.openai.com') return 'openai';
-  if (host === 'chatgpt.com' && path.startsWith('/backend-api/codex')) return 'codex';
-  if (host === 'api.anthropic.com' || (host === 'anthropic.com' && path.startsWith('/v1'))) return 'claude';
+  if (host === 'chatgpt.com' && hasPathPrefix(path, '/backend-api/codex')) return 'codex';
+  if (host === 'api.anthropic.com' || (host === 'anthropic.com' && hasPathPrefix(path, '/v1'))) return 'claude';
   if (
     host === 'generativelanguage.googleapis.com'
     || host === 'gemini.google.com'
-    || ((host === 'googleapis.com' || host.endsWith('.googleapis.com')) && path.startsWith('/v1beta/openai'))
+    || ((host === 'googleapis.com' || host.endsWith('.googleapis.com')) && hasPathPrefix(path, '/v1beta/openai'))
   ) {
     return 'gemini';
   }
   if (host === 'cloudcode-pa.googleapis.com') return 'gemini-cli';
-  if ((host === '127.0.0.1' || host === 'localhost') && port === '8317') return 'cliproxyapi';
-  if (host.includes('anyrouter')) return 'anyrouter';
-  if (host.includes('donehub') || host.includes('done-hub')) return 'done-hub';
-  if (host.includes('onehub') || host.includes('one-hub')) return 'one-hub';
-  if (host.includes('veloera')) return 'veloera';
-  if (host.includes('sub2api')) return 'sub2api';
   // OrcaRouter is an upstream API host, not a free-form URL marker. Keep the
   // match bounded to the official host (and its explicitly delegated
   // subdomains) so a token is never routed to an unrelated URL containing the
@@ -99,6 +88,17 @@ export function detectPlatformByUrlHint(url) {
   if (host === 'api.orcarouter.ai' || host.endsWith('.orcarouter.ai')) return 'orcarouter';
   if (host === 'api.cheaperinference.com' || host.endsWith('.cheaperinference.com')) return 'cheaperinference';
   if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
+
+  if (host.includes('anyrouter')) return 'anyrouter';
+  if (host.includes('donehub') || host.includes('done-hub')) return 'done-hub';
+  if (host.includes('onehub') || host.includes('one-hub')) return 'one-hub';
+  if (host.includes('veloera')) return 'veloera';
+  if (host.includes('sub2api')) return 'sub2api';
+  if (host.includes('cliproxy')) return 'cliproxyapi';
+  if (host.includes('antigravity')) return 'antigravity';
+  if (port === '8317' && (allowRemoteCliProxyPort || ['localhost', '127.0.0.1', '[::1]'].includes(host))) {
+    return 'cliproxyapi';
+  }
 
   return undefined;
 }

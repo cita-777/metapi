@@ -1,25 +1,35 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import { act, create } from 'react-test-renderer';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, type MarketplaceModel, type ModelsMarketplaceResponse } from '../../../../api';
 import { I18nProvider, useI18n } from '../../i18n';
-import { Combobox, type ComboOption } from '@/components/ui/combobox';
 import { persistAuthSession } from '../../../../authSession';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { ModelPicker } from './ModelPicker';
 
-vi.mock('@/components/ui/combobox', () => ({ Combobox: () => null }));
 vi.mock('./BrandAvatar', () => ({ BrandAvatar: () => null }));
 const catalog: ModelsMarketplaceResponse = { models: [], meta: { refreshRequested: false, refreshQueued: false, refreshReused: false, refreshRunning: false, refreshJobId: null, includePricing: false } };
-let root: ReturnType<typeof create> | undefined;
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // jsdom 不实现下拉选项高亮使用的 Web Animations API。
+  Object.defineProperties(Element.prototype, {
+    getAnimations: { configurable: true, value: () => [] },
+    animate: { configurable: true, value: () => ({ cancel() {}, finish() {}, finished: Promise.resolve() }) },
+  });
+  vi.stubGlobal('SVGGeometryElement', class extends SVGElement {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const values = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) });
   persistAuthSession(undefined, 'test');
 });
-afterEach(async () => { await act(async () => root?.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  Reflect.deleteProperty(Element.prototype, 'getAnimations');
+  Reflect.deleteProperty(Element.prototype, 'animate');
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 function ParentCatalog() {
   const resource = useDomainResource(['models'], (signal) => api.getModelsMarketplace({ scope: 'known' }, { signal }));
   return <ModelPicker value="" onValueChange={() => {}} models={resource.data?.models ?? null} />;
@@ -27,8 +37,9 @@ function ParentCatalog() {
 it('reuses the parent catalog during initial loading, resolution and invalidation', async () => {
   let resolve!: (value: ModelsMarketplaceResponse) => void;
   const load = vi.spyOn(api, 'getModelsMarketplace').mockImplementation(() => new Promise((accept) => { resolve = accept; }));
-  await act(async () => { root = create(<StrictMode><I18nProvider><ParentCatalog /></I18nProvider></StrictMode>); });
-  expect(load).toHaveBeenCalledTimes(1);
+  render(<StrictMode><I18nProvider><ParentCatalog /></I18nProvider></StrictMode>);
+  expect(screen.getByRole('combobox', { name: 'Select Model' })).toBeTruthy();
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
   await act(async () => resolve(catalog));
   expect(load).toHaveBeenCalledTimes(1);
   await act(async () => invalidateDomains(['models']));
@@ -36,8 +47,8 @@ it('reuses the parent catalog during initial loading, resolution and invalidatio
 });
 it('still fetches a catalog when used without a parent resource', async () => {
   const load = vi.spyOn(api, 'getModelsMarketplace').mockResolvedValue(catalog);
-  await act(async () => { root = create(<I18nProvider><ModelPicker value="" onValueChange={() => {}} /></I18nProvider>); });
-  expect(load).toHaveBeenCalledOnce();
+  render(<I18nProvider><ModelPicker value="" onValueChange={() => {}} /></I18nProvider>);
+  await waitFor(() => expect(load).toHaveBeenCalledOnce());
 });
 
 it('账号数使用完整单复数模板，切换语言时刷新副标题并保留模型名称', async () => {
@@ -50,11 +61,21 @@ it('账号数使用完整单复数模板，切换语言时刷新副标题并保�
     const { toggleLanguage } = useI18n();
     return <><button onClick={toggleLanguage}>toggle</button><ModelPicker value="" onValueChange={() => {}} models={models} /></>;
   }
-  await act(async () => { root = create(<I18nProvider><Harness /></I18nProvider>); });
-  for (const expected of [['0 accounts', '1 account', '2 accounts'], ['0 个账号', '1 个账号', '2 个账号'], ['0 accounts', '1 account', '2 accounts']]) {
-    const options: ComboOption[] = root!.root.findByType(Combobox).props.options;
-    expect(options.map((option) => option.description)).toEqual(expected);
-    expect(options.map((option) => option.label)).toEqual(models.map((model) => model.name));
-    await act(async () => root!.root.findByType('button').props.onClick());
+  render(<I18nProvider><Harness /></I18nProvider>);
+  const input = screen.getByRole('combobox');
+  const english = ['0 accounts', '1 account', '2 accounts'];
+  const chinese = ['0 个账号', '1 个账号', '2 个账号'];
+  for (const [step, expected] of [english, chinese, english].entries()) {
+    if (step > 0) {
+      fireEvent.keyDown(input, { key: 'Escape' });
+      fireEvent.click(await screen.findByRole('button', { name: 'toggle' }));
+    }
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    const options = await screen.findAllByRole('option');
+    expect(options).toHaveLength(models.length);
+    options.forEach((option, i) => {
+      expect(within(option).getByText(models[i].name)).toBeTruthy();
+      expect(within(option).getByText(expected[i])).toBeTruthy();
+    });
   }
 });
