@@ -330,4 +330,19 @@ describe('repo drift check', () => {
     write('src/server/transformers/demo.ts', "// import type { X } from 'fastify';\nimport { Y } from './normalized.js';");
     expect(runRepoDriftCheck({ root }).violations).toEqual([]);
   });
+
+  it('scopes block function declarations to their block instead of shadowing outer imports', () => {
+    write('src/example.test.ts', [
+      "import { setTimeout as delay } from 'node:timers/promises';",
+      'async function run() {',
+      '  {',
+      '    function delay() {}',
+      '    await delay(10);',
+      '  }',
+      '  await delay(10);',
+      '}',
+    ].join('\n'));
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations).toMatchObject([{ ruleId: 'test-no-fixed-sleep', file: 'src/example.test.ts', line: 7 }]);
+  });
 });

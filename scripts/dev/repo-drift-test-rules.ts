@@ -138,10 +138,6 @@ function registerVarAndFuncHoisted(node: ts.Node, targetScope: LexicalScope) {
     }
   }
   ts.forEachChild(node, (child) => {
-    if (ts.isFunctionDeclaration(child) && child.name) {
-      targetScope.bindings.set(child.name.text, 'other');
-      return;
-    }
     registerVarAndFuncHoisted(child, targetScope);
   });
 }
@@ -155,7 +151,7 @@ function registerBlockScopedDeclarations(statements: readonly ts.Statement[], sc
           registerVariableDeclaration(scope, decl);
         }
       }
-    } else if (ts.isClassDeclaration(statement) && statement.name) {
+    } else if ((ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement)) && statement.name) {
       scope.bindings.set(statement.name.text, 'other');
     }
   }
