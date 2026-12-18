@@ -15,7 +15,7 @@ vi.mock('../api.js', () => ({
   api: apiMock,
 }));
 
-describe('Models marketplace text', () => {
+describe('Models marketplace', () => {
   const originalDocument = globalThis.document;
   const originalMutationObserver = globalThis.MutationObserver;
   const originalWindow = globalThis.window;
@@ -63,6 +63,76 @@ describe('Models marketplace text', () => {
     globalThis.document = originalDocument;
     globalThis.MutationObserver = originalMutationObserver;
     globalThis.window = originalWindow;
+  });
+
+  describe('timers', () => {
+    let root: WebTestRenderer;
+    const refresh = () => root.root.findByProps({ 'aria-label': '刷新' }).props.onClick();
+    const copyButton = () => root.root.findByProps({ 'aria-label': '复制模型名' });
+    const copyIcon = () => copyButton().findByType('svg').props.stroke;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+      await act(async () => {
+        root = create(<MemoryRouter><ToastProvider><Models /></ToastProvider></MemoryRouter>);
+      });
+    });
+
+    afterEach(() => {
+      act(() => root.unmount());
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    it('waits 1200ms before fetching metadata on initial load', async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1199); });
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledOnce();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(apiMock.getModelsMarketplace).toHaveBeenLastCalledWith({ includePricing: true });
+    });
+
+    it('replaces the initial metadata delay on refresh and restarts copy feedback', async () => {
+      await act(async () => { refresh(); });
+      expect(apiMock.getModelsMarketplace).toHaveBeenLastCalledWith({ refresh: true, includePricing: false });
+      act(() => { copyButton().props.onClick(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(599); });
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(apiMock.getModelsMarketplace).toHaveBeenLastCalledWith({ includePricing: true });
+      act(() => { copyButton().props.onClick(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1499); });
+      expect(copyIcon()).toBe('var(--color-success)');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(copyIcon()).toBe('currentColor');
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledTimes(3);
+    });
+
+    it('cancels refresh and copy callbacks on unmount', async () => {
+      await act(async () => { refresh(); });
+      act(() => { copyButton().props.onClick(); });
+      expect(vi.getTimerCount()).toBe(2);
+      const error = vi.spyOn(console, 'error');
+      const warn = vi.spyOn(console, 'warn');
+      act(() => root.unmount());
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledTimes(2);
+      expect(error).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('does not schedule metadata when a refresh resolves after unmount', async () => {
+      act(() => {
+        refresh();
+        root.unmount();
+      });
+      await Promise.resolve();
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('renders readable Chinese labels and fallback descriptions for marketplace models', async () => {
