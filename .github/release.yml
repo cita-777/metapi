@@ -1,0 +1,13 @@
+# GitHub 自动生成发布说明时的 PR 列表分类。
+# 发布说明正文来自 release:prepare 生成的 docs/releases/<tag>.md，这里只影响接在后面的附录。
+changelog:
+  exclude:
+    labels:
+      - no-changelog
+  categories:
+    - title: 依赖更新
+      labels:
+        - dependencies
+    - title: 其他合并的 PR
+      labels:
+        - '*'

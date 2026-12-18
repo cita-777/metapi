@@ -1,0 +1,40 @@
+name: Changelog
+
+# 要求 PR 新增或修改 changelog.d/ 下的片段，格式见 changelog.d/README.md。
+# 对用户不可见的 PR 打 no-changelog 标签豁免；Dependabot 的 PR 自动豁免。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  fragment:
+    name: Changelog Fragment
+    # 条件不满足时 job 记为 skipped，GitHub 按通过处理；没有任何标签时 contains() 返回 false。
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-changelog') && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+
+      # pull_request 事件检出的是合并提交，第一个父提交就是目标分支，两者之差即 PR 的改动。
+      - name: Check changelog fragments
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: node scripts/release/changelog-fragments.mjs pr --base HEAD^1 --head HEAD --branch "$HEAD_REF"
