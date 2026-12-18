@@ -280,6 +280,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       const normalizedEvent = isFailurePayload
         ? { finishReason: 'error', done: true }
         : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
+      const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
+      if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
+        markFailed(parsedPayload);
+      }
       if (chatAggregateState) {
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }
@@ -287,10 +291,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         downstreamTransformer.serializeStreamEvent(normalizedEvent, streamContext, claudeContext),
         {
           meaningful: hasMeaningfulChatAggregateOutput(),
-          force: isFailurePayload,
+          force: isTerminalErrorFinish,
         },
       );
-      if (isFailurePayload) {
+      if (isTerminalErrorFinish) {
         finalize();
         return true;
       }
