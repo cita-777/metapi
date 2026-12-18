@@ -4,16 +4,30 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { RELEASE_NODE_MAJOR } from '../runtime/update-contract.mjs';
 
 describe('docker and release workflows', () => {
-  it('uses Node 25 and only publishes amd64 and arm64 images', () => {
+  it('keeps both Docker stages, build targets and workflow pins on the release Node major', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
+    const major = String(RELEASE_NODE_MAJOR);
+    const minimum = `${major}.0.0`;
+    expect(readFileSync('.nvmrc', 'utf8').trim()).toBe(major);
+    expect(JSON.parse(readFileSync('package.json', 'utf8')).engines.node).toBe(`>=${minimum}`);
+    const image = `node:${major}-bookworm-slim`;
+    expect(dockerfile.match(/^FROM .+$/gm)).toEqual([`FROM ${image} AS builder`, `FROM ${image}`]);
+    expect(dockerfile.match(/--target=\S+/g)).toEqual(Array(2).fill(`--target=node${major}`));
+    for (const name of ['ci', 'docs-pages', 'harness-drift-report', 'release', 'translate-docs']) {
+      const workflow = readFileSync(`.github/workflows/${name}.yml`, 'utf8');
+      const pins = Array.from(workflow.matchAll(/(?:NODE_VERSION|node-version): (\d+)/g), match => match[1]);
+      expect([...new Set(pins)], name).toEqual([major]);
+    }
+  });
+
+  it('only publishes amd64 and arm64 images', () => {
     const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
     const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
     const ghcrWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/publish-ghcr.yml'), 'utf8');
 
-    expect(dockerfile).toContain('FROM node:25-bookworm-slim AS builder');
-    expect(dockerfile).toContain('FROM node:25-bookworm-slim');
     for (const workflow of [ciWorkflow, releaseWorkflow, ghcrWorkflow]) {
       expect(workflow).toContain('arch: amd64');
       expect(workflow).toContain('arch: arm64');
@@ -55,7 +69,7 @@ describe('docker and release workflows', () => {
 
   it('smoke-tests each native server bundle before publishing it', () => {
     const releaseWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
-    expect(releaseWorkflow).toMatch(/build-server-bundle:[\s\S]+?container: node:25-bookworm-slim/);
+    expect(releaseWorkflow.split('build-server-bundle:')[1]).toContain(`container: node:${RELEASE_NODE_MAJOR}-bookworm-slim`);
     expect(releaseWorkflow).toContain('Smoke-test server bundle and stable runner');
     expect(releaseWorkflow).toContain('better-sqlite3');
     expect(releaseWorkflow).toContain('docker-runner.mjs');

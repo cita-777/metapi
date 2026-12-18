@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { RELEASE_NODE_MAJOR } from '../../../scripts/runtime/update-contract.mjs';
 
 export const PACKAGE_NAME = 'metapi-server.tar';
 
@@ -122,7 +123,7 @@ function releaseManifest(version) {
     schemaVersion: 1,
     version,
     channel: 'stable', platform: 'linux', arch: process.arch === 'arm64' ? 'arm64' : 'amd64',
-    nodeMajor: 25, entrypoint: 'server.js', migrationEntrypoint: 'migrate.js',
+    nodeMajor: RELEASE_NODE_MAJOR, entrypoint: 'server.js', migrationEntrypoint: 'migrate.js',
     databaseCompatibility: { schemaFingerprint: 'a'.repeat(64), migrations: [] },
   }, null, 2)}\n`);
 }

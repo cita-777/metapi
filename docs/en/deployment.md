@@ -17,6 +17,12 @@
 
 For Docker Compose deployments, use **Settings → Update Center** to upgrade or roll back without additional cluster components or host privileges.
 
+> **Moving from Node.js 25 to 26 LTS requires [pulling a new image and recreating the container](#升级).**
+> Update Center in a 1.4.x image may still offer the new release. After download and extraction,
+> the old service checks `release.json` and returns `NODE_VERSION_MISMATCH`
+> (`release requires Node 26, running Node 25`). The active release keeps running:
+> no pointer has changed and no restart is requested.
+
 On first deployment, mount both directories:
 
 ```yaml
@@ -37,7 +43,7 @@ The official release process uses Sigstore to sign the checksum manifest. The ap
 then verifies the server artifact for the corresponding architecture.
 
 `/app/runtime` stores version directories, current/previous version pointers, and transaction state across restarts;
-rebuilding the container does not overwrite installed versions. The application downloads only the server artifact
+installed releases can be reused on the same Node major. The application downloads only the server artifact
 matching the current Linux `amd64`/`arm64` from the official Metapi GitHub Release, and completes
 HTTPS, domain, size, SHA-256, archive, architecture, and Node major version validation before switching.
 
@@ -379,16 +385,20 @@ Do not delete volumes, locks or database compatibility records to bypass startup
 
 ### Routine upgrades {#常规升级}
 
+||||||| parent of 807e2567 (docs: 说明 Docker 跨 Node 主版本升级与回滚限制)
+
+Back up the database, `data` and `runtime` together. If you pin an image tag, select a release
+that ships Node.js 26. Keep both volume mounts and run these commands in the Compose directory:
+
 ```bash
-# 拉取最新镜像
 docker compose pull
-
-# 重新启动（数据不受影响）
 docker compose up -d
-
-# 清理旧镜像
-docker image prune -f
 ```
+
+If the old `current` uses a different Node major, the runner starts the release bundled with
+the image, replacing the old package even when the application version is identical.
+It does not resume the old transaction or roll back to packages built for the old Node major.
+For `DATABASE_INCOMPATIBLE`, pull a newer image compatible with the database or restore a matched backup as described below.
 
 ## Rollback {#回滚}
 
