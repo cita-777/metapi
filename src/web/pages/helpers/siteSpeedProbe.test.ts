@@ -95,4 +95,21 @@ describe('probeSiteSpeeds', () => {
       [1, { status: 'done', ms: 0 }],
     ]);
   });
+
+  it('works when AbortSignal.any is unavailable (e.g. older Safari)', async () => {
+    const originalAny = AbortSignal.any;
+    Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true, writable: true });
+    try {
+      const parent = new AbortController();
+      vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { signal: AbortSignal }) => {
+        expect(init.signal.aborted).toBe(false);
+        return { type: 'opaque', ok: false };
+      }));
+      const onResult = vi.fn();
+      await probeSiteSpeeds(sites.slice(0, 1), { signal: parent.signal, onResult });
+      expect(onResult).toHaveBeenCalledWith(0, { status: 'done', ms: 0 });
+    } finally {
+      Object.defineProperty(AbortSignal, 'any', { value: originalAny, configurable: true, writable: true });
+    }
+  });
 });

@@ -16,7 +16,13 @@ async function probeSite(
   timeoutMs: number,
 ): Promise<SiteSpeedResult> {
   const probe = new AbortController();
-  const signal = AbortSignal.any([parent, probe.signal]);
+  const signal = probe.signal;
+  if (parent.aborted) {
+    probe.abort(parent.reason);
+    return { status: 'failed' };
+  }
+  const onParentAbort = () => probe.abort(parent.reason);
+  parent.addEventListener('abort', onParentAbort, { once: true });
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -39,6 +45,7 @@ async function probeSite(
     return { status: timedOut ? 'timeout' : 'failed' };
   } finally {
     clearTimeout(timer);
+    parent.removeEventListener('abort', onParentAbort);
     signal.onabort = null;
     probe.abort();
   }
