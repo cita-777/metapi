@@ -22,13 +22,11 @@ describe('settings dialogs', () => {
     root = createRoot(document.createElement('div'));
     trigger = document.body.appendChild(document.createElement('button'));
     trigger.focus();
-    document.body.style.overflow = 'scroll';
   });
 
   afterEach(() => {
     act(() => root.unmount());
     trigger.remove();
-    document.body.style.overflow = '';
     vi.clearAllMocks();
     vi.unstubAllGlobals();
   });
@@ -91,14 +89,17 @@ describe('settings dialogs', () => {
       expect(document.activeElement).toBe(trigger);
     });
 
-    it('keeps scrolling locked when a drawer outlives the dialog', () => {
+    it('keeps the drawer interactive when it outlives the dialog', () => {
       render(modal(true));
-      expect(document.body.style.overflow).toBe('hidden');
+      expect(document.activeElement?.closest('[role="dialog"]')).toBeTruthy();
       render(modal(true), true);
       render(modal(false), true);
-      expect(document.body.style.overflow).toBe('hidden');
+      const remaining = document.querySelectorAll('[role="dialog"]:not([inert])');
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].textContent).toContain('详情');
+      expect(remaining[0].contains(document.activeElement)).toBe(true);
       render(modal(false));
-      expect(document.body.style.overflow).toBe('scroll');
+      expect(document.querySelector('[role="dialog"]:not([inert])')).toBeNull();
     });
   });
 

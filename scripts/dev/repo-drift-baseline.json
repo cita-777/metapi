@@ -1,9 +1,8 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 171,
+    "escape-hatch-ratchet": 170,
     "test-no-fixed-sleep": 11,
-    "web-page-to-page-import": 1,
-    "web-test-no-react-test-renderer": 92,
+    "web-test-no-react-test-renderer": 91,
     "web-test-no-style-assertion": 30
   },
   "allowlistedFiles": {
@@ -19,9 +18,6 @@
       "src/server/services/runtimeModelProbe.test.ts",
       "src/server/services/snapshotCacheService.test.ts",
       "src/web/v2g/src/components/ui/migration.test.tsx"
-    ],
-    "web-page-to-page-import": [
-      "src/web/pages/Accounts.tsx"
     ],
     "web-test-no-react-test-renderer": [
       "src/web/App.login-surface.test.tsx",
@@ -109,7 +105,6 @@
       "src/web/pages/tokens.redirect.test.tsx",
       "src/web/v2g/src/app/domainResources.test.tsx",
       "src/web/v2g/src/app/useAdminSession.test.tsx",
-      "src/web/v2g/src/components/shared/ModelPicker.test.tsx",
       "src/web/v2g/src/pages/ImportExportPage.test.tsx",
       "src/web/v2g/src/pages/management/ConnectionEditor.test.tsx",
       "src/web/v2g/src/pages/management/OAuthAuthorization.test.tsx",
@@ -443,7 +438,7 @@
       "any": 3
     },
     "src/server/transformers/shared/chatFormatsCore.ts": {
-      "any": 78
+      "any": 71
     },
     "src/web/App.tsx": {
       "any": 5
@@ -485,7 +480,7 @@
       "any": 2
     },
     "src/web/pages/Dashboard.tsx": {
-      "any": 11
+      "any": 6
     },
     "src/web/pages/DownstreamKeys.test.tsx": {
       "any": 4
@@ -516,7 +511,7 @@
       "any": 3
     },
     "src/web/pages/ProxyLogs.tsx": {
-      "any": 8
+      "any": 7
     },
     "src/web/pages/Settings.tsx": {
       "any": 23
@@ -530,9 +525,6 @@
     "src/web/pages/TokenRoutes.tsx": {
       "any": 15,
       "eslint-disable": 1
-    },
-    "src/web/pages/Tokens.tsx": {
-      "any": 32
     },
     "src/web/pages/accounts.edit-panel.test.tsx": {
       "any": 2
@@ -665,6 +657,9 @@
     },
     "src/web/v2g/src/components/liquid-charts/liquid/rings/ring-marks.ts": {
       "eslint-disable": 1
+    },
+    "src/web/pages/tokens/TokensPanel.tsx": {
+      "any": 32
     }
   }
 }
