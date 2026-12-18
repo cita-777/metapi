@@ -237,6 +237,93 @@ describe('ProxyLogs server-driven page', () => {
     vi.clearAllMocks();
   });
 
+  describe('auto refresh', () => {
+    let root: WebTestRenderer;
+    const page = Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+      documentElement: { getAttribute: () => null },
+    });
+
+    async function toggle() {
+      await act(async () => {
+        root.root.find((node) => node.type === 'button' && node.props.title?.includes('自动刷新')).props.onClick();
+      });
+    }
+
+    async function advance(ms: number) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+
+    async function visibility(state: string) {
+      await act(async () => {
+        page.visibilityState = state;
+        page.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      page.visibilityState = 'visible';
+      vi.stubGlobal('document', page);
+      await act(async () => {
+        root = create(<MemoryRouter><ToastProvider><ProxyLogs /></ToastProvider></MemoryRouter>);
+      });
+      await toggle();
+    });
+
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    it('skips ticks during a slow query and aborts the pending poll when switched off', async () => {
+      const query = apiMock.getProxyLogsQuery;
+      query.mockImplementationOnce(() => new Promise(() => {}));
+      await advance(8000);
+      expect(query).toHaveBeenCalledTimes(2);
+      const signal = query.mock.calls[1][1].signal;
+      expect(signal.aborted).toBe(false);
+      expect(collectText(root.root)).toContain('Cherry Studio');
+      await toggle();
+      expect(signal.aborted).toBe(true);
+      await advance(6000);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('pauses while hidden and refreshes exactly once on return before restarting the interval', async () => {
+      const query = apiMock.getProxyLogsQuery;
+      query.mockImplementationOnce(() => new Promise(() => {}));
+      await advance(2000);
+      expect(query).toHaveBeenCalledTimes(2);
+      await visibility('hidden');
+      expect(query.mock.calls[1][1].signal.aborted).toBe(true);
+      await advance(8000);
+      expect(query).toHaveBeenCalledTimes(2);
+      await visibility('visible');
+      await visibility('visible');
+      await advance(1999);
+      expect(query).toHaveBeenCalledTimes(3);
+      await advance(1);
+      expect(query).toHaveBeenCalledTimes(4);
+    });
+
+    it('aborts the active poll and removes the timer and visibility listener on unmount', async () => {
+      const query = apiMock.getProxyLogsQuery;
+      query.mockImplementationOnce(() => new Promise(() => {}));
+      await advance(2000);
+      const signal = query.mock.calls[1][1].signal;
+      await act(async () => root.unmount());
+      expect(signal.aborted).toBe(true);
+      await visibility('hidden');
+      await visibility('visible');
+      await advance(6000);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('requests paginated data from the server and renders server summary counts', async () => {
     let root!: WebTestRenderer;
 
