@@ -307,7 +307,7 @@ function installBootstrap(runtime, bootstrap, destination, replace) {
   } catch (error) {
     if (existsSync(old)) renameSync(old, destination);
     for (const { name, target } of removedPointers) {
-      if (existsSync(target)) atomicPointer(runtime, name, target);
+      if (existsSync(target)) restorePointer(runtime, name, target);
     }
     throw error;
   } finally {
