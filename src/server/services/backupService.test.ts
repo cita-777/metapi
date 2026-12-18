@@ -1779,4 +1779,12 @@ describe('backupService', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('rejects oversized siteApiEndpoints urls in backup validation', async () => {
+    const { validateBackupAccountsSection } = await import('./backupValidation.js');
+    const oversizedUrl = `https://api.example.com/${'a'.repeat(10_000)}`;
+    expect(() => validateBackupAccountsSection({
+      siteApiEndpoints: [{ id: 1, siteId: 1, url: oversizedUrl }],
+    })).toThrow();
+  });
 });

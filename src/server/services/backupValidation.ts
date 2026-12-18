@@ -13,7 +13,7 @@ const channel = base.extend({ routeId: id, accountId: id, tokenId: id.nullable()
 const sectionSchema = z.object({
   sites: z.array(base.extend({ name: z.string(), url: configUrlText.url(), platform: z.string().min(1), maxConcurrency: z.number().int().min(0).optional() })),
   accounts: z.array(account), accountTokens: z.array(token), tokenRoutes: z.array(route), routeChannels: z.array(channel),
-  siteApiEndpoints: z.array(base.extend({ siteId: id, url: z.string().url() })).optional(),
+  siteApiEndpoints: z.array(base.extend({ siteId: id, url: configUrlText.url() })).optional(),
   routeGroupSources: z.array(base.extend({ groupRouteId: id, sourceRouteId: id })),
   oauthRouteUnits: z.array(base.extend({ siteId: id, name: z.string(), provider: z.string(), strategy: z.enum(['round_robin', 'stick_until_unavailable']).optional() })).optional(),
   oauthRouteUnitMembers: z.array(base.extend({ unitId: id, accountId: id })).optional(),
