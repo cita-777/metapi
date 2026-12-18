@@ -132,6 +132,41 @@ jobs:
       - name: Build server
         run: npm run build:server
 
+  e2e-proxy:
+    name: E2E Proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Build server and web for the homepage smoke check
+        run: |
+          npm run build:server
+          npm run build:web
+
+      - name: Run proxy E2E
+        run: npm run e2e:proxy
+
+      - name: Upload proxy E2E report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-proxy-report
+          path: tmp/e2e-proxy/report.json
+          retention-days: 7
+          if-no-files-found: error
+
   build-desktop:
     name: Build Desktop
     runs-on: ubuntu-latest
@@ -515,3 +550,40 @@ jobs:
               "${tag}-amd64" \
               "${tag}-arm64"
           done <<< "${{ steps.meta.outputs.tags }}"
+
+  required:
+    name: All required checks pass
+    if: always()
+    needs:
+      - changes
+      - test-core
+      - build-web
+      - build-server
+      - e2e-proxy
+      - build-desktop
+      - typecheck
+      - repo-drift
+      - qa-guards
+      - schema-sqlite
+      - schema-mysql
+      - schema-postgres
+      - docs-build
+      - audit
+      - publish-docker-arch
+      - publish-docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check all job results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node test/scripts/ci/required-checks-gate.mjs
