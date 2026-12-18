@@ -26,6 +26,7 @@
   },
   "type": "module",
   "scripts": {
+    "setup:worktree": "node scripts/dev/prepare-worktree.mjs",
     "dev:server": "tsx scripts/dev/run-server.ts --watch",
     "dev": "concurrently \"npm run dev:server\" \"vite\"",
     "dev:desktop": "concurrently \"npm run dev:server\" \"vite\" \"tsc -p tsconfig.desktop.json --watch --preserveWatchOutput\" \"wait-on tcp:127.0.0.1:4000 http://127.0.0.1:5173 file:dist/desktop/main.js && cross-env METAPI_DESKTOP_DEV_SERVER_URL=http://127.0.0.1:5173 METAPI_DESKTOP_EXTERNAL_SERVER_URL=http://127.0.0.1:4000 electron dist/desktop/main.js\"",
@@ -66,6 +67,8 @@
     "smoke:db:mysql": "tsx scripts/dev/db-smoke.ts --db-type mysql",
     "smoke:db:postgres": "tsx scripts/dev/db-smoke.ts --db-type postgres",
     "test": "vitest run --root .",
+    "test:changed": "node scripts/dev/test-scoped.mjs changed",
+    "test:related": "node scripts/dev/test-scoped.mjs related",
     "test:watch": "vitest --root ."
   },
   "dependencies": {
