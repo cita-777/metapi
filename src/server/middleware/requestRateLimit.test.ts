@@ -48,13 +48,13 @@ describe('request rate limits', () => {
     };
     record(check('192.0.2.1'));
     record(short('192.0.2.2'));
-    for (let i = 0; i < 49_998; i++) record(check(`10.0.${i >> 8}.${i & 255}`));
+    for (let i = 0; i < 49_998; i++) record(check(`198.18.${i >> 8}.${i & 255}`));
     now += 100;
     record(check('192.0.2.3'));
     expect(check('192.0.2.1').allowed).toBe(false);
     record(check('192.0.2.4'));
     expect(check('192.0.2.1').allowed).toBe(true);
-    expect(check('10.0.0.0').allowed).toBe(false);
+    expect(check('198.18.0.0').allowed).toBe(false);
   });
 
   it('preserves the existing route limiter status, envelope and expiry', async () => {

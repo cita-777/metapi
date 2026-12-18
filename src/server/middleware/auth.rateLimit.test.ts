@@ -156,10 +156,10 @@ describe('authentication admission limits', () => {
     });
     for (let i = 0; i < 60; i++) await attempt('203.0.113.1', `198.51.100.${i}`);
     expect((await attempt('203.0.113.1', '127.0.0.1')).statusCode).toBe(429);
-    config.trustedProxies = ['10.0.0.0/8'];
-    for (let i = 0; i < 60; i++) await attempt('10.0.0.1', '198.51.100.1');
-    expect((await attempt('10.0.0.1', '127.0.0.1, 198.51.100.1')).statusCode).toBe(429);
-    expect((await attempt('10.0.0.1', '198.51.100.2')).statusCode).toBe(403);
+    config.trustedProxies = ['192.0.2.0/24'];
+    for (let i = 0; i < 60; i++) await attempt('192.0.2.10', '198.51.100.1');
+    expect((await attempt('192.0.2.10', '127.0.0.1, 198.51.100.1')).statusCode).toBe(429);
+    expect((await attempt('192.0.2.10', '198.51.100.2')).statusCode).toBe(403);
   });
 
   it('admits 200 simultaneous valid requests during asynchronous authorization', async () => {

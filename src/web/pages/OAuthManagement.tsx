@@ -756,9 +756,12 @@ export default function OAuthManagement() {
     setImportOpen(true);
   }, [resetImportProxySettings, resetImportState, runtimeSystemProxyConfigured]);
 
-  const isRateLimitError = useCallback((error: any) => {
-    const msg = String(error?.message || '');
-    return error?.status === 429 || /\b429\b|rate\s*limit/i.test(msg);
+  const isRateLimitError = useCallback((error: unknown) => {
+    const status = typeof error === 'object' && error !== null && 'status' in error ? (error as { status?: unknown }).status : undefined;
+    const msg = error instanceof Error
+      ? error.message
+      : (typeof error === 'object' && error !== null && 'message' in error ? String((error as { message?: unknown }).message || '') : '');
+    return status === 429 || /\b429\b|rate\s*limit/i.test(msg);
   }, []);
 
   const executeLoadConnections = useCallback(async () => {
@@ -781,7 +784,8 @@ export default function OAuthManagement() {
         if (!page.items.length) break;
         for (const item of page.items) byId.set(item.accountId, item);
         lastPage = page;
-      } catch (error: any) {
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : '';
         const partialItems = Array.from(byId.values());
         lastPageCountRef.current = Math.max(lastPageCountRef.current, pageCount);
         if (isRateLimitError(error)) {
@@ -794,7 +798,7 @@ export default function OAuthManagement() {
           return Array.from(merged.values()).sort((a, b) => b.accountId - a.accountId);
         });
         setConnectionsPartialWarning(
-          error?.message ? `OAuth 连接列表部分加载失败（${error.message}）` : 'OAuth 连接列表部分加载失败，结果可能不完整',
+          msg ? `OAuth 连接列表部分加载失败（${msg}）` : 'OAuth 连接列表部分加载失败，结果可能不完整',
         );
         return partialItems;
       }
