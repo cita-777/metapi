@@ -141,6 +141,21 @@ describe('geminiGenerateContentTransformer.compatibility.streamCompatibleGemini'
       parts: [{ functionCall: { id: 'call_1', name: 'lookup', args: { x: 1 } } }],
     });
   });
+
+  it.each([
+    ['length', 'MAX_TOKENS'],
+    ['content_filter', 'SAFETY'],
+  ] as const)('preserves %s -> %s when a trailing usage chunk has empty choices', async (openaiReason, geminiReason) => {
+    const sse = [
+      `data: ${JSON.stringify({ id: 'chatcmpl-1', model: 'gpt-4o', choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: openaiReason }] })}\n\n`,
+      `data: ${JSON.stringify({ id: 'chatcmpl-1', model: 'gpt-4o', choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`,
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const { candidates, error } = await stream(sse);
+    expect(error).toBeUndefined();
+    expect(candidates.at(-1)?.finishReason).toBe(geminiReason);
+  });
 });
 
 describe('geminiGenerateContentTransformer.stream.getStreamError', () => {

@@ -432,7 +432,12 @@ export async function streamCompatibleGemini(input: {
       }
       const delta = normalizeUpstreamStreamEvent(payload, context, input.model);
       syncContextToolCalls(context, delta.toolCallDeltas);
-      applyOpenAiChatStreamEvent(aggregate, { toolCallDeltas: delta.toolCallDeltas, finishReason: delta.finishReason });
+      applyOpenAiChatStreamEvent(aggregate, {
+        toolCallDeltas: delta.toolCallDeltas,
+        ...(typeof delta.finishReason === 'string' && delta.finishReason.length > 0
+          ? { finishReason: delta.finishReason }
+          : {}),
+      });
       finished ||= Boolean(delta.finishReason || delta.done);
       if (delta.contentDelta || delta.reasoningDelta) {
         input.write(serializeNormalizedFinalToGemini({

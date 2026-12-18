@@ -166,6 +166,10 @@ export function normalizeStopReason(raw: unknown): string | null {
     return 'tool_calls';
   }
 
+  if (value === 'content_filter' || value === 'safety' || value === 'refusal') {
+    return 'content_filter';
+  }
+
   return null;
 }
 
