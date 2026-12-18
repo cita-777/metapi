@@ -1,0 +1,40 @@
+name: Storybook invariants
+
+on:
+  pull_request:
+    paths:
+      - 'src/web/**'
+      - 'test/scripts/storybook/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/storybook-invariants.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    # 与基线使用相同的系统字体栈（SF / PingFang SC）。
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      STORYBOOK_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: ./node_modules/.bin/playwright install --only-shell chromium
+      - run: npm run test:storybook
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: storybook-invariants
+          path: tmp/storybook-invariants.json
+          retention-days: 7

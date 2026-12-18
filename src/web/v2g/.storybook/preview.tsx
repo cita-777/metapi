@@ -7,6 +7,7 @@ import { SidebarProvider } from '@/components/ui/sidebar';
 import { I18nProvider } from '@/i18n';
 import { DEFAULT_PALETTE, THEME_PALETTES } from '@/state/theme';
 import { getAuthSession } from '../../authSession';
+import { viewports } from './viewports';
 import '@/index.css';
 
 // request 是 api 的模块私有函数；替换其传输层，保留业务参数与解析逻辑。
@@ -18,11 +19,7 @@ export default {
     layout: 'fullscreen',
     backgrounds: { disable: true },
     viewport: {
-      options: {
-        phone: { name: '手机 375', styles: { width: '375px', height: '812px' }, type: 'mobile' },
-        narrow: { name: '小屏 320', styles: { width: '320px', height: '640px' }, type: 'mobile' },
-        desktop: { name: '桌面 1280', styles: { width: '1280px', height: '900px' }, type: 'desktop' },
-      },
+      options: viewports,
     },
   },
   globalTypes: {

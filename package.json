@@ -75,7 +75,10 @@
     "test": "vitest run --root .",
     "test:changed": "node scripts/dev/test-scoped.mjs changed",
     "test:related": "node scripts/dev/test-scoped.mjs related",
-    "test:watch": "vitest --root ."
+    "test:watch": "vitest --root .",
+    "test:storybook": "npm run test:storybook:unit && vitest run --config src/web/v2g/.storybook/vitest.config.ts",
+    "test:storybook:unit": "node --import tsx --test test/scripts/storybook/invariants.checks.ts",
+    "test:storybook:write": "cross-env STORYBOOK_TIGHTEN=1 npm run test:storybook"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
@@ -109,6 +112,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@electron/notarize": "^3.1.2",
     "@storybook/addon-a11y": "^11.0.6",
+    "@storybook/addon-vitest": "11.0.6",
     "@storybook/react-vite": "^11.0.6",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
@@ -128,6 +132,8 @@
     "@visx/scale": "^4.0.0",
     "@visx/shape": "^4.0.0",
     "@vitejs/plugin-react": "^4.7.0",
+    "@vitest/browser": "4.1.12",
+    "@vitest/browser-playwright": "4.1.12",
     "class-variance-authority": "^0.7.1",
     "clsx": "2.1.1",
     "concurrently": "^9.2.5",
@@ -145,6 +151,7 @@
     "motion": "^14.14.0",
     "msw": "^2.15.0",
     "open-bot-avatar": "0.5.2",
+    "playwright": "1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
