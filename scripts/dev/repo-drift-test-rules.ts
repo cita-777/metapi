@@ -23,33 +23,73 @@ function isInlineFunction(node: ts.Node): node is ts.ArrowFunction | ts.Function
   return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
 }
 
-function isSleepPromise(node: ts.NewExpression) {
-  if (!isName(unwrap(node.expression), 'Promise') || !node.arguments?.length) return false;
+function createChildScope(node: ts.Node, scope: LexicalScope): LexicalScope | undefined {
+  if (ts.isBlock(node) && !ts.isFunctionLike(node.parent)) {
+    const nextScope = createScope(scope);
+    registerBlockScopedDeclarations(node.statements, nextScope);
+    return nextScope;
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const nextScope = createScope(scope);
+    for (const name of collectBindingNames(node.variableDeclaration.name)) nextScope.bindings.set(name, 'other');
+    return nextScope;
+  }
+  if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node))
+    && node.initializer && ts.isVariableDeclarationList(node.initializer)
+    && (node.initializer.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) !== 0) {
+    const nextScope = createScope(scope);
+    for (const decl of node.initializer.declarations) registerVariableDeclaration(nextScope, decl);
+    return nextScope;
+  }
+  return undefined;
+}
+
+function isSleepPromise(node: ts.NewExpression, scope: LexicalScope) {
+  if (!isName(unwrap(node.expression), 'Promise') || lookupBinding(scope, 'Promise') !== undefined || !node.arguments?.length) return false;
   const executor = unwrap(node.arguments[0]);
   if (!isInlineFunction(executor)) return false;
   const resolve = executor.parameters[0]?.name;
   if (!resolve || !ts.isIdentifier(resolve)) return false;
   const resolveName = resolve.text;
+  const paramScope = createScope(scope);
+  if (ts.isFunctionExpression(executor) && executor.name) paramScope.bindings.set(executor.name.text, 'other');
+  for (const param of executor.parameters) {
+    for (const name of collectBindingNames(param.name)) paramScope.bindings.set(name, 'other');
+  }
+  const bodyScope = createScope(paramScope);
+  registerVarAndFuncHoisted(executor.body, bodyScope);
+  if (ts.isBlock(executor.body)) registerBlockScopedDeclarations(executor.body.statements, bodyScope);
 
+  function isGlobalTimerCallee(callee: ts.Expression, currentScope: LexicalScope): boolean {
+    if (isName(callee, 'setTimeout')) return lookupBinding(currentScope, 'setTimeout') === undefined;
+    if ((ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) && memberName(callee) === 'setTimeout') {
+      const target = unwrap(callee.expression);
+      return ts.isIdentifier(target)
+        && (target.text === 'globalThis' || target.text === 'global' || target.text === 'window' || target.text === 'self')
+        && lookupBinding(currentScope, target.text) === undefined;
+    }
+    return false;
+  }
   function callsResolve(child: ts.Node): boolean {
     if (ts.isFunctionLike(child)) return false;
     if (ts.isCallExpression(child) && isName(unwrap(child.expression), resolveName)) return true;
     return ts.forEachChild(child, callsResolve) ?? false;
   }
-  function schedulesResolve(child: ts.Node): boolean {
+  function schedulesResolve(child: ts.Node, currentScope: LexicalScope): boolean {
     if (ts.isFunctionLike(child)) return false;
+    const childScope = createChildScope(child, currentScope) ?? currentScope;
     if (ts.isCallExpression(child) && child.arguments.length) {
       const callee = unwrap(child.expression);
-      if (isName(callee, 'setTimeout') || memberName(callee) === 'setTimeout') {
+      if (isGlobalTimerCallee(callee, childScope)) {
         const callback = unwrap(child.arguments[0]);
         if (isName(callback, resolveName)) return true;
         if (isInlineFunction(callback) && !callback.parameters.some(p => isName(p.name, resolveName))
           && callsResolve(callback.body)) return true;
       }
     }
-    return ts.forEachChild(child, schedulesResolve) ?? false;
+    return ts.forEachChild(child, (grandchild) => schedulesResolve(grandchild, childScope)) ?? false;
   }
-  return schedulesResolve(executor.body);
+  return schedulesResolve(executor.body, bodyScope);
 }
 
 function isLiteral(node: ts.Node | undefined, name: string) {
@@ -93,16 +133,17 @@ function collectBindingNames(pattern: ts.BindingName, out: string[] = []): strin
   return out;
 }
 
-function isTimersRequire(initializer: ts.Expression | undefined): boolean {
+function isTimersRequire(initializer: ts.Expression | undefined, scope: LexicalScope): boolean {
   if (!initializer) return false;
   const call = unwrap(initializer);
   return ts.isCallExpression(call)
     && isName(unwrap(call.expression), 'require')
+    && lookupBinding(scope, 'require') === undefined
     && isLiteral(call.arguments[0], 'node:timers/promises');
 }
 
-function registerVariableDeclaration(scope: LexicalScope, decl: ts.VariableDeclaration) {
-  if (isTimersRequire(decl.initializer)) {
+function registerVariableDeclaration(scope: LexicalScope, decl: ts.VariableDeclaration, isVar = false) {
+  if (isTimersRequire(decl.initializer, scope)) {
     if (ts.isIdentifier(decl.name)) {
       scope.bindings.set(decl.name.text, 'timer-ns');
       return;
@@ -123,19 +164,21 @@ function registerVariableDeclaration(scope: LexicalScope, decl: ts.VariableDecla
     }
   }
   for (const name of collectBindingNames(decl.name)) {
+    if (isVar && !decl.initializer && scope.bindings.has(name)) continue;
     scope.bindings.set(name, 'other');
   }
 }
 
 function registerVarAndFuncHoisted(node: ts.Node, targetScope: LexicalScope) {
   if (ts.isFunctionLike(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)) return;
-  if (ts.isVariableStatement(node)) {
-    const isVar = (node.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
+  if (ts.isVariableDeclarationList(node)) {
+    const isVar = (node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
     if (isVar) {
-      for (const decl of node.declarationList.declarations) {
-        registerVariableDeclaration(targetScope, decl);
+      for (const decl of node.declarations) {
+        registerVariableDeclaration(targetScope, decl, true);
       }
     }
+    return;
   }
   ts.forEachChild(node, (child) => {
     registerVarAndFuncHoisted(child, targetScope);
@@ -197,11 +240,14 @@ function buildTopLevelScope(ast: ts.SourceFile): LexicalScope {
         }
       }
     } else if (ts.isVariableStatement(statement)) {
+      const isVar = (statement.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
       for (const decl of statement.declarationList.declarations) {
-        registerVariableDeclaration(scope, decl);
+        registerVariableDeclaration(scope, decl, isVar);
       }
     } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
       scope.bindings.set(statement.name.text, 'other');
+    } else {
+      registerVarAndFuncHoisted(statement, scope);
     }
   }
   return scope;
@@ -298,33 +344,30 @@ export function checkTestRules(ast: ts.SourceFile): DriftMatch[] {
   function visit(node: ts.Node, scope: LexicalScope) {
     let nextScope = scope;
     if (ts.isFunctionLike(node)) {
-      nextScope = createScope(scope);
+      const paramScope = createScope(scope);
       if ((ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) && node.name) {
-        nextScope.bindings.set(node.name.text, 'other');
+        paramScope.bindings.set(node.name.text, 'other');
       }
       for (const param of node.parameters) {
-        for (const name of collectBindingNames(param.name)) nextScope.bindings.set(name, 'other');
+        for (const name of collectBindingNames(param.name)) paramScope.bindings.set(name, 'other');
       }
+      const bodyScope = createScope(paramScope);
       if ('body' in node && node.body) {
-        registerVarAndFuncHoisted(node.body, nextScope);
+        registerVarAndFuncHoisted(node.body, bodyScope);
         if (ts.isBlock(node.body)) {
-          registerBlockScopedDeclarations(node.body.statements, nextScope);
+          registerBlockScopedDeclarations(node.body.statements, bodyScope);
         }
       }
-    } else if (ts.isBlock(node) && !ts.isFunctionLike(node.parent)) {
-      nextScope = createScope(scope);
-      registerBlockScopedDeclarations(node.statements, nextScope);
-    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-      nextScope = createScope(scope);
-      for (const name of collectBindingNames(node.variableDeclaration.name)) nextScope.bindings.set(name, 'other');
-    } else if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node))
-      && node.initializer && ts.isVariableDeclarationList(node.initializer)
-      && (node.initializer.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const | ts.NodeFlags.Using)) !== 0) {
-      nextScope = createScope(scope);
-      for (const decl of node.initializer.declarations) registerVariableDeclaration(nextScope, decl);
+      if (web && importsRenderer(node, paramScope)) {
+        report(node, 'web-test-no-react-test-renderer', '请使用 @testing-library/react 和 jsdom');
+      }
+      ts.forEachChild(node, (child) => visit(child, 'body' in node && child === node.body ? bodyScope : paramScope));
+      return;
+    } else {
+      nextScope = createChildScope(node, scope) ?? scope;
     }
 
-    if ((ts.isNewExpression(node) && isSleepPromise(node)) || (ts.isAwaitExpression(node) && isTimerAwait(node.expression, nextScope))) {
+    if ((ts.isNewExpression(node) && isSleepPromise(node, nextScope)) || (ts.isAwaitExpression(node) && isTimerAwait(node.expression, nextScope))) {
       report(node, 'test-no-fixed-sleep', '请改用 fake timers、vi.waitFor 或等待事件');
     }
     if (web && ts.isCallExpression(node) && isStyleAssertion(node)) {
