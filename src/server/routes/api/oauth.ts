@@ -264,11 +264,13 @@ export async function oauthRoutes(app: FastifyInstance) {
     },
   );
 
-  app.get<{ Querystring: { limit?: string; offset?: string; view?: string } }>(
+  app.get<{ Querystring: { limit?: string; offset?: string; beforeId?: string; accountId?: string; view?: string } }>(
     '/api/oauth/connections',
     { preHandler: [limitOauthConnectionRead] },
     async (request, reply) => {
       const limit = request.query.limit === undefined ? undefined : parseIntegerIdOrNull(request.query.limit);
+      const beforeId = request.query.beforeId === undefined ? undefined : parseIntegerIdOrNull(request.query.beforeId);
+      const accountId = request.query.accountId === undefined ? undefined : parseIntegerIdOrNull(request.query.accountId);
       const offset = request.query.offset === undefined
         ? undefined
         : (() => {
@@ -279,10 +281,21 @@ export async function oauthRoutes(app: FastifyInstance) {
       if (request.query.limit !== undefined && limit === null) {
         return reply.code(400).send({ message: 'invalid limit' });
       }
+      if (request.query.beforeId !== undefined && beforeId === null) {
+        return reply.code(400).send({ message: 'invalid beforeId' });
+      }
+      if (request.query.accountId !== undefined && accountId === null) {
+        return reply.code(400).send({ message: 'invalid accountId' });
+      }
       if (request.query.offset !== undefined && offset === null) {
         return reply.code(400).send({ message: 'invalid offset' });
       }
-      const result = await listOauthConnections({ limit: limit ?? undefined, offset: offset ?? undefined });
+      const result = await listOauthConnections({
+        limit: limit ?? undefined,
+        offset: offset ?? undefined,
+        beforeId: beforeId ?? undefined,
+        accountId: accountId ?? undefined,
+      });
       if (request.query.view !== 'management') return result;
       reply.header('Cache-Control', 'no-store');
       return { ...result, items: result.items.map(({ proxyUrl, ...item }) => ({ ...item, hasProxy: Boolean(proxyUrl) })) };

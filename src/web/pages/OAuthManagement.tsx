@@ -12,8 +12,8 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { readFocusAccountIntent } from './helpers/navigationFocus.js';
-import { useLocation } from 'react-router-dom';
+import { clearFocusParams, readFocusAccountIntent } from './helpers/navigationFocus.js';
+import { useLocation, useNavigate } from 'react-router-dom';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
@@ -617,6 +617,10 @@ function SideDrawer({
 
 export default function OAuthManagement() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const lastPageCountRef = useRef(1);
+  const connectionsInFlightRef = useRef(false);
+  const rateLimitBackoffRef = useRef(0);
   const isMobile = useIsMobile();
   const toast = useToast();
   const createIntentHandledRef = useRef(false);
@@ -751,21 +755,46 @@ export default function OAuthManagement() {
   }, [resetImportProxySettings, resetImportState, runtimeSystemProxyConfigured]);
 
   const loadConnections = useCallback(async () => {
-    const response = await api.getOAuthConnections({
-      limit: CONNECTION_PAGE_LIMIT,
-      offset: 0,
-    });
-    const byId = new Map(response.items.map((item) => [item.accountId, item]));
-    // 普通连接页不再显示 OAuth，搜索和筛选需要覆盖首屏以外的连接。
-    for (let offset = CONNECTION_PAGE_LIMIT; offset < response.total; offset += CONNECTION_PAGE_LIMIT) {
-      const page = await api.getOAuthConnections({ limit: CONNECTION_PAGE_LIMIT, offset });
-      if (!page.items.length) break;
-      for (const item of page.items) byId.set(item.accountId, item);
+    if (connectionsInFlightRef.current) return undefined;
+    connectionsInFlightRef.current = true;
+    try {
+      const response = await api.getOAuthConnections({
+        limit: CONNECTION_PAGE_LIMIT,
+      });
+      const byId = new Map(response.items.map((item) => [item.accountId, item]));
+      let pageCount = 1;
+      let prevBeforeId = Number.POSITIVE_INFINITY;
+      let lastPage = response;
+
+      // 普通连接页不再显示 OAuth，搜索和筛选需要覆盖首屏以外的连接。
+      while (byId.size < response.total && lastPage.items.length >= CONNECTION_PAGE_LIMIT) {
+        const minId = lastPage.items.reduce((min, item) => Math.min(min, item.accountId), Number.POSITIVE_INFINITY);
+        if (!Number.isFinite(minId) || minId >= prevBeforeId) break;
+        prevBeforeId = minId;
+        try {
+          const page = await api.getOAuthConnections({ limit: CONNECTION_PAGE_LIMIT, beforeId: minId });
+          pageCount += 1;
+          if (!page.items.length) break;
+          for (const item of page.items) byId.set(item.accountId, item);
+          lastPage = page;
+        } catch (error: any) {
+          const partialItems = Array.from(byId.values());
+          lastPageCountRef.current = pageCount;
+          setConnections(partialItems);
+          setSessionError(error?.message ? `OAuth 连接列表部分加载失败（${error.message}）` : 'OAuth 连接列表部分加载失败，结果可能不完整');
+          return partialItems;
+        }
+      }
+
+      lastPageCountRef.current = pageCount;
+      rateLimitBackoffRef.current = 0;
+      const nextItems = Array.from(byId.values());
+      setConnections(nextItems);
+      setSelectedConnectionIds((current) => current.filter((id) => nextItems.some((item) => item.accountId === id)));
+      return nextItems;
+    } finally {
+      connectionsInFlightRef.current = false;
     }
-    const nextItems = Array.from(byId.values());
-    setConnections(nextItems);
-    setSelectedConnectionIds((current) => current.filter((id) => nextItems.some((item) => item.accountId === id)));
-    return nextItems;
   }, []);
 
   const load = useCallback(async () => {
@@ -796,14 +825,23 @@ export default function OAuthManagement() {
       return undefined;
     }
 
-    setAutoRefreshCountdown(autoRefreshSeconds);
+    const computeEffectiveSeconds = () => {
+      const budgetSeconds = Math.ceil((lastPageCountRef.current * 60) / 30);
+      return Math.max(autoRefreshSeconds, budgetSeconds, rateLimitBackoffRef.current);
+    };
+
+    setAutoRefreshCountdown(computeEffectiveSeconds());
     const timer = setInterval(() => {
       setAutoRefreshCountdown((current) => {
         if (current <= 1) {
           void loadConnections().catch((error: any) => {
-            setSessionError(error?.message || 'OAuth 连接列表刷新失败');
+            const msg = String(error?.message || '');
+            if (error?.status === 429 || /\b429\b|rate\s*limit/i.test(msg)) {
+              rateLimitBackoffRef.current = Math.max(computeEffectiveSeconds() * 2, 15);
+            }
+            setSessionError(msg || 'OAuth 连接列表刷新失败');
           });
-          return autoRefreshSeconds;
+          return computeEffectiveSeconds();
         }
         return current - 1;
       });
@@ -918,7 +956,11 @@ export default function OAuthManagement() {
     setStatusFilter('');
     setSiteFilter('');
     setSearchQuery(`#${accountId}`);
-  }, [location.search]);
+    navigate(
+      { pathname: location.pathname, search: clearFocusParams(location.search) },
+      { replace: true },
+    );
+  }, [location.key, location.pathname, location.search, navigate]);
 
   const filteredConnections = useMemo(() => {
     const search = searchQuery.trim().toLowerCase();

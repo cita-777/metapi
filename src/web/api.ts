@@ -1463,7 +1463,7 @@ export const api = {
     ) as Promise<{ success: true }>,
   getManagementOAuthConnections: (params: { limit: number; offset: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
   getOAuthConnections: (
-    params?: { limit?: number; offset?: number },
+    params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
     requestOptions: ApiRequestOptions = {},
   ) =>
     request(

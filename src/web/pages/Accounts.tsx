@@ -206,6 +206,7 @@ export default function Accounts() {
   });
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusOauthLookupRef = useRef<number | null>(null);
   const lastRebindTargetRef = useRef<any | null>(null);
   const modelModalRequestSeqRef = useRef(0);
   const rebindOperationRef = useRef(0);
@@ -1229,10 +1230,28 @@ export default function Accounts() {
     const row = rowRefs.current.get(accountId);
     const cleanedSearch = clearFocusParams(location.search);
     if (!target || !row) {
-      navigate(
-        { pathname: location.pathname, search: cleanedSearch },
-        { replace: true },
-      );
+      if (focusOauthLookupRef.current === accountId) return;
+      focusOauthLookupRef.current = accountId;
+      void api.getOAuthConnections({ accountId, limit: 1 })
+        .then((res) => {
+          if (res.items.some((item) => item.accountId === accountId)) {
+            navigate(
+              { pathname: "/oauth", search: `?focusAccountId=${accountId}` },
+              { replace: true },
+            );
+            return;
+          }
+          navigate(
+            { pathname: location.pathname, search: cleanedSearch },
+            { replace: true },
+          );
+        })
+        .catch(() => {
+          navigate(
+            { pathname: location.pathname, search: cleanedSearch },
+            { replace: true },
+          );
+        });
       return;
     }
 

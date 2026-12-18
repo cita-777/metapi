@@ -113,7 +113,7 @@ describe('OAuthManagement page', () => {
         root = create(<MemoryRouter initialEntries={['/oauth?focusAccountId=7']}><ToastProvider><OAuthManagement /></ToastProvider></MemoryRouter>);
       });
       await flushMicrotasks();
-      expect(apiMock.getOAuthConnections).toHaveBeenLastCalledWith({ limit: 200, offset: 200 });
+      expect(apiMock.getOAuthConnections).toHaveBeenLastCalledWith({ limit: 200, beforeId: 8 });
       expect(collectText(root.root)).toContain('user7@example.com');
       expect(collectText(root.root)).not.toContain('user70@example.com');
     } finally {
@@ -2760,6 +2760,44 @@ describe('OAuthManagement page', () => {
       expect(collectText(root!.root)).toContain('额度信息已刷新');
       expect(collectText(root!.root)).not.toContain('当前 Codex OAuth 未暴露官方 5h 窗口');
       expect(collectText(root!.root)).not.toContain('当前 Codex OAuth 未暴露官方 7d 窗口');
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('preserves first-page connections when a subsequent cursor page fails', async () => {
+    const firstPageItems = Array.from({ length: 200 }, (_, i) => ({
+      accountId: 300 - i,
+      provider: 'codex',
+      email: `user-${300 - i}@example.com`,
+      status: 'active',
+      site: { id: 1, name: 'Codex', url: 'https://codex.example.com' },
+      modelsPreview: [],
+    }));
+    apiMock.getOAuthProviders.mockResolvedValue({ providers: [{ provider: 'codex', label: 'Codex', enabled: true }], defaults: {} });
+    apiMock.getOAuthConnections
+      .mockResolvedValueOnce({ items: firstPageItems, total: 201, limit: 200, offset: 0 })
+      .mockRejectedValueOnce(new Error('page 2 failed'));
+
+    let root = null as WebTestRenderer | null;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/oauth']}>
+            <ToastProvider>
+              <OAuthManagement />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await vi.waitFor(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(apiMock.getOAuthConnections).toHaveBeenNthCalledWith(2, { limit: 200, beforeId: 101 });
+      const text = collectText(root!.root);
+      expect(text).toContain('user-300@example.com');
+      expect(text).toContain('部分加载失败');
     } finally {
       root?.unmount();
     }
