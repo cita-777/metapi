@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { sites } from './check-preview-worker-config.mjs';
 
 const marker = '<!-- metapi-static-preview -->';
+// 评论按 sites 的顺序列出链接；新增站点时必须同时给出显示名。
+const labels = { docs: '文档', storybook: 'Storybook', demo: '演示' };
 const validId = id => Number.isSafeInteger(id) && id > 0;
 const validSha = sha => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
 
@@ -68,9 +70,8 @@ export function readAliases(directory) {
 }
 
 export async function commentPreview(context, github, number, urls) {
-  const docs = aliasUrl('docs', number, urls.docs);
-  const storybook = aliasUrl('storybook', number, urls.storybook);
-  if (!docs || !storybook) return false;
+  const links = sites.map(site => [labels[site], aliasUrl(site, number, urls?.[site])]);
+  if (links.some(([label, url]) => !label || !url)) return false;
   const target = await resolvePreview(context, github);
   if (!target || target.number !== number) return false;
 
@@ -85,7 +86,7 @@ export async function commentPreview(context, github, number, urls) {
     marker,
     `静态预览 · \`${target.sha}\``,
     '',
-    `[文档](${docs}) · [Storybook](${storybook})`,
+    links.map(([label, url]) => `[${label}](${url})`).join(' · '),
   ].join('\n');
   if (previous) {
     await issues.updateComment({ ...repo, comment_id: previous.id, body });

@@ -1,6 +1,6 @@
 import { mocked } from 'storybook/test';
 import { withApiResponse } from '../../../apiTransport';
-import type { Scenario } from './scenarios';
+import type { Scenario } from '@/demo/fixtures/scenarios';
 
 export function mockRequests(
   handlers: Record<string, (params: URLSearchParams) => unknown>,

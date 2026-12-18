@@ -1,6 +1,6 @@
-import type { RuntimeSettingsView } from '../../../domain/operationsContracts';
+import type { RuntimeSettingsView } from '../../../../domain/operationsContracts';
 
-// 使用日志页的调试面板会一并读取运行设置。
+// 使用日志页的调试面板会一并读取运行设置；演示模式的设置接口返回同一份数据。
 export const settings: RuntimeSettingsView = {
   workspaceName: '示例', checkinEnabled: false, defaultRoutePreset: 'balanced',
   proxyRequestTimeoutSec: 60, proxyMaxChannelAttempts: 3, proxyGlobalConcurrencyLimit: 0,

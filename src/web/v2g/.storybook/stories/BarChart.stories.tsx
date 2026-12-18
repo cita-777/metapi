@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { BarChart } from '@/components/liquid-charts/liquid/charts/bar';
 import { buildLiquidChartConfig, useCorbelPalette } from '@/state/theme';
-import { rows } from '../fixtures/scenarios';
-import type { Scenario } from '../fixtures/scenarios';
+import { rows } from '@/demo/fixtures/scenarios';
+import type { Scenario } from '@/demo/fixtures/scenarios';
 
 const meta = {
   title: 'v2g/Liquid Charts',

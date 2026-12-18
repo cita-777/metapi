@@ -19,3 +19,19 @@ it.each([
 ])('rejects config override %j', override => {
   expect(() => checkConfig('docs', { ...config('docs'), ...override })).toThrow();
 });
+
+it.each([
+  ['docs', { directory: './dist/docs', not_found_handling: 'single-page-application' }],
+  ['storybook', { directory: './dist/storybook', not_found_handling: 'single-page-application' }],
+  ['demo', { directory: './dist/demo' }],
+  ['demo', { directory: './dist/demo', not_found_handling: '404-page' }],
+  ['demo', { directory: './dist/demo', not_found_handling: 'single-page-application', run_worker_first: true }],
+  ['demo', { directory: './dist/demo', not_found_handling: 'single-page-application', binding: 'ASSETS' }],
+  ['demo', { directory: './dist/storybook', not_found_handling: 'single-page-application' }],
+])('only the demo site falls back to index.html: rejects %s assets %j', (site, assets) => {
+  expect(() => checkConfig(site, { ...config(site), assets })).toThrow();
+});
+
+it('rejects sites outside the preview list', () => {
+  expect(() => checkConfig('web', { ...config('demo'), name: 'metapi-web-preview', assets: { directory: './dist/web' } })).toThrow();
+});

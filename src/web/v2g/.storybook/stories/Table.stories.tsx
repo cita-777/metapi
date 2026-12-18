@@ -2,8 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Card, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/primitives';
 import { ResourceFeedback } from '@/pages/management/ResourceFeedback';
 import { formatInteger } from '../../../domain/displayFormat';
-import { rows, yuan } from '../fixtures/scenarios';
-import type { Scenario } from '../fixtures/scenarios';
+import { rows, yuan } from '@/demo/fixtures/scenarios';
+import type { Scenario } from '@/demo/fixtures/scenarios';
 
 const meta = {
   title: 'v2g/表格',

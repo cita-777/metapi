@@ -102,7 +102,7 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           mkdir "$RUNNER_TEMP/aliases"
-          for site in docs storybook; do
+          for site in docs storybook demo; do
             WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/aliases/$site.ndjson" \
               tools/preview/node_modules/.bin/wrangler versions upload \
               --config "deploy/preview/$site.wrangler.jsonc" --preview-alias "pr-$PR_NUMBER"
