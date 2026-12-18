@@ -122,6 +122,24 @@ export function selectBaselineTag(tags, target, { includeDev = false } = {}) {
   return best?.tag ?? null;
 }
 
+/**
+ * 收集迁移基线：上一个正式版 tag，以及该正式版之后、目标版本之前的全部已发布 dev tag。
+ */
+export function selectMigrationBaselineTags(tags, target) {
+  const stableBaseline = selectBaselineTag(tags, target);
+  const stableParsed = stableBaseline ? parseReleaseVersion(stableBaseline) : null;
+  const devEntries = [];
+  for (const tag of tags) {
+    const parsed = parseReleaseVersion(tag);
+    if (!parsed || tag !== `v${parsed.normalized}` || parsed.channel === 'stable') continue;
+    if (compareReleaseVersions(parsed, target.version) >= 0) continue;
+    if (stableParsed && compareReleaseVersions(parsed, stableParsed) <= 0) continue;
+    devEntries.push({ tag, parsed });
+  }
+  devEntries.sort((a, b) => compareReleaseVersions(a.parsed, b.parsed));
+  return [...(stableBaseline ? [stableBaseline] : []), ...devEntries.map((entry) => entry.tag)];
+}
+
 /** 解析 `git diff --name-status --no-renames -z` 的输出。 */
 export function parseNameStatus(output) {
   const tokens = output.split('\0');
@@ -356,12 +374,12 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
   });
 
   let baseline = null;
-  let migrationBaseline = null;
+  let migrationBaselines = [];
   let changes = null;
   check('上一个 tag', () => {
     const tags = git(['tag', '--merged', 'HEAD', '--list', 'v*']).split('\n').map((line) => line.trim()).filter(Boolean);
     baseline = selectBaselineTag(tags, target);
-    migrationBaseline = selectBaselineTag(tags, target, { includeDev: true });
+    migrationBaselines = selectMigrationBaselineTags(tags, target);
     if (!baseline) {
       add(HUMAN, '上一个 tag', `HEAD 上没有低于 ${tag} 的${stable ? '正式版 ' : ' '}tag，无法确定改动范围，gate 全部按触发处理`);
       return;
@@ -374,7 +392,6 @@ export function runPreflight({ input, root = process.cwd(), branch = 'main', run
     add(PASS, '上一个 tag', `${baseline}，此后有 ${changes.length} 个文件改动${note}`);
   });
 
-  const migrationBaselines = [...new Set([baseline, migrationBaseline].filter(Boolean))];
   if (migrationBaselines.length > 0) {
     check('已发布迁移', () => {
       const tagsOf = (text) => JSON.parse(text).entries.map((entry) => entry.tag);

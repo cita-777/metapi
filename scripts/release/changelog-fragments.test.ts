@@ -233,13 +233,18 @@ describe('changelog fragment CLI', () => {
     // 符号链接替换为普通文件（T）应计入；普通文件替换为符号链接应被拒绝。
     const typeBase = git('rev-parse', 'HEAD');
     git('rm', '-q', '-rf', 'changelog.d/nested');
-    execFileSync('ln', ['-s', 'fix-c.md', join(root, 'changelog.d/link.md')]);
-    commit('add symlink');
+    const targetBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root,
+      input: 'fix-c.md',
+      encoding: 'utf8',
+    }).trim();
+    git('update-index', '--add', '--cacheinfo', `120000,${targetBlob},changelog.d/link.md`);
+    git('commit', '-q', '-m', 'add symlink');
     expect(cli(['pr', '--base', typeBase], root)).toMatchObject({
       code: 1, err: expect.stringContaining('changelog.d/link.md:1: 片段必须是普通文件'),
     });
     const symlinkCommit = git('rev-parse', 'HEAD');
-    rmSync(join(root, 'changelog.d/link.md'));
+    git('rm', '-q', '--cached', 'changelog.d/link.md');
     writeFileSync(join(root, 'changelog.d/link.md'), '### 修复\n- 符号链接改为普通文件\n');
     commit('replace symlink with regular file');
     expect(cli(['pr', '--base', symlinkCommit, '--branch', 'link'], root)).toMatchObject({

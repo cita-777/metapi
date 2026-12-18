@@ -389,6 +389,25 @@ describe('release preflight', () => {
       }),
     });
     expect(preserved.row('已发布迁移')?.verdict).toBe('pass');
+
+    const rewrittenAcrossDev = preflight({
+      responses: scenario({
+        overrides: {
+          'git tag --merged HEAD --list v*': 'v1.4.0\nv1.5.0-dev.1\nv1.5.0-dev.2',
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
+          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v1.5.0-dev.2 HEAD': '',
+          'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
+          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v1.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+        },
+      }),
+    });
+    expect(rewrittenAcrossDev.row('已发布迁移')).toMatchObject({
+      verdict: 'stop',
+      detail: expect.stringContaining('drizzle/0002_dev.sql'),
+    });
   });
 });
 
