@@ -15,7 +15,7 @@ type Job = {
   permissions?: Record<string, string>;
 };
 const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-const { on, jobs } = load(ciWorkflow) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+const { on, jobs, concurrency } = load(ciWorkflow) as { on: Record<string, unknown>; jobs: Record<string, Job>; concurrency: Record<string, unknown> };
 
 describe('CI change lanes', () => {
   const lanes = ['server', 'web', 'desktop', 'db', 'e2e', 'docs'];
@@ -33,6 +33,7 @@ describe('CI change lanes', () => {
     });
     expect(on).toHaveProperty('pull_request');
     expect(on).toHaveProperty('workflow_dispatch');
+    expect(concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
     expect(jobs.changes.if).toBeUndefined();
     expect(jobs.changes.permissions?.['pull-requests']).toBe('read');
     expect(filter.uses).toMatch(/^dorny\/paths-filter@[0-9a-f]{40}$/);
