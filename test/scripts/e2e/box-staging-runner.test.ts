@@ -13,8 +13,16 @@ describe('box staging e2e runner', () => {
     expect(catalog.cases.every((item: { id: string; tags: string[] }) => item.id && item.tags.length > 0)).toBe(true);
     expect(JSON.stringify(catalog)).not.toContain('monitor-proxy');
     const proxy = selectCases(catalog.cases, ['proxy']);
-    expect(proxy.map((item: { id: string }) => item.id)).toEqual(['proxy-chat', 'proxy-stream', 'proxy-billing-log']);
-    expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual(['proxy-stream']);
+    expect(proxy.map((item: { id: string }) => item.id)).toEqual([
+      'proxy-chat', 'proxy-stream', 'proxy-billing-log',
+      'proxy-responses', 'proxy-responses-stream-billing-log',
+      'proxy-messages', 'proxy-messages-stream-billing-log',
+      'proxy-gemini-billing-log', 'proxy-gemini-stream-billing-log',
+    ]);
+    expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual([
+      'proxy-stream', 'proxy-responses-stream-billing-log',
+      'proxy-messages-stream-billing-log', 'proxy-gemini-stream-billing-log',
+    ]);
   });
 
   it('runs a tagged subset and does not print tokens', async () => {

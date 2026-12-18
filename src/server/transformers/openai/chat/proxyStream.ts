@@ -244,6 +244,11 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         input.onParsedPayload?.(parsedPayload);
       }
       if (consumed.handled) {
+        if (eventBlock.event === 'error' || (parsedPayload as { type?: string } | null)?.type === 'error') {
+          markFailed(parsedPayload);
+          input.writeLines(consumed.lines);
+          return true;
+        }
         input.writeLines(consumed.lines);
         return consumed.done;
       }
@@ -263,6 +268,11 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       const isFailurePayload = payloadType === 'response.failed' || payloadType === 'error';
       if (isFailurePayload) {
         markFailed(parsedPayload);
+        if (input.downstreamFormat === 'claude') {
+          const error = { type: 'api_error', message: terminalResult.errorMessage };
+          input.writeLines([`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`]);
+          return true;
+        }
       }
       const normalizedEvent = downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
       if (chatAggregateState) {

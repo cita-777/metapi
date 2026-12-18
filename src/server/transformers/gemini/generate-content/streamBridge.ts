@@ -163,6 +163,15 @@ function consumeUpstreamSseBuffer(
   };
 }
 
+export function getGeminiStreamError(events: unknown[]): string | undefined {
+  for (const event of events) {
+    if (isRecord(event) && isRecord(event.error)) {
+      return typeof event.error.message === 'string' && event.error.message
+        ? event.error.message : 'Gemini upstream stream failed';
+    }
+  }
+}
+
 function serializeAggregateJsonPayload(
   payload: GeminiGenerateContentAggregateState | unknown,
 ): unknown {
@@ -218,6 +227,7 @@ export const geminiGenerateContentStream = {
   applyJsonPayloadToAggregate,
   applySsePayloadsToAggregate,
   consumeUpstreamSseBuffer,
+  getStreamError: getGeminiStreamError,
 
   createAggregateState(): GeminiGenerateContentAggregateState {
     return createGeminiGenerateContentAggregateState();

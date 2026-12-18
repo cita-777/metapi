@@ -1,6 +1,14 @@
 import { asTrimmedString, isRecord } from '../../../shared/values.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
-import type { NormalizedFinalResponse } from '../../shared/normalized.js';
+import {
+  createStreamTransformContext, normalizeUpstreamStreamEvent, pullSseEventsWithDone,
+  type NormalizedFinalResponse,
+} from '../../shared/normalized.js';
+import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
+import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
+import {
+  applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate,
+} from '../../openai/chat/aggregator.js';
 import { extractReasoningMetadataFromGeminiRequest } from './convert.js';
 
 type GeminiRecord = Record<string, unknown>;
@@ -306,6 +314,7 @@ function buildUsageMetadata(usage?: {
 
 export function serializeNormalizedFinalToGemini(input: {
   normalized: NormalizedFinalResponse;
+  partial?: boolean;
   usage?: {
     promptTokens?: number | null;
     completionTokens?: number | null;
@@ -345,7 +354,7 @@ export function serializeNormalizedFinalToGemini(input: {
           role: 'model',
           parts,
         },
-        finishReason: mapFinishReason(input.normalized.finishReason),
+        ...(!input.partial ? { finishReason: mapFinishReason(input.normalized.finishReason) } : {}),
       },
     ],
   };
@@ -356,4 +365,91 @@ export function serializeNormalizedFinalToGemini(input: {
   }
 
   return response;
+}
+
+function syncContextToolCalls(
+  context: ReturnType<typeof createStreamTransformContext>,
+  toolCallDeltas: NonNullable<ReturnType<typeof normalizeUpstreamStreamEvent>['toolCallDeltas']> | undefined,
+) {
+  if (!toolCallDeltas?.length) return;
+  for (const toolDelta of toolCallDeltas) {
+    const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
+    const existing = context.toolCalls[index] || {};
+    const id = toolDelta.id || existing.id;
+    const name = toolDelta.name || existing.name;
+    const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
+    context.toolCalls[index] = {
+      ...(id ? { id } : {}),
+      ...(name ? { name } : {}),
+      arguments: nextArguments,
+    };
+  }
+}
+
+/** 兼容上游的增量不能当作一整段 JSON 解析；工具参数和用量要等末帧才完整。 */
+export async function streamCompatibleGemini(input: {
+  model: string;
+  reader: Parameters<typeof createProxyStreamLifecycle>[0]['reader'];
+  onPayload(payload: unknown): void;
+  usage(): Parameters<typeof serializeNormalizedFinalToGemini>[0]['usage'];
+  write(payload: Record<string, unknown>): void;
+}) {
+  const context = createStreamTransformContext(input.model);
+  const aggregate = createOpenAiChatAggregateState();
+  let finished = false;
+  const finish = () => {
+    // 没有任何终止标记就断开时属于截断，不能伪造 STOP 让客户端以为已完成。
+    if (!finished) throw new Error('Incomplete upstream stream');
+    const flushed = flushThinkTaggedText(context.thinkTagParser);
+    const normalized = finalizeOpenAiChatAggregate(aggregate, {
+      id: context.id, model: context.model, created: context.created,
+      content: flushed.content, reasoningContent: flushed.reasoning, toolCalls: [], finishReason: 'stop',
+    });
+    input.write(serializeNormalizedFinalToGemini({ normalized, usage: input.usage() }));
+  };
+  await createProxyStreamLifecycle({
+    reader: input.reader,
+    response: { end() {} },
+    pullEvents: pullSseEventsWithDone,
+    handleEvent({ event, data }) {
+      if (data === '[DONE]') {
+        // 与 Chat 下游一致：[DONE] 视为正常结束，缺少 finish_reason 时补 STOP。
+        finished = true;
+        finish();
+        return true;
+      }
+      let payload;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        // 与原生 Gemini SSE 解析一致，跳过无法解析的事件，不中断整条流。
+        return false;
+      }
+      if (!payload || typeof payload !== 'object') return false;
+      input.onPayload(payload);
+      if (event === 'error' || payload.type === 'response.failed' || payload.error) {
+        throw new Error(payload.response?.error?.message || payload.error?.message || 'Upstream stream failed');
+      }
+      const delta = normalizeUpstreamStreamEvent(payload, context, input.model);
+      syncContextToolCalls(context, delta.toolCallDeltas);
+      applyOpenAiChatStreamEvent(aggregate, {
+        toolCallDeltas: delta.toolCallDeltas,
+        ...(typeof delta.finishReason === 'string' && delta.finishReason.length > 0
+          ? { finishReason: delta.finishReason }
+          : {}),
+      });
+      finished ||= Boolean(delta.finishReason || delta.done);
+      if (delta.contentDelta || delta.reasoningDelta) {
+        input.write(serializeNormalizedFinalToGemini({
+          normalized: {
+            id: context.id, model: context.model, created: context.created,
+            content: delta.contentDelta ?? '', reasoningContent: delta.reasoningDelta ?? '',
+            finishReason: '', toolCalls: [],
+          },
+          partial: true,
+        }));
+      }
+    },
+    onEof: finish,
+  }).run();
 }

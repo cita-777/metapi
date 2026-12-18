@@ -474,7 +474,7 @@ export async function authorizeDownstreamToken(token: string): Promise<Downstrea
 
   return {
     ok: false,
-    statusCode: 403,
+    statusCode: 401,
     error: 'Invalid API key',
     reason: 'invalid',
   };
