@@ -32,6 +32,11 @@ function stripInlineCode(text) {
   let result = '';
   let index = 0;
   while (index < text.length) {
+    if (text[index] === '\\' && index + 1 < text.length) {
+      result += text[index] + text[index + 1];
+      index += 2;
+      continue;
+    }
     if (text[index] !== '`') {
       result += text[index];
       index += 1;

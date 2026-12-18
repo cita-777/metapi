@@ -357,7 +357,14 @@ describe('release preflight', () => {
       input: '1.5.0-dev.2',
       version: '1.5.0-dev.2',
       files: fragment,
-      responses: scenario({ tag: 'v1.5.0-dev.2', baseline: 'v1.5.0-dev.1' }),
+      responses: scenario({
+        tag: 'v1.5.0-dev.2',
+        baseline: 'v1.5.0-dev.1',
+        overrides: {
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
+          'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
+        },
+      }),
     });
     expect(development.row('发布说明')).toMatchObject({ verdict: 'pass', detail: expect.stringContaining('开发版保留 1 个片段') });
     expect(development.row('上一个 tag')?.detail).toContain('v1.5.0-dev.1');
@@ -405,6 +412,29 @@ describe('release preflight', () => {
       }),
     });
     expect(rewrittenAcrossDev.row('已发布迁移')).toMatchObject({
+      verdict: 'stop',
+      detail: expect.stringContaining('drizzle/0002_dev.sql'),
+    });
+
+    const dev3Rewritten = preflight({
+      input: '1.5.0-dev.3',
+      version: '1.5.0-dev.3',
+      responses: scenario({
+        tag: 'v1.5.0-dev.3',
+        baseline: 'v1.5.0-dev.2',
+        overrides: {
+          'git tag --merged HEAD --list v*': 'v1.4.0\nv1.5.0-dev.1\nv1.5.0-dev.2\n',
+          'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
+          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v1.5.0-dev.2 HEAD': '',
+          'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
+          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v1.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+        },
+      }),
+    });
+    expect(dev3Rewritten.row('已发布迁移')).toMatchObject({
       verdict: 'stop',
       detail: expect.stringContaining('drizzle/0002_dev.sql'),
     });

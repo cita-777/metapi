@@ -126,7 +126,7 @@ export function selectBaselineTag(tags, target, { includeDev = false } = {}) {
  * 收集迁移基线：上一个正式版 tag，以及该正式版之后、目标版本之前的全部已发布 dev tag。
  */
 export function selectMigrationBaselineTags(tags, target) {
-  const stableBaseline = selectBaselineTag(tags, target);
+  const stableBaseline = selectBaselineTag(tags, { version: target.version, channel: 'stable' });
   const stableParsed = stableBaseline ? parseReleaseVersion(stableBaseline) : null;
   const devEntries = [];
   for (const tag of tags) {

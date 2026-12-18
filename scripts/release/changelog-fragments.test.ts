@@ -239,7 +239,7 @@ describe('changelog fragment CLI', () => {
       encoding: 'utf8',
     }).trim();
     git('update-index', '--add', '--cacheinfo', `120000,${targetBlob},changelog.d/link.md`);
-    git('commit', '-q', '-m', 'add symlink');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'add symlink');
     expect(cli(['pr', '--base', typeBase], root)).toMatchObject({
       code: 1, err: expect.stringContaining('changelog.d/link.md:1: 片段必须是普通文件'),
     });
@@ -249,6 +249,12 @@ describe('changelog fragment CLI', () => {
     commit('replace symlink with regular file');
     expect(cli(['pr', '--base', symlinkCommit, '--branch', 'link'], root)).toMatchObject({
       code: 0, out: 'changelog 片段检查通过：changelog.d/link.md',
+    });
+
+    writeFileSync(join(root, 'changelog.d/fix-escaped-backtick.md'), '### 修复\n- 修复 \\`<model>` 显示\n');
+    commit('escaped backtick');
+    expect(cli(['pr', '--base', symlinkCommit, '--branch', 'fix/escaped-backtick'], root)).toMatchObject({
+      code: 1, err: expect.stringContaining('尖括号标签和 {{ 要放进反引号'),
     });
   });
 });
