@@ -143,3 +143,9 @@ it('updates the previous marked bot comment instead of creating another', async 
   expect(issues.updateComment).toHaveBeenCalledWith({ ...repo, comment_id: 11, body: expect.stringContaining(sha) });
   expect(issues.createComment).not.toHaveBeenCalled();
 });
+
+it('does not cancel in-progress static preview deployments from older gates', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/static-preview.yml', import.meta.url), 'utf8');
+  expect(workflow).toContain('cancel-in-progress: false');
+  expect(workflow).not.toContain('cancel-in-progress: true');
+});

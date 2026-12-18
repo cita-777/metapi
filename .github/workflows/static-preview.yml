@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: static-preview-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   gate:
     if: >-
@@ -42,7 +46,7 @@ jobs:
     environment: preview
     concurrency:
       group: static-preview-pr-${{ needs.gate.outputs.pr }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
