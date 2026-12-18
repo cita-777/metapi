@@ -3,26 +3,32 @@ import { afterEach, vi } from 'vitest';
 import { checkLayout } from './invariants';
 import { readLayout } from './layout';
 import type { Measurement } from './ratchet';
+import { evaluateStoryReadiness } from './readiness';
 import { viewports } from './viewports';
 
 // 仅作用于测试 iframe。系统减少动态效果不会自动跳过 Motion 的延迟和位移。
 MotionGlobalConfig.skipAnimations = true;
 
 async function readyRoot(storyId: string) {
-  const main = document.querySelector('main');
-  if (!main?.firstElementChild) throw new Error('未挂载 story ' + storyId);
-
-  // 日志与路由依赖异步 fixture，路由的编辑器还需等待 lazy 模块和 Portal。
-  if (storyId.endsWith('--loading')) return main;
-  return vi.waitFor(() => {
-    if (storyId.startsWith('v2g-路由详情--') && !storyId.endsWith('--error')) {
-      const sheet = document.querySelector('[data-workbench-modal]');
-      if (!sheet) throw new Error('路由详情未打开');
-      return sheet;
-    }
-    if (main.querySelector('[role=status]')?.textContent?.startsWith('正在读取')) throw new Error('仍在加载');
-    return main;
-  }, { timeout: 12000 });
+  let fatalError: Error | null = null;
+  try {
+    return await vi.waitFor(() => {
+      const result = evaluateStoryReadiness(storyId, document);
+      if (result.status === 'failed') {
+        fatalError = new Error(result.reason);
+        return result;
+      }
+      if (result.status === 'pending') throw new Error(result.reason);
+      return result;
+    }, { timeout: 12000 }).then((result) => {
+      if (fatalError) throw fatalError;
+      if (result.status !== 'ready') throw new Error(`未就绪 ${storyId}`);
+      return result.root;
+    });
+  } catch (error) {
+    if (fatalError) throw fatalError;
+    throw error;
+  }
 }
 
 function nextFrame() {

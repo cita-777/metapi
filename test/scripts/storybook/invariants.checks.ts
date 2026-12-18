@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { checkLayout, type Layout, type TextBox } from '../../../src/web/v2g/.storybook/invariants';
 import { alternatives } from '../../../src/web/v2g/.storybook/layout';
 import { compare, type Entry } from '../../../src/web/v2g/.storybook/ratchet';
+import { evaluateStoryReadiness } from '../../../src/web/v2g/.storybook/readiness';
 
 const layout: Layout = { mobile: true, viewportWidth: 375, pageWidth: 375, texts: [], boxes: [] };
 const text: TextBox = {
@@ -60,4 +61,19 @@ test('同一 story 中一处修复和一处新增不能抵消，收紧结果只�
   const added = { ...current, theme: 'dark' };
   assert.deepEqual(compare([item, old], [current, added]), { retained: [item], removed: [old], added: [added] });
   assert.throws(() => compare([item, item], []), /重复/);
+});
+
+test('普通场景请求失败渲染 [role=alert] 时立即判定失败，空态和错误态按各自标志判定', () => {
+  const failedNormal = new JSDOM('<main><p role="alert">读取失败</p></main>').window.document;
+  assert.equal(evaluateStoryReadiness('v2g-日志--normal', failedNormal).status, 'failed');
+
+  const readyNormal = new JSDOM('<main><table><tbody><tr><td>row</td></tr></tbody></table></main>').window.document;
+  assert.equal(evaluateStoryReadiness('v2g-日志--normal', readyNormal).status, 'ready');
+
+  const readyEmpty = new JSDOM('<main><p>暂无日志</p></main>').window.document;
+  assert.equal(evaluateStoryReadiness('v2g-日志--empty', readyEmpty).status, 'ready');
+  assert.equal(evaluateStoryReadiness('v2g-日志--empty', failedNormal).status, 'failed');
+
+  assert.equal(evaluateStoryReadiness('v2g-日志--error', failedNormal).status, 'ready');
+  assert.equal(evaluateStoryReadiness('v2g-日志--error', readyEmpty).status, 'pending');
 });
