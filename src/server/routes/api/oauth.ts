@@ -84,6 +84,11 @@ function createOauthSensitiveRouteLimiter(keyPrefix: string, points = 20) {
   });
 }
 
+const DEFAULT_OAUTH_CONNECTION_READ_LIMIT_POINTS = 60;
+let oauthConnectionReadLimiter = createOauthSensitiveRouteLimiter(
+  'oauth-connection-sensitive-read',
+  DEFAULT_OAUTH_CONNECTION_READ_LIMIT_POINTS,
+);
 let oauthQuotaBatchRefreshLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-quota-batch');
 let oauthProxyUpdateLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-proxy');
 let oauthImportLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-import');
@@ -94,8 +99,13 @@ const MAX_OAUTH_QUOTA_BATCH_SIZE = 100;
 
 export function resetOauthSensitiveRouteLimiterForTests(options: {
   points?: number;
+  readPoints?: number;
 } = {}): void {
   const points = options.points ?? 20;
+  oauthConnectionReadLimiter = createOauthSensitiveRouteLimiter(
+    'oauth-connection-sensitive-read',
+    options.readPoints ?? DEFAULT_OAUTH_CONNECTION_READ_LIMIT_POINTS,
+  );
   oauthQuotaBatchRefreshLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-quota-batch', points);
   oauthProxyUpdateLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-proxy', points);
   oauthImportLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-import', points);
@@ -268,6 +278,12 @@ export async function oauthRoutes(app: FastifyInstance) {
     '/api/oauth/connections',
     { preHandler: [limitOauthConnectionRead] },
     async (request, reply) => {
+      try {
+        await oauthConnectionReadLimiter.consume(request.ip);
+      } catch (error) {
+        sendOauthSensitiveRateLimit(reply, error);
+        return;
+      }
       const limit = request.query.limit === undefined ? undefined : parseIntegerIdOrNull(request.query.limit);
       const beforeId = request.query.beforeId === undefined ? undefined : parseIntegerIdOrNull(request.query.beforeId);
       const accountId = request.query.accountId === undefined ? undefined : parseIntegerIdOrNull(request.query.accountId);

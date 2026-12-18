@@ -206,7 +206,15 @@ export default function Accounts() {
   });
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const focusOauthLookupRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+  const focusLookupRef = useRef<{ accountId: number; token: number } | null>(null);
+  const focusLookupSeqRef = useRef(0);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const lastRebindTargetRef = useRef<any | null>(null);
   const modelModalRequestSeqRef = useRef(0);
   const rebindOperationRef = useRef(0);
@@ -1224,16 +1232,28 @@ export default function Accounts() {
 
   useEffect(() => {
     const { accountId, openRebind } = readFocusAccountIntent(location.search);
-    if (!accountId || !loaded || activeSegment === "tokens") return;
+    if (!accountId || !loaded || activeSegment === "tokens") {
+      focusLookupSeqRef.current += 1;
+      focusLookupRef.current = null;
+      return;
+    }
 
     const target = visibleAccounts.find((account) => account.id === accountId);
     const row = rowRefs.current.get(accountId);
     const cleanedSearch = clearFocusParams(location.search);
     if (!target || !row) {
-      if (focusOauthLookupRef.current === accountId) return;
-      focusOauthLookupRef.current = accountId;
+      if (focusLookupRef.current?.accountId === accountId) return;
+      const token = focusLookupSeqRef.current + 1;
+      focusLookupSeqRef.current = token;
+      focusLookupRef.current = { accountId, token };
+      const isCurrentOwner = () =>
+        isMountedRef.current
+        && focusLookupSeqRef.current === token
+        && focusLookupRef.current?.accountId === accountId;
+
       void api.getOAuthConnections({ accountId, limit: 1 })
         .then((res) => {
+          if (!isCurrentOwner()) return;
           if (res.items.some((item) => item.accountId === accountId)) {
             navigate(
               { pathname: "/oauth", search: `?focusAccountId=${accountId}` },
@@ -1247,6 +1267,10 @@ export default function Accounts() {
           );
         })
         .catch(() => {
+          if (focusLookupRef.current?.token === token) {
+            focusLookupRef.current = null;
+          }
+          if (!isCurrentOwner()) return;
           navigate(
             { pathname: location.pathname, search: cleanedSearch },
             { replace: true },
@@ -1254,6 +1278,9 @@ export default function Accounts() {
         });
       return;
     }
+
+    focusLookupSeqRef.current += 1;
+    focusLookupRef.current = null;
 
     row.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightAccountId(accountId);
