@@ -77,9 +77,10 @@ function readTreeFile(root, file) {
   return readFileSync(fullPath, 'utf8');
 }
 
-function gitShow(base, file) {
+function gitShow(base, file, root) {
   try {
     return execFileSync('git', ['show', `${base}:${file}`], {
+      cwd: root,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -88,13 +89,27 @@ function gitShow(base, file) {
   }
 }
 
+function assertGitBaseExists(base, root) {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], {
+      cwd: root,
+      stdio: 'ignore',
+    });
+  } catch {
+    throw new Error(`Cannot resolve git base "${base}" in ${root}`);
+  }
+}
+
 function loadPair(options) {
+  if (!options.baseRoot) {
+    assertGitBaseExists(options.base, options.root);
+  }
   const baseFiles = {};
   const headFiles = {};
   for (const path of [...BOUNDARY_FILES.map((file) => file.path), ALLOW_FILE]) {
     baseFiles[path] = options.baseRoot
       ? readTreeFile(options.baseRoot, path)
-      : gitShow(options.base, path);
+      : gitShow(options.base, path, options.root);
     headFiles[path] = readTreeFile(options.headRoot || options.root, path);
   }
   return { baseFiles, headFiles };

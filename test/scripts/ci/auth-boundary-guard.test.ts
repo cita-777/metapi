@@ -95,3 +95,34 @@ it('keeps string and comment braces inside the auth boundary', () => {
   expect(extractIsPublicApiRoute(source)).toContain('return false;');
   expect(extractIsPublicApiRoute(source.replace('return false', 'return true'))).toContain('return true;');
 });
+
+it('reads git base from --root regardless of caller cwd and fails clearly on missing base', () => {
+  const repo = createTempDir('metapi-auth-guard-repo-');
+  const otherCwd = createTempDir('metapi-auth-guard-cwd-');
+  const runGit = (...args: string[]) => {
+    const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    if (res.status !== 0) throw new Error(res.stderr || `git ${args.join(' ')} failed`);
+    return res.stdout;
+  };
+  runGit('init', '-q');
+  runGit('config', 'user.email', 'test@example.com');
+  runGit('config', 'user.name', 'Test');
+  const body = 'export function isPublicApiRoute(url: string): boolean {\n  return false;\n}\n';
+  writeTree(repo, body);
+  runGit('add', '.');
+  runGit('commit', '-q', '-m', 'base');
+  const baseSha = runGit('rev-parse', 'HEAD').trim();
+
+  writeTree(repo, 'export function isPublicApiRoute(url: string): boolean {\n  return true;\n}\n');
+  const script = fileURLToPath(new URL('./auth-boundary-guard.mjs', import.meta.url));
+  const changed = spawnSync(process.execPath, [script, '--root', repo, '--base', baseSha], {
+    cwd: otherCwd,
+    encoding: 'utf8',
+  });
+  expect(changed.status).toBe(1);
+  expect(changed.stdout).toContain('src/server/desktop.ts');
+
+  expect(() => evaluateAuthBoundary({ root: repo, base: 'nonexistent-ref-12345' })).toThrow(
+    /Cannot resolve git base "nonexistent-ref-12345"/,
+  );
+});
