@@ -134,6 +134,14 @@ describe('按发行版本选择管理前端', () => {
     expect(css).not.toMatch(/z-index:\s*98762/);
   });
 
+  it.each(['README.md', 'README_CN.md'])('%s 的技术栈与根安装和两条发行线一致', (name) => {
+    const readme = readFileSync(resolve(root, name), 'utf8');
+    const major = require('react/package.json').version.split('.')[0];
+    expect(readme.match(/\[React (\d+)\]\(https:\/\/react\.dev\)/)?.[1]).toBe(major);
+    expect(readme).toMatch(/1\.x[^|\n]*\[VChart\]/);
+    expect(readme).toMatch(/2\.x[^|\n]*\[Liquid Charts\]/);
+  });
+
   it('根安装统一 React 19、renderer 与 types，生产不要求嵌套安装', () => {
     const reactVersion = require('react/package.json').version as string;
     expect(reactVersion).toMatch(/^19\./);
