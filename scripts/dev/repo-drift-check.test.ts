@@ -49,22 +49,29 @@ describe('repo drift check', () => {
     ]);
   });
 
-  it('separates violations from tracked debt and renders their locations', () => {
+  it('将 Accounts 跨页导入计为违规并显示位置', () => {
     write('src/server/transformers/demo.ts', "import '../../routes/proxy/router.js';");
     write('src/server/proxy-core/surfaces/chatSurface.ts', 'const payload = await upstream.text();');
     write('src/server/proxy-core/surfaces/sharedSurface.ts', "import { router } from '../../routes/proxy/router.js';");
-    write('src/web/pages/Accounts.tsx', "import { Tokens } from './Tokens.js';");
+    write('src/web/pages/Accounts.tsx', "import { TokensPanel } from './Tokens.js';");
 
     const report = runRepoDriftCheck({ root });
     expect(report.violations.map(({ ruleId }) => ruleId).sort()).toEqual([
-      'proxy-core-routes-proxy-import', 'proxy-surface-body-read', 'transformers-route-blind',
+      'proxy-core-routes-proxy-import', 'proxy-surface-body-read', 'transformers-route-blind', 'web-page-to-page-import',
     ]);
-    expect(report.trackedDebt).toMatchObject([{ ruleId: 'web-page-to-page-import', file: 'src/web/pages/Accounts.tsx' }]);
+    expect(report.trackedDebt).toEqual([]);
     const markdown = formatRepoDriftReport(report, 'markdown');
     expect(markdown).toContain('# Repo Drift Report');
     expect(markdown).toContain('## Violations');
     expect(markdown).toContain('## Tracked Debt');
     expect(markdown).toContain('src/web/pages/Accounts.tsx:1');
+  });
+
+  it('允许页面导入自身领域子目录下的组件且不计入债务', () => {
+    write('src/web/pages/Accounts.tsx', "import { TokensPanel } from './tokens/TokensPanel.js';");
+    const report = runRepoDriftCheck({ root });
+    expect(report.violations).toEqual([]);
+    expect(report.trackedDebt).toEqual([]);
   });
 
   it('accepts custom properties assigned by React styles or a DOM style setter', () => {
