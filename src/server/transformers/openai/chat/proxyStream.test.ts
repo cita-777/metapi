@@ -51,3 +51,40 @@ describe('createChatProxyStreamSession with a Claude downstream', () => {
     expect(text).not.toContain('message_stop');
   });
 });
+
+it('ends a Chat stream once on an untyped error envelope, before any trailing data', async () => {
+  const writes: string[] = [];
+  const session = createChatProxyStreamSession({
+    downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+    writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+  });
+  const input = [
+    'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}',
+    'data: {"error":{"message":"upstream busy"}}',
+    'data: {"choices":[{"index":0,"delta":{"content":"late"}}]}',
+    'data: [DONE]',
+  ].join('\n\n') + '\n\n';
+  const result = await session.run(new Response(input).body!.getReader(), { end() {} });
+  expect(result).toEqual({ status: 'failed', errorMessage: 'upstream busy' });
+  expect(writes.join('')).toContain('partial');
+  expect(writes.join('')).not.toContain('late');
+  expect(writes.slice(-2)[0]).toContain('"finish_reason":"error"');
+  expect(writes.filter((line) => line.includes('[DONE]'))).toHaveLength(1);
+});
+
+it('preserves failed status when cascading another Metapi emitting finish_reason: error', async () => {
+  const writes: string[] = [];
+  const session = createChatProxyStreamSession({
+    downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+    writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+  });
+  const input = [
+    'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}',
+    'data: [DONE]',
+  ].join('\n\n') + '\n\n';
+  const result = await session.run(new Response(input).body!.getReader(), { end() {} });
+  expect(result.status).toBe('failed');
+  expect(writes.join('')).toContain('partial');
+  expect(writes.join('')).toContain('"finish_reason":"error"');
+});

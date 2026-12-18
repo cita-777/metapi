@@ -1,7 +1,7 @@
 import { migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
 
@@ -96,17 +96,27 @@ function pathFor(format: Format, model: string, stream: boolean) {
   return '/v1/' + (format === 'chat' ? 'chat/completions' : format);
 }
 
-function send(format: Format, model: string, token: string, stream = false, signal?: AbortSignal) {
+function send(
+  format: Format, model: string, token: string, stream = false,
+  options: { signal?: AbortSignal; toolHistory?: boolean } = {},
+) {
   const headers = new Headers({ 'content-type': 'application/json' });
   if (token) {
     if (format === 'messages') headers.set('x-api-key', token);
     else if (format === 'gemini') headers.set('x-goog-api-key', token);
     else headers.set('authorization', 'Bearer ' + token);
   }
+  const messages = [
+    { role: 'user', content: 'ping' },
+    ...(options.toolHistory ? [
+      { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'ping', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call_1', content: 'pong' },
+    ] : []),
+  ];
   const body = format === 'gemini' ? { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }
     : format === 'responses' ? { model, stream, input: 'ping' }
-    : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
-  return fetch(address + pathFor(format, model, stream), { method: 'POST', headers, signal, body: JSON.stringify(body) });
+    : { model, stream, max_tokens: 32, messages };
+  return fetch(address + pathFor(format, model, stream), { method: 'POST', headers, signal: options.signal, body: JSON.stringify(body) });
 }
 
 function content(format: Format, raw: string) {
@@ -190,7 +200,7 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
   it('propagates a client abort to the upstream socket', async () => {
     const { model, key, first, logs } = await fixture(row.platform, 'mock-hold');
     const controller = new AbortController();
-    const response = await send(row.downstream, model, key.key, true, controller.signal);
+    const response = await send(row.downstream, model, key.key, true, { signal: controller.signal });
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     expect((await reader.read()).done).toBe(false);
@@ -231,32 +241,6 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     }, { interval: 10 });
   });
 
-  it('terminates an interrupted stream with an error', async () => {
-    const { model, key, logs } = await fixture(row.platform, 'mock-500-midstream');
-    const response = await send(row.downstream, model, key.key, true);
-    const raw = await response.text();
-    expect(response.status, raw).toBe(200);
-    expect(primary.requests).toMatchObject([expectedRequest(row, 'mock-500-midstream', true)]);
-    expect(raw).toContain('partial');
-    const events = frames(raw);
-    const last = events.filter((event) => event !== '[DONE]').at(-1);
-    if (row.downstream === 'chat') {
-      // 现有 Chat 兼容契约把 response.failed 映射成 stop；仍须记失败日志。
-      expect(events.at(-1)).toBe('[DONE]');
-      expect(last.choices[0].finish_reason).toBe(row.upstream === 'responses' ? 'stop' : 'error');
-    } else if (row.downstream === 'responses') {
-      expect(last.type).toBe('response.failed');
-      expect(raw).not.toContain('response.completed');
-    } else {
-      expect(last.error.message).toContain('mock stream interrupted');
-      if (row.downstream === 'messages') expect(last.type).toBe('error');
-      expect(raw).not.toMatch(/message_stop|"finishReason":"STOP"/);
-    }
-    await vi.waitFor(async () => {
-      expect(await logs()).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
-    }, { interval: 10 });
-  });
-
   it.each(['', 'invalid'])('rejects token "%s" before dispatch', async (token) => {
     const { model, logs } = await fixture(row.platform, 'matrix-answer');
     const response = await send(row.downstream, model, token);
@@ -265,4 +249,62 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(backup.requests).toEqual([]);
     expect(await logs()).toEqual([]);
   });
+});
+
+it.each([
+  ...matrix,
+  { downstream: 'chat' as const, platform: 'gemini', upstream: 'gemini' },
+  { downstream: 'chat' as const, platform: 'new-api', upstream: 'chat', source: 'mock-500-midstream-untyped' },
+])('terminates an interrupted $downstream stream via $upstream with an error', async (row) => {
+  const source = 'source' in row ? row.source : 'mock-500-midstream';
+  const { model, key, first, logs } = await fixture(row.platform, source);
+  const nativeGeminiChat = row.downstream === 'chat' && row.upstream === 'gemini';
+  if (nativeGeminiChat) {
+    // 本地 Fake 仅监听 HTTP。仅在构建原生请求时省略可选的 HTTPS 站点地址。
+    const builder = await import('../../services/upstreamRequestBuilder.js');
+    const build = builder.buildUpstreamEndpointRequest;
+    const spy = vi.spyOn(builder, 'buildUpstreamEndpointRequest')
+      .mockImplementationOnce((input) => build({ ...input, siteUrl: undefined }));
+    onTestFinished(() => { spy.mockRestore(); });
+  }
+  const response = await send(row.downstream, model, key.key, true, { toolHistory: nativeGeminiChat });
+  const raw = await response.text();
+  expect(response.status, raw).toBe(200);
+  expect(primary.requests).toMatchObject([expectedRequest(row, source, true)]);
+  expect(raw).toContain('partial');
+  const events = frames(raw);
+  const last = events.filter((event) => event !== '[DONE]').at(-1);
+  if (row.downstream === 'chat') {
+    expect(events.slice(-2)).toMatchObject([
+      { choices: [{ index: 0, delta: {}, finish_reason: 'error' }] }, '[DONE]',
+    ]);
+    expect(events.filter((event) => event === '[DONE]')).toHaveLength(1);
+    expect(events.flatMap((event) => event.choices ?? []).filter((choice) => choice.finish_reason)).toHaveLength(1);
+  } else if (row.downstream === 'responses') {
+    expect(last.type).toBe('response.failed');
+    expect(raw).not.toContain('response.completed');
+  } else {
+    expect(last.error.message).toContain('mock stream interrupted');
+    if (row.downstream === 'messages') expect(last.type).toBe('error');
+    expect(raw).not.toMatch(/message_stop|"finishReason":"STOP"/);
+  }
+
+  const [log] = await vi.waitFor(async () => {
+    const attempts = await logs();
+    expect(attempts).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'upstream_error' }]);
+    return attempts;
+  }, { interval: 10 });
+  if (row.downstream === 'chat') {
+    const { db, schema } = database;
+    const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, first)).get();
+    expect(channel).toMatchObject({ failCount: 1, successCount: 0 });
+    expect(log.errorMessage).toContain('mock stream interrupted');
+    // 只有 Messages 在中断前的 message_start 中报告了输入用量。
+    const metered = row.upstream === 'messages';
+    expect(log).toMatchObject(metered
+      ? { promptTokens: 3, completionTokens: 0, totalTokens: 3, estimatedCost: 0.000006 }
+      : { promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null });
+    const saved = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, key.id)).get();
+    expect(saved?.usedCost).toBeCloseTo(metered ? 0.000006 : 0, 10);
+  }
 });
