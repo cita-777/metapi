@@ -10,4 +10,4 @@
 
 MySQL 和 Postgres 用例分别需要 `DB_PARITY_MYSQL_URL` 和 `DB_PARITY_POSTGRES_URL`，只指向可重建的隔离测试库。未设置对应 URL 时，该方言用例会跳过；两者都未设置时，`test:schema:runtime` 可在未运行任何用例的情况下成功退出。验收以目标方言用例实际通过为准（`src/server/db/schemaParity.live.test.ts:19`、`src/server/db/schemaUpgrade.live.test.ts:9`、`src/server/db/runtimeSchemaBootstrap.live.test.ts:12`）。
 
-局部类型检查用 `typecheck:server`，完整检查用 `npm run typecheck` 和 `npm test`。涉及共享边界时执行 `npm run repo:drift-check`。数据库访问尤其注意 `server-drizzle-returning` 与 `sqlite-insert-id-ownership`，避免把方言细节带出数据库层（`package.json:41`、`package.json:43`、`package.json:68`、`AGENTS.md:82`、`scripts/dev/repo-drift-check.ts:241`、`scripts/dev/repo-drift-check.ts:248`）。
+局部类型检查用 `typecheck:server`，完整检查用 `npm run typecheck`、`npm test` 和 `npm run build`。涉及共享边界时执行 `npm run repo:drift-check`。数据库访问尤其注意 `server-drizzle-returning` 与 `sqlite-insert-id-ownership`，避免把方言细节带出数据库层（`package.json:41`、`package.json:43`、`package.json:68`、`AGENTS.md:82`、`scripts/dev/repo-drift-check.ts:241`、`scripts/dev/repo-drift-check.ts:248`）。
