@@ -49,7 +49,7 @@ const prompt = (text: string, model = 'cassette-chat', stream = true) => ({
 describe('environment and options', () => {
   it('reads only the named key and keeps an allowlisted environment with a temporary HOME', () => {
     const env = {
-      PATH: '/usr/bin', HOME: '/Users/someone', LANG: 'C', HTTPS_PROXY: 'http://127.0.0.1:9',
+      PATH: '/usr/bin', HOME: '/tmp/fixture-home', LANG: 'C', HTTPS_PROXY: 'http://127.0.0.1:9',
       OPENAI_API_KEY: 'unrelated-provider-key', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1', [KEY_ENV]: ` ${KEY} `,
     };
     const before = { ...env };
