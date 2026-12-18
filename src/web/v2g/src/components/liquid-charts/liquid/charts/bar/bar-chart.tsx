@@ -111,6 +111,7 @@ import {
   labelTargets,
   projectionStart,
   resolveHighlight,
+  rowNameColumn,
   rowReach,
   rowTooltipPosition,
   segmentPattern,
@@ -495,40 +496,54 @@ export function BarChart<Row extends BarRow>({
     const { right, above } = slantedSolid(slant, thickness);
     return { ...r, right: r.right + right, top: r.top - above };
   };
-  const framed: Insets = {
-    ...barInsets({
-      layout,
-      // A reference set in the tick column needs its room there too.
-      ticks: [
-        ...ticks.map(formatTick),
-        ...(references ?? [])
-          .filter((r) => r.placement === "axis" && typeof r.label === "string")
-          .map((r) => r.label as string),
-      ],
-      categories: names,
-      labels,
-      valueLabel: widestLabel,
-      negative: model.negative,
-      density,
-      inside: percent,
-      targetLabel:
-        single === null
-          ? null
-          : [targetLabel, formatValue(single, format)].reduce((a, b) =>
-              textWidth(a, TYPE.figure) > textWidth(b, TYPE.figure) ? a : b,
-            ),
-    }),
-    ...insetOverrides,
-  };
-  // A tier of groups under the names takes a line of its own below them.
-  const insets: Insets =
-    categoryGroups?.length && layout === "vertical" && insetOverrides?.bottom === undefined
+  // A reference set in the tick column needs its room there too.
+  const tickLabels = [
+    ...ticks.map(formatTick),
+    ...(references ?? [])
+      .filter((r) => r.placement === "axis" && typeof r.label === "string")
+      .map((r) => r.label as string),
+  ];
+  const widestTarget =
+    single === null
+      ? null
+      : [targetLabel, formatValue(single, format)].reduce((a, b) =>
+          textWidth(a, TYPE.figure) > textWidth(b, TYPE.figure) ? a : b,
+        );
+  /* Rows: the names' column is as wide as the widest name as set in the page (estimated until it is
+   * measured), but no more than its share of the frame: a longer name ends in an ellipsis, whole in
+   * the tooltip and the data table, rather than pushing the bars off the card. A left inset the
+   * host sets stays as it is. */
+  const [nameWidth, setNameWidth] = useState(0);
+  const nameColumn = (width: number) =>
+    vertical || insetOverrides?.left !== undefined
+      ? undefined
+      : rowNameColumn(names, width, nameWidth);
+  const insetsAt = (width: number): Insets => {
+    const framed: Insets = {
+      ...barInsets({
+        layout,
+        ticks: tickLabels,
+        categories: names,
+        labels,
+        valueLabel: widestLabel,
+        negative: model.negative,
+        density,
+        inside: percent,
+        targetLabel: widestTarget,
+        nameColumn: nameColumn(width),
+      }),
+      ...insetOverrides,
+    };
+    // A tier of groups under the names takes a line of its own below them.
+    return categoryGroups?.length && layout === "vertical" && insetOverrides?.bottom === undefined
       ? { ...framed, bottom: framed.bottom + GROUP_ROOM }
       : framed;
+  };
   /* At a slant a column's side reaches right and a corner's top rises above its value: the bars'
    * plot keeps that room, for the bars as thick as they'd be without it (a little thicker than they
    * end up), inside the frame's plot so the axes follow. */
   const geometryFor = (width: number, h: number) => {
+    const insets = insetsAt(width);
     const plain = barGeometry(model, { width, height: h, insets, layout, maxThickness: cap, paddingInner });
     if (!slant) return plain;
     const { right, above } = slantedSolid(slant, plain.thickness);
@@ -652,6 +667,7 @@ export function BarChart<Row extends BarRow>({
     });
 
   const onFrame = (bars: BarFrame[], width: number, h: number) => {
+    const insets = insetsAt(width);
     const byKey = new Map(bars.map((bar) => [bar.key, bar]));
     const priorities = labelPlan(plan, {
       mode: labels,
@@ -759,7 +775,7 @@ export function BarChart<Row extends BarRow>({
       <ChartFrame
         theme={theme}
         height={frameHeight}
-        insets={insets}
+        insets={(size) => insetsAt(size.width)}
         count={1}
         active={null}
         onActiveChange={noop}
@@ -830,7 +846,7 @@ export function BarChart<Row extends BarRow>({
     <ChartFrame
       theme={theme}
       height={frameHeight}
-      insets={insets}
+      insets={(size) => insetsAt(size.width)}
       count={count}
       active={focus}
       onActiveChange={(slot) => setActive(slot === null ? null : model.order[slot])}
@@ -854,6 +870,8 @@ export function BarChart<Row extends BarRow>({
         geometryFor={geometryFor}
         layout={layout}
         names={model.order.map((i) => names[i])}
+        nameColumn={nameColumn}
+        onNames={setNameWidth}
         translateNames={model.order.map((i) => translateCategory?.(data[i], i) !== false)}
         ticks={ticks}
         formatTick={formatTick}
@@ -991,6 +1009,8 @@ function Axes({
   geometryFor,
   layout,
   names,
+  nameColumn,
+  onNames,
   translateNames,
   ticks,
   formatTick,
@@ -1006,6 +1026,10 @@ function Axes({
   groups?: readonly CategoryGroup[];
   /** In display order. */
   names: readonly string[];
+  /** Rows: the names' column in a frame this wide, px; undefined leaves the names unclamped. */
+  nameColumn: (width: number) => number | undefined;
+  /** Rows: hears the widest name as set in the page, px. */
+  onNames: (widest: number) => void;
   translateNames: readonly boolean[];
   ticks: readonly number[];
   formatTick: (value: number) => string;
@@ -1035,6 +1059,8 @@ function Axes({
           active={active}
           strong={strong}
           dim
+          width={nameColumn(size.width)}
+          onMeasure={onNames}
         />
       </>
     );
