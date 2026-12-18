@@ -203,7 +203,7 @@ IPv4 按地址计数，IPv6 按 `/64` 前缀计数，IPv4 映射地址按对应�
 | UI / 变量 | 说明 | 默认值 |
 |--------|------|--------|
 | `SERVERCHAN_ENABLED` | 启用 Server酱 通知 | `true` |
-| `SERVERCHAN_KEY` | Server酱 SendKey | 空 |
+| `SERVERCHAN_KEY` | Server酱 SendKey（支持 Max `scx-...`、Server酱³ `sctp...` 与 Turbo `SCT...`） | 空 |
 
 ### Telegram Bot
 
