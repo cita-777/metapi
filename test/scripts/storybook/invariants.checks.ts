@@ -76,4 +76,12 @@ test('普通场景请求失败渲染 [role=alert] 时立即判定失败，空态
 
   assert.equal(evaluateStoryReadiness('v2g-日志--error', failedNormal).status, 'ready');
   assert.equal(evaluateStoryReadiness('v2g-日志--error', readyEmpty).status, 'pending');
+
+  const loadingMainDoc = new JSDOM('<main><div>加载中</div></main>').window.document;
+  const routeLoading = evaluateStoryReadiness('v2g-路由详情--loading', loadingMainDoc);
+  assert.equal(routeLoading.status, 'ready');
+  if (routeLoading.status === 'ready') {
+    assert.equal(routeLoading.root, loadingMainDoc.querySelector('main'));
+  }
+  assert.equal(evaluateStoryReadiness('v2g-路由详情--loading', failedNormal).status, 'failed');
 });

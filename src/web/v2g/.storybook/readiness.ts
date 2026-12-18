@@ -13,7 +13,7 @@ export function evaluateStoryReadiness(storyId: string, doc: Document): StoryRea
   const isErrorStory = storyId.endsWith('--error');
   const isEmptyStory = storyId.endsWith('--empty');
 
-  const root = storyId.startsWith('v2g-路由详情--') && !isErrorStory
+  const root = storyId.startsWith('v2g-路由详情--') && !isErrorStory && !isLoadingStory
     ? doc.querySelector('[data-workbench-modal]')
     : main;
   if (!root) {
