@@ -68,13 +68,14 @@ preflight 退出码：没有 stop 为 `0`，有 stop 为 `1`，用法错误为 `
 - 版本号只改 `package.json` 的 `version`，以及 lockfile 的 `version` 和 `packages[""].version`，不重新解析依赖，
   也不调用会创建提交和 tag 的 `npm version`。
 
-### 按路径触发的 gate
+### 按路径和发版渠道触发的 gate
 
 preflight 用上一个 tag 到 HEAD 的改动路径匹配下表的 glob：`*` 只匹配同一级目录内的字符，`**` 匹配任意多级目录，
 区分大小写，也匹配以点开头的文件（例如 `docker/.env.example`）。
 上一个 tag 取已合入 HEAD、版本低于目标的最高 tag；正式版只看正式版 tag。只改了根版本号的
 `package.json`、`package-lock.json` 不算改动，避免每次发版都触发依赖相关的 gate。
-表格是机器可读的：每行三列，第一列是反引号包住的 gate id，第三列只写反引号包住的 glob。
+表格是机器可读的：每行三列，第一列是反引号包住的 gate id，第三列写反引号包住的 glob。
+`live-e2e` 的第三列固定为 `@stable`，仅正式版触发，与变更路径和是否找到上一个 tag 无关。
 
 <!-- release-gates:begin -->
 | Gate | 名称 | 触发路径 |
@@ -84,6 +85,7 @@ preflight 用上一个 tag 到 HEAD 的改动路径匹配下表的 glob：`*` �
 | `desktop` | 桌面打包 | `src/desktop/**` `scripts/desktop/**` `electron-builder.yml` `build/**` `tsconfig.desktop.json` `scripts/runtime/**` `package.json` `package-lock.json` `.github/workflows/release.yml` |
 | `docker` | Docker 多架构 | `docker/**` `.dockerignore` `.nvmrc` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `package.json` `package-lock.json` `.github/workflows/release.yml` `.github/workflows/publish-ghcr.yml` |
 | `auth-boundary` | 鉴权边界 | `src/server/middleware/**` `src/server/desktop.ts` `src/server/config.ts` `test/ci/auth-boundary-allow.txt` `test/scripts/ci/auth-boundary-guard.mjs` |
+| `live-e2e` | 本地 Live E2E | `@stable` |
 <!-- release-gates:end -->
 
 gate 被触发时 preflight 记为 needs a human；维护者按下文执行后，结论同样分 pass / stop / needs a human。
@@ -164,6 +166,16 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
   不能代表整个版本；维护者逐项确认每处差异都来自已审查的 PR 并有测试覆盖，再记为 pass。
 - stop：差异无法对应到已审查的改动。
 
+#### `live-e2e` 本地 Live E2E
+
+正式版打 tag 前，按[本地 Live E2E](../../../docs/engineering/live-e2e.md)准备专用限额账号，
+在候选提交上运行 `npm run build:server` 和 `npm run e2e:live`。preflight 仅提示 needs a human，
+不执行请求、不读取凭据或报告。不得用自测代替、接入 CI 或上传报告。
+
+- pass：四种协议共五次请求的状态、内容、流结束、代理日志、用量及计费均通过。
+- needs a human：配置缺失或不合法、上游额度不足或限流。维护者处理后复测并在本地记录结论。
+- stop：其他错误、流未结束或日志、用量、计费检查失败。修复前不打 tag。
+
 ## 4. Validation & Error Matrix
 
 | 检查项 | pass | stop | needs a human |
@@ -181,7 +193,8 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
 | 已发布迁移 | 上一个 tag 的迁移序列是当前序列的前缀，旧 SQL 未改动 | 改写、删除或重排 | 找不到上一个 tag |
 | 发布说明 | 说明文件存在；正式版没有剩余片段（开发版保留片段属正常） | 既没有说明文件也没有片段 | 正式版说明已生成但仍有剩余片段，或片段还没合成 |
 | gate 表 | — | 本文件的 gate 表无法解析 | — |
-| gate | 没有命中的改动文件 | — | 有命中，或找不到上一个 tag |
+| 路径 gate | 没有命中的改动文件 | — | 有命中，或找不到上一个 tag |
+| 本地 Live E2E | — | — | 正式版始终提示手动运行，开发版跳过 |
 
 任一检查自身出错（例如读不到文件、git 命令失败）时记为 stop，并写明出错原因。
 
@@ -192,7 +205,7 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
 
 - Good：正式版发布前所有用户可见 PR 都带片段；prepare 生成说明并删除片段，合入 `main` 后 preflight
   没有 stop，被触发的 gate 逐项执行并写下结论，再打 tag。
-- Base：没有触发任何 gate 的补丁版本；或本机没有 `gh`，CI 项为 needs a human，维护者在 Actions
+- Base：只触发本地 Live E2E 的正式补丁版本；或本机没有 `gh`，CI 项为 needs a human，维护者在 Actions
   页面确认 HEAD 的 CI 后继续。
 - Bad：preflight 有 stop 仍然打 tag；在未合入的分支上打 tag；为了让检查通过而修改已发布的迁移；
   开发版删除片段，导致之后的正式版说明缺少这些条目。

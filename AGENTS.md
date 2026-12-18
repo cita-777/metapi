@@ -89,6 +89,7 @@ make small, consistent changes without re-learning the codebase each time.
 ## 本地检查
 
 - 新工作树先运行 `npm run setup:worktree`。初始化和定向测试都会核对 `.nvmrc` 的 Node.js 主版本；不匹配时按提示切换后重试。
+- 提交前的 hook 检查 Node.js 主版本、`repo:drift-check` 和暂存的 changelog 片段。漂移检查扫描整个工作树，未暂存的改动也会影响结果。失败时修复问题再提交，禁止使用 `--no-verify` 跳过检查。
 - 默认运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，再按改动范围选择 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server` 或 `npm run typecheck:desktop`。全量测试和构建交给 CI。
 - 修改 schema 时补跑 `npm run smoke:db`、`npm run test:schema:parity`、`npm run test:schema:upgrade` 和 `npm run test:schema:runtime`，使用隔离的测试库。发版另走[发布流程](CONTRIBUTING.md#版本与发布维护)。
 
@@ -107,6 +108,11 @@ make small, consistent changes without re-learning the codebase each time.
 ## 规范索引
 
 子目录有 `AGENTS.md` 时，以路径上更深一层的规则为准。
+
+- [协议转换](src/server/transformers/AGENTS.md)：导入边界、请求与响应契约、纯函数单测。
+- [代理编排](src/server/proxy-core/AGENTS.md)：端点回退、共享记账、响应读取和黑盒 E2E。
+- [数据库契约与迁移](src/server/db/AGENTS.md)：迁移冻结、生成命令和隔离库检查。
+- [V2g 管理端](src/web/v2g/AGENTS.md)：设计依据、组件复用和验收数据。
 
 - [账户与路由维护](.trellis/spec/backend/account-routing-contracts.md)：账户代理、身份验证、令牌同步、路由计数与粘性绑定，以及桌面版本和 Codex 客户端身份的传递。
 - [更新中心本地升级](.trellis/spec/backend/update-center-local-upgrade.md)：Docker/Compose 的 Release Bundle 校验、持久化升级事务、数据库兼容性、健康确认与回滚。

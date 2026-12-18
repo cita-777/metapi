@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseArgs, registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
+import { parseArgs, registerSiteAccount, registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
 
 describe('staging upstream registration helper', () => {
   it('builds a loopback site and does not write a seed', () => {
@@ -38,6 +38,29 @@ describe('staging upstream registration helper', () => {
     expect(calls[1]).toContain('"siteId":7');
     expect(calls[2]).toContain('/api/routes/rebuild');
     expect(JSON.stringify(created)).not.toContain(token);
+  });
+
+  it('显式模型跳过模型发现，管理端错误不会带出凭据和响应正文', async () => {
+    const calls: string[] = [];
+    const apiKey = 'synthetic-registry-marker';
+    const options = {
+      base: 'http://127.0.0.1:4100', token: 'admin', site: siteBody('http://127.0.0.1:9', 'mock'),
+      model: 'mock-chat',
+      fetchImpl: async (url: string, init: { body: string }) => {
+        calls.push(new URL(url).pathname);
+        const body = JSON.parse(init.body);
+        if (url.endsWith('/api/accounts')) expect(body).toMatchObject({ skipModelFetch: true, accessToken: apiKey });
+        if (url.endsWith('/manual')) {
+          expect(body).toEqual({ models: ['mock-chat'] });
+          return { status: 400, text: async () => apiKey };
+        }
+        return { status: 200, text: async () => '{"id":7}' };
+      },
+    };
+    await expect(registerSiteAccount({ ...options, apiKey: '' })).rejects.toThrow('API key is required');
+    expect(calls).toEqual([]);
+    await expect(registerSiteAccount({ ...options, apiKey })).rejects.toThrow(/^POST .* returned 400$/);
+    expect(calls).toEqual(['/api/sites', '/api/accounts', '/api/accounts/7/models/manual']);
   });
 
   it('rejects a non-loopback base before any request', async () => {
