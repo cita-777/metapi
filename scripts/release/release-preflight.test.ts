@@ -176,9 +176,20 @@ describe('release gate table', () => {
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
       .split('\0').filter(Boolean);
 
-    it('declares the five gates, each with its own section', () => {
-      expect(gates.map(({ id }) => id)).toEqual(['database', 'update-center', 'desktop', 'docker', 'auth-boundary']);
+    it('declares the six gates, each with its own section', () => {
+      expect(gates.map(({ id }) => id)).toEqual(['database', 'update-center', 'desktop', 'docker', 'auth-boundary', 'live-e2e']);
       for (const { id } of gates) expect(spec).toContain(`#### \`${id}\``);
+    });
+
+    it('requires a manual live run for stable releases even without path changes, never for dev builds', () => {
+      const files = { [GATE_SPEC_PATH]: spec };
+      const item = 'gate：本地 Live E2E（live-e2e）';
+      expect(preflight({ files }).row(item)).toMatchObject({
+        verdict: 'needs a human', detail: expect.stringContaining('npm run e2e:live'),
+      });
+      const version = '1.5.0-dev.2';
+      expect(preflight({ files, input: version, version, responses: scenario({ tag: 'v' + version }) }).row(item)).toBeUndefined();
+      expect(() => parseReleaseGates(spec.replaceAll('`@stable`', '`src/**`'))).toThrow('格式不对');
     });
 
     it('only uses globs that match tracked files', () => {

@@ -20,6 +20,9 @@ it('only binds to loopback and serves health and authenticated models', async ()
   expect((await fetch(models)).status).toBe(401);
   const result = await fetch(models, { headers: { authorization: 'Bearer fake' } });
   expect(await result.json()).toMatchObject({ data: [{ id: MOCK_MODEL }] });
+  const native = server.url + '/v1beta/models';
+  expect((await fetch(native)).status).toBe(401);
+  expect(await (await fetch(native + '?key=fake')).json()).toEqual({ models: [{ name: `models/${MOCK_MODEL}` }] });
 });
 
 it('serves the pricing and usage lookups that billing queries', async () => {

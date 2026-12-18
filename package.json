@@ -78,6 +78,7 @@
     "smoke:db:sqlite": "tsx scripts/dev/db-smoke.ts --db-type sqlite",
     "smoke:db:mysql": "tsx scripts/dev/db-smoke.ts --db-type mysql",
     "smoke:db:postgres": "tsx scripts/dev/db-smoke.ts --db-type postgres",
+    "e2e:live": "node test/scripts/e2e/run-live-e2e.mjs",
     "e2e:proxy": "node test/scripts/e2e/run-proxy-e2e.mjs",
     "test": "vitest run --root .",
     "test:changed": "node scripts/dev/test-scoped.mjs changed",
