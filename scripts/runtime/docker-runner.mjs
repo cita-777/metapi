@@ -286,6 +286,7 @@ function restorePointer(runtime, name, releaseRoot) {
 function installBootstrap(runtime, bootstrap, destination, replace) {
   const staging = mkdtempSync(join(runtime, 'staging', '.bootstrap-'));
   const old = join(staging, 'old');
+  const removedPointers = [];
   try {
     const next = join(staging, 'next');
     cpSync(bootstrap, next, { recursive: true });
@@ -294,13 +295,20 @@ function installBootstrap(runtime, bootstrap, destination, replace) {
       // Never leave a dangling pointer across the two renames. On interruption
       // a fresh runner can resume from the image even without a current link.
       for (const name of ['current', 'previous']) {
-        if (inspectPointer(runtime, name)?.root === destination) rmSync(pointerPath(runtime, name));
+        const inspected = inspectPointer(runtime, name);
+        if (inspected?.root === destination) {
+          removedPointers.push({ name, target: inspected.root });
+          rmSync(pointerPath(runtime, name));
+        }
       }
       renameSync(destination, old);
     }
     renameSync(next, destination);
   } catch (error) {
     if (existsSync(old)) renameSync(old, destination);
+    for (const { name, target } of removedPointers) {
+      if (existsSync(target)) atomicPointer(runtime, name, target);
+    }
     throw error;
   } finally {
     if (existsSync(destination) || !existsSync(old)) {
@@ -337,9 +345,6 @@ function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
     onSkipped(error.message);
     return current;
   }
-  // An old transaction must never be confirmed against a new image with the
-  // same application version. Staging is not an executable release source.
-  if (!current && pending) removePending(runtime);
   const destination = join(runtime, 'releases', manifest.version);
   let destinationReady = false;
   let destinationExists = false;
@@ -370,6 +375,9 @@ function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
     }
   }
   if (!destinationReady) installBootstrap(runtime, bootstrap, destination, destinationExists);
+  // An old transaction must never be confirmed against a new image with the
+  // same application version. Staging is not an executable release source.
+  if (!current && pending) removePending(runtime);
   if (current) {
     writePending(runtime, {
       schemaVersion: 1,
