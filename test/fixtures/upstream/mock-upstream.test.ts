@@ -1,4 +1,11 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { redactExchanges, serializeCassette } from './cassette.mjs';
 import { MOCK_MODEL, startMockUpstream } from './mock-upstream.mjs';
 
 let server: Awaited<ReturnType<typeof startMockUpstream>>;
@@ -13,6 +20,9 @@ it('only binds to loopback and serves health and authenticated models', async ()
   expect((await fetch(models)).status).toBe(401);
   const result = await fetch(models, { headers: { authorization: 'Bearer fake' } });
   expect(await result.json()).toMatchObject({ data: [{ id: MOCK_MODEL }] });
+  const native = server.url + '/v1beta/models';
+  expect((await fetch(native)).status).toBe(401);
+  expect(await (await fetch(native + '?key=fake')).json()).toEqual({ models: [{ name: `models/${MOCK_MODEL}` }] });
 });
 
 it('serves the pricing and usage lookups that billing queries', async () => {
@@ -118,5 +128,103 @@ describe.each(['chat/completions', 'responses', 'messages', 'gemini'])('%s', (pr
     expect((await reader.read()).done).toBe(false);
     await reader.cancel();
     await vi.waitFor(() => expect(server.requests.at(-1)).toMatchObject({ model: 'mock-slow', aborted: true }));
+  });
+});
+
+describe('replay mode', () => {
+  const ask = (stream: boolean) => ({ model: 'cassette-chat', stream, messages: [{ role: 'user', content: 'x' }] });
+  const cassette = redactExchanges([
+    {
+      request: { method: 'POST', path: '/v1/chat/completions', query: {}, headers: {}, body: ask(true) },
+      response: {
+        status: 200, headers: { 'content-type': 'text/event-stream' },
+        stream: [{ t: 0, data: { id: 'chatcmpl-1a2b3c4d', choices: [{ delta: { content: 'hi' } }] } }, { t: 150, data: '[DONE]' }],
+      },
+    },
+    {
+      request: { method: 'POST', path: '/v1/chat/completions', query: {}, headers: {}, body: ask(false) },
+      response: { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '3' }, body: { error: { message: 'slow down' } } },
+    },
+  ]);
+  const post = (url: string, body: unknown, headers: Record<string, string> = { authorization: 'Bearer fake' }) => fetch(
+    url + '/v1/chat/completions',
+    { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) },
+  );
+
+  it('serves recorded exchanges in order with their status, headers and frames', async () => {
+    const replay = await startMockUpstream({ replay: cassette });
+    try {
+      const streamed = await post(replay.url, { ...ask(true), max_tokens: 8 });
+      expect(streamed.headers.get('content-type')).toBe('text/event-stream');
+      expect(await streamed.text()).toBe('data: {"id":"chatcmpl-cassette1","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n');
+      const limited = await post(replay.url, ask(false));
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('retry-after')).toBe('3');
+      expect(await limited.json()).toEqual({ error: { message: 'slow down' } });
+      // 计费查询仍由内置处理，默认按录制里的模型名报价。
+      expect(await (await fetch(replay.url + '/api/pricing')).json()).toEqual({
+        data: [{ model_name: 'cassette-chat', model_ratio: 1, completion_ratio: 1 }],
+      });
+      expect(replay.requests).toMatchObject([{ model: 'cassette-chat', stream: true, status: 200 }, { stream: false, status: 429 }]);
+      expect(replay.replayReport()).toEqual({ unmatched: [], unconsumed: [] });
+    } finally {
+      await replay.close();
+    }
+  });
+
+  it('reports unmatched and unauthenticated requests without consuming the cassette', async () => {
+    const replay = await startMockUpstream({ replay: cassette });
+    try {
+      const wrong = await post(replay.url, { ...ask(true), model: 'other' });
+      expect(wrong.status).toBe(500);
+      expect(await wrong.json()).toMatchObject({ error: { type: 'cassette_unmatched' } });
+      expect((await post(replay.url, ask(true), {})).status).toBe(401);
+      expect((await post(replay.url, ask(true))).status).toBe(200);
+      const report = replay.replayReport();
+      expect(report.unmatched).toMatchObject([
+        { request: { model: 'other' }, expected: { seq: 0 } },
+        { reason: 'missing-token', expected: { seq: 0 } },
+      ]);
+      expect(report.unconsumed).toMatchObject([{ seq: 1, request: { stream: false } }]);
+    } finally {
+      await replay.close();
+    }
+  });
+
+  it('paces frames by the recorded timing when asked', async () => {
+    const replay = await startMockUpstream({ replay: cassette.slice(0, 1), replaySpeed: 1 });
+    try {
+      const started = performance.now();
+      await (await post(replay.url, ask(true))).text();
+      expect(performance.now() - started).toBeGreaterThanOrEqual(140);
+    } finally {
+      await replay.close();
+    }
+  });
+
+  it('prints the report and exits non-zero when a command-line replay is incomplete', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'metapi-replay-cli-'));
+    try {
+      const file = join(directory, 'openai-chat--cli.jsonl');
+      writeFileSync(file, serializeCassette(cassette));
+      const child = spawn(process.execPath, [fileURLToPath(new URL('./mock-upstream.mjs', import.meta.url)), '--replay', file], {
+        env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      const { promise: url, resolve: gotUrl } = Promise.withResolvers<string>();
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+        stdout += chunk;
+        if (stdout.includes('\n')) gotUrl(stdout.slice(0, stdout.indexOf('\n')));
+      });
+      const closed = once(child, 'close');
+      expect((await post(await url, ask(true))).status).toBe(200);
+      child.kill('SIGTERM');
+      const [code] = await closed;
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout.split('replay report: ')[1]);
+      expect(report).toMatchObject({ unmatched: [], unconsumed: [{ seq: 1 }] });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { parseOptions, selectEndpoint, stopChild } from './run-proxy-e2e.mjs';
+import { selectEndpoint, stopChild } from './metapi-server.mjs';
+import { parseOptions } from './run-proxy-e2e.mjs';
 
 describe('proxy E2E orchestration', () => {
   it('uses the same default report locally and accepts a separate case file', () => {

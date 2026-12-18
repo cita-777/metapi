@@ -89,6 +89,7 @@ make small, consistent changes without re-learning the codebase each time.
 ## 本地检查
 
 - 新工作树先运行 `npm run setup:worktree`。初始化和定向测试都会核对 `.nvmrc` 的 Node.js 主版本；不匹配时按提示切换后重试。
+- 提交前的 hook 检查 Node.js 主版本、`repo:drift-check` 和暂存的 changelog 片段。漂移检查扫描整个工作树，未暂存的改动也会影响结果。失败时修复问题再提交，禁止使用 `--no-verify` 跳过检查。
 - 默认运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，再按改动范围选择 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server` 或 `npm run typecheck:desktop`。全量测试和构建交给 CI。
 - 修改 schema 时补跑 `npm run smoke:db`、`npm run test:schema:parity`、`npm run test:schema:upgrade` 和 `npm run test:schema:runtime`，使用隔离的测试库。发版另走[发布流程](CONTRIBUTING.md#版本与发布维护)。
 
@@ -108,9 +109,20 @@ make small, consistent changes without re-learning the codebase each time.
 
 子目录有 `AGENTS.md` 时，以路径上更深一层的规则为准。
 
+- [协议转换](src/server/transformers/AGENTS.md)：导入边界、请求与响应契约、纯函数单测。
+- [代理编排](src/server/proxy-core/AGENTS.md)：端点回退、共享记账、响应读取和黑盒 E2E。
+- [数据库契约与迁移](src/server/db/AGENTS.md)：迁移冻结、生成命令和隔离库检查。
+- [V2g 管理端](src/web/v2g/AGENTS.md)：设计依据、组件复用和验收数据。
+
 - [账户与路由维护](.trellis/spec/backend/account-routing-contracts.md)：账户代理、身份验证、令牌同步、路由计数与粘性绑定，以及桌面版本和 Codex 客户端身份的传递。
 - [更新中心本地升级](.trellis/spec/backend/update-center-local-upgrade.md)：Docker/Compose 的 Release Bundle 校验、持久化升级事务、数据库兼容性、健康确认与回滚。
 - [URL 规范化](.trellis/spec/backend/url-normalization.md)：站点与 API 地址共用的线性尾斜杠处理，以及调用方对根路径和非法 URL 的处理。
 - [连接与路由筛选](.trellis/spec/frontend/account-route-controls.md)：禁用项筛选与批量选择、连接代理字段、模型用量展示和路由调用次数排序。
 - [品牌与官网](.trellis/spec/frontend/brand-presentation.md)：Pi 图形与状态反馈、图标生成、官网主题和动效、双语内容与浏览器验收。
 - [管理前端发行选择](.trellis/spec/frontend/release-ui-build.md)：按根包主版本选择 Web 入口，校验构建产物、发布标签和最终交付的界面。
+
+项目工作流 skill（Codex / `.agents/skills/`）：
+
+- [metapi-release](.agents/skills/metapi-release/SKILL.md)：执行发版预检、路径触发的安全 gate、正式版本地 Live E2E 与 `release:prepare`，打 tag 前停下确认。
+- [metapi-box-e2e](.agents/skills/metapi-box-e2e/SKILL.md)：本地构建并运行代理黑盒 E2E（`e2e:proxy`）、解读报告与按需补跑协议一致性矩阵和录制回放。
+- [metapi-v2g-real-data-check](.agents/skills/metapi-v2g-real-data-check/SKILL.md)：在系统临时目录使用脱敏真实数据库副本验收 V2g UI，结合 Storybook 与演示模式交叉核查并确保零泄漏。

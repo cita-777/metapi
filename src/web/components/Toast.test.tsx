@@ -40,20 +40,24 @@ describe('ToastProvider lifecycle', () => {
     act(() => { vi.advanceTimersByTime(1000); });
     act(() => host.querySelector('button')!.click());
     act(() => { vi.advanceTimersByTime(2200); });
-    expect(host.querySelector('.toast-exit')?.textContent).toBe('首次提醒');
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('首次提醒已完成');
     act(() => { vi.advanceTimersByTime(250); });
-    expect(host.querySelector('.toast')?.textContent).toBe('已完成');
+    expect(host.querySelector('[role="button"]')?.textContent).toBe('已完成');
     act(() => { vi.advanceTimersByTime(750); });
     act(() => { vi.advanceTimersByTime(250); });
-    expect(host.querySelector('.toast')).toBeNull();
+    expect(host.querySelector('[role="button"]')).toBeNull();
   });
 
   it('dismisses once from the keyboard and cancels both timer phases on unmount', () => {
     act(() => host.querySelector('button')!.click());
-    const first = host.querySelector<HTMLElement>('.toast')!;
+    const first = host.querySelector<HTMLElement>('[role="button"]')!;
     act(() => { first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-    expect(first.classList.contains('toast-exit')).toBe(true);
+    act(() => { vi.advanceTimersByTime(125); });
     act(() => first.click());
+    act(() => { vi.advanceTimersByTime(125); });
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('已完成');
+    act(() => host.querySelector('button')!.click());
+    act(() => host.querySelector<HTMLElement>('[role="button"]')!.click());
     expect(vi.getTimerCount()).toBe(2);
     act(() => root.render(null));
     expect(vi.getTimerCount()).toBe(0);

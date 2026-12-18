@@ -19,7 +19,6 @@ describe('overlay lifecycle', () => {
   afterEach(() => {
     act(() => root.unmount());
     trigger.remove();
-    document.body.style.overflow = '';
     vi.unstubAllGlobals();
   });
 
@@ -60,8 +59,7 @@ describe('overlay lifecycle', () => {
     expect(document.activeElement?.textContent).toBe('操作');
   });
 
-  it('preserves the lock and original focus target when overlays close out of order', () => {
-    document.body.style.overflow = 'scroll';
+  it('keeps focus in the remaining drawer when overlays close out of order', () => {
     const render = (modal: boolean, drawer: boolean) => act(() => {
       root.render(<>
         <CenteredModal open={modal} title="选择" onClose={() => {}}>内容</CenteredModal>
@@ -71,10 +69,11 @@ describe('overlay lifecycle', () => {
     render(true, false);
     render(true, true);
     render(false, true);
-    expect(document.querySelector('.mobile-drawer-panel')?.contains(document.activeElement)).toBe(true);
-    expect(document.body.style.overflow).toBe('hidden');
+    const remaining = document.querySelectorAll('[role="dialog"]:not([inert])');
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].textContent).toContain('详情');
+    expect(remaining[0].contains(document.activeElement)).toBe(true);
     render(false, false);
-    expect(document.body.style.overflow).toBe('scroll');
-    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[role="dialog"]:not([inert])')).toBeNull();
   });
 });

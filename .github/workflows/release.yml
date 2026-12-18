@@ -548,7 +548,12 @@ jobs:
               exit 0
             fi
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false --generate-notes
+            notes=(--generate-notes)
+            # release:prepare 合成的说明放在最前面，GitHub 生成的 PR 列表作为附录接在后面。
+            if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+              notes=(--notes-file "docs/releases/$RELEASE_TAG.md" --generate-notes)
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false "${notes[@]}"
           fi
           gh release upload "$RELEASE_TAG" release-assets/* server-assets/*.tar.gz \
             server-assets/checksums.txt server-assets/checksums.txt.sigstore.json --clobber

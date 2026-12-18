@@ -16,12 +16,11 @@ function quoteArg(arg) {
 export function checkNodeVersion(nvmrc, current, script, args = []) {
   const required = parseNodeMajor(nvmrc);
   if (parseNodeMajor(current) !== required) {
+    const hint = `当前 Node.js ${current}，.nvmrc 要求主版本 ${required}。请执行 fnm use 或 nvm use`;
+    if (!script) throw new Error(`${hint} 后重新提交。`);
     // 保留原始参数，例如 test:related 的文件和 Vitest 参数，否则重试会缺参数。
     const retry = [`fnm exec --using=${required} npm run ${script}`, ...(args.length ? ['--', ...args.map(quoteArg)] : [])];
-    throw new Error(
-      `当前 Node.js ${current}，.nvmrc 要求主版本 ${required}。请执行 fnm use、nvm use，`
-      + `或直接运行：${retry.join(' ')}`,
-    );
+    throw new Error(`${hint}，或直接运行：${retry.join(' ')}`);
   }
   return required;
 }

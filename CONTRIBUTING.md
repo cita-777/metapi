@@ -98,6 +98,8 @@ npm run docs:preview     # Preview built docs / 预览构建的文档
 
 ### Testing / 测试
 
+本地安装依赖时自动启用 Git hook，也可运行 `npm run prepare`。设置 `METAPI_SKIP_GIT_HOOKS=1` 可临时禁用本次安装，已启用的 hook 仍会生效。各工作树共享 `core.hooksPath`，已有自定义路径会保留。提交时漂移检查读取整个工作树，changelog 片段只检查暂存内容。
+
 Run `npm run setup:worktree` first in a new worktree. It copies a missing `.env` from the main checkout, installs dependencies when needed and checks the native SQLite module. / 新工作树先运行 `npm run setup:worktree`。它从主检出补齐缺失的 `.env`，按需安装依赖，并检查 SQLite 原生模块。
 
 Setup and both scoped test commands check the Node.js major version against `.nvmrc`. On mismatch, switch with `fnm use` or `nvm use`, or run the printed `fnm exec` command, which keeps your original arguments. / 初始化和两个定向测试命令都会核对 `.nvmrc` 要求的 Node.js 主版本。不匹配时用 `fnm use`、`nvm use` 切换，或直接运行提示中的 `fnm exec` 命令（保留原有参数）。
