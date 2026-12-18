@@ -155,6 +155,19 @@ describe('api proxy test timeout handling', () => {
     await expect(api.getDashboardSnapshot()).resolves.toMatchObject({ generatedAt: 'fresh' });
   });
 
+  it('preserves explicit OAuth exclusion on fresh and cached account reads', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({ accounts: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.getAccountsSnapshot({ includeOauth: false });
+    await api.getAccountsSnapshot({ includeOauth: false, refresh: true });
+    await api.getAccountsSnapshot();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/accounts?includeOauth=false',
+      '/api/accounts?refresh=1&includeOauth=false',
+      '/api/accounts',
+    ]);
+  });
+
   it('normalizes missing lists in persisted account snapshots', async () => {
     const accounts = [{ id: 7 }];
     const fetchMock = vi.fn()

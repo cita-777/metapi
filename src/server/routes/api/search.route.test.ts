@@ -86,6 +86,24 @@ describe('search routes', () => {
     });
   });
 
+  it('identifies structured and legacy OAuth results for navigation', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Mixed', url: 'https://mixed.example.com', platform: 'new-api',
+    }).returning().get();
+    const base = { siteId: site.id, accessToken: 'fixture' };
+    await db.insert(schema.accounts).values([
+      { ...base, username: 'regular' },
+      { ...base, username: 'structured', oauthProvider: 'codex' },
+      { ...base, username: 'legacy', extraConfig: JSON.stringify({ oauth: { provider: 'codex' } }) },
+    ]).run();
+    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'Mixed' } });
+    expect(response.json().accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ username: 'regular', isOauth: false }),
+      expect.objectContaining({ username: 'structured', isOauth: true }),
+      expect.objectContaining({ username: 'legacy', isOauth: true }),
+    ]));
+  });
+
   it('finds apikey accounts by the API Key display label', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'plain site',

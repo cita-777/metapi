@@ -5,7 +5,7 @@ import { decodeOauthJwtClaims } from './providerPayload.js';
 import { carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { createHash } from 'node:crypto';
 import { commitVerifiedAccountIdentity, ResourceIdentityError } from '../accountIdentityService.js';
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../../db/index.js';
 import { exactTextMatch } from '../../db/textComparison.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
@@ -893,10 +893,12 @@ export async function submitOauthManualCallback(input: {
 export async function listOauthConnections(options: {
   limit?: number;
   offset?: number;
+  beforeId?: number;
+  accountId?: number;
 } = {}) {
   await ensureOauthIdentityBackfill();
   const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 50)));
-  const offset = Math.max(0, Math.trunc(options.offset ?? 0));
+  const offset = options.beforeId !== undefined ? 0 : Math.max(0, Math.trunc(options.offset ?? 0));
 
   const totalRow = await db.select({
     count: sql<number>`COUNT(*)`,
@@ -905,9 +907,17 @@ export async function listOauthConnections(options: {
     .get();
   const total = totalRow?.count ?? 0;
 
+  const conditions = [sql`${schema.accounts.oauthProvider} IS NOT NULL`];
+  if (options.beforeId !== undefined) {
+    conditions.push(lt(schema.accounts.id, Math.trunc(options.beforeId)));
+  }
+  if (options.accountId !== undefined) {
+    conditions.push(eq(schema.accounts.id, Math.trunc(options.accountId)));
+  }
+
   const rows = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(sql`${schema.accounts.oauthProvider} IS NOT NULL`)
+    .where(and(...conditions))
     .orderBy(desc(schema.accounts.id))
     .limit(limit)
     .offset(offset)

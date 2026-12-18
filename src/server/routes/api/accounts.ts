@@ -15,6 +15,7 @@ import {
 import {
   getCredentialModeFromExtraConfig,
   getSub2ApiAuthFromExtraConfig,
+  hasOauthProvider,
   mergeAccountExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
   type AccountCredentialMode,
@@ -45,6 +46,7 @@ import {
   parseAccountBatchPayload,
   parseAccountCreatePayload,
   parseAccountHealthRefreshPayload,
+  parseAccountListQuery,
   parseAccountLoginPayload,
   parseAccountManualModelsPayload,
   parseAccountRebindSessionPayload,
@@ -320,21 +322,27 @@ export async function accountsRoutes(app: FastifyInstance) {
       throw error;
     }
   });
-  // List all accounts (with site info)
-  app.get<{ Querystring: { refresh?: string; view?: string } }>(
+  app.get(
     "/api/accounts",
     async (request, reply) => {
+      const query = parseAccountListQuery(request.query);
+      if (!query.success) return reply.code(400).send({ message: query.error });
+
+      const { includeOauth, refresh, view } = query.data;
       const snapshot = await getAccountsSnapshot({
-        forceRefresh: request.query.view === "management" || parseQueryFlag(request.query.refresh),
+        forceRefresh: view === "management" || parseQueryFlag(refresh),
       });
+      const accounts = includeOauth === false
+        ? snapshot.payload.accounts.filter((account) => !hasOauthProvider(account))
+        : snapshot.payload.accounts;
       reply.header("x-accounts-snapshot-cache", snapshot.cacheStatus);
-      if (request.query.view === "management") {
+      if (view === "management") {
         reply.header("Cache-Control", "no-store");
-        return { generatedAt: snapshot.generatedAt, accounts: snapshot.payload.accounts.map(projectManagementAccount) };
+        return { generatedAt: snapshot.generatedAt, accounts: accounts.map(projectManagementAccount) };
       }
       return {
         generatedAt: snapshot.generatedAt,
-        accounts: snapshot.payload.accounts,
+        accounts,
         sites: snapshot.payload.sites,
       };
     },

@@ -849,7 +849,7 @@ export const api = {
     return Array.isArray(result?.accounts) ? result.accounts : result;
   },
   getAccountsSnapshot: async (
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; includeOauth?: boolean },
     requestOptions: ApiRequestOptions = {},
   ) => {
     const snapshot = await request<{
@@ -857,7 +857,7 @@ export const api = {
       accounts?: unknown;
       sites?: unknown;
     }>(
-      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
+      `/api/accounts${buildQueryString({ refresh: options?.refresh ? 1 : undefined, includeOauth: options?.includeOauth })}`,
       requestOptions,
     );
     return {
@@ -1463,7 +1463,7 @@ export const api = {
     ) as Promise<{ success: true }>,
   getManagementOAuthConnections: (params: { limit: number; offset: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
   getOAuthConnections: (
-    params?: { limit?: number; offset?: number },
+    params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
     requestOptions: ApiRequestOptions = {},
   ) =>
     request(
