@@ -27,6 +27,7 @@ describe('siteInitializationPresets', () => {
       'infistar-openai',
       'cheaperinference-openai',
       'nodecode-openai',
+      'hopscotch-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -170,6 +171,17 @@ describe('siteInitializationPresets', () => {
       docsUrl: 'https://nodecode.ai/abliterated',
     });
     expect(nodecodePreset?.recommendedModels).toEqual(['nodecode-cyber-v1']);
+
+    const hopscotchPreset = getSiteInitializationPreset('hopscotch-openai');
+    expect(hopscotchPreset).toMatchObject({
+      id: 'hopscotch-openai',
+      platform: 'hopscotch',
+      defaultUrl: 'https://api.hopscotchlabs.ai/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://docs.hopscotchlabs.ai/integrations/overview',
+    });
+    expect(hopscotchPreset?.recommendedModels).toEqual(['z-ai/glm-5.3']);
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -272,6 +284,15 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://api.nodecode.ai')).toMatchObject({
       id: 'nodecode-openai',
       platform: 'nodecode',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.hopscotchlabs.ai/v1')).toMatchObject({
+      id: 'hopscotch-openai',
+      platform: 'hopscotch',
+    });
+    expect(detectSiteInitializationPreset('https://api.hopscotchlabs.ai')).toMatchObject({
+      id: 'hopscotch-openai',
+      platform: 'hopscotch',
     });
   });
 

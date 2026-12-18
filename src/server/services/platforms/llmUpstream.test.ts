@@ -7,6 +7,7 @@ import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { HopscotchAdapter } from './hopscotch.js';
 import { clearModelContextLengthCache, getModelContextLength } from '../modelContextLengthCache.js';
 
 interface RequestSnapshot {
@@ -68,6 +69,23 @@ describe('official llm upstream adapters', () => {
           data: [
             { id: 'nodecode-cyber-v1', context_length: 1048576 },
             { id: 'nodecode-decide-v1', context_length: 32768 },
+          ],
+        }));
+        return;
+      }
+
+      if (req.url === '/hopscotch/v1/models') {
+        if (req.headers.authorization !== 'Bearer hopscotch-test') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'z-ai/glm-5.3', context_length: 1000000 },
+            { id: 'anthropic/claude-sonnet-5-5', context_length: 1000000 },
           ],
         }));
         return;
@@ -168,6 +186,19 @@ describe('official llm upstream adapters', () => {
       expect(models).toEqual(['nodecode-cyber-v1', 'nodecode-decide-v1']);
       expect(getModelContextLength('nodecode-cyber-v1', scope)).toBe(1048576);
       expect(getModelContextLength('nodecode-decide-v1', scope)).toBe(32768);
+    } finally {
+      clearModelContextLengthCache(scope);
+    }
+  });
+
+  it('fetches provider/model ids from hopscotch upstream and forwards contextSourceScope', async () => {
+    const adapter = new HopscotchAdapter();
+    const scope = 'test-hopscotch-scope';
+    clearModelContextLengthCache(scope);
+    try {
+      const models = await adapter.getModels(`${baseUrl}/hopscotch`, 'hopscotch-test', undefined, scope);
+      expect(models).toEqual(['z-ai/glm-5.3', 'anthropic/claude-sonnet-5-5']);
+      expect(getModelContextLength('z-ai/glm-5.3', scope)).toBe(1000000);
     } finally {
       clearModelContextLengthCache(scope);
     }

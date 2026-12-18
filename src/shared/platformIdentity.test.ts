@@ -13,6 +13,7 @@ describe('platformIdentity', () => {
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');
     expect(normalizePlatformAlias('cheaperinference')).toBe('cheaperinference');
     expect(normalizePlatformAlias('nodecode')).toBe('nodecode');
+    expect(normalizePlatformAlias('hopscotch')).toBe('hopscotch');
     expect(normalizePlatformAlias('')).toBe('');
   });
 
@@ -33,6 +34,10 @@ describe('platformIdentity', () => {
     expect(detectPlatformByUrlHint('https://eu.nodecode.ai/v1/models')).toBe('nodecode');
     expect(detectPlatformByUrlHint('https://evil.example.com/nodecode/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.nodecode.ai/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://api.hopscotchlabs.ai/v1/models')).toBe('hopscotch');
+    expect(detectPlatformByUrlHint('https://evil.example.com/hopscotch/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.hopscotchlabs.ai/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://api.hopscotchlabs.ai.evil.example/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.openai.com/v1/models')).toBeUndefined();
   });
 

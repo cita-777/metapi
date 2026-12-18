@@ -20,6 +20,7 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   orcarouter: 'orcarouter',
   cheaperinference: 'cheaperinference',
   nodecode: 'nodecode',
+  hopscotch: 'hopscotch',
   openai: 'openai',
   codex: 'codex',
   'chatgpt-codex': 'codex',
@@ -88,6 +89,7 @@ export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false }
   if (host === 'api.orcarouter.ai' || host.endsWith('.orcarouter.ai')) return 'orcarouter';
   if (host === 'api.cheaperinference.com' || host.endsWith('.cheaperinference.com')) return 'cheaperinference';
   if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
+  if (host === 'api.hopscotchlabs.ai' || host.endsWith('.hopscotchlabs.ai')) return 'hopscotch';
 
   if (host.includes('anyrouter')) return 'anyrouter';
   if (host.includes('donehub') || host.includes('done-hub')) return 'done-hub';

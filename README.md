@@ -93,8 +93,8 @@ The AI ecosystem is seeing a growing number of aggregation relay stations based 
 **Metapi** acts as the **Meta-Aggregation Layer** on top of these relay stations, unifying multiple sites into **one endpoint (with configurable per-project downstream API Keys)** — all downstream tools (Cursor, Claude Code, Codex, Open WebUI, etc.) can seamlessly access all models. Supported upstream connections include:
 
 - Aggregation panels: [New API](https://github.com/QuantumNous/new-api), [One API](https://github.com/songquanpeng/one-api), [OneHub](https://github.com/MartialBE/one-hub), [DoneHub](https://github.com/deanxv/done-hub), [Veloera](https://github.com/Veloera/Veloera), [AnyRouter](https://anyrouter.top), and [Sub2API](https://github.com/Wei-Shaw/sub2api).
-- Compatible endpoints: OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OrcaRouter](https://www.orcarouter.ai), [Cheaper Inference](https://cheaperinference.com), and [Nodecode](https://nodecode.ai/abliterated).
-- Official presets: Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot (Kimi), MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference, and Nodecode.
+- Compatible endpoints: OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OrcaRouter](https://www.orcarouter.ai), [Cheaper Inference](https://cheaperinference.com), [Nodecode](https://nodecode.ai/abliterated), and [Hopscotch](https://hopscotchlabs.ai).
+- Official presets: Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot (Kimi), MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference, Nodecode, and Hopscotch.
 - OAuth connections: Codex, Claude, Gemini CLI, and Antigravity.
 
 For setup details, see [Upstream Integration](./docs/en/upstream-integration.md) and [OAuth Management](./docs/en/oauth.md).
@@ -262,6 +262,7 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 | **OrcaRouter** | `orcarouter` | Official OpenAI-compatible gateway |
 | **Cheaper Inference** | `cheaperinference` | Official OpenAI-compatible gateway |
 | **Nodecode** | `nodecode` | Official OpenAI-compatible gateway |
+| **Hopscotch** | `hopscotch` | Official OpenAI-compatible router |
 
 Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter, Cheaper Inference, and Nodecode currently do not); login, check-in, and user-info flows vary by platform.
 

@@ -275,6 +275,7 @@ const DIRECT_API_PLATFORMS = new Set([
   'gemini-cli',
   'antigravity',
   'nodecode',
+  'hopscotch',
 ]);
 
 function asString(value: unknown): string {

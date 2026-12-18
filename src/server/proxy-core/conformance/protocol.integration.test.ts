@@ -14,7 +14,7 @@ const matrix = downstreamFormats.flatMap((downstream) => [
 ]);
 const gateways = [
   'one-api', 'one-hub', 'done-hub', 'veloera', 'sub2api', 'cliproxyapi',
-  'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
+  'orcarouter', 'cheaperinference', 'nodecode', 'hopscotch', 'anyrouter',
 ].map((platform) => ({ downstream: 'chat' as const, platform, upstream: platform === 'anyrouter' ? 'messages' : 'chat' }));
 const NOT_COVERED = {
   codex: '需要 OAuth 账户与 Codex 专用 Responses 传输、会话和令牌刷新。',
