@@ -142,6 +142,9 @@ jobs:
 
   storybook:
     name: Build Storybook
+    needs: changes
+    # 同仓 PR 的静态预览包含文档，所以 docs 通道也会触发本 job；fork PR、push 和手动触发时本 job 只构建 Storybook，文档由 docs-build 构建。
+    if: needs.changes.outputs.web != 'false' || needs.changes.outputs.docs != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -681,6 +684,7 @@ jobs:
     needs:
       - changes
       - test-core
+      - storybook
       - build-web
       - build-server
       - e2e-proxy

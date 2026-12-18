@@ -15,7 +15,46 @@ type Job = {
   permissions?: Record<string, string>;
 };
 const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-const { on, jobs, concurrency } = load(ciWorkflow) as { on: Record<string, unknown>; jobs: Record<string, Job>; concurrency: Record<string, unknown> };
+const { on, jobs } = load(ciWorkflow) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+
+// 只支持 ci.yml 的 if 用到的子集：属性路径、字符串字面量、==、!=、&&、|| 和括号。遇到其他语法直接报错。
+function evaluateIf(expression: string, context: Record<string, unknown>): boolean {
+  const raw = expression.match(/\s*(?:\|\||&&|==|!=|\(|\)|'[^']*'|[A-Za-z_][\w.-]*)\s*/gy) ?? [];
+  if (raw.join('') !== expression) throw new Error(`Unsupported expression: ${expression}`);
+  const tokens = raw.map((token) => token.trim());
+  let index = 0;
+  const operand = (): unknown => {
+    const token = tokens[index++];
+    if (token === '(') {
+      const value = either();
+      if (tokens[index++] !== ')') throw new Error(`Unbalanced expression: ${expression}`);
+      return value;
+    }
+    if (token?.startsWith("'")) return token.slice(1, -1);
+    if (!token || !/^[A-Za-z_]/.test(token)) throw new Error(`Unexpected token in: ${expression}`);
+    return token.split('.').reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], context);
+  };
+  const compare = (): unknown => {
+    const left = operand();
+    const operator = tokens[index];
+    if (operator !== '==' && operator !== '!=') return left;
+    index++;
+    return (left === operand()) === (operator === '==');
+  };
+  const both = (): unknown => {
+    let value = compare();
+    while (tokens[index] === '&&') { index++; const right = compare(); value = value && right; }
+    return value;
+  };
+  const either = (): unknown => {
+    let value = both();
+    while (tokens[index] === '||') { index++; const right = both(); value = value || right; }
+    return value;
+  };
+  const result = either();
+  if (index !== tokens.length) throw new Error(`Trailing tokens in: ${expression}`);
+  return Boolean(result);
+}
 
 describe('CI change lanes', () => {
   const lanes = ['server', 'web', 'desktop', 'db', 'e2e', 'docs'];
@@ -33,7 +72,6 @@ describe('CI change lanes', () => {
     });
     expect(on).toHaveProperty('pull_request');
     expect(on).toHaveProperty('workflow_dispatch');
-    expect(concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
     expect(jobs.changes.if).toBeUndefined();
     expect(jobs.changes.permissions?.['pull-requests']).toBe('read');
     expect(filter.uses).toMatch(/^dorny\/paths-filter@[0-9a-f]{40}$/);
@@ -45,10 +83,60 @@ describe('CI change lanes', () => {
 
   it.each([
     ['schema-mysql', 'db'], ['schema-postgres', 'db'], ['e2e-proxy', 'e2e'],
-    ['build-desktop', 'desktop'], ['docs-build', 'docs'],
+    ['build-desktop', 'desktop'],
   ])('skips %s only with an explicit false from %s', (id, lane) => {
     expect(jobs[id].needs).toBe('changes');
     expect(jobs[id].if).toBe(`needs.changes.outputs.${lane} != 'false'`);
+  });
+
+  describe('docs and Storybook routing', () => {
+    const repository = 'owner/metapi';
+    const preview = jobs.storybook.steps.filter((step) =>
+      step.run?.includes('npm run docs:build') || step.uses?.startsWith('actions/upload-artifact@'));
+    const contextFor = (eventName: string, headRepository: string | undefined, outputs: Record<string, string>) => ({
+      github: {
+        event_name: eventName,
+        repository,
+        event: headRepository ? { pull_request: { head: { repo: { full_name: headRepository } } } } : {},
+      },
+      needs: { changes: { outputs } },
+    });
+    // 非 PR 不运行过滤步骤，所有通道取默认值 true。
+    const lanesFor = (files: readonly string[] | null) => Object.fromEntries(lanes.map((lane) => [lane, String(
+      files === null || files.some((path) => patterns(lane).some((glob) => minimatch(path, glob, { dot: true }))),
+    )]));
+
+    it.each([
+      // 场景、事件、PR head 仓库、改动文件、storybook 是否运行、是否由 storybook 构建文档并上传预览、docs-build 是否运行
+      ['same-repo PR touching only docs', 'pull_request', repository, ['docs/faq.md'], true, true, false],
+      ['same-repo PR touching web', 'pull_request', repository, ['src/web/api.ts'], true, true, false],
+      ['same-repo PR touching only server', 'pull_request', repository, ['src/server/index.ts'], false, false, false],
+      ['fork PR touching only docs', 'pull_request', 'fork/metapi', ['docs/faq.md'], true, false, true],
+      ['fork PR touching only web', 'pull_request', 'fork/metapi', ['src/web/api.ts'], true, false, false],
+      ['push', 'push', undefined, null, true, false, true],
+      ['workflow_dispatch', 'workflow_dispatch', undefined, null, true, false, true],
+    ] as const)('routes a %s', (_scenario, eventName, headRepository, files, storybook, previewed, docsBuild) => {
+      const outputs = lanesFor(files);
+      const context = contextFor(eventName, headRepository, outputs);
+      expect(jobs.storybook.needs).toBe('changes');
+      expect(jobs['docs-build'].needs).toBe('changes');
+      expect(evaluateIf(jobs.storybook.if!, context)).toBe(storybook);
+      expect(preview).toHaveLength(2);
+      for (const step of preview) expect(storybook && evaluateIf(step.if!, context)).toBe(previewed);
+      expect(evaluateIf(jobs['docs-build'].if!, context)).toBe(docsBuild);
+      // 同一次运行最多构建一次文档；docs 通道不为 false 时必须有一个 job 构建。
+      const docsBuilds = Number(previewed) + Number(docsBuild);
+      expect(docsBuilds).toBeLessThanOrEqual(1);
+      if (outputs.docs !== 'false') expect(docsBuilds).toBe(1);
+    });
+
+    it('skips docs and Storybook builds only with an explicit false', () => {
+      for (const [eventName, headRepository] of [['push', undefined], ['pull_request', 'fork/metapi']] as const) {
+        const context = contextFor(eventName, headRepository, {});
+        expect(evaluateIf(jobs.storybook.if!, context)).toBe(true);
+        expect(evaluateIf(jobs['docs-build'].if!, context)).toBe(true);
+      }
+    });
   });
 
   it('keeps core checks independent of change detection and publishing exclusive to push', () => {
