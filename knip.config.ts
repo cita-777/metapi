@@ -35,6 +35,8 @@ export default {
     // npm scripts 由 Knip 自动解析。以下入口由维护者或 electron-builder 直接调用。
     'scripts/brand/generate-heading-fonts.mjs',
     'scripts/dev/generate-upgrade-fixture.ts',
+    // prepare 动态导入安装器，Git 直接执行提交钩子。
+    'scripts/dev/{install-git-hooks,pre-commit}.mjs',
     'scripts/desktop/{afterPack,afterSign}.mjs',
     // 发布和预览 workflow 直接调用，部分使用内联脚本动态 import。
     'scripts/desktop/{assembleReleaseAssets,smokePackagedBackend,verifyMacArchitecture}.mjs',

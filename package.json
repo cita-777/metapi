@@ -26,6 +26,7 @@
   },
   "type": "module",
   "scripts": {
+    "prepare": "node -e \"import('./scripts/dev/install-git-hooks.mjs').then(m => m.installGitHooks()).catch(err => console.warn('[prepare]', err.message))\"",
     "setup:worktree": "node scripts/dev/prepare-worktree.mjs",
     "dev:server": "tsx scripts/dev/run-server.ts --watch",
     "dev": "concurrently \"npm run dev:server\" \"vite\"",
@@ -77,6 +78,7 @@
     "smoke:db:sqlite": "tsx scripts/dev/db-smoke.ts --db-type sqlite",
     "smoke:db:mysql": "tsx scripts/dev/db-smoke.ts --db-type mysql",
     "smoke:db:postgres": "tsx scripts/dev/db-smoke.ts --db-type postgres",
+    "e2e:live": "node test/scripts/e2e/run-live-e2e.mjs",
     "e2e:proxy": "node test/scripts/e2e/run-proxy-e2e.mjs",
     "test": "vitest run --root .",
     "test:changed": "node scripts/dev/test-scoped.mjs changed",

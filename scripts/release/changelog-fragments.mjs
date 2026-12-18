@@ -358,12 +358,12 @@ function gitRevisionReader(root, revision) {
 const USAGE = '用法：changelog-fragments.mjs check [片段...] | compose | pr --base <rev> [--head <rev>] [--branch <分支名>]';
 
 /** CLI 入口，返回退出码：0 通过，1 校验失败，2 用法错误。 */
-export function runCli(args, { root = process.cwd(), log = console.log, error = console.error } = {}) {
+export function runCli(args, { root = process.cwd(), log = console.log, error = console.error, read } = {}) {
   const [command, ...rest] = args;
   const output = { log, error };
   try {
     if (command === 'check') {
-      const { fragments, problems } = rest.length > 0 ? checkFragmentFiles(root, rest) : collectFragments(root);
+      const { fragments, problems } = rest.length > 0 ? checkFragmentFiles(root, rest, read) : collectFragments(root);
       if (problems.length > 0) {
         reportProblems(problems, output);
         error(README_HINT);
