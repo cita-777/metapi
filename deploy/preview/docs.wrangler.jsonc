@@ -1,0 +1,9 @@
+{
+  "name": "metapi-docs-preview",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/docs"
+  },
+  "workers_dev": true,
+  "preview_urls": true
+}

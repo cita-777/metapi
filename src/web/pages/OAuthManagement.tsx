@@ -12,7 +12,8 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { useLocation } from 'react-router-dom';
+import { clearFocusParams, readFocusAccountIntent } from './helpers/navigationFocus.js';
+import { useLocation, useNavigate } from 'react-router-dom';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
@@ -616,6 +617,11 @@ function SideDrawer({
 
 export default function OAuthManagement() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const lastPageCountRef = useRef(1);
+  const connectionsLoadPromiseRef = useRef<Promise<OAuthConnectionInfo[] | undefined> | null>(null);
+  const queuedConnectionsLoadPromiseRef = useRef<Promise<OAuthConnectionInfo[] | undefined> | null>(null);
+  const rateLimitBackoffRef = useRef(0);
   const isMobile = useIsMobile();
   const toast = useToast();
   const createIntentHandledRef = useRef(false);
@@ -624,6 +630,7 @@ export default function OAuthManagement() {
   const [connections, setConnections] = useState<OAuthConnectionInfo[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [sessionFeedback, setSessionFeedback] = useState<SessionFeedback | null>(null);
+  const [connectionsPartialWarning, setConnectionsPartialWarning] = useState<string | null>(null);
   const [actionLoadingKey, setActionLoadingKey] = useState('');
   const [selectedConnectionIds, setSelectedConnectionIds] = useState<number[]>([]);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
@@ -749,16 +756,93 @@ export default function OAuthManagement() {
     setImportOpen(true);
   }, [resetImportProxySettings, resetImportState, runtimeSystemProxyConfigured]);
 
-  const loadConnections = useCallback(async () => {
+  const isRateLimitError = useCallback((error: unknown) => {
+    const status = typeof error === 'object' && error !== null && 'status' in error ? (error as { status?: unknown }).status : undefined;
+    const msg = error instanceof Error
+      ? error.message
+      : (typeof error === 'object' && error !== null && 'message' in error ? String((error as { message?: unknown }).message || '') : '');
+    return status === 429 || /\b429\b|rate\s*limit/i.test(msg);
+  }, []);
+
+  const executeLoadConnections = useCallback(async () => {
     const response = await api.getOAuthConnections({
       limit: CONNECTION_PAGE_LIMIT,
-      offset: 0,
     });
-    const nextItems = response.items;
+    const byId = new Map(response.items.map((item) => [item.accountId, item]));
+    let pageCount = 1;
+    let prevBeforeId = Number.POSITIVE_INFINITY;
+    let lastPage = response;
+
+    // 普通连接页不再显示 OAuth，搜索和筛选需要覆盖首屏以外的连接。
+    while (byId.size < response.total && lastPage.items.length >= CONNECTION_PAGE_LIMIT) {
+      const minId = lastPage.items.reduce((min, item) => Math.min(min, item.accountId), Number.POSITIVE_INFINITY);
+      if (!Number.isFinite(minId) || minId >= prevBeforeId) break;
+      prevBeforeId = minId;
+      try {
+        const page = await api.getOAuthConnections({ limit: CONNECTION_PAGE_LIMIT, beforeId: minId });
+        pageCount += 1;
+        if (!page.items.length) break;
+        for (const item of page.items) byId.set(item.accountId, item);
+        lastPage = page;
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : '';
+        const partialItems = Array.from(byId.values());
+        lastPageCountRef.current = Math.max(lastPageCountRef.current, pageCount);
+        if (isRateLimitError(error)) {
+          rateLimitBackoffRef.current = Math.min(300, Math.max(rateLimitBackoffRef.current * 2, 15));
+        }
+        setConnections((previous) => {
+          if (previous.length === 0) return partialItems;
+          const merged = new Map(previous.map((item) => [item.accountId, item]));
+          for (const item of partialItems) merged.set(item.accountId, item);
+          return Array.from(merged.values()).sort((a, b) => b.accountId - a.accountId);
+        });
+        setConnectionsPartialWarning(
+          msg ? `OAuth 连接列表部分加载失败（${msg}）` : 'OAuth 连接列表部分加载失败，结果可能不完整',
+        );
+        return partialItems;
+      }
+    }
+
+    lastPageCountRef.current = pageCount;
+    rateLimitBackoffRef.current = 0;
+    setConnectionsPartialWarning(null);
+    const nextItems = Array.from(byId.values());
     setConnections(nextItems);
     setSelectedConnectionIds((current) => current.filter((id) => nextItems.some((item) => item.accountId === id)));
     return nextItems;
-  }, []);
+  }, [isRateLimitError]);
+
+  const loadConnections = useCallback((options?: { skipIfInFlight?: boolean }) => {
+    const active = connectionsLoadPromiseRef.current;
+    if (active) {
+      if (options?.skipIfInFlight) return Promise.resolve(undefined);
+      if (!queuedConnectionsLoadPromiseRef.current) {
+        const queued = active
+          .catch(() => undefined)
+          .then(() => {
+            queuedConnectionsLoadPromiseRef.current = null;
+            const next = executeLoadConnections().finally(() => {
+              if (connectionsLoadPromiseRef.current === next) {
+                connectionsLoadPromiseRef.current = null;
+              }
+            });
+            connectionsLoadPromiseRef.current = next;
+            return next;
+          });
+        queuedConnectionsLoadPromiseRef.current = queued;
+      }
+      return queuedConnectionsLoadPromiseRef.current;
+    }
+
+    const request = executeLoadConnections().finally(() => {
+      if (connectionsLoadPromiseRef.current === request) {
+        connectionsLoadPromiseRef.current = null;
+      }
+    });
+    connectionsLoadPromiseRef.current = request;
+    return request;
+  }, [executeLoadConnections]);
 
   const load = useCallback(async () => {
     try {
@@ -788,21 +872,30 @@ export default function OAuthManagement() {
       return undefined;
     }
 
-    setAutoRefreshCountdown(autoRefreshSeconds);
+    const computeEffectiveSeconds = () => {
+      const budgetSeconds = Math.ceil((lastPageCountRef.current * 60) / 30);
+      return Math.max(autoRefreshSeconds, budgetSeconds, rateLimitBackoffRef.current);
+    };
+
+    setAutoRefreshCountdown(computeEffectiveSeconds());
     const timer = setInterval(() => {
       setAutoRefreshCountdown((current) => {
         if (current <= 1) {
-          void loadConnections().catch((error: any) => {
-            setSessionError(error?.message || 'OAuth 连接列表刷新失败');
+          void loadConnections({ skipIfInFlight: true }).catch((error: any) => {
+            const msg = String(error?.message || '');
+            if (isRateLimitError(error)) {
+              rateLimitBackoffRef.current = Math.min(300, Math.max(computeEffectiveSeconds() * 2, 15));
+            }
+            setSessionError(msg || 'OAuth 连接列表刷新失败');
           });
-          return autoRefreshSeconds;
+          return computeEffectiveSeconds();
         }
         return current - 1;
       });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [autoRefreshSeconds, loadConnections]);
+  }, [autoRefreshSeconds, isRateLimitError, loadConnections]);
 
   useEffect(() => {
     if (!loaded || providers.length === 0 || createIntentHandledRef.current) return;
@@ -903,6 +996,19 @@ export default function OAuthManagement() {
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
   }, [connections]);
 
+  useEffect(() => {
+    const { accountId } = readFocusAccountIntent(location.search);
+    if (!accountId) return;
+    setProviderFilter('');
+    setStatusFilter('');
+    setSiteFilter('');
+    setSearchQuery(`#${accountId}`);
+    navigate(
+      { pathname: location.pathname, search: clearFocusParams(location.search) },
+      { replace: true },
+    );
+  }, [location.key, location.pathname, location.search, navigate]);
+
   const filteredConnections = useMemo(() => {
     const search = searchQuery.trim().toLowerCase();
     return connections.filter((connection) => {
@@ -910,6 +1016,7 @@ export default function OAuthManagement() {
       if (statusFilter && connection.status !== statusFilter) return false;
       if (siteFilter && String(connection.site?.id || '') !== siteFilter) return false;
       if (!search) return true;
+      if (/^#\d+$/.test(search)) return search === `#${connection.accountId}`;
       const haystack = [
         resolveConnectionPrimaryTitle(connection),
         resolveConnectionEmailLabel(connection),
@@ -2040,6 +2147,15 @@ export default function OAuthManagement() {
               </div>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {connectionsPartialWarning ? (
+        <div className="card oauth-page-message oauth-page-message-error">
+          <div className="oauth-page-message-head">
+            <div className="oauth-page-message-text">{connectionsPartialWarning}</div>
+            <span className="badge badge-error">失败</span>
+          </div>
         </div>
       ) : null}
 

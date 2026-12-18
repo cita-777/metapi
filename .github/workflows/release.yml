@@ -31,7 +31,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 25
+          node-version: 26
           cache: npm
 
       - name: Validate release version and channel
@@ -90,7 +90,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 25
+          node-version: 26
           cache: npm
 
       - name: Restore Electron cache (Windows)
@@ -290,7 +290,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 25
+          node-version: 26
           cache: npm
 
       - name: Install dependencies for asset validation
@@ -320,7 +320,7 @@ jobs:
     name: Build Server Bundle (${{ matrix.arch }})
     needs: verify
     runs-on: ${{ matrix.runner }}
-    container: node:25-bookworm-slim
+    container: node:26-bookworm-slim
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -343,7 +343,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 25
+          node-version: 26
           cache: npm
 
       - name: Install dependencies
@@ -403,7 +403,7 @@ jobs:
           const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] || '0', 10);
           if (manifest.schemaVersion !== 1 || manifest.platform !== 'linux') throw new Error('invalid server bundle manifest');
           if (manifest.arch !== process.env.EXPECTED_ARCH) throw new Error(`expected ${process.env.EXPECTED_ARCH}, got ${manifest.arch}`);
-          if (manifest.nodeMajor !== nodeMajor || nodeMajor !== 25) throw new Error(`server bundle requires Node ${manifest.nodeMajor}, running ${nodeMajor}`);
+          if (manifest.nodeMajor !== nodeMajor) throw new Error(`server bundle requires Node ${manifest.nodeMajor}, running ${nodeMajor}`);
           if (manifest.artifactName !== process.env.ARCHIVE_NAME) throw new Error('server bundle artifact name mismatch');
           if (manifest.artifactSha256 !== hashPayload(bundle)) throw new Error('server bundle payload checksum mismatch');
           for (const path of [manifest.entrypoint, manifest.migrationEntrypoint]) {
@@ -419,7 +419,7 @@ jobs:
             bundleDir: bundle,
             targetVersion: manifest.version,
             architecture: process.env.EXPECTED_ARCH,
-            expectedNodeMajor: 25,
+            expectedNodeMajor: nodeMajor,
           });
           NODE
 
@@ -548,7 +548,12 @@ jobs:
               exit 0
             fi
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false --generate-notes
+            notes=(--generate-notes)
+            # release:prepare 合成的说明放在最前面，GitHub 生成的 PR 列表作为附录接在后面。
+            if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+              notes=(--notes-file "docs/releases/$RELEASE_TAG.md" --generate-notes)
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false "${notes[@]}"
           fi
           gh release upload "$RELEASE_TAG" release-assets/* server-assets/*.tar.gz \
             server-assets/checksums.txt server-assets/checksums.txt.sigstore.json --clobber

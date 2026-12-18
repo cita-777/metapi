@@ -161,6 +161,34 @@ describe('proxyUsageParser', () => {
     });
   });
 
+  it('preserves earlier input and cache counters when merging partial Anthropic usage snapshots', () => {
+    const startUsage = {
+      promptTokens: 3,
+      completionTokens: 0,
+      totalTokens: 3,
+      cacheReadTokens: 100,
+      cacheCreationTokens: 20,
+      promptTokensIncludeCache: false,
+    };
+    const deltaUsage = {
+      promptTokens: 0,
+      completionTokens: 10,
+      totalTokens: 10,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      promptTokensIncludeCache: null,
+    };
+
+    expect(mergeProxyUsage(startUsage, deltaUsage)).toEqual({
+      promptTokens: 3,
+      completionTokens: 10,
+      totalTokens: 13,
+      cacheReadTokens: 100,
+      cacheCreationTokens: 20,
+      promptTokensIncludeCache: false,
+    });
+  });
+
   it('does not treat null placeholders as explicit upstream usage', () => {
     expect(hasProxyUsagePayload({
       usage: {

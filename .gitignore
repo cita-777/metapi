@@ -1,5 +1,6 @@
 node_modules/
 dist/
+storybook-static/
 release/
 release-server/
 !/scripts/release/
@@ -36,3 +37,8 @@ docs/plans/
 docs/zh/**
 !docs/zh/index.md
 docs/.vitepress/generated-zh-pages.json
+
+# Trellis local tasks and runtime
+/.trellis/tasks/
+/.trellis/.runtime/
+/.trellis/.developer

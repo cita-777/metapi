@@ -1,0 +1,120 @@
+name: Static Preview
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: static-preview-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.check.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/preview
+      - id: check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { resolvePreview } = await import(process.cwd() + '/scripts/preview/static-preview-gate.mjs');
+            const target = await resolvePreview(context, github);
+            if (target) core.setOutput('pr', target.number);
+            else core.info('Skipping: no unique current PR and preview artifact.');
+
+  preview:
+    needs: gate
+    if: needs.gate.outputs.pr != ''
+    environment: preview
+    concurrency:
+      group: static-preview-pr-${{ needs.gate.outputs.pr }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ needs.gate.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            deploy/preview
+            scripts/preview
+            tools/preview
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Validate Worker configs and install locked Wrangler
+        run: |
+          node scripts/preview/check-preview-worker-config.mjs
+          npm ci --prefix tools/preview --ignore-scripts --no-audit --no-fund
+
+      - name: Recheck current PR and download the original ZIP
+        id: download
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { downloadPreview } = await import(process.cwd() + '/scripts/preview/static-preview-gate.mjs');
+            const ok = await downloadPreview(context, github, Number(process.env.PR_NUMBER), process.env.RUNNER_TEMP);
+            if (ok) core.setOutput('ready', 'true');
+            else core.info('Skipping stale or mismatched preview.');
+
+      - name: Validate and extract static files
+        id: extract
+        if: steps.download.outputs.ready == 'true'
+        run: python3 -I -B scripts/preview/extract-preview.py "$RUNNER_TEMP/static-preview.zip"
+
+      - name: Upload preview versions
+        if: steps.extract.outputs.valid == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,15}$ ]]
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          mkdir "$RUNNER_TEMP/aliases"
+          for site in docs storybook demo; do
+            WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/aliases/$site.ndjson" \
+              tools/preview/node_modules/.bin/wrangler versions upload \
+              --config "deploy/preview/$site.wrangler.jsonc" --preview-alias "pr-$PR_NUMBER"
+          done
+
+      - name: Update preview comment
+        if: steps.extract.outputs.valid == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { commentPreview, readAliases } = await import(process.cwd() + '/scripts/preview/static-preview-gate.mjs');
+            const urls = readAliases(process.env.RUNNER_TEMP + '/aliases');
+            if (!await commentPreview(context, github, Number(process.env.PR_NUMBER), urls)) {
+              core.warning('Skipping comment: invalid alias URLs or stale PR.');
+            }

@@ -7,6 +7,9 @@
       "@/*": ["./src/web/v2g/src/*"]
     }
   },
-  "include": ["src/web/**/*.ts", "src/web/**/*.tsx"],
+  "include": [
+    "src/web/**/*.ts", "src/web/**/*.tsx",
+    "src/web/v2g/.storybook/**/*.ts", "src/web/v2g/.storybook/**/*.tsx"
+  ],
   "exclude": ["src/web/**/*.test.ts", "src/web/**/*.test.tsx"]
 }

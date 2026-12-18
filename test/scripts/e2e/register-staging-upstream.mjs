@@ -14,11 +14,13 @@ export function assertLoopbackBase(base) {
   assertLoopbackUrl(base, 'staging helper only accepts a loopback --base');
 }
 
-export function siteBody(upstream, name) {
+// 平台决定上游协议：openai 走 Responses，claude 走 Messages，new-api 等网关按下游协议选端点。
+export function siteBody(upstream, name, platform = 'openai') {
+  if (typeof platform !== 'string' || !platform.trim()) throw new Error('--platform must not be empty');
   return {
     name,
     url: assertLoopbackUpstream(upstream),
-    platform: 'openai',
+    platform: platform.trim(),
     status: 'active',
   };
 }
@@ -61,13 +63,15 @@ export async function registerStagingUpstream({
   base,
   upstream,
   name = 'metapi-staging-mock',
+  platform = 'openai',
   token = process.env.AUTH_TOKEN,
   fetchImpl = fetch,
 }) {
   assertLoopbackBase(base);
   assertLoopbackUpstream(upstream);
+  const body = siteBody(upstream, name, platform);
   if (!token) throw new Error('AUTH_TOKEN is required');
-  const site = await send(fetchImpl, base, token, 'POST', '/api/sites', siteBody(upstream, name));
+  const site = await send(fetchImpl, base, token, 'POST', '/api/sites', body);
   const siteId = Number(site?.id);
   if (!Number.isInteger(siteId) || siteId <= 0) {
     throw new Error('POST /api/sites did not return an id');
@@ -78,17 +82,34 @@ export async function registerStagingUpstream({
     throw new Error('POST /api/accounts did not return an id');
   }
   await send(fetchImpl, base, token, 'POST', '/api/routes/rebuild', { refreshModels: true, wait: true });
-  return { siteId, accountId, name, upstream: assertLoopbackUpstream(upstream) };
+  return { siteId, accountId, name, platform: body.platform, upstream: body.url };
 }
 
-function parseArgs(argv) {
-  const options = { name: 'metapi-staging-mock', dryRun: false, base: '', upstream: '' };
+function requireOptionValue(argv, index, flag) {
+  const value = argv[index + 1];
+  if (!value || !value.trim() || value.startsWith('--')) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
+}
+
+export function parseArgs(argv) {
+  const options = { name: 'metapi-staging-mock', platform: 'openai', dryRun: false, base: '', upstream: '' };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === '--base') options.base = argv[++index];
-    else if (arg === '--upstream') options.upstream = argv[++index];
-    else if (arg === '--name') options.name = argv[++index];
-    else if (arg === '--dry-run') options.dryRun = true;
+    if (arg === '--base') {
+      options.base = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--upstream') {
+      options.upstream = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--name') {
+      options.name = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--platform') {
+      options.platform = requireOptionValue(argv, index, arg);
+      index += 1;
+    } else if (arg === '--dry-run') options.dryRun = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!options.upstream) throw new Error('--upstream is required');
@@ -103,7 +124,7 @@ if (isMain) {
   Promise.resolve().then(async () => {
     const options = parseArgs(process.argv.slice(2));
     if (options.base) assertLoopbackBase(options.base);
-    const site = siteBody(options.upstream, options.name);
+    const site = siteBody(options.upstream, options.name, options.platform);
     if (options.dryRun) {
       console.log(`POST /api/sites ${JSON.stringify(site)}`);
       console.log('POST /api/accounts after the site id is returned');
@@ -111,7 +132,7 @@ if (isMain) {
       return;
     }
     const created = await registerStagingUpstream(options);
-    console.log(`site=${created.siteId} account=${created.accountId} upstream=${created.upstream}`);
+    console.log(`site=${created.siteId} account=${created.accountId} platform=${created.platform} upstream=${created.upstream}`);
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

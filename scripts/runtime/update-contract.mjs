@@ -1,4 +1,6 @@
 /** Shared by the release builder, server, browser and immutable Docker runner. */
+export const RELEASE_NODE_MAJOR = 26;
+
 export function isUpdateTaskId(value) {
   return typeof value === 'string' && value !== '.' && value !== '..' && /^[a-zA-Z0-9._-]{1,96}$/.test(value);
 }

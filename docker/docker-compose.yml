@@ -28,7 +28,8 @@ services:
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4000) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      # Docker runs healthchecks without the entrypoint; route through it so the probe drops root like the service.
+      test: ["CMD", "/usr/local/bin/docker-entrypoint.sh", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4000) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

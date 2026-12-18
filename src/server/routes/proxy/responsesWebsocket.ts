@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
+import { STATUS_CODES } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import { asTrimmedString } from '../../shared/values.js';
-import { headerValueToString } from '../../shared/headers.js';
-import { authorizeDownstreamToken } from '../../services/downstreamApiKeyService.js';
+import { extractBearerToken, headerValueToString } from '../../shared/headers.js';
+import { authorizeProxyRequest } from '../../middleware/auth.js';
 import { createCodexWebsocketRuntime } from '../../proxy-core/runtime/codexWebsocketRuntime.js';
 import { handleResponsesWebsocketConnection } from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
 
@@ -12,8 +13,8 @@ const installedApps = new WeakSet<FastifyInstance>();
 const WS_TURN_STATE_HEADER = 'x-codex-turn-state';
 
 function extractWebsocketAuthToken(request: IncomingMessage, url: URL): string {
-  const auth = headerValueToString(request.headers.authorization);
-  if (auth) return auth.replace(/^Bearer\s+/i, '').trim();
+  const auth = extractBearerToken(request.headers.authorization);
+  if (auth !== undefined) return auth;
   const apiKey = headerValueToString(request.headers['x-api-key']);
   if (apiKey) return apiKey;
   const googApiKey = headerValueToString(request.headers['x-goog-api-key']);
@@ -21,18 +22,13 @@ function extractWebsocketAuthToken(request: IncomingMessage, url: URL): string {
   return asTrimmedString(url.searchParams.get('key'));
 }
 
-function writeUpgradeHttpError(socket: Duplex, status: number, message: string): void {
-  const statusText = status === 401
-    ? 'Unauthorized'
-    : status === 403
-      ? 'Forbidden'
-      : status === 400
-        ? 'Bad Request'
-        : 'Error';
+function writeUpgradeHttpError(socket: Duplex, status: number, message: string, retryAfterSec?: number): void {
+  const statusText = STATUS_CODES[status] ?? 'Error';
   const body = JSON.stringify({ error: message });
   socket.end(
     `HTTP/1.1 ${status} ${statusText}\r\n`
     + 'Content-Type: application/json\r\n'
+    + (retryAfterSec === undefined ? '' : `Retry-After: ${retryAfterSec}\r\n`)
     + `Content-Length: ${Buffer.byteLength(body)}\r\n`
     + 'Connection: close\r\n'
     + '\r\n'
@@ -57,13 +53,10 @@ export function ensureResponsesWebsocketTransport(app: FastifyInstance) {
       const url = new URL(request.url || '/', 'http://localhost');
       if (url.pathname !== '/v1/responses') return;
       const token = extractWebsocketAuthToken(request, url);
-      if (!token) {
-        writeUpgradeHttpError(socket, 401, 'Missing Authorization, x-api-key, x-goog-api-key, or key query parameter');
-        return;
-      }
-      const authResult = await authorizeDownstreamToken(token);
+      const authResult = await authorizeProxyRequest(request, token);
       if (!authResult.ok) {
-        writeUpgradeHttpError(socket, authResult.statusCode, authResult.error);
+        writeUpgradeHttpError(socket, authResult.statusCode, authResult.error,
+          'retryAfterSec' in authResult ? authResult.retryAfterSec : undefined);
         return;
       }
       websocketServer.handleUpgrade(request, socket, head, (client) => {

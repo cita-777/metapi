@@ -1,9 +1,9 @@
 // Box-staging e2e runner. Filter with --tag so one PR can run its subset.
 // The original Windows 50-case list is not in this repository; pass --cases when that file is available.
 // Tokens are read from AUTH_TOKEN and PROXY_TOKEN and are never printed.
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLoopbackUrl } from '../loopback-url.mjs';
 
@@ -114,7 +114,8 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
   if (cases.length === 0) throw new Error('no e2e cases selected');
   const results = [];
   for (const testCase of cases) {
-    const result = { id: testCase.id, ok: true, detail: '' };
+    const start = performance.now();
+    const result = { id: testCase.id, tags: testCase.tags ?? [], ok: true, detail: '' };
     try {
       const steps = stepsOf(testCase);
       const billingClientId = steps.some((step) => step.expect?.billingLog)
@@ -157,11 +158,27 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
       }
     } catch (error) {
       result.ok = false;
-      result.detail = error instanceof Error ? error.message : String(error);
+      // 网络异常可能携带完整请求头或环境，不能原样写入日志或报告。
+      result.detail = ['AUTH_TOKEN is required', 'PROXY_TOKEN is required', 'e2e case must use a loopback URL'].includes(error?.message)
+        ? error.message : 'request failed';
     }
+    result.durationMs = Math.round(performance.now() - start);
     results.push(result);
   }
   return results;
+}
+
+export function buildReport(results, startedAt, finishedAt) {
+  const passed = results.filter((result) => result.ok).length;
+  return {
+    runnerSha256: createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex'),
+    startedAt,
+    finishedAt,
+    summary: { total: results.length, passed, failed: results.length - passed },
+    cases: results.map(({ id, tags, ok, durationMs, detail }) => ({
+      id, tags, status: ok ? 'passed' : 'failed', durationMs, failureReason: ok ? null : detail,
+    })),
+  };
 }
 
 function parseArgs(argv) {
@@ -169,11 +186,17 @@ function parseArgs(argv) {
     cases: DEFAULT_CASES,
     tags: [],
     base: '',
+    report: '',
     list: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--cases') options.cases = resolve(argv[++index]);
+    else if (arg === '--report') {
+      const path = argv[++index];
+      if (!path || path.startsWith('--')) throw new Error('--report requires a path');
+      options.report = resolve(path);
+    }
     else if (arg === '--base') options.base = argv[++index];
     else if (arg === '--list') options.list = true;
     else if (arg === '--tag') {
@@ -204,7 +227,13 @@ if (isMain) {
       console.log(`${selected.length} case(s)`);
       return;
     }
+    const startedAt = new Date().toISOString();
     const results = await executeCases(selected, { base: options.base });
+    if (options.report) {
+      const report = buildReport(results, startedAt, new Date().toISOString());
+      mkdirSync(dirname(options.report), { recursive: true });
+      writeFileSync(options.report, JSON.stringify(report, null, 2) + '\n');
+    }
     for (const result of results) {
       console.log(`${result.ok ? 'PASS' : 'FAIL'} ${result.id}${result.detail ? ` ${result.detail}` : ''}`);
     }

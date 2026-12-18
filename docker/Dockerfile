@@ -1,4 +1,4 @@
-FROM node:25-bookworm-slim AS builder
+FROM node:26-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -32,11 +32,11 @@ RUN npm run build:web && npm run build:server
 # Bundle the server entrypoints while keeping runtime packages (including
 # better-sqlite3) external so their native ABI remains target-specific.
 RUN node_modules/.bin/esbuild dist/server/index.js \
-  --bundle --platform=node --format=esm --target=node25 --packages=external \
+  --bundle --platform=node --format=esm --target=node26 --packages=external \
   --outfile=dist/server/index.js.tmp \
   && mv dist/server/index.js.tmp dist/server/index.js \
   && node_modules/.bin/esbuild dist/server/db/migrate.js \
-  --bundle --platform=node --format=esm --target=node25 --packages=external \
+  --bundle --platform=node --format=esm --target=node26 --packages=external \
   --outfile=dist/server/db/migrate.js.tmp \
   && mv dist/server/db/migrate.js.tmp dist/server/db/migrate.js
 
@@ -55,7 +55,7 @@ RUN mkdir -p /tmp/metapi-bootstrap \
   && case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
   && TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
 
-FROM node:25-bookworm-slim
+FROM node:26-bookworm-slim
 
 WORKDIR /app
 
@@ -71,14 +71,18 @@ ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
 COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
 COPY scripts/runtime/*.mjs ./
+COPY docker/volume-access.mjs ./
 
-RUN mkdir -p /app/data /app/runtime \
-  && chown -R 1000:1000 /app/data /app/runtime
+RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
+  && command -v setpriv \
+  && mv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/node-entrypoint.sh
+
+# Keep the entrypoint name inherited by containers created from 1.3.x.
+COPY --chmod=755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data", "/app/runtime"]
 
-USER 1000:1000
-
 EXPOSE 4000
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "/app/docker-runner.mjs"]

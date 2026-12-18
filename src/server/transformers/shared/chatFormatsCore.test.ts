@@ -373,17 +373,17 @@ describe('chatFormatsCore inline think parsing', () => {
     });
   });
 
-  it('maps response.failed to a stop finish reason instead of inventing a chat error finish reason', () => {
+  it('maps response.failed to an error finish reason', () => {
     const context = createStreamTransformContext('gpt-test');
 
     expect(normalizeUpstreamStreamEvent({
       type: 'response.failed',
       response: {
-        id: 'resp_failed_stop',
+        id: 'resp_failed',
         status: 'failed',
       },
     }, context, 'gpt-test')).toEqual({
-      finishReason: 'stop',
+      finishReason: 'error',
       done: true,
     });
   });

@@ -74,6 +74,11 @@ describe('downstreamApiKeyService', () => {
     expect(r2.ok).toBe(false);
     expect(r3.ok).toBe(false);
     expect(r4.ok).toBe(false);
+    // 已识别但被策略拦下的密钥是 403；无法识别的密钥是认证失败，返回 401。
+    for (const result of [r1, r2, r3, r4]) expect(result).toMatchObject({ statusCode: 403 });
+    expect(await service.authorizeDownstreamToken('sk-unregistered')).toMatchObject({
+      ok: false, statusCode: 401, reason: 'invalid',
+    });
   });
 
   it('parses policy fields and supports model matching patterns', async () => {

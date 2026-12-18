@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -8,8 +9,8 @@ import { text as readStreamText } from 'node:stream/consumers';
 import { headerValueToString } from '../../shared/headers.js';
 import { type createCodexWebsocketRuntime, CodexWebsocketRuntimeError } from '../runtime/codexWebsocketRuntime.js';
 import { buildCodexSessionResponseStoreKey } from '../runtime/codexSessionResponseStore.js';
+import { authorizeProxyRequest } from '../../middleware/auth.js';
 import {
-  authorizeDownstreamToken,
   consumeManagedKeyRequest,
   recordManagedKeyCostUsage,
   isModelAllowedByPolicyOrAllowedRoutes,
@@ -485,7 +486,7 @@ async function forwardCodexWebsocketTurn(input: {
       try {
         return await input.runtime.sendRequest({
           sessionId: input.runtimeSessionKey,
-          requestUrl: `${target.baseUrl.replace(/\/+$/, '')}${prepared.path}`,
+          requestUrl: `${stripTrailingSlashes(target.baseUrl)}${prepared.path}`,
           headers: prepared.headers,
           body: prepared.body,
           credentialRevision: source && [source.accountIdentityRevision, source.tokenId, source.tokenRevision].join('/'),
@@ -575,9 +576,12 @@ export async function handleResponsesWebsocketConnection(
 
   async function handleTurn(raw: RawData) {
     try {
-      const currentAuth = await authorizeDownstreamToken(authContext.token);
+      const currentAuth = await authorizeProxyRequest(request, authContext.token);
       if (!currentAuth.ok) {
-        await writeResponsesWebsocketError(socket, currentAuth.statusCode, currentAuth.error);
+        const payload = 'retryAfterSec' in currentAuth
+          ? { error: { type: 'rate_limit_error', message: currentAuth.error, retry_after: currentAuth.retryAfterSec } }
+          : undefined;
+        await writeResponsesWebsocketError(socket, currentAuth.statusCode, currentAuth.error, payload);
         return;
       }
       const parsed = parseJsonObject(raw);

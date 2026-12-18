@@ -36,6 +36,7 @@ import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { PiMascot } from '@/components/shared/PiMascot';
 import { ChannelPriorityBoard } from './ChannelPriorityBoard';
 import {
+  ROUTE_LIST_GRID_COLS,
   STATUS_META,
   STRATEGIES,
   channelDisplayShare,
@@ -94,7 +95,8 @@ export const RouteRow = memo(function RouteRow({
     >
       <div
         className={cn(
-          'cb-row grid min-h-[3.75rem] grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 lg:grid-cols-[2.25rem_minmax(0,1.8fr)_7.5rem_6rem_6.5rem_4.25rem_4.5rem]',
+          'cb-row grid min-h-[3.75rem] items-center gap-3 px-4 py-2.5',
+          ROUTE_LIST_GRID_COLS,
           isSelected && 'bg-[var(--cb-primary-soft)]/50',
           isOpen && 'bg-[var(--cb-surface-2)]',
         )}
@@ -163,12 +165,15 @@ export const RouteRow = memo(function RouteRow({
           </p>
         </div>
 
-        <div className="hidden lg:block">
-          <Badge variant="outline">{STRATEGIES[route.strategy].label}</Badge>
+        <div className="hidden min-w-0 lg:block">
+          <Badge variant="outline" className="max-w-full truncate" title={STRATEGIES[route.strategy].label}>
+            {STRATEGIES[route.strategy].label}
+          </Badge>
         </div>
 
-        <div className="hidden lg:block">
+        <div className="hidden min-w-0 lg:block">
           <Badge
+            className="max-w-full truncate"
             variant={
               availability === 'ready'
                 ? 'success'

@@ -1,6 +1,8 @@
 import { formatDateTimeInputValue, pad2 } from "../dateTime.js";
 import { PiStatus } from "../components/PiMascot.js";
 import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
+import { useAsyncResource } from "../components/useAsyncResource.js";
+import { probeSiteSpeeds, type SiteSpeedResult } from "./helpers/siteSpeedProbe.js";
 import { dashboardPiStatus } from "./helpers/piStatus.js";
 import { Suspense, lazy, useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -47,11 +49,7 @@ function ChartFallback({ height = 280 }: { height?: number }) {
   );
 }
 
-type SiteSpeedState =
-  | { status: "loading" }
-  | { status: "timeout" }
-  | { status: "done"; ms: number }
-  | undefined;
+type SiteSpeedState = { status: "loading" } | SiteSpeedResult;
 
 type SiteAvailabilityBucket = {
   startUtc?: string | null;
@@ -219,10 +217,7 @@ export default function Dashboard({
   const foregroundRequestSequence = useRef(0);
   const mounted = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
-  const [siteTrend, setSiteTrend] = useState<any[]>([]);
-  const [siteLoading, setSiteLoading] = useState(true);
-  const [sites, setSites] = useState<any[]>([]);
+  const speedProbe = useRef<AbortController | null>(null);
   const [siteSpeedStates, setSiteSpeedStates] = useState<
     Record<string, SiteSpeedState>
   >({});
@@ -236,10 +231,6 @@ export default function Dashboard({
   const piStatus = dashboardPiStatus(data, snapshotFresh, snapshotReadError);
 
   const getSiteSpeedKey = (site: any, idx: number) => String(site?.id ?? idx);
-
-  const setSiteSpeedState = (siteKey: string, nextState: SiteSpeedState) => {
-    setSiteSpeedStates((current) => ({ ...current, [siteKey]: nextState }));
-  };
 
   const load = useCallback(
     async (silent = false) => {
@@ -278,34 +269,72 @@ export default function Dashboard({
       const result = await api.getDashboardInsights(
         forceRefresh ? { refresh: true } : undefined,
       );
-      setInsightsData(result);
+      if (mounted.current) setInsightsData(result);
     } catch (err) {
       console.error("Failed to load dashboard insights:", err);
     } finally {
-      setInsightsLoading(false);
+      if (mounted.current) setInsightsLoading(false);
     }
   }, []);
 
-  const loadSiteStats = useCallback(
-    async (forceRefresh = false) => {
-      setSiteLoading(true);
-      try {
-        const snapshot = await api.getSiteSnapshot(
-          trendDays,
-          forceRefresh ? { refresh: true } : undefined,
-        );
-        setSiteDistribution(snapshot.distribution);
-        setSiteTrend(snapshot.trend);
-        setSites(snapshot.sites.filter((site: any) => site?.status !== "disabled"));
-        setSiteSpeedStates({});
-      } catch (err) {
-        console.error("Failed to load site stats:", err);
-      } finally {
-        setSiteLoading(false);
-      }
+  const {
+    data: siteStats,
+    loading: siteLoading,
+    reload: loadSiteStats,
+  } = useAsyncResource(
+    async (signal, { forceRefresh }) => {
+      const snapshot = await api.getSiteSnapshot(
+        trendDays,
+        forceRefresh ? { refresh: true } : undefined,
+        { signal },
+      );
+      return {
+        ...snapshot,
+        sites: snapshot.sites.filter((site) => site?.status !== "disabled"),
+      };
     },
-    [trendDays],
+    {
+      autoLoad: false,
+      onError: (err) => console.error("Failed to load site stats:", err),
+    },
   );
+  const sites = siteStats?.sites ?? [];
+
+  useEffect(() => {
+    if (siteStats) setSiteSpeedStates({});
+    return () => speedProbe.current?.abort();
+  }, [siteStats]);
+
+  const runSpeedTest = async (siteIndex?: number) => {
+    speedProbe.current?.abort();
+    const controller = new AbortController();
+    speedProbe.current = controller;
+    const targets = siteIndex === undefined ? sites : [sites[siteIndex]];
+    const keys = targets.map((site, i) => getSiteSpeedKey(site, siteIndex ?? i));
+    setSiteSpeedStates((current) => {
+      const next = { ...current };
+      for (const key of Object.keys(next)) {
+        if (next[key].status === "loading") delete next[key];
+      }
+      for (const key of keys) next[key] = { status: "loading" };
+      return next;
+    });
+
+    await probeSiteSpeeds(targets, {
+      signal: controller.signal,
+      onResult: (index, result) => {
+        setSiteSpeedStates((current) => ({ ...current, [keys[index]]: result }));
+        if (siteIndex !== undefined) {
+          const name = targets[index].name;
+          if (result.status === "done") toast.success(`${name}: ${result.ms}ms`);
+          else toast.error(`${name}: 测速失败`);
+        }
+      },
+    });
+    if (controller.signal.aborted) return;
+    speedProbe.current = null;
+    if (siteIndex === undefined) toast.success("全部测速完成");
+  };
 
   useEffect(() => {
     mounted.current = true;
@@ -324,8 +353,8 @@ export default function Dashboard({
   }, [loadInsights]);
 
   useEffect(() => {
-    loadSiteStats();
-  }, [loadSiteStats]);
+    void loadSiteStats();
+  }, [loadSiteStats, trendDays]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -570,6 +599,7 @@ export default function Dashboard({
       return speedState ? "..." : "测速";
     }
 
+    if (speedState.status === "failed") return "失败";
     if (speedState.status === "timeout") {
       return "超时";
     }
@@ -615,7 +645,7 @@ export default function Dashboard({
             onClick={() => {
               void load(true);
               void loadInsights(true);
-              void loadSiteStats(true);
+              void loadSiteStats({ forceRefresh: true });
             }}
             disabled={refreshing}
             className="topbar-icon-btn"
@@ -1063,14 +1093,14 @@ export default function Dashboard({
         <div className="chart-panel-enter animate-slide-up stagger-6">
           <Suspense fallback={<ChartFallback height={320} />}>
             <SiteDistributionChart
-              data={siteDistribution}
+              data={siteStats?.distribution ?? []}
               loading={siteLoading}
             />
           </Suspense>
         </div>
         <div className="chart-panel-enter animate-slide-up stagger-7">
           <Suspense fallback={<ChartFallback height={320} />}>
-            <SiteTrendChart data={siteTrend} loading={siteLoading} />
+            <SiteTrendChart data={siteStats?.trend ?? []} loading={siteLoading} />
           </Suspense>
         </div>
       </div>
@@ -1369,26 +1399,7 @@ export default function Dashboard({
                   alignItems: "center",
                   gap: 4,
                 }}
-                onClick={async () => {
-                  await Promise.all(
-                    sites.map(async (s: any, idx: number) => {
-                      const siteKey = getSiteSpeedKey(s, idx);
-                      setSiteSpeedState(siteKey, { status: "loading" });
-                      try {
-                        const start = performance.now();
-                        await fetch(`${s.url}/v1/models`, {
-                          method: "GET",
-                          mode: "no-cors",
-                        });
-                        const ms = Math.round(performance.now() - start);
-                        setSiteSpeedState(siteKey, { status: "done", ms });
-                      } catch {
-                        setSiteSpeedState(siteKey, { status: "timeout" });
-                      }
-                    }),
-                  );
-                  toast.success("全部测速完成");
-                }}
+                onClick={() => runSpeedTest()}
               >
                 <svg
                   width="12"
@@ -1450,23 +1461,7 @@ export default function Dashboard({
                         alignItems: "center",
                         gap: 3,
                       }}
-                      onClick={async () => {
-                        const siteKey = getSiteSpeedKey(site, idx);
-                        setSiteSpeedState(siteKey, { status: "loading" });
-                        try {
-                          const start = performance.now();
-                          await fetch(`${site.url}/v1/models`, {
-                            method: "GET",
-                            mode: "no-cors",
-                          });
-                          const ms = Math.round(performance.now() - start);
-                          setSiteSpeedState(siteKey, { status: "done", ms });
-                          toast.success(`${site.name}: ${ms}ms`);
-                        } catch {
-                          setSiteSpeedState(siteKey, { status: "timeout" });
-                          toast.error(`${site.name}: 测速失败`);
-                        }
-                      }}
+                      onClick={() => runSpeedTest(idx)}
                     >
                       <svg
                         width="12"

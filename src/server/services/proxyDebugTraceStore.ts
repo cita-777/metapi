@@ -4,7 +4,7 @@ import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
-type HeadersLike = Headers | Record<string, unknown> | null | undefined;
+export type HeadersLike = Headers | import('undici').Headers | Record<string, unknown> | null | undefined;
 
 export type ProxyDebugCaptureOptions = {
   enabled: boolean;

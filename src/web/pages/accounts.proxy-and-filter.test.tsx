@@ -10,6 +10,7 @@ import AccountProxyField from './accounts/AccountProxyField.js';
 const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
     getAccountsSnapshot: vi.fn(),
+    getOAuthConnections: vi.fn(),
     verifyToken: vi.fn(),
     addAccount: vi.fn(),
     loginAccount: vi.fn(),
@@ -58,6 +59,9 @@ describe('Accounts connection proxy and enabled filter', () => {
       const verifyButton = root.root.find((node) => node.type === 'button' && collectText(node).includes('验证') && !collectText(node).includes('添加'));
       await act(async () => { await verifyButton.props.onClick(); });
       await act(async () => { await button(root, '添加连接').props.onClick(); });
+      expect(apiMock.getAccountsSnapshot).toHaveBeenNthCalledWith(1, expect.objectContaining({ includeOauth: false }));
+      expect(apiMock.getAccountsSnapshot).toHaveBeenLastCalledWith({ refresh: true, includeOauth: false });
+      expect(collectText(root.root)).toContain('OAuth 管理');
       expect(apiMock.verifyToken).toHaveBeenCalledWith(expect.objectContaining({ siteId: 10, proxyUrl: 'http://localhost:7890', credentialMode: mode }));
       expect(apiMock.addAccount).toHaveBeenCalledWith(expect.objectContaining({ siteId: 10, proxyUrl: 'http://localhost:7890', credentialMode: mode }));
     } finally { act(() => root.unmount()); }
@@ -118,6 +122,25 @@ describe('Accounts connection proxy and enabled filter', () => {
       root = await renderPage('/accounts');
       expect(root.root.findByType(EnabledOnlyToggle).props.checked).toBe(true);
       expect(collectText(root.root)).not.toContain('disabled-user');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('redirects focusAccountId to /oauth when account is an OAuth connection', async () => {
+    apiMock.getAccountsSnapshot.mockResolvedValue({
+      accounts: [{ id: 1, username: 'normal-user', accessToken: 'fixture', status: 'active', site: { id: 1, name: 'Site', url: 'https://example.com', status: 'active' } }],
+      sites: [{ id: 1, name: 'Site', url: 'https://example.com', status: 'active' }],
+    });
+    apiMock.getOAuthConnections.mockResolvedValue({
+      items: [{ accountId: 42, provider: 'codex', status: 'active' }],
+      total: 1,
+      limit: 1,
+      offset: 0,
+    });
+    let root = await renderPage('/accounts?focusAccountId=42&openRebind=1');
+    try {
+      await vi.waitFor(() => {
+        expect(apiMock.getOAuthConnections).toHaveBeenCalledWith({ accountId: 42, limit: 1 });
+      });
     } finally { act(() => root.unmount()); }
   });
 });

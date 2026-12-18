@@ -708,10 +708,10 @@ export function RouteInspector({
                                     )}
                                   />
                                   <div className="min-w-0">
-                                    <p className="truncate text-sm font-medium">
+                                    <p title={conn?.name} className="truncate text-sm font-medium">
                                       {conn ? <span translate="no">{conn.name}</span> : '连接已移除'}
                                     </p>
-                                    <p className="truncate text-xs text-muted-foreground">
+                                    <p title={conn?.site ?? String(ch.connId)} className="truncate text-xs text-muted-foreground">
                                       <span translate="no">{conn?.site ?? ch.connId}</span>
                                       {conn && (
                                         <>
@@ -816,7 +816,9 @@ export function RouteInspector({
                                           weight: nextWeight,
                                         });
                                       }}
-                                      className="h-8 w-16 px-2 text-center font-mono text-xs tabular-nums md:text-xs"
+                                      // 按位数加宽且不被滑块挤压，长权重也能完整显示；三位以内保持原宽度。
+                                      style={{ width: `max(4rem, calc(${String(ch.weight).length}ch + 2.5rem))` }}
+                                      className="h-8 shrink-0 px-2 text-center font-mono text-xs tabular-nums md:text-xs"
                                     />
                                   </div>
                                 </div>

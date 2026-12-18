@@ -35,7 +35,7 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 --><a href="LICENSE">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-brightgreen?style=flat">
 </a><!--
---><img alt="Node.js" src="https://img.shields.io/badge/Node.js-25.0.0%2B-339933?logo=node.js&style=flat"><!--
+--><img alt="Node.js" src="https://img.shields.io/badge/Node.js-26.0.0%2B-339933?logo=node.js&style=flat"><!--
 --><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-6.0.3-3178C6?logo=typescript&style=flat">
 </p>
 
@@ -441,11 +441,11 @@ For installation and upgrades, see the [Deployment Guide](https://metapi.cita777
 | Layer | Technology |
 | --- | --- |
 | **Backend** | [Fastify](https://fastify.dev) — High-performance Node.js framework |
-| **Frontend** | [React 18](https://react.dev) + [Vite](https://vitejs.dev) |
+| **Frontend** | [React 19](https://react.dev) + [Vite](https://vitejs.dev) |
 | **Language** | [TypeScript](https://www.typescriptlang.org) — End-to-end type safety |
 | **Styling** | [Tailwind CSS v4](https://tailwindcss.com) — Utility-first CSS framework |
 | **Database** | SQLite / MySQL / PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) |
-| **Charts** | [VChart](https://visactor.io/vchart) (@visactor/react-vchart) |
+| **Charts** | 1.x · [VChart](https://visactor.io/vchart) / 2.x · [Liquid Charts](https://liquid.ojieame.design) |
 | **Scheduling** | [node-cron](https://github.com/node-cron/node-cron) |
 | **Containerization** | Docker (Debian slim) + Docker Compose |
 | **Testing** | [Vitest](https://vitest.dev) |

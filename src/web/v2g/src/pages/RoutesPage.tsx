@@ -55,6 +55,7 @@ const RouteInspector = lazy(() =>
   })),
 );
 import {
+  ROUTE_LIST_GRID_COLS,
   STRATEGIES,
   brandKeyOf,
   buildBrandFacets,
@@ -709,7 +710,7 @@ function RoutesContent() {
       ) : (
         <Card material="thick" elevation="flat" className="gap-0 overflow-hidden py-0">
           {/* 表头 */}
-          <div className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--cb-line)] bg-[var(--cb-surface-2)] px-4 py-2.5 text-xs font-semibold text-[var(--cb-muted)] lg:grid-cols-[2.25rem_minmax(0,1.8fr)_7.5rem_6rem_6.5rem_4.25rem_4.5rem]">
+          <div className={`grid items-center gap-3 border-b border-[var(--cb-line)] bg-[var(--cb-surface-2)] px-4 py-2.5 text-xs font-semibold text-[var(--cb-muted)] ${ROUTE_LIST_GRID_COLS}`}>
             <div className="flex items-center justify-center">
               <Checkbox
                 aria-label="全选当前页路由"

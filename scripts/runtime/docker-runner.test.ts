@@ -6,6 +6,7 @@ import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promi
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as tar from 'tar';
 
 import {
   bootstrapRuntime,
@@ -22,10 +23,16 @@ import {
   waitForHealth,
 } from './docker-runner.mjs';
 
-const runtimeFaults = vi.hoisted(() => ({ failHealthyWrite: false }));
+const runtimeFaults = vi.hoisted(() => ({ failHealthyWrite: false, busy: '', failBootstrapInstallTo: '' }));
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
-  return { ...actual, renameSync: (from: string, to: string) => {
+  return { ...actual, rmSync: (path: string, options: Parameters<typeof actual.rmSync>[1]) => {
+    if (path === runtimeFaults.busy) throw new Error('busy');
+    return actual.rmSync(path, options);
+  }, renameSync: (from: string, to: string) => {
+    if (runtimeFaults.failBootstrapInstallTo && to === runtimeFaults.failBootstrapInstallTo && basename(from) === 'next') {
+      throw new Error('bootstrap install rename failed');
+    }
     if (runtimeFaults.failHealthyWrite && basename(to) === 'state.json' && JSON.parse(actual.readFileSync(from, 'utf8')).updateState === 'healthy') {
       throw new Error('terminal state write failed');
     }
@@ -56,6 +63,22 @@ function releaseManifest(version: string, entrypoint = 'server.js') {
   };
 }
 
+async function makeRelease(path: string, version: string, nodeMajor = runtimeNodeMajor()) {
+  await mkdir(path, { recursive: true });
+  await writeFile(join(path, 'release.json'), JSON.stringify({ ...releaseManifest(version), nodeMajor }));
+  await writeFile(join(path, 'migrate.js'), '');
+  await writeFile(join(path, 'server.js'), `// Node ${nodeMajor}`);
+  return path;
+}
+
+async function stagePending(runtime: string, targetVersion: string, previousVersion: string | null) {
+  await writeFile(join(runtime, 'pending.json'), JSON.stringify({
+    schemaVersion: 1, taskId: 'upgrade', targetVersion, previousVersion,
+    phase: 'switching', rollbackBudget: 1, reason: 'install',
+    createdAt: '2026-01-01', updatedAt: '2026-01-01',
+  }));
+}
+
 async function tempRoot(): Promise<string> {
   const root = join(tmpdir(), `metapi-runner-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   roots.push(root);
@@ -64,12 +87,72 @@ async function tempRoot(): Promise<string> {
 }
 
 afterEach(async () => {
+  runtimeFaults.busy = '';
   runtimeFaults.failHealthyWrite = false;
+  runtimeFaults.failBootstrapInstallTo = '';
   vi.unstubAllEnvs();
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
 });
 
 describe('docker runner', () => {
+  it.each(['1.4.0', '1.4.1', '1.4.2'])('boots the image over a foreign Node current at %s', async (version) => {
+    const root = await tempRoot();
+    const bootstrap = await makeRelease(join(root, 'bootstrap'), '1.4.1');
+    const old = await makeRelease(join(root, 'releases', version), version, runtimeNodeMajor() - 1);
+    await writeFile(join(old, 'old.node'), 'foreign ABI');
+    await symlink(`releases/${version}`, join(root, 'current'));
+    await stagePending(root, version, null);
+
+    const selected = bootstrapRuntime(root, bootstrap);
+    expect(await readlink(join(root, 'current'))).toBe('releases/1.4.1');
+    expect(await readFile(join(selected, 'server.js'), 'utf8')).toBe(`// Node ${runtimeNodeMajor()}`);
+    await expect(readFile(join(selected, 'old.node'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(readPending(root)).toBeNull();
+    expect(resolveSymlinkPointer(root, 'previous')).toBeNull();
+    expect(bootstrapRuntime(root, bootstrap)).toBe(selected);
+  });
+
+  it('skips an incompatible previous even if it occupies the image version', async () => {
+    const root = await tempRoot();
+    const bootstrap = await makeRelease(join(root, 'bootstrap'), '1.4.2');
+    const current = await makeRelease(join(root, 'releases/1.4.1'), '1.4.1');
+    const old = await makeRelease(join(root, 'releases/1.4.2'), '1.4.2', runtimeNodeMajor() - 1);
+    await symlink('releases/1.4.1', join(root, 'current'));
+    await symlink('releases/1.4.2', join(root, 'previous'));
+    expect(resolveSymlinkPointer(root, 'previous')).toBeNull();
+    expect(() => switchPointers(root, old, current)).toThrow(/matching Docker image/);
+    expect(bootstrapRuntime(root, bootstrap)).toBe(old);
+    expect(resolveSymlinkPointer(root, 'previous')).toBe(current);
+  });
+
+  it.each(['staging/upgrade/bundle', 'releases/1.4.2'])('does not resume a foreign Node target in %s', async (path) => {
+    const root = await tempRoot();
+    const current = await makeRelease(join(root, 'releases/1.4.1'), '1.4.1');
+    await makeRelease(join(root, path), '1.4.2', runtimeNodeMajor() - 1);
+    await symlink('releases/1.4.1', join(root, 'current'));
+    await stagePending(root, '1.4.2', '1.4.1');
+    const result = reconcilePending(root, current, readPending(root));
+    expect(result).toMatchObject({ current, invalid: true, pending: null });
+    expect(await readlink(join(root, 'current'))).toBe('releases/1.4.1');
+  });
+
+  it('rejects a foreign Node archive before publishing a release or changing pointers', async () => {
+    const { installUpdateCenterRelease } = await import('../../src/server/services/updateCenterLocalUpdateService.js');
+    const root = await tempRoot();
+    const source = await makeRelease(join(root, 'source'), '1.4.2', runtimeNodeMajor() - 1);
+    const archivePath = join(root, 'bundle.tar.gz');
+    await tar.c({ cwd: source, file: archivePath, gzip: true }, ['.']);
+    await makeRelease(join(root, 'releases/1.4.1'), '1.4.1');
+    await symlink('releases/1.4.1', join(root, 'current'));
+    await expect(installUpdateCenterRelease({
+      runtimeDir: root, platform: 'linux', architecture: runtimeArchitecture(),
+      archivePath, targetVersion: '1.4.2', enforcePersistent: false,
+    })).rejects.toMatchObject({ code: 'NODE_VERSION_MISMATCH', message: expect.stringContaining('pull the matching Docker image') });
+    expect(await readlink(join(root, 'current'))).toBe('releases/1.4.1');
+    expect(readPending(root)).toBeNull();
+    await expect(readFile(join(root, 'releases/1.4.2/release.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('keeps the selected release channel across container bootstrap changes', async () => {
     const root = await tempRoot();
     const runtime = join(root, 'runtime');
@@ -767,6 +850,41 @@ describe('docker runner', () => {
     await expect(readlink(join(root, 'current'))).resolves.toBe('releases/missing');
   });
 
+  it('leaves a foreign runtime intact and exits once with recovery instructions above the image database floor', async () => {
+    const root = await tempRoot();
+    const bootstrap = await makeRelease(join(root, 'bootstrap'), '1.4.0');
+    const old = await makeRelease(join(root, 'releases/1.4.0'), '1.4.0', runtimeNodeMajor() - 1);
+    await symlink('releases/1.4.0', join(root, 'current'));
+    await stagePending(root, '1.4.0', null);
+    await writeFile(join(root, 'database-state.json'), JSON.stringify({
+      databaseCompatibility: { schemaFingerprint: 'a'.repeat(64), migrations: [{ id: 'future', hash: 'b'.repeat(64) }] },
+    }));
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./docker-runner.mjs', import.meta.url))], {
+      env: { ...process.env, DATA_DIR: root, DB_TYPE: 'sqlite', DB_URL: '', METAPI_BOOTSTRAP_DIR: bootstrap, UPDATE_CENTER_RUNTIME_DIR: root },
+    });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    expect((await once(child, 'close'))[0]).toBe(1);
+    expect(stderr.trim().split('\n')).toEqual([expect.stringMatching(/DATABASE_INCOMPATIBLE.*pull a newer compatible Metapi image/)]);
+    expect(await readlink(join(root, 'current'))).toBe('releases/1.4.0');
+    expect(await readFile(join(old, 'server.js'), 'utf8')).toBe(`// Node ${runtimeNodeMajor() - 1}`);
+    expect(readPending(root)?.taskId).toBe('upgrade');
+  });
+
+  it('protects pending and foreign releases and continues pruning after a failed removal', async () => {
+    const root = await tempRoot();
+    for (const patch of [0, 1, 2, 3, 4, 5, 6]) {
+      const version = `1.4.${patch}`;
+      await makeRelease(join(root, 'releases', version), version, patch === 4 ? runtimeNodeMajor() - 1 : runtimeNodeMajor());
+    }
+    await stagePending(root, '1.4.2', '1.4.0');
+    runtimeFaults.busy = join(root, 'releases/1.4.3');
+    expect(pruneRuntimeReleases(root)).toEqual(['1.4.1']);
+    for (const patch of [0, 2, 3, 4]) {
+      await expect(readFile(join(root, `releases/1.4.${patch}/release.json`))).resolves.toBeTruthy();
+    }
+  });
+
   it('prunes unprotected old releases while retaining current and previous', async () => {
     const root = await tempRoot();
     for (const version of ['1.0.0', '1.1.0', '1.2.0', '1.3.0']) {
@@ -842,6 +960,8 @@ describe('docker runner', () => {
     const root = await tempRoot(); const runtime = join(root, 'runtime'); const bootstrap = join(root, 'bootstrap');
     await mkdir(bootstrap);
     await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'server.js'), '');
+    await writeFile(join(bootstrap, 'migrate.js'), '');
     await writeFile(join(bootstrap, 'server.js'), 'process.exit(99)');
     await writeFile(join(bootstrap, 'migrate.js'), `require('node:fs').writeFileSync(${JSON.stringify(join(root, 'pid'))}, String(process.pid)); setInterval(() => {}, 100);`);
     const runner = spawn(process.execPath, ['--input-type=module', '-e',
@@ -898,6 +1018,24 @@ describe('docker runner', () => {
     } finally {
       try { process.kill(Number(await readFile(marker, 'utf8')), 'SIGKILL'); } catch {}
     }
+  });
+
+  it('restores current/previous pointers and preserves pending when same-version replacement fails', async () => {
+    const root = await tempRoot();
+    const runtime = join(root, 'runtime');
+    await mkdir(runtime, { recursive: true });
+    const bootstrap = await makeRelease(join(root, 'bootstrap'), '1.4.0');
+    await makeRelease(join(runtime, 'releases', '1.4.0'), '1.4.0', runtimeNodeMajor() - 1);
+    await symlink('releases/1.4.0', join(runtime, 'current'));
+    await symlink('releases/1.4.0', join(runtime, 'previous'));
+    await stagePending(runtime, '1.4.0', null);
+
+    runtimeFaults.failBootstrapInstallTo = join(runtime, 'releases', '1.4.0');
+    expect(() => bootstrapRuntime(runtime, bootstrap)).toThrow('bootstrap install rename failed');
+    await expect(readFile(join(runtime, 'releases', '1.4.0', 'release.json'), 'utf8')).resolves.toContain('1.4.0');
+    await expect(readFile(join(runtime, 'current', 'release.json'), 'utf8')).resolves.toContain('1.4.0');
+    await expect(readFile(join(runtime, 'previous', 'release.json'), 'utf8')).resolves.toContain('1.4.0');
+    await expect(readFile(join(runtime, 'pending.json'), 'utf8')).resolves.toContain('1.4.0');
   });
 
 });

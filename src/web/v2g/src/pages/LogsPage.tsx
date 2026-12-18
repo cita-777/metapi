@@ -48,11 +48,12 @@ function LogDetail({ id, onClose }: { id: number; onClose: () => void }) {
             <Badge variant="outline"><EnumLabel kind="accessType" value={detail.accessType} /></Badge>
           </div>
           {detail.errorMessage && (
-            <p translate="no" className="rounded-2xl bg-[var(--cb-down-soft)] p-3.5 text-sm">
+            <p translate="no" className="break-words rounded-2xl bg-[var(--cb-down-soft)] p-3.5 text-sm">
               {detail.errorMessage}
             </p>
           )}
-          <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--cb-line)] p-4 text-sm">
+          {/* 无空格的长模型名、站点名在字段内断行，不撑出边框。 */}
+          <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--cb-line)] p-4 text-sm [&>dd]:break-words">
             <dt>请求 / 实际模型</dt>
             <dd>
               {detail.modelRequested ? <span translate="no">{detail.modelRequested}</span> : '未知'} /{' '}
@@ -320,7 +321,7 @@ export default function LogsPage() {
       )}
       {resource.loading && <p role="status">正在读取日志…</p>}
       <Card className="overflow-x-auto">
-        <Table>
+        <Table className="[&_td]:px-3 [&_th]:px-3">
           <TableHeader>
             <TableRow>
               {[
@@ -340,33 +341,52 @@ export default function LogsPage() {
             {(resource.data?.items ?? []).map((log) => (
               <TableRow key={log.id}>
                 <TableCell>
-                  <button onClick={() => setDetail(log.id)} className="text-left">
-                    <span className="flex items-center gap-2">
+                  <button onClick={() => setDetail(log.id)} className="max-w-full text-left">
+                    {/* 长模型名单行截断，悬停看全文，不把结果、消费等列挤出可视区。 */}
+                    <span className="flex max-w-52 items-center gap-2 xl:max-w-64">
                       <BrandAvatar model={log.modelRequested ?? 'unknown'} size={18} />
-                      {log.modelRequested ? <span translate="no">{log.modelRequested}</span> : '未知模型'}
+                      {log.modelRequested ? (
+                        <span translate="no" title={log.modelRequested} className="truncate">
+                          {log.modelRequested}
+                        </span>
+                      ) : (
+                        '未知模型'
+                      )}
                     </span>
                     <span className="text-xs text-muted-foreground">{formatDateTimeLocal(log.createdAt)}</span>
                   </button>
                 </TableCell>
                 <TableCell>
-                  <p>
-                    {(() => {
-                      const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
-                      return <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>;
-                    })()}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {log.siteName ? <span translate="no">{log.siteName}</span> : '历史未采集'} · <EnumLabel kind="accessType" value={log.accessType} />
+                  {(() => {
+                    const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
+                    return (
+                      <p title={identity.label} className="max-w-44 truncate xl:max-w-52">
+                        <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>
+                      </p>
+                    );
+                  })()}
+                  {/* 只截断站点名，接入方式始终可见。 */}
+                  <p className="flex max-w-44 items-center gap-1 overflow-hidden text-xs text-muted-foreground xl:max-w-52">
+                    {log.siteName ? (
+                      <span translate="no" title={log.siteName} className="min-w-0 truncate">
+                        {log.siteName}
+                      </span>
+                    ) : (
+                      <span className="min-w-0 truncate">历史未采集</span>
+                    )}
+                    <span className="shrink-0">
+                      · <EnumLabel kind="accessType" value={log.accessType} />
+                    </span>
                   </p>
                 </TableCell>
                 <TableCell>
                   <LogStatusBadge status={log.status} terminationReason={log.terminationReason} />
                 </TableCell>
-                <TableCell>{formatDurationMs(log.latencyMs)}</TableCell>
-                <TableCell>
+                <TableCell className="tabular-nums">{formatDurationMs(log.latencyMs)}</TableCell>
+                <TableCell className="tabular-nums">
                   {formatInteger(log.promptTokens)} / {formatInteger(log.completionTokens)}
                 </TableCell>
-                <TableCell title={formatUsd(log.estimatedCost, { exact: true })}>
+                <TableCell className="tabular-nums" title={formatUsd(log.estimatedCost, { exact: true })}>
                   {formatUsd(log.estimatedCost)}
                 </TableCell>
                 <TableCell>

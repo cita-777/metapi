@@ -99,6 +99,22 @@ describe('admin session lifecycle', () => {
     },
   );
 
+  it('requires server approval even for the demo token in the regular app', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({ error: 'invalid token' }, { status: 401 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await mount();
+    await act(async () => {
+      expect(await latest.login('metapi-demo-session')).toBe(false);
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/settings/auth/info');
+    expect(getAuthToken()).toBeNull();
+    expect(latest.status).toBe('login');
+    expect(latest.authInfo).toBeNull();
+  });
+
   it('aborts a login when input changes and ignores the old response', async () => {
     let finish!: (response: Response) => void;
     const fetchMock = vi.fn(

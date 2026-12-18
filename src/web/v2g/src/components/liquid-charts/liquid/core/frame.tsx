@@ -179,7 +179,9 @@ export function ChartFrame({
 }: {
   theme: Theme;
   height: number;
-  insets: Insets;
+  /** Room kept for the axes, or a function of the frame's measured size for a chart whose axes
+   * fit the width (a row chart's names). */
+  insets: Insets | ((size: Size) => Insets);
   /** Items the keyboard steps through. */
   count: number;
   active: number | null;
@@ -326,7 +328,8 @@ export function ChartFrame({
     move(next);
   };
 
-  const plot = plotRect(size, insets);
+  const fitted = typeof insets === "function" ? insets(size) : insets;
+  const plot = plotRect(size, fitted);
   return (
     <div className={`${styles.frame} ${roles.root} ${className ?? ""}`} data-scheme={theme}>
       <div
@@ -339,10 +342,10 @@ export function ChartFrame({
         style={
           {
             height,
-            "--plot-left": `${insets.left}px`,
-            "--plot-right": `${insets.right}px`,
-            "--plot-top": `${insets.top}px`,
-            "--plot-bottom": `${insets.bottom}px`,
+            "--plot-left": `${fitted.left}px`,
+            "--plot-right": `${fitted.right}px`,
+            "--plot-top": `${fitted.top}px`,
+            "--plot-bottom": `${fitted.bottom}px`,
           } as CSSProperties
         }
         onPointerMove={(event) => {
@@ -371,7 +374,7 @@ export function ChartFrame({
       >
         {/* The plot's preferred width (core.module.css, `strut`), for a parent that shrink-wraps. */}
         <svg className={styles.strut} aria-hidden="true" focusable="false" />
-        <Context.Provider value={{ theme, size, insets, plot, active }}>
+        <Context.Provider value={{ theme, size, insets: fitted, plot, active }}>
           {children}
         </Context.Provider>
         <p className={styles.srOnly} aria-live="polite">

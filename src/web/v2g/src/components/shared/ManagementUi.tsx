@@ -118,11 +118,15 @@ export function Stats({
           )}
         >
           <p className="cb-muted text-control font-semibold">{item.label}</p>
-          <p title={item.title ?? (typeof item.value === 'number' ? formatInteger(item.value) : undefined)} className="mt-2 text-2xl font-semibold leading-[1.1] tracking-[-0.025em] tabular-nums">
+          {/* 数值和说明单行截断，悬停 title 显示全文；数字的 title 是完整整数。 */}
+          <p
+            title={item.title ?? (typeof item.value === 'number' ? formatInteger(item.value) : typeof item.value === 'string' ? item.value : undefined)}
+            className="mt-2 truncate text-2xl font-semibold leading-[1.1] tracking-[-0.025em] tabular-nums"
+          >
             {typeof item.value === 'number' ? formatCompactNumber(item.value) : item.value}
           </p>
           {item.hint && (
-            <p className="cb-faint mt-1.5 text-xs">{item.hint}</p>
+            <p title={item.hint} className="cb-faint mt-1.5 truncate text-xs">{item.hint}</p>
           )}
         </CorbelLand>
       ))}

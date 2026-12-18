@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
   brotliDecompressSync,
   createBrotliDecompress,
@@ -12,6 +13,7 @@ import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { combineRequestSignal, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import {
+  Headers,
   Response,
   fetch,
   type RequestInit as UndiciRequestInit,
@@ -59,7 +61,7 @@ export function withRequestBody(
 }
 
 function buildUpstreamUrl(siteUrl: string, path: string): string {
-  const normalizedBase = siteUrl.replace(/\/+$/, '');
+  const normalizedBase = stripTrailingSlashes(siteUrl);
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${normalizedBase}${normalizedPath}`;
 }

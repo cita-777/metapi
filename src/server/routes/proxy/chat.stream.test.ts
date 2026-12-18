@@ -4483,7 +4483,7 @@ describe('chat proxy stream behavior', () => {
     expect(matches.length).toBe(1);
   });
 
-  it('emits finish_reason stop when /v1/chat/completions receives response.failed from /v1/responses upstream', async () => {
+  it('ends Chat once on response.failed and meters only the reported usage', async () => {
     fetchModelPricingCatalogMock.mockResolvedValue({
       models: [
         {
@@ -4498,7 +4498,8 @@ describe('chat proxy stream behavior', () => {
     const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(encoder.encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_fail_1","model":"upstream-gpt","created_at":1706000000,"status":"in_progress","output":[]}}\n\n'));
-        controller.enqueue(encoder.encode('event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fail_1","model":"upstream-gpt","status":"failed","error":{"message":"tool execution failed"}}}\n\n'));
+        controller.enqueue(encoder.encode('event: response.failed\ndata: {"type":"response.failed","response":{"id":"resp_fail_1","model":"upstream-gpt","status":"failed","usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4},"error":{"message":"tool execution failed"}}}\n\n'));
+        controller.enqueue(encoder.encode('event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":9}}}\n\n'));
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
         controller.close();
       },
@@ -4520,8 +4521,12 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('"finish_reason":"stop"');
-    expect(response.body).toContain('[DONE]');
+    expect(response.body).toContain('"finish_reason":"error"');
+    expect(response.body).not.toContain('"finish_reason":"stop"');
+    expect(response.body.match(/\[DONE\]/g)).toHaveLength(1);
+    expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledWith(expect.objectContaining({
+      usage: expect.objectContaining({ promptTokens: 3, completionTokens: 1, totalTokens: 4 }),
+    }));
     expect(recordSuccessMock).not.toHaveBeenCalled();
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
   });

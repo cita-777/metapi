@@ -1,0 +1,10 @@
+{
+  "name": "metapi-demo-preview",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/demo",
+    "not_found_handling": "single-page-application"
+  },
+  "workers_dev": true,
+  "preview_urls": true
+}

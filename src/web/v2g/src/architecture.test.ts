@@ -148,3 +148,97 @@ describe('管理端正式入口架构', () => {
     }
   });
 });
+
+describe('演示模式边界', () => {
+  const webRoot = resolve(repositoryRoot, 'src/web');
+  const demoRoot = resolve(sourceRoot, 'demo');
+  const isInside = (root: string, file: string) => {
+    const path = relative(root, file);
+    return path === '' || (!path.startsWith('..') && !path.startsWith('/'));
+  };
+  // 只按路径判断是否指向 demo 目录，不要求目标存在，未被入口引用的文件也能检查。
+  const importTarget = (importer: string, specifier: string) => {
+    if (specifier.startsWith('@/')) return resolve(sourceRoot, specifier.slice(2));
+    if (specifier.startsWith('.')) return resolve(dirname(importer), specifier);
+    return undefined;
+  };
+  const webSources = readdirSync(webRoot, { recursive: true })
+    .map((file) => resolve(webRoot, String(file)))
+    .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.[cm]?[jt]sx?$/.test(file) && !file.endsWith('.d.ts'));
+
+  it('MSW 只由 demo 目录引用；Storybook 只复用合成数据；正式代码只有入口能加载演示模块', () => {
+    const entry = resolve(sourceRoot, 'main.tsx');
+    const storybookRoot = resolve(sourceRoot, '../.storybook');
+    const demoImporters: string[] = [];
+    for (const file of webSources) {
+      const source = readFileSync(file, 'utf8');
+      // 避免为这两种导入再次编译整个前端。含转义字符的模块名也交给 TS 解析。
+      if (!/demo|msw|\\[ux]/.test(source)) continue;
+      const name = relativeFile(file);
+      const inDemo = isInside(demoRoot, file);
+      for (const specifier of runtimeImports(source, file)) {
+        if (/^msw(?:\/|$)/.test(specifier)) {
+          expect(inDemo, `${name}: 只有 demo 目录可以引用 ${specifier}`).toBe(true);
+        }
+        const target = importTarget(file, specifier);
+        if (!target || inDemo || !isInside(demoRoot, target)) continue;
+        if (isInside(storybookRoot, file)) {
+          expect(isInside(resolve(demoRoot, 'fixtures'), target), `${name}: Storybook 只复用 demo/fixtures 的合成数据`).toBe(true);
+          continue;
+        }
+        demoImporters.push(`${name} -> ${specifier}`);
+      }
+    }
+    expect(demoImporters).toEqual([`${relativeFile(entry)} -> ./demo/start`]);
+  });
+
+  it('入口只在 __METAPI_DEMO__ 分支里动态加载演示模块，且不使用顶层 await', () => {
+    const file = resolve(sourceRoot, 'main.tsx');
+    const syntax = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const demoImports: ts.CallExpression[] = [];
+    const topLevelAwaits: string[] = [];
+    function visit(node: ts.Node, insideFunction: boolean) {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        expect(node.moduleSpecifier.text, '演示模块不能静态导入').not.toMatch(/(?:^|\/)demo(?:\/|$)/);
+      }
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const [specifier] = node.arguments;
+        if (specifier && ts.isStringLiteralLike(specifier) && /(?:^|\/)demo(?:\/|$)/.test(specifier.text)) demoImports.push(node);
+      }
+      if (!insideFunction && (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier))) {
+        topLevelAwaits.push(node.getText(syntax).slice(0, 60));
+      }
+      ts.forEachChild(node, (child) => visit(child, insideFunction || ts.isFunctionLike(node)));
+    }
+    visit(syntax, false);
+    expect(topLevelAwaits).toEqual([]);
+    expect(demoImports).toHaveLength(1);
+
+    // 动态 import 必须落在 if (__METAPI_DEMO__) 的 then 分支里，正式构建才能整段删除。
+    let node: ts.Node = demoImports[0];
+    let gated = false;
+    while (node.parent) {
+      const parent: ts.Node = node.parent;
+      if (ts.isIfStatement(parent) && parent.thenStatement === node
+        && ts.isIdentifier(parent.expression) && parent.expression.text === '__METAPI_DEMO__') {
+        gated = true;
+        break;
+      }
+      node = parent;
+    }
+    expect(gated, 'import("./demo/...") 必须位于 if (__METAPI_DEMO__) { ... } 分支').toBe(true);
+  });
+
+  it('登录与会话模块不感知演示模式，正式登录流程保持原样', () => {
+    for (const file of [
+      'src/web/authSession.ts',
+      'src/web/apiTransport.ts',
+      'src/web/api.ts',
+      'src/web/v2g/src/app/useAdminSession.ts',
+      'src/web/v2g/src/app/AuthScreen.tsx',
+    ]) {
+      const source = readFileSync(resolve(repositoryRoot, file), 'utf8');
+      expect(source, file).not.toMatch(/__METAPI_DEMO__|\bmsw\b|(?:^|[/'"])demo\/|DEMO_TOKEN|metapi-demo-session|import\.meta\.env\.MODE/);
+    }
+  });
+});

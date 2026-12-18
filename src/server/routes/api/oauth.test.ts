@@ -99,6 +99,16 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     invalidateSiteProxyCache();
   });
 
+  it('shares the session write limit between manual callback and identity confirmation', async () => {
+    for (let i = 0; i < 30; i++) {
+      const result = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/manual-callback', payload: {} });
+      expect(result.statusCode).toBe(400);
+    }
+    const blocked = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/commit-identity' });
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
   it('lists multi-provider oauth metadata', async () => {
     const response = await app.inject({
       method: 'GET',
@@ -4154,5 +4164,62 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(callbackResponse.json()).toMatchObject({
       message: expect.stringContaining('invalid oauth callback url'),
     });
+  });
+
+  it('supports beforeId cursor pagination and accountId lookup on GET /api/oauth/connections', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'OAuth Cursor Site',
+      url: 'https://cursor.example.com',
+      platform: 'codex',
+    }).returning().get();
+
+    const a1 = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'oauth-cursor-1',
+      accessToken: 'tok-1',
+      oauthProvider: 'codex',
+    }).returning().get();
+    const a2 = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'oauth-cursor-2',
+      accessToken: 'tok-2',
+      oauthProvider: 'codex',
+    }).returning().get();
+    const a3 = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'oauth-cursor-3',
+      accessToken: 'tok-3',
+      oauthProvider: 'codex',
+    }).returning().get();
+
+    const page1 = await app.inject({
+      method: 'GET',
+      url: '/api/oauth/connections?limit=1',
+    });
+    expect(page1.statusCode).toBe(200);
+    expect(page1.json().items.map((item: { accountId: number }) => item.accountId)).toEqual([a3.id]);
+
+    // Simulate concurrent deletion of a3 before fetching page 2 with beforeId=a3.id
+    await db.delete(schema.accounts).where(eq(schema.accounts.id, a3.id)).run();
+
+    const page2 = await app.inject({
+      method: 'GET',
+      url: `/api/oauth/connections?limit=1&beforeId=${a3.id}`,
+    });
+    expect(page2.statusCode).toBe(200);
+    expect(page2.json().items.map((item: { accountId: number }) => item.accountId)).toEqual([a2.id]);
+
+    const single = await app.inject({
+      method: 'GET',
+      url: `/api/oauth/connections?accountId=${a1.id}`,
+    });
+    expect(single.statusCode).toBe(200);
+    expect(single.json().items.map((item: { accountId: number }) => item.accountId)).toEqual([a1.id]);
+
+    const bad = await app.inject({
+      method: 'GET',
+      url: '/api/oauth/connections?beforeId=abc',
+    });
+    expect(bad.statusCode).toBe(400);
   });
 });

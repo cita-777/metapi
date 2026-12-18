@@ -2,6 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { collectText } from '../test-utils/renderer.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ModelTester from './ModelTester.js';
+import DebugPanel from './model-tester/DebugPanel.js';
 import ConversationComposer from './model-tester/ConversationComposer.js';
 import { DEFAULT_INPUTS, DEFAULT_MODE_STATE, DEFAULT_PARAMETER_ENABLED, DEBUG_TABS, MODEL_TESTER_STORAGE_KEY, serializeModelTesterSession } from './helpers/modelTesterSession.js';
 
@@ -53,6 +54,90 @@ describe('ModelTester request ownership', () => {
     await act(async () => { composer().props.onInputChange('hello again'); });
     await act(async () => { void composer().props.onSend(); });
   };
+
+  describe('session persistence', () => {
+    const readSession = () => JSON.parse(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)!);
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.stubGlobal('window', new EventTarget());
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it('saves the latest stream delta on schedule, pagehide and unmount', async () => {
+      const session = readSession();
+      session.inputs.stream = true;
+      localStorage.setItem(MODEL_TESTER_STORAGE_KEY, JSON.stringify(session));
+      const write = vi.spyOn(localStorage, 'setItem');
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      apiMock.proxyTestStream.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+        start(controller) { source = controller; },
+      })));
+      const events: string[] = [];
+      const emit = async (content: string) => {
+        const data = content === '[DONE]' ? content : JSON.stringify({ choices: [{ delta: { content } }] });
+        events.push(data);
+        await act(async () => {
+          source.enqueue(new TextEncoder().encode('data: ' + data + '\n\n'));
+          if (data === '[DONE]') source.close();
+        });
+      };
+
+      await mount();
+      await send();
+      await emit('第一');
+      vi.advanceTimersByTime(249);
+      await emit('段');
+      expect(write).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(write).toHaveBeenCalledOnce();
+      expect(readSession().messages.at(-1).content).toBe('第一段');
+
+      await emit('\n第二段');
+      window.dispatchEvent(new Event('pagehide'));
+      expect(readSession().messages.at(-1).content).toBe('第一段\n第二段');
+      vi.advanceTimersByTime(250);
+      expect(write).toHaveBeenCalledTimes(2);
+
+      await emit(' ✅');
+      await emit('[DONE]');
+      expect(root!.root.findByType(DebugPanel).props.debugTabContent).toBe(events.join('\n'));
+      act(() => root!.unmount());
+      expect(readSession().messages.at(-1)).toMatchObject({ content: '第一段\n第二段 ✅', status: 'complete' });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(write).toHaveBeenCalledTimes(3);
+    });
+
+    it('flushes the latest draft when the page is hidden before the save timer runs', async () => {
+      const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+      vi.stubGlobal('document', page);
+      const write = vi.spyOn(localStorage, 'setItem');
+      await mount();
+      act(() => { composer().props.onInputChange('latest draft'); });
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(write).not.toHaveBeenCalled();
+
+      page.visibilityState = 'hidden';
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(readSession().input).toBe('latest draft');
+      window.dispatchEvent(new Event('pagehide'));
+      vi.advanceTimersByTime(250);
+      expect(write).toHaveBeenCalledOnce();
+    });
+
+    it('never restores a discarded draft when clear and unmount happen together', async () => {
+      await mount();
+      act(() => { composer().props.onInputChange('discard me'); });
+      act(() => {
+        clear();
+        root!.unmount();
+      });
+      vi.advanceTimersByTime(250);
+      expect(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)).toBeNull();
+    });
+  });
 
   it.each([false, true])('reports failed Responses streams after partial output (raw proxy: %s)', async (customRequestMode) => {
     const session = JSON.parse(localStorage.getItem(MODEL_TESTER_STORAGE_KEY)!);

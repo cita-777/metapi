@@ -1,5 +1,4 @@
-// Fail when the auth-boundary files differ from main, unless test/ci/auth-boundary-allow.txt
-// contains a non-comment reason. Default is fail.
+// 每个变动的鉴权边界都需要本次变更新增的「路径 理由」条目。
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -43,12 +42,11 @@ export function selectPortion(source, pick) {
   return normalizeText(source);
 }
 
-export function readAllowReason(text) {
+function readAllowEntries(text) {
   return normalizeText(text)
     .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
-    .join('\n');
+    .map((line) => line.trim().replace(/\s+/g, ' '))
+    .filter((line) => line && !line.startsWith('#'));
 }
 
 export function compareBoundary(baseFiles, headFiles) {
@@ -64,10 +62,13 @@ export function compareBoundary(baseFiles, headFiles) {
   }).filter((item) => item.changed);
 }
 
-export function decideAuthBoundary(changes, allowReason) {
+export function decideAuthBoundary(changes, headText, baseText) {
   if (changes.length === 0) return { ok: true, allowed: false, changes };
-  if (allowReason) return { ok: true, allowed: true, changes, reason: allowReason };
-  return { ok: false, allowed: false, changes };
+  const inherited = new Set(readAllowEntries(baseText));
+  const entries = readAllowEntries(headText).filter((entry) => !inherited.has(entry));
+  const uncovered = changes.filter(({ path }) => !entries.some((entry) => entry.startsWith(path + ' ')));
+  if (uncovered.length) return { ok: false, allowed: false, changes, uncovered };
+  return { ok: true, allowed: true, changes };
 }
 
 function readTreeFile(root, file) {
@@ -76,29 +77,42 @@ function readTreeFile(root, file) {
   return readFileSync(fullPath, 'utf8');
 }
 
-function gitShow(base, file) {
+function gitShow(base, file, root) {
+  const listed = execFileSync('git', ['ls-tree', '--name-only', base, '--', file], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!listed.trim()) return null;
+  return execFileSync('git', ['show', `${base}:${file}`], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function assertGitBaseExists(base, root) {
   try {
-    return execFileSync('git', ['show', `${base}:${file}`], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], {
+      cwd: root,
+      stdio: 'ignore',
     });
   } catch {
-    return null;
+    throw new Error(`Cannot resolve git base "${base}" in ${root}`);
   }
 }
 
 function loadPair(options) {
+  if (!options.baseRoot) {
+    assertGitBaseExists(options.base, options.root);
+  }
   const baseFiles = {};
   const headFiles = {};
-  for (const file of BOUNDARY_FILES) {
-    if (options.baseRoot) {
-      baseFiles[file.path] = readTreeFile(options.baseRoot, file.path);
-    } else {
-      baseFiles[file.path] = gitShow(options.base, file.path);
-    }
-    headFiles[file.path] = options.headRoot
-      ? readTreeFile(options.headRoot, file.path)
-      : readTreeFile(options.root, file.path);
+  for (const path of [...BOUNDARY_FILES.map((file) => file.path), ALLOW_FILE]) {
+    baseFiles[path] = options.baseRoot
+      ? readTreeFile(options.baseRoot, path)
+      : gitShow(options.base, path, options.root);
+    headFiles[path] = readTreeFile(options.headRoot || options.root, path);
   }
   return { baseFiles, headFiles };
 }
@@ -107,9 +121,8 @@ export function evaluateAuthBoundary(options) {
   const root = resolve(options.root || process.cwd());
   const { baseFiles, headFiles } = loadPair({ ...options, root });
   const changes = compareBoundary(baseFiles, headFiles);
-  const allowPath = resolve(root, ALLOW_FILE);
-  const allowReason = existsSync(allowPath) ? readAllowReason(readFileSync(allowPath, 'utf8')) : '';
-  const decision = decideAuthBoundary(changes, allowReason);
+  const allowPath = resolve(options.headRoot || root, ALLOW_FILE);
+  const decision = decideAuthBoundary(changes, headFiles[ALLOW_FILE], baseFiles[ALLOW_FILE]);
   return { ...decision, allowPath };
 }
 
@@ -119,14 +132,14 @@ function printDecision(decision, baseLabel) {
     return;
   }
   console.log(`auth boundary: differs from ${baseLabel}`);
-  for (const change of decision.changes) {
+  for (const change of decision.uncovered ?? decision.changes) {
     console.log(`- ${change.path}${change.missing ? ' (missing portion)' : ''}`);
   }
   if (decision.allowed) {
-    console.log(`allowed: ${decision.reason}`);
+    console.log('allowed: each changed boundary has a new reason');
     return;
   }
-  console.log(`Write a non-comment reason in ${ALLOW_FILE}, or keep these files identical to main.`);
+  console.log(`Add a new "<path> <reason>" line in ${ALLOW_FILE} for each uncovered path above. Entries from the base do not count.`);
 }
 
 function parseArgs(argv) {

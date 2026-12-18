@@ -3,6 +3,8 @@
 @import "./workbench.css";
 @import "./theme.css";
 @import "./corbel.css";
+/* 演示模式目录不参与正式样式扫描，保证正式构建的 CSS 不受合成数据影响。 */
+@source not "./demo";
 
 /* shadcn/ui Base UI v4 状态与方向变体（供 components/ui/* 与 Animate UI 2.0 使用） */
 @custom-variant data-open (&:where([data-open], [data-open]:not([data-open="false"]), [data-popup-open]));

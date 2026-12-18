@@ -1,3 +1,4 @@
+import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 /**
  * In-memory cache for model context length metadata.
  *
@@ -48,7 +49,7 @@ function canonicalizeEndpointUrl(baseUrl: string): string {
       (protocol === 'http:' && url.port === '80')
       || (protocol === 'https:' && url.port === '443');
     const port = !url.port || isDefaultPort ? '' : `:${url.port}`;
-    const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
+    const pathname = url.pathname === '/' ? '' : stripTrailingSlashes(url.pathname);
     return `${protocol}//${hostname}${port}${pathname}`;
   } catch {
     return trimmed;
