@@ -5,6 +5,13 @@ const locks = new WeakMap<HTMLElement, { origins: Set<FocusOrigin>; overflow: st
 
 export function useOverlayLifecycle(active: boolean) {
   const ref = useRef<HTMLDivElement>(null);
+  const wasActiveRef = useRef(false);
+  const capturedOpenerRef = useRef<Element | null>(null);
+
+  if (active && !wasActiveRef.current && typeof document !== 'undefined') {
+    capturedOpenerRef.current = document.activeElement;
+  }
+  wasActiveRef.current = active;
 
   useEffect(() => {
     if (!active || typeof document === 'undefined' || !document.body) return;
@@ -12,11 +19,14 @@ export function useOverlayLifecycle(active: boolean) {
     const body = document.body;
     const lock = locks.get(body) ?? { origins: new Set<FocusOrigin>(), overflow: body.style.overflow };
     locks.set(body, lock);
-    const origin: FocusOrigin = { previous: document.activeElement };
+    const previous = capturedOpenerRef.current && (!panel || !panel.contains(capturedOpenerRef.current))
+      ? capturedOpenerRef.current
+      : document.activeElement;
+    const origin: FocusOrigin = { previous };
     lock.origins.add(origin);
     body.style.overflow = 'hidden';
 
-    if (panel && !panel.contains(origin.previous)) {
+    if (panel && !panel.contains(document.activeElement)) {
       const controls = panel.querySelectorAll<HTMLElement>(
         'button, input, select, textarea, a[href], [tabindex], [contenteditable="true"]',
       );

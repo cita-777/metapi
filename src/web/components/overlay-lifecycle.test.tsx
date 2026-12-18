@@ -56,6 +56,8 @@ describe('overlay lifecycle', () => {
     expect(document.activeElement?.textContent).toBe('操作');
     render(true);
     expect(document.activeElement?.tagName).toBe('INPUT');
+    render(false);
+    expect(document.activeElement?.textContent).toBe('操作');
   });
 
   it('preserves the lock and original focus target when overlays close out of order', () => {
