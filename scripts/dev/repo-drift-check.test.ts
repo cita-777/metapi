@@ -51,7 +51,6 @@ describe('repo drift check', () => {
   });
 
   it('separates violations from tracked debt and renders their locations', () => {
-    write(baseline, JSON.stringify({ allowlistedFiles: { 'web-page-to-page-import': ['src/web/pages/Accounts.tsx'] } }));
     write('src/server/transformers/demo.ts', "import '../../routes/proxy/router.js';");
     write('src/server/proxy-core/surfaces/chatSurface.ts', 'const payload = await upstream.text();');
     write('src/server/proxy-core/surfaces/sharedSurface.ts', "import { router } from '../../routes/proxy/router.js';");
@@ -344,5 +343,58 @@ describe('repo drift check', () => {
     ].join('\n'));
     const { violations } = runRepoDriftCheck({ root });
     expect(violations).toMatchObject([{ ruleId: 'test-no-fixed-sleep', file: 'src/example.test.ts', line: 7 }]);
+  });
+
+  it('ignores locally shadowed require and preserves uninitialized var redeclarations', () => {
+    write('src/example.test.ts', [
+      "var { setTimeout } = require('node:timers/promises');",
+      'var setTimeout;',
+      'async function run(require: (id: string) => { setTimeout: (ms: number) => Promise<void> }) {',
+      "  const { setTimeout: fake } = require('node:timers/promises');",
+      '  await fake(10);',
+      '  await setTimeout(10);',
+      '}',
+    ].join('\n'));
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations).toMatchObject([{ ruleId: 'test-no-fixed-sleep', file: 'src/example.test.ts', line: 6 }]);
+  });
+
+  it('hoists var declarations from for-loop initializers and top-level blocks', () => {
+    write('src/example.test.ts', [
+      "for (var { setTimeout } = require('node:timers/promises'); false;) {}",
+      "{ var t = require('node:timers/promises'); }",
+      'async function run() {',
+      '  await setTimeout(10);',
+      '  await t.setTimeout(10);',
+      '}',
+    ].join('\n'));
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations.map((v) => v.line)).toEqual([4, 5]);
+  });
+
+  it('resolves parameter default initializers in parameter scope without body shadowing', () => {
+    write('src/web/example.test.ts', [
+      "import * as ns from './test-utils/renderer.js';",
+      'function check(render = ns.renderWithAct) {',
+      '  const ns = { renderWithAct: () => {} };',
+      '  return [render, ns.renderWithAct];',
+      '}',
+    ].join('\n'));
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations).toMatchObject([{ ruleId: 'web-test-no-react-test-renderer', file: 'src/web/example.test.ts', line: 2 }]);
+  });
+
+  it('resolves setTimeout and global objects lexically inside sleep promises', () => {
+    write('src/example.test.ts', [
+      'async function run() {',
+      '  const setTimeout = (fn: () => void) => fn();',
+      '  const obj = { setTimeout: (fn: () => void) => fn() };',
+      '  await new Promise<void>(r => setTimeout(r, 10));',
+      '  await new Promise<void>(r => obj.setTimeout(r, 10));',
+      '  await new Promise<void>(r => globalThis.setTimeout(r, 10));',
+      '}',
+    ].join('\n'));
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations).toMatchObject([{ ruleId: 'test-no-fixed-sleep', file: 'src/example.test.ts', line: 6 }]);
   });
 });
