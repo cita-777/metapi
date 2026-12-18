@@ -110,7 +110,7 @@ it('reads git base from --root regardless of caller cwd and fails clearly on mis
   const body = 'export function isPublicApiRoute(url: string): boolean {\n  return false;\n}\n';
   writeTree(repo, body);
   runGit('add', '.');
-  runGit('commit', '-q', '-m', 'base');
+  runGit('-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'base');
   const baseSha = runGit('rev-parse', 'HEAD').trim();
 
   writeTree(repo, 'export function isPublicApiRoute(url: string): boolean {\n  return true;\n}\n');

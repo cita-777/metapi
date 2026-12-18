@@ -78,15 +78,17 @@ function readTreeFile(root, file) {
 }
 
 function gitShow(base, file, root) {
-  try {
-    return execFileSync('git', ['show', `${base}:${file}`], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch {
-    return null;
-  }
+  const listed = execFileSync('git', ['ls-tree', '--name-only', base, '--', file], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!listed.trim()) return null;
+  return execFileSync('git', ['show', `${base}:${file}`], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 function assertGitBaseExists(base, root) {
