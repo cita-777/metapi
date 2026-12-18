@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { createReplay, loadCassette, queryObject, renderSseFrame, requestKey } from './cassette.mjs';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -144,9 +145,79 @@ function hasToken(request, url) {
     || url.searchParams.get('key')?.trim();
 }
 
-export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100, models = [MOCK_MODEL] } = {}) {
+async function readText(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * 回放模式：推理请求（非 GET）按录制顺序逐条匹配，返回录制的状态、白名单响应头和正文或 SSE 帧序列。
+ * 匹配不上的请求不消耗录制，返回 500 cassette_unmatched 并记入报告；GET 仍走内置的健康、模型和计费查询。
+ * replaySpeed 为 0 时不等待，1 按录制的相对时间回放。
+ */
+function createReplayHandler({ exchanges, replaySpeed, requests }) {
+  const player = createReplay(exchanges);
+  async function handle(request, response, url, json) {
+    const text = await readText(request);
+    let body = null;
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text;
+      }
+    }
+    const live = { method: request.method, path: url.pathname, query: queryObject(url.searchParams), body };
+    const authorized = Boolean(hasToken(request, url));
+    const exchange = player.take(live, authorized ? undefined : 'missing-token');
+    const { model, stream } = requestKey(live);
+    const status = exchange ? exchange.response.status : authorized ? 500 : 401;
+    const entry = { path: url.pathname, model, stream, status, aborted: false };
+    requests.push(entry);
+    if (!exchange) {
+      return json(status, {
+        error: authorized
+          ? { type: 'cassette_unmatched', message: 'request does not match the next cassette exchange' }
+          : { message: 'missing token' },
+      });
+    }
+    const recorded = exchange.response;
+    if (!recorded.stream) {
+      response.writeHead(recorded.status, { 'content-type': 'application/json; charset=utf-8', ...recorded.headers });
+      response.end(typeof recorded.body === 'string' ? recorded.body : JSON.stringify(recorded.body));
+      return;
+    }
+    const controller = new AbortController();
+    response.once('close', () => {
+      entry.aborted = !response.writableFinished;
+      controller.abort();
+    });
+    response.writeHead(recorded.status, { 'content-type': 'text/event-stream; charset=utf-8', ...recorded.headers });
+    let previous = 0;
+    for (const frame of recorded.stream) {
+      if (replaySpeed > 0 && frame.t > previous) {
+        await delay((frame.t - previous) / replaySpeed, undefined, { signal: controller.signal }).catch(() => {});
+      }
+      previous = Math.max(previous, frame.t);
+      if (response.destroyed) return;
+      response.write(renderSseFrame(frame));
+    }
+    response.end();
+  }
+  return { handle, report: () => player.report() };
+}
+
+export function startMockUpstream({
+  host = '127.0.0.1', port = 0, delayMs = 100, models, replay, replaySpeed = 0,
+} = {}) {
   if (!LOOPBACK_HOSTS.has(host)) throw new Error('mock upstream only binds to loopback');
   const requests = [];
+  const replayer = replay ? createReplayHandler({ exchanges: replay, replaySpeed, requests }) : undefined;
+  // 回放时默认只报录制里出现过的模型，计费查询才能按真实模型名命中价格。
+  const served = models ?? (replay
+    ? [...new Set(replay.map((exchange) => requestKey(exchange.request).model).filter(Boolean))]
+    : [MOCK_MODEL]);
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || '/', 'http://127.0.0.1');
     const path = url.pathname;
@@ -158,18 +229,19 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
       if (path === '/healthz') return json(200, { ok: true });
       if (path === '/v1/models' || path === '/models') {
         if (!hasToken(request, url)) return json(401, { error: { message: 'missing token' } });
-        return json(200, { object: 'list', data: models.map((id) => ({ id, object: 'model' })) });
+        return json(200, { object: 'list', data: served.map((id) => ({ id, object: 'model' })) });
       }
       if (path === '/api/pricing') {
-        return json(200, { data: models.map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })) });
+        return json(200, { data: served.map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })) });
       }
       if (path === '/api/available_model') {
         const price = { type: 'tokens', input: 2, output: 2 };
-        return json(200, { data: Object.fromEntries(models.map((model) => [model, { price }])) });
+        return json(200, { data: Object.fromEntries(served.map((model) => [model, { price }])) });
       }
       if (path === '/api/user_group_map') return json(200, { data: { default: { ratio: 1 } } });
       if (path === '/api/log/self' || path === '/api/v1/usage') return json(200, { data: [] });
     }
+    if (replayer && request.method !== 'GET') return replayer.handle(request, response, url, json);
     const native = /^\/v1(?:beta)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/.exec(path);
     const protocol = native ? gemini : {
       '/chat/completions': chat, '/responses': responses, '/messages': messages,
@@ -178,9 +250,7 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
 
     let model, stream;
     try {
-      const chunks = [];
-      for await (const chunk of request) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      const body = JSON.parse((await readText(request)) || '{}');
       model = native ? decodeURIComponent(native[1]) : body.model || MOCK_MODEL;
       stream = native ? native[2] === 'streamGenerateContent' : body.stream === true;
       if (typeof model !== 'string') return json(400, { error: 'invalid model' });
@@ -229,6 +299,7 @@ export function startMockUpstream({ host = '127.0.0.1', port = 0, delayMs = 100,
       resolveListen({
         host, requests,
         port: boundPort,
+        replayReport: () => replayer?.report(),
         url: `http://${urlHost}:${boundPort}`,
         close: () => new Promise((done, fail) => {
           server.close((error) => (error ? fail(error) : done()));
@@ -243,12 +314,28 @@ const isMain = process.argv[1]
   && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
 
 if (isMain) {
-  const portFlag = process.argv.indexOf('--port');
-  const port = portFlag >= 0 ? Number(process.argv[portFlag + 1]) : 0;
-  const delayFlag = process.argv.indexOf('--delay-ms');
-  const delayMs = delayFlag >= 0 ? Number(process.argv[delayFlag + 1]) : 100;
-  startMockUpstream({ port, delayMs }).then((started) => {
+  const flag = (name) => {
+    const index = process.argv.indexOf(name);
+    return index >= 0 ? process.argv[index + 1] : undefined;
+  };
+  const port = Number(flag('--port') ?? 0);
+  const delayMs = Number(flag('--delay-ms') ?? 100);
+  const replayFile = flag('--replay');
+  const replaySpeed = Number(flag('--replay-speed') ?? 0);
+  Promise.resolve().then(() => startMockUpstream({
+    port, delayMs, replaySpeed, replay: replayFile ? loadCassette(replayFile) : undefined,
+  })).then((started) => {
     console.log(started.url);
+    if (!replayFile) return;
+    // 回放模式收到 SIGINT/SIGTERM 时输出报告；有未匹配请求或未消费录制则以 1 退出。
+    const finish = async () => {
+      await started.close();
+      const report = started.replayReport();
+      console.log(`replay report: ${JSON.stringify(report)}`);
+      process.exitCode = report.unmatched.length || report.unconsumed.length ? 1 : 0;
+    };
+    process.once('SIGINT', finish);
+    process.once('SIGTERM', finish);
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
