@@ -71,14 +71,18 @@ ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
 COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
 COPY scripts/runtime/*.mjs ./
+COPY docker/volume-access.mjs ./
 
-RUN mkdir -p /app/data /app/runtime \
-  && chown -R 1000:1000 /app/data /app/runtime
+RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
+  && command -v setpriv \
+  && mv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/node-entrypoint.sh
+
+# Keep the entrypoint name inherited by containers created from 1.3.x.
+COPY --chmod=755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app/data", "/app/runtime"]
 
-USER 1000:1000
-
 EXPOSE 4000
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "/app/docker-runner.mjs"]

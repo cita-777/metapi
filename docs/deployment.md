@@ -29,9 +29,8 @@ services:
       UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
 ```
 
-镜像以 UID/GID `1000:1000` 启动。使用绑定挂载时，先创建 `./data` 和
-`./runtime` 并确保该 UID/GID 可读写。旧容器若以 root 写入过这些目录，先停容器并备份，
-再在部署目录中执行 `sudo chown -R 1000:1000 ./data ./runtime`。
+Runner 和服务默认以 UID/GID `1000:1000` 运行。使用绑定挂载时，先创建 `./data` 和
+`./runtime` 并确保该 UID/GID 可读写。旧卷的处理方式见 [从 1.3.x 升级](#docker-upgrade-13)。
 
 官方发布流程使用 Sigstore 对校验清单签名。应用先核对签名标识和目标 tag，
 再校验对应架构的服务器制品。
@@ -322,6 +321,53 @@ your-domain.com {
 ```
 
 ## 升级
+
+### 从 Docker 1.3.x 升级到 1.4+ {#docker-upgrade-13}
+
+先停服，备份数据库、data 和已有的 runtime。保留原数据卷，按上面的示例增加可持久化的
+`/app/runtime`，再更换完整镜像。1Panel 请恢复镜像默认入口和启动命令，Compose 请移除旧的
+`entrypoint:`、`command:` 覆盖。只有包含 #685 修复的镜像才会自动处理以下情况：
+
+- 找不到 `/app/dist/server/db/migrate.js`：面板可能沿用了 1.3.x 的启动命令。新版把程序放在
+  `/app/bootstrap`。入口识别原版 `sh -c "node dist/server/db/migrate.js && node dist/server/index.js"`
+  后直接交给 Runner，由它选版本、检查数据库兼容记录、执行迁移并启动服务。
+- `EACCES` 读写数据库兼容记录或锁：1.3.x 默认以 root 写入。若 1.4 曾用 `user: "0:0"`
+  启动，锁、状态和已安装版本也可能属于 root。先停服备份，移除 `--user` 或 Compose 的
+  `user:`，按默认方式启动一次。入口会尽力将以下位置中属于 root 的条目转给 `1000:1000`：
+  两个默认挂载根目录、data 内配置的 SQLite 库及其辅助文件和上级目录、兼容记录、锁，
+  以及 runtime 中的版本、暂存目录、状态、指针和对应临时文件。
+
+默认卷里其他内容（如 `lost+found`、`@eaDir`、用户备份）不会被改属主或参与预检。
+入口不进入嵌套挂载，不跟随符号链接，也不接管多重硬链接文件或其他 UID 的内容。
+改属主失败只告警，能否继续启动取决于服务用户的实际权限。
+
+从 root 降权时，入口保留非零附加组（`group_add`），并将空的 HOME 或 `/root` 换为
+`/home/node`，供 cosign 写入签名校验缓存。自定义 HOME 会保留，请确保服务用户可写。
+指定非 root 的 Compose `user:` 或 `docker run --user` 时，入口保留该身份并跳过改属主。
+该用户须能读写并进入两个挂载根目录、数据库目录、锁目录、`releases` 和 `staging`，
+能读写 SQLite 文件及 data 中的兼容记录，并能读取 runtime 状态文件和当前版本的程序文件。
+若已安装当前版本且无需复制新版本，`releases` 只读时会告警，但仍可启动；
+安装新版本需要恢复写权限。当前版本的目录只需可读、可进入，旧版本和暂存残留不阻塞启动。
+覆盖入口时也要自行指定非 root 用户。
+根文件系统可只读，但两个卷都需可写，且 runtime 不能以 `noexec` 挂载，否则无法加载原生模块。
+若仍报错，停服备份后按日志中的路径手动授权。下面以绑定挂载的默认 SQLite 文件为例，
+请按实际路径和 UID/GID 替换，先确认不是共享硬链接：
+
+```bash
+docker compose stop metapi
+sudo chown -h 1000:1000 ./data/hub.db
+sudo chmod u+rw ./data/hub.db
+docker compose pull metapi
+docker compose up -d --force-recreate metapi
+docker compose logs --tail=50 metapi
+```
+
+命名卷可在停服后用
+`docker compose run --rm --no-deps --user 0:0 --entrypoint chown metapi -h 1000:1000 /app/data/hub.db`
+修改指定文件属主。不要对含有其他应用数据的卷执行递归授权。
+不要删除卷、锁或数据库兼容记录来绕过启动检查。
+
+### 常规升级
 
 ```bash
 # 拉取最新镜像
