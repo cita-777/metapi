@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { useOverlayLifecycle } from './useOverlayLifecycle.js';
 
 type MobileDrawerProps = {
   open: boolean;
@@ -42,14 +43,7 @@ function MobileDrawer({
     onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
+  const panelRef = useOverlayLifecycle(open && shouldRender);
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
@@ -73,7 +67,15 @@ function MobileDrawer({
         onClick={handleClose}
         aria-hidden="true"
       />
-      <div className={`mobile-drawer-panel mobile-drawer-panel-${side}`} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
+      <div
+        ref={panelRef}
+        className={`mobile-drawer-panel mobile-drawer-panel-${side}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={labelledBy}
+        tabIndex={-1}
+        inert={!open}
+      >
         <div className="mobile-drawer-toolbar">
           {title ? (
             <div className="mobile-drawer-title" id={titleId}>
