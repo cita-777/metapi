@@ -73,7 +73,7 @@ export async function persistCustomCheckinOutcome(
   await db.insert(schema.checkinLogs).values({
     accountId: account.id, status, message: outcome.message,
     reward: claimed ? outcome.reward : null,
-    rewardDetails: claimUncertain ? JSON.stringify({ outcome: 'claim_uncertain' }) : claimed ? JSON.stringify({ outcome: outcome.outcome, rawAmount: outcome.rawReward ?? null, unit: outcome.rewardUnit ?? null, normalizedAmount: outcome.rewardUnit === 'USD' || outcome.rewardUnit === 'CNY' ? Number(outcome.reward) || 0 : 0, aggregatable: outcome.rewardAggregatable === true, streak: outcome.streak ?? null }) : null,
+    rewardDetails: claimUncertain ? JSON.stringify({ outcome: 'claim_uncertain' }) : claimed ? JSON.stringify({ outcome: outcome.outcome, rawAmount: outcome.rawReward ?? null, unit: outcome.rewardUnit ?? null, normalizedAmount: Number(outcome.reward) || 0, aggregatable: outcome.rewardAggregatable === true, streak: outcome.streak ?? null }) : null,
     createdAt,
   }).run();
   if (!options?.skipEvent) {

@@ -7,6 +7,7 @@ import { createCheckinPreset } from '../shared/siteCheckin.js';
 let resetUncertainClaimsForTests: typeof import('./customCheckinPersistenceService.js')['__resetUncertainClaimsForTests'];
 let hasUncertainDailyClaimToday: typeof import('./customCheckinPersistenceService.js')['hasUncertainDailyClaimToday'];
 let rememberUncertainDailyClaim: typeof import('./customCheckinPersistenceService.js')['rememberUncertainDailyClaim'];
+let persistCustomCheckinOutcome: typeof import('./customCheckinPersistenceService.js')['persistCustomCheckinOutcome'];
 
 describe('uncertain custom claim guard', () => {
   let db: typeof import('../db/index.js')['db'];
@@ -19,7 +20,7 @@ describe('uncertain custom claim guard', () => {
     const dbModule = await import('../db/index.js');
     db = dbModule.db;
     schema = dbModule.schema;
-    ({ __resetUncertainClaimsForTests: resetUncertainClaimsForTests, hasUncertainDailyClaimToday, rememberUncertainDailyClaim } = await import('./customCheckinPersistenceService.js'));
+    ({ __resetUncertainClaimsForTests: resetUncertainClaimsForTests, hasUncertainDailyClaimToday, rememberUncertainDailyClaim, persistCustomCheckinOutcome } = await import('./customCheckinPersistenceService.js'));
   });
   beforeEach(async () => {
     resetUncertainClaimsForTests();
@@ -48,5 +49,24 @@ describe('uncertain custom claim guard', () => {
     await db.insert(schema.checkinLogs).values({ accountId: account!.id, status: 'failed', message: 'uncertain', rewardDetails: JSON.stringify({ outcome: 'claim_uncertain' }), createdAt: when }).run();
     resetUncertainClaimsForTests();
     expect(await hasUncertainDailyClaimToday(account!.id, 'Asia/Shanghai', new Date('2026-12-16T15:59:40Z'))).toBe(true);
+  });
+
+  it('records a credit reward as an aggregatable amount so the balance column shows it', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'reward-fixture', url: 'https://reward.example', platform: 'sub2api', checkinConfig: JSON.stringify(createCheckinPreset('panel')) }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site!.id, username: 'reward-user', accessToken: 'fixture-session' }).returning().get();
+    await persistCustomCheckinOutcome(account as any, site as any, {
+      success: true,
+      outcome: 'claimed',
+      message: '签到领取成功',
+      reward: '12.5',
+      rawReward: 12.5,
+      rewardUnit: 'credit',
+      rewardAggregatable: true,
+    } as any, { skipEvent: true });
+
+    const log = await db.select().from(schema.checkinLogs).all();
+    expect(log).toHaveLength(1);
+    const details = JSON.parse(String(log[0].rewardDetails));
+    expect(details).toMatchObject({ outcome: 'claimed', rawAmount: 12.5, unit: 'credit', normalizedAmount: 12.5, aggregatable: true });
   });
 });
