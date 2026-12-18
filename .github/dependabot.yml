@@ -7,6 +7,11 @@ updates:
       day: monday
       time: "03:00"
       timezone: Asia/Shanghai
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 3
     open-pull-requests-limit: 6
     # 常规维护只接收兼容版本；此 allow 规则不限制安全更新。
     allow:
@@ -59,6 +64,8 @@ updates:
       day: monday
       time: "03:00"
       timezone: Asia/Shanghai
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       github-actions:
@@ -77,6 +84,8 @@ updates:
       day: monday
       time: "03:00"
       timezone: Asia/Shanghai
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       docker:
@@ -90,6 +99,11 @@ updates:
       day: monday
       time: "03:00"
       timezone: Asia/Shanghai
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 3
     open-pull-requests-limit: 6
     ignore:
       - dependency-name: "*"
