@@ -381,7 +381,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 **仅支持 API Key：**
 
-- 在 <https://platform.hopscotchlabs.ai/keys> 创建 Key，填入「API Token」字段
+- 在 <https://platform.hopscotchlabs.ai/keys> 创建 Key，填入「API Key」字段（原版界面为「粘贴 API Key」输入框）
 - 不支持用户名密码登录
 - 模型 ID 为固定的 `provider/model` 格式（如 `z-ai/glm-5.3`），不带前缀的模型名会被拒绝
 - Hopscotch 也提供 embeddings 接口 `/v1/embeddings`，可通过 metapi 的 `/v1/embeddings` 代理调用固定 ID 的嵌入模型（如 `cohere/embed-english-v3.0`）

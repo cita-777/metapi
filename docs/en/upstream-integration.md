@@ -381,7 +381,7 @@ For sites like CPA, it is recommended to use **API Key** directly:
 
 **API Key only:**
 
-- Create a key at <https://platform.hopscotchlabs.ai/keys> and enter it in the "API Token" field.
+- Create a key at <https://platform.hopscotchlabs.ai/keys> and paste it into the "API Key" field (the "粘贴 API Key" box in the original UI).
 - Username/password login is not supported.
 - Model IDs are pinned `provider/model` names (for example `z-ai/glm-5.3`); a bare model name is rejected.
 - Hopscotch also serves embeddings at `/v1/embeddings`; metapi's `/v1/embeddings` proxy works with pinned embedding ids such as `cohere/embed-english-v3.0`.
