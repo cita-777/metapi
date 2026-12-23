@@ -250,6 +250,11 @@ SOFTWARE.
   translate: 0 -50%;
   color: var(--chart-ink-2);
 }
+/* A name cut short shows its whole text on hover; its events still reach the plot. */
+.lc-core-category[title] {
+  pointer-events: auto;
+  cursor: default;
+}
 .lc-core-category[data-active="true"] {
   color: var(--chart-ink);
 }

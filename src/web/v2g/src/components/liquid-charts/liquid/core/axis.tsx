@@ -256,6 +256,13 @@ export function NameText({ text }: { text: ReactNode }) {
 /** A run of categories that belong together (the months of a year), named once under them. */
 export type CategoryGroup = { label: string; from: number; to: number };
 
+/** Gives a name cut short by an ellipsis its whole text on hover (core.css lets it take the
+ * pointer), and drops the title once the name fits. */
+function titleIfCut(name: HTMLElement) {
+  if (name.scrollWidth > name.clientWidth + 1) name.title = name.textContent ?? "";
+  else name.removeAttribute("title");
+}
+
 export function CategoryAxis({
   labels,
   position,
@@ -306,6 +313,7 @@ export function CategoryAxis({
           name.style.overflow =
           name.style.textOverflow =
             "";
+        name.removeAttribute("title");
       });
       if (orientation !== "left") return;
       // Measured whole; offsetWidth rounds, so one px more keeps a name that fits from an ellipsis.
@@ -316,6 +324,7 @@ export function CategoryAxis({
           name.style.maxWidth = `${Math.max(0, width)}px`;
           name.style.overflow = "hidden";
           name.style.textOverflow = "ellipsis";
+          titleIfCut(name);
         });
       return;
     }
@@ -328,6 +337,7 @@ export function CategoryAxis({
         // Ordinary names keep overflow visible so their separate year line remains intact.
         name.style.overflow = name.scrollWidth > name.clientWidth + 1 ? "hidden" : "";
         name.style.textOverflow = "ellipsis";
+        titleIfCut(name);
         return name.textContent ? name.offsetWidth : 0;
       });
       const placed = placeCategoryNames(
