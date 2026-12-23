@@ -374,8 +374,6 @@ docker compose logs --tail=50 metapi
 
 ### 常规升级
 
-||||||| parent of 807e2567 (docs: 说明 Docker 跨 Node 主版本升级与回滚限制)
-
 先同时备份数据库、`data` 和 `runtime`。若固定了镜像标签，先改用包含 Node.js 26
 的目标版本，保留原有的两个卷挂载，再在 Compose 目录执行：
 

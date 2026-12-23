@@ -385,8 +385,6 @@ Do not delete volumes, locks or database compatibility records to bypass startup
 
 ### Routine upgrades {#常规升级}
 
-||||||| parent of 807e2567 (docs: 说明 Docker 跨 Node 主版本升级与回滚限制)
-
 Back up the database, `data` and `runtime` together. If you pin an image tag, select a release
 that ships Node.js 26. Keep both volume mounts and run these commands in the Compose directory:
 
