@@ -368,6 +368,9 @@ export const proxyDebugAttempts = sqliteTable('proxy_debug_attempts', {
 export const proxyVideoTasks = sqliteTable('proxy_video_tasks', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   publicId: text('public_id').notNull(),
+  // 升级前没有记录创建者的任务按默认值归入全局代理令牌，托管 key 无法访问。
+  ownerType: text('owner_type').notNull().default('global_proxy_token'),
+  ownerId: text('owner_id').notNull().default('global'),
   upstreamVideoId: text('upstream_video_id').notNull(),
   siteUrl: text('site_url').notNull(),
   tokenValue: text('token_value').notNull(),

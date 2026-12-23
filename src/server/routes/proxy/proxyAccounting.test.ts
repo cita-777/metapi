@@ -22,7 +22,9 @@ vi.mock('../../services/modelPricingService.js', () => ({ estimateProxyCost: moc
 vi.mock('../../services/downstreamPolicyService.js', () => ({
   ensureModelAllowedForDownstreamKey: () => true, getDownstreamRoutingPolicy: () => ({}), recordDownstreamCostUsage: mocks.charge,
 }));
-vi.mock('../../middleware/auth.js', () => ({ getProxyAuthContext: () => ({ keyId: 41 }) }));
+vi.mock('../../middleware/auth.js', () => ({
+  getProxyAuthContext: () => ({ keyId: 41 }), getProxyResourceOwner: () => ({ ownerType: 'managed_key', ownerId: '41' }),
+}));
 vi.mock('../../services/proxyVideoTaskStore.js', () => ({ saveProxyVideoTask: () => ({ publicId: 'public-id' }) }));
 vi.mock('../../services/alertService.js', () => ({ reportProxyAllFailed: vi.fn(), reportTokenExpired: vi.fn() }));
 vi.mock('../../services/routeRefreshWorkflow.js', () => ({ refreshModelsAndRebuildRoutes: vi.fn() }));

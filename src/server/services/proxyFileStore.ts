@@ -1,5 +1,5 @@
 import { and, desc, eq, isNull, lt, or } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import type { ProxyResourceOwner } from '../middleware/auth.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -30,10 +30,9 @@ export type SaveProxyFileInput = ProxyResourceOwner & {
   sha256?: string | null;
 };
 
+// 文件 ID 会返回给下游，与视频任务 ID 一样使用密码学随机数。
 function buildPublicFileId(): string {
-  const timePart = Date.now().toString(36);
-  const randomPart = Math.random().toString(36).slice(2, 10);
-  return `${LOCAL_PROXY_FILE_ID_PREFIX}${timePart}-${randomPart}`;
+  return `${LOCAL_PROXY_FILE_ID_PREFIX}${randomBytes(16).toString('hex')}`;
 }
 
 function normalizeFilename(value: string): string {

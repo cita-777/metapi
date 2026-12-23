@@ -1820,7 +1820,10 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         const normalizedKey = asString(row.key);
         if (!normalizedKey) continue;
         const runtimeDownstream = runtimeState.downstreamApiKeyRuntimeByKey.get(normalizedKey);
+        // 本地任务和文件按密钥 ID 记录归属。仅相同密钥沿用本机 ID，忽略备份中的 ID。
+        const existingId = runtimeState.downstreamApiKeyIdByKey.get(normalizedKey);
         const insertedKey = await tx.insert(schema.downstreamApiKeys).values({
+          id: existingId,
           name: row.name,
           key: normalizedKey,
           description: row.description ?? null,
@@ -1839,7 +1842,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
           excludedCredentialRefs: row.excludedCredentialRefs ?? null,
           lastUsedAt: runtimeDownstream?.lastUsedAt ?? row.lastUsedAt ?? null,
         }).run();
-        const downstreamApiKeyId = requireInsertedRowId(
+        const downstreamApiKeyId = existingId ?? requireInsertedRowId(
           insertedKey,
           `failed to import downstream api key: ${maskSecret(normalizedKey, 2)}`,
         );

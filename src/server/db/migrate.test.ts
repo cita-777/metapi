@@ -98,6 +98,8 @@ describe('sqlite migrate bootstrap', () => {
         INSERT INTO route_channels (id, route_id, account_id, token_id) VALUES (31, 29, 17, 23);
         INSERT INTO checkin_logs (account_id, status, reward) VALUES (17, 'success', '1');
         INSERT INTO proxy_logs (route_id, channel_id, account_id, status) VALUES (29, 31, 17, 'success');
+        INSERT INTO proxy_video_tasks (public_id, upstream_video_id, site_url, token_value)
+          VALUES ('vid_legacy', 'video-upstream', 'https://site.test', 'legacy-key');
         INSERT INTO settings (key, value) VALUES ('token_router_site_runtime_health_v1', '{"version":1,"globalBySiteId":{"9":{}}}');
       `);
       await original.backup(copyPath);
@@ -123,6 +125,9 @@ describe('sqlite migrate bootstrap', () => {
       expect(copy.prepare('SELECT channel_id, status, source_snapshot FROM proxy_logs').all())
         .toEqual([{ channel_id: 31, status: 'success', source_snapshot: null }]);
       expect(copy.prepare('SELECT reward, identity_snapshot FROM checkin_logs').all()).toEqual([{ reward: '1', identity_snapshot: null }]);
+      // 1.4 的视频任务没有创建者，升级后只归全局代理令牌所有。
+      expect(copy.prepare('SELECT public_id, owner_type, owner_id FROM proxy_video_tasks').all())
+        .toEqual([{ public_id: 'vid_legacy', owner_type: 'global_proxy_token', owner_id: 'global' }]);
       expect(copy.prepare('SELECT value FROM settings WHERE key = ?').pluck().get('token_router_site_runtime_health_v1'))
         .toBe('{"version":1,"globalBySiteId":{"9":{}}}');
       expect(copy.prepare('SELECT count(*) FROM __drizzle_migrations').pluck().get()).toBe(journal.length);
@@ -457,9 +462,10 @@ describe('sqlite migrate bootstrap', () => {
       '0011_downstream_api_key_metadata',
       '0012_account_token_value_status',
       '0013_oauth_multi_provider',
-      // 0008 creates downstream_api_keys, so later table-dependent migrations
-      // must stay missing in this partial-journal fixture too.
+      // 0008 creates downstream_api_keys and proxy_video_tasks, so later
+      // table-dependent migrations must stay missing in this partial-journal fixture too.
       '0020_downstream_api_key_exclusions',
+      '0035_proxy_video_task_owner',
     ]);
     const appliedEntries = journalEntries.filter((entry) => !missingTags.has(entry.tag));
 

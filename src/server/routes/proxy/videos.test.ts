@@ -12,10 +12,12 @@ const reportTokenExpiredMock = vi.fn();
 const estimateProxyCostMock = vi.fn(async () => 0);
 const shouldRetryProxyRequestMock = vi.fn();
 const saveProxyVideoTaskMock = vi.fn();
-const getProxyVideoTaskByPublicIdMock = vi.fn();
-const deleteProxyVideoTaskByPublicIdMock = vi.fn();
+const getProxyVideoTaskByPublicIdForOwnerMock = vi.fn();
+const deleteProxyVideoTaskByPublicIdForOwnerMock = vi.fn();
 const refreshProxyVideoTaskSnapshotMock = vi.fn();
 const resolveProxyVideoTaskSiteMock = vi.fn();
+const getProxyResourceOwnerMock = vi.fn();
+const TEST_OWNER = { ownerType: 'managed_key', ownerId: '7' } as const;
 let siteApiEndpointRows: Array<Record<string, unknown>> = [];
 
 vi.mock('../../services/tokenRouter.js', () => ({
@@ -50,10 +52,15 @@ vi.mock('../../services/proxyRetryPolicy.js', () => ({
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
 }));
 
+vi.mock('../../middleware/auth.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../middleware/auth.js')>(),
+  getProxyResourceOwner: (...args: unknown[]) => getProxyResourceOwnerMock(...args),
+}));
+
 vi.mock('../../services/proxyVideoTaskStore.js', () => ({
   saveProxyVideoTask: (...args: unknown[]) => saveProxyVideoTaskMock(...args),
-  getProxyVideoTaskByPublicId: (...args: unknown[]) => getProxyVideoTaskByPublicIdMock(...args),
-  deleteProxyVideoTaskByPublicId: (...args: unknown[]) => deleteProxyVideoTaskByPublicIdMock(...args),
+  getProxyVideoTaskByPublicIdForOwner: (...args: unknown[]) => getProxyVideoTaskByPublicIdForOwnerMock(...args),
+  deleteProxyVideoTaskByPublicIdForOwner: (...args: unknown[]) => deleteProxyVideoTaskByPublicIdForOwnerMock(...args),
   refreshProxyVideoTaskSnapshot: (...args: unknown[]) => refreshProxyVideoTaskSnapshotMock(...args),
   resolveProxyVideoTaskSite: (...args: unknown[]) => resolveProxyVideoTaskSiteMock(...args),
 }));
@@ -122,10 +129,12 @@ describe('/v1/videos routes', () => {
     estimateProxyCostMock.mockClear();
     shouldRetryProxyRequestMock.mockReset();
     saveProxyVideoTaskMock.mockReset();
-    getProxyVideoTaskByPublicIdMock.mockReset();
-    deleteProxyVideoTaskByPublicIdMock.mockReset();
+    getProxyVideoTaskByPublicIdForOwnerMock.mockReset();
+    deleteProxyVideoTaskByPublicIdForOwnerMock.mockReset();
     refreshProxyVideoTaskSnapshotMock.mockReset();
     resolveProxyVideoTaskSiteMock.mockReset();
+    getProxyResourceOwnerMock.mockReset();
+    getProxyResourceOwnerMock.mockReturnValue(TEST_OWNER);
     siteApiEndpointRows = [];
     shouldRetryProxyRequestMock.mockReturnValue(false);
 
@@ -173,6 +182,8 @@ describe('/v1/videos routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(saveProxyVideoTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+      ownerType: 'managed_key',
+      ownerId: '7',
       upstreamVideoId: 'vid_upstream_123',
       requestedModel: 'sora-2',
       actualModel: 'sora-2',
@@ -271,7 +282,7 @@ describe('/v1/videos routes', () => {
 
   it('resolves local video ids back to the upstream task on GET', async () => {
     resolveProxyVideoTaskSiteMock.mockResolvedValue(null);
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_123',
       upstreamVideoId: 'vid_upstream_123',
       siteUrl: 'https://upstream.example.com',
@@ -293,9 +304,10 @@ describe('/v1/videos routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(getProxyVideoTaskByPublicIdForOwnerMock).toHaveBeenCalledWith('vid_local_123', TEST_OWNER);
     const [targetUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(targetUrl).toBe('https://upstream.example.com/v1/videos/vid_upstream_123');
-    expect(refreshProxyVideoTaskSnapshotMock).toHaveBeenCalledWith('vid_local_123', expect.objectContaining({
+    expect(refreshProxyVideoTaskSnapshotMock).toHaveBeenCalledWith('vid_local_123', TEST_OWNER, expect.objectContaining({
       lastUpstreamStatus: 200,
       statusSnapshot: expect.objectContaining({
         id: 'vid_upstream_123',
@@ -325,7 +337,7 @@ describe('/v1/videos routes', () => {
       url: 'https://panel.example.com',
       platform: 'openai',
     });
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_456',
       upstreamVideoId: 'vid_upstream_456',
       siteUrl: 'https://panel.example.com',
@@ -354,7 +366,7 @@ describe('/v1/videos routes', () => {
 
   it('uses the persisted api base url when the backing site can no longer be resolved', async () => {
     resolveProxyVideoTaskSiteMock.mockResolvedValue(null);
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_fallback',
       upstreamVideoId: 'vid_upstream_fallback',
       siteUrl: 'https://api-fallback.example.com',
@@ -397,7 +409,7 @@ describe('/v1/videos routes', () => {
       url: 'https://panel.example.com',
       platform: 'openai',
     });
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_retry_get',
       upstreamVideoId: 'vid_upstream_retry_get',
       siteUrl: 'https://api-videos.example.com',
@@ -420,7 +432,7 @@ describe('/v1/videos routes', () => {
   });
 
   it('deletes the upstream task and local mapping on DELETE', async () => {
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_123',
       upstreamVideoId: 'vid_upstream_123',
       siteUrl: 'https://upstream.example.com',
@@ -434,7 +446,7 @@ describe('/v1/videos routes', () => {
     });
 
     expect(response.statusCode).toBe(204);
-    expect(deleteProxyVideoTaskByPublicIdMock).toHaveBeenCalledWith('vid_local_123');
+    expect(deleteProxyVideoTaskByPublicIdForOwnerMock).toHaveBeenCalledWith('vid_local_123', TEST_OWNER);
   });
 
   it('preserves retryable upstream failures after mapped DELETE retries exhaust', async () => {
@@ -454,7 +466,7 @@ describe('/v1/videos routes', () => {
       url: 'https://panel.example.com',
       platform: 'openai',
     });
-    getProxyVideoTaskByPublicIdMock.mockResolvedValue({
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_retry_delete',
       upstreamVideoId: 'vid_upstream_retry_delete',
       siteUrl: 'https://api-videos.example.com',
@@ -474,5 +486,50 @@ describe('/v1/videos routes', () => {
     expect(response.statusCode).toBe(502);
     expect(response.headers['content-type']).toContain('text/plain');
     expect(response.body).toBe('temporary unavailable');
+  });
+
+  it.each(['GET', 'DELETE'] as const)(
+    'returns 404 for %s on a video task owned by another key without contacting upstream',
+    async (method) => {
+      getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue(null);
+
+      const response = await app.inject({
+        method,
+        url: '/v1/videos/vid_other_owner',
+      });
+
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toMatchObject({
+        error: { message: 'Video task not found', type: 'not_found_error' },
+      });
+      expect(getProxyVideoTaskByPublicIdForOwnerMock).toHaveBeenCalledWith('vid_other_owner', TEST_OWNER);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(resolveProxyVideoTaskSiteMock).not.toHaveBeenCalled();
+      expect(refreshProxyVideoTaskSnapshotMock).not.toHaveBeenCalled();
+      expect(deleteProxyVideoTaskByPublicIdForOwnerMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { method: 'POST', url: '/v1/videos' },
+    { method: 'GET', url: '/v1/videos/vid_local_123' },
+    { method: 'DELETE', url: '/v1/videos/vid_local_123' },
+  ] as const)('rejects $method $url without a proxy auth context', async ({ method, url }) => {
+    getProxyResourceOwnerMock.mockReturnValue(null);
+
+    const response = await app.inject({
+      method,
+      url,
+      ...(method === 'POST' ? { payload: { model: 'sora-2', prompt: 'a cat walking' } } : {}),
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toMatchObject({
+      error: { type: 'authentication_error' },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(saveProxyVideoTaskMock).not.toHaveBeenCalled();
+    expect(getProxyVideoTaskByPublicIdForOwnerMock).not.toHaveBeenCalled();
+    expect(deleteProxyVideoTaskByPublicIdForOwnerMock).not.toHaveBeenCalled();
   });
 });

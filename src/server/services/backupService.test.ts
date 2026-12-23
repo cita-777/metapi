@@ -710,6 +710,8 @@ describe('backupService', () => {
 
     await db.insert(schema.proxyVideoTasks).values({
       publicId: 'video-task-1',
+      ownerType: 'managed_key',
+      ownerId: String(downstreamKey.id),
       upstreamVideoId: 'upstream-video-1',
       siteUrl: site.url,
       tokenValue: account.accessToken,
@@ -1019,8 +1021,39 @@ describe('backupService', () => {
       }),
     ]);
     expect(restoredEvents).toHaveLength(1);
-    expect(restoredProxyVideoTasks).toHaveLength(1);
+    expect(restoredProxyVideoTasks).toEqual([
+      expect.objectContaining({
+        publicId: 'video-task-1',
+        ownerType: 'managed_key',
+        ownerId: String(restoredDownstreamKeys[0].id),
+      }),
+    ]);
     expect(restoredProxyFiles).toHaveLength(1);
+  });
+
+  it('only preserves a local owner ID for the same downstream key during restore', async () => {
+    const original = await db.insert(schema.downstreamApiKeys).values({
+      name: 'Local key',
+      key: 'local-original',
+    }).returning().get();
+    const exported = await backupService.exportBackup('accounts');
+    if (!('accounts' in exported)) throw new Error('Expected an accounts backup');
+    const result = await backupService.importBackup({
+      ...exported,
+      accounts: {
+        ...exported.accounts,
+        downstreamApiKeys: [
+          { id: original.id, name: 'Local key', key: 'replacement' },
+          { id: original.id + 100, name: 'Renamed', key: original.key },
+        ],
+      },
+    });
+
+    expect(result.allImported).toBe(true);
+    const keys = await db.select().from(schema.downstreamApiKeys).all();
+    expect(keys).toHaveLength(2);
+    expect(keys.find((key) => key.key === original.key)?.id).toBe(original.id);
+    expect(keys.find((key) => key.key === 'replacement')?.id).toBeGreaterThan(original.id);
   });
 
   it('keeps importing native v2.0 backups without the new v2.1 config arrays', async () => {

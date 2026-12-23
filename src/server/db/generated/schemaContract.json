@@ -1667,6 +1667,18 @@
           "notNull": false,
           "defaultValue": "datetime('now')",
           "primaryKey": false
+        },
+        "owner_type": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'global_proxy_token'",
+          "primaryKey": false
+        },
+        "owner_id": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'global'",
+          "primaryKey": false
         }
       }
     },

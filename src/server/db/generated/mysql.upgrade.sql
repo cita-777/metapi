@@ -9,6 +9,8 @@ ALTER TABLE `checkin_logs` ADD COLUMN `identity_snapshot` JSON;
 ALTER TABLE `proxy_logs` ADD COLUMN `access_type_snapshot` TEXT;
 ALTER TABLE `proxy_logs` ADD COLUMN `termination_reason` TEXT;
 ALTER TABLE `proxy_logs` ADD COLUMN `source_snapshot` JSON;
+ALTER TABLE `proxy_video_tasks` ADD COLUMN `owner_type` VARCHAR(191) NOT NULL DEFAULT 'global_proxy_token';
+ALTER TABLE `proxy_video_tasks` ADD COLUMN `owner_id` VARCHAR(191) NOT NULL DEFAULT 'global';
 ALTER TABLE `route_channels` ADD COLUMN `sort_order` INT NOT NULL DEFAULT 0;
 ALTER TABLE `token_routes` ADD COLUMN `routing_config` JSON;
 CREATE UNIQUE INDEX `insight_day_usage_dimensions_unique` ON `insight_day_usage` (`local_day`(191), `site_id_snapshot`, `platform_snapshot`(191), `access_type`(191), `model`(191));

@@ -9,12 +9,14 @@ import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit } from '../../
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
 import { cloneFormDataWithOverrides, ensureMultipartBufferParser, parseMultipartFormData } from '../../services/multipart.js';
 import { buildUpstreamUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
+import { getProxyResourceOwner } from '../../middleware/auth.js';
 import {
-  deleteProxyVideoTaskByPublicId,
-  getProxyVideoTaskByPublicId,
+  deleteProxyVideoTaskByPublicIdForOwner,
+  getProxyVideoTaskByPublicIdForOwner,
   refreshProxyVideoTaskSnapshot,
   resolveProxyVideoTaskSite,
   saveProxyVideoTask,
+  type ProxyVideoTaskRecord,
 } from '../../services/proxyVideoTaskStore.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
@@ -34,10 +36,25 @@ function rewriteVideoResponsePublicId(payload: unknown, publicId: string): unkno
   };
 }
 
+function sendMissingProxyAuthContext(reply: FastifyReply) {
+  return reply.code(401).send({
+    error: { message: 'Missing proxy auth context', type: 'authentication_error' },
+  });
+}
+
+function sendVideoTaskNotFound(reply: FastifyReply) {
+  return reply.code(404).send({
+    error: { message: 'Video task not found', type: 'not_found_error' },
+  });
+}
+
 export async function videosProxyRoute(app: FastifyInstance) {
   ensureMultipartBufferParser(app);
 
   app.post('/v1/videos', async (request: FastifyRequest, reply: FastifyReply) => {
+    const owner = getProxyResourceOwner(request);
+    if (!owner) return sendMissingProxyAuthContext(reply);
+
     const multipartForm = await parseMultipartFormData(request);
     const jsonBody = (!multipartForm && request.body && typeof request.body === 'object')
       ? request.body as Record<string, unknown>
@@ -143,6 +160,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
         }
 
         const mapping = await saveProxyVideoTask({
+          ...owner,
           upstreamVideoId,
           siteUrl: baseUrl,
           tokenValue: selected.tokenValue,
@@ -194,12 +212,10 @@ export async function videosProxyRoute(app: FastifyInstance) {
   });
 
   app.get('/v1/videos/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-    const mapping = await getProxyVideoTaskByPublicId(request.params.id);
-    if (!mapping) {
-      return reply.code(404).send({
-        error: { message: 'Video task not found', type: 'not_found_error' },
-      });
-    }
+    const owner = getProxyResourceOwner(request);
+    if (!owner) return sendMissingProxyAuthContext(reply);
+    const mapping = await getProxyVideoTaskByPublicIdForOwner(request.params.id, owner);
+    if (!mapping) return sendVideoTaskNotFound(reply);
 
     let upstream: Awaited<ReturnType<typeof fetch>>;
     try {
@@ -213,7 +229,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
     const text = await readRuntimeResponseText(upstream, { strict: true });
     try {
       const data = JSON.parse(text);
-      await refreshProxyVideoTaskSnapshot(mapping.publicId, {
+      await refreshProxyVideoTaskSnapshot(mapping.publicId, owner, {
         statusSnapshot: data,
         upstreamResponseMeta: {
           contentType: upstream.headers.get('content-type') || 'application/json',
@@ -227,12 +243,10 @@ export async function videosProxyRoute(app: FastifyInstance) {
   });
 
   app.delete('/v1/videos/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-    const mapping = await getProxyVideoTaskByPublicId(request.params.id);
-    if (!mapping) {
-      return reply.code(404).send({
-        error: { message: 'Video task not found', type: 'not_found_error' },
-      });
-    }
+    const owner = getProxyResourceOwner(request);
+    if (!owner) return sendMissingProxyAuthContext(reply);
+    const mapping = await getProxyVideoTaskByPublicIdForOwner(request.params.id, owner);
+    if (!mapping) return sendVideoTaskNotFound(reply);
 
     let upstream: Awaited<ReturnType<typeof fetch>>;
     try {
@@ -245,7 +259,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
     }
     if (upstream.ok) {
       await upstream.body?.cancel().catch(() => undefined);
-      await deleteProxyVideoTaskByPublicId(mapping.publicId);
+      await deleteProxyVideoTaskByPublicIdForOwner(mapping.publicId, owner);
       return reply.code(upstream.status).send();
     }
 
@@ -257,7 +271,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
 }
 
 async function requestMappedVideoTaskUpstream(
-  mapping: NonNullable<Awaited<ReturnType<typeof getProxyVideoTaskByPublicId>>>,
+  mapping: ProxyVideoTaskRecord,
   method: 'GET' | 'DELETE',
 ): Promise<{ upstream: Awaited<ReturnType<typeof fetch>> }> {
   const buildRequest = async (baseUrl: string) => {

@@ -29,7 +29,7 @@ describe('proxyFileStore', () => {
       contentBase64: Buffer.from('%PDF-1.7 test file').toString('base64'),
     });
 
-    expect(created.publicId).toMatch(/^file[_-]metapi[_-]/);
+    expect(created.publicId).toMatch(/^file-metapi-[0-9a-f]{32}$/);
     expect(created.byteSize).toBeGreaterThan(0);
     expect(created.mimeType).toBe('application/pdf');
 

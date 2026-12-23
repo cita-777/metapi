@@ -9,6 +9,8 @@ ALTER TABLE "checkin_logs" ADD COLUMN "identity_snapshot" JSONB;
 ALTER TABLE "proxy_logs" ADD COLUMN "access_type_snapshot" TEXT;
 ALTER TABLE "proxy_logs" ADD COLUMN "termination_reason" TEXT;
 ALTER TABLE "proxy_logs" ADD COLUMN "source_snapshot" JSONB;
+ALTER TABLE "proxy_video_tasks" ADD COLUMN "owner_type" TEXT NOT NULL DEFAULT 'global_proxy_token';
+ALTER TABLE "proxy_video_tasks" ADD COLUMN "owner_id" TEXT NOT NULL DEFAULT 'global';
 ALTER TABLE "route_channels" ADD COLUMN "sort_order" INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE "token_routes" ADD COLUMN "routing_config" JSONB;
 CREATE UNIQUE INDEX "insight_day_usage_dimensions_unique" ON "insight_day_usage" ("local_day", "site_id_snapshot", "platform_snapshot", "access_type", "model");
