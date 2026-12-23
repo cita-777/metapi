@@ -258,8 +258,8 @@ export type CategoryGroup = { label: string; from: number; to: number };
 
 /** Gives a name cut short by an ellipsis its whole text on hover (core.css lets it take the
  * pointer), and drops the title once the name fits. */
-function titleIfCut(name: HTMLElement) {
-  if (name.scrollWidth > name.clientWidth + 1) name.title = name.textContent ?? "";
+function titleIfCut(name: HTMLElement, cut: boolean) {
+  if (cut) name.title = name.textContent ?? "";
   else name.removeAttribute("title");
 }
 
@@ -324,7 +324,7 @@ export function CategoryAxis({
           name.style.maxWidth = `${Math.max(0, width)}px`;
           name.style.overflow = "hidden";
           name.style.textOverflow = "ellipsis";
-          titleIfCut(name);
+          titleIfCut(name, name.scrollWidth > name.clientWidth);
         });
       return;
     }
@@ -335,9 +335,10 @@ export function CategoryAxis({
         name.style.maxWidth = `${width - 2}px`;
         // A name longer than the entire frame gets an explicit ellipsis, never smaller type.
         // Ordinary names keep overflow visible so their separate year line remains intact.
-        name.style.overflow = name.scrollWidth > name.clientWidth + 1 ? "hidden" : "";
+        const cut = name.scrollWidth > name.clientWidth + 1;
+        name.style.overflow = cut ? "hidden" : "";
         name.style.textOverflow = "ellipsis";
-        titleIfCut(name);
+        titleIfCut(name, cut);
         return name.textContent ? name.offsetWidth : 0;
       });
       const placed = placeCategoryNames(
