@@ -10,7 +10,7 @@ import {
   upstreamError,
 } from './live-checks.mjs';
 
-async function findLog({ base, tokens }, client, signal) {
+async function findLogs({ base, tokens }, client, signal) {
   const url = new URL('/api/stats/proxy-logs?view=query&limit=2', base);
   url.searchParams.set('client', 'app:' + client);
   const deadline = Date.now() + 5_000;
@@ -20,9 +20,10 @@ async function findLog({ base, tokens }, client, signal) {
     });
     if (!response.ok) throw new Error('log query failed');
     const rows = (await response.json()).items.filter(row => row.clientAppId === client);
-    if (rows.length) return rows.length === 1 ? rows[0] : undefined;
+    if (rows.length) return rows;
     await delay(100, undefined, { signal });
   } while (Date.now() < deadline);
+  return [];
 }
 
 async function probe(server, protocol, model, stream, signal, mock, previous) {
@@ -54,13 +55,14 @@ async function probe(server, protocol, model, stream, signal, mock, previous) {
       }
     }
     reason = '代理日志读取失败';
-    const log = await findLog(server, client, AbortSignal.any([signal, AbortSignal.timeout(7_000)]));
+    const logs = await findLogs(server, client, AbortSignal.any([signal, AbortSignal.timeout(7_000)]));
+    const log = logs.length === 1 ? logs[0] : undefined;
     // 只有一个可用渠道时，限流可能在下游表现为 503。按本次请求的日志核对原始状态。
     if (failure) {
       const cause = upstreamError(log?.httpStatus, log?.errorMessage ?? '');
       if (Number.isInteger(log?.httpStatus)) row.upstreamStatus = log.httpStatus;
       if (cause.verdict === HUMAN || cause.errorSummary !== '[redacted]') return { ...row, ...cause };
-      if (isCooldownAfterLimit(previous, response.status, text, log)) {
+      if (isCooldownAfterLimit(previous, response.status, text, logs.length)) {
         return { ...row, verdict: HUMAN, reason: '上一条请求被上游限流，渠道仍在冷却' };
       }
       return { ...row, ...failure };

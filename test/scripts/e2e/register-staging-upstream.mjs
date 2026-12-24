@@ -1,3 +1,4 @@
+import { analyzePrimarySiteUrl } from '../../../src/shared/sitePrimaryUrl.js';
 import { stripTrailingSlashes } from '../../../src/shared/urlNormalization.js';
 // Register a staging-only site, account, and route refresh against a loopback mock upstream.
 // This talks to a running staging server. It does not write a committed seed.
@@ -65,9 +66,10 @@ async function send(fetchImpl, base, token, method, path, body) {
 // 全新实例预置了 OpenAI、Claude、Gemini 官方站点，同平台同地址不能重复登记，此时改用已有站点。
 async function findExistingSite(fetchImpl, base, token, { platform, url }) {
   const sites = await send(fetchImpl, base, token, 'GET', '/api/sites');
-  const wanted = stripTrailingSlashes(url);
+  // 服务端保存前会去掉 /v1 等已知后缀，这里用同一规则比较。
+  const wanted = analyzePrimarySiteUrl(url).persistedUrl;
   return Array.isArray(sites)
-    ? sites.find((site) => site.platform === platform && stripTrailingSlashes(site.url) === wanted)
+    ? sites.find((site) => site.platform === platform && analyzePrimarySiteUrl(site.url).persistedUrl === wanted)
     : undefined;
 }
 

@@ -82,13 +82,16 @@ describe('本地 Live E2E 纯检查（不启动服务或读取环境凭据）', 
     expect(checkResponse('CHAT', false, 200, '', '{"choices":[]}')?.verdict).toBe('stop');
   });
 
-  it('没有正文且输出 token 用尽时提示换模型，其他未完成状态仍然阻断', () => {
+  it('输出 token 用尽且没有正文，或 Responses 因此未完成时提示换模型，其他未完成状态仍然阻断', () => {
     const type = 'text/event-stream';
     const exhausted = { verdict: 'needs a human', reason: '输出 token 用尽，请换用不推理的模型' };
     const incomplete = (reason: string) => JSON.stringify({
       status: 'incomplete', error: null, incomplete_details: { reason }, output: [{ type: 'reasoning', content: [] }],
     });
     expect(checkResponse('RESPONSES', false, 200, '', incomplete('max_output_tokens'))).toEqual(exhausted);
+    expect(checkResponse('RESPONSES', false, 200, '', JSON.stringify({
+      ...JSON.parse(incomplete('max_output_tokens')), output_text: 'partial',
+    }))).toEqual(exhausted);
     expect(checkResponse('CHAT', false, 200, '', '{"choices":[{"message":{"content":null},"finish_reason":"length"}]}')).toEqual(exhausted);
     expect(checkResponse('CHAT', true, 200, type, 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')).toEqual(exhausted);
     expect(checkResponse('ANTHROPIC', true, 200, type,
@@ -105,15 +108,16 @@ describe('本地 Live E2E 纯检查（不启动服务或读取环境凭据）', 
   it('只有紧接着上游 429 且没有代理日志的无渠道响应才算限流冷却', () => {
     const text = '{"error":{"message":"No available channels for this model","type":"server_error"}}';
     const limited = { status: 503, upstreamStatus: 429 };
-    expect(isCooldownAfterLimit(limited, 503, text, undefined)).toBe(true);
-    expect(isCooldownAfterLimit({ status: 429 }, 503, text, undefined)).toBe(true);
-    expect(isCooldownAfterLimit(undefined, 503, text, undefined)).toBe(false);
-    expect(isCooldownAfterLimit({ status: 200 }, 503, text, undefined)).toBe(false);
-    expect(isCooldownAfterLimit({ status: 503, upstreamStatus: 500 }, 503, text, undefined)).toBe(false);
-    expect(isCooldownAfterLimit(limited, 503, text, { httpStatus: 503 })).toBe(false);
-    expect(isCooldownAfterLimit(limited, 500, text, undefined)).toBe(false);
-    expect(isCooldownAfterLimit(limited, 503, '{"error":{"message":"other"}}', undefined)).toBe(false);
-    expect(isCooldownAfterLimit(limited, 503, 'not json', undefined)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 503, text, 0)).toBe(true);
+    expect(isCooldownAfterLimit({ status: 429 }, 503, text, 0)).toBe(true);
+    expect(isCooldownAfterLimit(undefined, 503, text, 0)).toBe(false);
+    expect(isCooldownAfterLimit({ status: 200 }, 503, text, 0)).toBe(false);
+    expect(isCooldownAfterLimit({ status: 503, upstreamStatus: 500 }, 503, text, 0)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 503, text, 1)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 503, text, 2)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 500, text, 0)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 503, '{"error":{"message":"other"}}', 0)).toBe(false);
+    expect(isCooldownAfterLimit(limited, 503, 'not json', 0)).toBe(false);
   });
 
   it('缺失或不匹配的记录、未知用量及未写金额均阻断', () => {

@@ -46,7 +46,7 @@ METAPI_LIVE_CHAT_MODEL=mock-chat
 - `pass`：Chat 非流式和流式各一次、Responses 非流式一次、Messages 流式一次、Gemini 非流式一次。每次 HTTP 200，正文有文本。流必须收到 Chat 的 `[DONE]` 或 Messages 的 `message_stop`，并在 60 秒内读完。按唯一客户端标识核对本次成功日志、模型和流式标记，要求 `totalTokens > 0` 且 `estimatedCost` 为非负有限数，允许明确写入的零费用。
 - `needs a human`：缺少或无效的协议配置、上游限流或额度不足、输出 token 用尽。检查对应变量、额度和账户状态后重测。若下游为 503，脚本也会查本次代理日志中的上游状态。
   - 渠道仍在冷却：Chat 的第一条请求被上游 429 限流后，唯一的渠道进入冷却，第二条请求会直接返回 503。只有上一条确认为 429、本次没有代理日志且返回固定的无渠道文案时才归入这里，其他 503 仍是 `stop`。
-  - 输出 token 用尽：响应因达到 16 个 token 上限而结束，且没有正文（Responses 只看 `incomplete` 和 `max_output_tokens`）。多半是模型先推理用光了输出，请换用不推理的模型。
+  - 输出 token 用尽：响应因达到 16 个 token 上限而结束，且没有正文。Responses 只看 `incomplete` 和 `max_output_tokens`，带部分正文时也归入这里。多半是模型先推理用光了输出，请换用不推理的模型。
 - `stop`：其他错误，包括文件损坏、启动失败、转换异常、超时、缺失日志、用量或计费。修复后再打 tag。
 
 总结果取最差一档。只有 `stop` 退出 1，另外两档均退出 0，所以要读结论。`release:preflight` 在正式版始终提示手动确认，不自动信任历史报告。

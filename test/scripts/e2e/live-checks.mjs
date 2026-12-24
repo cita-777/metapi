@@ -84,8 +84,8 @@ export function upstreamError(status, raw) {
 
 // 一次性实例里每个协议只有一个渠道。上一条请求被上游限流后渠道进入冷却，下一条请求选不到渠道，
 // 代理直接返回这条固定文案，不会产生代理日志。三个条件同时满足才算限流的后续影响。
-export function isCooldownAfterLimit(previous, status, text, log) {
-  if (status !== 503 || log || (previous?.upstreamStatus ?? previous?.status) !== 429) return false;
+export function isCooldownAfterLimit(previous, status, text, logCount) {
+  if (status !== 503 || logCount !== 0 || (previous?.upstreamStatus ?? previous?.status) !== 429) return false;
   try {
     return JSON.parse(text).error?.message === 'No available channels for this model';
   } catch {
@@ -93,6 +93,8 @@ export function isCooldownAfterLimit(previous, status, text, log) {
   }
 }
 
+// Responses 用尽输出时状态是 incomplete，带不带部分正文都不是代理故障，但也不能算完整通过。
+// 其他协议没有这个状态，只在没有正文时归入这里。
 const EXHAUSTED = { verdict: HUMAN, reason: '输出 token 用尽，请换用不推理的模型' };
 
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;

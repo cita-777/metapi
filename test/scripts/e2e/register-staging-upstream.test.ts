@@ -88,6 +88,10 @@ describe('staging upstream registration helper', () => {
     await expect(registerSiteAccount({ ...options, reuseExistingSite: true })).resolves.toEqual({ siteId: 3, accountId: 8 });
     expect(calls).toEqual(['POST /api/sites', 'GET /api/sites', 'POST /api/accounts', 'POST /api/accounts/8/models/manual']);
 
+    await expect(registerSiteAccount({
+      ...options, reuseExistingSite: true, site: { ...options.site, url: 'http://127.0.0.1:9/v1beta/' },
+    })).resolves.toEqual({ siteId: 3, accountId: 8 });
+
     calls.length = 0;
     await expect(registerSiteAccount(options)).rejects.toMatchObject({ status: 409 });
     expect(calls).toEqual(['POST /api/sites']);
