@@ -49,7 +49,7 @@ METAPI_LIVE_CHAT_MODEL=mock-chat
   - 输出 token 用尽：响应因达到 16 个 token 上限而结束，且没有正文。Responses 只看 `incomplete` 和 `max_output_tokens`，带部分正文时也归入这里。多半是模型先推理用光了输出，请换用不推理的模型。
 - `stop`：其他错误，包括文件损坏、启动失败、转换异常、超时、缺失日志、用量或计费。修复后再打 tag。
 
-总结果取最差一档。只有 `stop` 退出 1，另外两档均退出 0，所以要读结论。`release:preflight` 在正式版始终提示手动确认，不自动信任历史报告。
+总结果取最差一档。只有 `stop` 退出 1，另外两档均退出 0，所以要读结论。`needs a human` 不算通过，处理后复测到 `pass` 才打 tag。`release:preflight` 在正式版始终提示手动确认，不自动信任历史报告。
 
 ## 费用估算
 

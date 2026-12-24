@@ -173,7 +173,8 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
 不执行请求、不读取凭据或报告。不得用自测代替、接入 CI 或上传报告。
 
 - pass：四种协议共五次请求的状态、内容、流结束、代理日志、用量及计费均通过。
-- needs a human：配置缺失或不合法、上游额度不足或限流。维护者处理后复测并在本地记录结论。
+- needs a human：配置缺失或不合法、上游额度不足或限流（含限流后的渠道冷却）、输出 token 用尽。
+  这不算通过，处理后复测到 pass 才打 tag，并在本地记录结论。
 - stop：其他错误、流未结束或日志、用量、计费检查失败。修复前不打 tag。
 
 ## 4. Validation & Error Matrix
