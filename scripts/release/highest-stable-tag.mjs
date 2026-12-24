@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export function highestStableTag(pages) {
@@ -14,6 +13,24 @@ export function highestStableTag(pages) {
   return versions[0]?.tag ?? '';
 }
 
+export async function listReleases({ repository, token, fetchImpl = fetch }) {
+  const pages = [];
+  for (let page = 1; ; page += 1) {
+    const response = await fetchImpl(`https://api.github.com/repos/${repository}/releases?per_page=100&page=${page}`, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`Listing releases failed: HTTP ${response.status}`);
+    const releases = await response.json();
+    pages.push(releases);
+    if (releases.length < 100) return pages;
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log(highestStableTag(JSON.parse(readFileSync(0, 'utf8'))));
+  const { REPOSITORY: repository, GH_TOKEN: token } = process.env;
+  if (!repository || !token) throw new Error('REPOSITORY and GH_TOKEN are required');
+  const tag = highestStableTag(await listReleases({ repository, token }));
+  if (!tag) throw new Error('No published stable release found');
+  console.log(tag);
 }

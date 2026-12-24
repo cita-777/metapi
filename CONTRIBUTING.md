@@ -213,6 +213,7 @@ chore: upgrade Vite to 6.0
 `N` 从 1 开始，每次发布递增。发布后的 tag 和资产不改写；修复需使用新版本。
 `release.yml` 验证 tag 与包版本一致，并在 AMD64/ARM64 原生 Linux 环境构建、冒烟。
 服务器校验清单由 GitHub Actions OIDC 签名，全部资产上传到草稿后才公开。
+Release 公开后由 `promote-release.yml` 合并多架构镜像标签，最后更新 Docker `latest` 和 GitHub Latest。
 开发版不会标记为 GitHub Latest，也不会推进 Docker `latest`。
 应用内双渠道适用于服务器更新；Electron 的自动更新有独立机制。
 

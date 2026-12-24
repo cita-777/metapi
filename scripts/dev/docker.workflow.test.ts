@@ -16,7 +16,7 @@ describe('docker and release workflows', () => {
     const image = `node:${major}-bookworm-slim`;
     expect(dockerfile.match(/^FROM .+$/gm)).toEqual([`FROM ${image} AS builder`, `FROM ${image}`]);
     expect(dockerfile.match(/--target=\S+/g)).toEqual(Array(2).fill(`--target=node${major}`));
-    for (const name of ['ci', 'docs-pages', 'harness-drift-report', 'release', 'translate-docs']) {
+    for (const name of ['ci', 'docs-pages', 'harness-drift-report', 'promote-release', 'release', 'translate-docs']) {
       const workflow = readFileSync(`.github/workflows/${name}.yml`, 'utf8');
       const pins = Array.from(workflow.matchAll(/(?:NODE_VERSION|node-version): (\d+)/g), match => match[1]);
       expect([...new Set(pins)], name).toEqual([major]);

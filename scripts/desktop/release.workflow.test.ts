@@ -28,11 +28,10 @@ describe('release workflow', () => {
     expect(workflow).toContain("if: runner.os == 'Linux'");
     expect(workflow).toContain('sudo apt-get install --no-install-recommends -y rpm');
   });
-  it('queues tags and resumes promotion without replacing public assets', () => {
+  it('queues tags and resumes publishing without replacing public assets', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
     expect(workflow).toContain('queue: max');
     expect(workflow).toContain('node scripts/release/verify-public-assets.mjs release-state.json');
-    expect(workflow).toContain('--tag "$image:latest-$arch" "$image:$RELEASE_TAG-$arch"');
   });
 
 });

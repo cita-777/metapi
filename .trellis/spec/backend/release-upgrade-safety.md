@@ -49,6 +49,10 @@ preflight 退出码：没有 stop 为 `0`，有 stop 为 `1`，用法错误为 `
    `--notes-file` 传入并保留 `--generate-notes`：GitHub 把说明文件放在前面，自动生成的 PR 列表作为附录接在后面。
    文件不存在时保持只用 `--generate-notes`。附录按 `.github/release.yml` 分类：`no-changelog` 的 PR 不列出，
    带 `dependencies` 标签的 Dependabot PR 归入“依赖更新”。
+5. Release 公开后，`release.yml` 调用 `promote-release.yml` 合并多架构镜像标签，最后才更新 Docker `latest` 和
+   GitHub Latest。Release 已公开但后续步骤失败时，先重跑失败的任务；重跑仍失败且需要修改流程时，修复合入
+   `main` 后在 `main` 上手动运行 `Promote release` 并填写该 tag。它可以重复运行，不重新构建镜像，也不改动
+   已公开的资产。
 
 ### changelog 片段
 
@@ -83,7 +87,7 @@ preflight 用上一个 tag 到 HEAD 的改动路径匹配下表的 glob：`*` �
 | `database` | 数据库迁移 | `drizzle/**` `drizzle.config.ts` `src/server/db/**` `scripts/dev/db-smoke.ts` `scripts/dev/generate-schema-contract.ts` `scripts/dev/generate-upgrade-fixture.ts` `scripts/dev/copy-runtime-db-generated.ts` |
 | `update-center` | 更新中心 | `src/server/services/updateCenter*` `src/server/routes/api/updateCenter*` `src/server/shared/updateCenterReminder.ts` `src/shared/updateCenterReminder*` `src/web/pages/settings/UpdateCenterSection*` `src/web/pages/helpers/updateCenterPresentation*` `src/web/v2g/src/pages/operations/UpdateCenterPanel*` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `scripts/release/release-metadata.mjs` `test/fixtures/mock-release/**` `docker/Dockerfile` `docker/docker-compose*.yml` `.nvmrc` |
 | `desktop` | 桌面打包 | `src/desktop/**` `scripts/desktop/**` `electron-builder.yml` `build/**` `tsconfig.desktop.json` `scripts/runtime/**` `package.json` `package-lock.json` `.github/workflows/release.yml` |
-| `docker` | Docker 多架构 | `docker/**` `.dockerignore` `.nvmrc` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `package.json` `package-lock.json` `.github/workflows/release.yml` `.github/workflows/publish-ghcr.yml` |
+| `docker` | Docker 多架构 | `docker/**` `.dockerignore` `.nvmrc` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `package.json` `package-lock.json` `.github/workflows/release.yml` `.github/workflows/promote-release.yml` `.github/workflows/publish-ghcr.yml` |
 | `auth-boundary` | 鉴权边界 | `src/server/middleware/**` `src/server/desktop.ts` `src/server/config.ts` `test/ci/auth-boundary-allow.txt` `test/scripts/ci/auth-boundary-guard.mjs` |
 | `live-e2e` | 本地 Live E2E | `@stable` |
 <!-- release-gates:end -->
@@ -220,6 +224,8 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
   上一个 tag 的选择、只改版本号的 lockfile 不触发 gate；解析本文件的 gate 表，确认每个 glob 至少
   匹配一个已跟踪文件，鉴权 gate 覆盖 `auth-boundary-guard.mjs` 的 `BOUNDARY_FILES`。
 - `scripts/release/validate-release.test.ts`：`resolveReleaseTarget()` 的合法与非法输入。
+- `scripts/release/promote-release.workflow.test.ts`：正式发布与手动补发共用同一流程、只接受已公开的 tag、
+  合并两个仓库的双架构标签，以及只有最高正式版更新 latest。
 - `scripts/release/release-notes.workflow.test.ts`：`changelog.yml` 的触发、权限和跳过条件，
   `release.yml` 的说明文件分支，`.github/release.yml` 的排除与分类。
 
