@@ -44,6 +44,7 @@ const platforms = [
   "orcarouter",
   "cheaperinference",
   "nodecode",
+  "hopscotch",
 ];
 
 export function SiteEditor({

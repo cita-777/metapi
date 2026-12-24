@@ -82,6 +82,10 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('nodecode')?.platformName).toBe('nodecode');
   });
 
+  it('supports the dedicated hopscotch adapter', () => {
+    expect(getAdapter('hopscotch')?.platformName).toBe('hopscotch');
+  });
+
   it('detects anyrouter URL before generic new-api adapter', async () => {
     const result = await detectPlatform('https://anyrouter.top');
     expect(result?.adapter.platformName).toBe('anyrouter');
@@ -125,6 +129,18 @@ describe('getAdapter platform aliases', () => {
     await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
       const result = await detectPlatform(`${baseUrl}/nodecode`);
       expect(result?.adapter.platformName).not.toBe('nodecode');
+    });
+  });
+
+  it('detects hopscotch URL via the dedicated adapter', async () => {
+    const adapter = await detectPlatform('https://api.hopscotchlabs.ai');
+    expect(adapter?.adapter.platformName).toBe('hopscotch');
+  });
+
+  it('does not detect Hopscotch from an unrelated URL component', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/hopscotch`);
+      expect(result?.adapter.platformName).not.toBe('hopscotch');
     });
   });
 

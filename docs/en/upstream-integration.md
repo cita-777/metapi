@@ -365,6 +365,39 @@ For sites like CPA, it is recommended to use **API Key** directly:
 
 ---
 
+### Hopscotch {#hopscotch}
+
+**Applicable platform:** [Hopscotch](https://hopscotchlabs.ai) official OpenAI-compatible router
+
+#### Site Configuration {#hopscotch-site-configuration}
+
+| Field | Description | Example |
+|------|------|------|
+| **Site Name** | Custom name | `Hopscotch` |
+| **Site URL** | Hopscotch API endpoint (**excluding** the `/v1` suffix) | `https://api.hopscotchlabs.ai` |
+| **Platform Type** | Select `hopscotch` | - |
+
+#### Account Credentials {#hopscotch-account-credentials}
+
+**API Key only:**
+
+- Create a key at <https://platform.hopscotchlabs.ai/keys> and paste it into the "API Key" field (the "粘贴 API Key" box in the original UI).
+- Username/password login is not supported.
+- Model IDs are pinned `provider/model` names (for example `z-ai/glm-5.3`); a bare model name is rejected.
+- Hopscotch also serves embeddings at `/v1/embeddings`; metapi's `/v1/embeddings` proxy works with pinned embedding ids such as `cohere/embed-english-v3.0`.
+
+#### Feature Limitations {#hopscotch-feature-limitations}
+
+| Feature | Support |
+|------|----------|
+| Model list retrieval | ✅ Supported (`/v1/models`) |
+| Proxy calls | ✅ Supported |
+| Balance query | ❌ Not implemented in this adapter |
+| Automatic check-in | ❌ Not applicable |
+| Account token management | ❌ Not applicable |
+
+---
+
 ### Claude (Anthropic) {#claude-anthropic}
 
 **Use case:** Direct connection to the Anthropic Claude API

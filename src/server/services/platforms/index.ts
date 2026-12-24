@@ -10,6 +10,7 @@ import { OpenAiAdapter } from './openai.js';
 import { OrcaRouterAdapter } from './orcarouter.js';
 import { CheaperInferenceAdapter } from './cheaperinference.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { HopscotchAdapter } from './hopscotch.js';
 import { CodexAdapter } from './codex.js';
 import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
@@ -31,6 +32,7 @@ const adapters: PlatformAdapter[] = [
   new OrcaRouterAdapter(),
   new CheaperInferenceAdapter(),
   new NodecodeAdapter(),
+  new HopscotchAdapter(),
   new AnyRouterAdapter(),
   new DoneHubAdapter(),
   new OneHubAdapter(),

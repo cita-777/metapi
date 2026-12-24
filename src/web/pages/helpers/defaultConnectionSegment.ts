@@ -16,6 +16,7 @@ const API_KEY_FIRST_PLATFORMS = new Set([
   'orcarouter',
   'cheaperinference',
   'nodecode',
+  'hopscotch',
   'claude',
   'gemini',
   'cliproxyapi',

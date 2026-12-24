@@ -94,6 +94,10 @@ const NODECODE_RECOMMENDED_MODELS = Object.freeze([
   'nodecode-cyber-v1',
 ]);
 
+const HOPSCOTCH_RECOMMENDED_MODELS = Object.freeze([
+  'z-ai/glm-5.3',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -348,6 +352,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://nodecode.ai/abliterated',
     matches(url) {
       return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'hopscotch-openai',
+    label: 'Hopscotch / OpenAI',
+    providerLabel: 'Hopscotch',
+    description: '适合 Hopscotch 官方 OpenAI 兼容入口，用 Hopscotch API Key 直连路由；模型 ID 为 provider/model 格式（如 z-ai/glm-5.3），以当前 API Key 的实时模型列表为准。',
+    platform: 'hopscotch',
+    defaultUrl: 'https://api.hopscotchlabs.ai/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: HOPSCOTCH_RECOMMENDED_MODELS,
+    docsUrl: 'https://docs.hopscotchlabs.ai/integrations/overview',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.hopscotchlabs.ai', ['/', '/v1']);
     },
   }),
 ]);

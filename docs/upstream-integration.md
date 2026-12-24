@@ -365,6 +365,39 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
+### Hopscotch
+
+**适用平台：** [Hopscotch](https://hopscotchlabs.ai) 官方 OpenAI 兼容路由
+
+#### 站点配置
+
+| 字段 | 说明 | 示例 |
+|------|------|------|
+| **站点名称** | 自定义名称 | `Hopscotch` |
+| **站点 URL** | Hopscotch API 端点（**不含** `/v1` 后缀） | `https://api.hopscotchlabs.ai` |
+| **平台类型** | 选择 `hopscotch` | - |
+
+#### 账号凭证
+
+**仅支持 API Key：**
+
+- 在 <https://platform.hopscotchlabs.ai/keys> 创建 Key，填入「API Key」字段（原版界面为「粘贴 API Key」输入框）
+- 不支持用户名密码登录
+- 模型 ID 为固定的 `provider/model` 格式（如 `z-ai/glm-5.3`），不带前缀的模型名会被拒绝
+- Hopscotch 也提供 embeddings 接口 `/v1/embeddings`，可通过 metapi 的 `/v1/embeddings` 代理调用固定 ID 的嵌入模型（如 `cohere/embed-english-v3.0`）
+
+#### 功能限制
+
+| 功能 | 支持情况 |
+|------|----------|
+| 模型列表获取 | ✅ 支持（`/v1/models`） |
+| 代理调用 | ✅ 支持 |
+| 余额查询 | ❌ 本适配器未实现 |
+| 自动签到 | ❌ 不适用 |
+| 账号令牌管理 | ❌ 不适用 |
+
+---
+
 ### Claude (Anthropic)
 
 **适用场景：** 直连 Anthropic Claude API
