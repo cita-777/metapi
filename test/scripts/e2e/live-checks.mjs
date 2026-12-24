@@ -82,6 +82,21 @@ export function upstreamError(status, raw) {
   return { verdict: quota ? HUMAN : 'stop', reason, errorSummary };
 }
 
+// 一次性实例里每个协议只有一个渠道。上一条请求被上游限流后渠道进入冷却，下一条请求选不到渠道，
+// 代理直接返回这条固定文案，不会产生代理日志。三个条件同时满足才算限流的后续影响。
+export function isCooldownAfterLimit(previous, status, text, logCount) {
+  if (status !== 503 || logCount !== 0 || (previous?.upstreamStatus ?? previous?.status) !== 429) return false;
+  try {
+    return JSON.parse(text).error?.message === 'No available channels for this model';
+  } catch {
+    return false;
+  }
+}
+
+// Responses 用尽输出时状态是 incomplete，带不带部分正文都不是代理故障，但也不能算完整通过。
+// 其他协议没有这个状态，只在没有正文时归入这里。
+const EXHAUSTED = { verdict: HUMAN, reason: '输出 token 用尽，请换用不推理的模型' };
+
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
 export function checkResponse(name, stream, status, type, text) {
@@ -90,6 +105,7 @@ export function checkResponse(name, stream, status, type, text) {
   if (stream) {
     if (!type?.includes('text/event-stream')) return { verdict: 'stop', reason: '未收到 SSE' };
     let ended = false;
+    let exhausted = false;
     for (const block of text.split(/\r?\n\r?\n/)) {
       const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
       if (!data) continue;
@@ -99,20 +115,28 @@ export function checkResponse(name, stream, status, type, text) {
       }
       const frame = JSON.parse(data);
       if (frame.error || frame.type === 'error') return upstreamError(status, data);
-      if (name === 'CHAT') content ||= nonempty(frame.choices?.[0]?.delta?.content);
-      else {
+      if (name === 'CHAT') {
+        content ||= nonempty(frame.choices?.[0]?.delta?.content);
+        exhausted ||= frame.choices?.[0]?.finish_reason === 'length';
+      } else {
+        exhausted ||= frame.delta?.stop_reason === 'max_tokens';
         content ||= nonempty(frame.delta?.text) || nonempty(frame.content_block?.text);
         ended ||= frame.type === 'message_stop';
       }
     }
     if (!ended) return { verdict: 'stop', reason: '缺少流结束事件' };
+    if (!content && exhausted) return { ...EXHAUSTED };
   } else {
     const body = JSON.parse(text);
+    if (!body.error && body.status === 'incomplete' && body.incomplete_details?.reason === 'max_output_tokens') return { ...EXHAUSTED };
     if (body.error || body.status === 'failed' || body.status === 'incomplete') return upstreamError(status, text);
     if (name === 'CHAT') content = nonempty(body.choices?.[0]?.message?.content);
     if (name === 'RESPONSES') content = nonempty(body.output_text)
       || body.output?.some(item => item.content?.some(part => nonempty(part.text)));
     if (name === 'GEMINI') content = body.candidates?.[0]?.content?.parts?.some(part => nonempty(part.text));
+    if (!content && (body.choices?.[0]?.finish_reason === 'length' || body.candidates?.[0]?.finishReason === 'MAX_TOKENS')) {
+      return { ...EXHAUSTED };
+    }
   }
   if (!content) return { verdict: 'stop', reason: '响应正文为空' };
 }
