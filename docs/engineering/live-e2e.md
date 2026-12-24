@@ -27,7 +27,7 @@ METAPI_LIVE_ENV_FILE=/path/to/private-test.env fnm exec --using=v26.15.0 npm run
 | Gemini generateContent | `METAPI_LIVE_GEMINI_BASE_URL` | `METAPI_LIVE_GEMINI_API_KEY` | `METAPI_LIVE_GEMINI_MODEL` |
 
 站点填写可信的 HTTPS 根地址，不带协议端点、查询参数、片段或凭据。HTTP 只允许回环地址。Gemini 填裸模型 ID，省略 `models/`。
-各组独立配置，即使 Chat 和 Responses 共用上游也要分别填写。每个协议独立启动服务、创建临时 SQLite、注册一个账户和指定模型，完成后停止进程并移除临时目录。Chat 采用 `new-api` 平台优先走 Chat，其他三组依次使用 `openai`、`claude`、`gemini`。
+各组独立配置，即使 Chat 和 Responses 共用上游也要分别填写。每个协议独立启动服务、创建临时 SQLite、注册一个账户和指定模型，完成后停止进程并移除临时目录。全新实例已预置 OpenAI、Claude、Gemini 官方站点，填写官方地址时脚本把账户挂到对应的预置站点下。Chat 采用 `new-api` 平台优先走 Chat，其他三组依次使用 `openai`、`claude`、`gemini`。
 
 脚本不搜索默认凭据文件。只读取 `METAPI_LIVE_ENV_FILE` 指定的单行赋值文件，环境变量优先，显式空值视为缺失。文件只放 `METAPI_LIVE_*` 变量，支持 `export`、单双引号和 `#` 注释。含 `#` 的值需加引号，不做 shell 展开。以下是单组格式示意，全部为合成值。
 
@@ -44,7 +44,9 @@ METAPI_LIVE_CHAT_MODEL=mock-chat
 脚本丢弃服务端输出，错误正文仅提取白名单内的标准错误码（最多 80 个字符），另记录固定错误类别、状态码、缺失变量名等，不记录 URL、模型名、请求头、原始响应或异常文本。
 
 - `pass`：Chat 非流式和流式各一次、Responses 非流式一次、Messages 流式一次、Gemini 非流式一次。每次 HTTP 200，正文有文本。流必须收到 Chat 的 `[DONE]` 或 Messages 的 `message_stop`，并在 60 秒内读完。按唯一客户端标识核对本次成功日志、模型和流式标记，要求 `totalTokens > 0` 且 `estimatedCost` 为非负有限数，允许明确写入的零费用。
-- `needs a human`：缺少或无效的协议配置、上游限流或额度不足。检查对应变量、额度和账户状态后重测。若下游为 503，脚本也会查本次代理日志中的上游状态。
+- `needs a human`：缺少或无效的协议配置、上游限流或额度不足、输出 token 用尽。检查对应变量、额度和账户状态后重测。若下游为 503，脚本也会查本次代理日志中的上游状态。
+  - 渠道仍在冷却：Chat 的第一条请求被上游 429 限流后，唯一的渠道进入冷却，第二条请求会直接返回 503。只有上一条确认为 429、本次没有代理日志且返回固定的无渠道文案时才归入这里，其他 503 仍是 `stop`。
+  - 输出 token 用尽：响应因达到 16 个 token 上限而结束，且没有正文（Responses 只看 `incomplete` 和 `max_output_tokens`）。多半是模型先推理用光了输出，请换用不推理的模型。
 - `stop`：其他错误，包括文件损坏、启动失败、转换异常、超时、缺失日志、用量或计费。修复后再打 tag。
 
 总结果取最差一档。只有 `stop` 退出 1，另外两档均退出 0，所以要读结论。`release:preflight` 在正式版始终提示手动确认，不自动信任历史报告。
@@ -55,12 +57,14 @@ METAPI_LIVE_CHAT_MODEL=mock-chat
 
 ## 只用回环 Fake 验证判定
 
-自测忽略真实环境和文件，核对 Fake 收到的模型、端点、流式标记及成功请求次数。以下命令依次预期全部通过、缺少 Responses key、上游限流、Responses 缺少用量。最后一条应退出 1。
+自测忽略真实环境和文件，核对 Fake 收到的模型、端点、流式标记及成功请求次数。以下命令依次预期全部通过、站点已预置时全部通过、缺少 Responses key、Responses 上游限流、Chat 限流后渠道冷却、Responses 缺少用量。最后一条应退出 1。
 
 ```sh
 fnm exec --using=v26.15.0 npm run e2e:live -- --self-test
+fnm exec --using=v26.15.0 npm run e2e:live -- --self-test --scenario=preset-site
 fnm exec --using=v26.15.0 npm run e2e:live -- --self-test --scenario=missing
 fnm exec --using=v26.15.0 npm run e2e:live -- --self-test --scenario=quota
+fnm exec --using=v26.15.0 npm run e2e:live -- --self-test --scenario=cooldown
 fnm exec --using=v26.15.0 npm run e2e:live -- --self-test --scenario=no-usage
 ```
 

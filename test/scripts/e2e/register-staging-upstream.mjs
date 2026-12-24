@@ -44,7 +44,7 @@ async function send(fetchImpl, base, token, method, path, body) {
       'content-type': 'application/json',
       accept: 'application/json',
     },
-    body: JSON.stringify(body),
+    ...(body !== undefined && { body: JSON.stringify(body) }),
   });
   const text = typeof response.text === 'function' ? await response.text() : '';
   let payload = null;
@@ -62,15 +62,32 @@ async function send(fetchImpl, base, token, method, path, body) {
   return payload;
 }
 
+// 全新实例预置了 OpenAI、Claude、Gemini 官方站点，同平台同地址不能重复登记，此时改用已有站点。
+async function findExistingSite(fetchImpl, base, token, { platform, url }) {
+  const sites = await send(fetchImpl, base, token, 'GET', '/api/sites');
+  const wanted = stripTrailingSlashes(url);
+  return Array.isArray(sites)
+    ? sites.find((site) => site.platform === platform && stripTrailingSlashes(site.url) === wanted)
+    : undefined;
+}
+
 /**
  * 在运行中的本地 metapi 上登记一个站点和 API key 账户。只校验 base 是回环地址；
  * 上游地址由调用方决定：staging 只允许回环 Fake 上游，e2e:live 使用维护者显式配置的真实上游。
+ * reuseExistingSite 仅供一次性实例使用：站点已存在（409）时把账户挂到平台和地址都相同的站点下。
  */
-export async function registerSiteAccount({ base, token, site, apiKey, model, fetchImpl = fetch }) {
+export async function registerSiteAccount({
+  base, token, site, apiKey, model, reuseExistingSite = false, fetchImpl = fetch,
+}) {
   assertLoopbackBase(base);
   if (!token) throw new Error('AUTH_TOKEN is required');
   if (!apiKey) throw new Error('API key is required');
-  const created = await send(fetchImpl, base, token, 'POST', '/api/sites', site);
+  const created = await send(fetchImpl, base, token, 'POST', '/api/sites', site).catch(async (error) => {
+    const existing = reuseExistingSite && error.status === 409
+      && await findExistingSite(fetchImpl, base, token, site);
+    if (!existing) throw error;
+    return existing;
+  });
   const siteId = Number(created?.id);
   if (!Number.isInteger(siteId) || siteId <= 0) {
     throw new Error('POST /api/sites did not return an id');

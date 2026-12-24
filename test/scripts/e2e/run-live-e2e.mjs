@@ -6,7 +6,8 @@ import { MOCK_MODEL, startMockUpstream } from '../../fixtures/upstream/mock-upst
 import { assertBuilt, SERVER_ENTRY, startMetapiServer, withE2eRun } from './metapi-server.mjs';
 import { registerSiteAccount } from './register-staging-upstream.mjs';
 import {
-  aggregate, checkAccounting, checkResponse, configuration, HUMAN, inferenceRequest, parseLiveEnv, protocols, upstreamError,
+  aggregate, checkAccounting, checkResponse, configuration, HUMAN, inferenceRequest, isCooldownAfterLimit, parseLiveEnv, protocols,
+  upstreamError,
 } from './live-checks.mjs';
 
 async function findLog({ base, tokens }, client, signal) {
@@ -24,7 +25,7 @@ async function findLog({ base, tokens }, client, signal) {
   } while (Date.now() < deadline);
 }
 
-async function probe(server, protocol, model, stream, signal, mock) {
+async function probe(server, protocol, model, stream, signal, mock, previous) {
   const client = 'metapi-live-' + randomUUID();
   const { path, body } = inferenceRequest(protocol, model, stream);
   const before = mock?.requests.length;
@@ -59,6 +60,9 @@ async function probe(server, protocol, model, stream, signal, mock) {
       const cause = upstreamError(log?.httpStatus, log?.errorMessage ?? '');
       if (Number.isInteger(log?.httpStatus)) row.upstreamStatus = log.httpStatus;
       if (cause.verdict === HUMAN || cause.errorSummary !== '[redacted]') return { ...row, ...cause };
+      if (isCooldownAfterLimit(previous, response.status, text, log)) {
+        return { ...row, verdict: HUMAN, reason: '上一条请求被上游限流，渠道仍在冷却' };
+      }
       return { ...row, ...failure };
     }
     return { ...row, ...checkAccounting(log, model, stream) };
@@ -79,6 +83,7 @@ function syntheticEnv(name, url, scenario) {
     if (scenario === 'no-usage') env[prefix + 'MODEL'] = 'mock-no-usage';
     if (scenario === 'quota') env[prefix + 'MODEL'] = 'mock-429';
   }
+  if (name === 'CHAT' && scenario === 'cooldown') env[prefix + 'MODEL'] = 'mock-429';
   return env;
 }
 
@@ -95,12 +100,21 @@ async function runProtocol(protocol, fileEnv, scenario, context) {
   const { url, apiKey, model } = config;
   await assertBuilt([SERVER_ENTRY], 'npm run build:server');
   const server = await startMetapiServer({ ...context, loopbackOnly: config.loopback, quiet: true, dataDirPrefix: 'metapi-live-e2e-' });
+  const fetchImpl = (target, init) => fetch(target, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
   try {
-    await registerSiteAccount({
+    const registration = {
       base: server.base, token: server.tokens.AUTH_TOKEN, apiKey, model,
-      site: { name: 'live-' + name, url, platform, status: 'active' },
-      fetchImpl: (target, init) => fetch(target, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) }),
-    });
+      site: { name: 'live-' + name, url, platform, status: 'active' }, fetchImpl,
+    };
+    // 模拟实例已预置相同站点：先占用平台和地址，正式登记必须复用它。
+    if (scenario === 'preset-site') {
+      const preset = await fetchImpl(new URL('/api/sites', server.base), {
+        method: 'POST', body: JSON.stringify({ ...registration.site, name: 'preset' }),
+        headers: { authorization: 'Bearer ' + server.tokens.AUTH_TOKEN, 'content-type': 'application/json' },
+      });
+      if (!preset.ok) throw new Error('preset site failed');
+    }
+    await registerSiteAccount({ ...registration, reuseExistingSite: true });
   } catch (error) {
     signal.throwIfAborted();
     return [{ name, verdict: 'stop', reason: '登记站点、账户或模型失败', status: error.status }];
@@ -108,7 +122,7 @@ async function runProtocol(protocol, fileEnv, scenario, context) {
   const rows = [];
   for (const stream of streams) {
     signal.throwIfAborted();
-    rows.push(await probe(server, protocol, model, stream, signal, mock));
+    rows.push(await probe(server, protocol, model, stream, signal, mock, rows.at(-1)));
     signal.throwIfAborted();
   }
   return rows;
@@ -117,7 +131,7 @@ async function runProtocol(protocol, fileEnv, scenario, context) {
 async function run(args) {
   const { values } = parseArgs({ args, options: { 'self-test': { type: 'boolean' }, scenario: { type: 'string' } } });
   const scenario = values['self-test'] ? values.scenario ?? 'pass' : undefined;
-  if (values.scenario !== undefined && !['pass', 'missing', 'no-usage', 'quota'].includes(scenario)) {
+  if (values.scenario !== undefined && !['pass', 'preset-site', 'missing', 'no-usage', 'quota', 'cooldown'].includes(scenario)) {
     throw new Error('invalid scenario');
   }
   const file = !scenario && process.env.METAPI_LIVE_ENV_FILE;

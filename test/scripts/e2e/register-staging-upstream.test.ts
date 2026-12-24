@@ -63,6 +63,39 @@ describe('staging upstream registration helper', () => {
     expect(calls).toEqual(['/api/sites', '/api/accounts', '/api/accounts/7/models/manual']);
   });
 
+  it('站点已预置时，只有显式允许才复用平台和地址都相同的站点', async () => {
+    const calls: string[] = [];
+    let sites = [
+      { id: 1, platform: 'openai', url: 'http://127.0.0.1:9' },
+      { id: 2, platform: 'gemini', url: 'http://127.0.0.1:9/other' },
+      { id: 3, platform: 'gemini', url: 'http://127.0.0.1:9' },
+    ];
+    const options = {
+      base: 'http://127.0.0.1:4100', token: 'admin', apiKey: 'synthetic', model: 'mock-chat',
+      site: { name: 'live-GEMINI', platform: 'gemini', url: 'http://127.0.0.1:9/', status: 'active' },
+      fetchImpl: async (url: string, init: { method: string; body?: string }) => {
+        const path = new URL(url).pathname;
+        calls.push(`${init.method} ${path}`);
+        if (path === '/api/sites') {
+          return init.method === 'GET'
+            ? { status: 200, text: async () => JSON.stringify(sites) }
+            : { status: 409, text: async () => '{"error":"exists"}' };
+        }
+        if (path === '/api/accounts') expect(JSON.parse(init.body!)).toMatchObject({ siteId: 3 });
+        return { status: 200, text: async () => '{"id":8}' };
+      },
+    };
+    await expect(registerSiteAccount({ ...options, reuseExistingSite: true })).resolves.toEqual({ siteId: 3, accountId: 8 });
+    expect(calls).toEqual(['POST /api/sites', 'GET /api/sites', 'POST /api/accounts', 'POST /api/accounts/8/models/manual']);
+
+    calls.length = 0;
+    await expect(registerSiteAccount(options)).rejects.toMatchObject({ status: 409 });
+    expect(calls).toEqual(['POST /api/sites']);
+
+    sites = sites.slice(0, 2);
+    await expect(registerSiteAccount({ ...options, reuseExistingSite: true })).rejects.toMatchObject({ status: 409 });
+  });
+
   it('rejects a non-loopback base before any request', async () => {
     let calls = 0;
     await expect(registerStagingUpstream({
