@@ -1,7 +1,7 @@
 /**
  * 服务端类型检查和按文件收紧的 noImplicitAny 基线。
- * fnm exec --using=v25.9.0 npm run typecheck:server
- * fnm exec --using=v25.9.0 npm run types:ratchet -- --write
+ * fnm exec --using=26 npm run typecheck:server
+ * fnm exec --using=26 npm run types:ratchet -- --write
  *
  * 只在内存中打开 noImplicitAny。普通错误直接失败，隐式 any 按文件和基线比较。
  * 新文件额度为零，超出或低于基线都失败。--write 只收紧已有计数，删除归零项。
