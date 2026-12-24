@@ -19,6 +19,8 @@
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
+过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
+
 已有 ready 令牌的 `enabled` 是本地选择，同步不得用上游开关覆盖。新令牌按上游状态初始化；masked_pending 在取得完整凭据时按现有解析契约恢复。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。
 
 站点无法自动检测时，创建和检测端点返回 400 与 `{ error }`。前端添加成功须收到有效正整数站点 ID；检测过期响应不得覆盖新表单状态。
@@ -40,6 +42,9 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | HTTP 401 模型不支持、计费错误 | 不认定整个账户令牌过期 |
 | HTTP 400 invalid_argument/input token limit | 不认定令牌过期 |
 | 明确 invalid access token 或 token expired | 认定凭据失效，即使外层类型是 invalid_request_error |
+| 过期连接只改名称或备注，或过期 API Key 仅请求启用 | 保持 `expired` |
+| 更新 API Key 或 Session 时明确要求 `disabled` | 保存为停用，不发现模型 |
+| 过期连接的新 Session 验证失败 / 新 API Key 模型发现失败 | 前者保留原凭据，后者保留新 Key；均保持 `expired` |
 | New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
 | 本地禁用 Key、上游启用 | 同步后保持本地禁用 |
 | 无下游会话 ID | 不建立粘性绑定 |

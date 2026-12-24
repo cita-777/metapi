@@ -89,7 +89,7 @@ export async function commitVerifiedAccountIdentity(
     if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
     const update = await tx.update(schema.accounts).set({
       siteId: target.id, username: input.username, accessToken: input.accessToken, apiToken: input.apiToken,
-      ...(input.status ? { status: input.status } : {}),
+      status: input.status ?? (source.status === 'expired' ? 'active' : source.status),
       identityRevision: nextRevision, extraConfig, oauthProvider: input.oauthProvider ?? null, oauthAccountKey: input.oauthAccountKey ?? null, oauthProjectId: input.oauthProjectId ?? null,
       balance: 0, balanceUsed: 0, quota: 0, lastBalanceRefresh: null, lastCheckinAt: null,
       ...input.metadataUpdates,

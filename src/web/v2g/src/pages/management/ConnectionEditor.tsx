@@ -66,7 +66,11 @@ export function ConnectionEditor({
     password: "",
     refreshToken: "",
     tokenExpiresAt: "",
-    enabled: value ? value.status === "active" : false,
+    // 保留 expired，直到用户操作开关；即使关掉再打开，重试时也要明确提交 active。
+    status:
+      value?.status === "active" || value?.status === "expired"
+        ? value.status
+        : "disabled",
     checkin: value?.checkinEnabled ?? false,
   });
   const [manualModels, setManualModels] = useState<string[]>([]);
@@ -173,9 +177,7 @@ export function ConnectionEditor({
                 isPinned: draft.isPinned,
                 sortOrder: draft.sortOrder,
                 unitCost: draft.unitCost === "" ? null : Number(draft.unitCost),
-                status: draft.enabled
-                  ? ("active" as const)
-                  : ("disabled" as const),
+                ...(draft.status === "expired" ? {} : { status: draft.status }),
                 checkinEnabled:
                   draft.checkin && mode === "session" && draft.mode !== "oauth",
               };
@@ -776,8 +778,8 @@ export function ConnectionEditor({
       </Field>
       <Toggle
         label="启用连接"
-        checked={draft.enabled}
-        onChange={(enabled) => patch({ enabled })}
+        checked={draft.status !== "disabled"}
+        onChange={(enabled) => patch({ status: enabled ? "active" : "disabled" })}
       />
       {draft.mode !== "apikey" && draft.mode !== "oauth" && (
         <Toggle

@@ -945,29 +945,25 @@ export async function accountsRoutes(app: FastifyInstance) {
           : isNonEmptyString(nextAccessToken)
             ? "session"
             : "apikey";
+      const canRecoverExpired =
+        account.status === "expired" && updates.status?.trim() !== "disabled";
       if (nextAccessToken !== account.accessToken && nextCredentialMode === 'session' && !account.oauthProvider) {
         const result = await updateAccountSessionCredentials(account, site, {
           accessToken: nextAccessToken, updates,
+          reactivate: canRecoverExpired,
           refreshToken: normalizeManagedRefreshToken(body.refreshToken),
           tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
         });
         if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged };
         return result.account;
       }
-      const nextStatus =
-        typeof updates.status === "string" && updates.status.trim()
-          ? updates.status.trim()
-          : account.status || "active";
       const needsModelRefresh =
         Object.prototype.hasOwnProperty.call(body, "accessToken") ||
         Object.prototype.hasOwnProperty.call(body, "apiToken") ||
         Object.prototype.hasOwnProperty.call(body, "extraConfig") ||
         Object.prototype.hasOwnProperty.call(body, "proxyUrl") ||
         wantsManagedSub2ApiAuthPatch;
-      const isExpiredApiKeyAccount =
-        account.status === "expired" &&
-        nextCredentialMode === "apikey" &&
-        nextStatus !== "disabled";
+      const isExpiredApiKeyAccount = canRecoverExpired && nextCredentialMode === "apikey";
       const shouldAttemptExpiredApiKeyRecovery =
         isExpiredApiKeyAccount && needsModelRefresh;
 
