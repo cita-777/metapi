@@ -82,6 +82,10 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('nodecode')?.platformName).toBe('nodecode');
   });
 
+  it('supports the dedicated martllm adapter', () => {
+    expect(getAdapter('martllm')?.platformName).toBe('martllm');
+  });
+
   it('detects anyrouter URL before generic new-api adapter', async () => {
     const result = await detectPlatform('https://anyrouter.top');
     expect(result?.adapter.platformName).toBe('anyrouter');
@@ -121,10 +125,22 @@ describe('getAdapter platform aliases', () => {
     expect(adapter?.adapter.platformName).toBe('nodecode');
   });
 
+  it('detects martllm URL via the dedicated adapter', async () => {
+    const adapter = await detectPlatform('https://api.martllm.com');
+    expect(adapter?.adapter.platformName).toBe('martllm');
+  });
+
   it('does not detect Nodecode from an unrelated URL component', async () => {
     await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
       const result = await detectPlatform(`${baseUrl}/nodecode`);
       expect(result?.adapter.platformName).not.toBe('nodecode');
+    });
+  });
+
+  it('does not detect MartLLM from an unrelated URL component', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/martllm`);
+      expect(result?.adapter.platformName).not.toBe('martllm');
     });
   });
 

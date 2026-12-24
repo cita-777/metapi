@@ -7,6 +7,7 @@ import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { MartLLMAdapter } from './martllm.js';
 import { clearModelContextLengthCache, getModelContextLength } from '../modelContextLengthCache.js';
 
 interface RequestSnapshot {
@@ -68,6 +69,23 @@ describe('official llm upstream adapters', () => {
           data: [
             { id: 'nodecode-cyber-v1', context_length: 1048576 },
             { id: 'nodecode-decide-v1', context_length: 32768 },
+          ],
+        }));
+        return;
+      }
+
+      if (req.url === '/martllm/v1/models') {
+        if (req.headers.authorization !== 'Bearer mart_test') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'deepseek/deepseek-v4.1-flash', context_length: 1048576 },
+            { id: 'z-ai/glm-5.3', context_length: 1000000 },
           ],
         }));
         return;
@@ -168,6 +186,20 @@ describe('official llm upstream adapters', () => {
       expect(models).toEqual(['nodecode-cyber-v1', 'nodecode-decide-v1']);
       expect(getModelContextLength('nodecode-cyber-v1', scope)).toBe(1048576);
       expect(getModelContextLength('nodecode-decide-v1', scope)).toBe(32768);
+    } finally {
+      clearModelContextLengthCache(scope);
+    }
+  });
+
+  it('fetches models from martllm upstream and forwards contextSourceScope', async () => {
+    const adapter = new MartLLMAdapter();
+    const scope = 'test-martllm-scope';
+    clearModelContextLengthCache(scope);
+    try {
+      const models = await adapter.getModels(`${baseUrl}/martllm`, 'mart_test', undefined, scope);
+      expect(models).toEqual(['deepseek/deepseek-v4.1-flash', 'z-ai/glm-5.3']);
+      expect(getModelContextLength('deepseek/deepseek-v4.1-flash', scope)).toBe(1048576);
+      expect(getModelContextLength('z-ai/glm-5.3', scope)).toBe(1000000);
     } finally {
       clearModelContextLengthCache(scope);
     }

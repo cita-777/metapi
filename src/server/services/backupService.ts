@@ -276,6 +276,7 @@ const DIRECT_API_PLATFORMS = new Set([
   'gemini-cli',
   'antigravity',
   'nodecode',
+  'martllm',
 ]);
 
 function asString(value: unknown): string {

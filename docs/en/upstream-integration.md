@@ -365,6 +365,37 @@ For sites like CPA, it is recommended to use **API Key** directly:
 
 ---
 
+### MartLLM {#martllm}
+
+**Applicable platform:** [MartLLM](https://martllm.com) official OpenAI-compatible gateway (one key for chat models from many makers; model IDs are `maker/model`, such as `deepseek/deepseek-v4.1-flash`)
+
+#### Site Configuration {#martllm-site-configuration}
+
+| Field | Description | Example |
+|------|------|------|
+| **Site Name** | Custom name | `MartLLM Gateway` |
+| **Site URL** | MartLLM API endpoint (**excluding** the `/v1` suffix) | `https://api.martllm.com` |
+| **Platform Type** | Select `martllm` | - |
+
+#### Account Credentials {#martllm-account-credentials}
+
+**API Key only:**
+
+- Create a key at [martllm.com](https://martllm.com/signup?ref=agent:metapi&next=/dashboard/keys), then enter it in the "API Token" field: `mart_xxxxxxxxxxxxxx`
+- Username/password login is not supported (MartLLM signs in with Google or a one-time email code).
+
+#### Feature Limitations {#martllm-feature-limitations}
+
+| Feature | Support |
+|------|----------|
+| Model list retrieval | ✅ Supported (`/v1/models`) |
+| Proxy calls | ✅ Supported |
+| Balance query | ❌ Not supported (this adapter does not read it yet) |
+| Automatic check-in | ❌ Not applicable |
+| Account token management | ❌ Not applicable |
+
+---
+
 ### Claude (Anthropic) {#claude-anthropic}
 
 **Use case:** Direct connection to the Anthropic Claude API

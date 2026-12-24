@@ -94,6 +94,10 @@ const NODECODE_RECOMMENDED_MODELS = Object.freeze([
   'nodecode-cyber-v1',
 ]);
 
+const MARTLLM_RECOMMENDED_MODELS = Object.freeze([
+  'deepseek/deepseek-v4.1-flash',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -348,6 +352,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://nodecode.ai/abliterated',
     matches(url) {
       return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'martllm-openai',
+    label: 'MartLLM / OpenAI',
+    providerLabel: 'MartLLM',
+    description: '适合 MartLLM 官方 OpenAI 兼容入口，用 mart_ API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'martllm',
+    defaultUrl: 'https://api.martllm.com/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: MARTLLM_RECOMMENDED_MODELS,
+    docsUrl: 'https://martllm.com/docs',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.martllm.com', ['/', '/v1']);
     },
   }),
 ]);
