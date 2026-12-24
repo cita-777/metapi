@@ -564,16 +564,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Latest 由 publish-docker 在镜像标签就绪后更新。
           gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE" --latest=false
-          if [[ "$PRERELEASE" == "false" ]]; then
-            selected="$(gh api --paginate --slurp "repos/$REPOSITORY/releases?per_page=100" | node scripts/release/highest-stable-tag.mjs)"
-            if [[ "$selected" == "$RELEASE_TAG" ]]; then
-              gh release edit "$RELEASE_TAG" --latest
-            fi
-          fi
 
   publish-docker-arch:
     name: Publish Docker Image (${{ matrix.arch }})
@@ -663,78 +657,13 @@ jobs:
   publish-docker:
     name: Publish Docker Manifests
     needs: [publish-docker-arch, publish-release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/')
-    env:
-      DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Ensure Docker Hub secrets are configured
-        run: |
-          if [ -z "${{ secrets.DOCKERHUB_USERNAME }}" ] || [ -z "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
-            echo "Missing Docker Hub secrets: DOCKERHUB_USERNAME / DOCKERHUB_TOKEN"
-            exit 1
-          fi
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        with:
-          images: |
-            ${{ env.DOCKERHUB_IMAGE }}
-            ghcr.io/${{ github.repository }}
-          flavor: latest=false
-          tags: |
-            type=ref,event=tag
-
-      - name: Create multi-arch manifests
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            docker buildx imagetools create \
-              --tag "$tag" \
-              "${tag}-amd64" \
-              "${tag}-arm64"
-          done <<< "${{ steps.meta.outputs.tags }}"
-
-      - name: Promote the highest published stable release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          selected="$(gh api --paginate --slurp "repos/$REPOSITORY/releases?per_page=100" | node scripts/release/highest-stable-tag.mjs)"
-          if [[ "$selected" != "$RELEASE_TAG" ]]; then
-            echo "Latest stays on the highest stable release: $selected"
-            exit 0
-          fi
-          for image in "$DOCKERHUB_IMAGE" "ghcr.io/$REPOSITORY"; do
-            docker buildx imagetools create --tag "$image:latest" "$image:$RELEASE_TAG"
-            for arch in amd64 arm64; do
-              docker buildx imagetools create --tag "$image:latest-$arch" "$image:$RELEASE_TAG-$arch"
-            done
-          done
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/promote-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

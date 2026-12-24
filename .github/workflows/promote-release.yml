@@ -1,0 +1,120 @@
+name: Promote release
+
+# release.yml 在 Release 公开后调用；中途失败时，也可以对已公开的 tag 手动运行来补完。
+# 只合并标签和更新 Latest，不重新构建镜像，不改动 Release 资产。
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已公开 Release 的 tag，例如 v1.4.1
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: metapi-promote-release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  promote:
+    name: Promote Docker Tags and Latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      REPOSITORY: ${{ github.repository }}
+      DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/metapi
+      GHCR_IMAGE: ghcr.io/${{ github.repository }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+
+      - name: Require a published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          draft="$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json isDraft --jq .isDraft)"
+          if [[ "$draft" != "false" ]]; then
+            echo "$RELEASE_TAG is not published yet" >&2
+            exit 1
+          fi
+
+      # 不用 gh api 接管道：runner 镜像 20261214 上该步骤两次以段错误（139）退出。
+      - name: Find the highest published stable release
+        id: highest
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release/highest-stable-tag.mjs > highest-tag.txt
+          tag="$(cat highest-tag.txt)"
+          echo "Highest published stable release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create multi-arch manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in "$DOCKERHUB_IMAGE" "$GHCR_IMAGE"; do
+            docker buildx imagetools create --tag "$image:$RELEASE_TAG" \
+              "$image:$RELEASE_TAG-amd64" "$image:$RELEASE_TAG-arm64"
+          done
+
+      # Latest 最后更新，用户看到新版本时镜像已经可以拉取。
+      - name: Promote the highest published stable release
+        shell: bash
+        env:
+          HIGHEST_TAG: ${{ steps.highest.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$HIGHEST_TAG" != "$RELEASE_TAG" ]]; then
+            echo "Latest stays on the highest stable release: $HIGHEST_TAG"
+            exit 0
+          fi
+          for image in "$DOCKERHUB_IMAGE" "$GHCR_IMAGE"; do
+            docker buildx imagetools create --tag "$image:latest" "$image:$RELEASE_TAG"
+            for arch in amd64 arm64; do
+              docker buildx imagetools create --tag "$image:latest-$arch" "$image:$RELEASE_TAG-$arch"
+            done
+          done
+          gh release edit "$RELEASE_TAG" --repo "$REPOSITORY" --latest
