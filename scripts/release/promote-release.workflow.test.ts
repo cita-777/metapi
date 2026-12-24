@@ -60,9 +60,10 @@ describe('release promotion workflow', () => {
   });
 
   it('marks Latest only in the last step, after the image tags exist', () => {
-    const names = steps.map((step) => step.name);
-    expect(names.indexOf('Create multi-arch manifests')).toBeLessThan(names.indexOf('Promote the highest published stable release'));
-    expect(names.at(-1)).toBe('Promote the highest published stable release');
+    // 版本标签不依赖最高版本查询，查询失败时镜像仍可按版本拉取。
+    expect(steps.map((step) => step.name).slice(-3)).toEqual([
+      'Create multi-arch manifests', 'Find the highest published stable release', 'Promote the highest published stable release',
+    ]);
     const publish = release.jobs['publish-release'].steps.find((step) => step.name === 'Publish the complete release')!;
     expect(publish.run).toContain('--latest=false');
     expect(publish.run).not.toMatch(/--latest(?!=false)/);

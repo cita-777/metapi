@@ -64,17 +64,6 @@ jobs:
             exit 1
           fi
 
-      # 不用 gh api 接管道：runner 镜像 20261214 上该步骤两次以段错误（139）退出。
-      - name: Find the highest published stable release
-        id: highest
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/release/highest-stable-tag.mjs > highest-tag.txt
-          tag="$(cat highest-tag.txt)"
-          echo "Highest published stable release: $tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -99,6 +88,17 @@ jobs:
             docker buildx imagetools create --tag "$image:$RELEASE_TAG" \
               "$image:$RELEASE_TAG-amd64" "$image:$RELEASE_TAG-arm64"
           done
+
+      # 不用 gh api 接管道：runner 镜像 20261214 上该步骤两次以段错误（139）退出。
+      - name: Find the highest published stable release
+        id: highest
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release/highest-stable-tag.mjs > highest-tag.txt
+          tag="$(cat highest-tag.txt)"
+          echo "Highest published stable release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # Latest 最后更新，用户看到新版本时镜像已经可以拉取。
       - name: Promote the highest published stable release
