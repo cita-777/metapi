@@ -683,7 +683,7 @@ async function refreshAccountModelAvailability(
   const panelSession = isPanelCredential(account.accessToken);
   // Skip before clearing availability or changing health. Separate model keys still participate.
   if (panelSession && (!account.apiToken?.trim() || isPanelCredential(account.apiToken))) {
-    const keys = await db.select().from(schema.accountTokens).where(ownedTokens).all();
+    const keys: Array<typeof schema.accountTokens.$inferSelect> = await db.select().from(schema.accountTokens).where(ownedTokens).all();
     if (!keys.some((key) => isUsableAccountToken(key) && !isPanelCredential(key.token))) {
       return buildSkippedRefreshResult(accountId, 'adapter_or_status', 'AnyRouter 面板账号未配置模型密钥');
     }
@@ -1114,7 +1114,7 @@ async function refreshAccountModelAvailability(
 
   const usesManagedTokens = requiresManagedAccountTokens(account);
   const readOwnedTokens = () => db.select().from(schema.accountTokens).where(ownedTokens).all();
-  let ownedTokenRows = usesManagedTokens ? await readOwnedTokens() : [];
+  let ownedTokenRows: Array<typeof schema.accountTokens.$inferSelect> = usesManagedTokens ? await readOwnedTokens() : [];
 
   // Last fallback: if still no managed token but account has a legacy apiToken, mirror it into token table.
   if (usesManagedTokens && account.apiToken && !isPanelCredential(account.apiToken) && !ownedTokenRows.some(isUsableAccountToken)) {
