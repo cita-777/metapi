@@ -184,6 +184,28 @@ describe('refreshModelsForAccount credential discovery', () => {
       .toMatchObject({ apiToken: source === 'upstream' ? 'sk-active' : null });
   });
 
+  it('发现到的 Key 属于创建时停用的令牌时，不启用也不拿它读取模型', async () => {
+    getApiTokenMock.mockResolvedValue('sk-mask-full-tail');
+    getModelsMock.mockResolvedValue([]);
+    const site = await db.insert(schema.sites).values({
+      name: 'created-disabled', url: 'https://created-disabled.example.com', platform: 'new-api', status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'session-token', apiToken: null, status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'Later', token: 'sk-mask***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false,
+    }).returning().get();
+
+    await refreshModelsForAccount(account.id);
+
+    expect(await db.select().from(schema.accountTokens).all())
+      .toMatchObject([{ id: token.id, token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: false, isDefault: false }]);
+    expect((await db.select().from(schema.accounts).get())?.apiToken).toBeNull();
+    expect(getModelsMock.mock.calls.some((call) => call[1] === 'sk-mask-full-tail')).toBe(false);
+  });
+
   it('preserves earlier context-length entries when later credential scans return only a subset', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockImplementation(async (_baseUrl: string, token: string, _platformUserId: unknown, contextScope?: string) => {
@@ -553,28 +575,6 @@ describe('refreshModelsForAccount credential discovery', () => {
 
     expect(result.status).toBe('failed');
     expect(getModelContextLength('stale-model', contextScope)).toBe(1_000_000);
-  });
-
-  it('发现到的 Key 属于创建时停用的令牌时，不启用也不拿它读取模型', async () => {
-    getApiTokenMock.mockResolvedValue('sk-mask-full-tail');
-    getModelsMock.mockResolvedValue([]);
-    const site = await db.insert(schema.sites).values({
-      name: 'created-disabled', url: 'https://created-disabled.example.com', platform: 'new-api', status: 'active',
-    }).returning().get();
-    const account = await db.insert(schema.accounts).values({
-      siteId: site.id, username: 'alice', accessToken: 'session-token', apiToken: null, status: 'active',
-      extraConfig: JSON.stringify({ credentialMode: 'session' }),
-    }).returning().get();
-    const token = await db.insert(schema.accountTokens).values({
-      accountId: account.id, name: 'Later', token: 'sk-mask***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false,
-    }).returning().get();
-
-    await refreshModelsForAccount(account.id);
-
-    expect(await db.select().from(schema.accountTokens).all())
-      .toMatchObject([{ id: token.id, token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: false, isDefault: false }]);
-    expect((await db.select().from(schema.accounts).get())?.apiToken).toBeNull();
-    expect(getModelsMock.mock.calls.some((call) => call[1] === 'sk-mask-full-tail')).toBe(false);
   });
 
   it('normalizes anyrouter html challenge parse errors during model discovery', async () => {
