@@ -140,6 +140,17 @@ describe('快速开始', () => {
     await waitFor(() => expect(server.requests('GET /api/downstream-keys')).toHaveLength(1));
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
+
+  it('概况还是旧结果，但密钥已有用量时，也算调用过', async () => {
+    serve({
+      ...fresh,
+      'GET /api/accounts': { accounts: [account({ status: 'disabled' })] },
+      'GET /api/downstream-keys': { success: true, items: [downstreamKey({ usedRequests: 1 })] },
+    });
+    renderPage(<DashboardPage />);
+    await card('没有可用的连接');
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
 });
 
 describe('概况', () => {

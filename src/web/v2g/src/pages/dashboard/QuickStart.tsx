@@ -67,12 +67,14 @@ export function QuickStart({ accounts, called }: {
   const enabled = accounts.filter((account) => account.status === 'active' && account.site.status === 'active');
   const connected = enabled.some((account) => account.modelCount > 0);
   const hasKey = keys.data?.some((key) => key.enabled) ?? false;
-  if (connected && called) return null;
+  // 概况刷新失败时会沿用旧结果，密钥用量能更早看出已经调用过。
+  const used = called || Boolean(keys.data?.some((key) => key.usedRequests > 0));
+  if (connected && used) return null;
 
   const problem = enabled.length > 0
     ? '连接已启用，但没有读到模型。'
     : '连接都已停用，或者凭据已失效。';
-  if (called && accounts.length > 0)
+  if (used && accounts.length > 0)
     return (
       <CorbelLand label="没有可用的连接" className="cb-pane flex flex-wrap items-center gap-4 p-5 max-sm:p-4">
         <PiMascot state="warning" size={48} />
@@ -130,8 +132,8 @@ export function QuickStart({ accounts, called }: {
         <Step
           index={3}
           title="试一次调用"
-          done={called}
-          current={connected && hasKey && !called}
+          done={used}
+          current={connected && hasKey && !used}
           action={{ to: '/playground', label: '打开操练场' }}
         />
       </ol>
