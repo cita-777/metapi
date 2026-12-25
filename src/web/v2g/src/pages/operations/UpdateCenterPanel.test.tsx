@@ -165,6 +165,38 @@ describe('安装和换回', () => {
     expect(screen.queryByText(/正在切换到/)).toBeNull();
   });
 
+  it('新版本没启动、自动换回旧版本后，不再提示正在切换，并显示原因', async () => {
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        status = { ...status, updateState: 'rolled_back', lastError: '健康检查超时' };
+        return { success: true, task: { id: 'task-1' } };
+      },
+      'GET /api/update-center/tasks/:id/stream': () => stream('event: done\ndata: {"status":"succeeded"}\n\n'),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      '新版本没有启动成功，已经换回 2.0.0：健康检查超时',
+    );
+    expect(screen.queryByText(/正在切换到/)).toBeNull();
+  });
+
+  it('上次换回过旧版本，再次安装时仍然提示正在切换', async () => {
+    serve({ updateState: 'rolled_back', lastError: '健康检查超时' });
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        status = { ...status, runningTask: { id: 'task-1', status: 'running' } };
+        return { success: true, task: { id: 'task-1' } };
+      },
+      'GET /api/update-center/tasks/:id/stream': () => stream(''),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    await waitFor(() => expect(screen.getByRole('button', { name: '检查更新' })).toHaveProperty('disabled', true));
+    expect(await screen.findByText(/正在切换到 2\.1\.0/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('可以换回已安装的旧版本；不能换回的写明原因', async () => {
     serve({
       installedVersions: [

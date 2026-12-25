@@ -81,8 +81,19 @@ export function UpdateCenterPanel() {
     sameVersion(health.version, expectedVersion) &&
     sameVersion(status?.currentVersion, expectedVersion) &&
     (status?.updateState === 'healthy' || status?.updateState === 'rolled_back');
+  // 自动换回旧版本也算结束；刚开始安装时读到的可能还是上一次的结果，不算。
+  const rolledBack =
+    status?.updateState === 'rolled_back' &&
+    !status.restartPending &&
+    !status.runningTask &&
+    !action.busy &&
+    !sameVersion(status.currentVersion, expectedVersion);
   const switching =
-    !!expectedVersion && !verified && !action.error && status?.updateState !== 'failed';
+    !!expectedVersion &&
+    !verified &&
+    !rolledBack &&
+    !action.error &&
+    status?.updateState !== 'failed';
 
   const restarting = switching || !!status?.restartPending;
   const inProgress =
