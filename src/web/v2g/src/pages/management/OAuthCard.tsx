@@ -1,4 +1,4 @@
-import { useI18n } from '@/i18n';
+import { formatMessage, useI18n } from '@/i18n';
 import type { ReactNode } from 'react';
 import { Route } from 'lucide-react';
 import { ProviderLabel } from '@/components/shared/EnumLabel';
@@ -67,7 +67,7 @@ export function OAuthCard({
   const details = [
     account.displayName,
     connection?.email !== account.displayName && connection?.email,
-    connection?.projectId && t('项目 {0}').replace('{0}', () => connection.projectId!),
+    connection?.projectId && formatMessage('项目 {0}', { 0: connection.projectId }, t),
     account.note,
     connection?.useSystemProxy ? t('使用系统代理') : account.hasProxy && t('使用单独的代理'),
   ]

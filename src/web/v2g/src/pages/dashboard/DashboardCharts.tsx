@@ -87,6 +87,20 @@ const spendFormat = (values: Iterable<number>) =>
 const leafValues = (tree: readonly { children: readonly { value: number }[] }[]) =>
   tree.flatMap((group) => group.children.map((model) => model.value));
 
+/** 图表把数量和单位拼成一段文字，单位要按语言给出单复数。 */
+const UNITS = {
+  zh: {
+    request: { one: '请求', many: '请求' },
+    error: { one: '异常', many: '异常' },
+    call: { one: '次', many: '次' },
+  },
+  en: {
+    request: { one: 'request', many: 'requests' },
+    error: { one: 'error', many: 'errors' },
+    call: { one: 'call', many: 'calls' },
+  },
+};
+
 /** 仪表盘默认收起的图表，展开后才加载。 */
 const CHART_WORDS: ChartWords = {
   total: '合计',
@@ -566,14 +580,16 @@ function RankCard({ models, week, platforms, scope }: {
 }
 
 function LatencyCard({ latency, scope }: { latency: Liquid['latencyAnalytics']; scope: Scope }) {
+  const { language, t } = useI18n();
+  const units = UNITS[language];
   const palette = useCorbelPalette();
   const [mode, setMode] = useState<'spectrum' | 'histogram'>('spectrum');
   const config = useMemo(
     () => buildLiquidChartConfig(palette, [
-      { key: 'recent', label: '近 24h', colorIndex: 0 },
-      { key: 'prev', label: '前 24h', colorIndex: 2 },
+      { key: 'recent', label: t('近 24h'), colorIndex: 0 },
+      { key: 'prev', label: t('前 24h'), colorIndex: 2 },
     ]),
-    [palette],
+    [palette, t],
   );
   return (
     <ChartCard
@@ -598,10 +614,10 @@ function LatencyCard({ latency, scope }: { latency: Liquid['latencyAnalytics']; 
           data={latency.spectrum}
           scale={SPECTRUM_SCALE}
           target={latency.sloMs}
-          targetLabel="目标"
+          targetLabel={t('目标')}
           height={264}
-          unit={{ one: '请求', many: '请求' }}
-          errorUnit={{ one: '异常', many: '异常' }}
+          unit={units.request}
+          errorUnit={units.error}
           formatTime={(bucket) => formatDateTimeMinuteLocal(new Date(bucket.start).toISOString()).slice(5)}
           empty="暂无数据"
           label="近 48 小时请求耗时"
@@ -615,12 +631,12 @@ function LatencyCard({ latency, scope }: { latency: Liquid['latencyAnalytics']; 
           series="recent"
           compareKey="prev"
           bins={16}
-          limit={{ value: latency.histLimitMs, label: '上限' }}
+          limit={{ value: latency.histLimitMs, label: t('上限') }}
           references={[
-            { stat: 'median', label: '中位数' },
+            { stat: 'median', label: t('中位数') },
             { quantile: 0.9, label: 'P90' },
           ]}
-          unit={{ one: '次', many: '次' }}
+          unit={units.call}
           format={{ kind: 'number', decimals: 0, unit: 'ms' }}
           height={264}
           empty="暂无数据"

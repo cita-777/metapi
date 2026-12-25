@@ -1,4 +1,4 @@
-import { useI18n } from '../../../i18n';
+import { formatMessage, useI18n } from '../../../i18n';
 import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Check, Copy, Layers, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
@@ -418,7 +418,7 @@ export default function TokensPage() {
                 <span className="ml-2">
                   {token.account.username || `${t("连接")} #${token.accountId}`}
                 </span>
-                {group && <span title={t(`分组 ${group}`)} className="ml-2">{group}</span>}
+                {group && <span title={formatMessage('分组 {0}', { 0: group }, t)} className="ml-2">{group}</span>}
               </span>
             ),
             cells: [

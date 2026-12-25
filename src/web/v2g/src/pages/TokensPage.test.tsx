@@ -34,6 +34,13 @@ describe('账号令牌', () => {
     expect(screen.queryByRole('switch')).toBeNull();
   });
 
+  it('英文界面里，分组名和界面词条同名时也原样显示', async () => {
+    localStorage.setItem('app_language', 'en');
+    serve([token({ id: 1, name: '工作', tokenGroup: '默认' })]);
+    renderPage(<TokensPage />);
+    expect((await screen.findByTitle('Group 默认')).textContent).toBe('默认');
+  });
+
   it('停用时带上读到的版本号；版本冲突时说明原因', async () => {
     serve([token({ id: 3, name: '工作', revision: 7 })]);
     server.on({ 'PUT /api/account-tokens/:id': reply(409, { message: '令牌已被修改' }) });
