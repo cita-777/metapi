@@ -74,11 +74,11 @@ export function officialBrand(url: string): string | undefined {
   }
 }
 
-/** 没写协议时补上。本机和内网地址通常没有证书，用 http。 */
+/** 没写协议时补上。本机、内网 IP 和不带点号的主机名（如 Docker 服务名）通常没有证书，用 http。 */
 export function completeSiteUrl(text: string): string {
   const url = text.trim();
   if (!url || /^[a-z][a-z\d+.-]*:\/\//i.test(url)) return url;
-  return `${/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url) ? 'http' : 'https'}://${url}`;
+  return `${/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[\w-]+(:\d+)?(\/|$))/i.test(url) ? 'http' : 'https'}://${url}`;
 }
 
 /** 站点名称留空时使用的默认名称。 */
@@ -90,15 +90,17 @@ export function siteNameFromUrl(text: string): string {
   }
 }
 
-/** 本地检查地址格式：必须是 http(s)，主机名是 localhost、IPv6 或带点号的域名/IP。 */
+/** 本地检查地址格式：必须是 http(s)，主机名是 IPv6、带点号的域名/IP，或 localhost、Docker 服务名这样的单段名称。 */
 export function isValidSiteUrl(text: string): boolean {
   try {
     const parsed = new URL(completeSiteUrl(text));
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
     if (!host) return false;
-    if (host === 'localhost' || (host.startsWith('[') && host.endsWith(']'))) return true;
-    return host.includes('.') && !/^\.|\.$|\.\./.test(host);
+    if (host.startsWith('[') && host.endsWith(']')) return true;
+    // 直接输入的中文会被转成 xn-- 开头的主机名，不算地址。
+    if (!host.includes('.')) return /^\w([\w-]*\w)?$/.test(host) && !host.startsWith('xn--');
+    return !/^\.|\.$|\.\./.test(host);
   } catch {
     return false;
   }

@@ -27,6 +27,8 @@ describe('站点地址', () => {
     ['172.16.0.8', 'http://172.16.0.8'],
     ['172.31.0.8', 'http://172.31.0.8'],
     ['172.32.0.8', 'https://172.32.0.8'],
+    ['new-api:3000', 'http://new-api:3000'],
+    ['new_api/v1', 'http://new_api/v1'],
     ['', ''],
   ])('“%s”补全为“%s”', (text, url) => {
     expect(completeSiteUrl(text)).toBe(url);
@@ -46,7 +48,11 @@ describe('站点地址', () => {
     ['http://127.0.0.1:4391/v1', true],
     ['localhost:3000', true],
     ['http://[::1]:3000', true],
+    ['http://new-api:3000', true],
+    ['http://new_api:3000/v1', true],
+    ['new-api:3000', true],
     ['随便写的', false],
+    ['http://-new-api', false],
     ['ftp://relay.example.test', false],
     ['http://', false],
     ['.example.test', false],
