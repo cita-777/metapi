@@ -2,7 +2,12 @@ import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { NewApiAdapter } from './newApi.js';
 import type { CheckinResult, CreateApiTokenOptions, TokenVerifyResult } from './base.js';
 import { parseOneApiBalance } from './oneApiProtocol.js';
-import { isTokenExpiredError } from '../alertRules.js';
+import {
+  isAlreadyCheckedInMessage,
+  isManualVerificationRequiredMessage,
+  isTokenExpiredError,
+  isUnsupportedCheckinMessage,
+} from '../alertRules.js';
 import { fetchJsonWithShieldCookieRetry } from './newApiShield.js';
 
 const authFailure = 'AnyRouter 访问令牌无效或已过期 (HTTP 401)';
@@ -16,6 +21,8 @@ export function isAnyRouterPersonalToken(url: string, token: string): boolean {
 export function isAnyRouterPanelCredential(platform: string, url: string, token?: string | null) {
   return platform === 'anyrouter' && isAnyRouterPersonalToken(url, token?.trim() ?? '');
 }
+
+type PanelSession = { cookieHeader: string };
 
 type Profile = {
   id: number;
@@ -41,19 +48,32 @@ export class AnyRouterAdapter extends NewApiAdapter {
     return detectPlatformByUrlHint(url) === this.platformName;
   }
 
-  private async requestPanel<T>(token: string, path: '/api/user/self' | '/api/user/checkin', method = 'GET') {
+  private async requestPanel<T>(
+    token: string,
+    path: '/api/user/self' | '/api/user/checkin',
+    method: 'GET' | 'POST' = 'GET',
+    session?: PanelSession,
+  ) {
     type Reply = { success: boolean; data?: T; message?: string };
     const options = {
       method,
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(session?.cookieHeader ? { Cookie: session.cookieHeader } : {}),
+      },
       redirect: 'error' as const,
       signal: AbortSignal.timeout(22_500),
     };
     try {
       // Only reads use the shared New API retry transport. Never replay a claim.
-      const reply = method === 'GET'
-        ? (await fetchJsonWithShieldCookieRetry<Reply>(origin + path, options, { requireOk: true })).data
-        : await this.fetchJson<Reply>(origin + path, options);
+      let reply: Reply | null;
+      if (method === 'GET') {
+        const response = await fetchJsonWithShieldCookieRetry<Reply>(origin + path, options, { requireOk: true });
+        if (session) session.cookieHeader = response.cookieHeader;
+        reply = response.data;
+      } else {
+        reply = await this.fetchJson<Reply>(origin + path, options);
+      }
       if (reply?.success === false && typeof reply.message === 'string'
         && isTokenExpiredError({ message: reply.message })) throw new Error(authFailure);
       return reply;
@@ -65,8 +85,8 @@ export class AnyRouterAdapter extends NewApiAdapter {
     }
   }
 
-  private async readProfile(token: string, expectedId?: number) {
-    const result = await this.requestPanel<Profile>(token, '/api/user/self');
+  private async readProfile(token: string, expectedId?: number, session?: PanelSession) {
+    const result = await this.requestPanel<Profile>(token, '/api/user/self', 'GET', session);
     const user = result?.data;
     if (result?.success !== true || !user || !Number.isSafeInteger(user.id) || user.id <= 0
       || (expectedId != null && user.id !== expectedId)
@@ -134,17 +154,25 @@ export class AnyRouterAdapter extends NewApiAdapter {
     if (!isAnyRouterPersonalToken(url, token)) return super.checkin(url, token, id);
     if (!id) return { success: false, message: 'AnyRouter 签到缺少用户 ID' };
     try {
-      await this.readProfile(token, id);
+      // Never share cookies across accounts or concurrent check-ins.
+      const session: PanelSession = { cookieHeader: '' };
+      await this.readProfile(token, id, session);
       const path = '/api/user/checkin';
-      const status = await this.requestPanel<CheckinData>(token, path);
+      const status = await this.requestPanel<CheckinData>(token, path, 'GET', session);
       const checked = status?.data?.stats?.checked_in_today;
       if (status?.success !== true || status.data?.enabled !== true || typeof checked !== 'boolean') {
         return { success: false, message: '无法确认 AnyRouter 签到状态，未提交签到' };
       }
       if (checked) return { success: true, message: '今日已签到', reward: '0' };
 
-      const claim = await this.requestPanel<CheckinData>(token, path, 'POST');
-      if (claim?.success !== true) return { success: false, message: 'AnyRouter 未确认签到成功' };
+      const claim = await this.requestPanel<CheckinData>(token, path, 'POST', session);
+      if (claim?.success !== true) {
+        const reason = typeof claim?.message === 'string' ? claim.message : '';
+        if (isManualVerificationRequiredMessage(reason)) return { success: false, message: '需要 Turnstile 验证' };
+        if (isUnsupportedCheckinMessage(reason)) return { success: false, message: 'Check-in is not supported' };
+        if (isAlreadyCheckedInMessage(reason)) return { success: true, message: '今日已签到', reward: '0' };
+        return { success: false, message: 'AnyRouter 未确认签到成功' };
+      }
       const amount = claim.data?.quota_awarded;
       const reward = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0
         ? String(amount / unitsPerCredit) : undefined;
