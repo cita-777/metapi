@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
+import { isAnyRouterPersonalToken } from './platforms/anyrouter.js';
 import { getAdapter } from './platforms/index.js';
 import {
   resolveVerifiedPlatformUserId,
@@ -51,8 +52,13 @@ export type CreateManualAccountResult = {
   message?: string;
 };
 
-export function buildAccountVerifyTimeoutMessage(): string {
-  return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
+export function accountVerificationPolicy(platform: string, url: string, token: string) {
+  const personal = platform === 'anyrouter' && isAnyRouterPersonalToken(url, token);
+  return { skipPreflight: personal, timeoutMs: personal ? 25_000 : ACCOUNT_VERIFY_TIMEOUT_MS };
+}
+
+export function buildAccountVerifyTimeoutMessage(timeoutMs = ACCOUNT_VERIFY_TIMEOUT_MS): string {
+  return `Token verification timed out (${Math.max(1, Math.round(timeoutMs / 1000))}s)`;
 }
 
 export async function getModelsWithSiteApiEndpointPool(
@@ -189,10 +195,11 @@ async function createManualAccountWithProxy({
       if (!apiToken) apiToken = rawAccessToken;
     }
   } else {
+    const { timeoutMs } = accountVerificationPolicy(adapter.platformName, site.url, rawAccessToken);
     const verifyResult = await withTimeout(
       () => adapter.verifyToken(site.url, rawAccessToken, body.platformUserId),
-      ACCOUNT_VERIFY_TIMEOUT_MS,
-      buildAccountVerifyTimeoutMessage(),
+      timeoutMs,
+      buildAccountVerifyTimeoutMessage(timeoutMs),
     );
     tokenType = verifyResult.tokenType;
     verifiedPlatformUserId = verifyResult.platformUserId;
