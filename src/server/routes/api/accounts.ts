@@ -510,6 +510,9 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       if (credentialMode === "apikey") {
+        if (policy.skipPreflight) {
+          return { success: false, message: "请使用会话模式添加 AnyRouter 个人访问令牌" };
+        }
         try {
           const models = await withAccountProxyOverride(proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
