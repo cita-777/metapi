@@ -1,10 +1,129 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { NewApiAdapter } from './newApi.js';
+import type { CheckinResult, TokenVerifyResult } from './base.js';
+import { parseOneApiBalance } from './oneApiProtocol.js';
+
+const origin = 'https://anyrouter.top';
+const unitsPerCredit = 500_000;
+
+export function isAnyRouterPersonalToken(url: string, token: string): boolean {
+  return (url === origin || url === origin + '/') && /^nap_\S+$/.test(token);
+}
+
+type Profile = {
+  id: number;
+  status?: number;
+  username?: string;
+  display_name?: string;
+  email?: string;
+  role?: number;
+  quota?: number;
+  used_quota?: number;
+};
+
+type CheckinData = {
+  enabled?: boolean;
+  stats?: { checked_in_today?: boolean };
+  quota_awarded?: number;
+};
 
 export class AnyRouterAdapter extends NewApiAdapter {
   readonly platformName = 'anyrouter';
 
   async detect(url: string): Promise<boolean> {
     return detectPlatformByUrlHint(url) === this.platformName;
+  }
+
+  private async requestPanel<T>(token: string, path: '/api/user/self' | '/api/user/checkin', method = 'GET') {
+    try {
+      return await this.fetchJson<{ success: boolean; data?: T }>(origin + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(22_500),
+      });
+    } catch {
+      // Never propagate raw upstream HTML or response bodies to account logs.
+      throw new Error('AnyRouter 账户请求失败，请检查个人访问令牌和站点连接');
+    }
+  }
+
+  private async readProfile(token: string, expectedId?: number) {
+    const result = await this.requestPanel<Profile>(token, '/api/user/self');
+    const user = result?.data;
+    if (result?.success !== true || !user || !Number.isSafeInteger(user.id) || user.id <= 0
+      || (expectedId != null && user.id !== expectedId)
+      || (user.status != null && user.status !== 1)) {
+      throw new Error('AnyRouter 账户验证失败，请检查账号状态和用户 ID');
+    }
+    return user;
+  }
+
+  private panelUser(user: Profile) {
+    return {
+      username: user.username || user.display_name || '',
+      displayName: user.display_name,
+      email: user.email,
+      role: user.role,
+    };
+  }
+
+  override async verifyToken(url: string, token: string, id?: number): Promise<TokenVerifyResult> {
+    if (!isAnyRouterPersonalToken(url, token)) return super.verifyToken(url, token, id);
+    const user = await this.readProfile(token, id);
+    return {
+      tokenType: 'session',
+      platformUserId: user.id,
+      userInfo: this.panelUser(user),
+      balance: user.quota == null ? null : parseOneApiBalance(user, unitsPerCredit, 'remaining'),
+      apiToken: null,
+    };
+  }
+
+  override async getUserInfo(url: string, token: string, id?: number) {
+    if (!isAnyRouterPersonalToken(url, token)) return super.getUserInfo(url, token, id);
+    return this.panelUser(await this.readProfile(token, id));
+  }
+
+  override async getBalance(url: string, token: string, id?: number) {
+    if (!isAnyRouterPersonalToken(url, token)) return super.getBalance(url, token, id);
+    return parseOneApiBalance(await this.readProfile(token, id), unitsPerCredit, 'remaining');
+  }
+
+  // Personal tokens authorize panel operations only. Keep model keys independent.
+  override async getApiToken(url: string, token: string, id?: number) {
+    return isAnyRouterPersonalToken(url, token) ? null : super.getApiToken(url, token, id);
+  }
+
+  override async getApiTokens(url: string, token: string, id?: number) {
+    return isAnyRouterPersonalToken(url, token) ? [] : super.getApiTokens(url, token, id);
+  }
+
+  override async getModels(url: string, token: string, id?: number, scope?: string) {
+    return isAnyRouterPersonalToken(url, token) ? [] : super.getModels(url, token, id, scope);
+  }
+
+  override async checkin(url: string, token: string, id?: number): Promise<CheckinResult> {
+    if (!isAnyRouterPersonalToken(url, token)) return super.checkin(url, token, id);
+    if (!id) return { success: false, message: 'AnyRouter 签到缺少用户 ID' };
+    try {
+      await this.readProfile(token, id);
+      const path = '/api/user/checkin';
+      const status = await this.requestPanel<CheckinData>(token, path);
+      const checked = status?.data?.stats?.checked_in_today;
+      if (status?.success !== true || status.data?.enabled !== true || typeof checked !== 'boolean') {
+        return { success: false, message: '无法确认 AnyRouter 签到状态，未提交签到' };
+      }
+      if (checked) return { success: true, message: '今日已签到', reward: '0' };
+
+      const claim = await this.requestPanel<CheckinData>(token, path, 'POST');
+      if (claim?.success !== true) return { success: false, message: 'AnyRouter 未确认签到成功' };
+      const amount = claim.data?.quota_awarded;
+      const reward = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0
+        ? String(amount / unitsPerCredit) : undefined;
+      return { success: true, message: '签到成功', reward };
+    } catch {
+      return { success: false, message: '无法确认 AnyRouter 签到结果，请核对账号和站点状态' };
+    }
   }
 }
