@@ -298,6 +298,24 @@ describe('Payload 规则', () => {
     await waitFor(() => expect(saved()).toEqual([{ payloadRules: null }]));
   });
 
+  it('没有改过规则时，JSON 和保存的内容都和原来一样', async () => {
+    const payloadRules = {
+      override: [
+        { models: [{ name: 'demo-*' }, { name: 'demo-a' }], params: { temperature: 0.1, top_p: 0.5 } },
+        { models: [{ name: 'demo-a' }], params: { temperature: 0.5 } },
+        { models: [{ name: 'demo-*' }], params: { temperature: 0.9 } },
+      ],
+    };
+    serve({ payloadRules });
+    const editor = await openRules();
+    fireEvent.click(editor.getByRole('button', { name: 'JSON' }));
+    const text = editor.getByRole<HTMLTextAreaElement>('textbox', { name: 'Payload 规则' });
+    expect(JSON.parse(text.value)).toEqual(payloadRules);
+    fireEvent.click(editor.getByRole('button', { name: '逐条填写' }));
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(saved()).toEqual([{ payloadRules }]));
+  });
+
   it('只切换编辑方式不算改动，关闭时不用确认', async () => {
     serve({ payloadRules: { filter: [{ models: [{ name: 'demo-b' }], params: ['user'] }] } });
     const editor = await openRules();

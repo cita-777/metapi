@@ -205,13 +205,18 @@ function normalizeValueForRule(rule: VisualPayloadRule): { success: true; value:
   return { success: true, value: rule.value };
 }
 
+function hasSameModel(entry: { models: Array<{ name: string; protocol?: string }> } | undefined, model: { name: string; protocol?: string }): boolean {
+  return entry?.models[0].name === model.name && entry.models[0].protocol === model.protocol;
+}
+
+/** 服务端按顺序应用规则，所以只把匹配相同的相邻规则合成一条，不跨过其他规则。 */
 export function visualRulesToPayloadRules(rules: VisualPayloadRule[]): VisualPayloadRulesSerializeResult {
   const sections = {
-    default: new Map<string, AggregatedValueRule>(),
-    'default-raw': new Map<string, AggregatedValueRule>(),
-    override: new Map<string, AggregatedValueRule>(),
-    'override-raw': new Map<string, AggregatedValueRule>(),
-    filter: new Map<string, AggregatedFilterRule>(),
+    default: [] as AggregatedValueRule[],
+    'default-raw': [] as AggregatedValueRule[],
+    override: [] as AggregatedValueRule[],
+    'override-raw': [] as AggregatedValueRule[],
+    filter: [] as AggregatedFilterRule[],
   };
 
   for (let index = 0; index < rules.length; index += 1) {
@@ -235,36 +240,20 @@ export function visualRulesToPayloadRules(rules: VisualPayloadRule[]): VisualPay
       };
     }
 
-    const groupKey = `${modelPattern}\u0000${rule.protocol.trim()}`;
+    const model = buildModelRule(rule);
     if (rule.action === 'filter') {
-      const existing = sections.filter.get(groupKey) || {
-        models: [buildModelRule(rule)],
-        params: [],
-      };
-      if (!existing.params.includes(path)) {
-        existing.params.push(path);
-      }
-      sections.filter.set(groupKey, existing);
+      const last = sections.filter.at(-1);
+      if (last && hasSameModel(last, model)) last.params.push(path);
+      else sections.filter.push({ models: [model], params: [path] });
       continue;
     }
 
     const targetSection = sections[rule.action];
-    const existing = targetSection.get(groupKey) || {
-      models: [buildModelRule(rule)],
-      params: {},
-    };
-    existing.params[path] = normalizedValue.value;
-    targetSection.set(groupKey, existing);
+    const last = targetSection.at(-1);
+    // 同一字段写了两次时分成两条，合在一起会丢掉其中一个值。
+    if (last && hasSameModel(last, model) && !Object.hasOwn(last.params, path)) last.params[path] = normalizedValue.value;
+    else targetSection.push({ models: [model], params: { [path]: normalizedValue.value } });
   }
 
-  return {
-    success: true,
-    value: {
-      default: Array.from(sections.default.values()),
-      'default-raw': Array.from(sections['default-raw'].values()),
-      override: Array.from(sections.override.values()),
-      'override-raw': Array.from(sections['override-raw'].values()),
-      filter: Array.from(sections.filter.values()),
-    },
-  };
+  return { success: true, value: sections };
 }

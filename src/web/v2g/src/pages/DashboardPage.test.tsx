@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { DashboardInsightResponse, DashboardInsightSample } from '../../../../shared/routingInsights';
-// 图表按需加载，提前引入，测试里展开时不用等模块。
+// 图表按需加载，提前引入，测试里展开时不用等模块首次编译。
 import './dashboard/DashboardCharts';
 import DashboardPage from './DashboardPage';
 
@@ -224,7 +224,14 @@ describe('概况', () => {
 });
 
 describe('更多图表', () => {
-  const open = async () => fireEvent.click(await screen.findByRole('button', { name: '更多图表' }));
+  // 首次展开要一次画完全部图表，慢机器上会超过 findBy 的时限，所以等模块加载并渲染完再继续。
+  const open = async () => {
+    const button = await screen.findByRole('button', { name: '更多图表' });
+    await act(async () => {
+      fireEvent.click(button);
+      await import('./dashboard/DashboardCharts');
+    });
+  };
   const hours = (percent: number | null) =>
     Array.from({ length: 24 }, (_, index) => ({
       startUtc: ago((24 - index) * 60),

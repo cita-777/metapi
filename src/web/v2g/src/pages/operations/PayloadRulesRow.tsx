@@ -111,10 +111,17 @@ function PayloadRulesEditor({
 }) {
   const action = useOperationsAction();
   const [mode, setMode] = useState('list');
-  const [rules, setRules] = useState(() => payloadRulesToVisualRules(saved));
+  // 逐条填写会拆开一条规则里的多个模型，没有改动时直接用原来的内容。
+  const [loaded, setLoaded] = useState(() => ({ rules: payloadRulesToVisualRules(saved), value: saved }));
+  const [rules, setRules] = useState(loaded.rules);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
-  const parsed = () => (mode === 'json' ? parseRules(text) : visualRulesToPayloadRules(rules));
+  const parsed = () => {
+    if (mode === 'json') return parseRules(text);
+    return rules === loaded.rules
+      ? { success: true as const, value: loaded.value }
+      : visualRulesToPayloadRules(rules);
+  };
   // 按内容比较，只切换编辑方式不算改动。
   const draft = parsed();
 
@@ -127,7 +134,11 @@ function PayloadRulesEditor({
     setError(result.success ? '' : result.message);
     if (!result.success) return;
     if (next === 'json') setText(printRules(result.value));
-    else setRules(payloadRulesToVisualRules(result.value));
+    else {
+      const reloaded = { rules: payloadRulesToVisualRules(result.value), value: result.value };
+      setLoaded(reloaded);
+      setRules(reloaded.rules);
+    }
     setMode(next);
   };
 
