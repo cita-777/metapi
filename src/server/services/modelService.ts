@@ -9,6 +9,7 @@ import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
+import { isAnyRouterPanelCredential } from './platforms/anyrouter.js';
 import { getAdapter } from './platforms/index.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
@@ -677,6 +678,16 @@ async function refreshAccountModelAvailability(
     eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
     eq(schema.accountTokens.identityStatus, 'active'),
   );
+  const isPanelCredential = (value?: string | null) =>
+    isAnyRouterPanelCredential(adapter?.platformName ?? site.platform, site.url, value);
+  const panelSession = isPanelCredential(account.accessToken);
+  // Skip before clearing availability or changing health. Separate model keys still participate.
+  if (panelSession && (!account.apiToken?.trim() || isPanelCredential(account.apiToken))) {
+    const keys = await db.select().from(schema.accountTokens).where(ownedTokens).all();
+    if (!keys.some((key) => isUsableAccountToken(key) && !isPanelCredential(key.token))) {
+      return buildSkippedRefreshResult(accountId, 'adapter_or_status', 'AnyRouter 面板账号未配置模型密钥');
+    }
+  }
   const lockTokenRevision = async (database: typeof db, token: { id: number; revision: number }) => {
     const locked = await database.update(schema.accountTokens).set({ updatedAt: new Date().toISOString() })
       .where(and(ownedTokens, eq(schema.accountTokens.id, token.id), eq(schema.accountTokens.revision, token.revision))).run();
@@ -1082,7 +1093,7 @@ async function refreshAccountModelAvailability(
   const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
   let discoveredApiToken: string | null = null;
 
-  if (!account.apiToken && account.accessToken) {
+  if (!panelSession && !account.apiToken && account.accessToken) {
     try {
       const upstreamToken = await withTimeout(
         () => withAccountProxyOverride(accountProxyUrl,
@@ -1106,11 +1117,11 @@ async function refreshAccountModelAvailability(
   let ownedTokenRows = usesManagedTokens ? await readOwnedTokens() : [];
 
   // Last fallback: if still no managed token but account has a legacy apiToken, mirror it into token table.
-  if (usesManagedTokens && account.apiToken && !ownedTokenRows.some(isUsableAccountToken)) {
+  if (usesManagedTokens && account.apiToken && !isPanelCredential(account.apiToken) && !ownedTokenRows.some(isUsableAccountToken)) {
     await ensureDefaultTokenForAccount(account.id, account.apiToken, { name: 'default', source: 'legacy', expectedIdentityRevision: account.identityRevision });
     ownedTokenRows = await readOwnedTokens();
   }
-  const enabledTokens = ownedTokenRows.filter(isUsableAccountToken);
+  const enabledTokens = ownedTokenRows.filter(isUsableAccountToken).filter((key) => !isPanelCredential(key.token));
   const candidateApiToken = account.apiToken?.trim() || discoveredApiToken;
   const matchingTokens = ownedTokenRows.filter((token) => token.token === candidateApiToken);
   const canScanApiToken = matchingTokens.length > 0
@@ -1185,7 +1196,7 @@ async function refreshAccountModelAvailability(
 
   const discoverModelsWithCredential = async (credentialRaw: string | null | undefined) => {
     const credential = (credentialRaw || '').trim();
-    if (!credential) return;
+    if (!credential || isPanelCredential(credential)) return;
     if (isMaskedTokenValue(credential)) return;
     if (attemptedCredentials.has(credential)) return;
     attemptedCredentials.add(credential);
