@@ -381,7 +381,7 @@ For sites like CPA, it is recommended to use **API Key** directly:
 
 **API Key only:**
 
-- Create a key at [martllm.com](https://martllm.com/signup?ref=agent:metapi&next=/dashboard/keys), then enter it in the "API Token" field: `mart_xxxxxxxxxxxxxx`
+- Create a key at [martllm.com](https://martllm.com/signup?ref=agent:metapi&next=/dashboard/keys), then choose the API Key connection method and paste it into the "API Key" input: `mart_xxxxxxxxxxxxxx`
 - Username/password login is not supported (MartLLM signs in with Google or a one-time email code).
 
 #### Feature Limitations {#martllm-feature-limitations}

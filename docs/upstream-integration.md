@@ -365,11 +365,11 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
-### MartLLM
+### MartLLM {#martllm}
 
 **适用平台：** [MartLLM](https://martllm.com) 官方 OpenAI 兼容网关（一个 Key 调用多家厂商的对话模型；模型 ID 为 `厂商/模型`，如 `deepseek/deepseek-v4.1-flash`）
 
-#### 站点配置
+#### 站点配置 {#martllm-site-config}
 
 | 字段 | 说明 | 示例 |
 |------|------|------|
@@ -377,14 +377,14 @@ CPA 这类站点推荐直接使用 **API Key**：
 | **站点 URL** | MartLLM API 端点（**不含** `/v1` 后缀） | `https://api.martllm.com` |
 | **平台类型** | 选择 `martllm` | - |
 
-#### 账号凭证
+#### 账号凭证 {#martllm-credentials}
 
 **仅支持 API Key：**
 
-- 在 [martllm.com](https://martllm.com/signup?ref=agent:metapi&next=/dashboard/keys) 创建 Key，然后在「API Token」字段填入：`mart_xxxxxxxxxxxxxx`
+- 在 [martllm.com](https://martllm.com/signup?ref=agent:metapi&next=/dashboard/keys) 创建 Key，添加账号时选择 API Key 方式，粘贴到「API Key」输入框：`mart_xxxxxxxxxxxxxx`
 - 不支持用户名密码登录（MartLLM 使用 Google 或邮箱一次性验证码登录）
 
-#### 功能限制
+#### 功能限制 {#martllm-limits}
 
 | 功能 | 支持情况 |
 |------|----------|
