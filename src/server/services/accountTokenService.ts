@@ -533,17 +533,17 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
     const isRequested = (tokenName: string | null | undefined, tokenGroup: string | null) => (
       tokenName?.trim() === name && (!group || group === tokenGroup)
     );
-    // 站点列表里没有这个名称时，无法排除是哪一个，本次新增的都先停用，等用户核对。
+    // 站点列表里没有这个名称时，无法排除是哪一个：本次新增的都先停用，等用户核对，但不写模型范围，也不算作已找到。
     const listed = upstreamTokens.some((token) => isRequested(token.name, normalizeTokenGroup(token.tokenGroup, token.name)));
     const targets = listed ? insertedRows.filter((row) => isRequested(row.name, row.tokenGroup)) : insertedRows;
     for (const row of targets) {
       await database.update(schema.accountTokens).set({
-        modelAllowlist,
+        ...(listed ? { modelAllowlist } : {}),
         enabled: false,
         ...(keepDisabled && isMaskedPendingAccountToken(row) ? { source: ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED } : {}),
       }).where(eq(schema.accountTokens.id, row.id)).run();
     }
-    createdTokenIds = targets.map((row) => row.id);
+    createdTokenIds = listed ? targets.map((row) => row.id) : [];
   }
 
   const repaired = await repairDefaultTokenForDatabase(accountId, database);

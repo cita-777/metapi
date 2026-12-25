@@ -820,16 +820,28 @@ describe('account tokens sync routes with site status', () => {
     ]);
   });
 
-  it('站点列表里找不到新建的名称时，本次新增的令牌都先停用', async () => {
+  it.each([{ name: 'Wanted' }, {}])('站点列表里找不到新建的令牌（%o）时，本次新增的令牌都先停用，但不写入模型范围', async (requested) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
-    getApiTokensMock.mockResolvedValueOnce([{ name: 'Renamed', key: 'sk-renamed-full', enabled: true }]);
+    const upstream = [
+      { name: 'First', key: 'sk-first-full', enabled: true },
+      { name: 'Second', key: 'sk-seco***tail', enabled: true },
+    ];
+    const read = () => db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    getApiTokensMock.mockResolvedValueOnce(upstream);
     const created = await app.inject({
-      method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, name: 'Wanted', enabled: false },
+      method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, ...requested, enabled: false, modelAllowlist: ['chosen'] },
     });
     expect(created.statusCode).toBe(409);
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
-      .toMatchObject([{ name: 'Renamed', enabled: false }]);
+    const expected = [
+      { name: 'First', enabled: false, modelAllowlist: null, source: 'sync' },
+      { name: 'Second', enabled: false, modelAllowlist: null, source: 'created_disabled' },
+    ];
+    expect(await read()).toMatchObject(expected);
+
+    getApiTokensMock.mockResolvedValueOnce(upstream);
+    await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(await read()).toMatchObject(expected);
   });
 
   describe('同名同分组有多个令牌时', () => {
