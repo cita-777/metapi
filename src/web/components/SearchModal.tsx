@@ -17,6 +17,7 @@ interface AccountResult {
   isOauth?: boolean;
   id: number;
   username: string | null;
+  displayName?: string | null;
   status?: string | null;
   balance?: number | null;
   segment?: 'session' | 'apikey';
@@ -217,7 +218,7 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
                   </svg>
                   <div>
                     <div style={{ fontWeight: 500 }}>
-                      {a.username?.trim() || (a.segment === 'apikey' ? t('API Key 连接') : `ID:${a.id}`)}
+                      {a.displayName || a.username?.trim() || (a.segment === 'apikey' ? t('API Key 连接') : `ID:${a.id}`)}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
                       {a.site?.name || t('未关联站点')}
