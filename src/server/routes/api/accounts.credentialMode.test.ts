@@ -532,6 +532,84 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(JSON.parse(updated?.extraConfig || '{}')).not.toHaveProperty('sub2apiAuth');
   });
 
+  it.each([
+    { patch: {}, expected: 'active' },
+    { patch: { status: 'expired' }, expected: 'active' },
+    { patch: { status: 'disabled' }, expected: 'disabled' },
+  ])('过期 Session 验证新 Token 后按 $patch 保存状态并同步模型', async ({ patch, expected }) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Session', url: 'https://session.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'old-session', apiToken: 'sk-old', status: 'expired',
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: 7 }),
+    }).returning().get();
+    verifyTokenMock.mockResolvedValueOnce({
+      tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' }, apiToken: 'sk-new',
+    });
+    getModelsMock.mockImplementation(async (_url, key) => key === 'sk-new' ? ['gpt-new'] : []);
+
+    const response = await app.inject({
+      method: 'PUT', url: `/api/accounts/${account.id}?view=management`,
+      payload: { expectedIdentityRevision: account.identityRevision, accessToken: 'new-session', ...patch },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    expect(verifyTokenMock).toHaveBeenCalledWith(site.url, 'new-session', 7);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved).toMatchObject({ status: expected, accessToken: 'new-session', apiToken: 'sk-new' });
+    const models = await db.select().from(schema.modelAvailability).where(eq(schema.modelAvailability.accountId, account.id)).all();
+    expect(models).toMatchObject(expected === 'active' ? [{ modelName: 'gpt-new', available: true }] : []);
+    if (expected === 'disabled') expect(getModelsMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'active', principal: 7, change: '只改备注', payload: { extraConfig: { credentialMode: 'session', platformUserId: 7, note: '新备注' } } },
+    { status: 'disabled', principal: 7, change: '只改名称', payload: { username: 'alice2' } },
+    { status: 'active', principal: 7, change: '换同一用户的 Token', payload: { accessToken: 'new-session' } },
+    { status: 'disabled', principal: 8, change: '换成另一用户的 Token', payload: { accessToken: 'new-session' } },
+  ])('$status 连接$change并提交空状态时保留原状态', async ({ status, principal, payload }) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Session', url: 'https://session.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'old-session', apiToken: 'sk-old', status,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: 7 }),
+    }).returning().get();
+    verifyTokenMock.mockResolvedValue({
+      tokenType: 'session', platformUserId: principal, userInfo: { username: 'alice' }, apiToken: 'sk-new',
+    });
+    getModelsMock.mockResolvedValue(['gpt-new']);
+
+    const response = await app.inject({
+      method: 'PUT', url: `/api/accounts/${account.id}?view=management`, payload: { ...payload, status: '' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved?.status).toBe(status);
+  });
+
+  it('过期 Session 的新 Token 未通过验证时保留原凭据和状态', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Session', url: 'https://session.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'old-session', apiToken: 'sk-old', status: 'expired',
+    }).returning().get();
+    verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
+
+    const response = await app.inject({
+      method: 'PUT', url: `/api/accounts/${account.id}?view=management`,
+      payload: { accessToken: 'invalid-session', status: 'active' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved).toMatchObject({ status: 'expired', accessToken: 'old-session', apiToken: 'sk-old', identityRevision: 1 });
+    expect(getModelsMock).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed verification response without a server error or credential mutation', async () => {
     const site = await db.insert(schema.sites).values({ name: 'Verify boundary', url: 'https://verify-boundary.example', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'original-session' }).returning().get();

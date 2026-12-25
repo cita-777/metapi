@@ -27,11 +27,11 @@ beforeEach(async () => {
   await database.db.delete(database.schema.tokenRoutes).run();
 });
 
-async function fixture() {
+async function fixture(status = 'active') {
   const { db, schema } = database;
   const sourceSite = await db.insert(schema.sites).values({ name: 'old', url: 'https://old.example.test', platform: 'new-api' }).returning().get();
   const targetSite = await db.insert(schema.sites).values({ name: 'new', url: 'https://new.example.test', platform: 'new-api' }).returning().get();
-  const source = await db.insert(schema.accounts).values({ siteId: sourceSite.id, accessToken: 'old-session-secret', apiToken: 'sk-old-token-secret', extraConfig: JSON.stringify({ credentialMode: 'session', displayName: 'Stable name', note: 'Keep note', autoRelogin: { passwordCipher: 'old-password' }, oauth: { refreshToken: 'old-refresh' } }) }).returning().get();
+  const source = await db.insert(schema.accounts).values({ siteId: sourceSite.id, status, accessToken: 'old-session-secret', apiToken: 'sk-old-token-secret', extraConfig: JSON.stringify({ credentialMode: 'session', displayName: 'Stable name', note: 'Keep note', autoRelogin: { passwordCipher: 'old-password' }, oauth: { refreshToken: 'old-refresh' } }) }).returning().get();
   const token = await db.insert(schema.accountTokens).values({ accountId: source.id, name: 'old-token', token: 'sk-old-token-secret', isDefault: true, modelAllowlist: '["gpt-old"]' }).returning().get();
   const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'gpt-old' }).returning().get();
   const channel = await db.insert(schema.routeChannels).values({ routeId: route.id, accountId: source.id, tokenId: token.id, enabled: true }).returning().get();
@@ -47,7 +47,7 @@ describe('resource identity operations', () => {
     expect(result).toMatchObject({ committed: true, resourceId: source.id, revision: 2, quarantinedTokens: 1, disabledChannels: 1, coverage: 'pending' });
     expect(mocks.verify).toHaveBeenCalledWith(targetSite.url, 'new-session-secret', undefined);
     const saved = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get();
-    expect(saved).toMatchObject({ siteId: targetSite.id, accessToken: 'new-session-secret', identityRevision: 2 });
+    expect(saved).toMatchObject({ siteId: targetSite.id, accessToken: 'new-session-secret', status: 'active', identityRevision: 2 });
     expect(JSON.parse(saved.extraConfig)).toEqual({ displayName: 'Stable name', note: 'Keep note', credentialMode: 'session', platformUserId: 7 });
     const isolated = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get();
     expect(isolated).toMatchObject({ identityStatus: 'quarantined', enabled: false, isDefault: false, modelAllowlist: '["gpt-old"]' });
@@ -58,6 +58,38 @@ describe('resource identity operations', () => {
     const events = await database.db.select().from(database.schema.resourceIdentityOperations).all();
     expect(events).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain('secret');
+  });
+
+  it.each([
+    ['expired', 'active'],
+    ['disabled', 'disabled'],
+  ])('验证并变更身份后，%s 连接变为 %s，旧模型不可用', async (status, expected) => {
+    const { db, schema } = database;
+    const { source, targetSite } = await fixture(status);
+    const result = await identity.changeAccountIdentity(source.id, {
+      siteId: targetSite.id, credentialMode: 'apikey', accessToken: 'sk-new',
+      expectedRevision: source.identityRevision, operationKey: randomUUID(),
+    });
+
+    expect(result.coverage).toBe('pending');
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, source.id)).get();
+    expect(saved).toMatchObject({ status: expected, siteId: targetSite.id, apiToken: 'sk-new', accessToken: '' });
+    const models = await db.select().from(schema.modelAvailability).where(eq(schema.modelAvailability.accountId, source.id)).all();
+    expect(models).toMatchObject([{ modelName: 'gpt-old', available: false }]);
+  });
+
+  it.each([
+    ['disabled', 'disabled'],
+    ['', 'active'],
+  ])('提交已验证身份时，状态 "%s" 使过期连接变为 %s', async (status, expected) => {
+    const { db, schema } = database;
+    const { source, targetSite } = await fixture('expired');
+    await identity.commitVerifiedAccountIdentity(source, targetSite, {
+      expectedRevision: source.identityRevision, operationKey: randomUUID(), credentialMode: 'session',
+      username: 'alice', accessToken: 'new-session', apiToken: 'sk-new', status,
+    });
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, source.id)).get();
+    expect(saved).toMatchObject({ status: expected, accessToken: 'new-session', apiToken: 'sk-new' });
   });
 
   it('keeps source untouched when upstream rejects or a revision changes during verification', async () => {
