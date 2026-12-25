@@ -80,8 +80,8 @@ function AnnouncementRow({
           <span translate="no" className={cn('truncate', item.readAt ? 'cb-muted' : 'font-semibold')}>{siteName}</span>
           {time && <TimeAgo value={time} className="cb-faint shrink-0" />}
         </span>
-        <span translate="no" className={cn('mt-0.5 line-clamp-2 text-sm', item.readAt ? 'font-medium' : 'font-semibold')}>
-          {item.title}
+        <span className={cn('mt-0.5 line-clamp-2 text-sm', item.readAt ? 'font-medium' : 'font-semibold')}>
+          <span translate="no">{item.title}</span>
           {!item.readAt && (
             <>
               <LampNote state={announcementLamp(item.level)} />

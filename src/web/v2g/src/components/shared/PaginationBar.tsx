@@ -55,7 +55,7 @@ export function PaginationBar({
           <SelectContent align="end">
             {pageSizeOptions.map((n) => (
               <SelectItem key={n} value={String(n)}>
-                每页 {n}
+                {`每页 ${n}`}
               </SelectItem>
             ))}
           </SelectContent>

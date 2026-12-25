@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useI18n } from '@/i18n';
 import { Copy, Layers } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LampMeter } from '@/components/shared/Lamps';
@@ -7,7 +8,7 @@ import { Money } from '@/components/shared/Money';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { cn } from '@/lib/utils';
-import { formatInteger, formatUsd, parseServerUtcDateTime } from '../../../../domain/displayFormat';
+import { formatDateTimeLocal, formatInteger, formatRelativeTime, formatUsd, parseServerUtcDateTime } from '../../../../domain/displayFormat';
 import type { ManagementDownstreamKey } from './resourceQueries';
 
 /** 相邻的卡片用不同底色，像一叠钥匙卡，不用接近告警的珊瑚红。停用的密钥是一张白卡。 */
@@ -45,6 +46,7 @@ export function KeyCard({
   onCopy: () => void;
   onUsage: () => void;
 }) {
+  const { language } = useI18n();
   const dim = !value.enabled || undefined;
   const problem = keyProblem(value);
   const spent = shareOf(value.usedCost, value.maxCost);
@@ -106,11 +108,12 @@ export function KeyCard({
       <div className="mt-4 flex min-h-8 items-center justify-between gap-3">
         <div data-dim={dim} className="cb-muted flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs leading-relaxed tabular-nums">
           <span>
-            {formatInteger(value.usedRequests)}
-            {value.maxRequests !== null && ` / ${formatInteger(value.maxRequests)}`} 次请求
+            {`${formatInteger(value.usedRequests)}${value.maxRequests !== null ? ` / ${formatInteger(value.maxRequests)}` : ''} 次请求`}
           </span>
           {value.lastUsedAt && <TimeAgo value={value.lastUsedAt} label="最近使用" />}
-          {value.expiresAt && problem !== '已过期' && <span><TimeAgo value={value.expiresAt} label="到期时间" />到期</span>}
+          {value.expiresAt && problem !== '已过期' && (
+            <span title={`到期时间 ${formatDateTimeLocal(value.expiresAt)}`}>{`${formatRelativeTime(value.expiresAt, language)}到期`}</span>
+          )}
           {scope && (
             <span className="inline-flex items-center gap-1">
               <Layers className="size-3.5" aria-hidden="true" />

@@ -169,8 +169,7 @@ export function ModelTest({
         <section aria-label="测试结果" className="space-y-2">
           <div className="flex min-h-8 items-center justify-between gap-3">
             <p role="status" className="text-control font-semibold">
-              {results.filter(({ status }) => status === 'supported').length} /{' '}
-              {results.filter(({ status }) => status !== 'skipped').length} 个可用
+              {`${results.filter(({ status }) => status === 'supported').length} / ${results.filter(({ status }) => status !== 'skipped').length} 个可用`}
             </p>
             {disabled.length > 1 && (
               <Button

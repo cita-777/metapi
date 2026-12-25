@@ -53,7 +53,7 @@ export default function AboutPage() {
               ) : (
                 update && (
                   <Button asChild className="h-13 min-w-0 px-5">
-                    <Link to="/settings#update-center">发现新版本 {update.displayVersion}</Link>
+                    <Link to="/settings#update-center">{`发现新版本 ${update.displayVersion}`}</Link>
                   </Button>
                 )
               )}

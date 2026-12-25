@@ -1,6 +1,7 @@
 // 同一中文标签的英文取决于语境：单条记录的接入类型与统计范围分开声明。
 export const enumTranslationContexts = {
   accessType: { '账号接入': 'Account', 'OAuth 接入': 'OAuth' },
+  playground: { '请求': 'Request', '接口': 'API' },
   accessScope: { '全部渠道': 'All', '账号接入': 'Accounts', 'OAuth 接入': 'OAuth' },
 } as const;
 export type EnumTranslationContext = keyof typeof enumTranslationContexts;

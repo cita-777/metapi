@@ -84,7 +84,7 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
                 {name || '粘贴的内容'}
               </p>
               {preview.time && (
-                <p className="cb-faint text-xs">导出于 {formatDateTimeLocal(preview.time)}</p>
+                <p className="cb-faint text-xs">{`导出于 ${formatDateTimeLocal(preview.time)}`}</p>
               )}
             </div>
             <Button

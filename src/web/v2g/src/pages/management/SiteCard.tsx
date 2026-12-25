@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, Plus } from 'lucide-react';
@@ -43,6 +44,7 @@ function ConnectionLine({
   menu: RowAction[];
   onOpen: () => void;
 }) {
+  const { t } = useI18n();
   const key = connectionKey(account.id);
   const label = connectionLabel(account, siteName);
   // 平时不写在卡片上的信息，指到名称时能看到。
@@ -50,10 +52,10 @@ function ConnectionLine({
     account.displayName,
     account.username !== account.displayName && account.username,
     account.note,
-    account.hasProxy && '使用单独的代理',
+    account.hasProxy && t('使用单独的代理'),
     account.balance !== null &&
       account.lastBalanceRefresh &&
-      `余额更新于 ${formatDateTimeMinuteLocal(account.lastBalanceRefresh)}`,
+      t(`余额更新于 ${formatDateTimeMinuteLocal(account.lastBalanceRefresh)}`),
   ]
     .filter(Boolean)
     .join('\n');
@@ -134,6 +136,7 @@ export function SiteCard({
   onOpen: () => void;
   onOpenConnection: (account: ManagementAccount) => void;
 }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const dim = site.status !== 'active' || undefined;
   const brand = officialBrand(site.url);
@@ -185,13 +188,13 @@ export function SiteCard({
             </div>
           </div>
           <p data-dim={dim} className="cb-faint flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
-            <span translate="no" title={`${platformLabel(site.platform)} ${site.url}`} className="truncate">
+            <span translate="no" title={`${t(platformLabel(site.platform))} ${site.url}`} className="truncate">
               {shortUrl(site.url)}
             </span>
             <span className="flex shrink-0 items-baseline gap-3">
               {limits.length > 0 && (
                 <span title={proxied ? (site.hasProxy ? '使用单独的代理' : '使用系统代理') : undefined}>
-                  {limits.join(' ')}
+                  {limits.join('  ')}
                 </span>
               )}
               {/* 只有一个余额时，下面那一行已经写了。 */}
@@ -238,7 +241,7 @@ export function SiteCard({
                     status: connectionStatus(account),
                   }))}
                 />
-                还有 {hidden.length} 个
+                {`还有 ${hidden.length} 个`}
               </>
             ) : (
               '收起'

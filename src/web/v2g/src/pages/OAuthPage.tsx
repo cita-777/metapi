@@ -138,7 +138,7 @@ export default function OAuthPage() {
           size="xs"
           variant="ghost"
           disabled={action.busy}
-          title={<>删除所选的 {ids.length} 个订阅账号？</>}
+          title={`删除所选的 ${ids.length} 个订阅账号？`}
           description="它们的路由通道会一起移除，历史日志保留。删除后不能恢复。"
           confirmLabel="删除"
           onConfirm={() => {

@@ -429,34 +429,137 @@ function resolveStoredLanguage(): Language {
 
 let runtimeLanguage: Language = 'zh';
 
-export function createTranslator(supplemental?: Record<string, string>) {
-  const messages = supplemental ? { ...supplemental, ...zhToEn } : zhToEn;
+type MessagePattern = { literals: string[]; matcher: RegExp; keys: string[]; target: string; nameable: boolean };
+
+/** 从外层到内层。 */
+const SEGMENT_JOINERS = ['\n', '. ', '；', '; ', '，', ', ', '、', '：', ': ', '  '];
+const KNOWN_CACHE_SIZE = 2000;
+
+const PLACEHOLDER_RE = /\{(\w+)\}/;
+
+/** 把带占位符的词条编译成整句匹配，字面量越长的越先匹配。 */
+function compilePatterns(messages: Record<string, string>): MessagePattern[] {
+  return Object.entries(messages)
+    .map(([source, target]) => {
+      const parts = source.split(PLACEHOLDER_RE);
+      const literals = parts.filter((_, index) => index % 2 === 0);
+      return {
+        literals: literals.filter(Boolean),
+        matcher: new RegExp(`^${literals.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('([\\s\\S]*?)')}$`),
+        keys: parts.filter((_, index) => index % 2 === 1),
+        target,
+        // “{0}更新”这种紧贴着后缀的句子太宽，参数必须是认识的文案。
+        nameable: !/^\{\w+\}[\u3400-\u9fff]/.test(source),
+      };
+    })
+    .filter(({ keys, literals }) => keys.length > 0 && literals.some((part) => HAS_HAN_RE.test(part)))
+    .sort((a, b) => b.literals.join('').length - a.literals.join('').length);
+}
+
+/** `{n}` 填入参数；`{n|item|items}` 在参数为 1 时取单数。 */
+function fillPattern(target: string, values: Record<string, string>): string {
+  return target.replace(/\{(\w+)(?:\|([^|}]*)\|([^|}]*))?\}/g, (placeholder, key: string, one?: string, other?: string) => {
+    const value = values[key];
+    if (value === undefined) return placeholder;
+    if (one === undefined || other === undefined) return value;
+    return value.trim() === '1' ? one : other;
+  });
+}
+
+export type Translate = (text: string, language?: Language, context?: EnumTranslationContext) => string;
+
+/**
+ * 不传 `supplemental` 时，没有整句词条的文案按短语拼成英文，剩下的汉字会去掉。
+ * 传了就只用整句词条，不认识的部分视为名称、备注等数据，原样保留。
+ */
+export function createTranslator(supplemental?: Record<string, string>): Translate {
+  const messages = supplemental ? { ...zhToEn, ...supplemental } : zhToEn;
   const phrases = Object.entries(messages).sort((a, b) => b[0].length - a[0].length);
+  const patterns = compilePatterns(messages);
+  const cache = new Map<string, string | null>();
 
-  return (text: string, language: Language = runtimeLanguage, context?: EnumTranslationContext): string => {
-    if (language === 'zh') return text;
-    if (!text) return text;
-    const contextual: Readonly<Record<string, string>> | undefined = context ? enumTranslationContexts[context] : undefined;
-    if (contextual && Object.hasOwn(contextual, text)) return contextual[text];
-    if (!HAS_HAN_RE.test(text)) return normalizeEnglishPunctuation(messages[text] ?? text);
-    const exact = messages[text];
-    if (exact) return normalizeEnglishPunctuation(exact);
+  /** 只用整句词条翻译。有任何一段不认识就返回 null。 */
+  const translateKnown = (text: string): string | null => {
+    if (!HAS_HAN_RE.test(text)) return text;
+    if (Object.hasOwn(messages, text)) return messages[text];
+    let result = cache.get(text);
+    if (result === undefined) {
+      const trimmed = text.trim();
+      result = Object.hasOwn(messages, trimmed)
+        ? text.replace(trimmed, () => messages[trimmed])
+        : translatePattern(text, false) ?? translateSegments(text, false);
+      if (cache.size >= KNOWN_CACHE_SIZE) cache.clear();
+      cache.set(text, result);
+    }
+    return result;
+  };
 
+  const translatePattern = (text: string, keepUnknown: boolean): string | null => {
+    for (const { literals, matcher, keys, target, nameable } of patterns) {
+      if (keepUnknown && !nameable) continue;
+      if (!literals.every((part) => text.includes(part))) continue;
+      const match = matcher.exec(text);
+      if (!match) continue;
+      const values: Record<string, string> = {};
+      const complete = keys.every((key, index) => {
+        const value = match[index + 1];
+        // 数量参数里出现汉字，说明匹配跨过了前一句，留给分段处理。
+        if (HAS_HAN_RE.test(value) && target.includes(`{${key}|`)) return false;
+        const known = translateKnown(value);
+        values[key] = known ?? value;
+        // 名称里不会有句读，带句读的是没有收录的句子。
+        return known !== null || (keepUnknown && !/[，。；：]/.test(value));
+      });
+      if (complete) return fillPattern(target, values);
+    }
+    return null;
+  };
+
+  /** 页面常把几句现成文案拼成一条，从最外层的分隔符开始拆。 */
+  const translateSegments = (text: string, keepUnknown: boolean): string | null => {
+    const joiner = SEGMENT_JOINERS.find((item) => text.includes(item));
+    if (!joiner) return null;
+    const segments = text.split(joiner);
+    const translated = segments.map((segment) => translateKnown(segment) ?? (keepUnknown ? translateNamed(segment) : null));
+    if (keepUnknown ? translated.every((segment) => segment === null) : translated.includes(null)) return null;
+    return segments.map((segment, index) => translated[index] ?? segment).join(joiner);
+  };
+
+  /** 句子认识、参数不认识时，参数是用户起的名称，原样保留。 */
+  const translateNamed = (text: string): string | null => translatePattern(text, true) ?? translateSegments(text, true);
+
+  const translatePhrases = (text: string): string => {
     let translated = text;
     for (const [source, target] of phrases) {
       if (!source || source === target) continue;
       if (!translated.includes(source)) continue;
       translated = translated.split(source).join(target);
     }
-    if (HAS_HAN_RE.test(translated)) return enforceStrictEnglish(translated);
-    return normalizeEnglishPunctuation(translated);
+    return HAS_HAN_RE.test(translated) ? enforceStrictEnglish(translated) : translated;
+  };
+
+  return (text, language = runtimeLanguage, context) => {
+    if (language === 'zh') return text;
+    if (!text) return text;
+    const contextual: Readonly<Record<string, string>> | undefined = context ? enumTranslationContexts[context] : undefined;
+    if (contextual && Object.hasOwn(contextual, text)) return contextual[text];
+    if (!HAS_HAN_RE.test(text)) return normalizeEnglishPunctuation(messages[text] ?? text);
+    const known = translateKnown(text);
+    if (known) return normalizeEnglishPunctuation(known);
+    if (!supplemental) return normalizeEnglishPunctuation(translatePhrases(text));
+    const named = translateNamed(text);
+    if (named !== null) return normalizeEnglishPunctuation(named);
+    return text;
   };
 }
+
+/** 只供词条覆盖检查使用。 */
+export const sharedMessages: Readonly<Record<string, string>> = zhToEn;
 
 export const translateText = createTranslator();
 
 export function formatMessage(source: string, values: Record<string, string | number>, translate: (text: string) => string = tr): string {
-  return translate(source).replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder));
+  return fillPattern(translate(source), Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])));
 }
 
 export function tr(text: string, context?: EnumTranslationContext): string {

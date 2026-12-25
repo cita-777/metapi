@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox, SearchField } from '@/components/ui/controls';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
 import { cn } from '@/lib/utils';
-import { formatMessage, useI18n } from '../../../../i18n';
+import { useI18n } from '../../../../i18n';
 import { useSearchable } from './useSearchable';
 import { InkDock } from './InkDock';
 import { EmptyMessage, type ListStatus } from './ManagementUi';
@@ -67,7 +67,7 @@ export function CollectionToolbar<V extends string>({
 }) {
   const { t } = useI18n();
   const segments = views?.items.filter((item, index) => index === 0 || item.count !== 0 || item.id === views.value) ?? [];
-  const search = formatMessage('搜索{label}', { label: t(label) }, t);
+  const search = t(`搜索${label}`);
   return (
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-2 @max-3xl:contents">

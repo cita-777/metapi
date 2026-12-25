@@ -31,7 +31,7 @@ export function CardTotal({ metric, value }: { metric: 'spend' | 'calls' | 'toke
   if (!Number.isFinite(value) || value <= 0) return null;
   return (
     <span className="cb-muted mr-2 text-xs tabular-nums">
-      合计 {metric === 'spend' ? formatCompactUsd(value) : formatCompactNumber(value)}
+      {`合计 ${metric === 'spend' ? formatCompactUsd(value) : formatCompactNumber(value)}`}
     </span>
   );
 }

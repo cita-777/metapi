@@ -56,7 +56,7 @@ function EventRow({ event }: { event: EventItem }) {
           }}
           className="block w-full text-sm"
         >
-          <span className={event.read ? 'cb-muted font-medium' : 'font-semibold'}>{eventTitle(event)}</span>
+          <span className={event.read ? 'cb-muted font-medium break-words' : 'font-semibold break-words'}>{eventTitle(event)}</span>
           <LampNote state={eventLamp(event)} />
           {!event.read && <span className="sr-only">，未读</span>}
           {!open && message && (

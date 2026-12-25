@@ -196,7 +196,7 @@ export function ModelInspector({
                             .map((token) => (token.available ? token.name : `${token.name}（不可用）`))
                             .join('、')}
                         >
-                          {conn.tokens.length} 个令牌
+                          {`${conn.tokens.length} 个令牌`}
                         </span>
                       )}
                       {state === 'warn' && <span className="shrink-0 font-medium text-[var(--cb-warn)]">{status}</span>}

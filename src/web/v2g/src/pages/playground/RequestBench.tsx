@@ -42,6 +42,7 @@ import {
   type RequestKind,
   type RequestMethod,
 } from './requestKinds';
+import { useI18n } from '@/i18n';
 import { proxyErrorText } from './proxyError';
 import { useProxyExecution } from './useProxyExecution';
 
@@ -69,6 +70,7 @@ export const RequestBench = memo(function RequestBench({
   routes: readonly ManagedRoute[];
   aliases: readonly string[];
 }) {
+  const { t } = useI18n();
   const execution = useProxyExecution();
   const stacked = useIsMobile(1023);
   const response = useRef<HTMLElement>(null);
@@ -97,8 +99,8 @@ export const RequestBench = memo(function RequestBench({
   }, []);
 
   const template = useMemo(
-    () => templateDraft(kind, suggestModel(kind, models ?? [], conversationModel)),
-    [kind, models, conversationModel],
+    () => templateDraft(kind, suggestModel(kind, models ?? [], conversationModel), t),
+    [t, kind, models, conversationModel],
   );
   const draft = drafts[kind] ?? template;
   const body = parseBody(draft.body);
@@ -508,7 +510,7 @@ export const RequestBench = memo(function RequestBench({
           <header className="flex items-center gap-1 p-3">
             {[
               { value: false, label: '响应' },
-              { value: true, label: '请求' },
+              { value: true, label: t('请求', 'playground') },
             ].map((tab) => (
               <Button
                 key={tab.label}

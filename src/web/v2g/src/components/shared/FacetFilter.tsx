@@ -86,7 +86,7 @@ function FacetGroup({ group }: { group: FacetGroupConfig }) {
         })}
         {collapsed && (
           <button type="button" onClick={() => setExpanded(true)} className={cn(CHIP, 'cb-faint hover:text-[var(--cb-text)]')}>
-            还有 {group.items.length - shown.length} 项
+            {`还有 ${group.items.length - shown.length} 项`}
           </button>
         )}
       </div>

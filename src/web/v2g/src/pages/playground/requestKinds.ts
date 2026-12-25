@@ -115,10 +115,13 @@ export function suggestModel(
   return (usable ?? matched[0])?.name ?? '';
 }
 
-export function templateDraft(kind: RequestKind, model: string): RequestDraft {
+export function templateDraft(kind: RequestKind, model: string, translate = (text: string) => text): RequestDraft {
   const template = TEMPLATES[kind];
   if (!template) return { method: 'GET', path: '', body: '' };
-  const body = 'model' in template.body ? { ...template.body, model } : template.body;
+  const example = Object.fromEntries(
+    Object.entries(template.body).map(([key, value]) => [key, typeof value === 'string' ? translate(value) : value]),
+  );
+  const body = 'model' in example ? { ...example, model } : example;
   return { method: 'POST', path: template.path, body: JSON.stringify(body, null, 2) };
 }
 

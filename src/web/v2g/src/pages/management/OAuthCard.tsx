@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n';
 import type { ReactNode } from 'react';
 import { Route } from 'lucide-react';
 import { ProviderLabel } from '@/components/shared/EnumLabel';
@@ -25,7 +26,7 @@ function QuotaRing({ label, window }: { label: string; window: QuotaWindow }) {
       <div className="min-w-0 text-xs leading-relaxed">
         <p className="font-semibold">{label}</p>
         {window.resetAt && (
-          <p className="cb-faint">{formatDateTimeMinuteLocal(window.resetAt).slice(5)} 重置</p>
+          <p className="cb-faint">{`${formatDateTimeMinuteLocal(window.resetAt).slice(5)} 重置`}</p>
         )}
       </div>
     </div>
@@ -57,6 +58,7 @@ export function OAuthCard({
   onOpenUnit: () => void;
 }) {
   const problem = connectionProblem(account) || (account.status === 'active' && connection?.lastModelSyncError) || '';
+  const { t } = useI18n();
   const quota = connection?.quota;
   const plan = quota?.subscription?.planType ?? connection?.planType;
   const dim = account.status === 'disabled' || undefined;
@@ -65,9 +67,9 @@ export function OAuthCard({
   const details = [
     account.displayName,
     connection?.email !== account.displayName && connection?.email,
-    connection?.projectId && `项目 ${connection.projectId}`,
+    connection?.projectId && t('项目 {0}').replace('{0}', () => connection.projectId!),
     account.note,
-    connection?.useSystemProxy ? '使用系统代理' : account.hasProxy && '使用单独的代理',
+    connection?.useSystemProxy ? t('使用系统代理') : account.hasProxy && t('使用单独的代理'),
   ]
     .filter(Boolean)
     .join('\n');

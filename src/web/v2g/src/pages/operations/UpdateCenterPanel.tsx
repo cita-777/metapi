@@ -272,7 +272,7 @@ export function UpdateCenterPanel() {
               hint={
                 status.supported ? undefined : (
                   <>
-                    当前部署方式不能在应用内升级：{status.reason}。请按
+                    {`当前部署方式不能在应用内升级：${status.reason}。请按`}
                     <a
                       className="mx-1 font-semibold text-foreground underline underline-offset-4"
                       href={`${SITE_DOCS_URL}${language === 'zh' ? '/zh' : ''}/deployment`}

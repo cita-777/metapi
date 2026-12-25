@@ -1,3 +1,4 @@
+import { useI18n } from "@/i18n";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ChartNoAxesColumn, Pencil, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,7 @@ const KeyUsage = lazy(() =>
 type View = "all" | "attention" | "disabled";
 
 export default function KeysPage() {
+  const { t } = useI18n();
   const { isNarrow } = useSidebar();
   const resource = useDownstreamKeys();
   const action = useResourceAction();
@@ -285,7 +287,7 @@ export default function KeysPage() {
                 size="xs"
                 variant="ghost"
                 disabled={action.busy}
-                title={<>重置所选的 {ids.length} 把密钥的用量？</>}
+                title={`重置所选的 ${ids.length} 把密钥的用量？`}
                 description="已用额度和请求次数归零，历史日志保留。重置后不能恢复。"
                 confirmLabel="重置用量"
                 onConfirm={() => update("resetUsage", "用量已重置")}
@@ -296,7 +298,7 @@ export default function KeysPage() {
                 size="xs"
                 variant="ghost"
                 disabled={action.busy}
-                title={<>删除所选的 {ids.length} 把密钥？</>}
+                title={`删除所选的 ${ids.length} 把密钥？`}
                 description="使用这些密钥的应用会立即无法调用，历史日志保留。删除后不能恢复。"
                 confirmLabel="删除密钥"
                 onConfirm={() => update("delete", "密钥已删除")}
@@ -343,7 +345,7 @@ export default function KeysPage() {
           <KeyEditor
             key={target?.id ?? "create"}
             value={target ?? undefined}
-            defaultName={resource.data?.length === 0 ? "默认密钥" : undefined}
+            defaultName={resource.data?.length === 0 ? t("默认密钥") : undefined}
             groups={groups.filter(Boolean)}
             tags={tags}
             onClose={close}

@@ -72,9 +72,9 @@ export function previewBackup(text: string): BackupPreview {
     return { root, time, ...previewHub(root, root.accounts) };
   if (!accounts && !settings) throw unknown;
   const extras = [
-    [count(accounts?.tokenRoutes), '条路由'],
-    [count(accounts?.accountTokens), '个令牌'],
-    [count(accounts?.downstreamApiKeys), '把下游密钥'],
+    [count(accounts?.tokenRoutes), (n: string) => `${n} 条路由`],
+    [count(accounts?.accountTokens), (n: string) => `${n} 个令牌`],
+    [count(accounts?.downstreamApiKeys), (n: string) => `${n} 把下游密钥`],
   ] as const;
   return {
     root,
@@ -82,7 +82,7 @@ export function previewBackup(text: string): BackupPreview {
     sites: count(accounts?.sites),
     accounts: count(accounts?.accounts),
     settings: count(settings?.settings),
-    extras: extras.flatMap(([amount, name]) => (amount ? [`${formatInteger(amount)} ${name}`] : [])),
+    extras: extras.flatMap(([amount, label]) => (amount ? [label(formatInteger(amount))] : [])),
     ignored: [],
   };
 }

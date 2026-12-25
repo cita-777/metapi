@@ -59,8 +59,8 @@ export function CheckinPanel({
         ) : (
           <span className="flex gap-3.5 tabular-nums">
             {reward > 0 && <span>得到 <Money value={reward} /></span>}
-            {failed > 0 && <span className="text-[var(--cb-down)]">{failed} 个失败</span>}
-            {skipped > 0 && <span>{skipped} 个跳过</span>}
+            {failed > 0 && <span className="text-[var(--cb-down)]">{`${failed} 个失败`}</span>}
+            {skipped > 0 && <span>{`${skipped} 个跳过`}</span>}
           </span>
         )
       }

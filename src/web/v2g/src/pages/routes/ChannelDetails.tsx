@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { useI18n } from '@/i18n';
 import { Button } from '@/components/ui/button';
 import { Choice, ConfirmButton } from '@/components/shared/ManagementUi';
 import { Money } from '@/components/shared/Money';
@@ -38,6 +39,7 @@ export function ChannelDetails({
   /** 在这条通道的站点禁用它的模型；不知道具体模型时不传。 */
   onExcludeModel?: () => void;
 }) {
+  const { t } = useI18n();
   const reason = candidateOf(route, channel)?.reason;
   const record = connection?.record;
   const cooling = record?.cooldownUntil && Date.parse(record.cooldownUntil) > Date.now();
@@ -46,8 +48,8 @@ export function ChannelDetails({
       label: '请求',
       value: record && record.success + record.failed > 0 && (
         <>
-          {formatInteger(record.success)} 次成功
-          {record.failed > 0 && <span className="cb-faint">，{formatInteger(record.failed)} 次失败</span>}
+          {`${formatInteger(record.success)} 次成功`}
+          {record.failed > 0 && <span className="cb-faint">{`，${formatInteger(record.failed)} 次失败`}</span>}
         </>
       ),
     },
@@ -60,6 +62,8 @@ export function ChannelDetails({
     { label: '路由池', value: record?.pool && <span translate="no">{record.pool.members.join('、')}</span> },
     { label: '设置', value: record?.manual && '手动调整过，重新生成时保留' },
   ].filter((fact) => fact.value);
+  // 站点名可能和界面词条同名，单独放进不翻译的元素。
+  const [beforeSite, afterSite] = t('在 {0} 禁用这个模型？').split('{0}');
   const selectable = !locked && !channel.oauthRouteUnitId && tokens.length > 1;
   return (
     <div className="cb-line relative grid gap-3.5 px-3.5 pt-1 pb-3.5 text-xs sm:pl-8" data-no-drag>
@@ -96,7 +100,7 @@ export function ChannelDetails({
             size="xs"
             variant="ghost"
             className="-ml-2.5"
-            title={<>在 <span translate="no">{connection.site}</span> 禁用这个模型？</>}
+            title={<>{beforeSite}<span translate="no">{connection.site}</span>{afterSite}</>}
             description="这个站点的所有连接都不再提供它，相关通道会立即移除。可以在“按站点禁用模型”里恢复。"
             confirmLabel="禁用模型"
             onConfirm={onExcludeModel}
