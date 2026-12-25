@@ -291,6 +291,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
     const excludeChannelIds: number[] = [];
     let retryCount = 0;
+    // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
+    let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null; reason?: string } | null = null;
 
     while (retryCount <= maxRetries) {
       const stickyPreferredChannelId = retryCount === 0
@@ -306,6 +308,18 @@ export async function handleOpenAiResponsesSurfaceRequest(
       });
 
       if (!selected) {
+        if (lastRetryFailure) {
+          await reportProxyAllFailed({
+            model: requestedModel,
+            reason: lastRetryFailure.reason ?? `upstream returned HTTP ${lastRetryFailure.status}`,
+          });
+          await finalizeDebugFailure(
+            lastRetryFailure.status,
+            lastRetryFailure.payload,
+            lastRetryFailure.upstreamPath ?? null,
+          );
+          return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
+        }
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
         await writeNoChannelProxyLog({
           warningScope: 'responses',
@@ -771,22 +785,22 @@ export async function handleOpenAiResponsesSurfaceRequest(
         errorMessage: busyMessage,
         retryCount,
       });
+      // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
+      lastRetryFailure ??= {
+        status: 503,
+        payload: { error: { message: busyMessage, type: 'server_error' as const } },
+        reason: busyMessage,
+      };
       if (retryCount < maxRetries && canRetryChannelSelection(retryCount, forcedChannelId)) {
         retryCount += 1;
         continue;
       }
-        await finalizeDebugFailure(503, {
-          error: {
-            message: busyMessage,
-            type: 'server_error',
-          },
-        });
-        return reply.code(503).send({
-          error: {
-            message: busyMessage,
-            type: 'server_error',
-          },
-        });
+        await finalizeDebugFailure(
+          lastRetryFailure.status,
+          lastRetryFailure.payload,
+          lastRetryFailure.upstreamPath ?? null,
+        );
+        return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
       }
       const channelLease = leaseResult.lease;
 
@@ -991,6 +1005,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	                  : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
 	                : failureOutcome;
 	              if (!terminalFailureOutcome) {
+	                lastRetryFailure = {
+	                  ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
+	                  upstreamPath: successfulUpstreamPath,
+	                };
 	                retryCount += 1;
 	                continue;
 	              }
@@ -1155,6 +1173,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	              : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
 	            : failureOutcome;
 	          if (!terminalFailureOutcome) {
+	            lastRetryFailure = {
+	              ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
+	              upstreamPath: successfulUpstreamPath,
+	            };
 	            retryCount += 1;
 	            continue;
 	          }
@@ -1230,13 +1252,22 @@ export async function handleOpenAiResponsesSurfaceRequest(
               errorMessage: failure.message,
               retryCount,
             });
+            // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
+            lastRetryFailure ??= {
+              status: failure.status,
+              payload: { error: { message: failure.message, type: 'server_error' as const } },
+              reason: failure.message,
+            };
             if (canRetryChannelSelection(retryCount, forcedChannelId)) {
               retryCount += 1;
               continue;
             }
-            const payload = { error: { message: failure.message, type: 'server_error' as const } };
-            await finalizeDebugFailure(failure.status, payload, null);
-            return reply.code(failure.status).send(payload);
+            await finalizeDebugFailure(
+              lastRetryFailure.status,
+              lastRetryFailure.payload,
+              lastRetryFailure.upstreamPath ?? null,
+            );
+            return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
           }
           const isSiteApiEndpointFailure = (
             err instanceof SiteApiEndpointRequestError
@@ -1264,6 +1295,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
                 : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
               : failureOutcome;
             if (!terminalFailureOutcome) {
+              lastRetryFailure = {
+                ...finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message),
+                ...(endpointFailureStatus ? {} : { reason: message }),
+              };
               retryCount += 1;
               continue;
             }
@@ -1290,6 +1325,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               : finalizeRetryAsExecutionFailure(message))
             : failureOutcome;
           if (!terminalFailureOutcome) {
+            lastRetryFailure = { ...finalizeRetryAsExecutionFailure(message), reason: message };
             retryCount += 1;
             continue;
 	        }

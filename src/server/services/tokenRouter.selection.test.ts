@@ -935,6 +935,84 @@ describe('TokenRouter selection scoring', () => {
     expect((candidateA?.probability || 0)).toBeGreaterThan(0);
   });
 
+  it('保留 503 负载饱和错误时连续失败会触发站点熔断，而路径 404 与模型不存在不会', async () => {
+    withConfig({ routingWeights: baseOnlyWeights });
+
+    const route = await createRoute('gpt-5.4');
+    const siteOverloaded = await createSite('fallback-503-site');
+    const accountOverloaded = await createAccount(siteOverloaded.id, 'fallback-503-user');
+    const tokenOverloaded = await createToken(accountOverloaded.id, 'fallback-503-token');
+    const channelOverloaded = await db.insert(schema.routeChannels).values({
+      routeId: route.id,
+      accountId: accountOverloaded.id,
+      tokenId: tokenOverloaded.id,
+      priority: 0,
+      weight: 10,
+      enabled: true,
+    }).returning().get();
+
+    const siteNotFound = await createSite('fallback-404-site');
+    const accountNotFound = await createAccount(siteNotFound.id, 'fallback-404-user');
+    const tokenNotFound = await createToken(accountNotFound.id, 'fallback-404-token');
+    const channelNotFound = await db.insert(schema.routeChannels).values({
+      routeId: route.id,
+      accountId: accountNotFound.id,
+      tokenId: tokenNotFound.id,
+      priority: 0,
+      weight: 10,
+      enabled: true,
+    }).returning().get();
+
+    const siteModelMissing = await createSite('fallback-model-missing-site');
+    const accountModelMissing = await createAccount(siteModelMissing.id, 'fallback-model-missing-user');
+    const tokenModelMissing = await createToken(accountModelMissing.id, 'fallback-model-missing-token');
+    const channelModelMissing = await db.insert(schema.routeChannels).values({
+      routeId: route.id,
+      accountId: accountModelMissing.id,
+      tokenId: tokenModelMissing.id,
+      priority: 0,
+      weight: 10,
+      enabled: true,
+    }).returning().get();
+
+    const router = new TokenRouter();
+    for (let index = 0; index < 3; index += 1) {
+      await router.recordFailure(channelOverloaded.id, {
+        status: 503,
+        errorText: '{"error":{"message":"当前分组上游负载已饱和"}}',
+        modelName: 'gpt-5.4',
+      });
+      await router.recordFailure(channelNotFound.id, {
+        status: 404,
+        errorText: '{"error":{"message":"404 page not found"}}',
+        modelName: 'gpt-5.4',
+      });
+      await router.recordFailure(channelModelMissing.id, {
+        status: 404,
+        errorText: '{"error":{"message":"模型不存在"}}',
+        modelName: 'gpt-5.4',
+      });
+    }
+    await db.update(schema.routeChannels).set({
+      cooldownUntil: null,
+      lastFailAt: null,
+      failCount: 0,
+    }).run();
+    invalidateTokenRouterCache();
+
+    const decision = await router.explainSelection('gpt-5.4');
+    const overloadedCandidate = decision.candidates.find((c) => c.channelId === channelOverloaded.id);
+    const notFoundCandidate = decision.candidates.find((c) => c.channelId === channelNotFound.id);
+    const modelMissingCandidate = decision.candidates.find((c) => c.channelId === channelModelMissing.id);
+
+    expect(overloadedCandidate?.reason || '').toContain('站点熔断');
+    expect(overloadedCandidate?.probability || 0).toBe(0);
+    expect(notFoundCandidate?.reason || '').not.toContain('站点熔断');
+    expect(notFoundCandidate?.probability || 0).toBeGreaterThan(0);
+    expect(modelMissingCandidate?.reason || '').not.toContain('站点熔断');
+    expect(modelMissingCandidate?.probability || 0).toBeGreaterThan(0);
+  });
+
   it('uses persisted site success and latency history to prefer historically healthier sites', async () => {
     withConfig({ routingWeights: baseOnlyWeights });
 
