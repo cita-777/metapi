@@ -1,13 +1,20 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { NewApiAdapter } from './newApi.js';
-import type { CheckinResult, TokenVerifyResult } from './base.js';
+import type { CheckinResult, CreateApiTokenOptions, TokenVerifyResult } from './base.js';
 import { parseOneApiBalance } from './oneApiProtocol.js';
+import { isTokenExpiredError } from '../alertRules.js';
+import { fetchJsonWithShieldCookieRetry } from './newApiShield.js';
 
+const authFailure = 'AnyRouter 访问令牌无效或已过期 (HTTP 401)';
 const origin = 'https://anyrouter.top';
 const unitsPerCredit = 500_000;
 
 export function isAnyRouterPersonalToken(url: string, token: string): boolean {
   return (url === origin || url === origin + '/') && /^nap_\S+$/.test(token);
+}
+
+export function isAnyRouterPanelCredential(platform: string, url: string, token?: string | null) {
+  return platform === 'anyrouter' && isAnyRouterPersonalToken(url, token?.trim() ?? '');
 }
 
 type Profile = {
@@ -35,15 +42,25 @@ export class AnyRouterAdapter extends NewApiAdapter {
   }
 
   private async requestPanel<T>(token: string, path: '/api/user/self' | '/api/user/checkin', method = 'GET') {
+    type Reply = { success: boolean; data?: T; message?: string };
+    const options = {
+      method,
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: 'error' as const,
+      signal: AbortSignal.timeout(22_500),
+    };
     try {
-      return await this.fetchJson<{ success: boolean; data?: T }>(origin + path, {
-        method,
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(22_500),
-      });
-    } catch {
-      // Never propagate raw upstream HTML or response bodies to account logs.
+      // Only reads use the shared New API retry transport. Never replay a claim.
+      const reply = method === 'GET'
+        ? (await fetchJsonWithShieldCookieRetry<Reply>(origin + path, options, { requireOk: true })).data
+        : await this.fetchJson<Reply>(origin + path, options);
+      if (reply?.success === false && typeof reply.message === 'string'
+        && isTokenExpiredError({ message: reply.message })) throw new Error(authFailure);
+      return reply;
+    } catch (error) {
+      // Preserve the classification without exposing upstream messages or HTML.
+      const message = error instanceof Error ? error.message : '';
+      if (message === authFailure || /^HTTP 401(?:$|:)/.test(message)) throw new Error(authFailure);
       throw new Error('AnyRouter 账户请求失败，请检查个人访问令牌和站点连接');
     }
   }
@@ -99,6 +116,16 @@ export class AnyRouterAdapter extends NewApiAdapter {
     return isAnyRouterPersonalToken(url, token) ? [] : super.getApiTokens(url, token, id);
   }
 
+  override async createApiToken(url: string, token: string, id?: number, options?: CreateApiTokenOptions) {
+    if (isAnyRouterPersonalToken(url, token)) return false;
+    return super.createApiToken(url, token, id, options);
+  }
+
+  override async deleteApiToken(url: string, token: string, key: string, id?: number) {
+    if (isAnyRouterPersonalToken(url, token)) return false;
+    return super.deleteApiToken(url, token, key, id);
+  }
+
   override async getModels(url: string, token: string, id?: number, scope?: string) {
     return isAnyRouterPersonalToken(url, token) ? [] : super.getModels(url, token, id, scope);
   }
@@ -122,7 +149,8 @@ export class AnyRouterAdapter extends NewApiAdapter {
       const reward = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0
         ? String(amount / unitsPerCredit) : undefined;
       return { success: true, message: '签到成功', reward };
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message === authFailure) return { success: false, message: authFailure };
       return { success: false, message: '无法确认 AnyRouter 签到结果，请核对账号和站点状态' };
     }
   }
