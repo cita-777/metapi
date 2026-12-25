@@ -96,8 +96,16 @@ function checkResponse(response, expectSpec, billingClientId) {
       const entries = logs.filter((item) => item?.clientAppId === billingClientId);
       if (entries.length !== 1) return 'expected exactly one proxy log for this request';
       const entry = entries[0];
-      if (!Object.entries(expectSpec.billingLog).every(([key, value]) => entry[key] === value)
-        || !Number.isFinite(entry.estimatedCost) || entry.estimatedCost <= 0) {
+      const hasExplicitCost = Object.prototype.hasOwnProperty.call(expectSpec.billingLog, 'estimatedCost');
+      const matchesFields = Object.entries(expectSpec.billingLog).every(([key, value]) => (
+        key === 'errorMessageIncludes'
+          ? typeof entry.errorMessage === 'string' && entry.errorMessage.includes(String(value))
+          : entry[key] === value
+      ));
+      const validCost = hasExplicitCost
+        ? entry.estimatedCost === expectSpec.billingLog.estimatedCost
+        : Number.isFinite(entry.estimatedCost) && entry.estimatedCost > 0;
+      if (!matchesFields || !validCost) {
         return 'proxy log did not record the expected billing data';
       }
     }

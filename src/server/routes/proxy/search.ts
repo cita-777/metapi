@@ -14,7 +14,7 @@ import { detectDownstreamClientContext } from '../../proxy-core/downstreamClient
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy-core/firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
+import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
@@ -27,6 +27,7 @@ const MAX_MAX_RESULTS = 20;
 
 export async function searchProxyRoute(app: FastifyInstance) {
   app.post('/v1/search', async (request: FastifyRequest, reply: FastifyReply) => {
+    const requestStartedAtMs = Date.now();
     const body = (request.body || {}) as Record<string, unknown>;
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     if (!query) {
@@ -86,6 +87,17 @@ export async function searchProxyRoute(app: FastifyInstance) {
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'search',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          requestStartedAtMs,
+          isStream: false,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

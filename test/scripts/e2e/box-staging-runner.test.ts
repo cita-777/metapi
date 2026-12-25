@@ -22,6 +22,7 @@ describe('box staging e2e runner', () => {
       'proxy-messages', 'proxy-messages-stream-billing-log',
       'proxy-gemini-billing-log', 'proxy-gemini-stream-billing-log',
       'proxy-fallback-preserves-primary-error',
+      'proxy-no-channel-log',
     ]);
     expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual([
       'proxy-stream', 'proxy-responses-stream-billing-log',
@@ -238,5 +239,45 @@ describe('box staging e2e runner', () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('no e2e cases selected');
+  });
+
+  it('校验无可用通道 503 失败日志的零费用与错误消息断言', async () => {
+    const cases = catalog.cases.filter((item: { id: string }) => item.id === 'proxy-no-channel-log');
+    let clientId = '';
+    const results = await executeCases(cases, {
+      base: 'http://127.0.0.1',
+      billingWaitMs: 0,
+      env: { AUTH_TOKEN: 'mock-admin', PROXY_TOKEN: 'mock-proxy' },
+      fetchImpl: async (_target: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          clientId = new Headers(init.headers).get('x-openai-client-user-agent') ?? '';
+          return Response.json(
+            { error: { message: 'No available channels for this model', type: 'server_error' } },
+            { status: 503 },
+          );
+        }
+        return Response.json({
+          items: [{
+            clientAppId: clientId,
+            modelRequested: 'missing-model-no-channel',
+            modelActual: null,
+            routeId: null,
+            channelId: null,
+            accountId: null,
+            siteId: null,
+            siteName: null,
+            status: 'failed',
+            httpStatus: 503,
+            isStream: false,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            estimatedCost: 0,
+            errorMessage: '[downstream:/v1/chat/completions] No available channels for this model',
+          }],
+        });
+      },
+    });
+    expect(results[0]).toMatchObject({ id: 'proxy-no-channel-log', ok: true, detail: '' });
   });
 });

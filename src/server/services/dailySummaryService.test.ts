@@ -89,4 +89,63 @@ describe('dailySummaryService', () => {
     expect(message).toContain('南站: 余额 $1.750000 | 积分 7 | 福利钱包 8');
     expect(message).toContain('费用统计: 支出 $0.000000 | 奖励 $4.250000 | 净值 $4.250000');
   });
+
+  it('每日总结代理统计包含无账号和站点的失败记录并排除停用站点日志', async () => {
+    const { db, schema } = database;
+    const { collectDailySummaryMetrics } = summaries;
+    const [activeSite, disabledSite] = await db.insert(schema.sites).values([
+      { name: '活跃站', url: 'https://summary-active.example.test', platform: 'openai' },
+      { name: '停用站', url: 'https://summary-disabled.example.test', platform: 'openai', status: 'disabled' },
+    ]).returning().all();
+    const [activeAccount, disabledAccount] = await db.insert(schema.accounts).values([
+      { siteId: activeSite.id, accessToken: '' },
+      { siteId: disabledSite.id, accessToken: '' },
+    ]).returning().all();
+
+    const now = new Date(2026, 2, 15, 14);
+    const createdAt = formatUtcSqlDateTime(now);
+    await db.insert(schema.proxyLogs).values([
+      {
+        accountId: activeAccount.id,
+        modelRequested: 'gpt-4o',
+        status: 'success',
+        httpStatus: 200,
+        totalTokens: 200,
+        estimatedCost: 0.02,
+        createdAt,
+      },
+      {
+        routeId: null,
+        channelId: null,
+        accountId: null,
+        modelRequested: 'missing-model',
+        modelActual: null,
+        status: 'failed',
+        httpStatus: 503,
+        latencyMs: 3,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        errorMessage: '[downstream:/v1/chat/completions] No available channels for this model',
+        createdAt,
+      },
+      {
+        accountId: disabledAccount.id,
+        modelRequested: 'gpt-4o',
+        status: 'failed',
+        httpStatus: 500,
+        totalTokens: 50,
+        estimatedCost: 0.05,
+        createdAt,
+      },
+    ]).run();
+
+    const metrics = await collectDailySummaryMetrics(now);
+    expect(metrics.proxyTotal).toBe(2);
+    expect(metrics.proxySuccess).toBe(1);
+    expect(metrics.proxyFailed).toBe(1);
+    expect(metrics.proxyTotalTokens).toBe(200);
+    expect(metrics.todaySpend).toBe(0.02);
+  });
 });

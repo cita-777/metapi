@@ -1255,4 +1255,80 @@ describe('selectSurfaceChannelForAttempt', () => {
       billingDetails: null,
     });
   });
+
+  it('无通道日志函数仅在首次选通道失败时写入空通道零费用日志，重试耗尽时跳过且异常不外抛', async () => {
+    composeProxyLogMessageMock.mockReturnValue('[downstream:/v1/chat/completions] No available channels for this model');
+    formatUtcSqlDateTimeMock.mockReturnValue('2026-12-25 10:00:00');
+    insertProxyLogMock.mockResolvedValueOnce(undefined);
+
+    const { writeNoChannelProxyLog } = await import('./sharedSurface.js');
+    await writeNoChannelProxyLog({
+      warningScope: 'chat',
+      modelRequested: 'missing-model',
+      downstreamPath: '/v1/chat/completions',
+      errorMessage: 'No available channels for this model',
+      retryCount: 0,
+      requestStartedAtMs: Date.now() - 15,
+      isStream: false,
+      clientContext: {
+        clientKind: 'codex',
+        clientAppId: 'codex-cli',
+        clientAppName: 'Codex CLI',
+        clientConfidence: 'exact',
+        sessionId: 'sess-no-channel',
+        traceHint: null,
+      },
+      downstreamApiKeyId: 52,
+    });
+
+    expect(insertProxyLogMock).toHaveBeenCalledTimes(1);
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      routeId: null,
+      channelId: null,
+      accountId: null,
+      sourceSnapshot: null,
+      accessTypeSnapshot: null,
+      downstreamApiKeyId: 52,
+      modelRequested: 'missing-model',
+      modelActual: null,
+      status: 'failed',
+      httpStatus: 503,
+      isStream: false,
+      firstByteLatencyMs: null,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      estimatedCost: 0,
+      billingDetails: null,
+      clientFamily: 'codex',
+      clientAppId: 'codex-cli',
+      clientAppName: 'Codex CLI',
+      clientConfidence: 'exact',
+      retryCount: 0,
+      createdAt: '2026-12-25 10:00:00',
+    }));
+
+    // 已尝试过通道后的重试耗尽不再重复记录。
+    await writeNoChannelProxyLog({
+      warningScope: 'chat',
+      modelRequested: 'missing-model',
+      downstreamPath: '/v1/chat/completions',
+      errorMessage: 'No available channels for this model',
+      retryCount: 1,
+      requestStartedAtMs: Date.now(),
+    });
+    expect(insertProxyLogMock).toHaveBeenCalledTimes(1);
+
+    // 写库失败仅告警，不中断响应。
+    insertProxyLogMock.mockRejectedValueOnce(new Error('db write failed'));
+    await expect(writeNoChannelProxyLog({
+      warningScope: 'chat',
+      modelRequested: 'missing-model',
+      downstreamPath: '/v1/chat/completions',
+      errorMessage: 'No available channels for this model',
+      retryCount: 0,
+      requestStartedAtMs: Date.now(),
+    })).resolves.toBeUndefined();
+    expect(consoleWarnMock).toHaveBeenCalledWith('[proxy/chat] failed to write proxy log', expect.any(Error));
+  });
 });

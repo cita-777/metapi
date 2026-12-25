@@ -799,4 +799,123 @@ describe("stats proxy logs routes", () => {
       ]),
     );
   });
+
+  it("1.x 与 V2g 日志列表、汇总和详情接口均正常返回没有账号和站点的失败记录", async () => {
+    const downstreamKey = await db
+      .insert(schema.downstreamApiKeys)
+      .values({
+        name: "无通道测试密钥",
+        key: "sk-no-channel-test-001",
+        groupName: "测试分组",
+        tags: JSON.stringify(["回归"]),
+        enabled: true,
+      })
+      .returning()
+      .get();
+
+    const inserted = await db
+      .insert(schema.proxyLogs)
+      .values({
+        routeId: null,
+        channelId: null,
+        accountId: null,
+        downstreamApiKeyId: downstreamKey.id,
+        modelRequested: "missing-model-404",
+        modelActual: null,
+        status: "failed",
+        httpStatus: 503,
+        isStream: false,
+        firstByteLatencyMs: null,
+        latencyMs: 7,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        clientFamily: "codex",
+        clientAppId: "codex-cli",
+        clientAppName: "Codex CLI",
+        clientConfidence: "exact",
+        errorMessage: "[downstream:/v1/chat/completions] No available channels for this model",
+        retryCount: 0,
+        createdAt: formatUtcSqlDateTime(new Date("2026-03-10T09:00:00.000Z")),
+      })
+      .run();
+    const logId = Number(inserted.lastInsertRowid || 0);
+
+    const legacyList = await app.inject({
+      method: "GET",
+      url: "/api/stats/proxy-logs?status=failed&search=missing-model-404",
+    });
+    expect(legacyList.statusCode).toBe(200);
+    const legacyBody = legacyList.json();
+    expect(legacyBody.total).toBe(1);
+    expect(legacyBody.summary).toMatchObject({ totalCount: 1, successCount: 0, failedCount: 1, totalCost: 0 });
+    expect(legacyBody.items[0]).toMatchObject({
+      id: logId,
+      routeId: null,
+      channelId: null,
+      accountId: null,
+      siteId: null,
+      siteName: null,
+      username: null,
+      modelRequested: "missing-model-404",
+      modelActual: null,
+      status: "failed",
+      httpStatus: 503,
+      estimatedCost: 0,
+      downstreamKeyName: "无通道测试密钥",
+      clientAppName: "Codex CLI",
+    });
+
+    const legacyDetail = await app.inject({
+      method: "GET",
+      url: `/api/stats/proxy-logs/${logId}`,
+    });
+    expect(legacyDetail.statusCode).toBe(200);
+    expect(legacyDetail.json()).toMatchObject({
+      id: logId,
+      accountId: null,
+      siteId: null,
+      siteName: null,
+      username: null,
+      errorMessage: "[downstream:/v1/chat/completions] No available channels for this model",
+    });
+
+    const v2gList = await app.inject({
+      method: "GET",
+      url: "/api/stats/proxy-logs?summaryScope=filtered&status=failed&search=missing-model-404",
+    });
+    expect(v2gList.statusCode).toBe(200);
+    const v2gBody = v2gList.json();
+    expect(v2gBody.total).toBe(1);
+    expect(v2gBody.summary).toMatchObject({ totalCount: 1, successCount: 0, failedCount: 1, estimatedCost: 0 });
+    expect(v2gBody.items[0]).toMatchObject({
+      id: logId,
+      routeId: null,
+      channelId: null,
+      accountId: null,
+      siteId: null,
+      siteName: null,
+      username: null,
+      accessType: "unknown",
+      modelRequested: "missing-model-404",
+      status: "failed",
+      httpStatus: 503,
+      estimatedCost: 0,
+    });
+
+    const v2gDetail = await app.inject({
+      method: "GET",
+      url: `/api/stats/proxy-logs/${logId}?view=insights`,
+    });
+    expect(v2gDetail.statusCode).toBe(200);
+    expect(v2gDetail.json()).toMatchObject({
+      id: logId,
+      accountId: null,
+      siteId: null,
+      siteName: null,
+      username: null,
+      accessType: "unknown",
+    });
+  });
 });

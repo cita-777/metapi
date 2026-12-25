@@ -9,7 +9,8 @@ import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit } from '../../
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
 import { cloneFormDataWithOverrides, ensureMultipartBufferParser, parseMultipartFormData } from '../../services/multipart.js';
 import { buildUpstreamUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
-import { getProxyResourceOwner } from '../../middleware/auth.js';
+import { detectDownstreamClientContext } from '../../proxy-core/downstreamClientContext.js';
+import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import {
   deleteProxyVideoTaskByPublicIdForOwner,
   getProxyVideoTaskByPublicIdForOwner,
@@ -19,7 +20,7 @@ import {
   type ProxyVideoTaskRecord,
 } from '../../services/proxyVideoTaskStore.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
+import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
@@ -52,6 +53,7 @@ export async function videosProxyRoute(app: FastifyInstance) {
   ensureMultipartBufferParser(app);
 
   app.post('/v1/videos', async (request: FastifyRequest, reply: FastifyReply) => {
+    const requestStartedAtMs = Date.now();
     const owner = getProxyResourceOwner(request);
     if (!owner) return sendMissingProxyAuthContext(reply);
 
@@ -75,6 +77,13 @@ export async function videosProxyRoute(app: FastifyInstance) {
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
+    const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
+    const downstreamPath = '/v1/videos';
+    const clientContext = detectDownstreamClientContext({
+      downstreamPath,
+      headers: request.headers as Record<string, unknown>,
+      body: jsonBody || Object.fromEntries(multipartForm?.entries?.() || []),
+    });
     const excludeChannelIds: number[] = [];
     let retryCount = 0;
 
@@ -89,6 +98,19 @@ export async function videosProxyRoute(app: FastifyInstance) {
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'videos',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          // 视频的失败尝试只更新通道状态，不写日志。
+          unloggedAttempts: retryCount,
+          requestStartedAtMs,
+          isStream: false,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

@@ -102,6 +102,32 @@ describe('SearchModal results', () => {
     expect(apiMock.search).toHaveBeenCalledTimes(1);
   });
 
+  it('用自定义名称区分账号名相同的连接，没有时显示账号名', async () => {
+    const account = { username: 'alice', balance: 0, segment: 'session', site: { name: '同一站点' } };
+    apiMock.search.mockResolvedValue({
+      accounts: [
+        { ...account, id: 1, displayName: '主力' },
+        { ...account, id: 2, displayName: '备用' },
+        { ...account, id: 3, displayName: null },
+      ],
+    });
+    let root!: WebTestRenderer;
+    await act(async () => {
+      root = create(<MemoryRouter><SearchModal open onClose={() => {}} /></MemoryRouter>);
+    });
+    try {
+      await act(async () => { root.root.findByType('input').props.onChange({ target: { value: 'alice' } }); });
+      await act(async () => { vi.advanceTimersByTime(300); });
+      const rows = root.root.findAll((node) => node.type === 'button').map(collectText).filter((text) => text.includes('同一站点'));
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toContain('主力');
+      expect(rows[1]).toContain('备用');
+      expect(rows[2]).toContain('alice');
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
   it('renders account token results and navigates API key accounts to the apikey segment', async () => {
     apiMock.search.mockResolvedValue({
       models: [],
