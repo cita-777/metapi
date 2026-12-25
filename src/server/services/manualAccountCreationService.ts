@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
-import { isAnyRouterPersonalToken } from './platforms/anyrouter.js';
+import { isAnyRouterPanelCredential } from './platforms/anyrouter.js';
 import { getAdapter } from './platforms/index.js';
 import {
   resolveVerifiedPlatformUserId,
@@ -53,7 +53,7 @@ export type CreateManualAccountResult = {
 };
 
 export function accountVerificationPolicy(platform: string, url: string, token: string) {
-  const personal = platform === 'anyrouter' && isAnyRouterPersonalToken(url, token);
+  const personal = isAnyRouterPanelCredential(platform, url, token);
   return { skipPreflight: personal, timeoutMs: personal ? 25_000 : ACCOUNT_VERIFY_TIMEOUT_MS };
 }
 
@@ -67,6 +67,9 @@ export async function getModelsWithSiteApiEndpointPool(
   accessToken: string,
   platformUserId?: number,
 ): Promise<string[]> {
+  if (isAnyRouterPanelCredential(adapter.platformName, site.url, accessToken)) {
+    throw new Error('请使用会话模式添加 AnyRouter 个人访问令牌');
+  }
   const timeoutMessage = buildAccountVerifyTimeoutMessage();
   const deadline = Date.now() + ACCOUNT_VERIFY_TIMEOUT_MS;
   return runWithSiteApiEndpointPool(site, (target) => {
@@ -169,6 +172,11 @@ async function createManualAccountWithProxy({
   let verifiedModels: string[] = [];
   let verifiedPlatformUserId: number | undefined;
 
+  const personal = isAnyRouterPanelCredential(adapter.platformName, site.url, rawAccessToken);
+  if ((personal && credentialMode === 'apikey') || isAnyRouterPanelCredential(adapter.platformName, site.url, apiToken)) {
+    throw new Error('AnyRouter 个人访问令牌不能作为模型 API Key');
+  }
+
   if (credentialMode === 'apikey') {
     if (body.skipModelFetch === true) {
       tokenType = 'apikey';
@@ -263,6 +271,7 @@ async function createManualAccountWithProxy({
     loadErrorMessage: '创建账号失败',
   });
 
+  const skipModelFetch = body.skipModelFetch === true || (personal && !apiToken);
   const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true;
   let queuedTaskId: string | undefined;
   let queuedMessage: string | undefined;
@@ -286,11 +295,11 @@ async function createManualAccountWithProxy({
         accessToken,
         apiToken,
         platformUserId: resolvedPlatformUserId,
-        skipModelFetch: body.skipModelFetch,
+        skipModelFetch,
       })),
     );
     queuedTaskId = task.id;
-    queuedMessage = buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
+    queuedMessage = buildQueuedAccountInitializationMessage(tokenType, skipModelFetch);
   }
 
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
