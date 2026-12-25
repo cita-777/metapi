@@ -92,6 +92,12 @@ describe('英文词条覆盖', () => {
     expect(translateText('权重 2  并发 3  代理', 'en')).toBe('Weight 2  Concurrency 3  Proxy');
   });
 
+  it('服务端给的原因原样保留，前后的界面文案照常翻译', () => {
+    expect(translateText('上游拒绝。详情未知。保留草稿后可重试。', 'en')).toBe('上游拒绝. 详情未知. Keep the draft to try again.');
+    expect(translateText('路由 5 已保存部分配置；上游拒绝。保留草稿后可重试。', 'en')).toBe('Route 5 was partly saved; 上游拒绝. Keep the draft to try again.');
+    expect(translateText('当前部署方式不能在应用内升级：目录没有持久化。请挂载，再重启。请按', 'en')).toMatch(/^This deployment can't be upgraded in the app: 目录没有持久化.*\. Follow the$/);
+  });
+
   it('用户起的名称原样保留', () => {
     expect(translateText('删除路由 甲乙丙', 'en')).toContain('甲乙丙');
     expect(translateText('甲乙丙\n使用单独的代理', 'en')).toBe('甲乙丙\nUses its own proxy');

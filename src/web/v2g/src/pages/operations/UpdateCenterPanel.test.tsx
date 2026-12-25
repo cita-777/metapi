@@ -85,6 +85,14 @@ describe('版本状态', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('英文界面里，原因带标点时说明仍是英文', async () => {
+    localStorage.setItem('app_language', 'en');
+    serve({ supported: false, reason: '目录没有持久化。请挂载这个目录，再重启', lastError: null, canUpdate: false });
+    renderPage(<UpdateCenterPanel />);
+    const guide = await screen.findByRole('link', { name: 'deployment guide' });
+    expect(guide.parentElement?.textContent).toMatch(/^This deployment can't be upgraded in the app: 目录没有持久化.*Follow the.*to update\.$/);
+  });
+
   it.each<[string, Partial<UpdateCenterStatus>, string]>([
     ['更新失败', { updateState: 'failed', lastError: '下载中断' }, '下载中断'],
     [

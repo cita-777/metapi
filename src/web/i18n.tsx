@@ -429,7 +429,7 @@ function resolveStoredLanguage(): Language {
 
 let runtimeLanguage: Language = 'zh';
 
-type MessagePattern = { literals: string[]; matcher: RegExp; keys: string[]; target: string; nameable: boolean };
+type MessagePattern = { literals: string[]; matcher: RegExp; keys: string[]; target: string; nameable: boolean; distinctive: boolean };
 
 /** 从外层到内层。 */
 const SEGMENT_JOINERS = ['\n', '. ', '；', '; ', '，', ', ', '、', '：', ': ', '  '];
@@ -449,6 +449,7 @@ function compilePatterns(messages: Record<string, string>): MessagePattern[] {
         keys: parts.filter((_, index) => index % 2 === 1),
         target,
         // “{0}更新”这种紧贴着后缀的句子太宽，参数必须是认识的文案。
+        distinctive: literals.join('').replace(/[^\u3400-\u9fff]/g, '').length >= 4,
         nameable: !/^\{\w+\}[\u3400-\u9fff]/.test(source),
       };
     })
@@ -495,7 +496,7 @@ export function createTranslator(supplemental?: Record<string, string>): Transla
   };
 
   const translatePattern = (text: string, keepUnknown: boolean): string | null => {
-    for (const { literals, matcher, keys, target, nameable } of patterns) {
+    for (const { literals, matcher, keys, target, nameable, distinctive } of patterns) {
       if (keepUnknown && !nameable) continue;
       if (!literals.every((part) => text.includes(part))) continue;
       const match = matcher.exec(text);
@@ -506,9 +507,10 @@ export function createTranslator(supplemental?: Record<string, string>): Transla
         // 数量参数里出现汉字，说明匹配跨过了前一句，留给分段处理。
         if (HAS_HAN_RE.test(value) && target.includes(`{${key}|`)) return false;
         const known = translateKnown(value);
-        values[key] = known ?? value;
-        // 名称里不会有句读，带句读的是没有收录的句子。
-        return known !== null || (keepUnknown && !/[，。；：]/.test(value));
+        // 带句读的参数不是名称，是服务端给的原因。只有词条本身足够独特，才不会是误配。
+        const sentence = /[，。；：]/.test(value);
+        values[key] = known ?? (keepUnknown && sentence ? translateNamed(value) : null) ?? value;
+        return known !== null || (keepUnknown && (!sentence || distinctive));
       });
       if (complete) return fillPattern(target, values);
     }

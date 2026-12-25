@@ -144,5 +144,6 @@ export const dashboardTranslations: Record<string, string> = {
   '近期失败 {0}': 'Recent failures: {0}',
   '近 24 小时没有失败': 'No failures in the last 24 hours',
   '{0} 分': '{0}',
-  '{0}时': '{0}:00',
+  // 横轴按中文的宽度留位置，英文要一样短。
+  '{0}时': '{0}h',
 };
