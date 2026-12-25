@@ -439,7 +439,7 @@ describe('无可用通道的代理请求日志记录', () => {
     }
   });
 
-  describe('上游失败后，换到的通道繁忙', () => {
+  describe('换通道后没有得到结果时的返回和告警', () => {
     const upstream = (id: number) => ({
       channel: { id, routeId: 22 },
       account: { id: 33, username: 'tester' },
@@ -480,6 +480,20 @@ describe('无可用通道的代理请求日志记录', () => {
       } finally {
         lease.mockRestore();
       }
+    });
+
+    it.each(requests)('$name：请求没有到达上游时，告警写明连接失败的原因', async (entry) => {
+      mocks.selectChannel.mockResolvedValueOnce(upstream(11));
+      mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([entry.endpointCandidate]);
+      fetchMock.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+
+      const response = await app.inject({ method: 'POST', url: entry.path, headers, payload: entry.payload });
+
+      expect(response.statusCode).toBe(502);
+      expect(response.json().error.message).toContain('connect ECONNREFUSED');
+      expect(mocks.reportProxyAllFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        reason: expect.stringContaining('connect ECONNREFUSED'),
+      }));
     });
 
     it.each(cases)('$name：$busy繁忙，$end时返回上游的真实错误', async (entry) => {

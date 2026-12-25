@@ -1241,7 +1241,10 @@ export async function handleChatSurfaceRequest(
             : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
           : failureOutcome;
         if (!terminalFailureOutcome) {
-          lastRetryFailure = finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message);
+          lastRetryFailure = {
+            ...finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message),
+            ...(endpointFailureStatus ? {} : { reason: message }),
+          };
           retryCount += 1;
           continue;
         }
@@ -1268,7 +1271,7 @@ export async function handleChatSurfaceRequest(
           : finalizeRetryAsExecutionFailure(message))
         : failureOutcome;
       if (!terminalFailureOutcome) {
-        lastRetryFailure = finalizeRetryAsExecutionFailure(message);
+        lastRetryFailure = { ...finalizeRetryAsExecutionFailure(message), reason: message };
         retryCount += 1;
         continue;
       }
