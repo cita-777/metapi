@@ -783,7 +783,7 @@ describe('account tokens sync routes with site status', () => {
     const created = await app.inject({
       method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, enabled: false },
     });
-    expect(created.statusCode).toBe(409);
+    expect(created.statusCode, created.body).toBe(200);
     const read = () => db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
     expect(await read()).toMatchObject([
       { name: 'metapi', source: 'created_disabled', enabled: false },
@@ -799,6 +799,112 @@ describe('account tokens sync routes with site status', () => {
       { token: 'sk-mask-full-tail', enabled: false, isDefault: false },
       { token: 'sk-othe-full-rest', enabled: true, isDefault: true },
     ]);
+  });
+
+  it.each([{ enabled: false }, { modelAllowlist: ['chosen'] }, {}])('新建令牌的选项 %o 只用在这个令牌上，同时发现的其他令牌按站点状态导入', async (options) => {
+    const { account } = await seedAccount({});
+    createApiTokenMock.mockResolvedValue(true);
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'Other', key: 'sk-other-full', enabled: true },
+      { name: 'Off', key: 'sk-off-full', enabled: false },
+      { name: 'Wanted', key: 'sk-wanted-full', enabled: true },
+    ]);
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, name: 'Wanted', ...options },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toMatchObject([
+      { name: 'Other', enabled: true, modelAllowlist: null },
+      { name: 'Off', enabled: false, modelAllowlist: null },
+      { id: created.json().id, name: 'Wanted', enabled: options.enabled ?? true, modelAllowlist: options.modelAllowlist ? '["chosen"]' : null },
+    ]);
+  });
+
+  it('站点列表里找不到新建的名称时，本次新增的令牌都先停用', async () => {
+    const { account } = await seedAccount({});
+    createApiTokenMock.mockResolvedValue(true);
+    getApiTokensMock.mockResolvedValueOnce([{ name: 'Renamed', key: 'sk-renamed-full', enabled: true }]);
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, name: 'Wanted', enabled: false },
+    });
+    expect(created.statusCode).toBe(409);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
+      .toMatchObject([{ name: 'Renamed', enabled: false }]);
+  });
+
+  describe('同名同分组有多个令牌时', () => {
+    const seedPending = async (accountId: number, token: string, source: string, modelAllowlist: string | null = null) => db.insert(schema.accountTokens).values({
+      accountId, name: 'Same', tokenGroup: 'vip', token, valueStatus: 'masked_pending', source, enabled: false, modelAllowlist,
+    }).returning().get();
+    const sync = async (accountId: number, keys: string[]) => {
+      getApiTokensMock.mockResolvedValueOnce(keys.map((key) => ({ name: 'Same', tokenGroup: 'vip', key, enabled: true })));
+      const response = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${accountId}` });
+      expect(response.statusCode, response.body).toBe(200);
+      return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, accountId)).all();
+    };
+
+    it.each([
+      ['先列出另一个', ['sk-bbbb-full-2222', 'sk-aaaa-full-1111']],
+      ['先列出它自己', ['sk-aaaa-full-1111', 'sk-bbbb-full-2222']],
+    ])('停用选择和模型范围留给打码值对得上的那个（%s）', async (_name, keys) => {
+      const { account } = await seedAccount({});
+      const pending = await seedPending(account.id, 'sk-aaaa***1111', 'created_disabled', '["chosen"]');
+      const rows = await sync(account.id, keys);
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === pending.id)).toMatchObject({ token: 'sk-aaaa-full-1111', enabled: false, modelAllowlist: '["chosen"]' });
+      expect(rows.find((row) => row.id !== pending.id)).toMatchObject({ token: 'sk-bbbb-full-2222', enabled: true, modelAllowlist: null });
+    });
+
+    it('两个打码值不同的令牌各占一行，不互相覆盖', async () => {
+      const { account } = await seedAccount({});
+      const pending = await seedPending(account.id, 'sk-aaaa***1111', 'created_disabled');
+      const rows = await sync(account.id, ['sk-bbbb***2222', 'sk-aaaa***1111']);
+      expect(rows).toMatchObject([
+        { id: pending.id, token: 'sk-aaaa***1111', source: 'created_disabled' },
+        { token: 'sk-bbbb***2222', source: 'sync' },
+      ]);
+    });
+
+    it('打码值看不出是哪一个时不猜，保留待补全的行', async () => {
+      const { account } = await seedAccount({});
+      const pending = await seedPending(account.id, 'sk-***', 'created_disabled');
+      expect(await sync(account.id, ['sk-aaaa-full-1111', 'sk-bbbb-full-2222'])).toMatchObject([
+        { id: pending.id, token: 'sk-***', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false },
+      ]);
+    });
+
+    it('没有停用选择和模型范围时，哪一个都可以补全', async () => {
+      const { account } = await seedAccount({});
+      await seedPending(account.id, 'sk-***', 'sync');
+      expect(await sync(account.id, ['sk-aaaa-full-1111', 'sk-bbbb-full-2222'])).toMatchObject([
+        { token: 'sk-aaaa-full-1111', enabled: true }, { token: 'sk-bbbb-full-2222', enabled: true },
+      ]);
+    });
+  });
+
+  it('站点新建令牌迟迟没有结果时，同步和再次新建不会一直等，也不会抢先执行', async () => {
+    const { account } = await seedAccount({});
+    const { withAccountTokenSyncLock } = await import('../../services/accountTokenService.js');
+    let finish = () => {};
+    const stalled = withAccountTokenSyncLock(account.id, () => new Promise<void>((resolve) => { finish = resolve; }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const synced = app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` }).then((response) => response);
+      const created = app.inject({ method: 'POST', url: '/api/account-tokens', payload: { accountId: account.id, name: 'Next' } }).then((response) => response);
+      while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await synced).json()).toMatchObject({ success: false, message: '这个账号正在新建或同步令牌，请稍后再试' });
+      expect((await created).statusCode).toBe(409);
+      expect((await created).json()).toEqual({ success: false, message: '这个账号正在新建或同步令牌，本次没有新建，请稍后再试' });
+    } finally {
+      vi.useRealTimers();
+      finish();
+    }
+    await stalled;
+    // 放弃等待的操作之后也不会补跑，队列照常可用。
+    expect(await withAccountTokenSyncLock(account.id, async () => 'next')).toBe('next');
+    expect(createApiTokenMock).not.toHaveBeenCalled();
+    expect(getApiTokensMock).not.toHaveBeenCalled();
   });
 
   it('只知道完整 Key、认不出是哪一个待补全令牌时，不写入也不改动原来那一行', async () => {

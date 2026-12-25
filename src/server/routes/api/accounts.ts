@@ -996,6 +996,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         updates,
         preferredApiToken:
           nextCredentialMode !== "apikey" && body.apiToken !== undefined ? nextApiToken : null,
+        preferredApiTokenChosenByUser: body.apiToken !== undefined,
         refreshModels: needsModelRefresh,
         preserveExpiredStatus: isExpiredApiKeyAccount,
         allowInactiveModelRefresh: shouldAttemptExpiredApiKeyRecovery,

@@ -26,6 +26,7 @@ import {
   resolveAccountTokenValueStatus,
   setDefaultToken,
   withAccountTokenSyncLock,
+  AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
 import { DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
@@ -179,21 +180,40 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
-  return withAccountTokenSyncLock(row.accounts.id, () => syncAccountTokens(row));
-}
-
-/** 调用方要持有 `withAccountTokenSyncLock`。 */
-async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
-  const accountId = row.accounts.id;
-  const base = {
-    accountId,
-    accountName: row.accounts.username || `account-${accountId}`,
+function describeSyncTarget(row: AccountWithSiteRow) {
+  return {
+    accountId: row.accounts.id,
+    accountName: row.accounts.username || `account-${row.accounts.id}`,
     accountStatus: row.accounts.status,
     siteId: row.sites.id,
     siteName: row.sites.name,
     siteStatus: row.sites.status,
   };
+}
+
+async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
+  try {
+    return await withAccountTokenSyncLock(row.accounts.id, () => syncAccountTokens(row));
+  } catch (error) {
+    if (!(error instanceof AccountTokenSyncBusyError)) throw error;
+    return {
+      ...describeSyncTarget(row),
+      status: 'failed',
+      reason: 'sync_busy',
+      message: error.message,
+      synced: false,
+      created: 0,
+      updated: 0,
+      total: 0,
+      defaultTokenId: null,
+    };
+  }
+}
+
+/** 调用方要持有 `withAccountTokenSyncLock`。 */
+async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
+  const accountId = row.accounts.id;
+  const base = describeSyncTarget(row);
 
   if (isSiteDisabled(row.sites.status)) {
     return {
@@ -229,6 +249,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         const convergence = await convergeAccountMutation({
           accountId,
           expectedIdentityRevision: row.accounts.identityRevision,
+          holdsTokenSyncLock: true,
           preferredApiToken: row.accounts.apiToken,
           defaultTokenSource: 'legacy',
         });
@@ -325,6 +346,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
     const convergence = await convergeAccountMutation({
       accountId,
       expectedIdentityRevision: row.accounts.identityRevision,
+      holdsTokenSyncLock: true,
       upstreamTokens: tokens,
       newTokenOptions,
     });
@@ -605,7 +627,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const group = asNonEmptyString(body.group);
     const managementView = request.query.view === 'management';
     const needsReceipt = managementView || body.modelAllowlist !== undefined || body.enabled === false;
-    const syncResult = await withAccountTokenSyncLock(account.id, async () => {
+    const syncing = withAccountTokenSyncLock(account.id, async () => {
       const createdViaUpstream = await withAccountProxyOverride(
         getProxyUrlFromExtraConfig(account.extraConfig),
         () => adapter.createApiToken(
@@ -626,11 +648,19 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       );
       if (!createdViaUpstream) return null;
       return syncAccountTokens(row, needsReceipt ? {
+        name: name ?? DEFAULT_API_TOKEN_NAME,
+        group,
         modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
-        enabled: false,
-        createdDisabled: body.enabled === false ? { name: name ?? DEFAULT_API_TOKEN_NAME, group } : undefined,
+        keepDisabled: body.enabled === false,
       } : undefined);
     });
+    let syncResult: SyncExecutionResult | null;
+    try {
+      syncResult = await syncing;
+    } catch (error) {
+      if (!(error instanceof AccountTokenSyncBusyError)) throw error;
+      return reply.code(409).send({ success: false, message: '这个账号正在新建或同步令牌，本次没有新建，请稍后再试' });
+    }
     if (!syncResult) {
       return reply.code(502).send({ success: false, message: '站点创建令牌失败' });
     }

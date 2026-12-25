@@ -400,6 +400,8 @@ export const managementTranslations: Record<string, string> = {
   '其他站点': 'Another site',
   '改用 OAuth 授权': 'Use OAuth',
   '站点级访问令牌': 'Site access token',
+  '这个账号正在新建或同步令牌，请稍后再试': 'This account is already creating or syncing tokens. Try again shortly.',
+  '这个账号正在新建或同步令牌，本次没有新建，请稍后再试': 'This account is already creating or syncing tokens, so no token was created. Try again shortly.',
   '这里面有站点级访问令牌，请删掉它，另外单独添加': 'This includes a site access token. Remove it and add it separately',
   '改用站点级访问令牌': 'Use site access token',
   '这是站点级访问令牌，不是 API Key': 'This is a site access token, not an API key',

@@ -1105,7 +1105,7 @@ async function refreshAccountModelAvailability(
         if (!upstreamToken || isMaskedTokenValue(upstreamToken)) return null;
         await ensureDefaultTokenForAccount(account.id, upstreamToken, { name: 'default', source: 'sync', expectedIdentityRevision: account.identityRevision });
         return upstreamToken.trim();
-      });
+      }, API_TOKEN_DISCOVERY_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof AccountUpdateConflictError) throw error;
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;

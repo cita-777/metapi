@@ -80,6 +80,6 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
   };
   const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : currentApiToken ? undefined : verified.apiToken?.trim() || undefined;
-  const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, refreshModels: true, continueOnError: true });
+  const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, preferredApiTokenChosenByUser: input.updates?.apiToken !== undefined, refreshModels: true, continueOnError: true });
   return { ...result, identityChanged: false, apiTokenFound: Boolean(apiToken) };
 }

@@ -18,7 +18,7 @@
     "src/server/services/accountLoginWorkflow.ts": 1,
     "src/server/services/accountManualModelService.ts": 1,
     "src/server/services/accountSortOrder.ts": 2,
-    "src/server/services/accountTokenService.ts": 11,
+    "src/server/services/accountTokenService.ts": 10,
     "src/server/services/accountUpdateWorkflow.ts": 1,
     "src/server/services/accountsOverviewService.ts": 1,
     "src/server/services/balanceService.ts": 1,

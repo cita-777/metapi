@@ -28,6 +28,7 @@ vi.mock('../../services/modelService.js', () => ({
 }));
 
 vi.mock('../../services/accountTokenService.js', () => ({
+  withAccountTokenSyncLock: (_accountId: number, operation: () => Promise<unknown>) => operation(),
   ensureDefaultTokenForAccount: (...args: unknown[]) => ensureDefaultTokenForAccountMock(...args),
   syncTokensFromUpstream: (...args: unknown[]) => syncTokensFromUpstreamMock(...args),
 }));

@@ -58,6 +58,37 @@ describe('manual credential generation and ownership', () => {
     expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ id: token.id, token: 'sk-old', isDefault: true });
   });
 
+  it('用户主动换成的 Key 与待补全令牌的打码值相同时，仍然使用用户填写的 Key', async () => {
+    const { account, site } = await fixture();
+    const { db, schema } = database;
+    const pending = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'Later', token: 'sk-same***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
+    const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session', updates: { apiToken: 'sk-same-mine-tail' } });
+    expect(result.account.apiToken).toBe('sk-same-mine-tail');
+    expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ token: 'sk-same-mine-tail', isDefault: true });
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, pending.id)).get())
+      .toMatchObject({ token: 'sk-same***tail', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]' });
+  });
+
+  it.each(['upstreamTokens', 'preferredApiToken'])('后台初始化用 %s 导入令牌时，要等正在新建的令牌写完', async (from) => {
+    const { account } = await fixture();
+    const { convergeAccountMutation } = await import('./accountMutationWorkflow.js');
+    const fresh = [{ name: 'Fresh', key: 'sk-fresh-full-key', enabled: true }];
+    let background: Promise<unknown> | undefined;
+    await tokens.withAccountTokenSyncLock(account.id, async () => {
+      background = convergeAccountMutation({
+        accountId: account.id, continueOnError: true, ...(from === 'upstreamTokens' ? { upstreamTokens: fresh } : { preferredApiToken: 'sk-fresh-full-key' }),
+      });
+      // 让出执行机会：没有排队时，后台导入会在这里先写入。
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      await tokens.syncTokensFromUpstream(account.id, fresh, undefined, { name: 'Fresh', modelAllowlist: '["chosen"]', keepDisabled: true });
+    });
+    await background;
+    const rows = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.token, 'sk-fresh-full-key')).all();
+    expect(rows).toMatchObject([{ enabled: false, modelAllowlist: '["chosen"]' }]);
+  });
+
   it.each([
     ['当前 Key 还在站点上', ['sk-other', 'old'], false],
     ['列表里有打码的 Key', ['sk-other', 'sk-new***tail'], false],
