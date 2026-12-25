@@ -202,6 +202,7 @@ function mergeSetCookiePairs(cookieHeader: string, setCookieHeaders: string[]): 
 export async function fetchJsonWithShieldCookieRetry<T>(
   url: string,
   options?: UndiciRequestInit,
+  policy?: { requireOk?: boolean },
 ): Promise<{ data: T | null; cookieHeader: string }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -227,6 +228,9 @@ export async function fetchJsonWithShieldCookieRetry<T>(
 
     cookieHeader = mergeSetCookiePairs(cookieHeader, response.headers.getSetCookie());
     const parsed = parseJsonSafe<T>(text);
+    if (policy?.requireOk && (response.status === 401 || (parsed && !response.ok))) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     if (parsed) return { data: parsed, cookieHeader };
 
     if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
