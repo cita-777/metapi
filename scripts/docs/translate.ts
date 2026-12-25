@@ -7,6 +7,8 @@ import { createMarkdownRenderer } from 'vitepress';
 import { docsRoot, sourceDocuments } from '../../docs/.vitepress/docsCatalog.js';
 import { contentHash, messagesToTranslate, parseMessages, translateText, validateMessages } from './translation.js';
 import { translateMarkdown } from './markdownTranslation.js';
+import { sharedMessages } from '../../src/web/i18n.js';
+import { messages as interfaceMessages } from '../../src/web/v2g/src/i18n.js';
 
 type Entry = { sourceHash: string; targetHash: string; messages?: Record<string, string> };
 type Manifest = Record<string, Entry>;
@@ -24,6 +26,7 @@ const config = {
   key: process.env.DOCS_TRANSLATION_API_KEY || '',
   baseUrl: process.env.DOCS_TRANSLATION_BASE_URL || '',
   model: process.env.DOCS_TRANSLATION_MODEL || '',
+  terms: { ...sharedMessages, ...interfaceMessages },
 };
 const read = (path: string) => readFile(resolve(root, path), 'utf8');
 const exists = (path: string) => existsSync(resolve(root, path));

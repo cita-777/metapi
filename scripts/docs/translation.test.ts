@@ -1,6 +1,11 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMarkdownRenderer, type MarkdownRenderer } from 'vitepress';
-import { messagesToTranslate, translateText, validateMarkdown, validateMessages } from './translation.js';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { interfaceTerms, messagesToTranslate, translateText, validateMarkdown, validateMessages } from './translation.js';
 import { prepareMarkdown, translateMarkdown } from './markdownTranslation.js';
 
 let md: MarkdownRenderer;
@@ -122,18 +127,100 @@ describe('Translation output contracts', () => {
     expect(output).toContain('## Repeated {#重复-1}');
     expect(translate.mock.calls.filter(([chunk]) => chunk === translate.mock.calls[0][0])).toHaveLength(2);
   });
-  it('sends the selected model, refuses redirects and does not expose provider errors', async () => {
-    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"title":"Start"}' } }] })));
-    const config = { key: 'secret-test-key', baseUrl: 'https://provider.example/v1/', model: 'selected-model' };
-    expect(await translateText(config, '{"title":"开始"}', '', fetcher)).toContain('Start');
-    const [url, request] = fetcher.mock.calls[0];
-    expect(String(url)).toBe('https://provider.example/v1/chat/completions');
-    expect(request.redirect).toBe('error');
-    expect(JSON.parse(request.body).model).toBe('selected-model');
-    expect(JSON.parse(request.body).messages.at(-1).content).toBe('{"title":"开始"}');
-    fetcher.mockResolvedValueOnce(new Response('echoed secret-test-key', { status: 502 }));
-    await expect(translateText(config, 'hello', '', fetcher)).rejects.toThrow('HTTP 502');
-    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: 'partial' } }] })));
-    await expect(translateText(config, 'hello', '', fetcher)).rejects.toThrow('truncated');
+});
+
+type ResponseRequest = { type: string; model: string; instructions: string; store: boolean; input: Array<{ content: Array<{ text: string }> }> };
+
+describe('Responses WebSocket transport', () => {
+  const config = { key: 'secret-test-key', baseUrl: '', model: 'selected-model' };
+  let server: WebSocketServer;
+  let http: Server;
+  let onUpgrade: ((socket: Duplex) => void) | undefined;
+  let onRequest: (socket: WebSocket, request: ResponseRequest) => void;
+  let upgrades: IncomingMessage[];
+  const complete = (text: string) => (socket: WebSocket) => {
+    for (const delta of text.match(/[\s\S]{1,5}/g) ?? []) socket.send(JSON.stringify({ type: 'response.output_text.delta', delta }));
+    socket.send(JSON.stringify({ type: 'response.completed', response: {} }));
+  };
+  const rejectUpgrade = (status: string, body: string, headers = '') => (socket: Duplex) => {
+    socket.end(`HTTP/1.1 ${status}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n${headers}\r\n${body}`);
+  };
+
+  beforeEach(async () => {
+    upgrades = [];
+    onUpgrade = undefined;
+    server = new WebSocketServer({ noServer: true });
+    http = createServer();
+    http.on('upgrade', (request, socket, head) => {
+      upgrades.push(request);
+      if (onUpgrade) return onUpgrade(socket);
+      server.handleUpgrade(request, socket, head, client => client.on('message', data => onRequest(client, JSON.parse(String(data)))));
+    });
+    http.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    config.baseUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}/v1/`;
+  });
+  afterEach(async () => {
+    server.clients.forEach(client => client.terminate());
+    http.close();
+    await once(http, 'close');
+  });
+
+  it('sends the selected model and client identity and joins the streamed text', async () => {
+    const requests: ResponseRequest[] = [];
+    onRequest = (socket, request) => { requests.push(request); complete('{"title":"Start"}')(socket); };
+    expect(await translateText(config, '{"title":"开始"}', '{"title":"Begin"}')).toBe('{"title":"Start"}\n');
+    expect(upgrades[0].url).toBe('/v1/responses');
+    expect(upgrades[0].headers).toMatchObject({
+      authorization: 'Bearer secret-test-key', originator: 'metapi_docs_translator', 'user-agent': 'metapi-docs-translator/1.0',
+    });
+    expect(requests[0]).toMatchObject({ type: 'response.create', model: 'selected-model', store: false });
+    const texts = requests[0].input.map(item => item.content[0].text);
+    expect(texts[0]).toContain('{"title":"Begin"}');
+    expect(texts.at(-1)).toBe('{"title":"开始"}');
+  });
+  it('gives the model only the interface labels quoted in the section', async () => {
+    let instructions = '';
+    onRequest = (socket, request) => { instructions = request.instructions; complete('Done')(socket); };
+    const terms = { 设置: 'Settings', 更新中心: 'Update center', 保存更新配置: 'Save update settings', 站点: 'Sites' };
+    await translateText({ ...config, terms }, '打开“设置 → 更新中心”，点击「保存更新配置」。站点不变，“未收录”也不变。');
+    expect(instructions).toContain('{"设置":"Settings","更新中心":"Update center","保存更新配置":"Save update settings"}');
+    expect(interfaceTerms('点击“constructor”', terms)).toEqual({});
+  });
+  it('reports rejected handshakes with a safe error code only', async () => {
+    onUpgrade = rejectUpgrade('403 Forbidden', JSON.stringify({ error: { code: 'official_client_required', message: 'echoed secret-test-key' } }));
+    await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 403 \(official_client_required\)$/);
+    onUpgrade = rejectUpgrade('502 Bad Gateway', 'echoed secret-test-key');
+    await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 502$/);
+    onUpgrade = rejectUpgrade('200 OK', '<html></html>');
+    await expect(translateText(config, '你好')).rejects.toThrow('includes /v1');
+    upgrades = [];
+    onUpgrade = rejectUpgrade('302 Found', '', 'Location: /elsewhere\r\n');
+    await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 302$/);
+    expect(upgrades).toHaveLength(1);
+  });
+  it.each([
+    [{ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } }, 'Translation was truncated'],
+    [{ type: 'response.incomplete', response: { incomplete_details: { reason: 'content_filter' } } }, 'Translation API returned an incomplete response'],
+    [{ type: 'response.failed', response: { error: { code: 'server_error', message: 'secret-test-key' } } }, 'Translation API reported a failure (server_error)'],
+    [{ type: 'error', error: { code: 'secret-test-key', message: 'secret-test-key' } }, 'Translation API reported a failure'],
+    [{ type: 'response.completed', response: {} }, 'Translation API returned empty content'],
+  ])('rejects terminal event %# without exposing provider messages', async (event, message) => {
+    onRequest = socket => socket.send(JSON.stringify(event));
+    await expect(translateText(config, '你好')).rejects.toHaveProperty('message', message);
+  });
+  it('fails when the connection closes early, stalls or cannot be opened', async () => {
+    onRequest = socket => { socket.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'Partial' })); socket.close(); };
+    await expect(translateText(config, '你好')).rejects.toThrow('closed the connection');
+    onRequest = () => {};
+    await expect(translateText(config, '你好', '', 50)).rejects.toThrow('timed out');
+    const refused = createServer().listen(0, '127.0.0.1');
+    await once(refused, 'listening');
+    const port = (refused.address() as AddressInfo).port;
+    refused.close();
+    await once(refused, 'close');
+    const error = await translateText({ ...config, baseUrl: `http://127.0.0.1:${port}/v1` }, '你好').catch(reason => reason);
+    expect(error.message).toBe('Translation API connection failed (ECONNREFUSED)');
+    await expect(translateText({ ...config, baseUrl: 'ftp://provider.example/v1' }, '你好')).rejects.toThrow('HTTP or HTTPS');
   });
 });
