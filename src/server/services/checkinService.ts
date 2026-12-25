@@ -11,7 +11,7 @@ import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
-import { isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
@@ -102,8 +102,9 @@ function classifyLegacyCheckin(
   const cloudflare = isCloudflareChallenge(message);
   const alreadyClaimed = isAlreadyCheckedInMessage(message);
   const tokenExpired = !result.success && isTokenExpiredError({ message });
-  // 凭据失效或被 Cloudflare 拦下时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
-  const unsupported = !result.success && !tokenExpired && !cloudflare && isUnsupportedCheckinMessage(message);
+  // 凭据失效、被 Cloudflare 拦下或站点隧道不通时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
+  const unsupported = !result.success && !tokenExpired && !cloudflare
+    && !isCloudflareTunnelError(message) && isUnsupportedCheckinMessage(message);
   const manual = isManualVerificationRequiredMessage(message);
   if (!result.success && !alreadyClaimed && !unsupported && !manual) {
     return {

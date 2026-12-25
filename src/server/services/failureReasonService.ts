@@ -1,4 +1,4 @@
-import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
+import { isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError } from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -63,7 +63,8 @@ export function classifyFailureReason(
   }
 
   const tokenExpired = isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage });
-  if (!tokenExpired && !isCloudflareChallenge(rawMessage) && includesAny(text, [
+  const tunnelError = isCloudflareTunnelError(rawMessage);
+  if (!tokenExpired && !tunnelError && !isCloudflareChallenge(rawMessage) && includesAny(text, [
     'checkin endpoint not found',
     '签到端点不存在',
     '签到接口不存在',
@@ -93,7 +94,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['cloudflare tunnel error', 'error 1033', 'unable to resolve it'])) {
+  if (tunnelError) {
     return {
       code: 'cloudflare_tunnel_unavailable',
       category: 'network',

@@ -4,6 +4,11 @@ export function isCloudflareChallenge(message?: string | null): boolean {
   return text.includes('cloudflare') || text.includes('cf challenge') || text.includes('challenge required');
 }
 
+export function isCloudflareTunnelError(message?: string | null): boolean {
+  const text = message?.toLowerCase() ?? '';
+  return text.includes('cloudflare tunnel error') || text.includes('error 1033') || text.includes('unable to resolve it');
+}
+
 const SESSION_TOKEN_REBIND_HINT = '请在中转站重新生成系统访问令牌后重新绑定账号';
 
 function isEndpointDispatchDeniedMessage(message?: string | null): boolean {

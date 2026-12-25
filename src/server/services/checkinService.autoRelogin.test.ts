@@ -504,12 +504,12 @@ describe('checkinService auto relogin', () => {
     expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 32 }));
   });
 
-  it('被 Cloudflare 拦下的签到算失败，不因为提到不支持签到就跳过', async () => {
+  it.each(['Cloudflare challenge：不支持签到', 'error 1033：不支持签到'])('“%s”算签到失败，不因为提到不支持签到就跳过', async (message) => {
     selectAllMock.mockReturnValue([{
       accounts: { id: 34, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
       sites: { id: 34, name: 'demo', url: 'https://example.com', platform: 'new-api' },
     }]);
-    adapterMock.checkin.mockResolvedValue({ success: false, message: 'Cloudflare challenge：不支持签到' });
+    adapterMock.checkin.mockResolvedValue({ success: false, message });
 
     const { checkinAccount } = await import('./checkinService.js');
     expect((await checkinAccount(34)).status).toBe('failed');

@@ -76,5 +76,6 @@ describe('failureReasonService', () => {
   it('同时提到不支持签到和令牌过期时，按令牌失效归类', () => {
     expect(classifyFailureReason({ message: '不支持签到：令牌已过期', status: 'failed' }).code).toBe('token_expired');
     expect(classifyFailureReason({ message: 'Cloudflare challenge：不支持签到', status: 'failed' }).code).toBe('cloudflare_challenge');
+    expect(classifyFailureReason({ message: 'error 1033：不支持签到', status: 'failed' }).code).toBe('cloudflare_tunnel_unavailable');
   });
 });
