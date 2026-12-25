@@ -153,7 +153,7 @@ it('adapts JSON aggregates without changing zero, missing values or resource cou
     const aggregates = aggregateRoutingInsights(data.insights);
     const compact = JSON.parse(JSON.stringify({ ...data.insights, samples: [], aggregates }));
     expect(projectDashboard({ ...data, insights: compact })).toEqual(before);
-    expect(projectDashboard({ accounts: [], sites: [], insights: compact, summary: { totalModels: 17, totalRoutes: 8, readyRoutes: 3, siteModelCounts: {} } }).corbel).toMatchObject({ totalModels: 17, totalRoutes: 8, readyRoutes: 3 });
+    expect(projectDashboard({ accounts: [], sites: [], insights: compact, summary: { totalModels: 17, totalRoutes: 8, readyRoutes: 3, siteModelCounts: {}, hasCalls: true } }).corbel).toMatchObject({ totalModels: 17, totalRoutes: 8, readyRoutes: 3 });
   }
 });
 it('uses the identical spectrum bins and exact percentile convention as the chart', () => {

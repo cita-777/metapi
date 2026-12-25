@@ -124,5 +124,7 @@ export type DashboardResourceSummary = {
   siteModelCounts: Record<string, number>;
   totalRoutes: number;
   readyRoutes: number;
+  /** 这个实例是否有过调用，不限时间和渠道。 */
+  hasCalls: boolean;
 };
 export type ResourceCounts = { sites: number; models: number; routes: number };

@@ -141,7 +141,7 @@ function DashboardContent({
   channelTabsRef: RefObject<HTMLDivElement | null>;
 }) {
   const { t, language } = useI18n();
-  const { insights, accounts } = resources.resource.data!;
+  const { insights, accounts, summary: { hasCalls: called } } = resources.resource.data!;
   const projection = useMemo(() => projectDashboard(resources.resource.data!), [resources.resource.data]);
   const { corbel, scopedConnections } = projection;
   const { action } = resources;
@@ -150,10 +150,6 @@ function DashboardContent({
     saveDashboardChartsOpen(!chartsOpen);
     setChartsOpen(!chartsOpen);
   };
-  // 只切换到一个渠道后看不到其他渠道的调用，按已经用过处理。
-  const called = scope !== 'all'
-    || insights.scopeCounts.all > 0
-    || insights.calendar.days.some((day) => (day.calls ?? 0) > 0);
   const hasBothChannels = accounts.some((account) => account.oauthProvider)
     && accounts.some((account) => !account.oauthProvider);
   const checkinConnections = scopedConnections.filter((connection) => connection.checkin);
@@ -488,6 +484,8 @@ function TrendCard({ corbel, scope }: {
       spend: bucket.spend,
       calls: bucket.calls,
     }));
+  // 一次调用都没有时写明原因，不画一排 0。
+  const data = rows.some((row) => row.calls > 0) ? rows : [];
   const config = useMemo(
     () => buildLiquidChartConfig(palette, [{
       key: metric,
@@ -515,7 +513,7 @@ function TrendCard({ corbel, scope }: {
     >
       <BarChart
         key={`trend-${scope}-${metric}-${palette}`}
-        data={rows}
+        data={data}
         categoryKey="label"
         categoryTitle={(row) => String(row.fullLabel)}
         series={[metric]}

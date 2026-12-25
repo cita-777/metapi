@@ -67,14 +67,12 @@ export function QuickStart({ accounts, called }: {
   const enabled = accounts.filter((account) => account.status === 'active' && account.site.status === 'active');
   const connected = enabled.some((account) => account.modelCount > 0);
   const hasKey = keys.data?.some((key) => key.enabled) ?? false;
-  const used = called || Boolean(keys.data?.some((key) => key.usedRequests > 0));
-  // 用过的实例等密钥数据到了再决定，避免引导闪现一下又消失。
-  if ((connected && used) || (accounts.length > 0 && !keys.data && !keys.error)) return null;
+  if (connected && called) return null;
 
   const problem = enabled.length > 0
     ? '连接已启用，但没有读到模型。'
     : '连接都已停用，或者凭据已失效。';
-  if (used && accounts.length > 0)
+  if (called && accounts.length > 0)
     return (
       <CorbelLand label="没有可用的连接" className="cb-pane flex flex-wrap items-center gap-4 p-5 max-sm:p-4">
         <PiMascot state="warning" size={48} />
@@ -87,6 +85,9 @@ export function QuickStart({ accounts, called }: {
         </Button>
       </CorbelLand>
     );
+
+  // 等密钥数据到了再显示步骤，避免“创建密钥”闪现一下又变成已完成。
+  if (accounts.length > 0 && !keys.data && !keys.error) return null;
 
   return (
     <CorbelLand label="快速开始" className="cb-pane p-6 max-sm:p-4">
@@ -129,8 +130,8 @@ export function QuickStart({ accounts, called }: {
         <Step
           index={3}
           title="试一次调用"
-          done={used}
-          current={connected && hasKey && !used}
+          done={called}
+          current={connected && hasKey && !called}
           action={{ to: '/playground', label: '打开操练场' }}
         />
       </ol>

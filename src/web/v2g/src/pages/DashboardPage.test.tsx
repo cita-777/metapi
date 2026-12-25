@@ -61,12 +61,15 @@ function insights(
   };
 }
 
+const summary = (hasCalls = true) =>
+  ({ totalModels: 3, siteModelCounts: {}, totalRoutes: 4, readyRoutes: 3, hasCalls });
+
 function serve(routes: Record<string, unknown> = {}) {
   server.on({
     'GET /api/stats/routing-insights': () => insights(),
     'GET /api/accounts': { accounts: [account({ balance: 12 })] },
     'GET /api/sites': [site()],
-    'GET /api/stats/dashboard-resources': { totalModels: 3, siteModelCounts: {}, totalRoutes: 4, readyRoutes: 3 },
+    'GET /api/stats/dashboard-resources': summary(),
     'GET /api/downstream-keys': { success: true, items: [downstreamKey()] },
     'GET /api/stats/dashboard': { siteAvailability: [], modelAnalysis: { callRanking: [] } },
     'GET /api/stats/site-trend': { trend: [] },
@@ -77,11 +80,14 @@ function serve(routes: Record<string, unknown> = {}) {
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
 
 describe('快速开始', () => {
-  const fresh = () => insights([]);
+  const fresh = {
+    'GET /api/stats/routing-insights': () => insights([]),
+    'GET /api/stats/dashboard-resources': summary(false),
+  };
 
   it('还没有连接时给出三种接入方式', async () => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/accounts': { accounts: [] },
       'GET /api/sites': [],
       'GET /api/downstream-keys': { success: true, items: [] },
@@ -101,7 +107,7 @@ describe('快速开始', () => {
     ['有密钥、没有调用过', [downstreamKey()], '打开操练场', '/playground'],
   ])('%s时，只给出下一步的按钮', async (_name, items, label, to) => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/downstream-keys': { success: true, items },
     });
     renderPage(<DashboardPage />);
@@ -113,7 +119,7 @@ describe('快速开始', () => {
 
   it('连接读不到模型时说明原因', async () => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/accounts': { accounts: [account({ modelCount: 0 })] },
     });
     renderPage(<DashboardPage />);
@@ -137,6 +143,15 @@ describe('快速开始', () => {
 });
 
 describe('概况', () => {
+  it('以前用过、最近没有调用时，图表照常显示', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    renderPage(<DashboardPage />);
+    await card('核心指标');
+    expect((await card('24h 趋势')).getByText('近 24 小时没有调用')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '更多图表' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
+
   it('读不到余额时，第一格显示可用的连接', async () => {
     serve({ 'GET /api/accounts': { accounts: [account(), account({ id: 2, status: 'disabled' })] } });
     renderPage(<DashboardPage />);
