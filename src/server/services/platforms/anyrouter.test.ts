@@ -16,9 +16,10 @@ function fixture(...responses: unknown[]) {
     if (next instanceof Error) throw next;
     return next;
   });
+  let readCount = 0;
   const read = vi.spyOn(transport, 'fetchJsonWithShieldCookieRetry').mockImplementation(
     async <T>(target: string, options?: unknown) => ({
-      data: await request(target, options) as T, cookieHeader: '',
+      data: await request(target, options) as T, cookieHeader: `fixture=${++readCount}`,
     }),
   );
   const submit = vi.fn((target: string, options: unknown) => request(target, options));
@@ -99,6 +100,35 @@ describe('AnyRouter personal tokens', () => {
     });
     expect(await adapter.checkin(url, token, 7)).toMatchObject({ success: true, reward: '0' });
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries read cookies into a single claim and starts the next check-in clean', async () => {
+    const status = { success: true, data: { enabled: true, stats: { checked_in_today: false } } };
+    const { adapter, request, submit } = fixture(profile, status, { success: true }, profile, status, { success: true });
+    await adapter.checkin(url, token, 7);
+    await adapter.checkin(url, token, 7);
+    const auth = { Authorization: 'Bearer ' + token };
+    expect(request).toHaveBeenNthCalledWith(2, url + '/api/user/checkin',
+      expect.objectContaining({ headers: { ...auth, Cookie: 'fixture=1' } }));
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenNthCalledWith(1, url + '/api/user/checkin',
+      expect.objectContaining({ method: 'POST', headers: { ...auth, Cookie: 'fixture=2' } }));
+    expect(request).toHaveBeenNthCalledWith(4, url + '/api/user/self',
+      expect.objectContaining({ headers: auth }));
+  });
+
+  it('normalizes concurrent claims and manual checks without exposing upstream text', async () => {
+    for (const [input, message, success] of [
+      ['今天已经签到过啦', '今日已签到', true],
+      ['Turnstile token 为空', '需要 Turnstile 验证', false],
+      ['checkin endpoint not found', 'Check-in is not supported', false],
+    ] as const) {
+      const { adapter, submit } = fixture(profile, {
+        success: true, data: { enabled: true, stats: { checked_in_today: false } },
+      }, { success: false, message: input + ' private diagnostic' });
+      expect(await adapter.checkin(url, token, 7)).toMatchObject({ success, message });
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('claims once and requires upstream confirmation', async () => {
