@@ -1,15 +1,29 @@
-import { describe, expect, it, vi } from 'vitest';
-import { AnyRouterAdapter, isAnyRouterPersonalToken } from './anyrouter.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as transport from './newApiShield.js';
+import { isTokenExpiredError } from '../alertRules.js';
+import { AnyRouterAdapter, isAnyRouterPanelCredential, isAnyRouterPersonalToken } from './anyrouter.js';
 
 const url = 'https://anyrouter.top';
 const token = 'nap_' + 'fixture';
 const profile = { success: true, data: { id: 7, username: 'fixture', quota: 500_000 } };
 
+afterEach(() => { vi.restoreAllMocks(); });
+
 function fixture(...responses: unknown[]) {
   const adapter = new AnyRouterAdapter();
-  const request = vi.fn(async () => responses.shift());
-  Object.defineProperty(adapter, 'fetchJson', { value: request });
-  return { adapter, request };
+  const request = vi.fn(async (_url: string, _options: unknown) => {
+    const next = responses.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  });
+  const read = vi.spyOn(transport, 'fetchJsonWithShieldCookieRetry').mockImplementation(
+    async <T>(target: string, options?: unknown) => ({
+      data: await request(target, options) as T, cookieHeader: '',
+    }),
+  );
+  const submit = vi.fn((target: string, options: unknown) => request(target, options));
+  Object.defineProperty(adapter, 'fetchJson', { value: submit });
+  return { adapter, request, read, submit };
 }
 
 describe('AnyRouter personal tokens', () => {
@@ -31,6 +45,38 @@ describe('AnyRouter personal tokens', () => {
     expect(request).toHaveBeenCalledWith(url + '/api/user/self', expect.objectContaining({
       headers: { Authorization: 'Bearer ' + token }, redirect: 'error',
     }));
+  });
+
+  it('keeps personal credentials out of key management and scopes the site guard', async () => {
+    const { adapter, request } = fixture();
+    expect(isAnyRouterPanelCredential('anyrouter', url, token)).toBe(true);
+    expect(isAnyRouterPanelCredential('new-api', url, token)).toBe(false);
+    expect(isAnyRouterPanelCredential('anyrouter', url, 'model-key')).toBe(false);
+    expect(await adapter.createApiToken(url, token, 7)).toBe(false);
+    expect(await adapter.deleteApiToken(url, token, 'fixture-key', 7)).toBe(false);
+    expect(request).toHaveBeenCalledTimes(0);
+  });
+
+  it('uses strict shared reads and retains only a safe expiry signal', async () => {
+    const { adapter, read } = fixture(new Error('HTTP 401: private diagnostic'),
+      { success: false, message: 'invalid access token: private diagnostic' });
+    const message = await adapter.getBalance(url, token, 7).then(() => '', (error: Error) => error.message);
+    expect(isTokenExpiredError({ message })).toBe(true);
+    expect(message.includes('private diagnostic')).toBe(false);
+    expect(read).toHaveBeenCalledWith(url + '/api/user/self', expect.objectContaining({ method: 'GET' }), { requireOk: true });
+    const result = await adapter.checkin(url, token, 7);
+    expect(result.success).toBe(false);
+    expect(isTokenExpiredError({ message: result.message })).toBe(true);
+    expect(result.message.includes('private diagnostic')).toBe(false);
+  });
+
+  it('does not retry an ambiguous claim through the read transport', async () => {
+    const { adapter, request, submit } = fixture(profile, {
+      success: true, data: { enabled: true, stats: { checked_in_today: false } },
+    }, new Error('connection lost'));
+    expect((await adapter.checkin(url, token, 7)).success).toBe(false);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it('rejects mismatched identities before checking status', async () => {
