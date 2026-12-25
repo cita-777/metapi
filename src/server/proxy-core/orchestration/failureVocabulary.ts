@@ -16,6 +16,8 @@ export const MODEL_UNSUPPORTED_PATTERNS: RegExp[] = [
   /invalid\s+model/i,
   /model[_\s-]?not[_\s-]?found/i,
   /\bmodel\b[^/\n]{0,40}\bnot\s+found/i,
+  // 带斜杠的模型名（如 org/llama-3）必须紧跟在 model 后面；/v1/... 与 v1/... 仍是路径。
+  /\bmodel\s{0,4}[:=]?\s{0,4}\\?["'`]?(?!v\d+[a-z0-9]*\/)[\w.@:+-]{1,100}(?:\/[\w.@:+-]{1,100}){1,5}\\?["'`]?\s+(?:(?:is|was)\s+)?not\s+found/i,
   /\bmodels\/[^\s:]+(?:\s+is)?\s+not\s+found/i,
   /you\s+do\s+not\s+have\s+access\s+to\s+the\s+model/i,
 ];

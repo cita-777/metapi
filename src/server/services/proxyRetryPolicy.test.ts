@@ -75,5 +75,8 @@ describe('proxyRetryPolicy', () => {
     expect(
       shouldRetryProxyRequest(404, '{"error":{"message":"模型不存在"}}'),
     ).toBe(true);
+    expect(
+      shouldRetryProxyRequest(404, '{"error":{"message":"Model `org/llama-3` not found"}}'),
+    ).toBe(true);
   });
 });
