@@ -85,3 +85,32 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
     text.includes('not support checkin')
   );
 }
+
+export function isAlreadyCheckedInMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.trim();
+  if (!text) return false;
+  const normalized = text.toLowerCase();
+  return (
+    normalized.includes('already checked in') ||
+    normalized.includes('already signed') ||
+    normalized.includes('already sign in') ||
+    text.includes('\u4eca\u65e5\u5df2\u7b7e\u5230') ||
+    text.includes('\u4eca\u5929\u5df2\u7b7e\u5230') ||
+    text.includes('\u4eca\u5929\u5df2\u7ecf\u7b7e\u5230') ||
+    text.includes('\u4eca\u65e5\u5df2\u7ecf\u7b7e\u5230') ||
+    text.includes('\u5df2\u7ecf\u7b7e\u5230') ||
+    text.includes('\u5df2\u7b7e\u5230') ||
+    text.includes('\u91cd\u590d\u7b7e\u5230') ||
+    text.includes('\u7b7e\u5230\u8fc7')
+  );
+}
+
+export function isManualVerificationRequiredMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.toLowerCase();
+  return (
+    text.includes('turnstile token \u4e3a\u7a7a') ||
+    (text.includes('turnstile') && (text.includes('token') || text.includes('\u6821\u9a8c') || text.includes('\u9a8c\u8bc1')))
+  );
+}
