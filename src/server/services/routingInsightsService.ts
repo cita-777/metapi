@@ -176,7 +176,9 @@ export async function readRoutingInsightSamples(
       from: coverageFrom,
       to: truncated ? (samples.at(-1)?.createdAt ?? to) : to,
       complete: reason.length === 0,
-      unknownAccessCount: samples.filter((row) => row.accessType === 'unknown').length,
+      // 没有选中通道的失败调用本来就没有渠道，不算缺失。选中过通道的日志都有实际模型，导入备份后丢了账号的旧日志仍要计入。
+      unknownAccessCount: samples.filter((row) => row.accessType === 'unknown'
+        && !(row.status === 'failed' && row.accountId === null && row.modelActual === null)).length,
       missingUsageCount: samples.filter((row) => row.totalTokens === null).length,
       reason,
       rowBudget: INSIGHT_RAW_ROW_BUDGET,

@@ -85,6 +85,7 @@ import {
   recordSurfaceSuccess,
   selectSurfaceChannelForAttempt,
   trySurfaceOauthRefreshRecovery,
+  writeNoChannelProxyLog,
 } from './sharedSurface.js';
 import {
   buildSurfaceProviderHeaders,
@@ -210,6 +211,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
   reply: FastifyReply,
   downstreamPath: '/v1/responses' | '/v1/responses/compact',
 ) {
+    const requestStartedAtMs = Date.now();
     const body = request.body as Record<string, unknown>;
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -305,6 +307,17 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'responses',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          requestStartedAtMs,
+          isStream,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

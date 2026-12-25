@@ -7,11 +7,15 @@ import {
   resolveAttemptBilling,
   resolveSurfaceUsage,
   runProxyBestEffort,
+  writeNoChannelProxyLog,
   writeSurfaceProxyLog,
   ZERO_PROXY_TOKENS,
   type AttemptBillingInput,
+  type NoChannelProxyLog,
   type SurfaceProxyLog,
 } from '../proxyAccounting.js';
+
+export { writeNoChannelProxyLog, type NoChannelProxyLog };
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import type { SiteProxyConfigLike } from '../../services/siteProxy.js';
 import { tokenRouter } from '../../services/tokenRouter.js';

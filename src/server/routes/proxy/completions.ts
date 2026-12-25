@@ -17,7 +17,7 @@ import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { forwardCompletionsStream } from '../../proxy-core/surfaces/completionsStream.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
+import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
@@ -27,6 +27,7 @@ import {
 
 export async function completionsProxyRoute(app: FastifyInstance) {
   app.post('/v1/completions', async (request: FastifyRequest, reply: FastifyReply) => {
+    const requestStartedAtMs = Date.now();
     const body = request.body as any;
     const requestedModel = body?.model;
     if (!requestedModel) {
@@ -62,6 +63,17 @@ export async function completionsProxyRoute(app: FastifyInstance) {
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'completions',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          requestStartedAtMs,
+          isStream,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

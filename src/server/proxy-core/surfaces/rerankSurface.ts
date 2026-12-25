@@ -10,6 +10,7 @@ import {
   getSurfaceRequestFailure,
   recordSurfaceSuccess,
   selectSurfaceChannelForAttempt,
+  writeNoChannelProxyLog,
 } from './sharedSurface.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import {
@@ -34,6 +35,7 @@ export async function handleRerankSurfaceRequest(
   reply: FastifyReply,
   requestedModel: string,
 ) {
+  const requestStartedAtMs = Date.now();
   const body = (request.body || {}) as Record<string, unknown>;
   const downstreamPath = '/v1/rerank';
   const clientContext = detectDownstreamClientContext({
@@ -69,6 +71,17 @@ export async function handleRerankSurfaceRequest(
     });
     if (!selected) {
       const message = buildForcedChannelUnavailableMessage(forcedChannelId);
+      await writeNoChannelProxyLog({
+        warningScope: 'rerank',
+        modelRequested: requestedModel,
+        downstreamPath,
+        errorMessage: message,
+        retryCount,
+        requestStartedAtMs,
+        isStream: false,
+        clientContext,
+        downstreamApiKeyId,
+      });
       await reportProxyAllFailed({ model: requestedModel, reason: message });
       return reply.code(503).send({ error: { message, type: 'server_error' } });
     }
@@ -186,6 +199,17 @@ export async function handleRerankSurfaceRequest(
     }
   }
 
+  await writeNoChannelProxyLog({
+    warningScope: 'rerank',
+    modelRequested: requestedModel,
+    downstreamPath,
+    errorMessage: 'No available channels after retries',
+    retryCount,
+    requestStartedAtMs,
+    isStream: false,
+    clientContext,
+    downstreamApiKeyId,
+  });
   return reply.code(503).send({
     error: { message: 'No available channels after retries', type: 'server_error' },
   });

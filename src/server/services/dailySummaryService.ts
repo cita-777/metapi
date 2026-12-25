@@ -1,4 +1,4 @@
-import { and, eq, gte, lt } from 'drizzle-orm';
+import { and, eq, gte, isNull, lt, or } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { getLocalDayRangeUtc, formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
 import { readCheckinLogReward } from './checkinRewardParser.js';
@@ -124,7 +124,8 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
     .where(and(
       gte(schema.proxyLogs.createdAt, startUtc),
       lt(schema.proxyLogs.createdAt, endUtc),
-      eq(schema.sites.status, 'active'),
+      // 保留无可用通道的失败记录，避免 leftJoin 被站点状态条件退化为 innerJoin。
+      or(isNull(schema.proxyLogs.accountId), eq(schema.sites.status, 'active')),
     ))
     .all();
   const todayProxyLogs = todayProxyRows.map((row) => row.proxy_logs);
