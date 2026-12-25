@@ -152,6 +152,15 @@ describe('概况', () => {
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
 
+  it('有调用但没有费用记录时，趋势不会说成没有调用', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([sample({ estimatedCost: null })]) });
+    renderPage(<DashboardPage />);
+    const trend = await card('24h 趋势');
+    expect(trend.getByText('近 24 小时的调用没有费用记录')).toBeTruthy();
+    fireEvent.click(trend.getByRole('button', { name: '调用' }));
+    expect(trend.queryByText(/^近 24 小时(没有调用|的调用没有费用记录)$/)).toBeNull();
+  });
+
   it('读不到余额时，第一格显示可用的连接', async () => {
     serve({ 'GET /api/accounts': { accounts: [account(), account({ id: 2, status: 'disabled' })] } });
     renderPage(<DashboardPage />);

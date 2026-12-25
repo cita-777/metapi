@@ -484,7 +484,7 @@ function TrendCard({ corbel, scope }: {
       spend: bucket.spend,
       calls: bucket.calls,
     }));
-  // 一次调用都没有时写明原因，不画一排 0。
+  // 有调用的时段都没有数据时写明原因，不画一排 0。
   const data = rows.some((row) => row.calls > 0) ? rows : [];
   const config = useMemo(
     () => buildLiquidChartConfig(palette, [{
@@ -529,7 +529,9 @@ function TrendCard({ corbel, scope }: {
             ? { kind: 'currency', decimals: spendDecimals(rows.map((row) => row.spend)) }
             : { kind: 'number', decimals: 0 }
         }
-        empty="近 24 小时没有调用"
+        empty={corbel.hourlyBuckets.some((bucket) => bucket.calls > 0)
+          ? '近 24 小时的调用没有费用记录'
+          : '近 24 小时没有调用'}
         label={metric === 'spend' ? '近 24 小时每小时消耗' : '近 24 小时每小时调用次数'}
       />
     </ChartCard>

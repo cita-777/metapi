@@ -69,6 +69,7 @@ export const dashboardTranslations: Record<string, string> = {
   '24h 站点可用性': '24h site availability',
   '全部 {0}': 'Show all {0}',
   '近 24 小时没有调用': 'No calls in the last 24 hours',
+  '近 24 小时的调用没有费用记录': 'No cost recorded for calls in the last 24 hours',
   '{0} 次，成功 {1} 次': '{0} {0|call|calls}, {1} succeeded',
   '没有调用': 'No calls',
   '{0} 次调用': '{0} {0|call|calls}',
