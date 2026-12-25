@@ -207,7 +207,7 @@ describe('Responses WebSocket transport', () => {
     [{ type: 'response.completed', response: {} }, 'Translation API returned empty content'],
   ])('rejects terminal event %# without exposing provider messages', async (event, message) => {
     onRequest = socket => socket.send(JSON.stringify(event));
-    await expect(translateText(config, '你好')).rejects.toThrow(new RegExp(`^${message.replace(/[()]/g, '\\$&')}$`));
+    await expect(translateText(config, '你好')).rejects.toHaveProperty('message', message);
   });
   it('fails when the connection closes early, stalls or cannot be opened', async () => {
     onRequest = socket => { socket.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'Partial' })); socket.close(); };
