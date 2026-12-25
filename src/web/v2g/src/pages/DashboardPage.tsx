@@ -197,7 +197,8 @@ function DashboardContent({
               />
             </span>
           )}
-          {called && (hasBothChannels || scope !== 'all') && (
+          {/* 已经选了某个渠道时始终保留，否则没有调用记录后就切不回全部。 */}
+          {(scope !== 'all' || (called && hasBothChannels)) && (
             <div ref={channelTabsRef} className="max-w-full overflow-x-auto">
               <CorbelSegmented
                 tabs

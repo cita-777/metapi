@@ -255,7 +255,7 @@ describe('概况', () => {
     await act(async () => finish());
 
     const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 71_000);
     try {
       await refresh(() => { document.dispatchEvent(new Event('visibilitychange')); });
       expect(await health.findByText('上次的评分，还没有更新')).toBeTruthy();
@@ -267,6 +267,49 @@ describe('概况', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('刷新一直没有结果，超过时限后不再把旧评分当成现在的状态', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve();
+      renderPage(<DashboardPage />);
+      const health = await card('健康评分');
+      server.on({ 'GET /api/stats/dashboard-resources': () => new Promise(() => {}) });
+
+      // 每分钟的刷新刚发出时，数据还不算过期。
+      await act(() => vi.advanceTimersByTimeAsync(62_000));
+      expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2);
+      expect(mood()).toBe('success');
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
+      expect(mood()).toBe('unknown');
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('只看一个渠道时调用记录被清空，仍然可以切回全部', async () => {
+    serve({
+      'GET /api/accounts': { accounts: [account(), account({ id: 2, oauthProvider: 'codex' })] },
+    });
+    renderPage(<DashboardPage />);
+    const tabs = async () => within(await screen.findByRole('tablist', { name: '接入渠道筛选' }));
+    fireEvent.click((await tabs()).getByRole('tab', { name: 'OAuth 接入' }));
+    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2));
+    await card('健康评分');
+
+    serve({
+      'GET /api/stats/routing-insights': () => insights([]),
+      'GET /api/stats/dashboard-resources': summary(false),
+      'GET /api/downstream-keys': { success: true, items: [] },
+    });
+    act(() => invalidateDomains(['usage']));
+    await waitFor(() => expect(screen.queryByRole('region', { name: '健康评分' })).toBeNull());
+    fireEvent.click((await tabs()).getByRole('tab', { name: '全部渠道' }));
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: '接入渠道筛选' })).toBeNull());
   });
 
   it('只读到一部分时段时，趋势不会说成没有调用', async () => {
