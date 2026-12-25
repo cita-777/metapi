@@ -46,8 +46,8 @@ export function ChannelDetails({
       label: '请求',
       value: record && record.success + record.failed > 0 && (
         <>
-          {formatInteger(record.success)} 次成功
-          {record.failed > 0 && <span className="cb-faint">，{formatInteger(record.failed)} 次失败</span>}
+          {`${formatInteger(record.success)} 次成功`}
+          {record.failed > 0 && <span className="cb-faint">{`，${formatInteger(record.failed)} 次失败`}</span>}
         </>
       ),
     },
@@ -96,7 +96,7 @@ export function ChannelDetails({
             size="xs"
             variant="ghost"
             className="-ml-2.5"
-            title={<>在 <span translate="no">{connection.site}</span> 禁用这个模型？</>}
+            title={`在 ${connection.site} 禁用这个模型？`}
             description="这个站点的所有连接都不再提供它，相关通道会立即移除。可以在“按站点禁用模型”里恢复。"
             confirmLabel="禁用模型"
             onConfirm={onExcludeModel}

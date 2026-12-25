@@ -276,7 +276,7 @@ export default function PlaygroundPage() {
                 清空会话
               </Button>
             )}
-            <CorbelSegmented label="测试方式" items={VIEWS} value={view} onChange={setView} />
+            <CorbelSegmented label="测试方式" items={VIEWS.map((item) => ({ ...item, label: t(item.label, 'playground') }))} value={view} onChange={setView} />
           </>
         }
       />

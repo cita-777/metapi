@@ -23,7 +23,7 @@ export function MissingTokens({ items, onClose }: { items: MissingToken[]; onClo
                 </p>
                 <p title={item.models.join('、')} className="cb-faint truncate text-xs leading-relaxed">
                   {item.groups.length > 0 && `缺少分组 ${item.groups.join('、')}，`}
-                  {item.models.length} 个模型：<span translate="no">{item.models.slice(0, 5).join('、')}</span>
+                  {`${item.models.length} 个模型：`}<span translate="no">{item.models.slice(0, 5).join('、')}</span>
                 </p>
               </div>
               <Button asChild size="xs" variant="secondary" className="shrink-0">

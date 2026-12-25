@@ -73,7 +73,7 @@ export function KeyStats({ value, onClose }: { value: ManagementDownstreamKey; o
             note={
               active ? (
                 <LampStatus state={active.state}>
-                  {active.failed > 0 && <span className="mr-3">{active.failed} 次失败</span>}
+                  {active.failed > 0 && <span className="mr-3">{`${active.failed} 次失败`}</span>}
                   {formatUsd(active.cost)}
                 </LampStatus>
               ) : (

@@ -781,7 +781,7 @@ export function ChannelPriorityBoard({
           )}
         >
           <ArrowDownToLine className="size-3.5" />
-          拖到这里，新建 P{activeBucketCount === 1 ? buckets.length - 1 : buckets.length}
+          {`拖到这里，新建 P${activeBucketCount === 1 ? buckets.length - 1 : buckets.length}`}
         </div>
       )}
     </div>

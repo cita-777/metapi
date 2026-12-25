@@ -294,7 +294,7 @@ export async function persistRouteDraft(draft: RouteItem, signal: AbortSignal): 
     return saved.id;
   } catch (error) {
     throw new RouteSaveError(
-      `${saved.id ? `路由 ${saved.id} 已保存部分配置；` : ''}${error instanceof Error ? error.message : '保存失败'}。保留草稿后可重试。`,
+      `${[saved.id && `路由 ${saved.id} 已保存部分配置`, error instanceof Error ? error.message : '保存失败'].filter(Boolean).join('；')}。保留草稿后可重试。`,
       saved.id,
     );
   }

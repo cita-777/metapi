@@ -90,7 +90,7 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
           disabled={action.busy}
           onClick={() => void apply()}
         >
-          让 {pending} 项设置生效
+          {`让 ${pending} 项设置生效`}
         </Button>
       )}
     </section>

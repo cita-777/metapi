@@ -17,7 +17,7 @@ import {
   type LatencyScale,
 } from '@/components/liquid-charts/liquid/charts/signal';
 import type { ChartConfig } from '@/components/liquid-charts/liquid/core';
-import { ChartWordsProvider, type ChartWords } from '@/components/liquid-charts/liquid/core/chart-words';
+import { ChartWordsProvider, ENGLISH_CHART_WORDS, type ChartWords } from '@/components/liquid-charts/liquid/core/chart-words';
 import { usePageTheme } from '@/components/liquid-charts/liquid/core/page-theme';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
 import { useSidebar } from '@/components/ui/sidebar';
@@ -113,11 +113,12 @@ export function DashboardCharts({ projection, scope }: {
   projection: DashboardProjection;
   scope: DashboardChannelScope;
 }) {
+  const { language } = useI18n();
   // 站点可用性、站点趋势和 7 天排行只有全部渠道的统计。
   const all = scope === 'all';
   const history = useDashboardHistory(all);
   return (
-    <ChartWordsProvider value={CHART_WORDS}>
+    <ChartWordsProvider value={language === 'en' ? ENGLISH_CHART_WORDS : CHART_WORDS}>
       <FlowCard flows={projection.liquid.alluvialFlows} scope={scope} />
       <ShareCard corbel={projection.corbel} scope={scope} />
       <TodayModelsCard hierarchy={projection.liquid.dailyModelHierarchy} scope={scope} />
@@ -584,7 +585,7 @@ function LatencyCard({ latency, scope }: { latency: Liquid['latencyAnalytics']; 
             <span className="cb-muted mr-2 flex gap-2.5 text-xs tabular-nums">
               <span>P50 {formatDurationMs(latency.p50Ms)}</span>
               <span>P95 {formatDurationMs(latency.p95Ms)}</span>
-              {latency.timeoutCount > 0 && <span>超时 {latency.timeoutCount}</span>}
+              {latency.timeoutCount > 0 && <span>{`超时 ${latency.timeoutCount}`}</span>}
             </span>
           )}
           <CorbelSegmented small label="响应耗时图表" items={LATENCY_MODES} value={mode} onChange={setMode} />

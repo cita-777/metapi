@@ -38,7 +38,7 @@ it('reuses the parent catalog during initial loading, resolution and invalidatio
   let resolve!: (value: ModelsMarketplaceResponse) => void;
   const load = vi.spyOn(api, 'getModelsMarketplace').mockImplementation(() => new Promise((accept) => { resolve = accept; }));
   render(<StrictMode><I18nProvider><ParentCatalog /></I18nProvider></StrictMode>);
-  expect(screen.getByRole('combobox', { name: 'Select Model' })).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Select target model' })).toBeTruthy();
   await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
   await act(async () => resolve(catalog));
   expect(load).toHaveBeenCalledTimes(1);

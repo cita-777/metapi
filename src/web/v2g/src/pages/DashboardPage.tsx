@@ -256,7 +256,7 @@ function DashboardContent({
                     <ChevronDown className={cn('transition-transform', chartsOpen && 'rotate-180')} aria-hidden="true" />
                   </Button>
                   <span title={formatDateTimeLocal(insights.generatedAt)} className="cb-faint mr-auto text-xs">
-                    {formatRelativeTime(insights.generatedAt, language)}更新
+                    {`${formatRelativeTime(insights.generatedAt, language)}更新`}
                   </span>
                   {chartsOpen && (
                     <Button variant="ghost" size="sm" onClick={exportCsv}>

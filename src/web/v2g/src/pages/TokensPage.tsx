@@ -384,7 +384,7 @@ export default function TokensPage() {
                 size="xs"
                 variant="ghost"
                 disabled={action.busy}
-                title={<>删除所选的 {ids.length} 个令牌？</>}
+                title={`删除所选的 ${ids.length} 个令牌？`}
                 description="站点上的令牌也会一起删除，使用它们的其他程序会无法调用。删除后不能恢复。"
                 confirmLabel="删除令牌"
                 onConfirm={() => update("delete", "令牌已删除")}
@@ -418,7 +418,7 @@ export default function TokensPage() {
                 <span className="ml-2">
                   {token.account.username || `${t("连接")} #${token.accountId}`}
                 </span>
-                {group && <span title={`分组 ${group}`} className="ml-2">{group}</span>}
+                {group && <span title={t(`分组 ${group}`)} className="ml-2">{group}</span>}
               </span>
             ),
             cells: [

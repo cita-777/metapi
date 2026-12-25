@@ -325,7 +325,7 @@ export default function SitesPage() {
           size="xs"
           variant="ghost"
           disabled={action.busy}
-          title={<>删除所选的 {ids.length} 项？</>}
+          title={`删除所选的 ${ids.length} 项？`}
           description="站点会连同它的连接和路由通道一起删除，历史日志保留。删除后不能恢复。"
           confirmLabel="删除"
           onConfirm={() => {
@@ -441,7 +441,7 @@ export default function SitesPage() {
                   label: '平台',
                   value: platform,
                   onChange: setPlatform,
-                  items: facetsOf(sites.map((site) => site.platform), platformLabel, false),
+                  items: facetsOf(sites.map((site) => site.platform), platformLabel),
                 },
                 // 从别的页面带着站点过来时才有，平时直接搜索站点名称。
                 {

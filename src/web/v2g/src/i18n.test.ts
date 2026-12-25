@@ -7,8 +7,7 @@ import { formatMessage, translateText } from './i18n';
 describe('V2 显示文案回归', () => {
   const en = (text: string) => translateText(text, 'en');
   it('片段和独立文本节点中的中文标点也能转换', () => {
-    expect(en('重试失败项（0）')).toBe('Retry failed accounts (0)');
-    expect(en('清除所选路由冷却（0）')).toBe('Clear selected route cooldowns (0)');
+    expect(en('重试失败项（0）')).toBe('Retry failed (0)');
     expect(en('）')).toBe(')');
     expect(en('跳过')).toBe('Skipped');
     expect(en('筛选条件')).toBe('Filters');

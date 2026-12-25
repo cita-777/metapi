@@ -502,7 +502,7 @@ export function RouteInspector({
           ) : (
             matched && (
               <p className="cb-faint text-xs leading-relaxed">
-                匹配到 {matched.matches.length.toLocaleString()} 个模型
+                {`匹配到 ${matched.matches.length.toLocaleString()} 个模型`}
                 {matched.matches.length > 0 && (
                   <span translate="no">
                     ：{matched.matches.slice(0, 6).join('、')}
@@ -594,7 +594,7 @@ export function RouteInspector({
             <span className="flex items-center gap-1">
               {disabledConnIds.length > 1 && (
                 <Button size="xs" variant="ghost" onClick={() => enableConnections(disabledConnIds)}>
-                  启用 {disabledConnIds.length} 个已停用的连接
+                  {`启用 ${disabledConnIds.length} 个已停用的连接`}
                 </Button>
               )}
               {canSimulate && (
@@ -711,7 +711,7 @@ export function RouteInspector({
               className="justify-self-start"
               onClick={() => addConnections(addable)}
             >
-              添加全部 {addable.length} 个可用的连接
+              {`添加全部 ${addable.length} 个可用的连接`}
             </Button>
           )}
           {draft.channels.length === 0 && (

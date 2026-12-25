@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n';
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarClock } from 'lucide-react';
@@ -48,6 +49,7 @@ async function readToday(options: ApiRequestOptions): Promise<CheckinItem[]> {
 
 /** 什么时候自动签到，同时是修改时间的入口。 */
 function Schedule({ settings }: { settings: RuntimeSettingsView }) {
+  const { language } = useI18n();
   if (!settings.checkinEnabled) return '自动签到已关闭';
   const when =
     settings.checkinScheduleMode === 'interval'
@@ -57,7 +59,7 @@ function Schedule({ settings }: { settings: RuntimeSettingsView }) {
         : cronLabel(settings.checkinCron);
   return (
     <span>
-      <span className="max-sm:hidden">{when}</span>自动签到
+      <span className="max-sm:hidden">{when}{language === 'en' && ' '}</span>自动签到
     </span>
   );
 }
@@ -178,7 +180,7 @@ export default function CheckinPage() {
                 disabled={action.busy}
                 onClick={() => run((options) => api.triggerCheckinBatch(retryIds, options))}
               >
-                重试失败项（{retryIds.length}）
+                {`重试失败项（${retryIds.length}）`}
               </Button>
             )}
             {participants.length > 0 && (

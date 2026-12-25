@@ -1,3 +1,4 @@
+import { useI18n } from '@/i18n';
 import type { ReactNode } from 'react';
 import { Route } from 'lucide-react';
 import { ProviderLabel } from '@/components/shared/EnumLabel';
@@ -25,7 +26,7 @@ function QuotaRing({ label, window }: { label: string; window: QuotaWindow }) {
       <div className="min-w-0 text-xs leading-relaxed">
         <p className="font-semibold">{label}</p>
         {window.resetAt && (
-          <p className="cb-faint">{formatDateTimeMinuteLocal(window.resetAt).slice(5)} 重置</p>
+          <p className="cb-faint">{`${formatDateTimeMinuteLocal(window.resetAt).slice(5)} 重置`}</p>
         )}
       </div>
     </div>
@@ -57,6 +58,7 @@ export function OAuthCard({
   onOpenUnit: () => void;
 }) {
   const problem = connectionProblem(account) || (account.status === 'active' && connection?.lastModelSyncError) || '';
+  const { t } = useI18n();
   const quota = connection?.quota;
   const plan = quota?.subscription?.planType ?? connection?.planType;
   const dim = account.status === 'disabled' || undefined;
@@ -87,7 +89,7 @@ export function OAuthCard({
           onClick={onOpen}
           className="min-w-0 flex-1"
         >
-          <span data-dim={dim} translate="no" title={details} className="block truncate text-[0.9375rem] leading-snug font-semibold">
+          <span data-dim={dim} translate="no" title={t(details)} className="block truncate text-[0.9375rem] leading-snug font-semibold">
             {account.displayName}
           </span>
           <span data-dim={dim} className="cb-faint mt-0.5 block truncate text-xs">

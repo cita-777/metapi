@@ -427,7 +427,7 @@ function RoutesContent() {
           size="xs"
           variant="ghost"
           disabled={busy}
-          title={<>删除所选的 {ids.length} 条路由？</>}
+          title={`删除所选的 ${ids.length} 条路由？`}
           description="应用不能再通过它们调用对应的模型。连接和模型不受影响。"
           confirmLabel="删除路由"
           onConfirm={() => {

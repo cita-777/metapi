@@ -3,10 +3,10 @@ import { formatDateTimeLocal, formatRelativeTime } from '../../../../domain/disp
 
 /** 相对时间，完整时间放在 title。 */
 export function TimeAgo({ value, label, className }: { value: string; label?: string; className?: string }) {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const full = formatDateTimeLocal(value);
   return (
-    <time title={label ? `${label} ${full}` : full} translate="no" className={className}>
+    <time title={label ? `${t(label)} ${full}` : full} translate="no" className={className}>
       {formatRelativeTime(value, language)}
     </time>
   );

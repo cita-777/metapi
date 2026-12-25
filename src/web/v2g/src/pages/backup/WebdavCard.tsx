@@ -99,7 +99,7 @@ export function WebdavCard({
           </span>
           {/* 出错时更要知道网盘里那一份是什么时候的。 */}
           {(action.error || state.lastError) && state.lastSyncAt && <span>{synced}</span>}
-          {config.autoSyncEnabled && <span>自动上传：{cronLabel(config.autoSyncCron)}</span>}
+          {config.autoSyncEnabled && <span>{`自动上传：${cronLabel(config.autoSyncCron)}`}</span>}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

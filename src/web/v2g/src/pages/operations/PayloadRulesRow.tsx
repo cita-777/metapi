@@ -83,7 +83,7 @@ export function PayloadRulesRow({ field, form }: { field: SettingsField; form: S
   return (
     <SettingRow label={field.label} hint={field.hint}>
       <div className="flex shrink-0 items-center gap-3">
-        {count > 0 && <span className="cb-muted text-control tabular-nums">{count} 条</span>}
+        {count > 0 && <span className="cb-muted text-control tabular-nums">{`${count} 条`}</span>}
         <Button
           variant="secondary"
           size="sm"
