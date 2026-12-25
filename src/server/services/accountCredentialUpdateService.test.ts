@@ -2,8 +2,8 @@ import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ verify: vi.fn(), models: vi.fn(), balance: vi.fn(), rebuild: vi.fn() }));
-vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ verifyToken: mocks.verify }) }));
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), listed: vi.fn(), models: vi.fn(), balance: vi.fn(), rebuild: vi.fn() }));
+vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ verifyToken: mocks.verify, getApiTokens: mocks.listed }) }));
 vi.mock('./modelService.js', () => ({ refreshModelsForAccount: mocks.models }));
 vi.mock('./balanceService.js', () => ({ refreshBalance: mocks.balance }));
 vi.mock('./routeRefreshWorkflow.js', () => ({ rebuildRoutesOnly: mocks.rebuild, rebuildRoutesBestEffort: mocks.rebuild }));
@@ -23,6 +23,7 @@ beforeEach(async () => {
   const { db, schema } = database;
   await db.delete(schema.resourceIdentityOperations).run(); await db.delete(schema.accounts).run(); await db.delete(schema.sites).run(); await db.delete(schema.tokenRoutes).run();
   mocks.verify.mockReset().mockResolvedValue({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' } });
+  mocks.listed.mockReset().mockResolvedValue([]);
   mocks.models.mockReset().mockResolvedValue({ status: 'success', refreshed: true });
   mocks.balance.mockReset().mockResolvedValue(null); mocks.rebuild.mockReset().mockResolvedValue(true);
 });
@@ -55,6 +56,22 @@ describe('manual credential generation and ownership', () => {
     const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session' });
     expect(result.account).toMatchObject({ accessToken: 'new-session', apiToken: 'sk-old' });
     expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ id: token.id, token: 'sk-old', isDefault: true });
+  });
+
+  it.each([
+    ['当前 Key 还在站点上', ['sk-other', 'old'], false],
+    ['列表里有打码的 Key', ['sk-other', 'sk-new***tail'], false],
+    ['可能还有下一页', Array.from({ length: 10 }, (_, index) => `sk-${index}`), false],
+    ['没读到列表', [], false],
+    ['完整列表里已经没有当前 Key', ['sk-other'], true],
+  ])('更换凭据时%s', async (_name, keys, replaced) => {
+    const { account, site } = await fixture();
+    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' }, apiToken: 'sk-other' });
+    mocks.listed.mockResolvedValueOnce(keys.map((key) => ({ name: 'key', key })));
+    const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session' });
+    const expected = replaced ? 'sk-other' : 'sk-old';
+    expect(result.account.apiToken).toBe(expected);
+    expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ token: expected });
   });
 
   it('原来没有 Key 时，用站点返回的补上', async () => {

@@ -767,6 +767,40 @@ describe('account tokens sync routes with site status', () => {
       .toMatchObject({ token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: expected, source: 'sync' });
   });
 
+  it('创建停用的令牌时，同步写入那一刻就记下停用；同时发现的其他令牌不受影响', async () => {
+    const { account } = await seedAccount({});
+    const { syncTokensFromUpstream, ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
+    await syncTokensFromUpstream(account.id, [
+      { name: 'Later', key: 'sk-mask***tail', enabled: true },
+      { name: 'Other', key: 'sk-othe***rest', enabled: true },
+    ], undefined, { modelAllowlist: '["chosen"]', enabled: false, createdDisabled: { name: 'Later' } });
+    const read = () => db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    expect(await read()).toMatchObject([
+      { name: 'Later', source: 'created_disabled', enabled: false },
+      { name: 'Other', source: 'sync', enabled: false },
+    ]);
+
+    // 模型发现直接拿到完整 Key 时，沿用原来那一行和它的停用选择。
+    expect(await ensureDefaultTokenForAccount(account.id, 'sk-mask-full-tail', { name: 'default', source: 'sync' })).toBeNull();
+    expect(await ensureDefaultTokenForAccount(account.id, 'sk-othe-full-rest', { name: 'default', source: 'sync' })).toBeGreaterThan(0);
+    expect(await read()).toMatchObject([
+      { name: 'Later', token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: false, isDefault: false, modelAllowlist: '["chosen"]' },
+      { name: 'Other', token: 'sk-othe-full-rest', valueStatus: 'ready', enabled: true, isDefault: true, modelAllowlist: '["chosen"]' },
+    ]);
+  });
+
+  it('完整 Key 对得上多个打码令牌、其中有创建时停用的，就不启用', async () => {
+    const { account } = await seedAccount({});
+    await db.insert(schema.accountTokens).values(['created_disabled', 'sync'].map((source, index) => ({
+      accountId: account.id, name: `masked-${index}`, token: 'sk-same***tail', valueStatus: 'masked_pending' as const, source, enabled: false,
+    }))).run();
+    const { ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
+    expect(await ensureDefaultTokenForAccount(account.id, 'sk-same-full-tail', { source: 'sync' })).toBeNull();
+    const rows = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    expect(rows).toMatchObject([{ enabled: false }, { enabled: false }]);
+    expect(rows).toHaveLength(2);
+  });
+
   it('creates token via upstream api and syncs into local store when manual token is omitted', async () => {
     const { account, site } = await seedAccount({ siteStatus: 'active' });
     createApiTokenMock.mockResolvedValue(true);

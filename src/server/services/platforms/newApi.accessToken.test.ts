@@ -16,6 +16,7 @@ afterEach(async () => {
 
 /** 按新版 New API 的契约应答，没有列出的接口返回 404。 */
 async function site(replies: Record<string, Handler>) {
+  const handlers = new Map(Object.entries(replies));
   const calls: { route: string; authorization?: string; cookie?: string; contentType?: string; body: string }[] = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -24,7 +25,7 @@ async function site(replies: Record<string, Handler>) {
       const route = `${req.method} ${req.url?.split('?')[0]}`;
       const { authorization, cookie, 'content-type': contentType } = req.headers;
       calls.push({ route, authorization, cookie, contentType, body });
-      const reply = replies[route] ?? [404, { success: false, message: 'not found' }];
+      const reply = handlers.get(route) ?? [404, { success: false, message: 'not found' }];
       const [status, payload] = typeof reply === 'function' ? reply({ cookie }) : reply;
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
     });

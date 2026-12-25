@@ -3,6 +3,7 @@ import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
   syncTokensFromUpstream,
+  type NewAccountTokenOptions,
 } from './accountTokenService.js';
 import {
   refreshModelsForAccount,
@@ -28,7 +29,7 @@ export async function rebuildRoutesBestEffort(): Promise<boolean> {
 export async function convergeAccountMutation(input: {
   accountId: number;
   expectedIdentityRevision?: number;
-  newTokenOptions?: { modelAllowlist: string | null; enabled: boolean };
+  newTokenOptions?: NewAccountTokenOptions;
   preferredApiToken?: string | null;
   defaultTokenSource?: string;
   ensurePreferredTokenBeforeSync?: boolean;

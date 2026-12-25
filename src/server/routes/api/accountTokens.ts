@@ -11,7 +11,6 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
-  ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isMaskedPendingAccountToken,
@@ -21,6 +20,7 @@ import {
   listTokensWithRelations,
   normalizeTokenForDisplay,
   maskToken,
+  type NewAccountTokenOptions,
   repairDefaultToken,
   resolveAccountTokenValueStatus,
   setDefaultToken,
@@ -176,7 +176,7 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
+async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
   const accountId = row.accounts.id;
   const base = {
     accountId,
@@ -620,6 +620,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const syncResult = await executeAccountTokenSync(row, needsReceipt ? {
       modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
       enabled: false,
+      createdDisabled: body.enabled === false ? { name: asNonEmptyString(body.name), group: asNonEmptyString(body.group) } : undefined,
     } : undefined);
     await appendTokenSyncEvent(syncResult);
 
@@ -661,8 +662,6 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         } finally {
           invalidateTokenRouterCache();
         }
-      } else if (body.enabled === false && isMaskedPendingAccountToken(createdToken)) {
-        await db.update(schema.accountTokens).set({ source: ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED }).where(tokenVersionWhere(createdToken)).run();
       }
     }
     const coverageRefresh = await refreshCoverageForAccounts([account.id]);

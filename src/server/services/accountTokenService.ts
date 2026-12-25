@@ -13,6 +13,13 @@ type UpstreamApiToken = {
   tokenGroup?: string | null;
 };
 
+/** 新建令牌时对本次插入的行生效。`createdDisabled` 指出用户创建时选择停用的令牌，读到完整 Key 后也不启用。 */
+export type NewAccountTokenOptions = {
+  modelAllowlist: string | null;
+  enabled: boolean;
+  createdDisabled?: { name?: string; group?: string };
+};
+
 type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
 
 export { isMaskedTokenValue };
@@ -180,8 +187,18 @@ async function ensureDefaultTokenForAccountInTransaction(
     .where(eq(schema.accountTokens.accountId, accountId))
     .all();
 
-  const currentTokens = tokens.filter((token) => isAccountTokenCurrentIdentity(token, owner));
+  const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
+  let nextEnabled = options?.enabled ?? target?.enabled ?? true;
+  if (!target) {
+    // 之前只读到打码值的同一个 Key 要沿用原来那一行，保留它的停用选择、名称和模型范围。
+    const placeholders = currentTokens.filter((token) => isMaskedPendingAccountToken(token)
+      && matchesMaskedTokenValue(normalizedToken, token.token));
+    const createdDisabled = placeholders.some((token) => token.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED);
+    if (createdDisabled) nextEnabled = false;
+    if (placeholders.length === 1) target = placeholders[0];
+    else if (createdDisabled) return (await repairDefaultTokenForDatabase(accountId, database))?.id ?? null;
+  }
   if (!target) {
     const inserted = await database.insert(schema.accountTokens)
       .values({
@@ -192,7 +209,7 @@ async function ensureDefaultTokenForAccountInTransaction(
         tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: options?.source || 'manual',
-        enabled: options?.enabled ?? true,
+        enabled: nextEnabled,
         isDefault: true,
         createdAt: now,
         updatedAt: now,
@@ -206,11 +223,12 @@ async function ensureDefaultTokenForAccountInTransaction(
   } else {
     await database.update(schema.accountTokens)
       .set({
+        token: normalizedToken,
         // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
         tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: options?.source || target.source || 'manual',
-        enabled: options?.enabled ?? target.enabled,
+        enabled: nextEnabled,
         isDefault: true,
         updatedAt: now,
       })
@@ -218,7 +236,7 @@ async function ensureDefaultTokenForAccountInTransaction(
       .run();
   }
 
-  if (!(options?.enabled ?? target.enabled)) {
+  if (!nextEnabled) {
     const preferred = await repairDefaultTokenForDatabase(accountId, database);
     return preferred?.id ?? null;
   }
@@ -278,7 +296,7 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
-async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }) {
+async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
   const now = new Date().toISOString();
   const existing = await database.select()
     .from(schema.accountTokens)
@@ -425,6 +443,9 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
       continue;
     }
 
+    const requested = newTokenOptions?.createdDisabled;
+    const createdDisabled = requested && nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
+      && (!requested.name || requested.name === tokenName) && (!requested.group || requested.group === tokenGroup);
     const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
@@ -433,7 +454,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
         token: tokenValue,
         tokenGroup,
         valueStatus: nextValueStatus,
-        source: 'sync',
+        source: createdDisabled ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : 'sync',
         ...(newTokenOptions ? { modelAllowlist: newTokenOptions.modelAllowlist } : {}),
         enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY ? (newTokenOptions?.enabled ?? enabled) : false,
         isDefault: false,
@@ -512,6 +533,6 @@ export function repairDefaultToken(accountId: number) {
   return withTokenOwnerTransaction(accountId, undefined, (database) => repairDefaultTokenForDatabase(accountId, database));
 }
 
-export function syncTokensFromUpstream(accountId: number, upstreamTokens: UpstreamApiToken[], expectedIdentityRevision?: number, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }) {
+export function syncTokensFromUpstream(accountId: number, upstreamTokens: UpstreamApiToken[], expectedIdentityRevision?: number, newTokenOptions?: NewAccountTokenOptions) {
   return withTokenOwnerTransaction(accountId, expectedIdentityRevision, (database, owner) => syncTokensFromUpstreamInTransaction(accountId, upstreamTokens, database, owner, newTokenOptions));
 }
