@@ -9,10 +9,12 @@
 | 位置 | 名称 | 内容 |
 | --- | --- | --- |
 | Secrets → New repository secret | `DOCS_TRANSLATION_API_KEY` | 翻译服务的 API Key |
-| Variables → New repository variable | `DOCS_TRANSLATION_BASE_URL` | OpenAI 兼容接口地址，包含 `/v1`，例如 `https://api.example.com/v1` |
+| Secrets → New repository secret | `DOCS_TRANSLATION_BASE_URL` | 接口地址，包含 `/v1`，例如 `https://api.example.com/v1` |
 | Variables → New repository variable | `DOCS_TRANSLATION_MODEL` | 服务支持的模型名称 |
 
-Key 只通过运行时环境传入 API 请求，不写入代码、翻译结果、PR 或日志。地址和模型使用仓库变量，便于单独调整。未配置完整时，工作流明确跳过翻译并在运行摘要中说明缺少配置。
+接口需要支持 OpenAI Responses 的 WebSocket 连接。脚本用 `DOCS_TRANSLATION_BASE_URL` 加 `/responses` 建立连接，每个分段使用一个新连接，120 秒没有完成即失败。请求带有 `originator: metapi_docs_translator` 和 `User-Agent: metapi-docs-translator/1.0`，网关限制客户端时可按这组标识放行。
+
+Key 和地址只通过运行时环境传入 API 请求，不写入代码、翻译结果、PR 或日志；仓库变量会显示在公开的 Actions 日志里，所以地址也使用 Secret。模型使用仓库变量，便于单独调整。未配置完整时，工作流明确跳过翻译并在运行摘要中说明缺少配置。
 
 ## 触发翻译
 
@@ -22,7 +24,7 @@ Key 只通过运行时环境传入 API 请求，不写入代码、翻译结果�
 
 在仓库 Actions 设置中允许创建 PR。译文通过校验和构建后由工作流提交 PR，维护者审阅后合并。
 
-`all` 会重新检查全部源文档，但仍保护手工修改的译文。文档按段落分批翻译，最多同时请求两个分段；代码块、行内代码（包括中文示例）、HTML 块和 frontmatter 使用占位标记保留原文，失败的分段最多重试一次。同段中的行内代码与链接可按英文语序换序，内容与数量必须一致。标题、列表步骤、段落与表格结构必须保持，新增 HTML 属性或提示块标题中的 HTML 会被拒绝；可翻译正文不能遗留中文；受保护的代码、HTML 块和 frontmatter 保留原文，可能包含中文。模型返回截断、不完整或改变这些内容时，脚本失败，工作流不会发布生成 PR。
+`all` 会重新检查全部源文档，但仍保护手工修改的译文。文档按段落分批翻译，最多同时请求两个分段；代码块、行内代码（包括中文示例）、HTML 块和 frontmatter 使用占位标记保留原文，失败的分段最多重试一次。原文引号里的界面名称会附上英文界面的现有词条，译文据此使用一致的按钮名。同段中的行内代码与链接可按英文语序换序，内容与数量必须一致。标题、列表步骤、段落与表格结构必须保持，新增 HTML 属性或提示块标题中的 HTML 会被拒绝；可翻译正文不能遗留中文；受保护的代码、HTML 块和 frontmatter 保留原文，可能包含中文。模型返回截断、不完整或改变这些内容时，脚本失败，工作流不会发布生成 PR。
 
 每次运行都会把已经通过校验的译文和哈希清单保存为 `docs-translations-<运行编号>` artifact，保留 7 天。即使后续文档翻译失败，也可以从 Actions 运行页下载此前完成的译文，恢复后继续运行增量翻译；artifact 不包含 API 配置或密钥。
 

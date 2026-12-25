@@ -53,14 +53,14 @@ jobs:
         id: config
         env:
           API_KEY: ${{ secrets.DOCS_TRANSLATION_API_KEY }}
-          BASE_URL: ${{ vars.DOCS_TRANSLATION_BASE_URL }}
+          BASE_URL: ${{ secrets.DOCS_TRANSLATION_BASE_URL }}
           MODEL: ${{ vars.DOCS_TRANSLATION_MODEL }}
         run: |
           if [ -n "$API_KEY" ] && [ -n "$BASE_URL" ] && [ -n "$MODEL" ]; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
           else
             echo 'ready=false' >> "$GITHUB_OUTPUT"
-            echo 'Translation skipped: configure DOCS_TRANSLATION_API_KEY (secret), DOCS_TRANSLATION_BASE_URL and DOCS_TRANSLATION_MODEL (variables).' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Translation skipped: configure DOCS_TRANSLATION_API_KEY and DOCS_TRANSLATION_BASE_URL (secrets), and DOCS_TRANSLATION_MODEL (variable).' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Checkout
@@ -89,7 +89,7 @@ jobs:
         if: steps.config.outputs.ready == 'true'
         env:
           DOCS_TRANSLATION_API_KEY: ${{ secrets.DOCS_TRANSLATION_API_KEY }}
-          DOCS_TRANSLATION_BASE_URL: ${{ vars.DOCS_TRANSLATION_BASE_URL }}
+          DOCS_TRANSLATION_BASE_URL: ${{ secrets.DOCS_TRANSLATION_BASE_URL }}
           DOCS_TRANSLATION_MODEL: ${{ vars.DOCS_TRANSLATION_MODEL }}
           TRANSLATION_MODE: ${{ inputs.mode || 'changed' }}
           PROBE_ONLY: ${{ inputs.probe_only || false }}
