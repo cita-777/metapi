@@ -113,6 +113,7 @@ describe('DoneHubAdapter', () => {
       {
         sourceKey: `notice:${createHash('sha1').update('Scheduled maintenance tonight').digest('hex')}`,
         title: '站点公告',
+        titleGenerated: true,
         content: 'Scheduled maintenance tonight',
         level: 'info',
         sourceUrl: '/api/notice',

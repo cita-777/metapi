@@ -172,12 +172,12 @@ describe('siteAnnouncementService', () => {
     await db.insert(schema.sites).values({ name: 'Sub Site', url: 'https://sub.example.com', platform: 'sub2api', status: 'active', apiKey: 'key' }).run();
     getAdapterMock.mockReturnValue({
       getSiteAnnouncements: vi.fn(async () => [
-        { sourceKey: 'announcement:11', title: '公告 11', content: 'Maintenance', level: 'info' },
-        { sourceKey: 'announcement:12', title: '公告 11', content: 'Upgrade', level: 'info' },
+        { sourceKey: 'announcement:11', title: '公告 11', titleGenerated: true, content: 'Maintenance', level: 'info' },
+        { sourceKey: 'announcement:12', title: 'Announcement 12', content: 'Upgrade', level: 'info' },
       ]),
     });
     await syncSiteAnnouncements();
     const messages = (await db.select().from(schema.events).all()).map((row) => row.message);
-    expect(messages).toEqual(['Maintenance', '公告 11\nUpgrade']);
+    expect(messages).toEqual(['Maintenance', 'Announcement 12\nUpgrade']);
   });
 });

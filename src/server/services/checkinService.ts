@@ -102,8 +102,8 @@ function classifyLegacyCheckin(
   const cloudflare = isCloudflareChallenge(message);
   const alreadyClaimed = isAlreadyCheckedInMessage(message);
   const tokenExpired = !result.success && isTokenExpiredError({ message });
-  // 凭据失效时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
-  const unsupported = !result.success && !tokenExpired && isUnsupportedCheckinMessage(message);
+  // 凭据失效或被 Cloudflare 拦下时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
+  const unsupported = !result.success && !tokenExpired && !cloudflare && isUnsupportedCheckinMessage(message);
   const manual = isManualVerificationRequiredMessage(message);
   if (!result.success && !alreadyClaimed && !unsupported && !manual) {
     return {

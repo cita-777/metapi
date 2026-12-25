@@ -28,6 +28,8 @@ export function ErrorDetail({ detail, onExpand }: { detail: string; onExpand?: (
       {open && (
         <span
           translate="no"
+          // 放在浮动提示里时，拖动选中文字不能当成滑动关闭。
+          data-base-ui-swipe-ignore=""
           className="mt-1.5 block max-h-48 overflow-y-auto rounded-lg bg-black/5 px-2.5 py-2 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap select-text dark:bg-white/5"
         >
           {detail}

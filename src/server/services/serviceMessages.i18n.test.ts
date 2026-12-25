@@ -44,6 +44,8 @@ const ALLOWED_UNTRANSLATED_MESSAGES: Readonly<Record<string, string>> = {
     '默认初始化写入数据库的站点专有名称，界面按用户站点名原样展示',
 
   // 匹配上游返回内容或内部原因文本的关键词（不展示给用户）
+  "src/server/services/operationsRecordService.ts::replace({0}, 'announcement:', '公告 ')":
+    '搜索公告时用的 SQL 表达式，不展示给用户',
   'src/server/services/alertRules.ts::无权进行此操作，access token 无效':
     '用于匹配上游返回的中文令牌失效文案，不作为独立提示返回',
   'src/server/services/alertRules.ts::签到端点不存在':

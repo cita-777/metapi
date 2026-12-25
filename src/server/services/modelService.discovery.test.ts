@@ -558,6 +558,8 @@ describe('refreshModelsForAccount credential discovery', () => {
   it.each([
     ['HTTP 403: 登录超时，请重新登录', 'unauthorized'],
     ['模型发现超时（12s）', 'timeout'],
+    ['HTTP 504: request timed out; previous attempt returned HTTP 403', 'timeout'],
+    ['gemini-3 validation failed: HTTP 403: request timeout', 'unauthorized'],
     ['请求超时', 'timeout'],
   ])('模型读取失败“%s”归类为 %s', async (message, errorCode) => {
     getApiTokenMock.mockResolvedValue(null);

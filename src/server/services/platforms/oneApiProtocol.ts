@@ -1,3 +1,4 @@
+import { NOTICE_TITLE } from '../../../shared/generatedAnnouncementTitle.js';
 import { createHash } from 'node:crypto';
 import type { RequestInit } from 'undici';
 import { requireBalanceNumber } from './base.js';
@@ -67,7 +68,8 @@ export async function fetchOneApiNotice(fetchJson: FetchJson, baseUrl: string): 
   if (!content) return [];
   return [{
     sourceKey: `notice:${createHash('sha1').update(content).digest('hex')}`,
-    title: '站点公告',
+    title: NOTICE_TITLE.zh,
+    titleGenerated: true,
     content,
     level: 'info',
     sourceUrl: '/api/notice',

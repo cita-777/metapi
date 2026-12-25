@@ -5,6 +5,7 @@ import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { getSiteAnnouncementListSelectFields } from './siteAnnouncementStore.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
+import { NOTICE_TITLE } from '../../shared/generatedAnnouncementTitle.js';
 import { matchCheckinEventTitles } from '../../shared/checkinEventTitles.js';
 
 export const operationsQuerySchema = z.object({
@@ -101,8 +102,17 @@ export async function queryAnnouncements(query: OperationsQuery) {
   if (query.status === 'expired') filters.push(and(isNull(table.dismissedAt),lt(table.endsAt,now)) as SQL);
   if (query.status === 'active') filters.push(and(isNull(table.dismissedAt),or(isNull(table.endsAt),gte(table.endsAt,now))) as SQL);
   if (query.q.trim()) {
-    const needle = `%${query.q.trim().toLowerCase()}%`;
-    filters.push(sql`(lower(${table.title}) like ${needle} or lower(${table.content}) like ${needle})`);
+    const text = query.q.trim().toLowerCase();
+    const needle = `%${text}%`;
+    const matches = [sql`lower(${table.title}) like ${needle}`, sql`lower(${table.content}) like ${needle}`];
+    // 自动起的标题按界面语言显示，中英文两种写法都要能搜到。
+    if (Object.values(NOTICE_TITLE).some((title) => title.toLowerCase().includes(text))) {
+      matches.push(sql`(${table.sourceKey} like 'notice:%' and ${inArray(table.title, Object.values(NOTICE_TITLE))})`);
+    }
+    const zh = sql`replace(${table.sourceKey}, 'announcement:', '公告 ')`;
+    const en = sql`replace(${table.sourceKey}, 'announcement:', 'announcement ')`;
+    matches.push(sql`(${table.sourceKey} like 'announcement:%' and lower(${table.title}) in (${zh}, ${en}) and (${zh} like ${needle} or ${en} like ${needle}))`);
+    filters.push(or(...matches) as SQL);
   }
   const condition = and(...filters);
   const [items,total,globalUnread] = await Promise.all([

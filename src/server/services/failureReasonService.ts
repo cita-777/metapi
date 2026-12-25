@@ -63,7 +63,7 @@ export function classifyFailureReason(
   }
 
   const tokenExpired = isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage });
-  if (!tokenExpired && includesAny(text, [
+  if (!tokenExpired && !isCloudflareChallenge(rawMessage) && includesAny(text, [
     'checkin endpoint not found',
     '签到端点不存在',
     '签到接口不存在',

@@ -1,3 +1,4 @@
+import { NETWORK_ERROR_MESSAGE } from '../../domain/errorMessage.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildAddAccountPrereqHint,
@@ -10,6 +11,12 @@ describe('account verify feedback', () => {
     expect(normalizeVerifyFailureMessage('Failed to fetch')).not.toBe('Failed to fetch');
     expect(buildVerifyFailureHint({ success: false, message: 'Failed to fetch' })).not.toBeNull();
     expect(buildAddAccountPrereqHint({ success: false, message: 'Failed to fetch' })).toMatch(/metapi|站点|代理/i);
+  });
+
+  it('treats the shared network error as a reachability issue', () => {
+    const result = { success: false, message: NETWORK_ERROR_MESSAGE };
+    expect(buildVerifyFailureHint(result)).toBe(buildVerifyFailureHint({ success: false, message: 'Failed to fetch' }));
+    expect(buildAddAccountPrereqHint(result)).toBe(buildAddAccountPrereqHint({ success: false, message: 'Failed to fetch' }));
   });
 
   it.each(['Token verification timed out (10s)', '令牌验证超时（10s）'])('treats “%s” as a reachability issue instead of a token mistake', (timeoutMessage) => {

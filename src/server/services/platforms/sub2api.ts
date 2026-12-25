@@ -1014,6 +1014,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         rows.push({
           sourceKey: `announcement:${id}`,
           title: title || `公告 ${id}`,
+          ...(title ? {} : { titleGenerated: true }),
           content: content || title,
           level: 'info',
           startsAt: typeof item?.starts_at === 'string' ? item.starts_at : undefined,

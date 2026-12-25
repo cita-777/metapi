@@ -42,4 +42,16 @@ describe('operation record queries',()=>{
     expect(await found('签到成功')).toEqual(['checkin success','签到成功'].sort());
     expect(await found('余额')).toEqual(['余额已刷新']);
   });
+  it('自动起的公告标题用中英文都能搜到，站点自己写的标题只按原文搜索',async()=>{
+    const {db,schema}=database;await db.insert(schema.sites).values({id:1,name:'site',url:'https://site.example',platform:'sub2api'}).run();
+    const rows:Array<[string,string]>=[['notice:a','站点公告'],['notice:b','Site notice'],['announcement:11','公告 11'],['announcement:12','Announcement 12'],['announcement:13','维护公告 13']];
+    await db.insert(schema.siteAnnouncements).values(rows.map(([sourceKey,title],index)=>({id:index+1,siteId:1,platform:'sub2api',sourceKey,title,content:'body',level:'info'}))).run();
+    const found=async(q:string)=>(await records.queryAnnouncements(records.operationsQuerySchema.parse({q}))).items.map((row:{id:number})=>row.id).sort();
+    expect(await found('Site notice')).toEqual([1,2]);
+    expect(await found('站点公告')).toEqual([1,2]);
+    expect(await found('announcement 11')).toEqual([3]);
+    expect(await found('announcement')).toEqual([3,4]);
+    expect(await found('公告 12')).toEqual([4]);
+    expect(await found('维护')).toEqual([5]);
+  });
 });
