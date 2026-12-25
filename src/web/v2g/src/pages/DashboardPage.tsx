@@ -404,12 +404,14 @@ function HealthCard({ corbel, scope, busy }: {
       { label, colors: { dark: [colours[index]!], light: [colours[index]!] } },
     ]));
   }, [palette]);
+  // 近期没有调用就没有评分，路由可用不等于调用正常。
+  const scored = Number.isFinite(corbel.healthScore);
   const mood: PiState = busy
     ? 'working'
     : corbel.healthScore < 40
       ? 'error'
       : corbel.readyRoutes > 0
-        ? 'success'
+        ? scored ? 'success' : 'idle'
         : corbel.activeConnections > 0
           ? 'warning'
           : 'idle';
@@ -429,11 +431,13 @@ function HealthCard({ corbel, scope, busy }: {
           size={44}
           bubbleSide="bottom"
           label="和 π 打个招呼"
-          greeting={corbel.readyRoutes > 0 ? `${corbel.readyRoutes} 条路由畅通！` : '还没有可用的路由'}
+          greeting={corbel.readyRoutes === 0
+            ? '还没有可用的路由'
+            : scored ? `${corbel.readyRoutes} 条路由畅通！` : `${corbel.readyRoutes} 条路由可用`}
         />
       </header>
       <div className="grid flex-1 content-center">
-        {Number.isFinite(corbel.healthScore) && (
+        {scored && (
           <Gauge
             key={`gauge-${scope}-${palette}`}
             value={corbel.healthScore}
@@ -531,7 +535,9 @@ function TrendCard({ corbel, scope }: {
         }
         empty={corbel.hourlyBuckets.some((bucket) => bucket.calls > 0)
           ? '近 24 小时的调用没有费用记录'
-          : '近 24 小时没有调用'}
+          : corbel.hourlyBuckets.some((bucket) => !Number.isFinite(bucket.calls))
+            ? '统计不完整，无法确认近 24 小时有没有调用'
+            : '近 24 小时没有调用'}
         label={metric === 'spend' ? '近 24 小时每小时消耗' : '近 24 小时每小时调用次数'}
       />
     </ChartCard>

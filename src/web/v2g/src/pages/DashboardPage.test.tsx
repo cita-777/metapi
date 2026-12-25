@@ -161,6 +161,27 @@ describe('概况', () => {
     expect(trend.queryByText(/^近 24 小时(没有调用|的调用没有费用记录)$/)).toBeNull();
   });
 
+  it('近期没有调用时，健康评分不说路由畅通', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    fireEvent.click(health.getByRole('button', { name: '和 π 打个招呼' }));
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+    expect(health.queryByText(/畅通/)).toBeNull();
+  });
+
+  it('只读到一部分时段时，趋势不会说成没有调用', async () => {
+    const base = insights([]);
+    serve({
+      'GET /api/stats/routing-insights': {
+        ...base,
+        coverage: { ...base.coverage, from: ago(120), complete: false },
+      },
+    });
+    renderPage(<DashboardPage />);
+    expect((await card('24h 趋势')).getByText('统计不完整，无法确认近 24 小时有没有调用')).toBeTruthy();
+  });
+
   it('读不到余额时，第一格显示可用的连接', async () => {
     serve({ 'GET /api/accounts': { accounts: [account(), account({ id: 2, status: 'disabled' })] } });
     renderPage(<DashboardPage />);
