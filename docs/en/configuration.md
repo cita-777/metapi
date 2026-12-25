@@ -48,7 +48,7 @@ A dedicated page is available for configuring the following options directly:
 
 | UI Item | Description | When Changes Take Effect |
 |------|------|----------|
-| Webhook | WeCom / Feishu / Generic Webhook | Immediately after saving |
+| Webhook | WeCom / Lark / Generic Webhook | Immediately after saving |
 | Bark | Bark push notification URL and enable/disable toggle | Immediately after saving |
 | ServerChan | SendKey and enable/disable toggle | Immediately after saving |
 | Telegram | API Base URL, Chat ID, Topic ID, Bot Token, and whether to use the system proxy | Immediately after saving |
