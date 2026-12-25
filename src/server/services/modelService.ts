@@ -4,7 +4,7 @@ import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.j
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -403,6 +403,21 @@ async function disableProbedModels(
       await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
     }
   });
+}
+
+/** 撤销 `disableProbedModels`：模型移出站点禁用名单时，把连接里的可用标记也恢复，否则重建路由仍会跳过它。 */
+export async function restoreSiteModelAvailability(siteId: number, modelNames: string[]): Promise<void> {
+  if (modelNames.length === 0) return;
+  const accounts = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'))).all();
+  if (accounts.length === 0) return;
+  await db.update(schema.modelAvailability).set({ available: true })
+    .where(and(
+      inArray(schema.modelAvailability.accountId, accounts.map(({ id }) => id)),
+      inArray(sql`lower(${schema.modelAvailability.modelName})`, modelNames.map((name) => name.toLowerCase())),
+      eq(schema.modelAvailability.available, false),
+    ))
+    .run();
 }
 
 export async function probeSiteModels(

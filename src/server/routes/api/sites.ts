@@ -11,7 +11,7 @@ import {
   parseSiteDisabledModelsPayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
-import { probeSiteModels } from '../../services/modelService.js';
+import { probeSiteModels, restoreSiteModelAvailability } from '../../services/modelService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
 import {
@@ -265,7 +265,17 @@ export async function sitesRoutes(app: FastifyInstance) {
       .map((m) => m.trim())
       .filter((m) => m.length > 0);
     const uniqueModels = Array.from(new Set(models));
+    const kept = new Set(uniqueModels.map((name) => name.toLowerCase()));
+    const previous = await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.siteId, id))
+      .all() as SiteModelNameRow[];
 
+    // 先恢复再改名单：中途失败时模型仍在名单里，可以重试。
+    await restoreSiteModelAvailability(
+      id,
+      previous.map((row) => row.modelName).filter((name) => !kept.has(name.toLowerCase())),
+    );
     await db.delete(schema.siteDisabledModels)
       .where(eq(schema.siteDisabledModels.siteId, id))
       .run();

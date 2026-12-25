@@ -196,6 +196,64 @@ describe('sites disabled models API', () => {
         expect(putResp.json().models).toEqual(['gpt-4o']);
     });
 
+    it('恢复测试时禁用的模型后，连接里的模型重新可用并能生成路由通道', async () => {
+        const createAccount = async (name: string) => {
+            const site = await db.insert(schema.sites).values({
+                name, url: `https://${name}.example.com`, platform: 'openai',
+            }).returning().get();
+            const account = await db.insert(schema.accounts).values({
+                siteId: site.id, username: name, accessToken: '', apiToken: 'sk-test', status: 'active',
+                extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+            }).returning().get();
+            await db.insert(schema.modelAvailability).values(['GPT-4o', 'still-disabled', 'not-listed'].map((modelName) => ({
+                accountId: account.id, modelName, available: false,
+            }))).run();
+            await db.insert(schema.siteDisabledModels).values(['gpt-4o', 'still-disabled'].map((modelName) => ({
+                siteId: site.id, modelName,
+            }))).run();
+            return { site, account };
+        };
+        const target = await createAccount('restore-target');
+        const other = await createAccount('restore-other');
+        const availableOf = async (accountId: number) => (await db.select().from(schema.modelAvailability)
+            .where(eq(schema.modelAvailability.accountId, accountId)).all())
+            .filter((row) => row.available).map((row) => row.modelName);
+
+        const response = await app.inject({
+            method: 'PUT',
+            url: `/api/sites/${target.site.id}/disabled-models`,
+            payload: { models: ['still-disabled'] },
+        });
+
+        expect(response.statusCode).toBe(200);
+        // 只恢复这次从名单移除的模型，大小写不同也算同一个；其他站点不受影响。
+        expect(await availableOf(target.account.id)).toEqual(['GPT-4o']);
+        expect(await availableOf(other.account.id)).toEqual([]);
+
+        const { rebuildTokenRoutesFromAvailability } = await import('../../services/modelService.js');
+        await rebuildTokenRoutesFromAvailability();
+        const channels = await db.select().from(schema.routeChannels)
+            .where(eq(schema.routeChannels.accountId, target.account.id)).all();
+        expect(channels).toHaveLength(1);
+    });
+
+    it('停用的连接不随站点恢复模型', async () => {
+        const site = await db.insert(schema.sites).values({
+            name: 'inactive', url: 'https://inactive.example.com', platform: 'openai',
+        }).returning().get();
+        const account = await db.insert(schema.accounts).values({
+            siteId: site.id, username: 'inactive', accessToken: '', apiToken: 'sk-test', status: 'expired',
+        }).returning().get();
+        await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-4o', available: false }).run();
+        await db.insert(schema.siteDisabledModels).values({ siteId: site.id, modelName: 'gpt-4o' }).run();
+
+        await app.inject({ method: 'PUT', url: `/api/sites/${site.id}/disabled-models`, payload: { models: [] } });
+
+        const rows = await db.select().from(schema.modelAvailability)
+            .where(eq(schema.modelAvailability.accountId, account.id)).all();
+        expect(rows.map((row) => row.available)).toEqual([false]);
+    });
+
     it('deletes disabled models when site is deleted (cascade)', async () => {
         const site = await db.insert(schema.sites).values({
             name: 'delete-test',
