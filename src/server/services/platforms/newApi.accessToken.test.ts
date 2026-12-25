@@ -55,6 +55,17 @@ describe('New API 访问令牌', () => {
     expect(calls[2]).toMatchObject({ contentType: expect.stringContaining('application/json'), body: '{"ids":[5]}' });
   });
 
+  it('只有停用的 Key 能读到时，不当成可用的导入', async () => {
+    const { url } = await site({
+      'GET /api/user/self': self,
+      'GET /api/token/': [200, { success: true, data: { items: [{ id: 5, name: 'off', key: MASKED, status: 2 }, { id: 6, name: 'on', key: MASKED, status: 1 }] } }],
+      'POST /api/token/batch/keys': revealed,
+    });
+    const adapter = new NewApiAdapter();
+    expect((await adapter.verifyToken(url, ACCESS_TOKEN)).apiToken ?? null).toBeNull();
+    expect(await adapter.getApiToken(url, ACCESS_TOKEN, 42)).toBeNull();
+  });
+
   it('没有查看 Key 的权限时仍能验证，但不把打码的 Key 当成可用的', async () => {
     const { url } = await site({
       'GET /api/user/self': self, 'GET /api/token/': maskedList, 'POST /api/token/batch/keys': denied,

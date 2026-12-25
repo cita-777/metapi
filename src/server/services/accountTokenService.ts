@@ -17,7 +17,7 @@ type UpstreamApiToken = {
 export type NewAccountTokenOptions = {
   modelAllowlist: string | null;
   enabled: boolean;
-  createdDisabled?: { name?: string; group?: string };
+  createdDisabled?: { name: string; group?: string };
 };
 
 type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
@@ -189,15 +189,11 @@ async function ensureDefaultTokenForAccountInTransaction(
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
-  let nextEnabled = options?.enabled ?? target?.enabled ?? true;
-  if (!target) {
-    // 之前只读到打码值的同一个 Key 要沿用原来那一行，保留它的停用选择、名称和模型范围。
-    const placeholders = currentTokens.filter((token) => isMaskedPendingAccountToken(token)
-      && matchesMaskedTokenValue(normalizedToken, token.token));
-    const createdDisabled = placeholders.some((token) => token.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED);
-    if (createdDisabled) nextEnabled = false;
-    if (placeholders.length === 1) target = placeholders[0];
-    else if (createdDisabled) return (await repairDefaultTokenForDatabase(accountId, database))?.id ?? null;
+  // 单凭打码值认不出是哪一个令牌。可能已有对应的待补全令牌时先不写入，由带名称和分组的同步去补全，
+  // 免得绕过它的停用选择和模型范围。
+  if (!target && currentTokens.some((token) => isMaskedPendingAccountToken(token)
+    && matchesMaskedTokenValue(normalizedToken, token.token))) {
+    return (await repairDefaultTokenForDatabase(accountId, database))?.id ?? null;
   }
   if (!target) {
     const inserted = await database.insert(schema.accountTokens)
@@ -209,7 +205,7 @@ async function ensureDefaultTokenForAccountInTransaction(
         tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: options?.source || 'manual',
-        enabled: nextEnabled,
+        enabled: options?.enabled ?? true,
         isDefault: true,
         createdAt: now,
         updatedAt: now,
@@ -223,12 +219,11 @@ async function ensureDefaultTokenForAccountInTransaction(
   } else {
     await database.update(schema.accountTokens)
       .set({
-        token: normalizedToken,
         // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
         tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: options?.source || target.source || 'manual',
-        enabled: nextEnabled,
+        enabled: options?.enabled ?? target.enabled,
         isDefault: true,
         updatedAt: now,
       })
@@ -236,7 +231,7 @@ async function ensureDefaultTokenForAccountInTransaction(
       .run();
   }
 
-  if (!nextEnabled) {
+  if (!(options?.enabled ?? target.enabled)) {
     const preferred = await repairDefaultTokenForDatabase(accountId, database);
     return preferred?.id ?? null;
   }
@@ -445,7 +440,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
 
     const requested = newTokenOptions?.createdDisabled;
     const createdDisabled = requested && nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      && (!requested.name || requested.name === tokenName) && (!requested.group || requested.group === tokenGroup);
+      && requested.name === tokenName && (!requested.group || requested.group === tokenGroup);
     const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
@@ -524,6 +519,23 @@ export async function listTokensWithRelations(accountId?: number) {
 }
 
 export { withTokenOwnerTransaction };
+
+const tokenSyncQueues = new Map<number, Promise<unknown>>();
+
+/**
+ * 同一账号“在站点新建令牌并同步”“普通同步”“发现 Key”依次执行。
+ * 否则别的同步会在新建之后抢先导入，漏掉用户选择的停用和模型范围。
+ */
+export async function withAccountTokenSyncLock<T>(accountId: number, operation: () => Promise<T>): Promise<T> {
+  const current = (tokenSyncQueues.get(accountId) ?? Promise.resolve()).then(operation);
+  const settled = current.catch(() => undefined);
+  tokenSyncQueues.set(accountId, settled);
+  try {
+    return await current;
+  } finally {
+    if (tokenSyncQueues.get(accountId) === settled) tokenSyncQueues.delete(accountId);
+  }
+}
 
 export function ensureDefaultTokenForAccount(accountId: number, tokenValue: string, options?: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; expectedIdentityRevision?: number }): Promise<number | null> {
   return withTokenOwnerTransaction(accountId, options?.expectedIdentityRevision, (database, owner) => ensureDefaultTokenForAccountInTransaction(accountId, tokenValue, options, database, owner));

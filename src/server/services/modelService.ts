@@ -14,8 +14,11 @@ import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   ensureDefaultTokenForAccount,
   getPreferredAccountToken,
+  isMaskedPendingAccountToken,
   isMaskedTokenValue,
   isUsableAccountToken,
+  syncTokensFromUpstream,
+  withAccountTokenSyncLock,
 } from './accountTokenService.js';
 import {
   isApiKeyConnection,
@@ -1084,16 +1087,25 @@ async function refreshAccountModelAvailability(
 
   if (!account.apiToken && account.accessToken) {
     try {
-      const upstreamToken = await withTimeout(
-        () => withAccountProxyOverride(accountProxyUrl,
-          () => adapter.getApiToken(site.url, account.accessToken, platformUserId)),
+      const readUpstream = <T>(read: () => Promise<T>) => withTimeout(
+        () => withAccountProxyOverride(accountProxyUrl, read),
         API_TOKEN_DISCOVERY_TIMEOUT_MS,
         `api token discovery timeout (${Math.round(API_TOKEN_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
       );
-      if (upstreamToken && !isMaskedTokenValue(upstreamToken)) {
+      discoveredApiToken = await withAccountTokenSyncLock(account.id, async () => {
+        const localTokens: (typeof schema.accountTokens.$inferSelect)[] = await db.select().from(schema.accountTokens).where(ownedTokens).all();
+        if (localTokens.some(isMaskedPendingAccountToken)) {
+          // 有待补全的令牌时，要靠名称和分组对上原来那一行，才能保留停用选择和模型范围。
+          const upstreamTokens = await readUpstream(() => adapter.getApiTokens(site.url, account.accessToken, platformUserId));
+          if (upstreamTokens.length === 0) return null;
+          await syncTokensFromUpstream(account.id, upstreamTokens, account.identityRevision);
+          return (await getPreferredAccountToken(account.id))?.token ?? null;
+        }
+        const upstreamToken = await readUpstream(() => adapter.getApiToken(site.url, account.accessToken, platformUserId));
+        if (!upstreamToken || isMaskedTokenValue(upstreamToken)) return null;
         await ensureDefaultTokenForAccount(account.id, upstreamToken, { name: 'default', source: 'sync', expectedIdentityRevision: account.identityRevision });
-        discoveredApiToken = upstreamToken.trim();
-      }
+        return upstreamToken.trim();
+      });
     } catch (error) {
       if (error instanceof AccountUpdateConflictError) throw error;
       const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;

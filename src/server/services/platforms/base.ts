@@ -97,6 +97,9 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
+/** 新建令牌没有填名称时，在站点上使用的名称。 */
+export const DEFAULT_API_TOKEN_NAME = 'metapi';
+
 export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
   return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
 }

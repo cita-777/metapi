@@ -8,7 +8,8 @@ import { parseTokenReassign } from '../../contracts/resourceIdentityPayloads.js'
 import { reassignAccountToken, ResourceIdentityError } from '../../services/accountIdentityService.js';
 import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from '../../services/accountTokenModelPolicy.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import { db, schema } from '../../db/index.js';
+import { db, runtimeDbDialect, schema } from '../../db/index.js';
+import { exactTextMatch } from '../../db/textComparison.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
@@ -24,8 +25,10 @@ import {
   repairDefaultToken,
   resolveAccountTokenValueStatus,
   setDefaultToken,
+  withAccountTokenSyncLock,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
+import { DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
 import {
   getProxyUrlFromExtraConfig,
   resolvePlatformUserId,
@@ -176,7 +179,12 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
+function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
+  return withAccountTokenSyncLock(row.accounts.id, () => syncAccountTokens(row));
+}
+
+/** 调用方要持有 `withAccountTokenSyncLock`。 */
+async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
   const accountId = row.accounts.id;
   const base = {
     accountId,
@@ -593,35 +601,39 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
-    const createdViaUpstream = await withAccountProxyOverride(
-      getProxyUrlFromExtraConfig(account.extraConfig),
-      () => adapter.createApiToken(
-        site.url,
-        account.accessToken,
-        platformUserId,
-        {
-          name: asNonEmptyString(body.name),
-          group: asNonEmptyString(body.group),
-          unlimitedQuota,
-          remainQuota,
-          expiredTime,
-          allowIps: asNonEmptyString(body.allowIps),
-          modelLimitsEnabled,
-          modelLimits: asNonEmptyString(body.modelLimits),
-        },
-      ),
-    );
-    if (!createdViaUpstream) {
+    const name = asNonEmptyString(body.name);
+    const group = asNonEmptyString(body.group);
+    const managementView = request.query.view === 'management';
+    const needsReceipt = managementView || body.modelAllowlist !== undefined || body.enabled === false;
+    const syncResult = await withAccountTokenSyncLock(account.id, async () => {
+      const createdViaUpstream = await withAccountProxyOverride(
+        getProxyUrlFromExtraConfig(account.extraConfig),
+        () => adapter.createApiToken(
+          site.url,
+          account.accessToken,
+          platformUserId,
+          {
+            name,
+            group,
+            unlimitedQuota,
+            remainQuota,
+            expiredTime,
+            allowIps: asNonEmptyString(body.allowIps),
+            modelLimitsEnabled,
+            modelLimits: asNonEmptyString(body.modelLimits),
+          },
+        ),
+      );
+      if (!createdViaUpstream) return null;
+      return syncAccountTokens(row, needsReceipt ? {
+        modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+        enabled: false,
+        createdDisabled: body.enabled === false ? { name: name ?? DEFAULT_API_TOKEN_NAME, group } : undefined,
+      } : undefined);
+    });
+    if (!syncResult) {
       return reply.code(502).send({ success: false, message: '站点创建令牌失败' });
     }
-
-    const managementView = request.query.view === 'management';
-    const needsReceipt = managementView || body.modelAllowlist !== undefined;
-    const syncResult = await executeAccountTokenSync(row, needsReceipt ? {
-      modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
-      enabled: false,
-      createdDisabled: body.enabled === false ? { name: asNonEmptyString(body.name), group: asNonEmptyString(body.group) } : undefined,
-    } : undefined);
     await appendTokenSyncEvent(syncResult);
 
     if (syncResult.status !== 'synced') {
@@ -728,7 +740,10 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       }
     }
 
-    const deleted = await db.delete(schema.accountTokens).where(tokenVersionWhere(existing)).run();
+    // 上面按读到的 Key 决定要不要删除站点上的令牌。期间 Key 被补全就不能只删本地。
+    const deleted = await db.delete(schema.accountTokens).where(and(
+      tokenVersionWhere(existing), exactTextMatch(schema.accountTokens.token, existing.token, runtimeDbDialect),
+    )).run();
     if (deleted.changes !== 1) return { success: false, message: staleTokenMessage };
     if (existing.isDefault) await repairDefaultToken(existing.accountId);
 

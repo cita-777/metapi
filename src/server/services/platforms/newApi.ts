@@ -1043,7 +1043,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<string | null> {
     const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId);
-    return selectApiTokenKey(tokens.filter((token) => !isMaskedTokenValue(token.key)));
+    // 停用的 Key 不能调用模型，也不能当成可用的导入。
+    return selectApiTokenKey(tokens.filter((token) => token.enabled !== false && !isMaskedTokenValue(token.key)));
   }
 
   async createApiToken(

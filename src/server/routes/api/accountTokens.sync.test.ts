@@ -745,22 +745,27 @@ describe('account tokens sync routes with site status', () => {
     expect(tokens.every((token) => !token.enabled && !token.isDefault)).toBe(true);
   });
 
-  it.each([[false, false], [true, true]])('创建时 enabled=%s，先读到打码的 Key，之后读到完整 Key 时 enabled=%s', async (requested, expected) => {
+  it.each([
+    [false, '?view=management', false],
+    [false, '', false],
+    [true, '?view=management', true],
+  ])('创建时 enabled=%s（%s），先读到打码的 Key，之后读到完整 Key 时 enabled=%s', async (requested, view, expected) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
     const masked = [{ name: 'Later', key: 'sk-mask***tail', enabled: true }];
     getApiTokensMock.mockResolvedValueOnce(masked);
     const created = await app.inject({
-      method: 'POST', url: '/api/account-tokens?view=management',
+      method: 'POST', url: `/api/account-tokens${view}`,
       payload: { accountId: account.id, name: 'Later', enabled: requested },
     });
     expect(created.statusCode, created.body).toBe(200);
+    const id = created.json().id ?? created.json().token.id;
 
     const sync = async (tokens: unknown[]) => {
       getApiTokensMock.mockResolvedValueOnce(tokens);
       const synced = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
       expect(synced.statusCode, synced.body).toBe(200);
-      return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.json().id)).get();
+      return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get();
     };
     expect(await sync(masked)).toMatchObject({ enabled: false, valueStatus: 'masked_pending' });
     expect(await sync([{ name: 'Later', key: 'sk-mask-full-tail', enabled: true }]))
@@ -769,36 +774,62 @@ describe('account tokens sync routes with site status', () => {
 
   it('创建停用的令牌时，同步写入那一刻就记下停用；同时发现的其他令牌不受影响', async () => {
     const { account } = await seedAccount({});
-    const { syncTokensFromUpstream, ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
-    await syncTokensFromUpstream(account.id, [
-      { name: 'Later', key: 'sk-mask***tail', enabled: true },
+    createApiTokenMock.mockResolvedValue(true);
+    // 没有填名称时，站点上用的是 metapi。
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'metapi', key: 'sk-mask***tail', enabled: true },
       { name: 'Other', key: 'sk-othe***rest', enabled: true },
-    ], undefined, { modelAllowlist: '["chosen"]', enabled: false, createdDisabled: { name: 'Later' } });
+    ]);
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management', payload: { accountId: account.id, enabled: false },
+    });
+    expect(created.statusCode).toBe(409);
     const read = () => db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
     expect(await read()).toMatchObject([
-      { name: 'Later', source: 'created_disabled', enabled: false },
+      { name: 'metapi', source: 'created_disabled', enabled: false },
       { name: 'Other', source: 'sync', enabled: false },
     ]);
 
-    // 模型发现直接拿到完整 Key 时，沿用原来那一行和它的停用选择。
-    expect(await ensureDefaultTokenForAccount(account.id, 'sk-mask-full-tail', { name: 'default', source: 'sync' })).toBeNull();
-    expect(await ensureDefaultTokenForAccount(account.id, 'sk-othe-full-rest', { name: 'default', source: 'sync' })).toBeGreaterThan(0);
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'metapi', key: 'sk-mask-full-tail', enabled: true },
+      { name: 'Other', key: 'sk-othe-full-rest', enabled: true },
+    ]);
+    await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
     expect(await read()).toMatchObject([
-      { name: 'Later', token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: false, isDefault: false, modelAllowlist: '["chosen"]' },
-      { name: 'Other', token: 'sk-othe-full-rest', valueStatus: 'ready', enabled: true, isDefault: true, modelAllowlist: '["chosen"]' },
+      { token: 'sk-mask-full-tail', enabled: false, isDefault: false },
+      { token: 'sk-othe-full-rest', enabled: true, isDefault: true },
     ]);
   });
 
-  it('完整 Key 对得上多个打码令牌、其中有创建时停用的，就不启用', async () => {
+  it('只知道完整 Key、认不出是哪一个待补全令牌时，不写入也不改动原来那一行', async () => {
     const { account } = await seedAccount({});
-    await db.insert(schema.accountTokens).values(['created_disabled', 'sync'].map((source, index) => ({
-      accountId: account.id, name: `masked-${index}`, token: 'sk-same***tail', valueStatus: 'masked_pending' as const, source, enabled: false,
-    }))).run();
+    const pending = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'Later', token: 'sk-same***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
     const { ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
-    expect(await ensureDefaultTokenForAccount(account.id, 'sk-same-full-tail', { source: 'sync' })).toBeNull();
-    const rows = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
-    expect(rows).toMatchObject([{ enabled: false }, { enabled: false }]);
-    expect(rows).toHaveLength(2);
+    expect(await ensureDefaultTokenForAccount(account.id, 'sk-same-other-tail', { source: 'sync' })).toBeNull();
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toEqual([pending]);
+  });
+
+  it('在站点新建令牌后，别的同步要等带着停用选择的那次写完', async () => {
+    const { account } = await seedAccount({});
+    const upstream = [{ name: 'Fresh', key: 'sk-fresh-full-key', enabled: true }];
+    getApiTokensMock.mockImplementation(async () => (createApiTokenMock.mock.calls.length ? upstream : []));
+    let other: Promise<unknown> | undefined;
+    createApiTokenMock.mockImplementationOnce(async () => {
+      other = app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` }).then((response) => response.json());
+      // 让出执行机会：没有排队时，另一次同步会在这里先把新令牌导入。
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      return true;
+    });
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name: 'Fresh', enabled: false, modelAllowlist: ['chosen'] },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    await other;
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
+      .toMatchObject([{ id: created.json().id, enabled: false, modelAllowlist: '["chosen"]' }]);
   });
 
   it('creates token via upstream api and syncs into local store when manual token is omitted', async () => {
@@ -1211,6 +1242,20 @@ describe('account tokens sync routes with site status', () => {
 
     expect(response.statusCode).toBe(400);
     expect((response.json() as { message?: string }).message).toContain('name');
+  });
+
+  it('删除期间 Key 被同步换掉时不删本地，提示重新读取', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'changing', token: 'sk-before', enabled: true, source: 'sync',
+    }).returning().get();
+    deleteApiTokenMock.mockImplementationOnce(async () => {
+      await db.update(schema.accountTokens).set({ token: 'sk-after' }).where(eq(schema.accountTokens.id, token.id)).run();
+      return true;
+    });
+    const response = await app.inject({ method: 'DELETE', url: `/api/account-tokens/${token.id}` });
+    expect(response.json()).toMatchObject({ success: false, message: '令牌已被另一操作变更，请重新读取' });
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, token.id)).get()).toMatchObject({ token: 'sk-after' });
   });
 
   it('deletes masked_pending placeholders locally without calling upstream delete', async () => {
