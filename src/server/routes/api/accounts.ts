@@ -66,7 +66,7 @@ import {
   parseBatchApiKeys,
 } from "../../services/shared/apiKeyBatchCore.js";
 import {
-  ACCOUNT_VERIFY_TIMEOUT_MS,
+  accountVerificationPolicy,
   buildAccountVerifyTimeoutMessage,
   createManualAccount,
   getModelsWithSiteApiEndpointPool,
@@ -495,7 +495,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         return null;
       };
 
+      const policy = accountVerificationPolicy(normalizedPlatform, site.url, accessToken);
       if (
+        !policy.skipPreflight &&
         !hasProvidedUserId &&
         (normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter")
       ) {
@@ -555,11 +557,11 @@ export async function accountsRoutes(app: FastifyInstance) {
         result = await withTimeout(
           () =>
             withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
-          ACCOUNT_VERIFY_TIMEOUT_MS,
-          buildAccountVerifyTimeoutMessage(),
+          policy.timeoutMs,
+          buildAccountVerifyTimeoutMessage(policy.timeoutMs),
         );
       } catch (err: any) {
-        if (isVerificationTimeoutError(err)) {
+        if (!policy.skipPreflight && isVerificationTimeoutError(err)) {
           const failure = buildVerificationFailureResponse(
             await diagnoseVerificationFailure(),
           );
