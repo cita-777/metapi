@@ -30,6 +30,8 @@ import {
   DropdownMenuContent as ShadcnDropdownMenuContent,
   DropdownMenuItem as ShadcnDropdownMenuItem,
   DropdownMenuLabel as ShadcnDropdownMenuLabel,
+  DropdownMenuRadioGroup as ShadcnDropdownMenuRadioGroup,
+  DropdownMenuRadioItem as ShadcnDropdownMenuRadioItem,
   DropdownMenuSeparator as ShadcnDropdownMenuSeparator,
   DropdownMenuTrigger as ShadcnDropdownMenuTrigger,
 } from "./dropdown-menu";
@@ -102,7 +104,7 @@ export function SheetBody({
   return (
     <div
       className={cn(
-        "min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-4 pb-6",
+        "min-h-0 flex-1 overflow-y-auto overscroll-contain px-7 pt-3 pb-7 max-sm:px-5",
         className,
       )}
       {...props}
@@ -226,6 +228,8 @@ export const DropdownMenu = ShadcnDropdownMenu;
 export const DropdownMenuSeparator = ShadcnDropdownMenuSeparator;
 export const DropdownMenuContent = ShadcnDropdownMenuContent;
 export const DropdownMenuLabel = ShadcnDropdownMenuLabel;
+export const DropdownMenuRadioGroup = ShadcnDropdownMenuRadioGroup;
+export const DropdownMenuRadioItem = ShadcnDropdownMenuRadioItem;
 
 export function DropdownMenuTrigger({
   asChild,

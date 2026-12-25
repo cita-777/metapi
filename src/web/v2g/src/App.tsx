@@ -1,3 +1,4 @@
+import { MotionConfig } from 'motion/react';
 import { BrowserRouter } from 'react-router-dom';
 import { AnimateUIProvider } from '@animate-ui/react/provider';
 import { LiquidProvider } from '@/components/liquid-charts/liquid-provider';
@@ -28,7 +29,9 @@ export function App() {
         <ThemePreferencesProvider>
           <AnimateUIProvider tempo={0.95} checkAnimation="pop">
             <LiquidProvider>
-              <AuthenticatedApp />
+              <MotionConfig reducedMotion="user">
+                <AuthenticatedApp />
+              </MotionConfig>
             </LiquidProvider>
           </AnimateUIProvider>
         </ThemePreferencesProvider>

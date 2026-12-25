@@ -3,6 +3,9 @@ import { bucketize } from '@/components/liquid-charts/liquid/charts/signal/spect
 import { expect, it } from 'vitest';
 import {
   calculateDashboardHealthScore,
+  dashboardHealthHeadline,
+  formatTimeSpan,
+  spendDecimals,
   DASHBOARD_HEALTH_FORMULA_VERSION,
   projectDashboard,
   type DashboardResources,
@@ -161,4 +164,33 @@ it('uses the identical spectrum bins and exact percentile convention as the char
   const rows = times.map((time, index) => ({ time: start + time, latency: latencies[index]!, error: index % 2 === 0 }));
   data.insights.samples = rows.map((row, id) => ({ id, createdAt: new Date(row.time).toISOString(), modelActual: null, modelRequested: null, status: row.error ? 'failed' : 'success', latencyMs: row.latency, promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null, accessType: 'unknown', terminationReason: 'unknown', siteId: null, siteName: null, platform: null, accountId: null, vendor: 'unknown' }));
   expect(projectDashboard(data).liquid.latencyAnalytics.spectrum).toEqual(bucketize(rows, { start, width: 3600000, count: 48, scale: INSIGHT_SPECTRUM_SCALE }));
+});
+
+it.each<[string, Parameters<typeof dashboardHealthHeadline>, string]>([
+  ['没有足够的调用', [Number.NaN, 99, 100, 1, 1], '近 24 小时没有足够的调用'],
+  ['80 分起算平稳', [80, 70, 9000, 1, 9], '运行平稳'],
+  ['成功率扣分最多', [50, 40, 500, 9, 10], '成功率偏低'],
+  ['响应扣分最多', [70, 95, 12_000, 10, 10], '响应偏慢'],
+  ['连接扣分最多', [70, 98, 500, 1, 10], '有连接不可用'],
+])('健康结论：%s', (_name, args, expected) => {
+  expect(dashboardHealthHeadline(...args)).toBe(expected);
+});
+
+it.each([
+  [[], 2],
+  [[0, Number.NaN], 2],
+  [[12.5, 0.001], 2],
+  [[0.1], 2],
+  [[0.05], 3],
+  [[0.0004], 5],
+  [[0.00000001], 6],
+])('金额 %j 用 %i 位小数', (values, digits) => {
+  expect(spendDecimals(values)).toBe(digits);
+});
+
+it('趋势的时间段换成本地的月日和时分，跨天时两端都带日期', () => {
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 24).toISOString();
+  expect(formatTimeSpan(`${at(22, 21)} – ${at(22, 22)}`)).toBe('12/22 21:24–22:24');
+  expect(formatTimeSpan(`${at(22, 23)} – ${at(23, 0)}`)).toBe('12/22 23:24 – 12/23 00:24');
+  expect(formatTimeSpan('12/22 23时')).toBe('12/22 23时');
 });

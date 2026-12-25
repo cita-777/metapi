@@ -43,6 +43,10 @@ const backupWebdavExportPayloadSchema = z.object({
   type: backupExportTypeSchema.optional(),
 }).passthrough();
 
+const notificationTestPayloadSchema = z.object({
+  channel: z.enum(['webhook', 'bark', 'serverchan', 'telegram', 'smtp']).optional(),
+}).passthrough();
+
 const backupImportPayloadSchema = z.object({
   data: z.record(z.string(), z.unknown()),
 }).passthrough();
@@ -61,6 +65,9 @@ function formatSettingsPayloadError(error: z.ZodError): string {
   }
   if (firstPath === 'type') {
     return 'Invalid type. Expected all/accounts/preferences.';
+  }
+  if (firstPath === 'channel') {
+    return '通知渠道无效';
   }
   if (firstPath === 'proxyUrl') {
     return '系统代理地址格式无效：需要 string';
@@ -126,3 +133,4 @@ export const parseDatabaseMigrationPayload = createPayloadParser(databaseMigrati
 export const parseBackupWebdavConfigPayload = createPayloadParser(backupWebdavConfigPayloadSchema, parserOptions);
 export const parseBackupImportPayload = createPayloadParser(backupImportPayloadSchema, parserOptions);
 export const parseBackupWebdavExportPayload = createPayloadParser(backupWebdavExportPayloadSchema, parserOptions);
+export const parseNotificationTestPayload = createPayloadParser(notificationTestPayloadSchema, parserOptions);

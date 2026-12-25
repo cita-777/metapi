@@ -33,7 +33,7 @@
     0 2px 6px rgba(20, 40, 56, 0.08);
   --cb-text: #14202a;
   --cb-muted: #4c5a65;
-  --cb-faint: #5f6d78;
+  --cb-faint: #5b6974;
   --cb-primary: #2a6f9a;
   --cb-primary-2: #8ec3ea;
   --cb-primary-ink: #1d5578;
@@ -493,10 +493,11 @@
     --cb-surface: rgba(255, 255, 255, 0.7);
     --cb-up: #1b5e4a;
     --cb-up-soft: rgba(255, 255, 255, 0.55);
-    --cb-down: #8f3220;
+    --cb-down: #842c1b;
     --cb-down-soft: rgba(255, 255, 255, 0.55);
     --cb-primary: #14202a;
     --cb-primary-ink: #14202a;
+    --cb-on-primary: #ffffff;
     --cb-c1: #14202a;
     --cb-c2: rgba(20, 32, 42, 0.32);
     --cb-c3: #14202a;
@@ -540,6 +541,7 @@
     --cb-down-soft: rgba(255, 179, 161, 0.16);
     --cb-primary: #f3f7f8;
     --cb-primary-ink: #f3f7f8;
+    --cb-on-primary: #14181b;
     --cb-c1: var(--cb-oc-1);
     --cb-c2: var(--cb-oc-2);
     --cb-c4: var(--cb-oc-3);
@@ -558,28 +560,6 @@
     box-shadow:
       inset 0 0 0 1px rgba(255, 255, 255, 0.08),
       var(--cb-shadow);
-  }
-
-  /* 顶部实时计数胶囊（浅色柔和薄荷底，深色通透翡翠高亮） */
-  .cb-live-pill {
-    background: var(--cb-mint);
-    color: #14202a;
-  }
-  :root:not(.dark)[data-palette="mono"] .cb-live-pill,
-  .cb[data-cb-palette="mono"]:not([data-cb-theme="dark"]) .cb-live-pill {
-    box-shadow: inset 0 0 0 1px var(--cb-line);
-  }
-  :root.dark .cb-live-pill,
-  .cb[data-cb-theme="dark"] .cb-live-pill {
-    background: var(--cb-up-soft);
-    color: var(--cb-up);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cb-up) 26%, transparent);
-  }
-  :root.dark[data-palette="mono"] .cb-live-pill,
-  .cb[data-cb-palette="mono"][data-cb-theme="dark"] .cb-live-pill {
-    background: var(--cb-glass-2);
-    color: var(--cb-text);
-    box-shadow: inset 0 0 0 1px var(--cb-line);
   }
 
   /* 斜纹柱状图填充与游走透镜 */
@@ -639,33 +619,424 @@
   .cb[data-cb-theme="dark"] .cb-tip .is-down {
     color: #c22d34;
   }
+}
 
-  /* 活体脉冲点 */
-  .cb-ping::after {
+/* ── 管理页面：每页最多一块墨色仪表，其余是安静的纸面 ───────────────────────── */
+:root {
+  --lamp-warn: #c9820f;
+  --lamp-error: #d8412a;
+}
+:root.dark {
+  --lamp-warn: #f2c365;
+  --lamp-error: #ff8468;
+}
+@layer components {
+  /* 通用控件读的是语义令牌，放到墨色面板或彩色瓦片上时，一并换成这块底的颜色。 */
+  .cb-ink,
+  .cb-ground {
+    --foreground: var(--cb-text);
+    --card: var(--cb-well);
+    --card-foreground: var(--cb-text);
+    --muted: var(--cb-well);
+    --muted-foreground: var(--cb-muted);
+    --primary: var(--cb-primary);
+    --primary-foreground: var(--cb-on-primary);
+    --secondary: var(--cb-well);
+    --secondary-foreground: var(--cb-text);
+    --accent: var(--cb-well);
+    --accent-foreground: var(--cb-text);
+    --border: var(--cb-line-2);
+    --input: var(--cb-line-2);
+    --ring: color-mix(in srgb, var(--cb-text) 75%, transparent);
+    --switch-thumb: var(--cb-on-primary);
+    --cb-pill: var(--cb-primary);
+    --cb-on-pill: var(--cb-on-primary);
+  }
+  /* 单色配色的正文是纯黑，瓦片上的字和按钮跟着用纯黑，不带蓝。 */
+  :root:not(.dark)[data-palette="mono"] .cb-ground:not(.cb-sky) {
+    --cb-text: #111111;
+    --cb-primary: #111111;
+  }
+  /* 只与 .cb-ocean 叠用：深底上的告警色要更亮。 */
+  .cb-ink {
+    --lamp-warn: #f2c365;
+    --lamp-error: #ff8468;
+  }
+  /* 浮起来的墨色胶囊和操作条。深色模式下四周也是深的，底色再亮一档才分得开。 */
+  .cb-ink.cb-lifted {
+    box-shadow: var(--cb-shadow-pop);
+  }
+  :root.dark .cb-ink.cb-lifted {
+    --ink: color-mix(in srgb, var(--cb-ocean) 92%, white);
+    background: var(--ink);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+      0 18px 40px -8px rgba(0, 0, 0, 0.9);
+  }
+  /* 浏览器自动填入的底色是浅蓝的，盖住墨色面板上的浅色文字。 */
+  .cb-ink input:-webkit-autofill {
+    box-shadow: inset 0 0 0 100px var(--ink, var(--cb-ocean));
+    caret-color: var(--cb-text);
+    -webkit-text-fill-color: var(--cb-text);
+  }
+
+  /* 灯：亮是可用，琥珀是变慢或冷却，红是失败，暗是停用。名称和状态另有文字。 */
+  .cb-lamp {
+    --lamp: var(--cb-text);
+    background: var(--lamp);
+  }
+  .cb-lamp[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+  }
+  .cb-lamp[data-state="error"] {
+    --lamp: var(--lamp-error);
+  }
+  .cb-lamp[data-state="off"] {
+    --lamp: var(--cb-line-2);
+  }
+  .cb-ink .cb-lamp {
+    --lamp: var(--cb-oc-1);
+    background: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--lamp) 34%, transparent),
+      var(--lamp) 72%
+    );
+    box-shadow: 0 0 16px -3px color-mix(in srgb, var(--lamp) 60%, transparent);
+  }
+  .cb-ink .cb-lamp[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+  }
+  .cb-ink .cb-lamp[data-state="error"] {
+    --lamp: var(--lamp-error);
+  }
+  .cb-ink .cb-lamp[data-state="off"] {
+    background: rgba(255, 255, 255, 0.17);
+    box-shadow: none;
+  }
+  /* 灯阵里的小灯：不发光晕，亮度由 --level 决定；出问题的灯始终全亮。 */
+  .cb-ink .cb-lamp-dot {
+    background: var(--lamp);
+    box-shadow: none;
+    opacity: var(--level, 1);
+  }
+  .cb-ink .cb-lamp-dot:is([data-state="warn"], [data-state="error"], [data-state="off"]) {
+    opacity: 1;
+  }
+  /* 等待：几盏灯依次变亮再变暗。 */
+  .cb-lamp-wait {
+    animation: cb-lamp-wait 1.2s ease-in-out infinite;
+    animation-delay: calc(var(--i, 0) * 160ms);
+  }
+  .cb-lamp-sweep {
+    animation: cb-lamp-sweep 0.9s cubic-bezier(0.16, 1, 0.3, 1) backwards 0.1s;
+  }
+  /* 波形里的灯以中线对齐，上下两端一起变淡。 */
+  .cb-ink .cb-lamp-wave:not([data-state="off"]) {
+    background: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--lamp) 40%, transparent),
+      var(--lamp) 36% 64%,
+      color-mix(in srgb, var(--lamp) 40%, transparent)
+    );
+  }
+  .cb-lamp-wave {
+    --lamp-origin: center;
+  }
+  /* 通电：打开页面时灯依次亮起，只播放一次。 */
+  .cb-lamp-rise {
+    transform-origin: var(--lamp-origin, bottom);
+    animation: cb-lamp-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    animation-delay: calc(var(--i, 0) * 9ms + 120ms);
+  }
+
+  /* 列表行：不画分割线，悬停时整行内缩高亮。 */
+  .cb-line {
+    position: relative;
+    border-radius: 14px;
+    transition: background-color 0.15s;
+  }
+  .cb-line:hover,
+  .cb-line:has([data-line-main]:focus-visible),
+  .cb-line[data-selected] {
+    background: var(--cb-surface-2);
+  }
+  .cb-line[data-selected] {
+    background: var(--cb-well);
+  }
+  /* 可点击的卡片：悬停时边线加深，不移动也不放大。 */
+  .cb-card {
+    transition: box-shadow 0.18s;
+  }
+  .cb-card:hover,
+  .cb-card:has([data-line-main]:focus-visible) {
+    box-shadow:
+      inset 0 0 0 1px var(--cb-line-2),
+      var(--cb-shadow-lift, var(--cb-shadow));
+  }
+  .cb-pane[data-selected],
+  .cb-card[data-selected] {
+    box-shadow:
+      inset 0 0 0 2px var(--cb-text),
+      var(--cb-shadow);
+  }
+  /* 时间线：一条细线把同一天的灯串起来，灯的四周断开。 */
+  .cb-rail::before {
     content: "";
     position: absolute;
-    inset: -4px;
-    border-radius: 50%;
-    border: 1.5px solid currentColor;
-    opacity: 0;
-    animation: cb-ping 2.2s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+    inset: 0 auto 0 50%;
+    width: 1px;
+    background: linear-gradient(
+      to bottom,
+      var(--cb-line-2) 0.75rem,
+      transparent 0.75rem 2.6875rem,
+      var(--cb-line-2) 2.6875rem
+    );
   }
-  @keyframes cb-ping {
-    0% {
-      transform: scale(0.4);
-      opacity: 0.9;
+  li:first-child > * > .cb-rail::before {
+    background: linear-gradient(
+      to bottom,
+      transparent 2.6875rem,
+      var(--cb-line-2) 2.6875rem
+    );
+  }
+  li:last-child > * > .cb-rail::before {
+    background: linear-gradient(
+      to bottom,
+      var(--cb-line-2) 0.75rem,
+      transparent 0.75rem
+    );
+  }
+  li:only-child > * > .cb-rail::before {
+    content: none;
+  }
+  /* 空着的插槽：还没有接上连接的站点。 */
+  .cb-socket {
+    position: relative;
+    border-radius: 14px;
+    border: 1.5px dashed var(--cb-line-2);
+    transition:
+      border-color 0.15s,
+      color 0.15s;
+  }
+  .cb-socket:hover {
+    border-color: currentColor;
+    color: var(--cb-text);
+  }
+  /* 主按钮用伪元素铺满整行或整卡；里面其他能点的控件一律叠在它上面。 */
+  .cb-line [data-line-main],
+  .cb-card [data-line-main] {
+    cursor: pointer;
+    text-align: left;
+    outline: none;
+  }
+  .cb-line [data-line-main]::after,
+  .cb-card [data-line-main]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 14px;
+  }
+  .cb-card [data-line-main]::after {
+    border-radius: 22px;
+  }
+  .cb-line [data-line-main]:focus-visible::after,
+  .cb-card [data-line-main]:focus-visible::after {
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  .cb-reveal,
+  .cb-line :is(a, button, [role="switch"], [role="checkbox"]):not([data-line-main]),
+  .cb-card :is(a, button, [role="switch"], [role="checkbox"]):not([data-line-main]) {
+    position: relative;
+    z-index: 1;
+  }
+  .cb-line [data-dim],
+  .cb-card [data-dim],
+  .cb-pane > [data-dim] {
+    opacity: 0.45;
+  }
+  /* 次要操作平时压低，鼠标移到这一行或键盘聚焦时才变清楚；触屏上一直清楚。 */
+  @media (hover: hover) {
+    .cb-reveal {
+      opacity: 0.4;
+      transition: opacity 0.15s;
     }
-    80%,
-    100% {
-      transform: scale(1.5);
+    /* 一张卡片里有好几行时，行内的菜单平时不出现。 */
+    .cb-reveal[data-quiet] {
+      opacity: 0;
+    }
+    .cb-line:hover .cb-reveal,
+    .cb-card:hover .cb-reveal,
+    .cb-reveal:focus-within,
+    .cb-reveal:has([data-popup-open]) {
+      opacity: 1;
+    }
+  }
+  /* 头像和选择框占同一个位置：平时是头像，悬停在上面或批量选择时换成选择框。 */
+  .cb-pick-face,
+  .cb-pick-box {
+    transition: opacity 0.15s;
+  }
+  .cb-pick:not([data-picking]) .cb-pick-box {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cb-pick[data-picking] .cb-pick-face {
+    opacity: 0;
+  }
+  .cb-pick .cb-pick-box:focus-within {
+    opacity: 1;
+  }
+  .cb-pick:has(.cb-pick-box:focus-within) .cb-pick-face {
+    opacity: 0;
+  }
+  @media (hover: hover) {
+    .cb-pick:not([data-picking]) .cb-pick-box {
+      pointer-events: auto;
+    }
+    .cb-pick:hover .cb-pick-box {
+      opacity: 1;
+    }
+    .cb-pick:hover .cb-pick-face {
       opacity: 0;
     }
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .cb-ping::after {
-      animation: none;
-    }
+  /* 上游写的富文本，例如站点公告。 */
+  .cb-prose {
+    font-size: 0.9375rem;
+    line-height: 1.75;
+    overflow-wrap: anywhere;
+  }
+  .cb-prose :where(p, ul, ol, blockquote, pre, table, div, center, img) + * {
+    margin-top: 0.9em;
+  }
+  .cb-prose :where(h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+  .cb-prose :where(* + :is(h1, h2, h3, h4, h5, h6)) {
+    margin-top: 1.5em;
+  }
+  .cb-prose :where(h1, h2, h3, h4, h5, h6) + * {
+    margin-top: 0.5em;
+  }
+  .cb-prose h1 {
+    font-size: 1.3em;
+  }
+  .cb-prose h2 {
+    font-size: 1.2em;
+  }
+  .cb-prose h3 {
+    font-size: 1.1em;
+  }
+  .cb-prose ul {
+    list-style: disc;
+    padding-left: 1.35em;
+  }
+  .cb-prose ol {
+    list-style: decimal;
+    padding-left: 1.5em;
+  }
+  .cb-prose li + li {
+    margin-top: 0.3em;
+  }
+  .cb-prose li::marker {
+    color: var(--cb-faint);
+  }
+  .cb-prose a {
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-color: var(--cb-line-2);
+    text-underline-offset: 4px;
+  }
+  .cb-prose a:hover {
+    text-decoration-color: currentColor;
+  }
+  .cb-prose blockquote {
+    border-left: 3px solid var(--cb-line-2);
+    padding-left: 1em;
+    color: var(--cb-muted);
+  }
+  .cb-prose code {
+    border-radius: 6px;
+    background: var(--cb-well);
+    padding: 0.15em 0.4em;
+    font-size: 0.875em;
+  }
+  .cb-prose pre {
+    overflow-x: auto;
+    border-radius: 18px;
+    background: var(--cb-well);
+    padding: 1rem;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+  .cb-prose pre code {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+  }
+  .cb-prose img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 14px;
+  }
+  .cb-prose table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    font-size: 0.875em;
+  }
+  .cb-prose :is(th, td) {
+    border-bottom: 1px solid var(--cb-line);
+    padding: 0.5em 0.9em 0.5em 0;
+    text-align: left;
+    vertical-align: top;
+  }
+  .cb-prose hr {
+    margin-block: 1.5em;
+    border-top: 1px solid var(--cb-line);
+  }
+
+  .cb-skeleton {
+    background: var(--cb-well);
+    animation: cb-skeleton 1.6s ease-in-out infinite alternate;
+  }
+}
+@keyframes cb-lamp-sweep {
+  from {
+    clip-path: inset(-8px 100% -8px -8px);
+  }
+  to {
+    clip-path: inset(-8px);
+  }
+}
+@keyframes cb-lamp-rise {
+  from {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+}
+@keyframes cb-lamp-wait {
+  0%,
+  70%,
+  100% {
+    opacity: 0.2;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+@keyframes cb-skeleton {
+  to {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cb-lamp-rise,
+  .cb-lamp-sweep {
+    animation: none;
   }
 }
 
@@ -712,19 +1083,11 @@
   --chart-tip-ink-3: rgba(243, 247, 248, 0.7);
 }
 
-/* KPI 瓦片内的微型 Liquid 图表适配紧凑容器宽度与环内百分比字号 */
+/* KPI 瓦片内的微型 Liquid 图表适配紧凑容器宽度 */
 .cb .cb-tile .lc-core-frame {
   width: 100%;
   --chart-void: transparent;
 }
 .cb .cb-tile .lc-core-strut {
   width: 100%;
-}
-.cb .cb-tile .lc-ring-centre,
-.cb .cb-tile .lc-ring-centre .lc-type-figure,
-.cb .cb-tile .lc-ring-centre .lc-type-figureL,
-.cb .cb-tile .lc-ring-centre .lc-type-figureS {
-  font-size: 11px;
-  line-height: 1;
-  letter-spacing: -0.02em;
 }

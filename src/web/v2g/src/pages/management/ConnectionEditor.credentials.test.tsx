@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { ManagementAccount } from '../../../../../shared/managementResources';
+import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { account, site } from '@/testing/records';
+import { ConnectionEditor } from './ConnectionEditor';
+
+setupPageTests();
+
+const session = (value: Partial<ManagementAccount> = {}) =>
+  account({ id: 7, identityRevision: 3, displayName: '示例账号', username: 'demo', credentialMode: 'session', ...value });
+const saved = { success: true, id: 7, identityRevision: 3 };
+
+async function open(value?: ManagementAccount) {
+  server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })] });
+  const closed = vi.fn();
+  renderPage(<ConnectionEditor value={value} onClose={closed} />);
+  await screen.findByRole('combobox', { name: '所属站点' });
+  await waitFor(() => expect(screen.queryByText('正在读取…')).toBeNull());
+  return closed;
+}
+const fill = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const openAdvanced = async () => {
+  press('高级设置');
+  await screen.findByRole('switch', { name: '启用连接' });
+};
+
+it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后可以继续', async () => {
+  server.on({
+    'POST /api/accounts': ({ body }: { body: { platformUserId?: number } }) =>
+      body.platformUserId
+        ? { success: true, id: 8, identityRevision: 1 }
+        : reply(400, { requiresVerification: true, message: 'Token verification failed' }),
+    'POST /api/accounts/verify-token': { success: false, needsUserId: true },
+  });
+  const closed = await open();
+  press('Session / Cookie');
+  expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
+  fill('Session / Cookie', 'session-value');
+  press('添加连接');
+  expect((await screen.findByRole('alert')).textContent).toBe('这个站点还需要平台用户 ID，请填写后重试');
+  fill(/^平台用户 ID/, '42');
+  press('添加连接');
+  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  expect(server.requests('POST /api/accounts')[1]?.body).toMatchObject({ platformUserId: 42, credentialMode: 'session' });
+});
+
+describe('更新账号连接的凭据', () => {
+  it('更换平台用户 ID 时连同新凭据一起重新绑定，其他设置先保存', async () => {
+    server.on({
+      'PUT /api/accounts/:id': saved,
+      'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
+    });
+    const closed = await open(session({ platformUserId: 41 }));
+    await openAdvanced();
+    fill(/^平台用户 ID/, '42');
+    fill('Session / Cookie', 'session-value');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).not.toHaveProperty('accessToken');
+    expect(server.requests('POST /api/accounts/:id/rebind-session')[0]?.body).toEqual({
+      accessToken: 'session-value',
+      platformUserId: 42,
+      expectedIdentityRevision: 3,
+    });
+  });
+
+  it('重新绑定会启用连接，原本停用的保存后仍然停用', async () => {
+    server.on({
+      'PUT /api/accounts/:id': saved,
+      'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
+    });
+    const closed = await open(session({ status: 'disabled' }));
+    await openAdvanced();
+    fill(/^平台用户 ID/, '42');
+    fill('Session / Cookie', 'session-value');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('PUT /api/accounts/:id')[1]?.body).toEqual({ status: 'disabled', expectedIdentityRevision: 4 });
+  });
+
+  it('只改平台用户 ID、没有填凭据时说明要一起填，不发请求', async () => {
+    await open(session({ platformUserId: 41 }));
+    await openAdvanced();
+    fill(/^平台用户 ID/, '42');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toBe('更换平台用户 ID 时，请同时填写新的凭据');
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('可以用账号密码重新登录原来的连接', async () => {
+    server.on({ 'POST /api/accounts/login': { success: true, account: { id: 7, identityRevision: 4 } } });
+    const closed = await open(session({ status: 'expired' }));
+    press('账号密码');
+    expect(screen.getByLabelText<HTMLInputElement>('用户名').value).toBe('demo');
+    fill('密码', 'test-password');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.writes()).toEqual(['POST /api/accounts/login']);
+    expect(server.requests('POST /api/accounts/login')[0]?.body).toMatchObject({ accountId: 7, siteId: 1, username: 'demo' });
+  });
+
+  it('API Key 连接不能改用账号密码登录，也不显示改不了的平台用户 ID', async () => {
+    await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    await openAdvanced();
+    expect(screen.queryByRole('button', { name: '账号密码' })).toBeNull();
+    expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
+  });
+
+  it('编辑连接更换 API Key 没通过验证时不提交保存，旧 Key 不变', async () => {
+    server.on({
+      'POST /api/accounts/verify-token': { success: false, message: 'API Key 无效' },
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    fill(/^API Key/, 'sk-bad');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toBe('API Key 无效');
+    expect(server.requests('PUT /api/accounts/:id')).toHaveLength(0);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('编辑无模型列表接口的预设站点更换 Key 时跳过验证直接保存', async () => {
+    server.on({
+      'GET /api/sites': [site({ id: 1, name: 'DeepSeek', url: 'https://api.deepseek.com/v1', platform: 'openai' })],
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = vi.fn();
+    renderPage(
+      <ConnectionEditor
+        value={account({ id: 7, identityRevision: 3, displayName: 'DeepSeek', site: site({ id: 1, name: 'DeepSeek', url: 'https://api.deepseek.com/v1', platform: 'openai' }) })}
+        onClose={closed}
+      />,
+    );
+    await screen.findByRole('combobox', { name: '所属站点' });
+    fill(/^API Key/, 'sk-preset-new');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.writes()).toEqual(['PUT /api/accounts/7']);
+  });
+
+  it.each<[string, () => void, Record<string, unknown>]>([
+    ['没改代理时交给服务器沿用保存的代理', () => {}, {}],
+    ['填了新代理时用新代理', () => fill(/^代理地址/, 'http://proxy.example.test:7890'), { proxyUrl: 'http://proxy.example.test:7890' }],
+    ['清除代理时不再使用代理', () => fireEvent.click(screen.getByRole('switch', { name: '清除已配置的代理' })), { proxyUrl: null }],
+  ])('更换 Key 前验证：%s', async (_, change, proxy) => {
+    server.on({
+      'POST /api/accounts/verify-token': { success: true, tokenType: 'apikey', modelCount: 1 },
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key', hasProxy: true }));
+    await openAdvanced();
+    change();
+    fill(/^API Key/, 'sk-new');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/accounts/verify-token')[0]?.body).toEqual({
+      siteId: 1, accountId: 7, credentialMode: 'apikey', accessToken: 'sk-new', ...proxy,
+    });
+  });
+
+  it('站点没有模型列表接口时，更换 Key 可以跳过验证直接保存', async () => {
+    server.on({
+      'POST /api/accounts/verify-token': { success: false, message: 'API Key 验证失败：未获取到可用模型' },
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    await openAdvanced();
+    expect(screen.queryByRole('switch', { name: /^跳过模型列表验证/ })).toBeNull();
+    fill(/^API Key/, 'sk-new');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toContain('未获取到可用模型');
+    fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/accounts/verify-token')).toHaveLength(1);
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ apiToken: 'sk-new' });
+  });
+
+  it('编辑 API Key 连接只改其他字段时不验证 Key', async () => {
+    server.on({ 'PUT /api/accounts/:id': saved });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    fill('连接名称', '新名称');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.writes()).toEqual(['PUT /api/accounts/7']);
+  });
+
+  it('所属站点末尾提供“其他站点”打开添加站点，不再显示右上角小按钮', async () => {
+    server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' }), site({ id: 2, name: '远山' })] });
+    const createSite = vi.fn();
+    renderPage(<ConnectionEditor onClose={vi.fn()} onCreateSite={createSite} />);
+    await screen.findByRole('combobox', { name: '所属站点' });
+    expect(screen.queryByRole('button', { name: '添加站点' })).toBeNull();
+    await chooseOption('所属站点', '其他站点');
+    expect(createSite).toHaveBeenCalledOnce();
+  });
+
+  it('失效连接打开编辑框时聚焦 API Key，占位文字写“新的 API Key”', async () => {
+    await open(account({ id: 7, identityRevision: 3, status: 'expired', displayName: '失效连接' }));
+    const input = screen.getByLabelText<HTMLTextAreaElement>(/^API Key/);
+    expect(input.placeholder).toBe('新的 API Key');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('编辑默认以站点命名的连接时，名称框显示与卡片一致的连接名，未改名时保留原名', async () => {
+    server.on({ 'PUT /api/accounts/:id': saved });
+    const closed = await open(
+      account({ id: 7, identityRevision: 3, displayName: '晨星 #2', site: site({ id: 1, name: '晨星' }) }),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>('连接名称').value).toBe('API Key #2');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ displayName: '晨星 #2' });
+  });
+});

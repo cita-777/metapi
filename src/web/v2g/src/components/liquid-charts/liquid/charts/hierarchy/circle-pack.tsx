@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   arrived,
   ChartFrame,
@@ -214,6 +215,7 @@ export function CirclePack({
   describe,
   className,
 }: CirclePackProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const compact = density === "tile";
   const plotHeight = height ?? (compact ? 180 : density === "hero" ? 440 : 360);
@@ -524,14 +526,14 @@ export function CirclePack({
   const rows: TooltipRow[] = focus
     ? [
         {
-          label: "Value",
+          label: words.value,
           color: cssOf(focus.node),
           value: <Figure value={focus.node.value} {...format} className={roles.figureS} />,
         },
         ...(focus.node.parent && focus.node.parent !== tree
           ? [
               {
-                label: <>Of <span translate={focus.node.parent.translate === false ? "no" : undefined}>{nameNode(focus.node.parent)}</span></>,
+                label: <span translate={focus.node.parent.translate === false ? "no" : undefined}>{words.of(nameNode(focus.node.parent))}</span>,
                 color: cssOf(focus.node.parent),
                 muted: true,
                 value: (
@@ -546,7 +548,7 @@ export function CirclePack({
             ]
           : []),
         {
-          label: "Of total",
+          label: words.ofTotal,
           color: "var(--chart-ink-3)",
           muted: true,
           value: (
@@ -653,7 +655,7 @@ export function CirclePack({
             describe={(index) => (circles[index] ? speak(circles[index].node) : "")}
             table={{
               caption: `${label}: ${nameNode(view)}`,
-              columns: ["Part", "Value", "Of parent", "Of total"],
+              columns: [words.part, words.value, words.ofParent, words.ofTotal],
               rows: circles.map((c) => [
                 c.level > 1 && c.node.parent
                   ? `${nameNode(c.node.parent)} · ${nameNode(c.node)}`

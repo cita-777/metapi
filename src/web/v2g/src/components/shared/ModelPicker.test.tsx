@@ -51,31 +51,50 @@ it('still fetches a catalog when used without a parent resource', async () => {
   await waitFor(() => expect(load).toHaveBeenCalledOnce());
 });
 
-it('账号数使用完整单复数模板，切换语言时刷新副标题并保留模型名称', async () => {
-  const models: MarketplaceModel[] = [0, 1, 2].map((count) => ({
-    name: `自定义模型-${count}`, accountCount: count, tokenCount: 0,
-    avgLatency: null, successRate: null, description: null, tags: [], supportedEndpointTypes: [], pricingSources: [],
-    accounts: Array.from({ length: count }, (_, id) => ({ id, site: '站点', username: null, latency: null, unitCost: null, balance: null, tokens: [] })),
-  }));
+const catalogModel = (name: string): MarketplaceModel => ({
+  name, accountCount: 0, tokenCount: 0, avgLatency: null, successRate: null, description: null,
+  tags: [], supportedEndpointTypes: [], pricingSources: [], accounts: [],
+});
+
+it('写明路由别名和不在列表里的当前值，切换语言时一起切换，模型名不变', async () => {
   function Harness() {
     const { toggleLanguage } = useI18n();
-    return <><button onClick={toggleLanguage}>toggle</button><ModelPicker value="" onValueChange={() => {}} models={models} /></>;
+    return <><button onClick={toggleLanguage}>toggle</button><ModelPicker value="已下线的模型" onValueChange={() => {}} models={[catalogModel('自定义模型')]} aliases={['别名']} /></>;
   }
   render(<I18nProvider><Harness /></I18nProvider>);
   const input = screen.getByRole('combobox');
-  const english = ['0 accounts', '1 account', '2 accounts'];
-  const chinese = ['0 个账号', '1 个账号', '2 个账号'];
-  for (const [step, expected] of [english, chinese, english].entries()) {
-    if (step > 0) {
-      fireEvent.keyDown(input, { key: 'Escape' });
-      fireEvent.click(await screen.findByRole('button', { name: 'toggle' }));
-    }
+  const notes = async () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     const options = await screen.findAllByRole('option');
-    expect(options).toHaveLength(models.length);
-    options.forEach((option, i) => {
-      expect(within(option).getByText(models[i].name)).toBeTruthy();
-      expect(within(option).getByText(expected[i])).toBeTruthy();
+    const found = ['别名', '已下线的模型', '自定义模型'].map((name, index) => {
+      expect(within(options[index]!).getByText(name)).toBeTruthy();
+      return options[index]!.textContent!.replace(name, '');
     });
-  }
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('option')).toBeNull());
+    return found;
+  };
+  const english = await notes();
+  expect(english[2]).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'toggle' }));
+  expect(await notes()).toEqual(['路由别名', '不在当前模型列表中', '']);
+});
+
+it('允许时可以直接使用输入的模型名，否则只能从列表里选', async () => {
+  const change = vi.fn();
+  const search = (allowCustom: boolean) => {
+    render(<I18nProvider><ModelPicker value="" onValueChange={change} models={[catalogModel('model-a')]} allowCustom={allowCustom} /></I18nProvider>);
+    const input = screen.getByRole('combobox');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.change(input, { target: { value: 'model-new' } });
+    return input;
+  };
+  search(false);
+  await waitFor(() => expect(screen.queryByRole('option')).toBeNull());
+  cleanup();
+  const input = search(true);
+  await screen.findByRole('option', { name: /model-new/ });
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(change).toHaveBeenCalledWith('model-new'));
 });

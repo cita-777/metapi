@@ -235,7 +235,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     identityRevision = created.identityRevision;
   }
 
-  await convergeAccountMutation({
+  const convergence = await convergeAccountMutation({
     accountId,
     expectedIdentityRevision: identityRevision,
     preferredApiToken,
@@ -259,5 +259,6 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     apiTokenFound: !!preferredApiToken,
     tokenCount: apiTokens.length,
     reusedAccount: !!existing,
+    modelRefreshResult: convergence.modelRefreshResult,
   };
 }

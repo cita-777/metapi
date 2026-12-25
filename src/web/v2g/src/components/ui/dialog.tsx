@@ -3,6 +3,7 @@ import { Dialog as DialogPrimitive } from "@animate-ui/react/primitives/base-ui/
 import { cn } from "@/lib/utils"
 
 import { Button } from "@/components/ui/button"
+import { usePopupFocus } from "@/components/ui/use-popup-focus"
 import { XIcon } from "lucide-react"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
@@ -29,7 +30,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-200 bg-black/35",
+        "fixed inset-0 isolate z-200 bg-black/30",
         className
       )}
       {...props}
@@ -47,14 +48,16 @@ function DialogContent({
   showCloseButton?: boolean
   closeLabel?: string
 }) {
+  const focus = usePopupFocus()
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         data-workbench-modal
+        {...focus}
         className={cn(
-          "fixed top-1/2 left-1/2 z-201 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl bg-popover p-5 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none sm:max-w-md",
+          "fixed top-1/2 left-1/2 z-201 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[22px] bg-popover p-6 text-sm text-popover-foreground shadow-[var(--cb-shadow-pop)] ring-1 ring-foreground/8 outline-none sm:max-w-md",
           className
         )}
         {...props}
@@ -67,7 +70,7 @@ function DialogContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-3 right-3"
+                className="absolute top-4 right-4"
                 size="icon-sm"
               />
             }
@@ -103,7 +106,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -123,7 +126,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "text-base leading-none font-medium",
+        "pr-8 text-lg leading-snug font-semibold tracking-[-0.015em]",
         className
       )}
       {...props}

@@ -1,25 +1,22 @@
 import {
-  useDeferredValue,
+  isValidElement,
+  useEffect,
   useId,
-  useMemo,
+  useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import { toast } from "@/components/ui/toast";
-import { Badge } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/primitives";
 import { Combobox } from "@/components/ui/combobox";
-import { FilterBar } from "./FilterBar";
-import { Checkbox } from "@/components/ui/controls";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/controls";
 import { Switch } from "@/components/ui/controls";
-import { useSidebar } from "@/components/ui/sidebar";
 import {
   Select,
   SelectContent,
@@ -37,39 +34,50 @@ import {
   SheetFooter,
 } from "@/components/ui/overlays";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   ConfirmationPopover,
   ConfirmationPopoverTrigger,
   ConfirmationPopoverContent,
 } from "@/components/ui/overlays";
-import { PaginationBar } from "./PaginationBar";
 import { PiMascot } from "./PiMascot";
-import { CorbelLand, CorbelRiseTitle } from "@/components/ui/corbel-dashboard";
+import { CorbelRiseTitle } from "@/components/ui/corbel-dashboard";
 import { cn } from "@/lib/utils";
 import { formatCompactNumber, formatInteger } from '../../../../domain/displayFormat';
-import { STATUS_META, type Status } from "@/types";
-import { formatMessage, useI18n } from '../../../../i18n';
+import { useI18n } from '../../../../i18n';
+import { copyToClipboard } from '../../../../browser';
 
 export function PageHeading({
   title,
-  description,
+  count,
   action,
   extra,
 }: {
   title: string;
-  description: string;
+  /** 记录总数，用浅色跟在标题后面。 */
+  count?: number;
   action?: ReactNode;
   extra?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-4 pb-0.5">
-      <div className="min-w-0 basis-72 flex-1">
-        <div className="flex flex-wrap items-center gap-3">
-          <CorbelRiseTitle text={title} />
-          {extra}
-        </div>
-        <p className="cb-muted mt-1.5 text-sm leading-relaxed">
-          {description}
-        </p>
+    <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <CorbelRiseTitle text={title} />
+        {count !== undefined && count > 0 && (
+          <span
+            title={formatInteger(count)}
+            className="text-2xl leading-[1.16] font-semibold tracking-[-0.025em] text-(--cb-faint)/80 tabular-nums sm:text-title"
+          >
+            {formatCompactNumber(count)}
+          </span>
+        )}
+        {extra}
       </div>
       {action && (
         <div className="flex flex-wrap items-center gap-2">{action}</div>
@@ -91,103 +99,80 @@ export function CreateButton({
     </Button>
   );
 }
-export function Stats({
-  items,
-}: {
-  items: { label: string; value: ReactNode; hint?: string; title?: string }[];
-}) {
-  return (
-    <div
-      className={cn(
-        "grid gap-3.5",
-        items.length <= 2
-          ? "grid-cols-1 sm:grid-cols-2"
-          : items.length === 3
-            ? "grid-cols-1 sm:grid-cols-3"
-            : "grid-cols-2 xl:grid-cols-4",
-      )}
-    >
-      {items.map((item, idx) => (
-        <CorbelLand
-          key={item.label}
-          index={idx}
-          as="div"
-          className={cn(
-            idx === 0 ? "cb-tile cb-sky" : "cb-pane",
-            "min-w-0 px-5 py-[18px] max-sm:px-3.5",
-          )}
-        >
-          <p className="cb-muted text-control font-semibold">{item.label}</p>
-          {/* 数值和说明单行截断，悬停 title 显示全文；数字的 title 是完整整数。 */}
-          <p
-            title={item.title ?? (typeof item.value === 'number' ? formatInteger(item.value) : typeof item.value === 'string' ? item.value : undefined)}
-            className="mt-2 truncate text-2xl font-semibold leading-[1.1] tracking-[-0.025em] tabular-nums"
-          >
-            {typeof item.value === 'number' ? formatCompactNumber(item.value) : item.value}
-          </p>
-          {item.hint && (
-            <p title={item.hint} className="cb-faint mt-1.5 truncate text-xs">{item.hint}</p>
-          )}
-        </CorbelLand>
-      ))}
-    </div>
-  );
-}
-export function Section({
-  title,
-  description,
-  children,
-  action,
-  className,
-  contentClassName,
-}: {
-  title: string;
-  description?: string;
-  children: ReactNode;
-  action?: ReactNode;
-  className?: string;
-  contentClassName?: string;
-}) {
-  return (
-    <Card elevation="flat" className={cn("h-full", className)}>
-      <CardHeader className="flex-row items-start justify-between gap-3">
-        <div className="min-w-0">
-          <CardTitle className="text-base">{title}</CardTitle>
-          {description && (
-            <p className="cb-faint mt-1 text-xs leading-relaxed">
-              {description}
-            </p>
-          )}
-        </div>
-        {action}
-      </CardHeader>
-      <CardContent
-        className={cn("flex flex-1 flex-col gap-4", contentClassName)}
-      >
-        {children}
-      </CardContent>
-    </Card>
-  );
-}
 export function Field({
   label,
   children,
   hint,
+  action,
+  group = false,
 }: {
   label: string;
   children: ReactNode;
-  hint?: string;
+  hint?: ReactNode;
+  /** 标签右侧的小操作，例如跳去新建。 */
+  action?: ReactNode;
+  /** 里面是一组按钮而不是单个输入框时用。label 元素会把点击转给第一个按钮。 */
+  group?: boolean;
 }) {
+  // 按钮放在 label 里会被当成它对应的控件，点标签文字就等于点按钮，所以放在外面。
+  if (action && !group)
+    return (
+      <div className="relative grid min-w-0 content-start">
+        <Field label={label} hint={hint}>
+          {children}
+        </Field>
+        <span className="absolute top-0 right-0 flex min-h-5 items-center">{action}</span>
+      </div>
+    );
+  const Comp = group ? "div" : "label";
   return (
-    <label className="grid min-w-0 gap-2 text-sm">
-      <span className="font-medium">{label}</span>
+    <Comp
+      {...(group ? { role: "group", "aria-label": label } : {})}
+      className="grid min-w-0 content-start gap-2 text-sm"
+    >
+      <span className="flex min-h-5 items-center justify-between gap-3">
+        <span className="text-control font-semibold">{label}</span>
+        {action}
+      </span>
       {children}
       {hint && (
         <span className="text-xs leading-relaxed text-muted-foreground">
           {hint}
         </span>
       )}
-    </label>
+    </Comp>
+  );
+}
+/** 表单里少用的设置。收起时不挂载内容，隐藏字段不会挡住表单提交；已填的值由调用方保存。 */
+export function FormSection({
+  title,
+  children,
+  defaultOpen = false,
+}: {
+  title: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="border-t border-[var(--cb-line)] pt-2"
+    >
+      <CollapsibleTrigger className="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-center justify-between gap-3 rounded-control px-3 py-2.5 text-left outline-none hover:bg-[var(--cb-surface-2)] focus-visible:ring-3 focus-visible:ring-ring/40">
+        <span className="min-w-0 text-control font-semibold">{title}</span>
+        <ChevronDown
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform duration-200",
+            open && "rotate-180",
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="space-y-5 pt-3 pb-1">{children}</div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 export function Choice({
@@ -195,28 +180,58 @@ export function Choice({
   onChange,
   options,
   label,
+  placeholder,
+  disabled,
+  tiles = false,
   className,
 }: {
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string; translate?: boolean }[];
+  options: { value: string; label: string; translate?: boolean; icon?: ReactNode }[];
   label: string;
+  placeholder?: string;
+  disabled?: boolean;
+  /** 选项很少时直接平铺出来，不用点开下拉框。外层的 Field 要加 group。 */
+  tiles?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
   const selected = options.find((option) => option.value === value);
+  if (tiles) return (
+    <div role="group" aria-label={t(label)} className={cn("grid grid-cols-2 gap-1.5 sm:auto-cols-fr sm:grid-flow-col sm:grid-cols-none", className)}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          disabled={disabled}
+          aria-pressed={option.value === value}
+          translate={option.translate === false ? "no" : undefined}
+          onClick={() => onChange(option.value)}
+          className={cn(
+            "flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-2 rounded-control px-2.5 py-2 text-control font-semibold transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+            option.value === value
+              ? "bg-[var(--cb-pill)] text-[var(--cb-on-pill)]"
+              : "cb-well cb-muted hover:bg-[var(--cb-line)] hover:text-[var(--cb-text)]",
+          )}
+        >
+          {option.icon}
+          <span className="truncate">{option.label}</span>
+        </button>
+      ))}
+    </div>
+  );
   if (options.length > 15) return (
-    <Combobox options={options} value={value} onValueChange={onChange}
-      aria-label={label} searchPlaceholder="搜索选项…" className={className} />
+    <Combobox options={options} value={value} onValueChange={onChange} disabled={disabled}
+      aria-label={label} placeholder={placeholder} searchPlaceholder="搜索选项…" className={className} />
   );
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select value={value} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger
         data-slot="choice-trigger"
         aria-label={t(label)}
         className={cn("w-full min-w-0", className)}
       >
-        <SelectValue className="min-w-0 truncate" title={selected?.translate === false ? selected.label : t(selected?.label ?? '')} translate={selected?.translate === false ? 'no' : undefined} />
+        <SelectValue className="min-w-0 truncate" placeholder={placeholder} title={selected?.translate === false ? selected.label : t(selected?.label ?? '')} translate={selected?.translate === false ? 'no' : undefined} />
       </SelectTrigger>
       <SelectContent>
         {options.map((o) => (
@@ -236,18 +251,18 @@ export function Toggle({
   onChange,
 }: {
   label: string;
-  hint?: string;
+  hint?: ReactNode;
   checked: boolean;
   disabled?: boolean;
   onChange: (v: boolean) => void;
 }) {
   const id = useId();
   return (
-    <div className="flex items-center justify-between gap-4 py-2">
-      <label htmlFor={id} className="min-w-0 text-sm">
-        <span className="font-medium">{label}</span>
+    <div className="flex min-h-11 items-center justify-between gap-4 rounded-control bg-[var(--cb-well)] px-4 py-2.5">
+      <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer text-sm">
+        <span className="text-control font-semibold">{label}</span>
         {hint && (
-          <span className="mt-1 block text-xs text-muted-foreground">
+          <span className="mt-0.5 block text-xs text-muted-foreground">
             {hint}
           </span>
         )}
@@ -256,40 +271,64 @@ export function Toggle({
     </div>
   );
 }
-export function StatusBadge({ status }: { status: Status }) {
-  const meta = STATUS_META[status];
-  return (
-    <Badge variant={meta.badgeVariant}>
-      <span className={`size-1.5 rounded-full ${meta.dotClass}`} />
-      {meta.label}
-    </Badge>
-  );
+/** 文字被截断时放进 title 的全文。只认单独一段文字，或只包着一段文字的元素。 */
+function plainText(node: ReactNode): string | undefined {
+  const content = isValidElement<{ children?: ReactNode }>(node) ? node.props.children : node;
+  return typeof content === "string" ? content : undefined;
 }
+
 export function Editor({
   title,
-  description = "更改将在服务器保存，并用于后续请求。",
+  avatar,
+  description,
   children,
   onClose,
   onSave,
   error,
+  notice,
   saveLabel = "保存更改",
+  savingLabel = "保存中…",
   saving = false,
+  draft,
+  footer,
+  footerStart,
 }: {
   title: string;
-  description?: string;
+  /** 正在编辑或查看的对象，放在标题左侧。 */
+  avatar?: ReactNode;
+  description?: ReactNode;
   children?: ReactNode;
   onClose: () => void;
   onSave?: () => void;
   error?: string;
+  /** 保存过程中的进度，或失败后还剩哪些步骤。 */
+  notice?: string;
   saveLabel?: string;
+  savingLabel?: string;
   saving?: boolean;
+  /** 表单当前内容。传入后，内容有改动时点遮罩、按 Esc 或点右上角关闭都会先确认。 */
+  draft?: unknown;
+  /** 只查看、不保存的抽屉在底部放的操作。 */
+  footer?: ReactNode;
+  /** 放在底部最左边的次要操作，例如“发送测试”。 */
+  footerStart?: ReactNode;
 }) {
   const id = useId();
+  const content = JSON.stringify(draft);
+  const [initial] = useState(content);
+  const [confirming, setConfirming] = useState(false);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  // 保存时按钮会禁用，浏览器随之丢掉焦点。失败后还给按钮，键盘用户不用从头再找。
+  useEffect(() => {
+    if (error && !saving && document.activeElement === document.body) saveButton.current?.focus();
+  }, [error, saving]);
   return (
     <Sheet
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (open) return;
+        if (draft !== undefined && content !== initial) setConfirming(true);
+        else onClose();
       }}
     >
       <SheetContent
@@ -297,268 +336,142 @@ export function Editor({
         className="w-full sm:max-w-xl"
         closeLabel={`关闭${title}`}
       >
-        <SheetHeader>
-          <SheetTitle>{title}</SheetTitle>
-          <SheetDescription>{description}</SheetDescription>
+        <SheetHeader className={cn(avatar && "flex-row items-center gap-3.5")}>
+          {avatar}
+          <div className="grid min-w-0 gap-0.5">
+            <SheetTitle>{title}</SheetTitle>
+            {description && (
+              <SheetDescription title={plainText(description)} className="truncate">
+                {description}
+              </SheetDescription>
+            )}
+          </div>
         </SheetHeader>
         <SheetBody>
           <form
             id={id}
-            className="space-y-5 pb-6"
+            className="space-y-6"
             onSubmit={(e) => {
               e.preventDefault();
               onSave?.();
             }}
           >
             {children}
-            {error && (
-              <p
-                role="alert"
-                className="rounded-xl bg-[var(--cb-down-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--cb-down)]"
-              >
-                {error}
-              </p>
-            )}
           </form>
         </SheetBody>
+        {/* 放在滚动区外，长表单里也能看到保存进度和失败原因。 */}
+        {notice && (
+          <p role="status" className="mx-7 mb-3 shrink-0 text-xs leading-relaxed text-muted-foreground max-sm:mx-5">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p
+            role="alert"
+            className="mx-7 mb-3 max-h-32 shrink-0 overflow-y-auto rounded-control bg-[var(--cb-down-soft)] px-4 py-3 text-xs font-medium break-words text-[var(--cb-down)] max-sm:mx-5"
+          >
+            {error}
+          </p>
+        )}
         <SheetFooter className="flex-row justify-end">
+          {footerStart && <div className="mr-auto">{footerStart}</div>}
           <Button variant="ghost" onClick={onClose}>
             {onSave ? "取消" : "关闭"}
           </Button>
           {onSave && (
-            <Button type="submit" form={id} disabled={saving}>
-              {saving ? "保存中…" : saveLabel}
+            <Button ref={saveButton} type="submit" form={id} disabled={saving}>
+              {saving ? savingLabel : saveLabel}
             </Button>
           )}
+          {footer}
         </SheetFooter>
       </SheetContent>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>放弃未保存的更改？</AlertDialogTitle>
+            <AlertDialogDescription>
+              关闭后，刚才填写的内容不会保留。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>继续编辑</AlertDialogCancel>
+            <AlertDialogAction onClick={onClose}>放弃更改</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Sheet>
   );
 }
-export function DeleteAction({
+/** 批量删除、重置这类不便撤销的操作先确认再执行。 */
+export function ConfirmButton({
   title,
   description,
+  confirmLabel = "确认",
   onConfirm,
-}: {
-  title: string;
-  description: string;
+  children,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "title" | "onClick"> & {
+  title: ReactNode;
+  description: ReactNode;
+  confirmLabel?: string;
   onConfirm: () => void;
 }) {
-  const { t } = useI18n();
   return (
     <ConfirmationPopover>
       <ConfirmationPopoverTrigger asChild>
-        <Button size="icon-xs" variant="ghost" translate="no" aria-label={`${t('删除')} ${title}`}>
-          <Trash2 />
-        </Button>
+        <Button {...props}>{children}</Button>
       </ConfirmationPopoverTrigger>
       <ConfirmationPopoverContent
-        title={<>{t('删除')} <span translate="no">{title}</span>?</>}
+        title={title}
         description={description}
-        confirmLabel="确认删除"
+        confirmLabel={confirmLabel}
         cancelLabel="取消"
         onConfirm={onConfirm}
       />
     </ConfirmationPopover>
   );
 }
+/** 标题和按钮能说清楚时不写说明；什么都不传时表示筛选没有结果。 */
 export function EmptyMessage({
-  children = "没有匹配的记录，试试其他筛选条件。",
+  title,
+  children = title ? undefined : "没有匹配的记录",
+  action,
   state = "unknown",
 }: {
+  title?: ReactNode;
   children?: ReactNode;
+  action?: ReactNode;
   state?: "idle" | "working" | "success" | "warning" | "error" | "unknown";
 }) {
   return (
-    <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
-      <PiMascot state={state} size={76} follow />
-      <p>{children}</p>
+    <div className="flex flex-col items-center gap-3 px-6 py-16 text-center text-sm text-muted-foreground">
+      <PiMascot state={state} size={88} follow />
+      {title && (
+        <p className="mt-1 text-xl font-semibold tracking-[-0.02em] text-foreground">{title}</p>
+      )}
+      {children && (
+        <p className="max-w-md text-balance leading-relaxed">{children}</p>
+      )}
+      {action && (
+        <div className="mt-2 flex flex-wrap justify-center gap-2">{action}</div>
+      )}
     </div>
   );
 }
-export async function copyText(value: string) {
+export async function copyText(value: string, message = "已复制"): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(value);
-    toast.success("已复制");
+    await copyToClipboard(value);
+    toast.success(message);
+    return true;
   } catch {
     toast.error("未能访问剪贴板，请手动复制");
+    return false;
   }
 }
-export function RecordList<T extends { id: string }>({
-  rows,
-  columns,
-  searchText,
-  label,
-  filters,
-  batch,
-  initialQuery = "",
-}: {
-  rows: T[];
-  columns: {
-    label: string;
-    render: (row: T) => ReactNode;
-    className?: string;
-  }[];
-  searchText: (row: T) => string;
-  label: string;
-  filters?: ReactNode;
-  batch?: (ids: string[], clear: () => void) => ReactNode;
-  initialQuery?: string;
-}) {
-  const { t } = useI18n();
-  const { isNarrow } = useSidebar();
-  const [q, setQ] = useState(initialQuery);
-  const query = useDeferredValue(q);
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
-  const [selection, setSelection] = useState<string[]>([]);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return needle
-      ? rows.filter((r) => searchText(r).toLowerCase().includes(needle))
-      : rows;
-  }, [rows, query, searchText]);
-  const count = Math.max(1, Math.ceil(filtered.length / size));
-  const current = Math.min(page, count);
-  const visible = filtered.slice((current - 1) * size, current * size);
-  const ids = selection.filter((id) => rows.some((r) => r.id === id));
-  const toggle = (id: string) =>
-    setSelection((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  return (
-    <div className="min-w-0 space-y-3.5">
-      <FilterBar
-        label={formatMessage('搜索 {label}', { label: t(label) }, t)}
-        placeholder={formatMessage('搜索 {label}…', { label: t(label) }, t)}
-        value={q}
-        onValueChange={(value) => { setQ(value); setPage(1); }}
-        trailing={<span className="cb-well cb-muted rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums">{filtered.length.toLocaleString()} 项</span>}
-      >
-        {filters}
-      </FilterBar>
-      {batch && ids.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-[18px] bg-[var(--cb-primary-soft)] px-4 py-2.5 text-control font-medium text-[var(--cb-primary-ink)]">
-          <span className="font-semibold">已选 {ids.length} 项</span>
-          {batch(ids, () => setSelection([]))}
-        </div>
-      )}
-      <Card
-        material="thick"
-        elevation="flat"
-        className="gap-0 overflow-hidden py-0"
-      >
-        {!isNarrow ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-[var(--cb-line)] bg-[var(--cb-surface-2)] text-xs font-semibold text-[var(--cb-muted)]">
-                <tr>
-                  {batch && (
-                    <th className="w-11 py-2.5 pl-5 pr-2">
-                      <Checkbox
-                        aria-label={`全选当前页${label}`}
-                        checked={
-                          visible.length > 0 &&
-                          visible.every((r) => ids.includes(r.id))
-                        }
-                        onCheckedChange={(checked) =>
-                          setSelection((prev) =>
-                            checked
-                              ? [
-                                  ...new Set([
-                                    ...prev,
-                                    ...visible.map((r) => r.id),
-                                  ]),
-                                ]
-                              : prev.filter(
-                                  (id) => !visible.some((r) => r.id === id),
-                                ),
-                          )
-                        }
-                      />
-                    </th>
-                  )}
-                  {columns.map((c) => (
-                    <th
-                      key={c.label}
-                      className={`whitespace-nowrap px-4 py-2.5 font-semibold first:pl-5 last:pr-5 ${c.className ?? ""}`}
-                    >
-                      {c.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--cb-line)]">
-                {visible.map((row) => (
-                  <tr key={row.id} className="cb-row">
-                    {batch && (
-                      <td className="py-3 pl-5 pr-2">
-                        <Checkbox
-                          aria-label={`选择 ${row.id}`}
-                          checked={ids.includes(row.id)}
-                          onCheckedChange={() => toggle(row.id)}
-                        />
-                      </td>
-                    )}
-                    {columns.map((c) => (
-                      <td
-                        key={c.label}
-                        className={`px-4 py-3 first:pl-5 last:pr-5 ${c.className ?? ""}`}
-                      >
-                        {c.render(row)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--cb-line)]">
-            {visible.map((row) => (
-              <article key={row.id} className="space-y-3 p-4">
-                {batch && (
-                  <Checkbox
-                    aria-label={`选择 ${row.id}`}
-                    checked={ids.includes(row.id)}
-                    onCheckedChange={() => toggle(row.id)}
-                  />
-                )}
-                {columns.map((c, i) => (
-                  <div
-                    key={c.label}
-                    className={
-                      i === 0
-                        ? "font-semibold text-[var(--cb-text)]"
-                        : "flex items-start justify-between gap-4 text-sm"
-                    }
-                  >
-                    {i > 0 && (
-                      <span className="cb-faint shrink-0 text-xs font-medium">
-                        {c.label}
-                      </span>
-                    )}
-                    <div className="min-w-0 break-words">{c.render(row)}</div>
-                  </div>
-                ))}
-              </article>
-            ))}
-          </div>
-        )}
-        {filtered.length === 0 && <EmptyMessage />}
-      </Card>
-      <PaginationBar
-        page={current}
-        pageCount={count}
-        total={filtered.length}
-        pageSize={size}
-        pageSizeOptions={[10, 20, 40]}
-        onPageChange={setPage}
-        onPageSizeChange={(v) => {
-          setSize(v);
-          setPage(1);
-        }}
-      />
-    </div>
-  );
+export type ListStatus = "loading" | "error" | "ready";
+export function listStatus(...resources: { data: unknown; error: unknown }[]): ListStatus {
+  const missing = resources.filter((resource) => !resource.data);
+  if (missing.length === 0) return "ready";
+  return missing.some((resource) => resource.error) ? "error" : "loading";
 }

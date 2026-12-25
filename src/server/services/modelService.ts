@@ -4,7 +4,7 @@ import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.j
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -18,6 +18,7 @@ import {
   isUsableAccountToken,
 } from './accountTokenService.js';
 import {
+  isApiKeyConnection,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
   requiresManagedAccountTokens,
@@ -43,6 +44,7 @@ import {
   setModelContextLengths,
 } from './modelContextLengthCache.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
+import { isApiKeyRejected } from './apiKeyRejection.js';
 import {
   discoverAntigravityModelsFromCloud,
   discoverClaudeModelsFromCloud,
@@ -401,6 +403,21 @@ async function disableProbedModels(
       await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
     }
   });
+}
+
+/** 撤销 `disableProbedModels`：模型移出站点禁用名单时，把连接里的可用标记也恢复，否则重建路由仍会跳过它。 */
+export async function restoreSiteModelAvailability(siteId: number, modelNames: string[]): Promise<void> {
+  if (modelNames.length === 0) return;
+  const accounts = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'))).all();
+  if (accounts.length === 0) return;
+  await db.update(schema.modelAvailability).set({ available: true })
+    .where(and(
+      inArray(schema.modelAvailability.accountId, accounts.map((account: { id: number }) => account.id)),
+      inArray(sql`lower(${schema.modelAvailability.modelName})`, modelNames.map((name) => name.toLowerCase())),
+      eq(schema.modelAvailability.available, false),
+    ))
+    .run();
 }
 
 export async function probeSiteModels(
@@ -1251,7 +1268,9 @@ async function refreshAccountModelAvailability(
       setModelContextLengths(previousModelContextLengths ?? new Map(), modelContextScope);
     });
     const firstMessage = failureMessages[0] || '';
-    const errorCode = firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
+    const apiKey = !firstMessage && isApiKeyConnection(account) && account.apiToken?.trim();
+    const rejected = apiKey && await withAccountProxyOverride(accountProxyUrl, () => isApiKeyRejected(site, apiKey));
+    const errorCode = rejected ? 'unauthorized' : firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,

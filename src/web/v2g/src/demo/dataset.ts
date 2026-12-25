@@ -9,16 +9,22 @@ import type { ManagementAccount, ManagementSite } from '../../../../shared/manag
 import type { RouteDecision } from '../../../../shared/tokenRouteContract';
 import type { InsightLog, ManagedRoute, MarketplaceModel, RouteSummary } from '../../../api';
 import { getBrand } from '../../../components/brandRegistry';
+import { demoAnnouncements, demoCheckins, demoEvents } from './activity';
+import { createDemoClock, DAY, lazy } from './clock';
+import {
+  demoAccessType, demoAccount, demoChannel, demoModel, demoPlatform, demoSite, demoTokens, oauthConnections, tokenCandidates,
+} from './credentials';
 import { managementAccount, managementSite } from './fixtures/resources';
 import { connectionName, routeFixture } from './fixtures/routes';
 import type { Scenario } from './fixtures/scenarios';
 import { usageLog } from './fixtures/usage';
+import { clientFamilyOf, demoTraces } from './system';
+import { dashboardHistory, demoKeys, logKeyId } from './usageStats';
 
 export type DemoScope = 'all' | 'account' | 'oauth';
 
 export const DEMO_LOG_COUNT = 10_000;
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 const INSIGHT_WINDOW_MS = 48 * HOUR;
 const CALENDAR_DAYS = 364;
 const INSIGHT_ROW_BUDGET = 20_000;
@@ -30,11 +36,6 @@ const scenarioOf = (index: number) => groups[Math.floor(index / 3)];
 
 // 第 i 条日志距生成时刻的秒数：近期密集、远期稀疏，1 万条约覆盖 354 天。
 const ageSeconds = (index: number) => 45 + 60 * index + 0.3 * index * index;
-
-function dayFormatter(timeZone: string) {
-  const format = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
-  return (time: number) => format.format(time);
-}
 
 // 每个样本的模型各有一条路由，渠道取同组 3 个连接，渠道 id 全局唯一。
 function buildRoutes() {
@@ -60,7 +61,7 @@ function routeDecision(route: ManagedRoute): RouteDecision {
     accountId: channel.accountId,
     username: channel.account.username ?? `account-${channel.accountId}`,
     siteName: channel.site.name,
-    tokenName: 'default',
+    tokenName: channel.token?.name ?? 'default',
     sourceModel: channel.sourceModel ?? route.modelPattern,
     priority: channel.priority ?? 0,
     weight: channel.weight ?? 10,
@@ -89,6 +90,7 @@ function demoLog(index: number, now: number, routes: ReturnType<typeof buildRout
   const entity = index % ENTITY_COUNT;
   const base = usageLog(scenarioOf(entity), index, entity);
   const { record } = routes[entity];
+  const round = Math.floor(index / ENTITY_COUNT);
   const retried = base.status === 'success' && index % 7 === 3;
   return {
     ...base,
@@ -97,6 +99,10 @@ function demoLog(index: number, now: number, routes: ReturnType<typeof buildRout
     routeId: record.id,
     channelId: record.channels[0].id,
     accountId: entity + 1,
+    downstreamApiKeyId: logKeyId(entity, round),
+    clientFamily: clientFamilyOf(round),
+    accessType: demoAccessType(entity + 1),
+    platform: demoPlatform(entity + 1),
     username: connectionName(entity + 1),
     status: retried ? 'retried' : base.status,
     retryCount: retried ? 1 + (index % 2) : 0,
@@ -110,32 +116,31 @@ function demoLog(index: number, now: number, routes: ReturnType<typeof buildRout
   };
 }
 
-function lazy<T>(build: () => T): () => T {
-  let value: T | undefined;
-  let ready = false;
-  return () => {
-    if (!ready) {
-      value = build();
-      ready = true;
-    }
-    return value as T;
-  };
-}
-
 export type DemoDataset = ReturnType<typeof createDemoDataset>;
 
 // 所有数据都由 Storybook 共用的 fixture 派生，按需在浏览器内生成，不写入仓库。
 export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const clock = createDemoClock(now, timezone);
   const routeFixtures = buildRoutes();
-  const routes = routeFixtures.map(fixture => fixture.record);
-  const models: MarketplaceModel[] = routeFixtures.map(fixture => fixture.catalogModel);
-  const modelsOf = (accountId: number) => models.filter(model => model.accounts.some(account => account.id === accountId));
-  const sites: ManagementSite[] = Array.from({ length: ENTITY_COUNT }, (_, index) => managementSite(scenarioOf(index), index));
+  const catalog = routeFixtures.map(fixture => fixture.catalogModel);
+  const modelsOf = (accountId: number) => catalog.filter(model => model.accounts.some(account => account.id === accountId));
+  const sites: ManagementSite[] = Array.from({ length: ENTITY_COUNT }, (_, index) =>
+    demoSite(managementSite(scenarioOf(index), index)));
   const accounts: ManagementAccount[] = sites.map((_, index) =>
-    managementAccount(scenarioOf(index), index, modelsOf(index + 1).length));
+    demoAccount(managementAccount(scenarioOf(index), index, modelsOf(index + 1).length), clock));
+  const tokens = demoTokens(accounts, catalog);
+  const models: MarketplaceModel[] = catalog.map(model => demoModel(model, tokens));
+  const routes: ManagedRoute[] = routeFixtures.map(({ record }, index) => ({
+    ...record,
+    // 日志都走第一条通道，其余通道依次更早用过。
+    channels: record.channels.map((channel, position) =>
+      demoChannel(channel, tokens, clock.iso(now - ageSeconds(index + position * ENTITY_COUNT) * 1000))),
+  }));
   const decisions = Object.fromEntries(routes.map(route => [String(route.id), routeDecision(route)]));
   const logs = lazy(() => Array.from({ length: DEMO_LOG_COUNT }, (_, index) => demoLog(index, now, routeFixtures)));
-  const dayOf = dayFormatter(timezone);
+  const { dayOf } = clock;
+  const checkins = lazy(() => demoCheckins(accounts, clock));
+  const announcements = lazy(() => demoAnnouncements(accounts, clock));
   const inScope = (scope: DemoScope) => (row: InsightLog) => scope === 'all' || row.accessType === scope;
   const scopedAccounts = (scope: DemoScope) =>
     accounts.filter(account => scope === 'all' || (scope === 'oauth') === !!account.oauthProvider);
@@ -230,8 +235,18 @@ export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeForm
 
   return {
     now,
+    clock,
     sites,
     accounts,
+    tokens,
+    tokenCandidates: tokenCandidates(models, tokens),
+    oauthConnections: oauthConnections(accounts, models, clock),
+    keys: lazy(() => demoKeys(logs(), clock)),
+    history: lazy(() => dashboardHistory(sites, logs(), clock)),
+    checkins,
+    announcements,
+    events: lazy(() => demoEvents({ checkins: checkins(), announcements: announcements(), logs: logs(), accounts, tokens }, clock)),
+    traces: lazy(() => demoTraces(logs(), sites)),
     routes,
     routeSummaries,
     decisions,

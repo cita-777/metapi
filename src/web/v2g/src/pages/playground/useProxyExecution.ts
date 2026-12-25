@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type ProxyTestJobResponse, type ProxyTestRequestEnvelope } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { invalidateDomains } from '@/app/domainResources';
+import { errorMessage } from './proxyError';
 
 function pause(signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -51,18 +52,20 @@ export function useProxyExecution() {
     setError('');
     setResult(null);
     setJob(null);
-    if (envelope) setRequest(envelope);
+    setRequest(envelope ?? null);
     try {
       if (resumeId || envelope?.jobMode) {
         const created = resumeId
           ? await api.getProxyTestJob(resumeId, { signal })
           : await api.startProxyTestJob(envelope!, { signal });
+        // 按编号查询的任务不是这里创建的，离开页面时不能删掉。
+        const owned = !resumeId;
         if (!current()) {
-          if (created.status === 'pending')
+          if (owned && created.status === 'pending')
             void api.deleteProxyTestJob(created.jobId).catch(() => undefined);
           return;
         }
-        pendingJob.current = created.status === 'pending' ? created.jobId : null;
+        pendingJob.current = owned && created.status === 'pending' ? created.jobId : null;
         setJob(created);
         const state = { job: created };
         while (state.job.status === 'pending') {
@@ -74,29 +77,39 @@ export function useProxyExecution() {
         }
         pendingJob.current = null;
         if (state.job.status !== 'succeeded')
-          throw new Error(
-            typeof state.job.error === 'string'
-              ? state.job.error
-              : JSON.stringify(state.job.error ?? state.job.status),
-          );
+          throw new Error(errorMessage(state.job.error ?? state.job.status));
         if (current()) setResult(state.job.result);
         return;
       }
       if (!envelope) return;
       if (envelope.stream) {
         const events: unknown[] = [];
-        await api.consumeProxyTestEvents(envelope, {
-          signal,
-          onEvent: (event) => {
-            events.push(event);
-            if (current()) setResult([...events]);
-            if (event && typeof event === 'object' && 'error' in event)
-              throw new Error(JSON.stringify(event.error));
-          },
-        });
+        // 事件来得很密，每一帧最多更新一次界面。
+        let frame = 0;
+        const show = () => {
+          frame = 0;
+          if (current()) setResult([...events]);
+        };
+        try {
+          await api.consumeProxyTestEvents(envelope, {
+            signal,
+            onEvent: (event) => {
+              events.push(event);
+              frame ||= requestAnimationFrame(show);
+              if (event && typeof event === 'object' && 'error' in event && event.error)
+                throw new Error(errorMessage(event.error));
+            },
+          });
+        } finally {
+          cancelAnimationFrame(frame);
+          if (events.length > 0) show();
+        }
         return;
       }
-      const response: unknown = await api.proxyTest(envelope, { signal, timeoutMs: 0 });
+      const response: unknown = await api.proxyTest(envelope, {
+        signal,
+        timeoutMs: 0,
+      });
       if (current()) setResult(response);
     } catch (failure) {
       if (current())

@@ -5,42 +5,6 @@ import { cn } from '@/lib/utils';
 
 export type { PiState };
 
-export const PI_STATE_META: Record<
-  PiState,
-  { label: string; heading: string; note: string }
-> = {
-  idle: {
-    label: '待命',
-    heading: '准备好，等你的下一次请求。',
-    note: '轻柔呼吸与眨眼，眼神会跟随你的指针。',
-  },
-  working: {
-    label: '处理中',
-    heading: '这次请求，正在认真处理。',
-    note: '身体微倾轻摇，头顶浮现毛绒省略号。',
-  },
-  success: {
-    label: '已完成',
-    heading: '收到了，这次请求已完成。',
-    note: '弯眼微笑回应，表示当前链路畅通无阻。',
-  },
-  warning: {
-    label: '需留意',
-    heading: '有些记录，值得你留意。',
-    note: '歪头斜眼提示，头顶浮现琥珀色感叹号。',
-  },
-  error: {
-    label: '请求失败',
-    heading: '这次没有完成，一起看看原因。',
-    note: '低头关切并亮起珊瑚红叉号，引导定位异常。',
-  },
-  unknown: {
-    label: '状态未知',
-    heading: '暂时看不到最新状态。',
-    note: '歪头眨眼思考，头顶浮现薰衣草紫问号。',
-  },
-};
-
 /**
  * Metapi 吉祥物 π（官网同款 3D 毛绒交互版）：
  * 始终启用 open-bot-avatar 的 fluffy 3D 毛绒材质、呼吸/眨眼/状态符号与指针眼神跟随；

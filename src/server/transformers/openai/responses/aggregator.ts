@@ -1278,6 +1278,20 @@ export function completeResponsesStream(
   ];
 }
 
+/** 失败原因可能在顶层的 error 或 message，也可能像 response.failed 那样在 response.error 里。 */
+export function getResponsesStreamFailureMessage(payload: unknown, fallback = 'upstream stream failed'): string {
+  if (!isRecord(payload)) return fallback;
+  const candidates = [
+    isRecord(payload.error) ? payload.error.message : undefined,
+    payload.message,
+    isRecord(payload.response) && isRecord(payload.response.error) ? payload.response.error.message : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return fallback;
+}
+
 export function failResponsesStream(
   state: OpenAiResponsesAggregateState,
   streamContext: StreamTransformContext,
@@ -1290,11 +1304,7 @@ export function failResponsesStream(
   const lines = buildSyntheticTerminalItemDoneEvents(state, 'failed');
   state.failed = true;
   const errorPayload = cloneRecord(payload);
-  const message = (
-    isRecord(errorPayload?.error) && typeof errorPayload.error.message === 'string'
-      ? errorPayload.error.message
-      : (typeof errorPayload?.message === 'string' ? errorPayload.message : 'upstream stream failed')
-  );
+  const message = getResponsesStreamFailureMessage(errorPayload);
   return [
     ...lines,
     serializeSse('response.failed', {

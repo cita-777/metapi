@@ -1341,21 +1341,7 @@ export async function tokensRoutes(app: FastifyInstance) {
       return { success: true, ...result };
     }
 
-    const { task, reused } = startBackgroundTask(
-      {
-        type: 'route',
-        title: '刷新模型并重建路由',
-        dedupeKey: 'refresh-models-and-rebuild-routes',
-        notifyOnFailure: true,
-        successMessage: (currentTask) => {
-          const rebuild = (currentTask.result as any)?.rebuild;
-          if (!rebuild) return '刷新模型并重建路由已完成';
-          return `刷新模型并重建路由完成：新增路由 ${rebuild.createdRoutes}，移除旧路由 ${rebuild.removedRoutes ?? 0}，新增通道 ${rebuild.createdChannels}，移除通道 ${rebuild.removedChannels}`;
-        },
-        failureMessage: (currentTask) => `刷新模型并重建路由失败：${currentTask.error || 'unknown error'}`,
-      },
-      async () => routeRefreshWorkflow.refreshModelsAndRebuildRoutes({ rebuildPatternRoutes: true }),
-    );
+    const { task, reused } = routeRefreshWorkflow.queueModelRefreshAndRouteRebuild({ rebuildPatternRoutes: true });
 
     return reply.code(202).send({
       success: true,

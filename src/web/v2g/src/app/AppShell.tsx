@@ -1,8 +1,7 @@
-import { lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
-  ChevronRight,
   Languages,
   LogOut,
   Moon,
@@ -25,7 +24,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/overlays';
 import { Kbd } from '@/components/ui/primitives';
-import { Separator } from '@/components/ui/controls';
 import {
   Sidebar,
   SidebarContent,
@@ -42,13 +40,14 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { Notifications } from '@/components/ui/toast';
-import { PiButton, PiMascot } from '@/components/shared/PiMascot';
+import { PiMascot } from '@/components/shared/PiMascot';
 import { ThemePicker } from '@/components/shared/ThemePicker';
 import { NAVIGATION } from '@/components/shared/navigation';
 import { useI18n } from '../../../i18n';
 import { api, type AuthInfo } from '../../../api';
 import type { AuthSession } from '../../../authSession';
 import { AppRoutes } from './AppRoutes';
+import { PageErrorBoundary } from './PageErrorBoundary';
 import { DOMAIN_IDS, invalidateDomains, useDomainResource } from './domainResources';
 import { useThemePreferences } from './ThemePreferences';
 
@@ -57,6 +56,25 @@ const GlobalCommandPalette = lazy(() =>
     default: module.GlobalCommandPalette,
   })),
 );
+
+const SEARCH_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
+
+function IconAction({ label, onClick, children }: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={label} onClick={onClick}>
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 function AppSidebar({
   onOpenInfo,
@@ -71,17 +89,10 @@ function AppSidebar({
   return (
     <Sidebar aria-label={t('主导航')}>
       <SidebarHeader className="gap-2.5 px-4 py-4">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--cb-line)] bg-[var(--cb-well)]">
-          <PiMascot state="idle" size={34} follow />
-        </div>
-        <div className="min-w-0">
-          <p translate="no" className="truncate text-base font-semibold tracking-tight">
-            {workspace.data?.workspaceName ?? 'Metapi'}
-          </p>
-          <p className="truncate text-xs text-muted-foreground">
-            {t('AI 网关管理工作台')}
-          </p>
-        </div>
+        <PiMascot state="idle" size={34} follow className="shrink-0" />
+        <p translate="no" className="min-w-0 truncate text-base font-semibold tracking-tight">
+          {workspace.data?.workspaceName ?? 'Metapi'}
+        </p>
       </SidebarHeader>
       <SidebarContent className="px-2.5">
         <SidebarGroup>
@@ -90,9 +101,7 @@ function AppSidebar({
               <SidebarMenuItem key={item.path}>
                 {(index === 0 ||
                   NAVIGATION[index - 1]?.group !== item.group) && (
-                  <SidebarGroupLabel className="mt-3">
-                    {t(item.group)}
-                  </SidebarGroupLabel>
+                  <SidebarGroupLabel>{t(item.group)}</SidebarGroupLabel>
                 )}
                 <NavLink
                   to={item.path}
@@ -112,45 +121,20 @@ function AppSidebar({
             ))}
           </SidebarMenu>
         </SidebarGroup>
-        <Separator className="my-3" />
-        <SidebarGroup>
-          <div className="flex items-center gap-3 rounded-[18px] border border-[var(--cb-line)] bg-[var(--cb-surface-2)] p-3 text-xs">
-            <PiButton
-              state="idle"
-              size={48}
-              bubbleSide="top"
-              label={t('和 Metapi 吉祥物 π 打个招呼')}
-              greeting={t('欢迎回来，工作区已就绪。')}
-            />
-            <Button
-              size="xs"
-              variant="secondary"
-              className="flex-1 justify-center"
-              onClick={() => invalidateDomains(DOMAIN_IDS)}
-            >
-              <RefreshCw className="size-3" />
-              {t('刷新数据')}
-            </Button>
-          </div>
-        </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="gap-1 border-t border-[var(--cb-line)] px-3 py-3">
-        <button
-          type="button"
-          onClick={onOpenInfo}
-          className="glass-focus flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-medium text-[var(--cb-muted)] transition-colors hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]"
-        >
-          <ShieldCheck className="size-3.5 shrink-0 text-[var(--cb-primary)]" />
-          <span className="min-w-0 flex-1 truncate">{t('当前会话')}</span>
-        </button>
-        <button
-          type="button"
+      <SidebarFooter className="flex items-center justify-between gap-1 space-y-0 border-t border-[var(--cb-line)] px-2.5 py-2">
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={onLogout}
-          className="glass-focus flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start text-xs font-medium text-[var(--cb-muted)] transition-colors hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]"
+          className="text-[var(--cb-muted)] hover:text-[var(--cb-text)]"
         >
-          <LogOut className="size-3.5" />
+          <LogOut />
           {t('退出登录')}
-        </button>
+        </Button>
+        <IconAction label={t('当前会话')} onClick={onOpenInfo}>
+          <ShieldCheck />
+        </IconAction>
       </SidebarFooter>
     </Sidebar>
   );
@@ -169,15 +153,34 @@ export function AppShell({
   const { t, language, toggleLanguage } = useI18n();
   const { palette, setPalette, dark, setDark, mode, setMode } =
     useThemePreferences();
-  const [atTop, setAtTop] = useState(true);
+  const [headerShown, setHeaderShown] = useState(true);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  const focusedPath = useRef(location.pathname);
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
-    setAtTop(true);
+    setHeaderShown(true);
   }, [location.pathname]);
+  // 从快速搜索跳转后，打开前的焦点已经随旧页面消失，放到新页面的内容上。
   useEffect(() => {
-    const onScroll = () => setAtTop(window.scrollY <= 36);
+    if (cmdOpen || focusedPath.current === location.pathname) return;
+    focusedPath.current = location.pathname;
+    // 搜索框关闭时会先归还一次焦点，等它完成。
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body) content.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [cmdOpen, location.pathname]);
+  // 往下滚时收起顶栏，往上滚就放出来：手机上的导航只能从顶栏打开。
+  useEffect(() => {
+    let last = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y > 36 && Math.abs(y - last) < 8) return;
+      setHeaderShown(y <= 36 || y < last);
+      last = y;
+    };
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
@@ -209,6 +212,13 @@ export function AppShell({
 
   return (
     <div className="cb cb-shell-bg min-h-svh text-[var(--cb-text)]">
+      <Button
+        size="sm"
+        onClick={() => content.current?.focus({ preventScroll: true })}
+        className="sr-only focus-visible:not-sr-only focus-visible:fixed! focus-visible:top-4 focus-visible:left-4 focus-visible:z-50 focus-visible:h-9 focus-visible:px-4"
+      >
+        {t('跳到内容')}
+      </Button>
       <Notifications>
         <TooltipProvider>
           <SidebarProvider
@@ -222,96 +232,80 @@ export function AppShell({
               <motion.header
                 initial={false}
                 animate={{
-                  y: atTop ? 0 : -86,
-                  opacity: atTop ? 1 : 0,
-                  scale: atTop ? 1 : 0.985,
+                  y: headerShown ? 0 : -86,
+                  opacity: headerShown ? 1 : 0,
+                  scale: headerShown ? 1 : 0.985,
                 }}
                 transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                onFocusCapture={() => setHeaderShown(true)}
                 className={
-                  atTop
+                  headerShown
                     ? '@container/topbar sticky top-4 z-30 mx-4 mt-4 lg:mx-8'
                     : '@container/topbar pointer-events-none sticky top-4 z-30 mx-4 mt-4 lg:mx-8'
                 }
               >
-                <div className="flex h-[56px] w-full items-center justify-between gap-3 rounded-full bg-[var(--cb-surface)] px-4 shadow-[inset_0_0_0_1px_var(--cb-line),var(--cb-shadow)]">
+                <div className="mx-auto flex h-[56px] w-full max-w-[1436px] items-center justify-between gap-3 rounded-full bg-[var(--cb-surface)] px-4 shadow-[inset_0_0_0_1px_var(--cb-line),var(--cb-shadow)]">
                   <div className="flex min-w-0 items-center gap-2">
                     <SidebarTrigger
                       aria-label={t('展开或收起导航')}
                       className="[&_svg:not([class*='size-'])]:size-4"
                     />
-                    <span className="hidden text-xs font-medium text-[var(--cb-muted)] sm:inline">
-                      Metapi
-                    </span>
-                    <ChevronRight className="hidden size-3.5 text-[var(--cb-faint)] sm:inline" />
-                    <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] text-[var(--cb-text)] sm:inline">
-                      {pageTitle}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1 @lg/topbar:gap-1.5">
                     <Button
                       variant="ghost"
                       size="sm"
                       onClick={() => setCmdOpen(true)}
                       aria-label={t('搜索页面与操作')}
-                      className="h-9 gap-2.5 rounded-full bg-[var(--cb-well)] px-2.5 text-xs text-[var(--cb-muted)] hover:text-[var(--cb-text)] @lg/topbar:px-3.5"
+                      className="h-9 gap-2.5 rounded-full bg-[var(--cb-well)] px-3 text-xs text-[var(--cb-muted)] hover:text-[var(--cb-text)] sm:w-56 sm:justify-start"
                     >
-                      <Search className="size-3.5 shrink-0 text-[var(--cb-muted)]" />
-                      <span className="hidden whitespace-nowrap @3xl/topbar:inline">
-                        {t('搜索页面与操作')}
-                      </span>
-                      <Kbd className="hidden @3xl/topbar:inline-flex">⌘K</Kbd>
+                      <Search className="size-3.5 shrink-0" />
+                      <span className="hidden sm:inline">{t('搜索')}</span>
+                      <Kbd className="ml-auto hidden sm:inline-flex">{SEARCH_KEYS}</Kbd>
                     </Button>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <IconAction label={t('刷新数据')} onClick={() => invalidateDomains(DOMAIN_IDS)}>
+                      <RefreshCw />
+                    </IconAction>
                     <ThemePicker
                       palette={palette}
                       onPaletteChange={setPalette}
-                      dark={dark}
-                      onDarkChange={setDark}
                       mode={mode}
                       onModeChange={setMode}
                     />
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t(
-                            dark ? '切换至浅色外观' : '切换至深色外观',
-                          )}
-                          onClick={() => setDark(!dark)}
-                        >
-                          {dark ? <Sun /> : <Moon />}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {t(dark ? '浅色外观' : '深色外观')}
-                      </TooltipContent>
-                    </Tooltip>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
+                    <IconAction
+                      label={t(dark ? '切换至浅色外观' : '切换至深色外观')}
+                      onClick={() => setDark(!dark)}
+                    >
+                      {dark ? <Sun /> : <Moon />}
+                    </IconAction>
+                    <IconAction
+                      label={language === 'zh' ? 'Switch to English' : '切换到中文'}
                       onClick={toggleLanguage}
-                      aria-label={
-                        language === 'zh' ? 'Switch to English' : '切换到中文'
-                      }
                     >
                       <Languages />
-                    </Button>
+                    </IconAction>
                   </div>
                 </div>
               </motion.header>
-              <div className="mx-auto w-full min-w-0 max-w-[1500px] px-4 py-6 lg:px-8 lg:py-7">
-                <Suspense
-                  fallback={
-                    <p
-                      role="status"
-                      className="py-16 text-center text-sm text-muted-foreground"
-                    >
-                      {t('正在打开工作区…')}
-                    </p>
-                  }
-                >
-                  <AppRoutes />
-                </Suspense>
+              <div
+                ref={content}
+                tabIndex={-1}
+                className="mx-auto w-full min-w-0 max-w-[1500px] px-4 py-6 outline-none lg:px-8 lg:py-7"
+              >
+                <PageErrorBoundary resetKey={location.pathname}>
+                  <Suspense
+                    fallback={
+                      <p
+                        role="status"
+                        className="py-16 text-center text-sm text-muted-foreground"
+                      >
+                        {t('正在打开工作区…')}
+                      </p>
+                    }
+                  >
+                    <AppRoutes />
+                  </Suspense>
+                </PageErrorBoundary>
               </div>
             </SidebarInset>
           </SidebarProvider>

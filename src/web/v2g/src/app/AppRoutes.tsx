@@ -1,12 +1,12 @@
 import { useI18n } from '../../../i18n';
 import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
+import { legacyConnectionTarget } from './routing';
 
 const AboutPage = lazy(() => import('@/pages/AboutPage'));
 const MonitorsPage = lazy(() => import('@/pages/MonitorsPage'));
 const ModelsPage = lazy(() => import('@/pages/ModelsPage'));
 const SitesPage = lazy(() => import('@/pages/SitesPage'));
-const AccountsPage = lazy(() => import('@/pages/AccountsPage'));
 const OAuthPage = lazy(() => import('@/pages/OAuthPage'));
 const TokensPage = lazy(() => import('@/pages/TokensPage'));
 const KeysPage = lazy(() => import('@/pages/KeysPage'));
@@ -21,18 +21,9 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 const NotificationsPage = lazy(() => import('@/pages/NotificationsPage'));
 const ImportExportPage = lazy(() => import('@/pages/ImportExportPage'));
 
-function AccountsRoute() {
+function LegacyConnectionRoute() {
   const [params] = useSearchParams();
-  if (params.get('segment') === 'tokens') {
-    const target = new URLSearchParams(params);
-    target.delete('segment');
-    if (target.has('focusAccountId')) {
-      target.set('accountId', target.get('focusAccountId')!);
-      target.delete('focusAccountId');
-    }
-    return <Navigate to={`/tokens?${target}`} replace />;
-  }
-  return <AccountsPage />;
+  return <Navigate to={legacyConnectionTarget(params)} replace />;
 }
 
 export function AppRoutes() {
@@ -52,7 +43,7 @@ export function AppRoutes() {
         <Route path="/monitor" element={<MonitorsPage />} />
         <Route path="/models" element={<ModelsPage />} />
         <Route path="/sites" element={<SitesPage />} />
-        <Route path="/accounts" element={<AccountsRoute />} />
+        <Route path="/accounts" element={<LegacyConnectionRoute />} />
         <Route path="/oauth" element={<OAuthPage />} />
         <Route path="/tokens" element={<TokensPage />} />
         <Route path="/downstream-keys" element={<KeysPage />} />

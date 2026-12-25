@@ -7,8 +7,8 @@ import type { MarketplaceModel } from '../../../../../shared/modelsMarketplace';
 import type { ManagedRoute } from '../../../../../shared/routingManagement';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 
-import { formatCompactUsd, parseServerUtcDateTime, formatDateTimeLocal } from '../../../../domain/displayFormat';
-import { formatMessage, translateText } from '../../i18n';
+import { formatDateTimeMinuteLocal, parseServerUtcDateTime } from '../../../../domain/displayFormat';
+import { isUsable } from '../management/connectionState';
 export { formatCompactNumber, formatCompactUsd } from '../../../../domain/displayFormat';
 
 export type DashboardChannelScope = 'all' | 'account' | 'oauth';
@@ -38,6 +38,31 @@ export function calculateDashboardHealthScore(
   );
 }
 
+/** 健康评分的一句结论。低于 80 分时指出扣分最多的一项。 */
+export function dashboardHealthHeadline(
+  score: number,
+  successRate: number,
+  latencyMs: number,
+  enabledConnections: number,
+  totalConnections: number,
+): string {
+  if (!Number.isFinite(score)) return '近 24 小时没有足够的调用';
+  if (score >= 80) return '运行平稳';
+  const losses: [number, string][] = [
+    [(100 - successRate) * 0.6, '成功率偏低'],
+    [Math.min(100, latencyMs / 100) * 0.2, '响应偏慢'],
+    [(1 - enabledConnections / totalConnections) * 20, '有连接不可用'],
+  ];
+  return losses.reduce((worst, item) => (item[0] > worst[0] ? item : worst))[1];
+}
+
+/** 金额都很小时按两位小数会全部显示成 $0.00，按其中最大的一笔补足小数位。 */
+export function spendDecimals(values: Iterable<number>): number {
+  let peak = 0;
+  for (const value of values) if (Number.isFinite(value) && value > peak) peak = value;
+  return peak === 0 || peak >= 0.1 ? 2 : Math.min(6, 1 + Math.ceil(-Math.log10(peak)));
+}
+
 export function parseInsightTime(value: string | null): number {
   return parseServerUtcDateTime(value)?.getTime() ?? Number.NaN;
 }
@@ -50,7 +75,7 @@ function numeric<T extends Record<string, number | null>>(values: T): { [K in ke
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value ?? Number.NaN])) as { [K in keyof T]: number };
 }
 
-export function projectDashboard(data: DashboardResources, translate: (text: string) => string = translateText) {
+export function projectDashboard(data: DashboardResources) {
   const { insights } = data;
   const aggregate = insights.aggregates ?? aggregateRoutingInsights(insights);
   const totals = numeric(aggregate.totals);
@@ -86,10 +111,9 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
     name: account.displayName,
     site: account.site.name,
     siteId: account.siteId,
-    type: account.oauthProvider ? 'OAuth' : '账号',
     status: account.status === 'active' ? 'ok' : 'off',
+    expired: account.status === 'expired',
     balance: account.balance ?? Number.NaN,
-    modelCount: account.modelCount,
     checkin: account.checkinEnabled && account.capabilities.canCheckin,
     latency: aggregate.accounts[String(account.id)] ?? Number.NaN,
   }));
@@ -102,10 +126,6 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
         stats: {
           calls: usage?.calls ?? 0,
           totalBalance: knownSum(siteAccounts.map((account) => account.balance)),
-          accountCount: siteAccounts.length,
-          modelCount: data.summary?.siteModelCounts[String(site.id)] ?? models.filter((model) =>
-            model.accounts.some((account) => account.siteId === site.id),
-          ).length,
           avgLatencyMs: usage?.latency ?? Number.NaN,
         },
       };
@@ -114,24 +134,16 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
   const siteInfoRows = allSiteRows.slice(0, 6);
   const anchorDay = aggregate.anchorDay;
   const { spend24h, tokens24h, successRate24h: rate, latency } = totals;
-  const activeConnections = accounts.filter((account) => account.status === 'active' && account.site.status === 'active').length;
+  const activeConnections = accounts.filter(isUsable).length;
   const healthScore = calculateDashboardHealthScore(rate, latency, activeConnections, accounts.length);
   const hourlyBuckets = aggregate.hourlyBuckets.map(({ spend, calls, tokens, ...row }) => ({ ...row, ...numeric({ spend, calls, tokens }) }));
   const totalBalance = accounts.length ? knownSum(accounts.map((account) => account.balance)) : 0;
   return {
     scopedConnections: connections,
     siteInfoRows,
-    overview: {
-      totalSites: sites.length,
-      totalModels: data.summary?.totalModels ?? models.length,
-      proxy24hFailed: totals.failed24h,
-      recentFailures: aggregate.recentFailures,
-    },
     corbel: {
       anchorDay,
-      anchorWindowLabel: `${formatDateTimeLocal(insights.generatedAt)} · ${translate('更新')}`,
       totalBalance,
-      siteCount: sites.length,
       activeConnections,
       totalConnections: accounts.length,
       readyRoutes,
@@ -141,32 +153,27 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
       spendDelta: aggregate.deltas.spend,
       calls24h: totals.calls24h,
       failed24h: totals.failed24h,
+      recentFailures: aggregate.recentFailures,
       successRate24h: rate,
-      successRateDeltaPt: aggregate.deltas.successRate,
+      successRateDelta: aggregate.deltas.successRate,
       tokens24h,
       tokensDelta: aggregate.deltas.tokens,
       rpm: totals.rpm,
       tpm: totals.tpm,
       balanceBars: siteInfoRows.map((row) => row.stats.totalBalance).filter(Number.isFinite),
       spendSpark: hourlyBuckets.map((row) => row.spend).filter(Number.isFinite),
+      callBars: hourlyBuckets.map((row) => row.calls).filter(Number.isFinite),
       tokenEqualiser: hourlyBuckets.map((row) => row.tokens).filter(Number.isFinite),
       hourlyBuckets,
       healthScore,
-      healthHeadline: Number.isFinite(healthScore)
-        ? healthScore >= 80
-          ? '网关运行平稳'
-          : '部分指标需要关注'
-        : '暂无可评分的调用记录',
+      healthHeadline: dashboardHealthHeadline(healthScore, rate, latency, activeConnections, accounts.length),
       healthFormulaVersion: DASHBOARD_HEALTH_FORMULA_VERSION,
-      healthNote: formatMessage('成功率权重 60%，响应速度 20%，连接启用率 20%。当前 {count} 条尝试；{coverage}。', { count: totals.recentCount.toLocaleString('en-US'), coverage: translate(insights.coverage.complete ? '窗口完整' : '窗口覆盖不完整') }, translate),
-      scopeCounts: insights.scopeCounts,
-      modelShareTotal: totals.recentCount,
       modelShareParts: aggregate.modelShareParts,
       topModelParts: aggregate.topModelParts,
       siteBalanceParts: topParts(
         allSiteRows.map(({ site, stats }) => ({
           id: String(site.id),
-          label: `${site.name} #${site.id}`,
+          label: site.name,
           value: stats.totalBalance,
         })),
       ),
@@ -176,9 +183,6 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
         series: aggregate.providerSeries,
         spendRows: aggregate.spendRows,
         callRows: aggregate.callRows,
-        totalSpend: totals.allSpend,
-        totalCalls: totals.allCalls,
-        windowLabel: '滚动 48 小时 · 已知样本',
       },
       latencyAnalytics: {
         spectrum: aggregate.latency.spectrum,
@@ -193,27 +197,24 @@ export function projectDashboard(data: DashboardResources, translate: (text: str
       modelRankRows: aggregate.modelRankRows.map(({ id, model, fullModel, ...values }) => ({ id, model, fullModel, ...numeric(values) })),
       platformTokenRows: aggregate.platformTokenRows.map(({ platform, ...values }) => ({ platform, ...numeric(values) })),
       providerRadar: { series: aggregate.providerSeries, rows: aggregate.radarRows },
-      alluvialFlows: {
-        outcome: { ...aggregate.alluvialFlows.outcome, summaryLabel: `${totals.recentCount} 条真实尝试` },
-        spend: { ...aggregate.alluvialFlows.spend, summaryLabel: `${formatCompactUsd(totals.recentKnownSpend)} 已知费用` },
-      },
+      alluvialFlows: aggregate.alluvialFlows,
       dailyModelHierarchy: {
         spendTree: aggregate.spendTree,
         callsTree: aggregate.callsTree,
         totalSpend: totals.daySpend,
         totalCalls: totals.dayCalls,
-        windowLabel: `${anchorDay} · ${insights.timezone} 自然日`,
       },
-      usageCalendar: {
-        days: insights.calendar.days,
-        anchorDay,
-        sampledDays: insights.calendar.days.filter((day) => day.calls !== null).length,
-        calendarSpend: knownSum(insights.calendar.days.map((day) => day.spend)),
-        calendarTokens: knownSum(insights.calendar.days.map((day) => day.tokens)),
-        complete: insights.calendar.complete,
-      },
+      usageCalendar: { days: insights.calendar.days, anchorDay },
     },
   };
 }
 
-export type LiquidDashboardData = ReturnType<typeof projectDashboard>['liquid'];
+export type DashboardProjection = ReturnType<typeof projectDashboard>;
+
+/** 服务端给的是两个 ISO 时间，换成本地的“月/日 时:分”；不是这种格式时原样返回。 */
+export function formatTimeSpan(span: string): string {
+  const ends = span.split(' – ');
+  if (ends.length !== 2 || ends.some((end) => Number.isNaN(Date.parse(end)))) return span;
+  const [from, to] = ends.map((end) => formatDateTimeMinuteLocal(end).slice(5));
+  return from.slice(0, 5) === to.slice(0, 5) ? `${from}–${to.slice(6)}` : `${from} – ${to}`;
+}

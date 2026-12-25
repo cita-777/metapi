@@ -32,7 +32,7 @@ export function listUsageLogs(
 ): InsightLogsResponse {
   const limit = Number(params.get('limit') ?? 50);
   const offset = Number(params.get('offset') ?? 0);
-  const { status, accessType, terminationReason, siteId, accountId, from, to } = Object.fromEntries(params);
+  const { status, accessType, terminationReason, siteId, accountId, downstreamApiKeyId, clientFamily, from, to } = Object.fromEntries(params);
   const search = params.get('search')?.trim();
   const filtered = logs.filter(row => {
     const time = Date.parse(row.createdAt ?? '');
@@ -43,6 +43,8 @@ export function listUsageLogs(
       (!terminationReason || row.terminationReason === terminationReason) &&
       (!siteId || row.siteId === Number(siteId)) &&
       (!accountId || row.accountId === Number(accountId)) &&
+      (!downstreamApiKeyId || row.downstreamApiKeyId === Number(downstreamApiKeyId)) &&
+      (!clientFamily || row.clientFamily === clientFamily) &&
       (!from || time >= Date.parse(from)) &&
       (!to || time < Date.parse(to));
   });

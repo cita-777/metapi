@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
 import { useOperationsAction } from '@/pages/operations/useOperations';
+import { commandResult, commandWarnings, discoverMissingModels } from '../management/resourceQueries';
 import { projectDashboard, type DashboardChannelScope } from './dashboardPresentation';
 
 export function useDashboardResources(scope: DashboardChannelScope) {
@@ -23,16 +24,25 @@ export function useDashboardResources(scope: DashboardChannelScope) {
   const [siteSpeeds, setSiteSpeeds] = useState<Record<number, number | null>>({});
   const toggleAccounts = (ids: number[], enabled: boolean) =>
     action.run(
-      (options) =>
-        api.batchUpdateAccounts({ ids, action: enabled ? 'enable' : 'disable' }, options),
+      async (options) => {
+        const result = commandResult(
+          await api.batchUpdateAccounts({ ids, action: enabled ? 'enable' : 'disable' }, options),
+        );
+        if (!enabled) return result;
+        const accounts = resource.data?.accounts.filter((account) => ids.includes(account.id)) ?? [];
+        const warnings = commandWarnings(await discoverMissingModels(accounts, options));
+        return warnings.length === 0
+          ? result
+          : { ...result, success: false, message: `连接已启用，但有的没有读到模型：${warnings.join('；')}` };
+      },
       ['accounts', 'models', 'routes', 'oauth'],
-      '连接状态已更新',
+      enabled ? '连接已启用' : '连接已停用',
     );
   const checkinAccounts = (ids: number[]) =>
     action.run(
       (options) => api.triggerCheckinBatch(ids, options),
       ['checkin', 'accounts'],
-      '所选连接签到已完成',
+      '签到已完成',
     );
   const probeSites = (ids: number[]) =>
     action.run(

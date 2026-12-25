@@ -1,8 +1,7 @@
 import {
   LayoutDashboard,
-  Globe,
+  Cable,
   Megaphone,
-  Users,
   ShieldCheck,
   KeyRound,
   Ticket,
@@ -35,8 +34,7 @@ export const NAVIGATION: NavigationItem[] = [
     icon: FlaskConical,
     group: '工作区',
   },
-  { path: '/sites', title: '站点管理', icon: Globe, group: '接入管理' },
-  { path: '/accounts', title: '连接管理', icon: Users, group: '接入管理' },
+  { path: '/sites', title: '站点与连接', icon: Cable, group: '接入管理' },
   { path: '/oauth', title: 'OAuth 管理', icon: ShieldCheck, group: '接入管理' },
   { path: '/tokens', title: '账号令牌', icon: Ticket, group: '接入管理' },
   {
@@ -69,7 +67,7 @@ export const NAVIGATION: NavigationItem[] = [
   { path: '/settings/notify', title: '通知设置', icon: Bell, group: '系统' },
   {
     path: '/settings/import-export',
-    title: '导入 / 导出',
+    title: '导入与导出',
     icon: Download,
     group: '系统',
   },

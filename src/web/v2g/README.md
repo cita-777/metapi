@@ -23,10 +23,75 @@ npm run repo:drift-check
 ## 组件与数据边界
 
 - `components/ui` 拥有 Base UI / Animate UI 交互原语的应用适配；页面通过此边界使用按钮、输入、菜单、选择器和浮层。
-- `components/liquid-charts` 保留 Liquid Charts 源码与文件头中的 MIT 许可和上游归属；图表沿用现有适配，不引入玻璃材质。
-- `components/shared` 放置导航、主题选择、命令面板、π 交互等跨页面组件。共享品牌实现继续来自 `src/brand`。
+- `components/liquid-charts` 保留 Liquid Charts 源码、文件头中的许可声明（Liquid Charts Source-Available Licence 1.0，部分内容为 MIT）和上游归属；图表沿用现有适配，不引入玻璃材质。
+- `components/shared` 放置跨页面组件，分工见[共享组件](#共享组件)。共享品牌实现继续来自 `src/brand`。
 - `state/theme.ts` 与主题 CSS 定义 `mono`、`pastel`、`ocean`、`sage` 四套 Corbel 配色，支持浅色与深色。
 - 已认证管理请求统一经过 `src/web/api.ts`，会话与安装级偏好分别由 `authSession.ts` 和 `appLocalState.ts` 管理。页面不创建第二套 Bearer client，不持久化业务快照或额外密钥。
+
+## 页面结构
+
+- 导航和页面标题只在 `components/shared/navigation.ts` 登记。合并或移走页面时，在 `app/routing.ts` 把旧地址和参数转换到新地址；`/accounts` 就是这样转到 `/sites` 或 `/tokens`。
+- 页面从上到下是 `PageHeading`、`ResourceFeedback`、最多一块墨色总览（`cb-ink`）、纸面上的列表（`cb-pane`）。墨色总览只放在能帮人一眼看出问题的页面。
+- 列表没有表头和分割线，点一行或一张卡片打开详情或编辑抽屉。常用操作直接显示，少用的放进 `RowMenu`、批量操作条或表单的 `FormSection`。
+- 图标不垫底框。灯的颜色固定：亮是可用，琥珀是变慢、冷却或警告，红是失败，暗是停用。正常状态不另写文字，但读屏名称或 `title` 里要有。
+- 记录的编辑器优先用 `useEditorParams` 从地址打开，关闭时清掉参数。其他页面用链接跳到对应记录，不复制一份编辑器。
+
+## 共享组件
+
+| 用途 | 组件 |
+| --- | --- |
+| 一次读完的列表、卡片墙 | `Ledger`、`TileWall`：搜索、分段、批量选择和翻页 |
+| 服务器分页的记录 | `Feed` 配合 `useFeedState`，可按天分组 |
+| 筛选和排序 | `FacetFilter`：收在一个按钮里，生效的条件显示为可清除的标签 |
+| 一条记录的更多操作 | `RowMenu`：带 `confirm` 的操作先确认，排在最后 |
+| 底部操作条 | `InkDock`：批量操作、未保存的设置 |
+| 状态和总览 | `Lamps` 里的 `LampPanel`、`LampBoard`、`LampMatrix`、`LampMeter`、`LineLamp` |
+| 详情抽屉里的数值和原始记录 | `Specs` 里的 `SpecTiles`、`FactList`、`RawRecord` |
+| 金额、相对时间 | `Money`、`TimeAgo`，完整值在 `title` |
+| 编辑抽屉 | `Editor`：传入 `draft` 后，内容有改动时点遮罩、按 Esc 或点右上角关闭前会确认是否放弃更改 |
+| 表单项 | `Field`、`Choice`、`Toggle`、`TagPicker`、`ModelPicker`；少用的放进 `FormSection` |
+
+`Field` 默认是 `label` 元素，只包一个输入控件。里面是一组按钮时加 `group`，标签旁的小操作用 `action` 传入，否则点标签文字会触发按钮。`Editor`、`Field` 等表单组件在 `ManagementUi.tsx`。
+
+## 生效方式
+
+- 列表和卡片上的开关立即生效，成功或失败由 `ResourceFeedback` 或提示说明。
+- 编辑抽屉里的改动，包括其中的开关和通道档位，点保存才生效。
+- 系统设置的各个分区共用一份草稿，改动后底部出现保存条。新增设置项写进 `pages/operations/settingsCatalog.ts`，不在页面里单独保存。
+
+## 文案
+
+- 用短句，句末不加句号；确认框里的完整句子除外。
+- 能从标题、按钮或占位文字看懂的不再解释，提示只留不看就会填错的内容。默认值写进占位文字。
+- 量词：连接用“个”，通道用“条”，密钥用“把”。不用“·”拼接，不用“→”表示步骤。
+- 出错时说明原因和下一步，不直接显示英文错误或 JSON。
+
+## 页面测试
+
+页面测试用 `src/testing/page.tsx` 模拟浏览器和服务端，用 `src/testing/records.ts` 生成合成记录：
+
+```tsx
+// @vitest-environment jsdom
+setupPageTests();
+
+it('列表里的开关立即生效', async () => {
+  server.on({
+    'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行' })] },
+    'PUT /api/downstream-keys/:id': { success: true },
+  });
+  renderPage(<KeysPage />);
+  // 操作界面后，断言可见内容和 server.requests('PUT /api/downstream-keys/:id')[0].body
+});
+```
+
+- `setupPageTests()` 在文件顶层调用一次。界面请求了 `server.on()` 没有准备的接口时，测试会失败并列出接口。
+- 返回错误状态用 `reply(409, { message })`；要按请求内容返回时，把值写成函数。
+- `server.requests()` 查看请求内容，`server.writes()` 确认没有多发写请求。
+- `renderPage` 的 `path` 设置初始地址，`width` 小于 768 时是手机布局，返回的 `address()` 是当前地址。
+- `chooseFromMenu`、`confirmWith`、`chooseOption` 和 `copied` 分别用于更多菜单、确认框、下拉选择和剪贴板。
+- 懒加载的编辑器在测试文件顶部直接 `import`，避免首次加载超过等待时间。
+
+完整范例见 `src/pages/KeysPage.test.tsx`。
 
 ## 双发行线维护
 

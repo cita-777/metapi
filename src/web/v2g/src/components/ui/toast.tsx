@@ -16,13 +16,15 @@ function ToastViewport() {
   const { toasts } = BaseToast.useToastManager();
   return (
     <BaseToast.Portal>
-      <BaseToast.Viewport className="fixed right-4 bottom-4 z-300 w-[calc(100vw-2rem)] outline-none sm:right-6 sm:bottom-6 sm:w-90">
+      {/* 放在顶部：抽屉和对话框的主按钮都在底部，提示不能挡住它们。窄屏再让出顶栏的导航按钮。 */}
+      <BaseToast.Viewport aria-label="通知" className="fixed inset-x-4 top-20 z-300 mx-auto outline-none sm:top-4 sm:w-90">
         {toasts.map((item) => (
           <BaseToast.Root
             key={item.id}
             toast={item}
+            swipeDirection={["up", "right"]}
             style={{ "--gap": "0.625rem" } as CSSProperties}
-            className="cb-tip absolute right-0 bottom-0 left-auto z-[calc(1000-var(--toast-index,0))] w-full origin-bottom select-none rounded-2xl transition-[transform,opacity] duration-300 data-[swiping]:transition-none data-[ending-style]:opacity-0 data-[limited]:opacity-0"
+            className="cb-tip absolute inset-x-0 top-0 z-[calc(1000-var(--toast-index,0))] w-full origin-top select-none rounded-2xl transition-[transform,opacity] duration-300 data-[swiping]:transition-none data-[ending-style]:opacity-0 data-[limited]:opacity-0"
           >
             <BaseToast.Content className="flex items-center gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">

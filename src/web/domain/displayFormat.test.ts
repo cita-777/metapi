@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatCompactNumber, formatCompactUsd, formatUsd, formatInteger,
-  formatDurationMs, formatDateTimeLocal, formatTimeLocal, parseServerUtcDateTime, getGreeting,
+  formatDurationMs, formatDateTimeLocal, formatTimeLocal, parseServerUtcDateTime,
+  formatDayLabel, formatRelativeTime,
 } from './displayFormat';
 
 describe('统一展示格式', () => {
@@ -69,9 +70,29 @@ describe('统一展示格式', () => {
     expect(parseServerUtcDateTime('2026-12-09 04:04:48')?.toISOString()).toBe('2026-12-09T04:04:48.000Z');
   });
 
-  it('问候语按本地时间在 12 点进入午间、13 点进入下午', () => {
-    expect(getGreeting(new Date(2026, 11, 9, 11, 53))).toBe('早上好');
-    expect(getGreeting(new Date(2026, 11, 9, 12, 12))).toBe('中午好');
-    expect(getGreeting(new Date(2026, 11, 9, 13, 0))).toBe('下午好');
+  it.each([
+    ['2026-12-09T03:59:30Z', '刚刚'],
+    ['2026-12-09T04:00:30Z', '刚刚'],
+    ['2026-12-09 03:55:01', '4分钟前'],
+    ['2026-12-09T02:01:00Z', '1小时前'],
+    ['2026-12-08T03:00:00Z', '1天前'],
+    ['2026-12-05T03:00:00Z', '4天前'],
+    ['2026-10-01T00:00:00Z', '2个月前'],
+    ['2026-12-09T06:30:00Z', '2小时后'],
+    ['invalid', 'invalid'],
+    [null, '-'],
+  ])('相对时间 %s 是“%s”', (value, expected) => {
+    expect(formatRelativeTime(value, 'zh', Date.parse('2026-12-09T04:00:00Z'))).toBe(expected);
+  });
+
+  it('按本地日历分组：零点前后算两天，不是今年的带年份', () => {
+    const now = new Date(2026, 11, 9, 0, 30).getTime();
+    const at = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
+    expect(formatDayLabel(at(2026, 11, 9, 0, 1), 'zh', now)).toBe('今天');
+    expect(formatDayLabel(at(2026, 11, 8, 23, 59), 'zh', now)).toBe('昨天');
+    expect(formatDayLabel(at(2026, 11, 7, 12, 0), 'zh', now)).toBe('12月7日周一');
+    expect(formatDayLabel(at(2025, 11, 31, 12, 0), 'zh', now)).toBe('2025年12月31日周三');
+    expect(formatDayLabel(at(2026, 11, 8, 12, 0), 'en', now)).toBe('yesterday');
+    expect(formatDayLabel(null, 'zh', now)).toBe('时间未知');
   });
 });

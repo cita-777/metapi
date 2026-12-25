@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { settings } from '@/demo/fixtures/settings';
+import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { account, site } from '@/testing/records';
+import type { CheckinItem } from '../../../domain/operationsContracts';
+import CheckinPage from './CheckinPage';
+
+setupPageTests();
+
+const LIST = 'GET /api/checkin/logs';
+
+function record(value: Partial<CheckinItem> = {}): CheckinItem {
+  const id = value.id ?? 1;
+  return {
+    id,
+    accountId: id,
+    accountName: `账号 ${id}`,
+    siteId: 1,
+    siteName: '甲站',
+    identityRevision: 0,
+    status: 'success',
+    message: '签到成功',
+    reward: null,
+    createdAt: '2026-01-02T03:04:05.000Z',
+    presetId: null,
+    rewardKind: null,
+    verificationState: null,
+    canRetry: true,
+    ...value,
+  };
+}
+
+const member = (id: number) =>
+  account({
+    id,
+    displayName: `账号 ${id}`,
+    credentialMode: 'session',
+    checkinEnabled: true,
+    capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+  });
+
+function serve(items: CheckinItem[], { retry = [] as number[], accounts = [member(1), member(2)], runtime = {} } = {}) {
+  const count = (status: string) => items.filter((item) => item.status === status).length;
+  server.on({
+    [LIST]: ({ query }: { query: URLSearchParams }) => {
+      const id = Number(query.get('accountId'));
+      const shown = id ? items.filter((item) => item.accountId === id) : items;
+      return {
+        items: shown,
+        total: shown.length,
+        limit: 50,
+        offset: 0,
+        summary: { success: count('success'), failed: count('failed'), skipped: count('skipped') },
+        retryAccountIds: retry,
+      };
+    },
+    'GET /api/accounts': { generatedAt: '', accounts },
+    'GET /api/sites': [site({ id: 1, name: '甲站' })],
+    'GET /api/settings/runtime': { ...settings, checkinEnabled: true, ...runtime },
+    'GET /api/sites/checkin-presets': [{ id: 'daily', label: '每日签到', platform: 'new-api' }],
+  });
+}
+
+const lastQuery = () => Object.fromEntries(server.requests(LIST).at(-1)!.query);
+
+describe('签到记录', () => {
+  it.each([
+    [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' }, '每天 08:00自动签到'],
+    [{ checkinScheduleMode: 'interval', checkinIntervalHours: 6 }, '每 6 小时自动签到'],
+    [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * 1-5' }, '按自定义时间自动签到'],
+    [{ checkinEnabled: false }, '自动签到已关闭'],
+  ])('标题旁写着什么时候自动签到', async (runtime, text) => {
+    serve([record()], { runtime });
+    renderPage(<CheckinPage />);
+    const link = (await screen.findByTitle('修改签到时间')).closest('a')!;
+    expect(link.textContent).toBe(text);
+    expect(link.getAttribute('href')).toBe('/settings#schedule');
+  });
+
+  it('奖励按单位显示，没有核实的写明', async () => {
+    serve([
+      record({ id: 1, reward: '1.5', rewardKind: 'balance', verificationState: 'verified' }),
+      record({ id: 2, reward: '120', rewardKind: 'points', verificationState: 'verified' }),
+      record({ id: 3, reward: '2.76', verificationState: 'unverified' }),
+    ]);
+    renderPage(<CheckinPage />);
+    const [balance, points, unverified] = await screen.findAllByRole('listitem');
+    expect(balance!.textContent).toContain('+$1.50');
+    expect(points!.textContent).toContain('+120积分');
+    expect(within(unverified!).getByText('奖励未核实')).toBeTruthy();
+  });
+
+  it('同一个连接失败多次时，只在最近一次提供重试', async () => {
+    serve(
+      [
+        record({ id: 11, accountId: 1, accountName: '账号 1', status: 'failed', message: '需要人机验证' }),
+        record({ id: 10, accountId: 1, accountName: '账号 1', status: 'failed', message: '需要人机验证' }),
+      ],
+      { retry: [1] },
+    );
+    server.on({ 'POST /api/checkin/trigger/:id': { success: true } });
+    renderPage(<CheckinPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
+    expect(await screen.findByText('签到已完成')).toBeTruthy();
+    expect(server.writes()).toEqual(['POST /api/checkin/trigger/1']);
+  });
+
+  it('重试失败项只签到失败的连接；仍然失败时说明原因', async () => {
+    serve([record({ id: 1, status: 'failed' }), record({ id: 2, status: 'failed' })], { retry: [1, 2] });
+    server.on({ 'POST /api/checkin/trigger': reply(500, { message: '站点没有响应' }) });
+    renderPage(<CheckinPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '重试失败项（2）' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('站点没有响应');
+    expect(server.requests('POST /api/checkin/trigger')[0]!.body).toEqual({ accountIds: [1, 2] });
+  });
+
+  it('点一盏灯只看这个连接，这时主按钮只签到它；再点一次恢复', async () => {
+    const ids = [1, 2, 3, 4, 5, 6];
+    serve(ids.map((id) => record({ id })), { accounts: ids.map(member) });
+    server.on({ 'POST /api/checkin/trigger/:id': { success: true } });
+    renderPage(<CheckinPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '账号 3，已签到' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ accountId: '3' }));
+    fireEvent.click(screen.getByRole('button', { name: '签到这个连接' }));
+    expect(await screen.findByText('签到已完成')).toBeTruthy();
+    expect(server.writes()).toEqual(['POST /api/checkin/trigger/3']);
+    fireEvent.click(screen.getByRole('button', { name: '账号 3，已签到' }));
+    expect(await screen.findByRole('button', { name: '全部签到' })).toBeTruthy();
+  });
+
+  it('点开一条看到完整说明和签到方式，并能重新签到', async () => {
+    serve([record({ id: 1, status: 'failed', message: '签到失败：需要在站点网页登录一次', presetId: 'daily' })]);
+    server.on({ 'POST /api/checkin/trigger/:id': { success: true } });
+    renderPage(<CheckinPage />);
+    const [row] = await screen.findAllByRole('listitem');
+    fireEvent.click(within(row!).getByRole('button', { name: /账号 1/ }));
+    const drawer = await screen.findByRole('dialog', { name: '账号 1' });
+    expect(within(drawer).getByText('签到失败：需要在站点网页登录一次')).toBeTruthy();
+    expect(await within(drawer).findByText('每日签到')).toBeTruthy();
+    fireEvent.click(await within(drawer).findByRole('button', { name: '重新签到' }));
+    expect(await screen.findByText('签到已完成')).toBeTruthy();
+    expect(server.writes()).toEqual(['POST /api/checkin/trigger/1']);
+  });
+
+  it('没有能签到的连接时引导去添加', async () => {
+    serve([], { accounts: [account({ id: 1 })] });
+    renderPage(<CheckinPage />);
+    expect((await screen.findByText('添加连接')).closest('a')?.getAttribute('href')).toBe('/sites?connect=any');
+    expect(screen.queryByRole('button', { name: '全部签到' })).toBeNull();
+  });
+});

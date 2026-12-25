@@ -1,123 +1,215 @@
-import { act, create } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearAuthSession, persistAuthSession } from '../../../../authSession';
-import { api } from '../../../../api';
+// @vitest-environment jsdom
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { persistAuthSession } from '../../../../authSession';
+import { subscribeDomains } from '@/app/domainResources';
+import { toast } from '@/components/ui/toast';
+import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { site } from '@/testing/records';
 import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
 import { SiteEditor } from './SiteEditor';
-import SitesPage from '../SitesPage';
-import { MemoryRouter } from 'react-router-dom';
-import type { ReactNode } from 'react';
 
-const notifications = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
-const clearBatch = vi.hoisted(() => vi.fn());
-vi.mock('../../../../i18n', async (load) => ({
-  ...await load<typeof import('../../../../i18n')>(), useI18n: () => ({ t: (source: string) => source }),
-}));
-vi.mock('@/components/ui/toast', () => ({ toast: notifications }));
-vi.mock('@/components/ui/controls', () => ({ Input: 'input' }));
-vi.mock('@/components/ui/primitives', () => ({ Textarea: 'textarea' }));
-vi.mock('@/components/ui/button', () => ({ Button: 'button' }));
-vi.mock('./ModelScope', () => ({ ModelScope: () => null }));
-vi.mock('./ResourceFeedback', () => ({ ResourceFeedback: () => null }));
-vi.mock('@/components/shared/ManagementUi', () => ({
-  Editor: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Field: ({ children }: { children: ReactNode }) => <label>{children}</label>,
-  Choice: () => null, Toggle: () => null,
-  PageHeading: () => null, Stats: () => null, CreateButton: () => null,
-  RecordList: ({ batch }: { batch: (ids: string[], clear: () => void) => ReactNode }) => batch(['1', '2'], clearBatch),
-}));
+setupPageTests();
 
-const invalidated = vi.hoisted(() => vi.fn());
-const details = vi.hoisted(() => ({ disabled: [], available: [] }));
-vi.mock('@/app/domainResources', () => ({
-  invalidateDomains: invalidated,
-  useDomainResource: (domains: string[]) => ({ data: domains.length === 1 ? [] : details, loading: false, error: null, reload: vi.fn() }),
-}));
-let root: ReturnType<typeof create> | undefined;
-let action: ReturnType<typeof useResourceAction>;
-function Harness() { action = useResourceAction(); return null; }
+function setup() {
+  const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
+  const invalidated = vi.fn();
+  const unsubscribe = subscribeDomains(['accounts'], invalidated);
+  const { result, unmount } = renderHook(() => useResourceAction());
+  return {
+    result,
+    success,
+    invalidated,
+    end: () => {
+      unsubscribe();
+      unmount();
+    },
+  };
+}
 
-beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const values = new Map<string, string>();
-  vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } });
-  persistAuthSession(undefined, 'admin-a');
-  invalidated.mockClear(); notifications.success.mockClear(); notifications.error.mockClear();
+describe('保存和批量操作的结果', () => {
+  it('批量刷新额度只成功一部分时，列出每个失败的原因', () => {
+    const result = commandResult({
+      success: false,
+      refreshed: 1,
+      failed: 1,
+      items: [
+        { accountId: 1, success: true },
+        { accountId: 2, success: false, error: '额度接口不可用' },
+      ],
+    });
+    expect(commandWarnings(result)).toEqual(['#2: 额度接口不可用']);
+  });
+
+  it('服务器拒绝时显示原因；换了会话后，旧操作的结果不再提示也不刷新页面', async () => {
+    const { result, success, invalidated, end } = setup();
+    await act(async () => {
+      await result.current.run(async () => ({ success: false, message: '上游拒绝' }), ['accounts']);
+    });
+    expect(result.current.error).toBe('上游拒绝');
+    expect(invalidated).not.toHaveBeenCalled();
+
+    let finish!: (value: { success: boolean }) => void;
+    const pending = new Promise<{ success: boolean }>((resolve) => {
+      finish = resolve;
+    });
+    let run!: Promise<unknown>;
+    act(() => {
+      run = result.current.run(() => pending, ['accounts']);
+    });
+    persistAuthSession(undefined, 'another-admin-token');
+    await act(async () => {
+      finish({ success: true });
+      await run;
+    });
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    end();
+  });
+
+  it.each([
+    ['后台任务失败', { status: 'failed', error: '模型读取失败' }, '模型读取失败'],
+    [
+      '后台任务完成但有几项失败',
+      {
+        status: 'succeeded',
+        result: { success: false, imported: 1, items: [{ accountId: 2, success: false, error: '模型读取失败' }] },
+      },
+      '部分操作未完成：#2: 模型读取失败',
+    ],
+  ])('%s时写明原因，不提示成功', async (_name, task, message) => {
+    server.on({ 'GET /api/tasks/:id': { success: true, task } });
+    const { result, success, end } = setup();
+    await act(async () => {
+      await result.current.run(async () => ({ id: 7, queued: true, jobId: 'task-7' }), ['accounts']);
+    });
+    expect(result.current.error).toBe(message);
+    expect(success).not.toHaveBeenCalled();
+    end();
+  });
 });
-afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; clearAuthSession(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-describe('resource mutations', () => {
-  it('clears the site batch selection on complete receipt and keeps it available after a partial write', async () => {
-    clearBatch.mockClear();
-    const batch = vi.spyOn(api, 'batchUpdateSites')
-      .mockResolvedValueOnce({ success: true, successIds: [1, 2], failedItems: [] })
-      .mockResolvedValueOnce({ success: true, successIds: [1], failedItems: [{ id: 2, message: 'Site not found' }] });
-    await act(async () => { root = create(<MemoryRouter><SitesPage /></MemoryRouter>); });
-    const [enable, disable] = root!.root.findAllByType('button');
-    await act(async () => enable.props.onClick());
-    expect(clearBatch).toHaveBeenCalledOnce();
-    await act(async () => disable.props.onClick());
-    expect(clearBatch).toHaveBeenCalledOnce();
-    expect(batch.mock.calls.map(([payload]) => payload)).toEqual([
-      { ids: [1, 2], action: 'enable' }, { ids: [1, 2], action: 'disable' },
+describe('添加站点', () => {
+  const fillUrl = () =>
+    fireEvent.change(screen.getByLabelText(/^站点地址/), { target: { value: 'relay.example.test' } });
+  const submit = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+  it('站点已保存、禁用模型没保存时，再次保存只补上禁用模型', async () => {
+    let attempts = 0;
+    server.on({
+      'POST /api/sites': { success: true, id: 12 },
+      'PUT /api/sites/:id/disabled-models': () => {
+        attempts += 1;
+        return attempts === 1 ? reply(500, { message: '禁用模型没有保存' }) : { siteId: 12, models: ['model-a'] };
+      },
+    });
+    const closed = vi.fn();
+    const created = vi.fn();
+    renderPage(<SiteEditor onClose={closed} onCreated={created} />);
+    fillUrl();
+    fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    const models = await screen.findByRole('textbox', { name: '不参与路由的模型' });
+    fireEvent.change(models, { target: { value: 'model-a' } });
+    fireEvent.keyDown(models, { key: 'Enter' });
+    submit('添加站点');
+    expect((await screen.findByRole('alert')).textContent).toBe('禁用模型没有保存');
+    expect(closed).not.toHaveBeenCalled();
+    submit('保存更改');
+    await waitFor(() => expect(created).toHaveBeenCalledWith({ id: 12, name: 'relay.example.test' }));
+    expect(server.writes()).toEqual([
+      'POST /api/sites',
+      'PUT /api/sites/12/disabled-models',
+      'PUT /api/sites/12/disabled-models',
     ]);
-    expect(notifications.error).toHaveBeenCalledWith(expect.stringContaining('#2: Site not found'));
-  });
-  it('keeps partially successful quota batches reviewable with exact failures', () => {
-    const result = commandResult({ success: false, refreshed: 1, failed: 1, items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: 'quota unavailable' }] });
-    expect(commandWarnings(result)).toEqual(['#2: quota unavailable']);
+    expect(server.requests('PUT /api/sites/:id/disabled-models')[1]?.body).toEqual({ models: ['model-a'] });
   });
 
-  it('rejects business failures and never announces or invalidates a later session from an old mutation', async () => {
-    await act(async () => { root = create(<Harness />); });
-    await act(async () => { await action.run(async () => ({ success: false, message: 'upstream refused' }), ['accounts']); });
-    expect(action.error).toBe('upstream refused');
-    expect(invalidated).not.toHaveBeenCalled();
-    const deferred = { resolve: (_value: { success: boolean }) => {} };
-    const promise = new Promise<{ success: boolean }>((resolve) => { deferred.resolve = resolve; });
-    const pending = { value: Promise.resolve<unknown>(undefined) };
-    await act(async () => { pending.value = action.run(() => promise, ['accounts']); });
-    persistAuthSession(undefined, 'admin-b');
-    await act(async () => { deferred.resolve({ success: true }); await pending.value; });
-    expect(invalidated).not.toHaveBeenCalled();
-    expect(notifications.success).not.toHaveBeenCalled();
+  it('识别不出平台时说明原因，把平台类型放到地址下面，选好后可以继续', async () => {
+    server.on({
+      'POST /api/sites': ({ body }: { body: { platform: string } }) =>
+        body.platform
+          ? { success: true, id: 12 }
+          : reply(400, { error: 'Could not detect platform', reason: 'undetected' }),
+    });
+    const created = vi.fn();
+    renderPage(<SiteEditor onClose={vi.fn()} onCreated={created} />);
+    expect(screen.queryByRole('combobox', { name: '平台类型' })).toBeNull();
+    fillUrl();
+    submit('添加站点');
+    expect((await screen.findByRole('alert')).textContent).toContain('没有识别出平台类型');
+    // 平台较多，是可以搜索的选择框。
+    const platform = screen.getByRole('combobox', { name: '平台类型' });
+    fireEvent.keyDown(platform, { key: 'ArrowDown' });
+    fireEvent.change(platform, { target: { value: 'new-api' } });
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
+    fireEvent.keyDown(platform, { key: 'Enter' });
+    submit('添加站点');
+    await waitFor(() => expect(created).toHaveBeenCalledWith({ id: 12, name: 'relay.example.test' }));
+    expect(server.requests('POST /api/sites')[1]?.body).toMatchObject({
+      url: 'https://relay.example.test',
+      platform: 'new-api',
+    });
   });
 
-  it('keeps a failed background initialization visible instead of reporting queued as completed', async () => {
-    vi.spyOn(api, 'getTask').mockResolvedValue({ success: true, task: { status: 'failed', error: 'discovery unavailable' } });
-    await act(async () => { root = create(<Harness />); });
-    await act(async () => { await action.run(async () => ({ id: 7, queued: true, jobId: 'task-7' }), ['accounts']); });
-    expect(action.error).toBe('discovery unavailable');
-    expect(notifications.success).not.toHaveBeenCalled();
+  it('打开抽屉时焦点在站点地址；地址格式不对本地拦截，改动后清除错误', async () => {
+    renderPage(<SiteEditor onClose={vi.fn()} />);
+    const input = screen.getByLabelText<HTMLInputElement>('站点地址');
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: '随便写的' } });
+    submit('添加站点');
+    expect((await screen.findByRole('alert')).textContent).toBe('地址不正确');
+    expect(server.writes()).toEqual([]);
+    expect(screen.queryByRole('combobox', { name: '平台类型' })).toBeNull();
+    fireEvent.change(input, { target: { value: 'relay.example.test' } });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('reports failed items from a succeeded background task without a false success toast', async () => {
-    vi.spyOn(api, 'getTask').mockResolvedValue({ success: true, task: { status: 'succeeded', result: { success: false, imported: 1, items: [{ accountId: 2, success: false, error: 'model discovery failed' }] } } });
-    await act(async () => { root = create(<Harness />); });
-    const result: { value?: unknown } = {};
-    await act(async () => { result.value = await action.run(async () => ({ id: 7, queued: true, jobId: 'task-7' }), ['accounts']); });
-    expect(commandWarnings(commandResult(result.value))).toEqual(['#2: model discovery failed']);
-    expect(action.error).toContain('model discovery failed');
-    expect(notifications.success).not.toHaveBeenCalled();
+  it('添加站点后直接打开连接抽屉时不弹“站点已添加”提示，重复站点直接进入添加连接', async () => {
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    server.on({
+      'POST /api/sites': reply(409, { error: 'already exists', reason: 'duplicate', existingSiteId: 5 }),
+    });
+    const closed = vi.fn();
+    const created = vi.fn();
+    renderPage(<SiteEditor onClose={closed} onCreated={created} />);
+    fillUrl();
+    submit('添加站点');
+    await waitFor(() => expect(created).toHaveBeenCalledWith({ id: 5, name: 'relay.example.test' }));
+    expect(closed).toHaveBeenCalledOnce();
+    expect(success).not.toHaveBeenCalled();
   });
+});
 
-  it('retries only disabled models after a site was already created', async () => {
-    const createSite = vi.spyOn(api, 'addManagementSite').mockResolvedValue({ id: 12 });
-    const updateSite = vi.spyOn(api, 'updateManagementSite').mockResolvedValue({ id: 12 });
-    const disabled = vi.spyOn(api, 'updateSiteDisabledModels').mockRejectedValueOnce(new Error('model configuration unavailable')).mockResolvedValue({ siteId: 12, models: [] });
-    const close = vi.fn();
-    await act(async () => { root = create(<SiteEditor onClose={close} />); });
-    const input = root?.root.findAllByType('input');
-    await act(async () => { input?.[0].props.onChange({ target: { value: 'real site' } }); input?.[1].props.onChange({ target: { value: 'https://site.example.test' } }); });
-    const editor = (await import('@/components/shared/ManagementUi')).Editor;
-    await act(async () => { root?.root.findByType(editor).props.onSave(); });
-    expect(createSite).toHaveBeenCalledTimes(1);
-    expect(close).not.toHaveBeenCalled();
-    expect(root?.root.findByType(editor).props.error).toBe('model configuration unavailable');
-    await act(async () => { root?.root.findByType(editor).props.onSave(); });
-    expect(createSite).toHaveBeenCalledTimes(1);
-    expect(updateSite).not.toHaveBeenCalled();
-    expect(disabled).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledOnce();
+describe('编辑站点', () => {
+  it('改了禁用模型才重新生成路由；生成失败时留在编辑页，再次保存会重试', async () => {
+    let rebuilds = 0;
+    server.on({
+      'GET /api/sites/:id/disabled-models': { siteId: 3, models: ['model-old'] },
+      'GET /api/sites/:id/available-models': { siteId: 3, models: ['model-old'] },
+      'PUT /api/sites/:id': { success: true, id: 3 },
+      'PUT /api/sites/:id/disabled-models': { siteId: 3, models: [] },
+      'POST /api/routes/rebuild': () => {
+        rebuilds += 1;
+        return rebuilds === 1 ? reply(500, { message: '数据库忙' }) : { success: true };
+      },
+    });
+    const closed = vi.fn();
+    const save = () => fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    const { unmount } = renderPage(<SiteEditor value={site({ id: 3 })} onClose={closed} />);
+    save();
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(server.writes()).toEqual(['PUT /api/sites/3']);
+    unmount();
+
+    renderPage(<SiteEditor value={site({ id: 3 })} onClose={closed} />);
+    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    fireEvent.click(await screen.findByRole('button', { name: '移除 model-old' }));
+    save();
+    expect((await screen.findByRole('alert')).textContent).toBe('禁用的模型已保存，但路由没有重新生成：数据库忙');
+    expect(closed).toHaveBeenCalledTimes(1);
+    save();
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(2));
+    expect(rebuilds).toBe(2);
   });
 });

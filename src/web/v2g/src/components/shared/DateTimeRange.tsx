@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useI18n } from '../../../../i18n';
 
 type DatePrecision = 'date' | 'datetime';
@@ -27,10 +27,12 @@ export function normalizeLocalDateInput(value: string, precision: DatePrecision)
   return precision === 'date' ? `${y}-${m}-${d}` : `${y}-${m}-${d}T${h}:${min}`;
 }
 
-export function DateTimePicker({ value, onChange, label, precision = 'date' }: {
+export function DateTimePicker({ value, onChange, label, emptyLabel = label, precision = 'date' }: {
   value: string;
   onChange(value: string): void;
   label: string;
+  /** 没有选择日期时按钮上的文字；筛选栏里直接显示 label。 */
+  emptyLabel?: string;
   precision?: DatePrecision;
 }) {
   const { t, language } = useI18n();
@@ -40,7 +42,6 @@ export function DateTimePicker({ value, onChange, label, precision = 'date' }: {
   const [error, setError] = useState(false);
   const [month, setMonth] = useState(() => new Date());
   const locale = language === 'en' ? 'en-US' : 'zh-CN';
-  const placeholder = t(precision === 'date' ? '选择日期' : '选择日期和时间');
   const format = precision === 'date' ? 'YYYY-MM-DD' : 'YYYY-MM-DD HH:mm';
   const monthTitle = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(month);
   const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
@@ -63,16 +64,14 @@ export function DateTimePicker({ value, onChange, label, precision = 'date' }: {
     }}>
       <PopoverTrigger aria-label={t(label)} render={<Button variant="secondary" />}>
         <CalendarDays />
-        <span translate="no" title={`${t(label)}: ${value.replace('T', ' ') || placeholder}`}>
-          {value.replace('T', ' ') || t(label)}
+        <span translate="no">
+          {value.replace('T', ' ') || t(emptyLabel)}
         </span>
       </PopoverTrigger>
       <PopoverContent aria-label={t(label)} align="start" className="w-80 max-w-[calc(100vw-2rem)] max-h-(--available-height) gap-0 overflow-hidden p-0" translate="no">
         <div data-slot="date-time-picker-body" className="min-h-0 overflow-y-auto overscroll-contain">
           <div className="flex flex-col gap-2.5 p-3.5 pb-2.5">
-            <PopoverTitle>{t(label)}</PopoverTitle>
-            <label htmlFor={id} className="text-xs text-muted-foreground">{placeholder} · {format}</label>
-            <Input id={id} aria-label={t(label)} aria-invalid={error || undefined} aria-describedby={error ? `${id}-error` : undefined}
+            <Input aria-label={t(label)} aria-invalid={error || undefined} aria-describedby={error ? `${id}-error` : undefined}
               placeholder={format} value={draft.replace('T', ' ')} autoComplete="off"
               onChange={(event) => { setDraft(event.target.value); setError(false); }}
               onKeyDown={(event) => {
@@ -104,7 +103,7 @@ export function DateTimePicker({ value, onChange, label, precision = 'date' }: {
                   }}>{index + 1}</Button>;
               })}
             </div>
-            {error && <p id={`${id}-error`} role="alert" className="text-xs text-destructive">{t('请输入有效的本地日期和时间')} · {format}</p>}
+            {error && <p id={`${id}-error`} role="alert" className="text-xs text-destructive">{t('请输入有效的本地日期和时间')}</p>}
           </div>
         </div>
         <div className="flex shrink-0 justify-end gap-2 px-3.5 pb-3.5">

@@ -1,8 +1,11 @@
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
+import { isExactTokenRouteModelPattern } from '../../../../../shared/tokenRoutePatterns.js';
 import type { RoutingPreset, RouteWritePayload } from '../../../../api';
+import { createUuid } from '../../../../browser';
+import type { LampState } from '@/components/shared/Lamps';
 import type { Status } from '@/types';
 export { STATUS_META } from '@/types';
-export { brandKeyOf, buildBrandFacets, siteColor } from '@/lib/modelPresentation';
+export { brandKeyOf, buildBrandFacets } from '@/lib/modelPresentation';
 export type Strategy = 'weighted' | 'round_robin' | 'stable_first';
 export type RouteChannel = {
   id: string;
@@ -25,9 +28,29 @@ export type RouteConnection = {
   site: string;
   platform: string;
   status: Status;
+  /** 凭据已失效，要先更新凭据才能启用。 */
+  expired: boolean;
   latency: number;
   balance: number | null;
   models: string[];
+  /** 已保存的通道才有。 */
+  record?: ChannelRecord;
+};
+/** 服务端记下的一条通道的运行情况。 */
+export type ChannelRecord = {
+  /** 通道所在的路由。合并路由里的通道属于来源路由。 */
+  routeId: number;
+  siteId: number;
+  success: number;
+  failed: number;
+  cost: number;
+  lastUsedAt: string | null;
+  consecutiveFails: number;
+  cooldownUntil: string | null;
+  /** 手动调整过，重新生成路由时保留。 */
+  manual: boolean;
+  /** OAuth 路由池：几个账号合成一条通道。 */
+  pool: { name: string; members: string[] } | null;
 };
 export type RouteItem = {
   id: string;
@@ -41,37 +64,118 @@ export type RouteItem = {
   sourceRouteIds: number[];
   channels: RouteChannel[];
   matchedModelIds: string[];
+  /** 自定义图标，没有设置时按模型名识别。 */
+  displayIcon?: string | null;
+  /** 所有通道累计处理的请求数。 */
+  requestCount?: number;
   decision?: RouteDecision;
   previewChannelIds?: Record<number, string | number>;
 };
-/** 路由列表表头与数据行共用的响应式列模板，预留足够宽度容纳中英文策略与状态徽标。 */
-export const ROUTE_LIST_GRID_COLS =
-  'grid-cols-[2.25rem_minmax(0,1fr)_auto] lg:grid-cols-[2.25rem_minmax(0,1.8fr)_7.5rem_8.5rem_7rem_4.25rem_4.5rem]';
-
-export const STRATEGIES: Record<Strategy, { label: string; short: string; desc: string }> = {
+export const STRATEGIES: Record<Strategy, { label: string; desc: string }> = {
   weighted: {
     label: '权重随机',
-    short: '权重',
-    desc: '结合通道权重、价格、余额、使用量、健康和负载，在可用优先级中选择。',
+    desc: '按权重分配，也参考价格、余额和健康状况',
   },
   round_robin: {
     label: '轮询',
-    short: '轮询',
-    desc: '按运行时使用顺序轮询可用通道；展示排序不改变运行时轮转。',
+    desc: '依次使用每条通道，不看优先级',
   },
   stable_first: {
     label: '稳定优先',
-    short: '稳定',
-    desc: '复用运行时健康与观察池策略，在可用通道间选择。',
+    desc: '优先使用近期成功率高的站点',
   },
 };
+
+export type RouteKind = 'model' | 'rule' | 'group';
+export const ROUTE_KINDS: Record<RouteKind, string> = {
+  model: '指定模型',
+  rule: '匹配规则',
+  group: '合并路由',
+};
+export function routeKind(route: Pick<RouteItem, 'routeMode' | 'modelId'>): RouteKind {
+  if (route.routeMode === 'explicit_group') return 'group';
+  return isExactTokenRouteModelPattern(route.modelId) ? 'model' : 'rule';
+}
+
+/** 通道上写的连接名。来源模型和路由一样时不用再写。 */
+export function channelName(
+  route: Pick<RouteItem, 'modelId'>,
+  connection: Pick<RouteConnection, 'name' | 'sourceModel'>,
+): string {
+  const { name, sourceModel } = connection;
+  return sourceModel && sourceModel !== route.modelId ? `${name} ${sourceModel}` : name;
+}
+
+/** 服务端对这条通道的判断。草稿里的通道还没有正式编号，要先换算。 */
+export function candidateOf(route: RouteItem, channel: RouteChannel) {
+  return route.decision?.candidates.find(
+    (candidate) =>
+      String(route.previewChannelIds?.[candidate.channelId] ?? candidate.channelId) === channel.id,
+  );
+}
+
+/** 一条通道的灯：亮=可用，琥珀=冷却或最近失败，红=要处理，暗=停用。 */
+export function channelStatus(
+  route: RouteItem,
+  channel: RouteChannel,
+  connection: Pick<RouteConnection, 'status' | 'expired'> | undefined,
+): { state: LampState; status: string } {
+  if (!connection) return { state: 'error', status: '连接已移除' };
+  if (connection.expired) return { state: 'error', status: '凭据已失效' };
+  if (!channel.on) return { state: 'off', status: '已停用' };
+  if (connection.status !== 'ok') return { state: 'off', status: '连接已停用' };
+  const candidate = candidateOf(route, channel);
+  if (!candidate) return { state: 'on', status: '可用' };
+  if (!candidate.eligible) return { state: 'warn', status: explainReason(candidate.reason) };
+  return candidate.recentlyFailed
+    ? { state: 'warn', status: '最近失败过' }
+    : { state: 'on', status: '可用' };
+}
+
+/** 有通道在冷却或因为失败被避开，清除后可以马上重新使用。 */
+export function hasCooldown(
+  route: RouteItem,
+  connById: ReadonlyMap<string, RouteConnection>,
+  now = Date.now(),
+): boolean {
+  return (
+    Boolean(
+      route.decision?.candidates.some(
+        (candidate) =>
+          candidate.recentlyFailed || candidate.avoidedByRecentFailure || candidate.reason.includes('冷却'),
+      ),
+    ) ||
+    route.channels.some((channel) => {
+      const record = connById.get(channel.connId)?.record;
+      return Boolean(record?.cooldownUntil && Date.parse(record.cooldownUntil) > now);
+    })
+  );
+}
+
+/** 列表里用一句话说明通道是否可用。 */
+export function channelSummary(total: number, eligible: number, enabled: boolean): string {
+  if (!enabled || eligible === total) return `${total} 条通道`;
+  return eligible === 0 ? '没有可用通道' : `${eligible} / ${total} 条通道可用`;
+}
+
+/** 服务端给出的部分原因带有内部状态值，换成管理端的说法。 */
+export function explainReason(reason: string): string {
+  return reason
+    .replace('账号状态=expired', '凭据已失效')
+    .replace(/账号状态=[^、]*/, '连接已停用')
+    .replace(/站点状态=[^、]*/, '站点已停用')
+    .replace(/来源模型不匹配=[^、]*/, '模型不匹配')
+    .replace('通道禁用', '通道已停用')
+    // 服务端用 P0 表示轮到第几个，和优先级的 P0 不是一回事。
+    .replace(/轮询顺位=P(\d+)/, (_, position: string) => `轮到第 ${Number(position) + 1} 位`);
+}
 export function buildDraftNewRoute(
   prefillModel: string,
   _connections: readonly unknown[] = [],
   preset: RoutingPreset = 'balanced',
 ): RouteItem {
   return {
-    id: crypto.randomUUID(),
+    id: createUuid(),
     modelId: prefillModel,
     name: '',
     enabled: true,
@@ -92,13 +196,7 @@ export function eligibleChannels(
   _connections: readonly unknown[] = [],
 ): RouteChannel[] {
   if (!route.enabled) return [];
-  return route.channels.filter((channel) =>
-    route.decision?.candidates.some(
-      (candidate) =>
-        String(route.previewChannelIds?.[candidate.channelId] ?? candidate.channelId) ===
-          channel.id && candidate.eligible,
-    ),
-  );
+  return route.channels.filter((channel) => candidateOf(route, channel)?.eligible);
 }
 export function routeAvailabilityOf(
   route: RouteItem,
@@ -112,10 +210,7 @@ export function channelDisplayShare(
   channel: RouteChannel,
   _connections: readonly unknown[] = [],
 ) {
-  const decision = route.decision?.candidates.find(
-    (candidate) =>
-      String(route.previewChannelIds?.[candidate.channelId] ?? candidate.channelId) === channel.id,
-  );
+  const decision = candidateOf(route, channel);
   return {
     pct: decision?.probability ?? 0,
     inActiveTier: decision?.eligible === true && decision.probability > 0,
@@ -128,28 +223,30 @@ export function routePayload(route: RouteItem): RouteWritePayload {
     routeMode: route.routeMode,
     sourceRouteIds: route.sourceRouteIds,
     modelMapping: route.modelMapping,
+    ...(route.displayIcon === undefined ? {} : { displayIcon: route.displayIcon }),
     enabled: route.enabled !== false,
     routingStrategy: route.strategy,
     ...(route.preset ? { routingPreset: route.preset } : {}),
   };
 }
-export function validateRoute(
-  route: RouteItem,
-  _connections: readonly unknown[] = [],
-): string | null {
-  if (!route.modelId.trim() && route.routeMode !== 'explicit_group')
-    return '请输入模型或匹配规则。';
-  if (route.routeMode === 'explicit_group' && (!route.name?.trim() || !route.sourceRouteIds.length))
-    return '显式群组需要对外模型名和来源路由。';
+/** 保存前要补的内容，以及在哪一项里补。 */
+export type RouteIssue = { field: 'model' | 'name' | 'sources'; message: string };
+
+export function validateRoute(route: RouteItem): RouteIssue | null {
+  if (route.routeMode !== 'explicit_group')
+    // 选了正则但没有填写时只有前缀。
+    return route.modelId.trim().replace(/^re:/i, '').trim()
+      ? null
+      : { field: 'model', message: '请选择模型，或填写匹配规则' };
+  if (!route.name?.trim()) return { field: 'name', message: '请填写对外模型名' };
+  if (!route.sourceRouteIds.length) return { field: 'sources', message: '请至少勾选一条要合并的路由' };
   return null;
 }
 export type SimulationResult = {
   runs: number;
   eligible: RouteChannel[];
   counts: Record<string, number>;
-  lastPickedConnId: string | null;
   decision: RouteDecision;
-  snapshotAt: string;
 };
 export function downloadJson(filename: string, payload: unknown): void {
   const url = URL.createObjectURL(
@@ -218,26 +315,8 @@ export function applyChannelPriorityDrop(
   channels: RouteChannel[],
   activeConnId: string,
   target: ChannelDropTarget,
-  options: { tierMode?: boolean } = {},
 ): RouteChannel[] {
-  const tierMode = options.tierMode !== false;
   if (channels.length <= 1) return channels;
-
-  if (!tierMode) {
-    if (target.kind !== 'channel' || target.connId === activeConnId) {
-      return channels;
-    }
-    const fromIdx = channels.findIndex((c) => c.connId === activeConnId);
-    if (fromIdx < 0) return channels;
-    const next = [...channels];
-    const [moved] = next.splice(fromIdx, 1);
-    if (!moved) return channels;
-    const overIdx = next.findIndex((c) => c.connId === target.connId);
-    if (overIdx < 0) return channels;
-    const insertAt = target.position === 'before' ? overIdx : overIdx + 1;
-    next.splice(insertAt, 0, moved);
-    return next;
-  }
 
   const buckets = buildChannelPriorityBuckets(channels).map((b) => [...b.channels]);
 
@@ -270,31 +349,38 @@ export function applyChannelPriorityDrop(
   return channels;
 }
 
+/** 把通道放进第几档；档位超出现有数量时在最后新建一档。 */
+export function moveChannelToTier(
+  channels: RouteChannel[],
+  connId: string,
+  tier: number,
+): RouteChannel[] {
+  const buckets = buildChannelPriorityBuckets(channels).map((bucket) => bucket.channels);
+  const from = buckets.findIndex((bucket) => bucket.some((item) => item.connId === connId));
+  const moved = buckets[from]?.find((item) => item.connId === connId);
+  if (!moved || from === tier) return channels;
+  const next = buckets.map((bucket) => bucket.filter((item) => item !== moved));
+  if (tier < next.length) next[tier]!.push(moved);
+  else next.push([moved]);
+  return renormalizePriorityBuckets(next);
+}
+
 /** 键盘微调：按当前展示顺序将通道上移/下移一位（跨档位时并入目标档位） */
 export function moveChannelByStep(
   channels: RouteChannel[],
   connId: string,
   direction: 'up' | 'down',
-  options: { tierMode?: boolean } = {},
 ): RouteChannel[] {
-  const tierMode = options.tierMode !== false;
-  const ordered = tierMode
-    ? buildChannelPriorityBuckets(channels).flatMap((b) => b.channels)
-    : channels;
+  const ordered = buildChannelPriorityBuckets(channels).flatMap((b) => b.channels);
   const idx = ordered.findIndex((c) => c.connId === connId);
   if (idx < 0) return channels;
   const neighborIdx = direction === 'up' ? idx - 1 : idx + 1;
   if (neighborIdx < 0 || neighborIdx >= ordered.length) return channels;
   const neighbor = ordered[neighborIdx];
   if (!neighbor) return channels;
-  return applyChannelPriorityDrop(
-    channels,
-    connId,
-    {
-      kind: 'channel',
-      connId: neighbor.connId,
-      position: direction === 'up' ? 'before' : 'after',
-    },
-    { tierMode },
-  );
+  return applyChannelPriorityDrop(channels, connId, {
+    kind: 'channel',
+    connId: neighbor.connId,
+    position: direction === 'up' ? 'before' : 'after',
+  });
 }

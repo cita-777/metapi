@@ -81,7 +81,11 @@ describe('sites proxy settings', () => {
     });
 
     expect(duplicate.statusCode).toBe(409);
-    expect((duplicate.json() as { error?: string }).error).toContain('already exists');
+    expect(duplicate.json()).toMatchObject({
+      error: expect.stringContaining('already exists'),
+      reason: 'duplicate',
+      existingSiteId: (first.json() as { id: number }).id,
+    });
   });
 
   it('normalizes platform before conflict checks when creating a site', async () => {

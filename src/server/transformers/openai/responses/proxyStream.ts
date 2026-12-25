@@ -1,7 +1,7 @@
 import { isNonNullObject } from '../../../shared/values.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { type ParsedSseEvent } from '../../shared/normalized.js';
-import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, serializeConvertedResponsesEvents } from './aggregator.js';
+import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, getResponsesStreamFailureMessage, serializeConvertedResponsesEvents } from './aggregator.js';
 import {
   hasMeaningfulResponsesOutputItem,
   hasMeaningfulResponsesPayloadOutput,
@@ -63,21 +63,6 @@ function shouldFailEmptyResponsesCompletion(input: {
   if (hasMeaningfulAggregateOutput(input.state)) return false;
   if (responsePayload && hasMeaningfulResponsesPayloadOutput(responsePayload)) return false;
   return input.usage.completionTokens <= 0;
-}
-
-function getResponsesStreamFailureMessage(payload: unknown, fallback = 'upstream stream failed'): string {
-  if (isNonNullObject(payload)) {
-    if (isNonNullObject(payload.error) && typeof payload.error.message === 'string' && payload.error.message.trim()) {
-      return payload.error.message.trim();
-    }
-    if (typeof payload.message === 'string' && payload.message.trim()) {
-      return payload.message.trim();
-    }
-    if (isNonNullObject(payload.response) && isNonNullObject(payload.response.error) && typeof payload.response.error.message === 'string' && payload.response.error.message.trim()) {
-      return payload.response.error.message.trim();
-    }
-  }
-  return fallback;
 }
 
 export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSessionInput) {

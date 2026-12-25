@@ -757,7 +757,8 @@ export const api = {
   updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/sites/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
   addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number; coverageRefresh?: unknown }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  rebindManagementAccountSession: (id: number, data: { accessToken: string; platformUserId: number; refreshToken?: string; tokenExpiresAt?: string; expectedIdentityRevision: number }, options: ApiRequestOptions = {}) => request<{ success: true; identityRevision: number }>(`/api/accounts/${id}/rebind-session?view=management`, { ...options, method: 'POST', body: JSON.stringify(data) }),
   createManagementDownstreamKey: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/downstream-keys?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   updateManagementDownstreamKey: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
   getManagementSites: (options: ApiRequestOptions = {}) => request<ManagementSite[]>("/api/sites?view=management", options),
@@ -893,6 +894,7 @@ export const api = {
   verifyToken: (
     data: {
       siteId: number;
+      accountId?: number;
       accessToken: string;
       platformUserId?: number;
       credentialMode?: "auto" | "session" | "apikey";
@@ -1461,7 +1463,7 @@ export const api = {
         body: JSON.stringify({ callbackUrl }),
       },
     ) as Promise<{ success: true }>,
-  getManagementOAuthConnections: (params: { limit: number; offset: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
+  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
   getOAuthConnections: (
     params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
     requestOptions: ApiRequestOptions = {},
@@ -1924,8 +1926,13 @@ export const api = {
       ...requestOptions,
       method: "POST",
     }),
-  testNotification: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/notify/test", { ...requestOptions, method: "POST" }),
+  /** 传入渠道时只测这一个，否则测试全部已启用的渠道。 */
+  testNotification: (channel?: string, requestOptions: ApiRequestOptions = {}) =>
+    request("/api/settings/notify/test", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(channel ? { channel } : {}),
+    }),
 
   // Monitor embed
   getMonitorConfig: (requestOptions: ApiRequestOptions = {}) =>

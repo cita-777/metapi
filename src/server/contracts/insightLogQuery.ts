@@ -1,13 +1,18 @@
 import { z } from 'zod';
 
+// 三种数据库的主键都放得下 32 位整数，更大的值在 Postgres 里会报错。
+const recordId = z.coerce.number().int().positive().max(2_147_483_647);
+
 export const insightLogQuerySchema = z
   .object({
     limit: z.coerce.number().int().positive().max(100).optional(),
     offset: z.coerce.number().int().nonnegative().optional(),
     status: z.enum(['all', 'success', 'failed', 'retried']).optional(),
     search: z.string().max(500).optional(),
-    accountId: z.coerce.number().int().positive().optional(),
-    siteId: z.coerce.number().int().positive().optional(),
+    accountId: recordId.optional(),
+    siteId: recordId.optional(),
+    downstreamApiKeyId: recordId.optional(),
+    clientFamily: z.string().trim().min(1).max(64).optional(),
     accessType: z.enum(['account', 'oauth', 'unknown']).optional(),
     terminationReason: z
       .enum(['completed', 'upstream_error', 'client_abort', 'timeout', 'unknown'])

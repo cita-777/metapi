@@ -84,7 +84,7 @@ Do not infer success from `sending=false` or historical messages, replace the ap
 
 ## 双语官网与翻译约定
 
-- 官网与管理端首次访问均默认 English。管理端只读取已保存且有效的 `app_language`（`en` / `zh`）作为用户偏好，缺失或无效时回退英文，不再跟随浏览器语言；手动切换后继续保存偏好。管理端静态 HTML 的 `lang` 为 `en`，挂载后由 `I18nProvider` 与实际选择同步。
+- 官网首次访问默认 English。管理端优先使用已保存且有效的 `app_language`（`en` / `zh`）；缺失或无效时跟随浏览器首选语言，中文（`zh*`）显示中文，其他语言显示英文。手动切换后继续保存偏好。管理端静态 HTML 的 `lang` 只是初始值，挂载后由 `I18nProvider` 与实际选择同步。
 - 语言菜单根据当前页面与 `englishPages` 判断对应英文页是否存在：已有译文保留对应文档，缺失译文则进入英文首页。Layout 通过 VitePress 的 `dataSymbol` 提供派生的主题配置，复用桌面与移动端原生语言菜单，不修改全局站点配置。构建后的静态 HTML 跳转不能代替客户端路由的有效目标。
 - English is the default homepage (`docs/index.md`); Chinese lives at `/zh/`. All homepage, architecture, FAQ, status-demo and error labels are keyed in `theme/locales/en.json` and `zh-CN.json`, with equal key sets. A shared template selects the locale; strings never contain rendered HTML.
 - 中文源文档位于 `docs/`，`/zh/` 的生成页不提交。VitePress 本地搜索必须能索引两种语言的实体页面。

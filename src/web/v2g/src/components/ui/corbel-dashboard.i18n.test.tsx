@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n } from '../../i18n';
-import { CorbelRiseTitle, CorbelOdometer, CorbelSegmented } from './corbel-dashboard';
+import { CorbelRiseTitle, CorbelSegmented } from './corbel-dashboard';
 
 declare const jsdom: { window: Window };
 
@@ -43,12 +43,10 @@ describe('逐字动画标题的语言切换', () => {
     expect(host.textContent).not.toContain('Untranslated');
     expect(host.querySelector('[data-testid=split-label]')?.textContent).toBe('Retry failed accounts (0)');
   });
-  it('未知数字整词翻译，紧凑徽标有完整计数提示且自定义名称不变', async () => {
-    await act(async () => root.render(<I18nProvider><CorbelOdometer value="未知" /><CorbelSegmented items={[{ id: 'all', label: '全部渠道' }]} value="all" onChange={() => {}} label="接入渠道筛选" counts={{ all: 15916 }} /><span translate="no" title="自定义站点">自定义站点</span></I18nProvider>));
-    expect(host.textContent).toContain('Unknown');
+  it('紧凑徽标有完整计数提示，自定义名称不被翻译', async () => {
+    await act(async () => root.render(<I18nProvider><CorbelSegmented items={[{ id: 'all', label: '全部渠道' }]} value="all" onChange={() => {}} label="接入渠道筛选" counts={{ all: 15916 }} /><span translate="no" title="自定义站点">自定义站点</span></I18nProvider>));
     expect(host.textContent).not.toContain('Untranslated');
     expect(host.querySelector('[title="15,916"]')?.textContent).toBe('15.9K');
     expect(host.querySelector('[title="自定义站点"]')?.textContent).toBe('自定义站点');
   });
-
 });

@@ -53,6 +53,10 @@ export function buildInsightLogFilter(query: InsightLogQuery): SQL | undefined {
     filters.push(eq(schema.proxyLogs.status, query.status));
   if (query.accountId) filters.push(sql`${snapshotAccountId()} = ${query.accountId}`);
   if (query.siteId) filters.push(sql`${snapshotSiteId()} = ${query.siteId}`);
+  if (query.downstreamApiKeyId)
+    filters.push(eq(schema.proxyLogs.downstreamApiKeyId, query.downstreamApiKeyId));
+  if (query.clientFamily)
+    filters.push(eq(schema.proxyLogs.clientFamily, query.clientFamily));
   if (query.accessType)
     filters.push(
       query.accessType === 'unknown'

@@ -130,11 +130,6 @@ SOFTWARE.
 .lc-cells-rowLabel[data-shown="false"][data-dim="true"] {
   opacity: 0;
 }
-.lc-cells-year {
-  margin-left: 3px;
-  color: var(--chart-ink-3);
-  opacity: 0.8;
-}
 
 /* A value printed in its cell: ink chosen for contrast with the cell's colour. */
 .lc-cells-cellValue {

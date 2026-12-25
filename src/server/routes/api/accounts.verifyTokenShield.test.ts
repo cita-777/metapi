@@ -5,14 +5,28 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 
 const verifyTokenMock = vi.fn();
+const getModelsMock = vi.fn();
 let adapterPlatformName = 'new-api';
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
     platformName: adapterPlatformName,
     verifyToken: (...args: unknown[]) => verifyTokenMock(...args),
+    getModels: (...args: unknown[]) => getModelsMock(...args),
   }),
 }));
+
+const usedProxies: unknown[] = [];
+vi.mock('../../services/siteProxy.js', async (load) => {
+  const actual = await load<typeof import('../../services/siteProxy.js')>();
+  return {
+    ...actual,
+    withAccountProxyOverride: <T>(proxyUrl: string | null | undefined, run: () => Promise<T>) => {
+      usedProxies.push(proxyUrl);
+      return actual.withAccountProxyOverride(proxyUrl, run);
+    },
+  };
+});
 
 type DbModule = typeof import('../../db/index.js');
 
@@ -30,6 +44,8 @@ describe('accounts verify-token shield detection', () => {
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
+    getModelsMock.mockReset();
+    usedProxies.length = 0;
     fetchMock.mockReset();
     adapterPlatformName = 'new-api';
     resetRequestRateLimitStore();
@@ -68,6 +84,32 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       message: 'invalid access token，请在中转站重新生成系统访问令牌后重新绑定账号',
     });
+  });
+
+  it('给已有连接更换 Key 时，没有提交代理就沿用连接保存的代理', async () => {
+    adapterPlatformName = 'openai';
+    getModelsMock.mockResolvedValue(['gpt-test']);
+    const [site, otherSite] = [
+      await db.insert(schema.sites).values({ name: 'A', url: 'https://a.example.com', platform: 'openai' }).returning().get(),
+      await db.insert(schema.sites).values({ name: 'B', url: 'https://b.example.com', platform: 'openai' }).returning().get(),
+    ];
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'key', accessToken: '', apiToken: 'sk-old', status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'apikey', proxyUrl: 'http://saved-proxy.example.test:7890' }),
+    }).returning().get();
+    const verify = async (extra: Record<string, unknown>) => (await app.inject({
+      method: 'POST', url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-new', ...extra },
+    })).json();
+
+    expect(await verify({ accountId: account.id })).toMatchObject({ success: true });
+    expect(await verify({ accountId: account.id, proxyUrl: 'http://new-proxy.example.test:7890' })).toMatchObject({ success: true });
+    expect(await verify({ accountId: account.id, proxyUrl: null })).toMatchObject({ success: true });
+    expect(usedProxies).toEqual(['http://saved-proxy.example.test:7890', 'http://new-proxy.example.test:7890', null]);
+
+    // 其他站点的连接不能借来验证。
+    expect(await verify({ siteId: otherSite.id, accountId: account.id })).toEqual({ success: false, message: '连接不存在' });
+    expect(usedProxies).toHaveLength(3);
   });
 
   it('rate limits repeated verify-token attempts from the same client ip', async () => {
@@ -318,5 +360,69 @@ describe('accounts verify-token shield detection', () => {
       needsUserId: true,
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('API Key 验证和添加在模型为空且上游返回 401/403 时提示 API Key 无效，正常返回模型时不多发请求', async () => {
+    adapterPlatformName = 'openai';
+    const site = await db.insert(schema.sites).values({
+      name: 'Relay',
+      url: 'https://relay.example.test',
+      platform: 'openai',
+    }).returning().get();
+
+    // 正常返回模型时不发额外探测请求。
+    getModelsMock.mockResolvedValueOnce(['gpt-test']);
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-valid', credentialMode: 'apikey' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ success: true, modelCount: 1 });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 上游明确返回 401 时提示 API Key 无效。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => '{"error":"invalid_api_key"}',
+    });
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
+    });
+    expect(invalid.statusCode).toBe(200);
+    expect(invalid.json()).toEqual({ success: false, message: 'API Key 无效' });
+
+    // 上游返回 404 或网页防护时仍提示未获取到可用模型。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 403,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () => '<html>challenge</html>',
+    });
+    const shielded = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-shield', credentialMode: 'apikey' },
+    });
+    expect(shielded.json()).toEqual({ success: false, message: 'API Key 验证失败：未获取到可用模型' });
+
+    // 添加连接遇到 403 JSON 时同样提示 API Key 无效。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 403,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => '{"error":"forbidden"}',
+    });
+    const added = await app.inject({
+      method: 'POST',
+      url: '/api/accounts',
+      payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
+    });
+    expect(added.statusCode).toBe(400);
+    expect(added.json()).toMatchObject({ success: false, message: 'API Key 无效' });
   });
 });

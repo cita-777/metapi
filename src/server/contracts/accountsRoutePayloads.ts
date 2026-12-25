@@ -82,6 +82,8 @@ const accountLoginPayloadSchema = z.object({
 
 const accountVerifyTokenPayloadSchema = z.object({
   siteId: z.number().int().positive(),
+  /** 给已有连接换凭据时填写；没有提供 proxyUrl 就沿用这个连接保存的代理。 */
+  accountId: z.number().int().positive().optional(),
   accessToken: z.string().optional(),
   platformUserId: z.number().int().positive().optional(),
   credentialMode: accountCredentialModeSchema.optional(),

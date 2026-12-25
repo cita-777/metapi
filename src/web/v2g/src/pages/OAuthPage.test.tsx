@@ -1,0 +1,329 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { ManagementAccount } from '../../../../shared/managementResources';
+import { chooseFromMenu, chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { account, site } from '@/testing/records';
+import OAuthPage from './OAuthPage';
+// 页面按需加载这个抽屉，先加载好，测试不用等。
+import './management/ConnectionEditor';
+
+setupPageTests();
+
+const PROVIDERS = {
+  providers: [
+    { provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, requiresProjectId: false },
+    { provider: 'claude', label: 'Claude', platform: 'claude', enabled: true, requiresProjectId: false },
+    { provider: 'gemini-cli', label: 'Gemini CLI', platform: 'gemini-cli', enabled: false, requiresProjectId: true },
+  ],
+  defaults: { systemProxyConfigured: true },
+};
+const subscription = (id: number, displayName: string, value: Partial<ManagementAccount> = {}) =>
+  account({ id, identityRevision: 1, displayName, credentialMode: 'session', oauthProvider: 'codex', siteId: 5, ...value });
+const connection = (accountId: number, value: object = {}) => ({
+  accountId,
+  siteId: 5,
+  provider: 'codex',
+  modelCount: 3,
+  modelsPreview: [],
+  status: 'healthy',
+  ...value,
+});
+const UNIT = { id: 9, name: '主力组', strategy: 'round_robin', memberCount: 2 };
+const session = (value: object = {}) => ({
+  provider: 'codex',
+  state: 'state-1',
+  authorizationUrl: 'https://auth.example.test/login',
+  instructions: { redirectUri: 'http://localhost:1455/callback', callbackPort: 1455, callbackPath: '/callback', manualCallbackDelayMs: 0, ...value },
+});
+
+let accounts: ManagementAccount[];
+let connections: ReturnType<typeof connection>[];
+beforeEach(() => {
+  accounts = [subscription(1, '第一个'), subscription(2, '第二个')];
+  connections = [connection(1), connection(2)];
+});
+
+function open(path = '/oauth') {
+  server.on({
+    'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts }),
+    'GET /api/oauth/connections': ({ query }: { query: URLSearchParams }) => {
+      const only = Number(query.get('accountId'));
+      const items = only ? connections.filter((item) => item.accountId === only) : connections;
+      return { items, total: items.length, limit: 100, offset: 0 };
+    },
+    'GET /api/oauth/providers': PROVIDERS,
+    'GET /api/sites': [site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' })],
+  });
+  return renderPage(<OAuthPage />, { path });
+}
+const wall = () => screen.findByRole('list', { name: '订阅账号' });
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const pick = (...names: string[]) => {
+  press('批量选择');
+  for (const name of names) fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${name}` }));
+};
+const batch = (name: string) =>
+  fireEvent.click(within(screen.getByRole('toolbar', { name: '批量操作' })).getByRole('button', { name }));
+const selectionCleared = () =>
+  waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
+
+describe('添加订阅账号', () => {
+  it('授权前没有保存按钮；授权完成后启用新连接', async () => {
+    let finished = false;
+    server.on({
+      'POST /api/oauth/providers/:provider/start': session(),
+      'GET /api/oauth/sessions/:state': () => {
+        if (!finished) return { provider: 'codex', state: 'state-1', status: 'pending' };
+        accounts = [...accounts, subscription(3, '新账号', { status: 'disabled' })];
+        return { provider: 'codex', state: 'state-1', status: 'success', accountId: 3, identityRevision: 1 };
+      },
+      'POST /api/oauth/sessions/:state/manual-callback': () => {
+        finished = true;
+        return { success: true };
+      },
+      'PUT /api/accounts/:id': { success: true, id: 3, identityRevision: 1 },
+      'POST /api/models/refresh/:id': { success: true },
+      'POST /api/accounts/:id/coverage': { success: true, result: { accountId: 3, status: 'success', modelCount: 5 } },
+    });
+    open('/oauth?create=1&provider=codex');
+    const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
+    expect(editor.queryByRole('button', { name: '添加连接' })).toBeNull();
+    await waitFor(() =>
+      expect(editor.getByRole('button', { name: 'Codex' }).getAttribute('aria-pressed')).toBe('true'),
+    );
+    fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
+    expect((await editor.findByText('打开授权页面')).getAttribute('href')).toBe('https://auth.example.test/login');
+    expect(editor.queryByRole('button', { name: '添加连接' })).toBeNull();
+
+    // 浏览器没有自动回到程序时，粘贴地址继续。
+    fireEvent.click(editor.getByRole('button', { name: '没有自动完成？' }));
+    const callback = 'http://localhost:1455/callback?code=demo&state=state-1';
+    fireEvent.change(editor.getByLabelText(/^授权后的页面地址/), { target: { value: callback } });
+    fireEvent.click(editor.getByRole('button', { name: '提交地址' }));
+    expect(await editor.findByText('授权已完成，点“添加连接”启用')).toBeTruthy();
+    expect(server.requests('POST /api/oauth/sessions/:state/manual-callback')[0]?.body).toEqual({ callbackUrl: callback });
+    fireEvent.click(editor.getByRole('button', { name: '添加连接' }));
+    await waitFor(() => expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ status: 'active' }));
+  });
+
+  it('从其他设备访问时直接显示粘贴框；地址不对时写明原因', async () => {
+    server.on({
+      'POST /api/oauth/providers/:provider/start': session({ sshTunnelCommand: 'ssh -L 1455:127.0.0.1:1455 demo@host.example.test' }),
+      'GET /api/oauth/sessions/:state': { provider: 'codex', state: 'state-1', status: 'pending' },
+      'POST /api/oauth/sessions/:state/manual-callback': reply(400, { message: '地址里没有授权码' }),
+    });
+    open('/oauth?create=1&provider=codex');
+    const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
+    await editor.findByRole('button', { name: 'Codex' });
+    fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
+    expect(await editor.findByText(/^ssh -L 1455/)).toBeTruthy();
+    fireEvent.change(editor.getByLabelText(/^授权后的页面地址/), { target: { value: 'http://localhost:1455/' } });
+    fireEvent.click(editor.getByRole('button', { name: '提交地址' }));
+    expect((await editor.findByRole('alert')).textContent).toBe('地址里没有授权码');
+  });
+
+  it('使用系统代理时一起提交，不再填写代理地址', async () => {
+    server.on({
+      'POST /api/oauth/providers/:provider/start': session(),
+      'GET /api/oauth/sessions/:state': { provider: 'codex', state: 'state-1', status: 'pending' },
+    });
+    open('/oauth?create=1&provider=codex');
+    const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
+    await editor.findByRole('button', { name: 'Codex' });
+    fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(await editor.findByRole('switch', { name: '使用系统代理' }));
+    expect(editor.queryByLabelText(/^代理地址/)).toBeNull();
+    fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
+    await editor.findByText('打开授权页面');
+    expect(server.requests('POST /api/oauth/providers/:provider/start')[0]?.body).toMatchObject({ useSystemProxy: true });
+  });
+
+  it('回调端口被占用的提供商不能开始授权', async () => {
+    open('/oauth?create=1&provider=gemini-cli');
+    const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
+    await editor.findByRole('button', { name: 'Codex' });
+    expect(editor.queryByRole('button', { name: 'Gemini CLI' })).toBeNull();
+    expect(editor.getByRole<HTMLButtonElement>('button', { name: '开始 OAuth 授权' }).disabled).toBe(true);
+  });
+});
+
+describe('已有的订阅账号', () => {
+  it('?focusAccountId= 打开编辑，关闭系统代理后只提交这一项', async () => {
+    connections = [connection(1, { useSystemProxy: true }), connection(2)];
+    server.on({
+      'PUT /api/accounts/:id': { success: true, id: 1, identityRevision: 1 },
+      'PATCH /api/oauth/connections/:id/proxy': { success: true },
+    });
+    const page = open('/oauth?focusAccountId=1');
+    const editor = within(await screen.findByRole('dialog', { name: '编辑连接' }));
+    fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    const proxy = await editor.findByRole('switch', { name: '使用系统代理', checked: true });
+    fireEvent.click(proxy);
+    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(page.address()).toBe('/oauth'));
+    expect(server.requests('PATCH /api/oauth/connections/:id/proxy').map(({ body }) => body)).toEqual([{ useSystemProxy: false }]);
+  });
+
+  it('模型没有读到的账号写明原因，并列入需要处理', async () => {
+    accounts = Array.from({ length: 6 }, (_, index) => subscription(index + 1, `账号 ${index + 1}`));
+    connections = accounts.map(({ id }) => connection(id, id === 4 ? { lastModelSyncError: '授权范围不足' } : {}));
+    open();
+    await wall();
+    fireEvent.click(screen.getByRole('button', { name: /^需要处理/ }));
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+    expect(screen.getByText('授权范围不足')).toBeTruthy();
+  });
+
+  it('按提供商筛选，按邮箱和项目搜索', async () => {
+    accounts = Array.from({ length: 6 }, (_, index) =>
+      subscription(index + 1, `账号 ${index + 1}`, index === 5 ? { oauthProvider: 'claude' } : {}),
+    );
+    connections = accounts.map(({ id }) => connection(id, id === 2 ? { email: 'demo@mail.example.test', projectId: 'demo-project' } : {}));
+    open();
+    await wall();
+    const search = screen.getByRole('searchbox', { name: '搜索订阅账号' });
+    fireEvent.change(search, { target: { value: 'demo-project' } });
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+    expect(screen.getByRole('button', { name: /^账号 2/ })).toBeTruthy();
+    fireEvent.change(search, { target: { value: '' } });
+    press('筛选');
+    fireEvent.click(within(await screen.findByRole('group', { name: '提供商' })).getByRole('button', { name: /^Claude/ }));
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
+    expect(screen.getByRole('button', { name: /^账号 6/ })).toBeTruthy();
+  });
+});
+
+describe('额度', () => {
+  it('刷新一个账号失败时直接写原因', async () => {
+    server.on({
+      'POST /api/oauth/connections/quota/refresh-batch': {
+        success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: '授权已撤销' }],
+      },
+    });
+    open();
+    await wall();
+    await chooseFromMenu('第一个', '刷新额度');
+    expect((await screen.findByRole('alert')).textContent).toBe('授权已撤销');
+  });
+
+  it('批量刷新时写明失败的是哪个账号', async () => {
+    server.on({
+      'POST /api/oauth/connections/quota/refresh-batch': {
+        success: false, refreshed: 1, failed: 1,
+        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: '授权已撤销' }],
+      },
+    });
+    open();
+    await wall();
+    press('刷新额度');
+    expect((await screen.findByRole('alert')).textContent).toBe('部分操作未完成：第二个: 授权已撤销');
+    expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
+  });
+});
+
+it('批量停用成功后清空选择', async () => {
+  server.on({ 'POST /api/accounts/batch': { success: true, successIds: [1, 2], failedItems: [] } });
+  open();
+  await wall();
+  pick('第一个', '第二个');
+  batch('停用');
+  await selectionCleared();
+  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'disable' });
+});
+
+describe('路由单元', () => {
+  it('把几个账号合并为一个路由单元', async () => {
+    server.on({ 'POST /api/oauth/route-units': { success: true, routeUnit: UNIT } });
+    open();
+    await wall();
+    pick('第一个', '第二个');
+    batch('合并为路由单元');
+    const editor = within(await screen.findByRole('dialog', { name: '设置路由单元' }));
+    fireEvent.change(editor.getByLabelText('路由单元名称'), { target: { value: '主力组' } });
+    await chooseOption('使用顺序', '一直用同一个，不可用时再换');
+    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置路由单元' })).toBeNull());
+    expect(server.requests('POST /api/oauth/route-units')[0]?.body).toEqual({
+      accountIds: [1, 2], name: '主力组', strategy: 'stick_until_unavailable',
+    });
+  });
+
+  it('卡片上写着所属的路由单元，点开可以改名或解除', async () => {
+    connections = [connection(1, { routeUnit: UNIT }), connection(2, { routeUnit: UNIT })];
+    server.on({
+      'PATCH /api/oauth/route-units/:id': { success: true },
+      'DELETE /api/oauth/route-units/:id': { success: true },
+    });
+    open();
+    await wall();
+    fireEvent.click(screen.getAllByRole('button', { name: '主力组' })[0]!);
+    let editor = within(await screen.findByRole('dialog', { name: '编辑路由单元' }));
+    fireEvent.change(editor.getByLabelText('路由单元名称'), { target: { value: '备用组' } });
+    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑路由单元' })).toBeNull());
+    expect(server.requests('PATCH /api/oauth/route-units/:id')[0]).toMatchObject({
+      params: { id: '9' }, body: { name: '备用组', strategy: 'round_robin' },
+    });
+    await chooseFromMenu('第二个', '编辑路由单元');
+    editor = within(await screen.findByRole('dialog', { name: '编辑路由单元' }));
+    fireEvent.click(editor.getByRole('button', { name: '解除路由单元' }));
+    fireEvent.click(await screen.findByRole('button', { name: '确认解除' }));
+    await waitFor(() => expect(server.writes()).toContain('DELETE /api/oauth/route-units/9'));
+  });
+});
+
+describe('导入凭据', () => {
+  const openImport = async () => {
+    open();
+    await wall();
+    press('导入凭据');
+    return within(await screen.findByRole('dialog', { name: '导入 OAuth 凭据' }));
+  };
+  const file = (name: string, content: string) => new File([content], name, { type: 'application/json' });
+
+  it('选中的几个文件和粘贴的内容一起导入，可以指定代理', async () => {
+    server.on({ 'POST /api/oauth/import': { success: true, imported: 3, skipped: 0, failed: 0, items: [] } });
+    const editor = await openImport();
+    fireEvent.change(editor.getByLabelText('选择 JSON 文件', { selector: 'input' }), {
+      target: { files: [file('a.json', '{"type":"codex","email":"a@mail.example.test"}'), file('b.json', '[{"type":"claude"}]')] },
+    });
+    expect(await editor.findByText('b.json')).toBeTruthy();
+    fireEvent.change(editor.getByLabelText(/^凭据 JSON/), { target: { value: '{"type":"antigravity"}' } });
+    fireEvent.click(editor.getByRole('button', { name: '代理' }));
+    fireEvent.change(await editor.findByLabelText('代理地址'), { target: { value: 'http://proxy.example.test:7890' } });
+    fireEvent.click(editor.getByRole('button', { name: '导入' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '导入 OAuth 凭据' })).toBeNull());
+    expect(server.requests('POST /api/oauth/import')[0]?.body).toEqual({
+      items: [{ type: 'codex', email: 'a@mail.example.test' }, { type: 'claude' }, { type: 'antigravity' }],
+      proxyUrl: 'http://proxy.example.test:7890',
+    });
+  });
+
+  it('文件内容不对时说明是哪个文件，不发请求；移除后可以继续', async () => {
+    const editor = await openImport();
+    fireEvent.change(editor.getByLabelText('选择 JSON 文件', { selector: 'input' }), { target: { files: [file('broken.json', '{')] } });
+    await editor.findByText('broken.json');
+    fireEvent.click(editor.getByRole('button', { name: '导入' }));
+    expect((await editor.findByRole('alert')).textContent).toBe('broken.json 不是有效的 JSON');
+    expect(server.writes()).toEqual([]);
+    fireEvent.click(editor.getByRole('button', { name: '移除 broken.json' }));
+    expect(editor.queryByText('broken.json')).toBeNull();
+  });
+
+  it('部分凭据没有导入时保持打开并写明原因', async () => {
+    server.on({
+      'POST /api/oauth/import': {
+        success: false, imported: 1, skipped: 0, failed: 1,
+        items: [
+          { name: 'a@mail.example.test', status: 'imported', accountId: 3 },
+          { name: 'b@mail.example.test', status: 'failed', message: '授权已过期' },
+        ],
+      },
+    });
+    const editor = await openImport();
+    fireEvent.change(editor.getByLabelText(/^凭据 JSON/), { target: { value: '[{"type":"codex"},{"type":"codex"}]' } });
+    fireEvent.click(editor.getByRole('button', { name: '导入' }));
+    expect((await editor.findByRole('alert')).textContent).toBe('部分操作未完成：b@mail.example.test: 授权已过期');
+  });
+});

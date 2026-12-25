@@ -424,7 +424,7 @@ function enforceStrictEnglish(text: string): string {
 function resolveStoredLanguage(): Language {
   const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
   if (stored === 'zh' || stored === 'en') return stored;
-  return 'en';
+  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }
 
 let runtimeLanguage: Language = 'zh';

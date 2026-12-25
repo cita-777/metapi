@@ -1,38 +1,107 @@
-import { FilePicker } from '@/components/shared/FilePicker';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Send, Square, Copy, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/primitives';
-import { Input } from '@/components/ui/controls';
-import { Textarea } from '@/components/ui/primitives';
-import { Slider } from '@/components/ui/controls';
-import {
-  PageHeading,
-  Section,
-  Field,
-  Choice,
-  Toggle,
-  copyText,
-} from '@/components/shared/ManagementUi';
-import { PiMascot, type PiState } from '@/components/shared/PiMascot';
+import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
+import { Editor, EmptyMessage, PageHeading } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
-import type { ConversationUploadedFile } from '../../../domain/modelTesterSession';
-import {
-  resolveConversationFileCapability,
-  buildConversationFileAccept,
-  buildConversationFileHint,
-  isConversationUploadedFileSupported,
-} from '../../../domain/conversationFileCapabilities';
-import { AdvancedRequestPanel, readPlaygroundFile } from './playground/AdvancedRequestPanel';
-import { api } from '../../../api';
-import { useI18n } from '../../../i18n';
+import type { PiState } from '@/components/shared/PiMascot';
 import { useDomainResource } from '@/app/domainResources';
+import { useSidebar } from '@/components/ui/sidebar';
+import { cn } from '@/lib/utils';
+import { api, type ManagedRoute, type MarketplaceModel } from '../../../api';
+import { getAuthSession, isCurrentAuthSession, type AuthSession } from '../../../authSession';
+import { useIsMobile } from '../../../components/useIsMobile';
+import type { ConversationUploadedFile } from '../../../domain/modelTesterSession';
+import { useI18n } from '../../../i18n';
+import { isConversationModel } from '../../../../shared/conversationModel';
+import { ResourceFeedback } from './management/ResourceFeedback';
+import { addConnectionPath } from './management/siteSetup';
+import { Composer } from './playground/Composer';
+import { RequestBench } from './playground/RequestBench';
+import {
+  channelsFor,
+  conversationOptions,
+  DEFAULT_SETTINGS,
+  RequestOptions,
+  usableAccess,
+  type RequestAccess,
+} from './playground/RequestOptions';
+import { Thread } from './playground/Thread';
 import {
   buildConversationEnvelope,
   useConversation,
-  type ConversationOptions,
+  type Message,
 } from './playground/useConversation';
+
+const EXAMPLES = [
+  '用一句话解释什么是智能路由',
+  '写一个 TypeScript 防抖函数',
+  '写一首关于冬天的短诗',
+];
+const VIEWS = [
+  { id: 'chat', label: '对话' },
+  { id: 'api', label: '接口' },
+] as const;
+
+const NONE: never[] = [];
+
+/** 默认选一个现在就能对话的模型，第一次打开就可以直接发送。 */
+function defaultModel(models: readonly MarketplaceModel[], routes: readonly ManagedRoute[]) {
+  const conversational = models.filter((model) => isConversationModel(model.name));
+  const usable = conversational.find((model) =>
+    model.accounts.some(
+      (account) =>
+        account.available === true &&
+        account.status === 'active' &&
+        account.siteStatus === 'active',
+    ),
+  );
+  return (
+    usable?.name ??
+    routes.find((route) => route.enabled && route.displayName)?.displayName ??
+    conversational[0]?.name ??
+    models[0]?.name ??
+    ''
+  );
+}
+
+/** 回复流出时跟着翻到页面底部；往上翻就停下，翻回底部再继续。返回立即跟随的函数。 */
+function useFollowBottom(messages: readonly Message[], enabled: boolean) {
+  const following = useRef(true);
+  useEffect(() => {
+    let last = window.scrollY;
+    const onScroll = () => {
+      const rest = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
+      if (window.scrollY < last - 1) following.current = rest < 2;
+      else if (rest < 60) following.current = true;
+      last = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  useLayoutEffect(() => {
+    if (!enabled || !following.current || messages.length === 0) return;
+    window.scrollTo({
+      top: document.documentElement.scrollHeight,
+      behavior: 'instant',
+    });
+  }, [messages, enabled]);
+  return useCallback(() => {
+    following.current = true;
+  }, []);
+}
+
+interface Draft {
+  session: AuthSession;
+  messages: Message[];
+  model: string;
+  prompt: string;
+  files: ConversationUploadedFile[];
+  settings: typeof DEFAULT_SETTINGS;
+  access: RequestAccess;
+}
+/** 离开页面时留下的对话，去检查路由再回来可以接着聊。只放在内存里，刷新或重新登录后不保留。 */
+let left: Draft | null = null;
 
 export default function PlaygroundPage() {
   const { t } = useI18n();
@@ -42,475 +111,303 @@ export default function PlaygroundPage() {
       api.getManagementRoutes({ signal }),
       api.getManagementDownstreamKeys({ signal }),
     ]);
-    return { models: models.models, routes, keys: keys.items };
-  });
-  const [params] = useSearchParams();
-  const [modelId, setModelId] = useState(params.get('model') ?? '');
-  const [prompt, setPrompt] = useState('你好，请介绍一下你的能力。');
-  const [lastPrompt, setLastPrompt] = useState('');
-  const [keyId, setKeyId] = useState('none');
-  const [temperature, setTemperature] = useState(0.7);
-  const [maxTokens, setMaxTokens] = useState(2048);
-  const [system, setSystem] = useState('你是一位简洁、可靠的助手。');
-  const [stream, setStream] = useState(true);
-  const [protocol, setProtocol] = useState<ConversationOptions['protocol']>('openai');
-  const [topP, setTopP] = useState(1);
-  const [attachments, setAttachments] = useState<ConversationUploadedFile[]>([]);
-  const [attachmentError, setAttachmentError] = useState('');
-  const [frequencyPenalty, setFrequencyPenalty] = useState('');
-  const [presencePenalty, setPresencePenalty] = useState('');
-  const [seed, setSeed] = useState('');
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
+    return {
+      models: models.models,
+      routes,
+      keys: keys.items.filter((key) => key.enabled),
     };
-  }, []);
-  const capability = resolveConversationFileCapability(protocol);
-  const [forcedChannelId, setForcedChannelId] = useState('none');
-  const conversation = useConversation();
+  });
+  const [params, setParams] = useSearchParams();
+  const [fromLog] = useState(() => params.has('fromLog'));
+  const compact = useIsMobile(1279);
+  const [view, setView] = useState<(typeof VIEWS)[number]['id']>('chat');
+  // 从模型或日志进来时指定了模型，开一段新的对话。
+  const [resumed] = useState(() =>
+    left && isCurrentAuthSession(left.session) && !params.get('model') ? left : null,
+  );
+  const [model, setModel] = useState(params.get('model') ?? resumed?.model ?? '');
+  const [prompt, setPrompt] = useState(resumed?.prompt ?? '');
+  const [files, setFiles] = useState<ConversationUploadedFile[]>(resumed?.files ?? []);
+  const [settings, setSettings] = useState(resumed?.settings ?? DEFAULT_SETTINGS);
+  const [access, setAccess] = useState<RequestAccess>(resumed?.access ?? {});
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const conversation = useConversation(resumed?.messages);
+  const { messages, running } = conversation;
+  const follow = useFollowBottom(messages, view === 'chat');
+
+  // 只在数据第一次到位时填一次默认模型，之后以用户选的为准。
+  const defaulted = useRef(Boolean(model));
   useEffect(() => {
-    if (!modelId && resources.data)
-      setModelId(
-        resources.data.routes.find(
-          (route) => !/[?*]/.test(route.modelPattern) && !route.modelPattern.startsWith('re:'),
-        )?.displayName ??
-          resources.data.models[0]?.name ??
-          '',
-      );
-  }, [modelId, resources.data]);
-  const options: ConversationOptions = {
-    model: modelId,
-    system,
-    temperature,
-    topP,
-    maxTokens,
-    protocol,
-    stream,
-    ...(frequencyPenalty !== '' ? { frequencyPenalty: Number(frequencyPenalty) } : {}),
-    ...(presencePenalty !== '' ? { presencePenalty: Number(presencePenalty) } : {}),
-    ...(seed !== '' ? { seed: Number(seed) } : {}),
-    ...(keyId !== 'none' ? { downstreamKeyId: Number(keyId) } : {}),
-    ...(forcedChannelId !== 'none' ? { forcedChannelId: Number(forcedChannelId) } : {}),
-  };
-  const send = (text = prompt, retry = false) => {
-    if (!modelId.trim() || (!text.trim() && !attachments.length && !retry)) return;
-    setLastPrompt(text);
-    void conversation.start(options, text, retry, attachments);
-    if (!retry) setAttachments([]);
+    if (defaulted.current || !resources.data) return;
+    const first = defaultModel(resources.data.models, resources.data.routes);
+    if (!first) return;
+    defaulted.current = true;
+    setModel((current) => current || first);
+  }, [resources.data]);
+  // 指定的模型用过一次就从地址里去掉，离开再返回时才会恢复对话，而不是重新开始。
+  const requested = params.get('model');
+  useEffect(() => {
+    if (requested === null) return;
+    if (requested) setModel(requested);
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete('model');
+        next.delete('fromLog');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [requested, setParams]);
+  // 路由别名和模型名一样可以直接请求。
+  const aliases = useMemo(
+    () =>
+      (resources.data?.routes ?? []).flatMap((route) =>
+        route.enabled && route.displayName ? [route.displayName] : [],
+      ),
+    [resources.data],
+  );
+  const channels = useMemo(
+    () => channelsFor(model, resources.data?.models ?? [], resources.data?.routes ?? []),
+    [model, resources.data],
+  );
+  const keys = resources.data?.keys ?? NONE;
+  const currentAccess = usableAccess(access, { keys, channels }, resources.data !== null);
+  const noModels =
+    resources.data !== null && resources.data.models.length === 0 && aliases.length === 0;
+  const options = conversationOptions(model, settings, currentAccess);
+
+  const send = (text: string) => {
+    follow();
+    void conversation.start(options, text, false, files);
+    setFiles([]);
     setPrompt('');
   };
+  /** 示例单独发送，已经写了一半的内容和附件留在输入框里。 */
+  const sendExample = (text: string) => {
+    follow();
+    void conversation.start(options, text);
+  };
+  // Thread 只在消息变化时重绘，重试要读到最新的参数。
+  const latest = useRef({ options, conversation, follow });
+  latest.current = { options, conversation, follow };
+  const draft = useRef<Omit<Draft, 'session'>>(undefined);
+  draft.current = { messages, model, prompt, files, settings, access };
+  useEffect(() => {
+    const session = getAuthSession();
+    return () => {
+      if (!draft.current) return;
+      left = {
+        ...draft.current,
+        session,
+        // 还没回复完的请求会随页面停止。
+        messages: draft.current.messages.map((message) =>
+          message.role === 'assistant' && !message.status
+            ? { ...message, status: 'stopped' }
+            : message,
+        ),
+      };
+    };
+  }, []);
+  const retry = useCallback(() => {
+    const { options, conversation, follow } = latest.current;
+    const question = conversation.messages.filter((message) => message.role === 'user').at(-1);
+    if (!question) return;
+    follow();
+    void conversation.start(options, question.text, true);
+  }, []);
+  const resend = useCallback((id: string, text: string) => {
+    const { options, conversation, follow } = latest.current;
+    follow();
+    void conversation.resend(options, id, text);
+  }, []);
+  const remove = useCallback((id: string) => latest.current.conversation.remove(id), []);
 
-  const piState: PiState = conversation.running
+  const { isNarrow } = useSidebar();
+  const started = messages.length > 0;
+  const lastReply = messages.at(-1);
+  const piState: PiState = running
     ? 'working'
-    : conversation.error
+    : lastReply?.status === 'error'
       ? 'error'
-      : conversation.messages.some((m) => m.role === 'assistant' && m.text)
+      : lastReply?.text
         ? 'success'
         : 'idle';
+  const optionsChanged =
+    JSON.stringify(settings) !== JSON.stringify(DEFAULT_SETTINGS) ||
+    Object.keys(currentAccess).length > 0;
+  const optionFields = optionsOpen && (
+    <RequestOptions
+      settings={settings}
+      onChange={setSettings}
+      access={currentAccess}
+      onAccessChange={setAccess}
+      keys={keys}
+      channels={channels}
+      request={buildConversationEnvelope(options, [
+        ...messages,
+        ...(prompt.trim() || files.length > 0
+          ? [{ id: 'draft', role: 'user' as const, text: prompt, files }]
+          : []),
+      ])}
+    />
+  );
+  const resetOptions = optionsChanged && (
+    <Button
+      size="xs"
+      variant="ghost"
+      onClick={() => {
+        setSettings(DEFAULT_SETTINGS);
+        setAccess({});
+      }}
+    >
+      恢复默认
+    </Button>
+  );
 
   return (
     <div className="space-y-5">
       <PageHeading
         title="模型操练场"
-        description="使用真实代理验证模型、参数和下游密钥权限。调用会产生实际用量。"
         action={
           <>
-            <Button size="sm" variant="secondary" asChild>
-              <Link to="/logs">查看使用日志</Link>
-            </Button>
-            <Button size="sm" variant="ghost" onClick={conversation.clear}>
-              清空会话
-            </Button>
+            {view === 'chat' && started && (
+              <Button size="sm" variant="ghost" onClick={conversation.clear}>
+                清空会话
+              </Button>
+            )}
+            <CorbelSegmented label="测试方式" items={VIEWS} value={view} onChange={setView} />
           </>
         }
       />
-      {resources.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {resources.error.message}
-          <Button variant="ghost" onClick={() => void resources.reload()}>
-            重试加载
-          </Button>
-        </p>
-      )}
-      {params.get('fromLog') && (
-        <p className="text-sm text-muted-foreground">日志未保存请求正文，这是同模型的新会话。</p>
-      )}
-      <div className="grid items-stretch gap-5 xl:grid-cols-[minmax(0,1fr)_20.5rem]">
-        <Card material="thick" className="h-full min-w-0">
-          <CardContent className="flex flex-1 flex-col gap-4">
-            <div className="flex items-center gap-3 border-b border-[var(--cb-line)] pb-4">
-              <PiMascot state={piState} size={46} follow />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold">
-                  {modelId ? <span translate="no">{modelId}</span> : '选择模型'}
-                </p>
-                <p className="cb-faint text-xs">
-                  {conversation.running
-                    ? 'π 正在调度并流式生成…'
-                    : conversation.error
-                      ? '本次调用触发上游异常，可重试或检查路由'
-                      : '真实多轮会话 · 费用与日志由服务端记录'}
-                </p>
-              </div>
-            </div>
-            <div
-              aria-live="polite"
-              className="flex min-h-[22rem] flex-1 flex-col gap-4 overflow-y-auto pr-1"
-            >
-              {conversation.messages.length === 0 ? (
-                <div className="my-auto flex flex-col items-center gap-4 py-8 text-center">
-                  <PiMascot state="idle" size={96} follow />
-                  <p className="cb-muted text-sm">
-                    选择模型，发送第一条消息，观察 π 的实时状态反馈。
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2">
-                    {['解释什么是智能路由', '写一个 TypeScript 示例', '帮我总结今天的任务'].map(
-                      (p) => (
-                        <Button key={p} size="xs" variant="secondary" onClick={() => setPrompt(p)}>
-                          {p}
-                        </Button>
-                      ),
+      <ResourceFeedback error={resources.error} retry={() => void resources.reload()} />
+
+      {/* 两个视图只切换显示，不卸载：进行中的回复和已经填好的内容都要保留。 */}
+      <div>
+        <div className={cn(view !== 'chat' && 'hidden')}>
+          {noModels ? (
+            <EmptyMessage
+              title="还没有可以调用的模型"
+              state="idle"
+              action={
+                <Button asChild>
+                  <Link to={addConnectionPath()}>添加连接</Link>
+                </Button>
+              }
+            />
+          ) : (
+            <div className="flex items-start gap-8">
+              {/* 高度铺满顶栏和标题以下的整屏，再盖住页面底部的留白。 */}
+              <div className="-mb-6 flex min-h-[calc(100svh-10rem)] min-w-0 flex-1 flex-col lg:-mb-7">
+                <div className="mx-auto w-full max-w-[44rem] flex-1 pb-8">
+                  <Thread
+                    messages={messages}
+                    running={running}
+                    usage={conversation.usage}
+                    onRetry={retry}
+                    onResend={resend}
+                    onRemove={remove}
+                  />
+                </div>
+                <div className="sticky bottom-0 z-10 bg-[var(--cb-bg)] pb-5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-12 before:bg-linear-to-t before:from-[var(--cb-bg)] before:to-transparent">
+                  <div className="mx-auto max-w-[44rem]">
+                    <Composer
+                      value={prompt}
+                      onChange={setPrompt}
+                      files={files}
+                      onFilesChange={setFiles}
+                      onSend={() => send(prompt)}
+                      onStop={conversation.stop}
+                      running={running}
+                      ready={model.trim() !== ''}
+                      started={started}
+                      piState={piState}
+                      protocol={settings.protocol}
+                      optionsOpen={optionsOpen}
+                      optionsChanged={optionsChanged}
+                      onToggleOptions={() => setOptionsOpen(!optionsOpen)}
+                      modelPicker={
+                        // 手机上压回左侧弹性占位，让模型选择器占满剩余宽度且不挤扁左侧按钮。
+                        <div className="flex min-w-0 flex-[999_1_0%] justify-end sm:flex-initial">
+                          <ModelPicker
+                            onInk
+                            allowCustom
+                            value={model}
+                            // 手机上放不下完整名称，省去厂商前缀。
+                            display={isNarrow ? model.slice(model.lastIndexOf('/') + 1) || model : undefined}
+                            onValueChange={setModel}
+                            models={resources.data?.models ?? null}
+                            aliases={aliases}
+                            placeholder="选择模型"
+                            disabled={running}
+                            className="h-9 w-auto max-w-full rounded-full border-0 bg-transparent pr-2.5 pl-3 focus-within:ring-2 focus-within:ring-ring sm:max-w-64 [&_input]:field-sizing-content [&_input]:font-semibold"
+                            popupClassName="w-80"
+                          />
+                        </div>
+                      }
+                    />
+                    {!started && (
+                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                        {EXAMPLES.map((example) => (
+                          <Button
+                            key={example}
+                            size="sm"
+                            variant="ghost"
+                            disabled={!model}
+                            className="cb-well font-medium text-muted-foreground hover:text-foreground"
+                            onClick={() => sendExample(t(example))}
+                          >
+                            {example}
+                          </Button>
+                        ))}
+                        <p className="cb-faint mt-2 w-full text-center text-xs">
+                          {fromLog
+                            ? '已选好同一个模型。日志不保存对话内容，请重新输入'
+                            : '会真实调用模型并计费'}
+                        </p>
+                      </div>
                     )}
                   </div>
                 </div>
-              ) : (
-                conversation.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={
-                      m.role === 'user'
-                        ? 'ml-auto w-fit max-w-[90%] rounded-[20px] rounded-br-sm bg-[var(--cb-pill)] px-4 py-3 text-[var(--cb-on-pill)]'
-                        : 'max-w-[95%] rounded-[20px] rounded-bl-sm border border-[var(--cb-line)] bg-[var(--cb-surface-2)] px-4 py-3 text-[var(--cb-text)]'
-                    }
-                  >
-                    <div
-                      className={`mb-1.5 flex items-center justify-between gap-3 text-xs ${
-                        m.role === 'user' ? 'text-[var(--cb-on-pill)]/75' : 'text-[var(--cb-muted)]'
-                      }`}
-                    >
-                      <span className="font-semibold">{m.role === 'user' ? '你' : '助手'}</span>
-                      {m.text && (
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label="复制消息"
-                          className={
-                            m.role === 'user'
-                              ? 'text-[var(--cb-on-pill)]/80 hover:bg-white/15 hover:text-[var(--cb-on-pill)]'
-                              : undefined
-                          }
-                          onClick={() => void copyText(m.text)}
-                        >
-                          <Copy />
-                        </Button>
-                      )}
-                    </div>
-                    {m.files?.map((file, index) => (
-                      <p key={index} className="mb-1 text-xs">
-                        附件：
-                        <span translate="no">
-                          {file.filename} {file.fileId ?? ''}
-                        </span>
-                      </p>
-                    ))}
-                    <p className="whitespace-pre-wrap break-words text-sm leading-7">
-                      {m.text ? (
-                        <span translate="no">{m.text}</span>
-                      ) : m.status === 'stopped' ? (
-                        '已停止，未收到文本。'
-                      ) : m.status === 'error' ? (
-                        '未收到文本。'
-                      ) : (
-                        '正在组织回复…'
-                      )}
-                    </p>
+                {/* 会话开始前把输入框撑在屏幕中间，开始后让它落到底部。 */}
+                <div
+                  className={cn(
+                    'shrink-0 transition-[flex-grow] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+                    started ? 'grow-0' : 'grow',
+                  )}
+                />
+              </div>
+              {optionsOpen && !compact && (
+                <aside
+                  aria-label="参数"
+                  className="cb-pane sticky top-24 max-h-[calc(100svh-7.5rem)] w-80 shrink-0 self-start overflow-y-auto p-6"
+                >
+                  <div className="mb-5 flex min-h-8 items-center justify-between gap-3">
+                    <h2 className="text-base font-semibold">参数</h2>
+                    {resetOptions}
                   </div>
-                ))
+                  {optionFields}
+                </aside>
               )}
             </div>
-            {conversation.error && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--cb-down-soft)] px-4 py-3 text-sm text-[var(--cb-down)]"
-              >
-                <p>{conversation.error}</p>
-                <Button asChild size="xs" variant="secondary">
-                  <Link to={`/routes?model=${encodeURIComponent(modelId)}`}>检查路由配置</Link>
-                </Button>
-              </div>
-            )}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                send();
-              }}
-              className="mt-auto space-y-3 border-t border-[var(--cb-line)] pt-4"
-            >
-              <Textarea
-                aria-label="输入消息"
-                rows={3}
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="输入消息，Enter 换行…"
-              />
-              <div className="space-y-2 text-xs">
-                <FilePicker
-                  label="会话附件"
-                  multiple
-                  accept={buildConversationFileAccept(capability)}
-                  disabled={conversation.running}
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    setAttachmentError('');
-                    void Promise.all(files.map(readPlaygroundFile))
-                      .then((items) => {
-                        const next = items.map((item) => ({
-                          filename: item.name,
-                          mimeType: item.mimeType,
-                          data: item.dataUrl,
-                        }));
-                        const rejected = next.filter(
-                          (file) => !isConversationUploadedFileSupported(capability, file),
-                        );
-                        if (!mounted.current) return;
-                        if (rejected.length)
-                          setAttachmentError(
-                            `当前协议不支持附件：${rejected.map((file) => file.filename).join('、')}`,
-                          );
-                        setAttachments((current) => [
-                          ...current,
-                          ...next.filter((file) =>
-                            isConversationUploadedFileSupported(capability, file),
-                          ),
-                        ]);
-                      })
-                      .catch((error: unknown) => {
-                        if (mounted.current)
-                          setAttachmentError(
-                            error instanceof Error ? error.message : '读取附件失败',
-                          );
-                      });
-                  }}
-                />
-                <p className="cb-faint">{buildConversationFileHint(capability)}</p>
-                {attachments.map((file, index) => (
-                  <span key={index} className="mr-2 inline-flex items-center gap-1">
-                    <span translate="no">{file.filename}</span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => setAttachments(attachments.filter((_, at) => at !== index))}
-                    >
-                      移除
-                    </Button>
-                  </span>
-                ))}
-                {attachmentError && (
-                  <p role="alert" className="text-destructive">
-                    {attachmentError}
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="cb-faint text-xs">
-                  {conversation.usage
-                    ? `输入 ${conversation.usage.input ?? '未知'} / 输出 ${conversation.usage.output ?? '未知'} Token`
-                    : '用量尚未返回'}{' '}
-                  · 费用以使用日志为准
-                </span>
-                <div className="flex gap-2">
-                  {lastPrompt && !conversation.running && (
-                    <Button size="sm" variant="secondary" onClick={() => send(lastPrompt, true)}>
-                      <RotateCcw />
-                      重试
-                    </Button>
-                  )}
-                  {conversation.running ? (
-                    <Button size="sm" variant="secondary" onClick={conversation.stop}>
-                      <Square />
-                      停止生成
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      type="submit"
-                      disabled={(!prompt.trim() && !attachments.length) || !modelId.trim()}
-                    >
-                      <Send />
-                      发送
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </form>
-          </CardContent>
-        </Card>
-
-        <fieldset disabled={conversation.running} className="flex min-w-0 flex-col">
-          <Section title="模型与请求参数" description="选择目标模型与采样参数，查看标准请求结构。">
-            <ModelPicker value={modelId} onValueChange={setModelId} models={resources.data?.models ?? null} />
-            <Field label="下游密钥">
-              <Choice
-                label="下游密钥"
-                value={keyId}
-                onChange={(id) => {
-                  setKeyId(id);
-                  if (id !== 'none') setForcedChannelId('none');
-                }}
-                options={[
-                  { value: 'none', label: '管理员身份诊断' },
-                  ...(resources.data?.keys ?? []).map((k) => ({
-                    value: String(k.id),
-                    label: `${k.name}${k.enabled ? '' : t('（已禁用）')}`,
-                    translate: false,
-                  })),
-                ]}
-              />
-            </Field>
-            <Field label="协议">
-              <Choice
-                label="协议"
-                value={protocol}
-                onChange={(value) =>
-                  setProtocol(
-                    value === 'claude' || value === 'gemini' || value === 'responses'
-                      ? value
-                      : 'openai',
-                  )
-                }
-                options={[
-                  { value: 'openai', label: 'OpenAI Chat' },
-                  { value: 'responses', label: 'OpenAI Responses' },
-                  { value: 'claude', label: 'Anthropic Messages' },
-                  { value: 'gemini', label: 'Gemini' },
-                ]}
-              />
-            </Field>
-            <Field label="请求模型 / 别名">
-              <Input value={modelId} onChange={(event) => setModelId(event.target.value)} />
-            </Field>
-            <Field label="管理员指定通道">
-              <Choice
-                label="指定通道"
-                value={forcedChannelId}
-                onChange={(id) => {
-                  setForcedChannelId(id);
-                  if (id !== 'none') setKeyId('none');
-                }}
-                options={[
-                  { value: 'none', label: '按真实路由选择' },
-                  ...[
-                    ...new Map(
-                      (resources.data?.routes ?? []).flatMap((route) =>
-                        route.channels.map((channel) => [channel.id, channel] as const),
-                      ),
-                    ).values(),
-                  ].map((channel) => ({
-                    value: String(channel.id),
-                    label: `#${channel.id} ${channel.account.username ?? channel.accountId} / ${channel.token?.name ?? channel.routeUnit?.name ?? t('直接凭据')} / ${channel.sourceModel ?? ''}`,
-                    translate: false,
-                  })),
-                ]}
-              />
-            </Field>
-            <p className="text-xs text-muted-foreground">
-              下游密钥按其真实模型、路由与额度规则鉴权；与管理员指定通道互斥。
-            </p>
-            <Field label={`${t('核采样概率')} · ${topP.toFixed(2)}`}>
-              <Slider
-                aria-label={t('核采样概率')}
-                value={[topP]}
-                min={0}
-                max={1}
-                step={0.05}
-                onValueChange={(value) => setTopP(value[0] ?? 1)}
-              />
-            </Field>
-            <Field label={`${t('采样温度')} · ${temperature.toFixed(1)}`}>
-              <Slider
-                aria-label={t('采样温度')}
-                value={[temperature]}
-                onValueChange={(v) => setTemperature(v[0] ?? 0.7)}
-                min={0}
-                max={2}
-                step={0.1}
-                valueBubble
-              />
-            </Field>
-            <Field label="最大输出 Token 数">
-              <Input
-                type="number"
-                min={1}
-                max={32768}
-                value={maxTokens}
-                onChange={(e) => setMaxTokens(Number(e.target.value))}
-              />
-            </Field>
-            {(protocol === 'openai' || protocol === 'responses' || protocol === 'gemini') && (
-              <Field label="随机种子（可选）">
-                <Input
-                  type="number"
-                  value={seed}
-                  onChange={(event) => setSeed(event.target.value)}
-                />
-              </Field>
-            )}
-            {protocol === 'openai' && (
-              <>
-                <Field label="频率惩罚（可选）">
-                  <Input
-                    type="number"
-                    min={-2}
-                    max={2}
-                    step={0.1}
-                    value={frequencyPenalty}
-                    onChange={(event) => setFrequencyPenalty(event.target.value)}
-                  />
-                </Field>
-                <Field label="存在惩罚（可选）">
-                  <Input
-                    type="number"
-                    min={-2}
-                    max={2}
-                    step={0.1}
-                    value={presencePenalty}
-                    onChange={(event) => setPresencePenalty(event.target.value)}
-                  />
-                </Field>
-              </>
-            )}
-            <Field label="系统提示词">
-              <Textarea rows={3} value={system} onChange={(e) => setSystem(e.target.value)} />
-            </Field>
-            <div className="rounded-2xl border border-[var(--cb-line)] bg-[var(--cb-surface-2)] px-3.5 py-0.5">
-              <Toggle
-                label="流式输出"
-                hint="停止会取消真实请求并保留已收到的内容"
-                checked={stream}
-                onChange={setStream}
-              />
-            </div>
-            <details className="mt-auto border-t border-[var(--cb-line)] pt-3 text-xs">
-              <summary className="cursor-pointer font-semibold text-[var(--cb-primary-ink)] hover:underline underline-offset-4">
-                查看请求 JSON
-              </summary>
-              <pre className="mt-3 overflow-auto rounded-2xl border border-[var(--cb-line)] bg-[var(--cb-surface-2)] p-3.5 font-mono">
-                {JSON.stringify(
-                  buildConversationEnvelope(options, [
-                    ...conversation.messages,
-                    { id: 'draft', role: 'user', text: prompt || lastPrompt, files: attachments },
-                  ]),
-                  null,
-                  2,
-                )}
-              </pre>
-            </details>
-          </Section>
-        </fieldset>
+          )}
+        </div>
+        <div className={cn(view !== 'api' && 'hidden')}>
+          <RequestBench
+            active={view === 'api'}
+            model={model}
+            models={resources.data?.models ?? null}
+            routes={resources.data?.routes ?? NONE}
+            aliases={aliases}
+            keys={keys}
+          />
+        </div>
       </div>
-      <AdvancedRequestPanel options={options} prompt={prompt || lastPrompt} />
+      {optionsOpen && compact && view === 'chat' && (
+        <Editor title="参数" onClose={() => setOptionsOpen(false)} footer={resetOptions}>
+          {optionFields}
+        </Editor>
+      )}
     </div>
   );
 }

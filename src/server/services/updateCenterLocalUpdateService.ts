@@ -197,7 +197,7 @@ function nodeMajor(value = process.versions.node): number {
 
 function nodeBlockReason(required: number, running = nodeMajor()): string | null {
   return required === running ? null
-    : `release requires Node ${required}, running Node ${running}; pull the matching Docker image and recreate the container with the same data and runtime volumes`;
+    : `这个版本需要 Node.js ${required}，当前是 Node.js ${running}。请拉取对应的 Docker 镜像，用原来的 data 和 runtime 目录重建容器`;
 }
 
 function isRedirect(status: number): boolean {
@@ -310,12 +310,12 @@ export async function getUpdateCenterRuntimeCapability(input?: {
   const writable = safeLayout && await assertWritableDirectory(runtimeDir);
   const runningNodeMajor = nodeMajor();
   let reason: string | null = null;
-  if (platform !== 'linux') reason = 'automatic server updates are supported only on Linux';
-  else if (!architecture) reason = 'current architecture is not supported (amd64 or arm64 required)';
-  else if (!persistent) reason = 'runtime directory is not marked as a persistent volume';
-  else if (!safeLayout) reason = 'runtime directory contains an unsafe symbolic link';
-  else if (!writable) reason = 'runtime directory is not writable';
-  else if (runningNodeMajor !== UPDATE_CENTER_REQUIRED_NODE_MAJOR) reason = `automatic server updates require Node ${UPDATE_CENTER_REQUIRED_NODE_MAJOR}`;
+  if (platform !== 'linux') reason = '应用内升级只支持 Linux 上的服务器部署';
+  else if (!architecture) reason = '应用内升级只支持 amd64 和 arm64 架构';
+  else if (!persistent) reason = 'runtime 目录没有声明为持久化。请挂载这个目录，并设置 UPDATE_CENTER_RUNTIME_PERSISTENT=true';
+  else if (!safeLayout) reason = 'runtime 目录里的文件或链接不符合要求';
+  else if (!writable) reason = 'runtime 目录不可写，请检查目录权限';
+  else if (runningNodeMajor !== UPDATE_CENTER_REQUIRED_NODE_MAJOR) reason = `应用内升级需要 Node.js ${UPDATE_CENTER_REQUIRED_NODE_MAJOR}，请拉取新的 Docker 镜像并重建容器`;
   return {
     supported: !reason,
     mode: reason ? 'unsupported' : 'local-bundle',
@@ -355,7 +355,7 @@ async function assertRuntimeReady(input: {
     throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_PERSISTENT', capability.reason || 'runtime is not persistent');
   }
   if (!await isSafeRuntimeLayout(root)) {
-    throw new UpdateCenterLocalUpdateError('RUNTIME_PATH_UNSAFE', 'runtime directory contains an unsafe symbolic link');
+    throw new UpdateCenterLocalUpdateError('RUNTIME_PATH_UNSAFE', 'runtime 目录里的文件或链接不符合要求');
   }
   if (!capability.writable) {
     throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_WRITABLE', capability.reason || 'runtime is not writable');

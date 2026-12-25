@@ -147,7 +147,7 @@ describe('docker runner', () => {
     await expect(installUpdateCenterRelease({
       runtimeDir: root, platform: 'linux', architecture: runtimeArchitecture(),
       archivePath, targetVersion: '1.4.2', enforcePersistent: false,
-    })).rejects.toMatchObject({ code: 'NODE_VERSION_MISMATCH', message: expect.stringContaining('pull the matching Docker image') });
+    })).rejects.toMatchObject({ code: 'NODE_VERSION_MISMATCH', message: expect.stringContaining('请拉取对应的 Docker 镜像') });
     expect(await readlink(join(root, 'current'))).toBe('releases/1.4.1');
     expect(readPending(root)).toBeNull();
     await expect(readFile(join(root, 'releases/1.4.2/release.json'))).rejects.toMatchObject({ code: 'ENOENT' });

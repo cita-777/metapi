@@ -1,5 +1,6 @@
-import { escapeHtml } from '../valueHelpers.js';
+import { useMemo } from 'react';
 import { marked } from 'marked';
+import { escapeHtml } from '../valueHelpers.js';
 import { announcementPlainText, DROPPED_ANNOUNCEMENT_TAGS as DROPPED_TAGS } from './announcementText.js';
 export { announcementPlainText } from './announcementText.js';
 import { formatDateTimeLocal } from './checkinLogTime.js';
@@ -232,7 +233,8 @@ function renderMarkdown(content: string): string {
   return blocks.join('');
 }
 
-function sanitizeNode(node: Node): string {
+/** 模型的回复和公告不同：外部图片写成链接，不自动加载；不认识的标签原样写出来，不悄悄丢掉。 */
+function sanitizeNode(node: Node, reply = false): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return escapeHtml(node.textContent || '');
   }
@@ -247,9 +249,9 @@ function sanitizeNode(node: Node): string {
     return '';
   }
 
-  const childrenHtml = Array.from(element.childNodes).map((child) => sanitizeNode(child)).join('');
+  const childrenHtml = Array.from(element.childNodes).map((child) => sanitizeNode(child, reply)).join('');
   if (!ALLOWED_TAGS.has(tag)) {
-    return childrenHtml;
+    return reply ? escapeHtml(`<${tag}>`) + childrenHtml : childrenHtml;
   }
 
   const attrs: string[] = [];
@@ -267,8 +269,10 @@ function sanitizeNode(node: Node): string {
   } else if (tag === 'img') {
     const safeSrc = sanitizeUrl(element.getAttribute('src'), true);
     if (!safeSrc) return '';
-    attrs.push(` src="${escapeHtml(safeSrc)}"`);
     const alt = element.getAttribute('alt');
+    if (reply && !safeSrc.startsWith('data:'))
+      return `<a href="${escapeHtml(safeSrc)}" target="_blank" rel="noopener noreferrer">${escapeHtml(alt || safeSrc)}</a>`;
+    attrs.push(` src="${escapeHtml(safeSrc)}"`);
     if (alt) attrs.push(` alt="${escapeHtml(alt)}"`);
     const title = element.getAttribute('title');
     if (title) attrs.push(` title="${escapeHtml(title)}"`);
@@ -290,14 +294,14 @@ function sanitizeNode(node: Node): string {
   return `<${tag}${attrs.join('')}>${childrenHtml}</${tag}>`;
 }
 
-function sanitizeAnnouncementHtml(html: string): string {
+function sanitizeAnnouncementHtml(html: string, reply = false): string {
   if (typeof DOMParser !== 'function' || typeof Node === 'undefined') {
     return renderPlainText(announcementPlainText(html));
   }
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(`<body>${html}</body>`, 'text/html');
-  return Array.from(doc.body.childNodes).map((node) => sanitizeNode(node)).join('');
+  return Array.from(doc.body.childNodes).map((node) => sanitizeNode(node, reply)).join('');
 }
 
 function renderPlainText(content: string): string {
@@ -355,6 +359,15 @@ export function renderSiteAnnouncementHtml(content: string): string {
   }
 
   return renderPlainText(raw);
+}
+
+/** 模型的回复，固定按 Markdown 显示：代码块里常有 HTML 标签，不能当成网页内容。 */
+export function MarkdownContent({ content, className }: { content: string; className?: string }) {
+  const html = useMemo(
+    () => sanitizeAnnouncementHtml(String(marked.parse(content, { gfm: true, breaks: true })), true),
+    [content],
+  );
+  return <div translate="no" className={className} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 export function SiteAnnouncementContent({ content }: { content: string }) {

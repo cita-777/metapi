@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import { account } from '@/testing/records';
+import type { CheckinItem } from '../../../../domain/operationsContracts';
+import { balanceReward, checkinLamp, checksIn, todayLamps } from './checkinPresentation';
+
+const record = (value: Partial<CheckinItem>) =>
+  ({ id: 1, accountId: 1, status: 'success', message: null, reward: null, rewardKind: null, verificationState: null, createdAt: null, ...value }) as CheckinItem;
+const member = (id: number, change = {}) =>
+  account({
+    id,
+    displayName: `账号 ${id}`,
+    checkinEnabled: true,
+    capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+    ...change,
+  });
+
+describe('签到结果', () => {
+  it('成功亮、失败红、其他为暗', () => {
+    expect(['success', 'failed', 'skipped', 'unknown'].map(checkinLamp)).toEqual(['on', 'error', 'off', 'off']);
+  });
+
+  it('失败记录里的数字、积分和没有核实的奖励都不算余额', () => {
+    const reward = { reward: '1.5', rewardKind: 'balance', verificationState: 'verified' };
+    expect(balanceReward(record(reward))).toBe(1.5);
+    expect(balanceReward(record({ ...reward, status: 'failed' }))).toBe(0);
+    expect(balanceReward(record({ ...reward, rewardKind: 'points' }))).toBe(0);
+    expect(balanceReward(record({ ...reward, verificationState: 'unverified' }))).toBe(0);
+  });
+
+  it('只有开启签到、能签到并且没有停用的连接才参加', () => {
+    const base = member(1);
+    expect(checksIn(base)).toBe(true);
+    expect(checksIn(member(1, { checkinEnabled: false }))).toBe(false);
+    expect(checksIn(member(1, { status: 'disabled' }))).toBe(false);
+    expect(checksIn(member(1, { site: { ...base.site, status: 'disabled' } }))).toBe(false);
+    expect(checksIn(member(1, { capabilities: { ...base.capabilities, canCheckin: false } }))).toBe(false);
+  });
+
+  it('先成功后重复执行仍算已签到；成功在前，没有签到的在最后', () => {
+    const lamps = todayLamps(
+      [member(1), member(2), member(3)],
+      [
+        record({ id: 9, accountId: 3, status: 'skipped', message: '今天已经签到' }),
+        record({ id: 8, accountId: 3 }),
+        record({ id: 7, accountId: 2, status: 'failed', message: '需要登录' }),
+      ],
+    );
+    expect(lamps.map((lamp) => [lamp.name, lamp.state, lamp.status])).toEqual([
+      ['账号 3', 'on', '已签到'],
+      ['账号 2', 'error', '需要登录'],
+      ['账号 1', 'off', '还没有签到'],
+    ]);
+  });
+});

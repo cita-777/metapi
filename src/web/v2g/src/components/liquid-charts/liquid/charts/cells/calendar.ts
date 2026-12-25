@@ -192,7 +192,7 @@ export function calendarModel({
 export type MonthTick = {
   /** The 1st of the month, UTC midnight. */
   value: number;
-  /** Short month name ("Oct"). */
+  /** Short month name ("Oct"); January carries its year ("Jan 2026"). */
   label: string;
   year: number;
   month: number;
@@ -202,7 +202,13 @@ export type MonthTick = {
 };
 
 /** Month starts inside the range, from the core's calendar-aligned `timeTicks`. */
-export function monthTicks(model: CalendarModel): MonthTick[] {
+export function monthTicks(model: CalendarModel, locale = "en-US"): MonthTick[] {
+  const name = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+  const nameWithYear = new Intl.DateTimeFormat(locale, {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
   const span = model.to + DAY - 1 - model.from;
   const count = Math.max(1, Math.ceil(span / (30 * DAY)));
   return timeTicks([model.from, model.to + DAY - 1], count, { timeZone: "UTC", locale: "en-US" })
@@ -212,7 +218,7 @@ export function monthTicks(model: CalendarModel): MonthTick[] {
       const week = model.week(first) + (weekdayOf(tick.value) > 3 ? 1 : 0);
       return {
         value: tick.value,
-        label: tick.label.replace(/\s*\d{4}$/, "").replace(/\.$/, ""),
+        label: (d.getUTCMonth() === 0 ? nameWithYear : name).format(d),
         year: d.getUTCFullYear(),
         month: d.getUTCMonth(),
         week,

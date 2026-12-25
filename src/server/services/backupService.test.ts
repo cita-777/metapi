@@ -4,6 +4,7 @@ import { asc, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
 type BackupServiceModule = typeof import('./backupService.js');
+type RouteRefreshWorkflowModule = typeof import('./routeRefreshWorkflow.js');
 type SiteRow = DbModule['schema']['sites']['$inferSelect'];
 type AccountRow = DbModule['schema']['accounts']['$inferSelect'];
 type AccountTokenRow = DbModule['schema']['accountTokens']['$inferSelect'];
@@ -15,15 +16,38 @@ describe('backupService', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let backupService: BackupServiceModule;
+  let routeRefreshWorkflow: RouteRefreshWorkflowModule;
+  let queueRefreshSpy: ReturnType<typeof vi.spyOn>;
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
+    routeRefreshWorkflow = await import('./routeRefreshWorkflow.js');
     const serviceModule = await import('./backupService.js');
 
     backupService = serviceModule;
   });
 
   beforeEach(async () => {
+    queueRefreshSpy?.mockRestore();
+    queueRefreshSpy = vi.spyOn(routeRefreshWorkflow, 'queueModelRefreshAndRouteRebuild').mockImplementation(() => ({
+      task: {
+        id: 'mock-refresh-task',
+        type: 'route',
+        title: '刷新模型并重建路由',
+        status: 'pending',
+        message: '',
+        error: null,
+        result: null,
+        dedupeKey: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        startedAt: null,
+        finishedAt: null,
+        expiresAtMs: 0,
+        logs: [],
+      },
+      reused: false,
+    }));
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.routeGroupSources).run();
     await db.delete(schema.tokenRoutes).run();
@@ -1833,6 +1857,32 @@ describe('backupService', () => {
     }
   });
 
+  it('连不上 WebDAV 服务器时说明原因，并记到同步状态里', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+      Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }),
+    );
+    try {
+      await db.insert(schema.settings).values({
+        key: 'backup_webdav_config_v1',
+        value: JSON.stringify({
+          enabled: true,
+          fileUrl: 'https://dav.example.com/backups/metapi.json',
+          username: 'alice',
+          password: 'secret-pass',
+          exportType: 'all',
+          autoSyncEnabled: false,
+          autoSyncCron: '0 */6 * * *',
+        }),
+      }).run();
+
+      const reason = '连不上 WebDAV 服务器（ECONNREFUSED），请检查地址和网络';
+      await expect(backupService.exportBackupToWebdav()).rejects.toThrow(reason);
+      expect((await backupService.getBackupWebdavConfig()).state.lastError).toBe(reason);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('does not schedule malformed imported webdav config', async () => {
     const cronModule = await import('node-cron');
     const scheduleSpy = vi.spyOn(cronModule.default, 'schedule');
@@ -1868,5 +1918,27 @@ describe('backupService', () => {
     expect(() => validateBackupAccountsSection({
       siteApiEndpoints: [{ id: 1, siteId: 1, url: oversizedUrl }],
     })).toThrow();
+  });
+
+  it('导入账号段后排入模型刷新与路由重建，仅导入设置时不触发', async () => {
+    await backupService.importBackup({
+      version: '2.1',
+      timestamp: Date.now(),
+      preferences: { settings: [{ key: 'checkin_cron', value: '0 8 * * *' }] },
+    });
+    expect(queueRefreshSpy).not.toHaveBeenCalled();
+
+    await backupService.importBackup({
+      version: '2.1',
+      timestamp: Date.now(),
+      accounts: {
+        sites: [{ id: 1, name: 'relay', url: 'https://relay.example.test', platform: 'new-api', status: 'active' }],
+        accounts: [{ id: 1, siteId: 1, username: 'u1', accessToken: '', apiToken: 'sk-test', status: 'active' }],
+        accountTokens: [],
+        tokenRoutes: [],
+        routeChannels: [],
+      },
+    });
+    expect(queueRefreshSpy).toHaveBeenCalledTimes(1);
   });
 });

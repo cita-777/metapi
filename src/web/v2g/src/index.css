@@ -77,4 +77,12 @@
   .dark {
     color-scheme: dark;
   }
+  /* 字号小于 16px 时，iPhone 会在点输入框时放大整个页面。 */
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
 }

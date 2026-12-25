@@ -6,7 +6,7 @@ import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vites
 const effects = vi.hoisted(() => ({ checkin:vi.fn(), balance:vi.fn(), cleanup:vi.fn() }));
 vi.mock('./checkinScheduler.js',()=>({updateCheckinSchedule:effects.checkin,updateBalanceRefreshCron:effects.balance,updateLogCleanupSettings:effects.cleanup}));
 vi.mock('./modelAvailabilityProbeService.js',()=>({startModelAvailabilityProbeScheduler:vi.fn(),stopModelAvailabilityProbeScheduler:vi.fn()}));
-vi.mock('./routeRefreshWorkflow.js',()=>({refreshModelsAndRebuildRoutes:vi.fn(),rebuildRoutesOnly:vi.fn()}));
+vi.mock('./routeRefreshWorkflow.js',()=>({refreshModelsAndRebuildRoutes:vi.fn(),rebuildRoutesOnly:vi.fn(),queueModelRefreshAndRouteRebuild:vi.fn()}));
 let database: typeof import('../db/index.js');
 let config: typeof import('../config.js')['config'];
 let runtime: typeof import('./runtimeSettingsService.js');

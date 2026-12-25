@@ -2,6 +2,7 @@ import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import type { AccountOverviewRow } from './accountsOverviewService.js';
+import type { ModelRefreshResult } from './modelService.js';
 import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 
 type SiteProjectionInput = Omit<typeof schema.sites.$inferSelect, 'checkinDetection'> & {
@@ -39,6 +40,11 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     hasProxy: Boolean(site.proxyUrl),
     hasCustomHeaders: Boolean(site.customHeaders),
   };
+}
+
+/** 连接已保存，但模型发现可能失败，需要单独告诉前端。格式与令牌接口相同；没有触发发现时不带此字段。 */
+export function projectCoverageRefresh(result: ModelRefreshResult | null | undefined) {
+  return result ? { coverageRefresh: { refresh: [result], rebuild: null } } : {};
 }
 
 export function projectManagementAccount(account: AccountOverviewRow): ManagementAccount {

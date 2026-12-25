@@ -6,10 +6,15 @@ import {
 } from '../../../../shared/tokenRoutePatterns.js';
 import { toPositiveInteger } from '../../../numberFormat';
 import { isRecord } from '../../../valueHelpers';
+import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
+import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } from './credentials';
 import type { DemoDataset, DemoScope } from './dataset';
 import { marketplace } from './fixtures/routes';
-import { settings } from './fixtures/settings';
 import { listUsageLogs } from './fixtures/usage';
+import {
+  checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
+} from './system';
+import { downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
 
 export const DEMO_TOKEN = 'metapi-demo-session';
 export const DEMO_READ_ONLY_MESSAGE = '演示模式只读，未保存任何修改';
@@ -19,16 +24,24 @@ export const DEMO_MISSING_MESSAGE = '演示模式未提供该接口的合成数�
 const SERVER_PATH = /^\/(?:api|v1|monitor-proxy)(?:\/|$)|^\/healthz$/;
 
 function scopeOf(request: Request): DemoScope {
-  const scope = new URL(request.url).searchParams.get('scope');
+  const scope = paramsOf(request).get('scope');
   return scope === 'account' || scope === 'oauth' ? scope : 'all';
 }
 
+const paramsOf = (request: Request) => new URL(request.url).searchParams;
+const idOf = (value: unknown) => toPositiveInteger(Number(value)) ?? 0;
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 });
 
 // 所有接口都只读合成数据；非 GET 请求统一拒绝，避免演示页面看起来保存成功。
 export function createDemoHandlers(dataset: DemoDataset, origin: string) {
   const at = (path: string) => `${origin}${path}`;
-  const generatedAt = new Date(dataset.now).toISOString();
+  const { clock } = dataset;
+  const generatedAt = clock.iso(dataset.now);
+  const settings = demoSettings(clock);
+  const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
+  // 站点与连接一一对应，编号相同。
+  const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
+  const keyOf = (id: unknown) => dataset.keys().find(item => item.id === idOf(id));
   return [
     // 任意非空令牌都视为演示会话，响应不回显输入内容。
     http.get(at('/api/settings/auth/info'), ({ request }) => {
@@ -40,41 +53,111 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
     http.get(at('/api/settings/workspace'), () => HttpResponse.json({ workspaceName: settings.workspaceName })),
     http.get(at('/api/settings/runtime'), () => HttpResponse.json(settings)),
 
+    http.get(at('/api/settings/database/runtime'), () => HttpResponse.json(databaseState)),
+    http.get(at('/api/settings/backup/webdav'), () => HttpResponse.json(webdavState(clock))),
+    http.get(at('/api/update-center/status'), () => HttpResponse.json(updateCenterStatus(clock))),
+    http.get(at('/healthz'), () => HttpResponse.json(health)),
+    http.get(at('/api/monitor/config'), () => HttpResponse.json(monitorConfig)),
+
     http.get(at('/api/sites'), () => HttpResponse.json(dataset.sites)),
+    http.get(at('/api/sites/checkin-presets'), () => HttpResponse.json(checkinPresets)),
+    http.get(at('/api/sites/:id/disabled-models'), ({ params }) => {
+      const site = siteModels(params.id);
+      return site ? HttpResponse.json({ siteId: site.siteId, models: [] }) : notFound('站点不存在');
+    }),
+    http.get(at('/api/sites/:id/available-models'), ({ params }) => {
+      const site = siteModels(params.id);
+      return site ? HttpResponse.json({ siteId: site.siteId, models: site.models.map(model => model.name) }) : notFound('站点不存在');
+    }),
     http.get(at('/api/accounts'), () => HttpResponse.json({ generatedAt, accounts: dataset.accounts })),
     http.get(at('/api/accounts/:id/models'), ({ params }) => {
-      const models = dataset.accountModels(toPositiveInteger(Number(params.id)) ?? 0);
+      const models = dataset.accountModels(idOf(params.id));
       return models ? HttpResponse.json(models) : notFound('连接不存在');
     }),
-    http.get(at('/api/oauth/connections'), ({ request }) => {
-      const query = new URL(request.url).searchParams;
-      return HttpResponse.json({
-        items: [], total: 0, limit: Number(query.get('limit') ?? 50), offset: Number(query.get('offset') ?? 0),
-      });
-    }),
-    http.get(at('/api/account-tokens'), () => HttpResponse.json([])),
-    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: [] })),
+    http.get(at('/api/oauth/providers'), () => HttpResponse.json(oauthProviders)),
+    http.get(at('/api/oauth/connections'), ({ request }) =>
+      HttpResponse.json(listOauthConnections(dataset.oauthConnections, paramsOf(request)))),
 
+    http.get(at('/api/account-tokens'), ({ request }) => {
+      const accountId = paramsOf(request).get('accountId');
+      return HttpResponse.json(accountId ? dataset.tokens.filter(token => token.accountId === Number(accountId)) : dataset.tokens);
+    }),
+    http.get(at('/api/account-tokens/groups/:accountId'), ({ params }) => {
+      const account = accountOf(params.accountId);
+      if (!account) return notFound('账号不存在');
+      const groups = tokenGroups(dataset.tokens, account);
+      return groups
+        ? HttpResponse.json({ success: true, groups })
+        : HttpResponse.json({ success: false, message: '该连接不支持拉取账号令牌分组' }, { status: 400 });
+    }),
+    http.get(at('/api/account-tokens/:id/value'), ({ params }) => {
+      const token = dataset.tokens.find(item => item.id === idOf(params.id));
+      if (!token) return notFound('令牌不存在');
+      return token.valueStatus === 'ready'
+        ? HttpResponse.json({ success: true, id: token.id, name: token.name, token: placeholderToken(token.id), tokenMasked: token.tokenMasked })
+        : HttpResponse.json({ success: false, message: '当前仅保存了脱敏令牌，无法复制' }, { status: 409 });
+    }),
+    http.get(at('/api/models/token-candidates'), () => HttpResponse.json(dataset.tokenCandidates)),
+
+    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: dataset.keys() })),
+    http.get(at('/api/downstream-keys/summary'), ({ request }) =>
+      HttpResponse.json(keySummary(dataset.keys(), dataset.logs(), paramsOf(request), dataset.now))),
+    http.get(at('/api/downstream-keys/:id/value'), ({ params }) => {
+      const key = keyOf(params.id);
+      return key ? HttpResponse.json(downstreamKeyValue(key)) : notFound('密钥不存在');
+    }),
+    http.get(at('/api/downstream-keys/:id/overview'), ({ params }) => {
+      const key = keyOf(params.id);
+      return key ? HttpResponse.json(keyOverview(key, dataset.logs(), dataset.now)) : notFound('密钥不存在');
+    }),
+    http.get(at('/api/downstream-keys/:id/trend'), ({ params, request }) => {
+      const key = keyOf(params.id);
+      return key ? HttpResponse.json(keyTrend(key, dataset.logs(), paramsOf(request), clock)) : notFound('密钥不存在');
+    }),
+
+    http.get(at('/api/checkin/logs'), ({ request }) => HttpResponse.json(listCheckins(dataset.checkins(), paramsOf(request)))),
+    http.get(at('/api/events'), ({ request }) => HttpResponse.json(listEvents(dataset.events(), paramsOf(request)))),
+    http.get(at('/api/events/count'), () => HttpResponse.json({ count: countUnread(dataset.events()) })),
+    http.get(at('/api/site-announcements'), ({ request }) =>
+      HttpResponse.json(listAnnouncements(dataset.announcements(), paramsOf(request), dataset.now))),
+    http.get(at('/api/site-announcements/:id'), ({ params }) => {
+      const item = dataset.announcements().find(row => row.id === idOf(params.id));
+      return item ? HttpResponse.json(item) : notFound('公告不存在');
+    }),
+
+    // 管理端只读历史图表这一种视图，其他视图落到下方的未提供接口。
+    http.get(at('/api/stats/dashboard'), ({ request }) =>
+      paramsOf(request).get('view') === 'insights' ? HttpResponse.json(dataset.history()) : undefined),
+    http.get(at('/api/stats/site-trend'), ({ request }) =>
+      HttpResponse.json({ trend: siteTrend(dataset.logs(), Number(paramsOf(request).get('days') ?? 7), clock) })),
     http.get(at('/api/stats/routing-insights'), ({ request }) => HttpResponse.json(dataset.insights(scopeOf(request)))),
     http.get(at('/api/stats/dashboard-resources'), ({ request }) =>
       HttpResponse.json(dataset.resourceSummary(scopeOf(request)))),
     http.get(at('/api/stats/resource-counts'), () => HttpResponse.json(dataset.resourceCounts)),
-    http.get(at('/api/stats/proxy-logs'), ({ request }) =>
-      HttpResponse.json(listUsageLogs(dataset.logs(), new URL(request.url).searchParams, generatedAt))),
+    http.get(at('/api/stats/proxy-logs'), ({ request }) => {
+      const params = paramsOf(request);
+      // 筛选项单独读取。
+      if (params.get('view') === 'meta') return HttpResponse.json({ clientOptions, sites: [] });
+      return HttpResponse.json(listUsageLogs(dataset.logs(), params, generatedAt));
+    }),
     // 只接管数字 id；导出等其他子路径落到下方的未提供接口。
     http.get(at('/api/stats/proxy-logs/:id'), ({ params }) => {
       if (!/^\d+$/.test(String(params.id))) return undefined;
       const row = dataset.logs().find(log => log.id === Number(params.id));
       return row ? HttpResponse.json(row) : notFound('日志不存在');
     }),
-    http.get(at('/api/stats/proxy-debug/traces'), () => HttpResponse.json({ items: [], total: 0 })),
+    http.get(at('/api/stats/proxy-debug/traces'), ({ request }) => HttpResponse.json(listTraces(dataset.traces(), paramsOf(request)))),
+    http.get(at('/api/stats/proxy-debug/traces/:id'), ({ params }) => {
+      const detail = dataset.traces().find(item => item.trace.id === idOf(params.id));
+      return detail ? HttpResponse.json(detail) : notFound('调试记录不存在');
+    }),
 
     http.get(at('/api/routes'), () => HttpResponse.json(dataset.routes)),
     http.get(at('/api/routes/summary'), () => HttpResponse.json(dataset.routeSummaries)),
     http.get(at('/api/routes/defaults'), () => HttpResponse.json({ preset: 'balanced' })),
     // 与服务端 /api/routes/match-models 使用同一套模式匹配规则。
     http.get(at('/api/routes/match-models'), ({ request }) => {
-      const pattern = new URL(request.url).searchParams.get('pattern') ?? '';
+      const pattern = paramsOf(request).get('pattern') ?? '';
       if (isTokenRouteRegexPattern(pattern) && !parseTokenRouteRegexPattern(pattern).regex) {
         return HttpResponse.json({ matches: [], error: '无效或不支持的正则表达式' });
       }
@@ -95,7 +178,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
       return HttpResponse.json({ success: true, decisions });
     }),
     http.get(at('/api/models/marketplace'), ({ request }) => {
-      const query = new URL(request.url).searchParams;
+      const query = paramsOf(request);
       const response = marketplace(dataset.models);
       const scope = query.get('scope') === 'known' ? 'known' : 'connected';
       return HttpResponse.json({

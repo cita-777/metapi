@@ -8,6 +8,18 @@ export const FIRST_USE_DOC_REMINDER_KEY = 'metapi_first_use_docs_reminder_seen_v
 export const SITES_ENABLED_ONLY_STORAGE_KEY = 'metapi:sites:enabled-only';
 export const ACCOUNTS_ENABLED_ONLY_STORAGE_KEY = 'metapi:accounts:enabled-only';
 export const CORBEL_PALETTE_STORAGE_KEY = 'metapi:corbel:palette';
+export const DASHBOARD_CHARTS_STORAGE_KEY = 'metapi:dashboard:charts';
+
+/** 仪表盘的“更多图表”是否展开。 */
+export function readDashboardChartsOpen(): boolean {
+  return resolveStorage<Storage>()?.getItem(DASHBOARD_CHARTS_STORAGE_KEY) === 'open';
+}
+
+export function saveDashboardChartsOpen(open: boolean): void {
+  const storage = resolveStorage<Storage>();
+  if (open) storage?.setItem(DASHBOARD_CHARTS_STORAGE_KEY, 'open');
+  else storage?.removeItem(DASHBOARD_CHARTS_STORAGE_KEY);
+}
 
 export function clearAppInstallationState(storage?: RemovableStorage | null): void {
   const target = resolveStorage(storage);
@@ -20,4 +32,5 @@ export function clearAppInstallationState(storage?: RemovableStorage | null): vo
   target.removeItem(SITES_ENABLED_ONLY_STORAGE_KEY);
   target.removeItem(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
   target.removeItem(CORBEL_PALETTE_STORAGE_KEY);
+  target.removeItem(DASHBOARD_CHARTS_STORAGE_KEY);
 }

@@ -10,8 +10,8 @@ import type { ManagementAccount, ManagementToken } from "./resourceQueries";
 const state = vi.hoisted(() => ({ accounts: [] as ManagementAccount[] }));
 vi.mock("@/app/domainResources", () => ({
   invalidateDomains: vi.fn(),
-  useDomainResource: () => ({
-    data: { accounts: state.accounts },
+  useDomainResource: (domains: string[]) => ({
+    data: domains[0] === "accounts" ? { accounts: state.accounts } : [],
     loading: false,
     error: null,
     reload: vi.fn(),
@@ -20,12 +20,18 @@ vi.mock("@/app/domainResources", () => ({
 vi.mock("@/components/ui/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock("@/components/ui/button", () => ({ Button: "button" }));
 vi.mock("@/components/ui/controls", () => ({ Input: "input" }));
+vi.mock("@/components/shared/DateTimeRange", () => ({
+  DateTimePicker: () => null,
+}));
 vi.mock("./ModelScope", () => ({ ModelScope: () => null }));
 vi.mock("./ResourceFeedback", () => ({ ResourceFeedback: () => null }));
 vi.mock("@/components/shared/ManagementUi", () => ({
   Editor: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  EmptyMessage: () => null,
   Field: ({ children }: { children: ReactNode }) => <label>{children}</label>,
+  FormSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Choice: ({
     label,
     value,
@@ -111,6 +117,13 @@ async function target(value: string) {
       .props.onChange({ target: { value } }),
   );
 }
+async function creationMode(value: "upstream" | "manual") {
+  await act(async () =>
+    root!.root
+      .findByProps({ "aria-label": "创建方式" })
+      .props.onChange({ target: { value } }),
+  );
+}
 async function save() {
   await act(async () => {
     root!.root.findByType(Editor).props.onSave();
@@ -136,18 +149,19 @@ afterEach(async () => {
 });
 
 describe("token editor committed revisions", () => {
-  it("uses the displayed revision on ordinary edits and clears the default flag when disabling a token", async () => {
+  it("uses the displayed revision on ordinary edits and never makes a disabled token the default", async () => {
     const update = vi.spyOn(api, "updateManagementAccountToken").mockResolvedValue({
       success: true, id: token.id, accountId: token.accountId, revision: token.revision + 1,
     });
-    await act(async () => { root = create(<TokenEditor value={{ ...token, isDefault: true }} onClose={vi.fn()} />); });
+    await act(async () => { root = create(<TokenEditor value={{ ...token, enabled: false, isDefault: true }} onClose={vi.fn()} />); });
     const toggle = (label: string) => root!.root.findAllByType(Toggle).find((node) => node.props.label === label)!;
-    await act(async () => toggle("启用令牌").props.onChange(false));
     expect(toggle("设为默认令牌").props).toMatchObject({ checked: false, disabled: true });
     await save();
     expect(update).toHaveBeenCalledWith(token.id, expect.objectContaining({
-      expectedRevision: token.revision, enabled: false, isDefault: false,
+      expectedRevision: token.revision, isDefault: false,
     }), expect.any(Object));
+    // 启用和停用在列表里操作，编辑时不能改回打开表单那一刻的状态。
+    expect(update.mock.calls[0][1]).not.toHaveProperty("enabled");
   });
 
   it("uses the revision returned by the metadata update for the next migration", async () => {
@@ -172,10 +186,10 @@ describe("token editor committed revisions", () => {
       root = create(<TokenEditor value={token} onClose={vi.fn()} />);
     });
     await target("2");
-    await field("替换或迁移凭据", "target-two");
+    await field("新的令牌", "target-two");
     await save();
     await target("3");
-    await field("替换或迁移凭据", "target-three");
+    await field("新的令牌", "target-three");
     await save();
     expect(update.mock.calls.map(([, data]) => data.expectedRevision)).toEqual([5, 7]);
     expect(reassign).toHaveBeenNthCalledWith(
@@ -213,7 +227,7 @@ describe("token editor committed revisions", () => {
       root = create(<TokenEditor value={token} onClose={close} />);
     });
     await target("2");
-    await field("替换或迁移凭据", "target-two");
+    await field("新的令牌", "target-two");
     await save();
     expect(close).not.toHaveBeenCalled();
     await save();
@@ -244,12 +258,13 @@ describe("token editor committed revisions", () => {
     await act(async () => {
       root = create(<TokenEditor connId="1" onClose={close} />);
     });
+    await creationMode("manual");
     await field("令牌名称", "Created");
     await field("完整令牌", "created-token");
     await save();
     expect(close).not.toHaveBeenCalled();
     await target("2");
-    await field("替换或迁移凭据", "migrated-token");
+    await field("新的令牌", "migrated-token");
     await save();
     expect(add).toHaveBeenCalledOnce();
     expect(reassign).toHaveBeenCalledWith(
@@ -271,9 +286,7 @@ describe("token editor committed revisions", () => {
     );
     const close = vi.fn();
     await act(async () => { root = create(<TokenEditor connId="1" onClose={close} />); });
-    await act(async () => {
-      root!.root.findByProps({ "aria-label": "创建方式" }).props.onChange({ target: { value: "upstream" } });
-    });
+    await creationMode("upstream");
     await field("令牌名称", "New Token");
     await save();
     expect(add).toHaveBeenCalledOnce();

@@ -11,7 +11,7 @@ import {
   parseSiteDisabledModelsPayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
-import { probeSiteModels } from '../../services/modelService.js';
+import { probeSiteModels, restoreSiteModelAvailability } from '../../services/modelService.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
 import {
@@ -33,6 +33,7 @@ const siteConfigurationErrorStatus = {
   invalid: 400,
   'not-found': 404,
   conflict: 409,
+  duplicate: 409,
   undetected: 400,
   'create-failed': 500,
 } as const;
@@ -174,7 +175,11 @@ export async function sitesRoutes(app: FastifyInstance) {
     const parsed = parseSiteCreatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await createSiteConfiguration(parsed.data);
-    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({
+      error: result.error,
+      reason: result.reason,
+      ...(result.existingSiteId ? { existingSiteId: result.existingSiteId } : {}),
+    });
     if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
@@ -187,7 +192,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     const parsed = parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await updateSiteConfiguration(id, parsed.data);
-    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error, reason: result.reason });
     if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
@@ -260,7 +265,17 @@ export async function sitesRoutes(app: FastifyInstance) {
       .map((m) => m.trim())
       .filter((m) => m.length > 0);
     const uniqueModels = Array.from(new Set(models));
+    const kept = new Set(uniqueModels.map((name) => name.toLowerCase()));
+    const previous = await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.siteId, id))
+      .all() as SiteModelNameRow[];
 
+    // 先恢复再改名单：中途失败时模型仍在名单里，可以重试。
+    await restoreSiteModelAvailability(
+      id,
+      previous.map((row) => row.modelName).filter((name) => !kept.has(name.toLowerCase())),
+    );
     await db.delete(schema.siteDisabledModels)
       .where(eq(schema.siteDisabledModels.siteId, id))
       .run();
@@ -387,7 +402,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const result = await detectSite(parsedBody.data.url);
-    if (!result) return reply.code(400).send({ error: 'Could not detect platform. Please specify manually.' });
+    if (!result) return reply.code(400).send({ error: 'Could not detect platform. Please specify manually.', reason: 'undetected' });
     return result;
   });
 }

@@ -6,7 +6,6 @@ export type ThemePaletteId = 'mono' | 'pastel' | 'ocean' | 'sage';
 export interface ThemePaletteMeta {
   id: ThemePaletteId;
   name: string;
-  subtitle: string;
   swatches: [string, string, string];
 }
 
@@ -16,25 +15,21 @@ export const THEME_PALETTES: readonly ThemePaletteMeta[] = [
   {
     id: 'mono',
     name: '黑白极简',
-    subtitle: '默认 · Corbel Mono',
     swatches: ['#121212', '#8e8e89', '#e2e2de'],
   },
   {
     id: 'pastel',
     name: '柔彩晴空',
-    subtitle: 'Corbel Pastel',
     swatches: ['#2a6f9a', '#a7e1ca', '#f6b4a3'],
   },
   {
     id: 'ocean',
     name: '深海蔚蓝',
-    subtitle: 'Corbel Ocean',
     swatches: ['#173f5f', '#9fcbef', '#9fdce0'],
   },
   {
     id: 'sage',
     name: '鼠尾草绿',
-    subtitle: 'Corbel Sage',
     swatches: ['#2f6b4f', '#bfe0c4', '#ece2a8'],
   },
 ] as const;

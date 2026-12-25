@@ -2498,4 +2498,39 @@ describe('refreshModelsForAccount credential discovery', () => {
       oauthRouteUnitId: routeUnit.id,
     });
   });
+
+  it('API Key 刷新模型返回空列表且上游拒绝时判为无效，正常有模型时不多发探测请求', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'apikey-probe',
+      url: 'https://apikey-probe.example.test',
+      platform: 'openai',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      accessToken: '',
+      apiToken: 'sk-test',
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+
+    getModelsMock.mockResolvedValueOnce(['gpt-test']);
+    const ok = await refreshModelsForAccount(account.id);
+    expect(ok).toMatchObject({ status: 'success', modelCount: 1 });
+    expect(undiciFetchMock).not.toHaveBeenCalled();
+
+    getModelsMock.mockResolvedValueOnce([]);
+    undiciFetchMock.mockResolvedValueOnce({
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => '{"error":"invalid_api_key"}',
+    });
+    const failed = await refreshModelsForAccount(account.id);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      errorCode: 'unauthorized',
+      errorMessage: '模型获取失败，API Key 已无效',
+    });
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+  });
 });

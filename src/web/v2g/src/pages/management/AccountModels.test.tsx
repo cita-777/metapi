@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { confirmWith, renderPage, server, setupPageTests } from '@/testing/page';
+import { account } from '@/testing/records';
+import { AccountModels } from './AccountModels';
+
+setupPageTests();
+
+function mockCoarsePointer() {
+  const original = window.matchMedia;
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    ...original(query),
+    get matches() {
+      return query === '(pointer: coarse)' ? true : original(query).matches;
+    },
+  }));
+}
+
+function serveModels() {
+  let disabled = new Set(['model-disabled']);
+  server.on({
+    'GET /api/accounts/:id/models': () => ({
+      siteId: 1,
+      siteName: '晨星',
+      totalCount: 2,
+      disabledCount: disabled.size,
+      models: [
+        { name: 'vendor/very-long-model-name-flash:batch', latencyMs: 120, disabled: disabled.has('vendor/very-long-model-name-flash:batch'), isManual: false },
+        { name: 'model-disabled', latencyMs: null, disabled: disabled.has('model-disabled'), isManual: false },
+      ],
+    }),
+    'GET /api/sites/:id/disabled-models': () => ({ siteId: 1, models: [...disabled] }),
+    'PUT /api/sites/:id/disabled-models': ({ body }: { body: { models: string[] } }) => {
+      disabled = new Set(body.models);
+      return { siteId: 1, models: body.models };
+    },
+    'POST /api/routes/rebuild': { success: true },
+  });
+}
+
+describe('连接模型列表', () => {
+  it('触屏上禁用前先弹确认并写明影响整个站点，取消不提交，恢复不用确认', async () => {
+    mockCoarsePointer();
+    serveModels();
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />, { width: 390 });
+
+    fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('在整个站点禁用这个模型？');
+    expect(dialog.textContent).toContain('所有连接上都会停用');
+    expect(server.writes()).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(server.writes()).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
+    await confirmWith('禁用');
+    await screen.findByText('模型已在这个站点禁用');
+    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({
+      models: ['model-disabled', 'vendor/very-long-model-name-flash:batch'],
+    });
+
+    // 恢复模型不需要二次确认。
+    fireEvent.click(screen.getByRole('button', { name: '恢复 model-disabled' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await screen.findByText('模型已恢复');
+    expect(server.requests('PUT /api/sites/:id/disabled-models')[1]?.body).toEqual({
+      models: ['vendor/very-long-model-name-flash:batch'],
+    });
+  });
+
+  it('桌面端禁用模型不弹确认，直接提交', async () => {
+    serveModels();
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await screen.findByText('模型已在这个站点禁用');
+    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({
+      models: ['model-disabled', 'vendor/very-long-model-name-flash:batch'],
+    });
+  });
+});

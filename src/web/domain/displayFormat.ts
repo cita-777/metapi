@@ -1,5 +1,7 @@
 // 展示层统一规则：USD 使用 $；整数分组；KPI 从 1,000 起缩写。
 // 完整金额用于 title，保留非缩写金额并去除浮点噪声，不参与计费计算。
+import { parseServerUtcDateTime } from './checkinLogTime.js';
+
 export { formatDateTimeLocal, formatDateTimeMinuteLocal, formatTimeLocal, parseServerUtcDateTime } from './checkinLogTime.js';
 
 type DisplayNumber = number | null | undefined;
@@ -58,18 +60,46 @@ export function formatCompactUsd(value: DisplayNumber): string {
   return formatUsd(value, { compact: true });
 }
 
+const relativeUnits = [
+  { unit: 'year', seconds: 31_536_000 },
+  { unit: 'month', seconds: 2_592_000 },
+  { unit: 'day', seconds: 86_400 },
+  { unit: 'hour', seconds: 3_600 },
+  { unit: 'minute', seconds: 60 },
+] as const;
+
+/** 距现在多久，例如“5分钟前”。按经过的时间算，不写“昨天”，以免和日历对不上。界面上把完整时间放在 title。 */
+export function formatRelativeTime(value: string | null | undefined, language: 'zh' | 'en' = 'zh', now = Date.now()): string {
+  const date = parseServerUtcDateTime(value);
+  if (!date) return value || '-';
+  const elapsed = (date.getTime() - now) / 1000;
+  const match = relativeUnits.find((entry) => Math.abs(elapsed) >= entry.seconds);
+  if (!match) return language === 'zh' ? '刚刚' : 'just now';
+  return new Intl.RelativeTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US')
+    .format(Math.trunc(elapsed / match.seconds), match.unit);
+}
+
+/** 记录按天分组时的标题：今天、昨天，更早的写日期，不是今年的带年份。 */
+export function formatDayLabel(value: string | null | undefined, language: 'zh' | 'en' = 'zh', now = Date.now()): string {
+  const date = parseServerUtcDateTime(value);
+  if (!date) return language === 'zh' ? '时间未知' : 'Unknown date';
+  const locale = language === 'zh' ? 'zh-CN' : 'en-US';
+  const today = new Date(now);
+  const midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
+  // 夏令时切换的那天不是 24 小时，四舍五入到整天。
+  const days = Math.round((midnight(date) - midnight(today)) / 86_400_000);
+  if (days === 0 || days === -1) return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day');
+  return new Intl.DateTimeFormat(locale, {
+    ...(date.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
+    month: 'long',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(date);
+}
+
 export function formatDurationMs(value: DisplayNumber): string {
   if (!isKnown(value) || value < 0) return '未知';
   return value < 1000
     ? `${integer.format(value)} ms`
     : `${seconds.format(value / 1000)} s`;
-}
-
-export function getGreeting(date = new Date()): string {
-  const hour = date.getHours();
-  if (hour < 6) return '夜深了';
-  if (hour < 12) return '早上好';
-  if (hour < 13) return '中午好';
-  if (hour < 18) return '下午好';
-  return '晚上好';
 }

@@ -6,6 +6,12 @@ export function resolveConnectionLabel(account: ConnectionIdentity): { label: st
   return { label, translate: label === `连接 #${account.id}` };
 }
 
+/** 写在连接名旁边的站点名。连接默认以站点命名，例如“示例中转站 #2”，这时不再写一遍。 */
+export function siteBeside(label: string, siteName: string | null | undefined): string {
+  if (!siteName || label === siteName || label.startsWith(`${siteName} `)) return '';
+  return siteName;
+}
+
 // 先用管理接口的权威名称。仅在完整连接列表确认缺失后标记历史账号；
 // 历史日志里的 username 是当时快照，保留原文，不交给 UI 翻译器。
 export function resolveLogConnectionLabel(

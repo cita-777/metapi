@@ -14,7 +14,9 @@ export async function detectSite(url: string) {
       initializationPresetId: preset.id,
     };
   }
-  const detected = await detectPlatform(detectionUrl);
+  // 带着 /v1 之类的接口路径识别不出时，用去掉路径后的地址再试一次。
+  const detected = await detectPlatform(detectionUrl)
+    ?? (persistedUrl === detectionUrl ? null : await detectPlatform(persistedUrl));
   if (!detected) return null;
   const { adapter, primaryUrl } = detected;
   return {

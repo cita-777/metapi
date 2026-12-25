@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import { pixelRatio } from "@/components/liquid-charts/liquid/core/render-scale";
 import {
   ChartFrame,
@@ -350,6 +351,7 @@ export function RequestSpectrum({
   describe?: (index: number) => string;
   className?: string;
 }) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const write = valueWriter(format);
   const [active, setActive] = useActive(controlled, onActiveChange);
@@ -527,7 +529,7 @@ export function RequestSpectrum({
       describe={describe ?? say}
       table={{
         caption: label,
-        columns: ["Time", capital(unit.many), "Median", "95th", "99th", capital(errorUnit.many)],
+        columns: [words.time, capital(unit.many), words.median, words.p95, words.p99, capital(errorUnit.many)],
         rows: data.map((b) => [
           formatTime(b),
           b.count,
@@ -572,14 +574,14 @@ export function RequestSpectrum({
             },
             ...(
               [
-                ["Median", focused.p50],
-                ["95th", focused.p95],
-                ["99th", focused.p99],
+                [words.median, focused.p50],
+                [words.p95, focused.p95],
+                [words.p99, focused.p99],
               ] as const
             ).map(([name, ms]) => ({
               label: name,
               color: ms > (target ?? Infinity) ? "#ff5aa8" : "#5b7cff",
-              muted: name !== "99th",
+              muted: name !== words.p99,
               value: (
                 <span className={roles.figureS}>
                   {write.parts(ms)[0]}

@@ -14,16 +14,31 @@ import {
   ComboboxList,
   ComboboxRoot,
 } from '@/components/ui/combobox';
+import { useRecordSearch } from './useRecordSearch';
 import { NAVIGATION } from './navigation';
-import { useI18n } from '../../../../i18n';
+import { formatMessage, useI18n } from '../../../../i18n';
 import { THEME_PALETTES, type ThemePaletteId } from '@/state/theme';
 
 interface Command {
   id: string;
   label: string;
-  group: string;
+  /** 右侧的类别，页面和操作不写。 */
+  kind?: string;
+  /** 类别前面的补充，例如所属站点。 */
+  note?: string;
+  /** 用户自己起的名字，不翻译。 */
+  record?: boolean;
   run: () => void;
 }
+
+/** 直接打开对应页面的新建窗口，不用先找到页面再找按钮。 */
+const CREATE_ACTIONS = [
+  { path: '/sites?create=1', label: '添加站点' },
+  { path: '/sites?connect=any', label: '添加连接' },
+  { path: '/oauth?create=1', label: '添加订阅账号' },
+  { path: '/downstream-keys?create=1', label: '创建下游密钥' },
+  { path: '/routes?create=1', label: '新建路由' },
+];
 
 export function GlobalCommandPalette({
   open,
@@ -44,6 +59,7 @@ export function GlobalCommandPalette({
   const { t } = useI18n();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
+  const records = useRecordSearch(open ? query : '');
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -61,7 +77,7 @@ export function GlobalCommandPalette({
     return () => window.removeEventListener('keydown', key);
   }, [open, onOpenChange]);
 
-  const commands = useMemo(() => {
+  const commands = useMemo((): Command[] => {
     const q = query.toLowerCase().trim();
     return [
       ...NAVIGATION.filter((x) =>
@@ -69,31 +85,38 @@ export function GlobalCommandPalette({
       ).map((x) => ({
         id: x.path,
         label: t(x.title),
-        group: t('页面'),
         run: () => navigate(x.path),
       })),
       ...[
+        ...CREATE_ACTIONS.map((action) => ({
+          id: action.path,
+          label: t(action.label),
+          run: () => navigate(action.path),
+        })),
         {
           id: 'theme',
-          label: dark ? '切换至浅色外观' : '切换至深色外观',
-          group: '操作',
+          label: t(dark ? '切换至浅色外观' : '切换至深色外观'),
           run: onToggleDark,
         },
         {
           id: 'refresh',
           label: t('刷新数据'),
-          group: t('操作'),
           run: onRefresh,
         },
         ...THEME_PALETTES.map((p) => ({
           id: `palette:${p.id}`,
-          label: p.name,
-          group: '主题',
+          label: formatMessage('配色：{name}', { name: t(p.name) }, t),
           run: () => onPaletteChange(p.id),
         })),
       ].filter((c) => c.label.toLowerCase().includes(q)),
+      ...records.items.map(({ path, ...item }) => ({
+        ...item,
+        id: `record:${path}`,
+        record: true,
+        run: () => navigate(path),
+      })),
     ];
-  }, [query, navigate, dark, onToggleDark, onRefresh, onPaletteChange, t]);
+  }, [query, records.items, navigate, dark, onToggleDark, onRefresh, onPaletteChange, t]);
 
   return (
     <Dialog
@@ -103,9 +126,9 @@ export function GlobalCommandPalette({
         if (!value) setQuery('');
       }}
     >
-      <DialogContent closeLabel="关闭快速跳转" className="w-[38rem]">
-        <DialogTitle>快速跳转与操作</DialogTitle>
-        <DialogDescription>
+      <DialogContent closeLabel="关闭快速跳转" className="w-[38rem] gap-2 p-3">
+        <DialogTitle className="sr-only">快速跳转与操作</DialogTitle>
+        <DialogDescription className="sr-only">
           搜索页面与操作，方向键选择，Enter 打开。
         </DialogDescription>
         <ComboboxRoot
@@ -125,19 +148,27 @@ export function GlobalCommandPalette({
           }}
           itemToStringLabel={(item: Command) => item.label}
         >
-          <ComboboxInputGroup className="mt-4">
+          {/* 右侧让出关闭按钮。 */}
+          <ComboboxInputGroup className="w-auto mr-10">
             <ComboboxInput
               aria-label="搜索页面与操作"
               autoFocus
-              placeholder="搜索…"
+              placeholder="搜索页面、站点、模型…"
             />
           </ComboboxInputGroup>
-          <ComboboxEmpty>没有找到匹配结果</ComboboxEmpty>
+          <ComboboxEmpty>{records.searching ? '正在搜索…' : '没有找到匹配结果'}</ComboboxEmpty>
           <ComboboxList className="mt-2 max-h-[55dvh]">
             {(item: Command) => (
               <ComboboxItem key={item.id} value={item}>
-                <span className="truncate">{item.label}</span>
-                <span className="ml-auto text-xs opacity-60">{item.group}</span>
+                <span translate={item.record ? 'no' : undefined} title={item.label} className="min-w-0 truncate">
+                  {item.label}
+                </span>
+                {item.kind && (
+                  <span className="cb-faint ml-auto flex max-w-[45%] shrink-0 gap-2 pl-3 text-xs">
+                    {item.note && <span translate="no" className="truncate">{item.note}</span>}
+                    <span className="shrink-0">{t(item.kind)}</span>
+                  </span>
+                )}
               </ComboboxItem>
             )}
           </ComboboxList>

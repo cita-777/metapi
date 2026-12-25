@@ -31,6 +31,8 @@ const tabsListVariants = cva(
       variant: {
         default: "bg-muted",
         line: "gap-1 bg-transparent",
+        // 页面左侧的竖向导航，选中项只加一层浅底。
+        rail: "gap-0.5 rounded-none bg-transparent p-0",
       },
     },
     defaultVariants: {
@@ -108,6 +110,7 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
         "relative inline-flex h-[calc(100%-1px)] min-w-max flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-transparent px-4 py-1 text-control font-semibold whitespace-nowrap text-foreground/65 transition-all group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-active:shadow-sm group-data-[variant=line]/tabs-list:data-active:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent dark:group-data-[variant=line]/tabs-list:data-active:border-transparent dark:group-data-[variant=line]/tabs-list:data-active:bg-transparent",
         "data-active:bg-card data-active:text-foreground dark:data-active:border-input dark:data-active:bg-input/50 dark:data-active:text-foreground",
+        "group-data-[variant=rail]/tabs-list:h-11 group-data-[variant=rail]/tabs-list:flex-none group-data-[variant=rail]/tabs-list:gap-3 group-data-[variant=rail]/tabs-list:rounded-control group-data-[variant=rail]/tabs-list:px-3.5 group-data-[variant=rail]/tabs-list:hover:bg-[var(--cb-surface-2)] group-data-[variant=rail]/tabs-list:data-active:bg-[var(--cb-well)] dark:group-data-[variant=rail]/tabs-list:data-active:border-transparent dark:group-data-[variant=rail]/tabs-list:data-active:bg-[var(--cb-well)]",
         "after:absolute after:bg-foreground after:opacity-0 after:transition-opacity group-data-horizontal/tabs:after:inset-x-0 group-data-horizontal/tabs:after:bottom-[-3px] group-data-horizontal/tabs:after:h-0.5 group-data-vertical/tabs:after:inset-y-0 group-data-vertical/tabs:after:-right-1 group-data-vertical/tabs:after:w-0.5 group-data-[variant=line]/tabs-list:data-active:after:opacity-100",
         className
       )}

@@ -1,16 +1,25 @@
 import { useState } from "react";
+import { X } from "lucide-react";
+import { FilePicker } from "@/components/shared/FilePicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
 import {
   Choice,
-  DeleteAction,
+  ConfirmButton,
   Editor,
   Field,
+  FormSection,
+  Toggle,
 } from "@/components/shared/ManagementUi";
-import type { OAuthRouteUnitStrategy } from "../../../../api";
-import { api, useResourceAction } from "./resourceQueries";
-import { ResourceFeedback } from "./ResourceFeedback";
+import type { ApiRequestOptions, OAuthRouteUnitStrategy } from "../../../../api";
+import { isRecord } from "../../../../valueHelpers";
+import {
+  api,
+  commandResult,
+  commandWarnings,
+  useResourceAction,
+} from "./resourceQueries";
 
 export type EditableRouteUnit = {
   id: number;
@@ -18,12 +27,155 @@ export type EditableRouteUnit = {
   strategy: OAuthRouteUnitStrategy;
 };
 
-export function OAuthTools({
-  selectedIds,
+/** 一段 JSON 里可以是一个凭据，也可以是一组。 */
+function parseCredentials(text: string, source: string): unknown[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${source}不是有效的 JSON`);
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  if (items.length === 0 || !items.every(isRecord))
+    throw new Error(`${source}里没有凭据`);
+  return items;
+}
+
+/** 把其他工具保存的授权 JSON 导入为连接。 */
+export function OAuthImport({ onClose }: { onClose: () => void }) {
+  const [json, setJson] = useState("");
+  const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
+  const [proxyUrl, setProxyUrl] = useState("");
+  const [useSystemProxy, setUseSystemProxy] = useState(false);
+  const action = useResourceAction();
+  const importCredentials = async (options: ApiRequestOptions) =>
+    api.importOAuthConnections(
+      {
+        items: [
+          ...files.flatMap((file) => parseCredentials(file.text, `${file.name} `)),
+          ...(json.trim() ? parseCredentials(json, "粘贴的内容") : []),
+        ],
+        ...(useSystemProxy ? { useSystemProxy } : {}),
+        ...(!useSystemProxy && proxyUrl.trim()
+          ? { proxyUrl: proxyUrl.trim() }
+          : {}),
+      },
+      options,
+    );
+  return (
+    <Editor
+      title="导入 OAuth 凭据"
+      onClose={onClose}
+      saving={action.busy}
+      saveLabel="导入"
+      savingLabel="正在导入…"
+      error={action.error}
+      draft={{ json, files, proxyUrl, useSystemProxy }}
+      onSave={() => {
+        void action
+          .run(
+            importCredentials,
+            ["oauth", "accounts", "sites", "models", "routes"],
+            "凭据已导入",
+          )
+          .then((result) => {
+            if (result && commandWarnings(commandResult(result)).length === 0)
+              onClose();
+          });
+      }}
+    >
+      <FilePicker
+        multiple
+        label="选择 JSON 文件"
+        accept=".json,application/json"
+        disabled={action.busy}
+        onChange={(event) => {
+          const picked = [...(event.target.files ?? [])];
+          // 清空后，再次选择同一个文件也会触发。
+          event.target.value = "";
+          void Promise.all(
+            picked.map(async (file) => ({
+              name: file.name,
+              text: await file.text(),
+            })),
+          ).then((added) => {
+            setFiles((previous) => [
+              ...previous.filter(
+                ({ name }) => !added.some((file) => file.name === name),
+              ),
+              ...added,
+            ]);
+          });
+        }}
+      />
+      {files.length > 0 && (
+        <ul aria-label="已选的文件" className="flex flex-wrap gap-1.5">
+          {files.map(({ name }) => (
+            <li
+              key={name}
+              className="cb-well flex h-8 max-w-full items-center gap-2 rounded-full pr-1 pl-3 text-xs font-medium"
+            >
+              <span translate="no" className="truncate">
+                {name}
+              </span>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`移除 ${name}`}
+                onClick={() =>
+                  setFiles((previous) =>
+                    previous.filter((file) => file.name !== name),
+                  )
+                }
+              >
+                <X />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Field label="凭据 JSON" hint="粘贴数组可以一次导入多个">
+        <Textarea
+          required={files.length === 0}
+          autoComplete="off"
+          spellCheck={false}
+          className="font-mono"
+          rows={10}
+          placeholder={
+            '{"type": "codex", "access_token": "…", "refresh_token": "…"}'
+          }
+          value={json}
+          onChange={(event) => setJson(event.target.value)}
+        />
+      </Field>
+      <FormSection title="代理">
+        <Toggle
+          label="使用系统代理"
+          checked={useSystemProxy}
+          onChange={setUseSystemProxy}
+        />
+        {!useSystemProxy && (
+          <Field label="代理地址">
+            <Input
+              autoComplete="off"
+              placeholder="http://127.0.0.1:7890"
+              value={proxyUrl}
+              onChange={(event) => setProxyUrl(event.target.value)}
+            />
+          </Field>
+        )}
+      </FormSection>
+    </Editor>
+  );
+}
+
+/** 新建时传所选连接，编辑时传已有的路由单元。 */
+export function OAuthRouteUnitEditor({
+  accountIds = [],
   unit,
   onClose,
 }: {
-  selectedIds: number[];
+  accountIds?: number[];
   unit?: EditableRouteUnit;
   onClose: () => void;
 }) {
@@ -31,115 +183,77 @@ export function OAuthTools({
   const [strategy, setStrategy] = useState<OAuthRouteUnitStrategy>(
     unit?.strategy ?? "round_robin",
   );
-  const [json, setJson] = useState("");
   const action = useResourceAction();
-
   return (
     <Editor
-      title={unit ? "编辑 OAuth 路由单元" : "OAuth 导入与路由单元"}
+      title={unit ? "编辑路由单元" : "设置路由单元"}
+      description="把同一提供商的多个授权连接合并成一条通道"
       onClose={onClose}
+      saving={action.busy}
+      error={action.error}
+      draft={{ name, strategy }}
+      onSave={() => {
+        void action
+          .run(
+            (options) =>
+              unit
+                ? api.updateOAuthRouteUnit(unit.id, { name, strategy }, options)
+                : api.createOAuthRouteUnit(
+                    { accountIds, name, strategy },
+                    options,
+                  ),
+            ["oauth", "routes"],
+            "路由单元已保存",
+          )
+          .then((result) => {
+            if (result) onClose();
+          });
+      }}
     >
-      <ResourceFeedback error={action.error} notice={action.notice} />
-      {!unit && (
-        <>
-          <Field
-            label="导入凭据 JSON"
-            hint="凭据仅发送到服务器的专用导入接口。"
-          >
-            <Textarea
-              autoComplete="off"
-              rows={6}
-              value={json}
-              onChange={(event) => setJson(event.target.value)}
-            />
-          </Field>
-          <Button
-            disabled={action.busy || !json.trim()}
-            onClick={() => {
-              void action
-                .run(
-                  async (options) => {
-                    const parsed: unknown = JSON.parse(json);
-                    if (!parsed || typeof parsed !== "object")
-                      throw new Error("请填写 JSON 对象或数组");
-                    return api.importOAuthConnections(
-                      Array.isArray(parsed)
-                        ? { items: parsed }
-                        : (parsed as Record<string, unknown>),
-                      options,
-                    );
-                  },
-                  ["oauth", "accounts", "sites", "models", "routes"],
-                  "OAuth 导入已处理",
-                )
-                .then((result) => {
-                  if (result) setJson("");
-                });
-            }}
-          >
-            导入
-          </Button>
-          <p className="text-sm">
-            当前选中 {selectedIds.length}{" "}
-            条连接用于路由单元，至少需要两条同提供商连接。
-          </p>
-        </>
-      )}
       <Field label="路由单元名称">
-        <Input value={name} onChange={(event) => setName(event.target.value)} />
+        <Input
+          required
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
       </Field>
-      <Choice
-        label="路由单元策略"
-        value={strategy}
-        onChange={(next) => setStrategy(next as OAuthRouteUnitStrategy)}
-        options={[
-          { value: "round_robin", label: "轮询" },
-          { value: "stick_until_unavailable", label: "保持当前成员直到不可用" },
-        ]}
-      />
-      <div className="flex items-center gap-2">
-        <Button
-          disabled={
-            action.busy || !name.trim() || (!unit && selectedIds.length < 2)
-          }
-          onClick={() => {
-            void action.run(
-              (options) =>
-                unit
-                  ? api.updateOAuthRouteUnit(
-                      unit.id,
-                      { name, strategy },
-                      options,
-                    )
-                  : api.createOAuthRouteUnit(
-                      { accountIds: selectedIds, name, strategy },
-                      options,
-                    ),
-              ["oauth", "routes"],
-              "路由单元已保存",
-            );
+      <Field label="使用顺序">
+        <Choice
+          label="使用顺序"
+          value={strategy}
+          onChange={(next) => setStrategy(next as OAuthRouteUnitStrategy)}
+          options={[
+            { value: "round_robin", label: "轮流使用" },
+            {
+              value: "stick_until_unavailable",
+              label: "一直用同一个，不可用时再换",
+            },
+          ]}
+        />
+      </Field>
+      {unit && (
+        <ConfirmButton
+          size="sm"
+          variant="secondary"
+          disabled={action.busy}
+          title="解除这个路由单元？"
+          description="连接会保留，各自作为单独的通道。"
+          confirmLabel="确认解除"
+          onConfirm={() => {
+            void action
+              .run(
+                (options) => api.deleteOAuthRouteUnit(unit.id, options),
+                ["oauth", "routes"],
+                "路由单元已解除",
+              )
+              .then((result) => {
+                if (result) onClose();
+              });
           }}
         >
-          保存路由单元
-        </Button>
-        {unit && (
-          <DeleteAction
-            title={unit.name}
-            description="解除路由单元，保留成员连接。"
-            onConfirm={() => {
-              void action
-                .run(
-                  (options) => api.deleteOAuthRouteUnit(unit.id, options),
-                  ["oauth", "routes"],
-                  "路由单元已解除",
-                )
-                .then((result) => {
-                  if (result) onClose();
-                });
-            }}
-          />
-        )}
-      </div>
+          解除路由单元
+        </ConfirmButton>
+      )}
     </Editor>
   );
 }
