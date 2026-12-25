@@ -67,9 +67,9 @@ export function OAuthCard({
   const details = [
     account.displayName,
     connection?.email !== account.displayName && connection?.email,
-    connection?.projectId && `项目 ${connection.projectId}`,
+    connection?.projectId && t('项目 {0}').replace('{0}', () => connection.projectId!),
     account.note,
-    connection?.useSystemProxy ? '使用系统代理' : account.hasProxy && '使用单独的代理',
+    connection?.useSystemProxy ? t('使用系统代理') : account.hasProxy && t('使用单独的代理'),
   ]
     .filter(Boolean)
     .join('\n');
@@ -89,7 +89,7 @@ export function OAuthCard({
           onClick={onOpen}
           className="min-w-0 flex-1"
         >
-          <span data-dim={dim} translate="no" title={t(details)} className="block truncate text-[0.9375rem] leading-snug font-semibold">
+          <span data-dim={dim} translate="no" title={details} className="block truncate text-[0.9375rem] leading-snug font-semibold">
             {account.displayName}
           </span>
           <span data-dim={dim} className="cb-faint mt-0.5 block truncate text-xs">

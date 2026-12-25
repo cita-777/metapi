@@ -52,10 +52,10 @@ function ConnectionLine({
     account.displayName,
     account.username !== account.displayName && account.username,
     account.note,
-    account.hasProxy && '使用单独的代理',
+    account.hasProxy && t('使用单独的代理'),
     account.balance !== null &&
       account.lastBalanceRefresh &&
-      `余额更新于 ${formatDateTimeMinuteLocal(account.lastBalanceRefresh)}`,
+      t(`余额更新于 ${formatDateTimeMinuteLocal(account.lastBalanceRefresh)}`),
   ]
     .filter(Boolean)
     .join('\n');
@@ -85,7 +85,7 @@ function ConnectionLine({
       >
         <span
           translate={label === account.displayName ? 'no' : undefined}
-          title={t(details)}
+          title={details}
           className="block truncate font-medium"
         >
           {label}
