@@ -192,6 +192,8 @@ describe('Responses WebSocket transport', () => {
     await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 403 \(official_client_required\)$/);
     onUpgrade = rejectUpgrade('502 Bad Gateway', 'echoed secret-test-key');
     await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 502$/);
+    onUpgrade = rejectUpgrade('200 OK', '<html></html>');
+    await expect(translateText(config, '你好')).rejects.toThrow('includes /v1');
     upgrades = [];
     onUpgrade = rejectUpgrade('302 Found', '', 'Location: /elsewhere\r\n');
     await expect(translateText(config, '你好')).rejects.toThrow(/^Translation API returned HTTP 302$/);

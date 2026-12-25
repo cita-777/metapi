@@ -67,7 +67,9 @@ export async function translateText(config: TranslationConfig, source: string, e
       timer = setTimeout(() => fail('Translation API timed out'), timeoutMs);
       socket.on('unexpected-response', (_request, response) => {
         let body = '';
-        const done = () => fail(`Translation API returned HTTP ${response.statusCode}${errorCode(parseJson(body))}`);
+        const done = () => fail(response.statusCode === 200
+          ? 'Translation endpoint did not accept a WebSocket; check that DOCS_TRANSLATION_BASE_URL includes /v1'
+          : `Translation API returned HTTP ${response.statusCode}${errorCode(parseJson(body))}`);
         response.on('data', chunk => { if (body.length < 10_000) body += chunk; });
         response.on('end', done);
         response.on('error', done);
