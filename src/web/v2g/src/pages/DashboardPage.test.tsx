@@ -166,6 +166,13 @@ describe('概况', () => {
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
 
+  it('概况比调用统计先读完时，第一次调用后照常显示图表', async () => {
+    serve({ 'GET /api/stats/dashboard-resources': summary(false) });
+    renderPage(<DashboardPage />);
+    await card('核心指标');
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
+
   it('有调用但没有费用记录时，趋势不会说成没有调用', async () => {
     serve({ 'GET /api/stats/routing-insights': () => insights([sample({ estimatedCost: null })]) });
     renderPage(<DashboardPage />);
@@ -198,12 +205,26 @@ describe('概况', () => {
     fireEvent.click(pi());
     expect(health.getByText('3 条路由可用')).toBeTruthy();
 
-    serve();
+    // 重试还没有结果时，仍然不知道现在是否正常。
+    let finish = () => {};
+    server.on({
+      'GET /api/stats/dashboard-resources': () =>
+        new Promise((resolve) => { finish = () => resolve(summary()); }),
+    });
+    const before = server.requests('GET /api/stats/dashboard-resources').length;
     act(() => invalidateDomains(['usage']));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    // 气泡只停留片刻，恢复后重新点一次。
+    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+    expect(health.queryByText(/畅通/)).toBeNull();
     fireEvent.click(pi());
-    expect(health.getByText('3 条路由畅通！')).toBeTruthy();
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+
+    finish();
+    // 气泡只停留片刻，等新数据时重复点开。
+    await waitFor(() => {
+      fireEvent.click(pi());
+      expect(health.getByText('3 条路由畅通！')).toBeTruthy();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('只读到一部分时段时，趋势不会说成没有调用', async () => {

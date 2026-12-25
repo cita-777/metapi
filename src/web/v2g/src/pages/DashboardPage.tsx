@@ -141,7 +141,9 @@ function DashboardContent({
   channelTabsRef: RefObject<HTMLDivElement | null>;
 }) {
   const { t, language } = useI18n();
-  const { insights, accounts, summary: { hasCalls: called } } = resources.resource.data!;
+  const { insights, accounts, summary } = resources.resource.data!;
+  // 两项数据分开读取，第一次调用可能只赶上其中一项。
+  const called = summary.hasCalls || insights.scopeCounts.all > 0;
   const projection = useMemo(() => projectDashboard(resources.resource.data!), [resources.resource.data]);
   const { corbel, scopedConnections } = projection;
   const { action } = resources;
@@ -231,7 +233,7 @@ function DashboardContent({
             {called && (
               <>
                 <KpiTiles corbel={corbel} scope={scope} />
-                <HealthCard corbel={corbel} scope={scope} busy={action.busy} stale={Boolean(resources.resource.error)} />
+                <HealthCard corbel={corbel} scope={scope} busy={action.busy} stale={resources.stale} />
                 <TrendCard corbel={corbel} scope={scope} />
               </>
             )}
@@ -394,7 +396,7 @@ function HealthCard({ corbel, scope, busy, stale }: {
   corbel: DashboardProjection['corbel'];
   scope: DashboardChannelScope;
   busy: boolean;
-  /** 刷新失败，显示的还是上一次的数据。 */
+  /** 上次刷新失败，还没有读到新数据。 */
   stale: boolean;
 }) {
   const palette = useCorbelPalette();

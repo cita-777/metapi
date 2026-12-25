@@ -20,6 +20,10 @@ export function useDashboardResources(scope: DashboardChannelScope) {
     },
     { resourceKey: scope, pollIntervalMs: 60_000 },
   );
+  // 重新读取时 error 会先清空，所以记住刷新失败时留下的是哪份数据，换成新数据才算恢复。
+  const [failedData, setFailedData] = useState<typeof resource.data>(null);
+  if (resource.error && resource.data !== failedData) setFailedData(resource.data);
+  const stale = resource.data !== null && resource.data === failedData;
   const action = useOperationsAction();
   const [siteSpeeds, setSiteSpeeds] = useState<Record<number, number | null>>({});
   const toggleAccounts = (ids: number[], enabled: boolean) =>
@@ -91,5 +95,5 @@ export function useDashboardResources(scope: DashboardChannelScope) {
       ['sites', 'accounts', 'models', 'routes'],
       '站点探测已完成',
     );
-  return { resource, action, siteSpeeds, toggleAccounts, checkinAccounts, probeSites };
+  return { resource, stale, action, siteSpeeds, toggleAccounts, checkinAccounts, probeSites };
 }
