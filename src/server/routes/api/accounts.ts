@@ -830,7 +830,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...(body.username !== undefined ? { username: body.username } : {}),
         ...(body.accessToken !== undefined ? { accessToken: body.accessToken } : {}),
         ...(body.apiToken !== undefined ? { apiToken: body.apiToken } : {}),
-        ...(body.status !== undefined ? { status: body.status } : {}),
+        ...(body.status?.trim() ? { status: body.status } : {}),
         ...(body.checkinEnabled !== undefined ? { checkinEnabled: body.checkinEnabled } : {}),
         ...(body.unitCost !== undefined ? { unitCost: body.unitCost } : {}),
         ...(body.extraConfig !== undefined ? { extraConfig: body.extraConfig !== null && typeof body.extraConfig !== 'string' ? JSON.stringify(body.extraConfig) : body.extraConfig } : {}),

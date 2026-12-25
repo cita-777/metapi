@@ -563,6 +563,33 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     if (expected === 'disabled') expect(getModelsMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { status: 'active', principal: 7, change: '只改备注', payload: { extraConfig: { credentialMode: 'session', platformUserId: 7, note: '新备注' } } },
+    { status: 'disabled', principal: 7, change: '只改名称', payload: { username: 'alice2' } },
+    { status: 'active', principal: 7, change: '换同一用户的 Token', payload: { accessToken: 'new-session' } },
+    { status: 'disabled', principal: 8, change: '换成另一用户的 Token', payload: { accessToken: 'new-session' } },
+  ])('$status 连接$change并提交空状态时保留原状态', async ({ status, principal, payload }) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Session', url: 'https://session.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'old-session', apiToken: 'sk-old', status,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: 7 }),
+    }).returning().get();
+    verifyTokenMock.mockResolvedValue({
+      tokenType: 'session', platformUserId: principal, userInfo: { username: 'alice' }, apiToken: 'sk-new',
+    });
+    getModelsMock.mockResolvedValue(['gpt-new']);
+
+    const response = await app.inject({
+      method: 'PUT', url: `/api/accounts/${account.id}?view=management`, payload: { ...payload, status: '' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved?.status).toBe(status);
+  });
+
   it('过期 Session 的新 Token 未通过验证时保留原凭据和状态', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Session', url: 'https://session.example.com', platform: 'new-api',

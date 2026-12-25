@@ -78,15 +78,18 @@ describe('resource identity operations', () => {
     expect(models).toMatchObject([{ modelName: 'gpt-old', available: false }]);
   });
 
-  it('提交已验证身份时明确停用优先于过期恢复', async () => {
+  it.each([
+    ['disabled', 'disabled'],
+    ['', 'active'],
+  ])('提交已验证身份时，状态 "%s" 使过期连接变为 %s', async (status, expected) => {
     const { db, schema } = database;
     const { source, targetSite } = await fixture('expired');
     await identity.commitVerifiedAccountIdentity(source, targetSite, {
       expectedRevision: source.identityRevision, operationKey: randomUUID(), credentialMode: 'session',
-      username: 'alice', accessToken: 'new-session', apiToken: 'sk-new', status: 'disabled',
+      username: 'alice', accessToken: 'new-session', apiToken: 'sk-new', status,
     });
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, source.id)).get();
-    expect(saved).toMatchObject({ status: 'disabled', accessToken: 'new-session', apiToken: 'sk-new' });
+    expect(saved).toMatchObject({ status: expected, accessToken: 'new-session', apiToken: 'sk-new' });
   });
 
   it('keeps source untouched when upstream rejects or a revision changes during verification', async () => {
