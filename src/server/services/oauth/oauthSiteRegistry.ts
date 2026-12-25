@@ -41,8 +41,8 @@ export async function ensureOauthProviderSite(definition: OAuthProviderDefinitio
         globalWeight: 1,
         sortOrder: await getNextSiteSortOrder(),
       },
-      insertErrorMessage: `failed to create oauth provider site: ${definition.site.platform}`,
-      loadErrorMessage: `failed to load created oauth provider site: ${definition.site.platform}`,
+      insertErrorMessage: `创建 OAuth 提供方站点失败：${definition.site.platform}`,
+      loadErrorMessage: `读取已创建的 OAuth 提供方站点失败：${definition.site.platform}`,
     });
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error;

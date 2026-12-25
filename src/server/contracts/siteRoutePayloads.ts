@@ -59,25 +59,25 @@ function normalizeSitePayloadInput(input: unknown): unknown {
 function formatSitePayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
   if (firstPath === 'name') {
-    return 'Invalid name. Expected non-empty string.';
+    return '站点名称不能为空';
   }
   if (firstPath === 'url') {
     if (error.issues[0].code === 'too_big') return error.issues[0].message;
-    return 'Invalid url. Expected non-empty string.';
+    return '站点地址不能为空';
   }
   if (firstPath === 'platform') {
-    return 'Invalid platform. Expected string.';
+    return '平台类型无效，应为非空字符串';
   }
   if (firstPath === 'ids') {
-    return 'Invalid ids. Expected number[].';
+    return '站点 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'action') {
-    return 'Invalid action. Expected string.';
+    return '批量操作类型无效，应为字符串';
   }
   if (firstPath === 'models') {
-    return 'Invalid models. Expected string[].';
+    return '模型列表无效，应为字符串数组';
   }
-  return 'Invalid site payload.';
+  return '站点请求参数无效';
 }
 
 const parserOptions = { formatError: formatSitePayloadError, normalizeInput: normalizeSitePayloadInput };

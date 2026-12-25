@@ -47,7 +47,7 @@ export function OAuthAuthorization({
   const [manual, setManual] = useState(false);
   const [done, setDone] = useState(false);
   const [terminal, setTerminal] = useState<OAuthSessionInfo | null>(null);
-  const [pollingError, setPollingError] = useState("");
+  const [pollingError, setPollingError] = useState<string | Error>("");
   const delivered = useRef("");
   const polling = useDomainResource(
     ["oauth"],
@@ -89,7 +89,7 @@ export function OAuthAuthorization({
   }, [polling.data, session, identityChange?.accountId, onAuthorized]);
   useEffect(() => {
     if (!polling.error) return;
-    setPollingError(polling.error.message);
+    setPollingError(polling.error);
     setDone(true);
   }, [polling.error]);
   // 只有从其他设备访问时服务器才给出隧道命令，这时浏览器收不到回调，要手动粘贴地址。

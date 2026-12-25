@@ -308,7 +308,7 @@ describe('site check-in preset routes', () => {
   ])('rejects invalid or incompatible create values: %j', async (fields) => {
     const response = await createSite('invalid-preset', fields);
     expect(response.statusCode).toBe(400);
-    expect(response.json().error).toContain('checkinPreset');
+    expect(response.json().error).toContain('签到方式');
   });
 
   it('selects an explicit preset against the resulting platform, and preserves it on ordinary edits', async () => {
@@ -340,7 +340,7 @@ describe('site check-in preset routes', () => {
     ]) {
       const updated = await app.inject({ method: 'PUT', url, payload });
       expect(updated.statusCode).toBe(400);
-      expect(updated.json().error).toContain('checkinPreset');
+      expect(updated.json().error).toContain('签到方式');
     }
 
     const detail = await app.inject(url);
@@ -379,7 +379,7 @@ describe('site check-in preset routes', () => {
   it('returns 404 for a missing site detail', async () => {
     const detail = await app.inject('/api/sites/1000000');
     expect(detail.statusCode).toBe(404);
-    expect(detail.json()).toEqual({ error: 'Site not found' });
+    expect(detail.json()).toEqual({ error: '没有找到这个站点，请刷新页面' });
   });
   it.each([
     ['GET', '/api/sites/1e2'], ['PUT', '/api/sites/1e2'], ['DELETE', '/api/sites/1e2'],

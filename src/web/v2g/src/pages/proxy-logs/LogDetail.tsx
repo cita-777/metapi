@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { Editor, FormSection } from '@/components/shared/ManagementUi';
 import { FactList, RawRecord, SpecTiles } from '@/components/shared/Specs';
@@ -94,7 +95,9 @@ export function LogDetail({
               </p>
               {failure.hint && <p>{failure.hint}</p>}
               {meta.messageText && (
-                <p translate="no" className="cb-muted text-xs leading-relaxed break-words">{meta.messageText}</p>
+                <p className="cb-muted text-xs leading-relaxed break-words">
+                  <ErrorText error={meta.messageText} status={detail.httpStatus} expandable />
+                </p>
               )}
             </div>
           )}

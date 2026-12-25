@@ -1,4 +1,4 @@
-import { escapeHtml } from '../../shared/html.js';
+import { renderOauthCallbackPage } from '../../services/oauth/callbackPage.js';
 import { parseIntegerIdOrNull } from '../../shared/numbers.js';
 import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
 import { ResourceIdentityError } from '../../services/accountIdentityService.js';
@@ -97,6 +97,51 @@ let oauthRouteUnitUpdateLimiter = createOauthSensitiveRouteLimiter('oauth-connec
 let oauthRouteUnitDeleteLimiter = createOauthSensitiveRouteLimiter('oauth-connection-sensitive-route-unit-delete');
 const MAX_OAUTH_QUOTA_BATCH_SIZE = 100;
 
+const OAUTH_CALLBACK_BAD_REQUEST_MESSAGES = new Set([
+  'OAuth 回调地址无效',
+  'OAuth 回调 state 不匹配',
+  'invalid oauth callback url',
+  'oauth callback state mismatch',
+]);
+const OAUTH_SESSION_NOT_FOUND_MESSAGES = new Set([
+  'OAuth 会话不存在或已过期',
+  'oauth session not found',
+]);
+const OAUTH_ACCOUNT_NOT_FOUND_MESSAGES = new Set([
+  '没有找到这个 OAuth 连接，请刷新页面',
+  '该连接不是 OAuth 管理账号',
+  'oauth account not found',
+  'account is not managed by oauth',
+]);
+const OAUTH_ROUTE_UNIT_NOT_FOUND_MESSAGES = new Set([
+  '路由单元包含不存在的连接',
+  '没有找到这个 OAuth 路由单元，请刷新页面',
+  'oauth route unit accounts not found',
+  'oauth route unit not found',
+]);
+const OAUTH_ROUTE_UNIT_CREATE_BAD_REQUEST_MESSAGES = new Set([
+  '路由单元至少需要选择 2 个连接',
+  '请填写路由单元名称',
+  '路由单元调度策略无效',
+  '所选连接已属于其他路由单元',
+  '路由单元仅支持 OAuth 连接',
+  '路由单元中的连接必须属于同一站点',
+  '路由单元中的连接必须属于同一 OAuth 提供方',
+  'oauth route unit requires at least 2 accounts',
+  'oauth route unit name is required',
+  'invalid oauth route unit strategy',
+  'oauth route unit accounts already grouped',
+  'oauth route unit only supports oauth accounts',
+  'oauth route unit accounts must belong to the same site',
+  'oauth route unit accounts must share the same provider',
+]);
+const OAUTH_ROUTE_UNIT_UPDATE_BAD_REQUEST_MESSAGES = new Set([
+  '请填写路由单元名称',
+  '路由单元调度策略无效',
+  'oauth route unit name is required',
+  'invalid oauth route unit strategy',
+]);
+
 export function resetOauthSensitiveRouteLimiterForTests(options: {
   points?: number;
   readPoints?: number;
@@ -135,20 +180,6 @@ const limitOauthCallback = createRateLimitGuard({
   max: 30,
   windowMs: 60_000,
 });
-
-function renderCallbackPage(message: string): string {
-  return `<!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <title>OAuth Callback</title>
-  </head>
-  <body>
-    <script>window.close();</script>
-    ${escapeHtml(message)}
-  </body>
-</html>`;
-}
 
 function parseOptionalProjectId(value: unknown): string | undefined | null {
   if (value === undefined || value === null) return undefined;
@@ -199,15 +230,15 @@ export async function oauthRoutes(app: FastifyInstance) {
         ? undefined
         : parseIntegerIdOrNull(body.accountId);
       if (body.accountId !== undefined && rebindAccountId === null) {
-        return reply.code(400).send({ message: 'invalid account id' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       const projectId = parseOptionalProjectId(body.projectId);
       if (body.projectId !== undefined && projectId === null) {
-        return reply.code(400).send({ message: 'invalid project id' });
+        return reply.code(400).send({ message: '项目 ID 无效' });
       }
       const normalizedProxyUrl = parseSiteProxyUrlInput(body.proxyUrl);
       if (normalizedProxyUrl.present && !normalizedProxyUrl.valid) {
-        return reply.code(400).send({ message: 'invalid proxy url' });
+        return reply.code(400).send({ message: '代理地址无效' });
       }
 
       try {
@@ -223,7 +254,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         });
       } catch (error) {
         if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
-        return reply.code(404).send({ message: error instanceof Error ? error.message : 'oauth provider not found' });
+        return reply.code(404).send({ message: error instanceof Error ? error.message : '没有找到这个 OAuth 提供方' });
       }
     },
   );
@@ -234,7 +265,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const session = getOauthSessionStatus(request.params.state);
       if (!session) {
-        return reply.code(404).send({ message: 'oauth session not found' });
+        return reply.code(404).send({ message: 'OAuth 会话不存在或已过期' });
       }
       return session;
     },
@@ -253,7 +284,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         ? parsedBody.data.callbackUrl.trim()
         : '';
       if (!callbackUrl) {
-        return reply.code(400).send({ message: 'invalid oauth callback url' });
+        return reply.code(400).send({ message: 'OAuth 回调地址无效' });
       }
       try {
         return await submitOauthManualCallback({
@@ -262,11 +293,11 @@ export async function oauthRoutes(app: FastifyInstance) {
         });
       } catch (error) {
         if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
-        const message = error instanceof Error ? error.message : 'oauth callback submission failed';
-        if (message === 'invalid oauth callback url' || message === 'oauth callback state mismatch') {
+        const message = error instanceof Error ? error.message : '提交 OAuth 回调失败';
+        if (OAUTH_CALLBACK_BAD_REQUEST_MESSAGES.has(message)) {
           return reply.code(400).send({ message });
         }
-        if (message === 'oauth session not found') {
+        if (OAUTH_SESSION_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
         }
         return reply.code(500).send({ message });
@@ -295,16 +326,16 @@ export async function oauthRoutes(app: FastifyInstance) {
           return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
         })();
       if (request.query.limit !== undefined && limit === null) {
-        return reply.code(400).send({ message: 'invalid limit' });
+        return reply.code(400).send({ message: '分页条数 limit 无效' });
       }
       if (request.query.beforeId !== undefined && beforeId === null) {
-        return reply.code(400).send({ message: 'invalid beforeId' });
+        return reply.code(400).send({ message: '游标参数 beforeId 无效' });
       }
       if (request.query.accountId !== undefined && accountId === null) {
-        return reply.code(400).send({ message: 'invalid accountId' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       if (request.query.offset !== undefined && offset === null) {
-        return reply.code(400).send({ message: 'invalid offset' });
+        return reply.code(400).send({ message: '分页偏移 offset 无效' });
       }
       const result = await listOauthConnections({
         limit: limit ?? undefined,
@@ -329,11 +360,11 @@ export async function oauthRoutes(app: FastifyInstance) {
 
       const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
-        return reply.code(400).send({ message: 'invalid account id' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       const normalizedProxyUrl = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
       if (normalizedProxyUrl.present && !normalizedProxyUrl.valid) {
-        return reply.code(400).send({ message: 'invalid proxy url' });
+        return reply.code(400).send({ message: '代理地址无效' });
       }
       try {
         return await startOauthRebindFlow(
@@ -345,7 +376,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           },
         );
       } catch (error: any) {
-        return reply.code(404).send({ message: error?.message || 'oauth account not found' });
+        return reply.code(404).send({ message: error?.message || '没有找到这个 OAuth 连接，请刷新页面' });
       }
     },
   );
@@ -367,11 +398,11 @@ export async function oauthRoutes(app: FastifyInstance) {
 
       const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
-        return reply.code(400).send({ message: 'invalid account id' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       const normalizedProxyUrl = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
       if (normalizedProxyUrl.present && !normalizedProxyUrl.valid) {
-        return reply.code(400).send({ message: 'invalid proxy url' });
+        return reply.code(400).send({ message: '代理地址无效' });
       }
       try {
         return await updateOauthConnectionProxySettings({
@@ -381,8 +412,8 @@ export async function oauthRoutes(app: FastifyInstance) {
         });
       } catch (error: any) {
         if (error instanceof AccountUpdateConflictError) return reply.code(error.statusCode).send({ message: error.message });
-        const message = error?.message || 'oauth account not found';
-        if (message === 'oauth account not found' || message === 'account is not managed by oauth') {
+        const message = error?.message || '没有找到这个 OAuth 连接，请刷新页面';
+        if (OAUTH_ACCOUNT_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
         }
         request.log.error({ err: error }, 'oauth proxy update failed');
@@ -397,12 +428,12 @@ export async function oauthRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
-        return reply.code(400).send({ message: 'invalid account id' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       try {
         return await deleteOauthConnection(accountId);
       } catch (error: any) {
-        return reply.code(404).send({ message: error?.message || 'oauth account not found' });
+        return reply.code(404).send({ message: error?.message || '没有找到这个 OAuth 连接，请刷新页面' });
       }
     },
   );
@@ -413,12 +444,12 @@ export async function oauthRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const accountId = parseIntegerIdOrNull(request.params.accountId);
       if (accountId === null) {
-        return reply.code(400).send({ message: 'invalid account id' });
+        return reply.code(400).send({ message: '连接 ID 无效' });
       }
       try {
         return await refreshOauthConnectionQuota(accountId);
       } catch (error: any) {
-        return reply.code(404).send({ message: error?.message || 'oauth account not found' });
+        return reply.code(404).send({ message: error?.message || '没有找到这个 OAuth 连接，请刷新页面' });
       }
     },
   );
@@ -433,11 +464,11 @@ export async function oauthRoutes(app: FastifyInstance) {
       }
       const accountIds = Array.isArray(parsedBody.data.accountIds) ? parsedBody.data.accountIds : [];
       if (accountIds.length === 0) {
-        return reply.code(400).send({ message: 'accountIds is required' });
+        return reply.code(400).send({ message: '请先选择要刷新额度的连接' });
       }
       if (accountIds.length > MAX_OAUTH_QUOTA_BATCH_SIZE) {
         return reply.code(400).send({
-          message: `accountIds must contain at most ${MAX_OAUTH_QUOTA_BATCH_SIZE} items`,
+          message: `单次最多选择 ${MAX_OAUTH_QUOTA_BATCH_SIZE} 个连接`,
         });
       }
       return refreshOauthConnectionQuotaBatch(accountIds);
@@ -461,11 +492,11 @@ export async function oauthRoutes(app: FastifyInstance) {
       const hasBatchItems = Array.isArray(parsedBody.data.items) && parsedBody.data.items.length > 0;
       const data = parsedBody.data.data;
       if (!hasBatchItems && (!data || typeof data !== 'object' || Array.isArray(data))) {
-        return reply.code(400).send({ message: 'data must be a native oauth json object' });
+        return reply.code(400).send({ message: '导入内容必须是原生 OAuth JSON 对象' });
       }
       const normalizedProxyUrl = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
       if (normalizedProxyUrl.present && !normalizedProxyUrl.valid) {
-        return reply.code(400).send({ message: 'invalid proxy url' });
+        return reply.code(400).send({ message: '代理地址无效' });
       }
       try {
         return await importOauthConnectionsFromNativeJson({
@@ -475,7 +506,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           useSystemProxy: parsedBody.data.useSystemProxy,
         });
       } catch (error: any) {
-        const message = error?.message || 'oauth import failed';
+        const message = error?.message || 'OAuth 导入失败';
         if (error instanceof OauthImportValidationError) {
           return reply.code(400).send({ message });
         }
@@ -506,19 +537,11 @@ export async function oauthRoutes(app: FastifyInstance) {
           strategy: parsedBody.data.strategy || 'round_robin',
         });
       } catch (error: any) {
-        const message = error?.message || 'oauth route unit creation failed';
-        if (message === 'oauth route unit accounts not found' || message === 'oauth route unit not found') {
+        const message = error?.message || '创建 OAuth 路由单元失败';
+        if (OAUTH_ROUTE_UNIT_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
         }
-        if (
-          message === 'oauth route unit requires at least 2 accounts'
-          || message === 'oauth route unit name is required'
-          || message === 'invalid oauth route unit strategy'
-          || message === 'oauth route unit accounts already grouped'
-          || message === 'oauth route unit only supports oauth accounts'
-          || message === 'oauth route unit accounts must belong to the same site'
-          || message === 'oauth route unit accounts must share the same provider'
-        ) {
+        if (OAUTH_ROUTE_UNIT_CREATE_BAD_REQUEST_MESSAGES.has(message)) {
           return reply.code(400).send({ message });
         }
         request.log.error({ err: error }, 'oauth route unit creation failed');
@@ -543,7 +566,7 @@ export async function oauthRoutes(app: FastifyInstance) {
       }
       const routeUnitId = parseIntegerIdOrNull(request.params.routeUnitId);
       if (routeUnitId === null) {
-        return reply.code(400).send({ message: 'invalid route unit id' });
+        return reply.code(400).send({ message: '路由单元 ID 无效' });
       }
       try {
         return await updateOauthRouteUnit({
@@ -552,11 +575,11 @@ export async function oauthRoutes(app: FastifyInstance) {
           strategy: parsedBody.data.strategy,
         });
       } catch (error: any) {
-        const message = error?.message || 'oauth route unit update failed';
-        if (message === 'oauth route unit not found') {
+        const message = error?.message || '更新 OAuth 路由单元失败';
+        if (OAUTH_ROUTE_UNIT_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
         }
-        if (message === 'oauth route unit name is required' || message === 'invalid oauth route unit strategy') {
+        if (OAUTH_ROUTE_UNIT_UPDATE_BAD_REQUEST_MESSAGES.has(message)) {
           return reply.code(400).send({ message });
         }
         request.log.error({ err: error }, 'oauth route unit update failed');
@@ -577,13 +600,13 @@ export async function oauthRoutes(app: FastifyInstance) {
       }
       const routeUnitId = parseIntegerIdOrNull(request.params.routeUnitId);
       if (routeUnitId === null) {
-        return reply.code(400).send({ message: 'invalid route unit id' });
+        return reply.code(400).send({ message: '路由单元 ID 无效' });
       }
       try {
         return await deleteOauthRouteUnit(routeUnitId);
       } catch (error: any) {
-        const message = error?.message || 'oauth route unit not found';
-        if (message === 'oauth route unit not found') {
+        const message = error?.message || '没有找到这个 OAuth 路由单元，请刷新页面';
+        if (OAUTH_ROUTE_UNIT_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
         }
         request.log.error({ err: error }, 'oauth route unit deletion failed');
@@ -596,7 +619,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     '/api/oauth/callback/:provider',
     { preHandler: [limitOauthCallback] },
     async (request, reply) => {
-      let message = 'OAuth callback received.';
+      let succeeded = true;
       try {
         await handleOauthCallback({
           provider: request.params.provider,
@@ -604,13 +627,12 @@ export async function oauthRoutes(app: FastifyInstance) {
           code: request.query.code,
           error: request.query.error,
         });
-        message = 'OAuth authorization succeeded. You can close this window.';
       } catch {
-        message = 'OAuth authorization failed. Return to metapi and review the server logs.';
+        succeeded = false;
       }
 
       reply.type('text/html; charset=utf-8');
-      return renderCallbackPage(message);
+      return renderOauthCallbackPage(succeeded, request.headers['accept-language']);
     },
   );
 }

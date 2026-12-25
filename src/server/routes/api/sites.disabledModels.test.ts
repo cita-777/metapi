@@ -176,7 +176,7 @@ describe('sites disabled models API', () => {
             payload: { models: ['gpt-4o', 123] },
         });
         expect(resp.statusCode).toBe(400);
-        expect(resp.json()).toMatchObject({ error: 'Invalid models. Expected string[].' });
+        expect(resp.json()).toMatchObject({ error: '模型列表无效，应为字符串数组' });
     });
 
     it('deduplicates model names', async () => {

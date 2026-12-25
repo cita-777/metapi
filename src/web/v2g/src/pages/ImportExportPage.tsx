@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Download } from 'lucide-react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Choice, PageHeading } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { importResultSchema, type ImportResult } from '../../../domain/operationsContracts';
@@ -68,7 +69,7 @@ function ExportPanel() {
         <p className="cb-faint max-w-56 text-xs leading-relaxed">
           {action.error ? (
             <span role="alert" className="text-[var(--cb-down)]">
-              {action.error}
+              <ErrorText error={action.error} expandable />
             </span>
           ) : scope === 'preferences' ? (
             '不含使用日志'

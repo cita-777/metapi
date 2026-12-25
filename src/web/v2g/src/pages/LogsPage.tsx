@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
 import { api, type InsightLog, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
+import { isAbortError } from '../../../components/useAsyncResource';
 import { useDomainResource } from '@/app/domainResources';
 import { Button } from '@/components/ui/button';
 import { useSidebar } from '@/components/ui/sidebar';
@@ -203,8 +204,8 @@ export default function LogsPage() {
       URL.revokeObjectURL(url);
       toast.success(`已导出 ${result.count} 条日志`);
     } catch (error) {
-      if (!controller.signal.aborted)
-        toast.error(error instanceof Error ? error.message : '导出失败');
+      if (!controller.signal.aborted && !isAbortError(error))
+        toast.error(error instanceof Error ? error : '导出失败');
     } finally {
       exportController.current = null;
       if (!controller.signal.aborted) setExporting(false);

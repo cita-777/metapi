@@ -12,7 +12,7 @@ export async function taskRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async (request, reply) => {
     const task = getBackgroundTask(request.params.id);
     if (!task) {
-      return reply.code(404).send({ success: false, message: 'task not found' });
+      return reply.code(404).send({ success: false, message: '没有找到这个后台任务，可能已过期' });
     }
     return {
       success: true,

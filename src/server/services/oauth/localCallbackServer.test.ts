@@ -43,7 +43,7 @@ describe('oauth loopback callback server', () => {
     const body = await response.text();
 
     expect(response.status).toBe(500);
-    expect(body).toContain('OAuth authorization failed');
+    expect(body).toContain('OAuth 授权失败');
     expect(body).not.toContain('oauth failed');
   });
 });

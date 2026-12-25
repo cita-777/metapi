@@ -1,5 +1,6 @@
 import { parseSseBlock } from './domain/sse.js';
-import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, type RecordQuery } from './domain/operationsContracts';
+import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import type { RouteDecision } from '../shared/tokenRouteContract';
@@ -78,7 +79,7 @@ async function readSse(
   let buffer = "";
   const dispatch = (frame: string) => {
     if (!isCurrentAuthSession(session) || signal?.aborted) {
-      throw new DOMException('Request cancelled', 'AbortError');
+      throw new DOMException('请求已取消', 'AbortError');
     }
     const { event, data } = parseSseBlock(frame);
     if (data !== null) onEvent(event, data);
@@ -1559,15 +1560,15 @@ export const api = {
       method: "DELETE",
     }) as Promise<{ success: true }>,
 
-  getCheckinQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => checkinQuerySchema.parse(await request<unknown>(`/api/checkin/logs${buildQueryString({ ...query, view: 'query' })}`, options)),
+  getCheckinQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(checkinQuerySchema, await request<unknown>(`/api/checkin/logs${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
   triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
-  getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => eventsQuerySchema.parse(await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options)),
-  getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => announcementItemSchema.parse(await request<unknown>(`/api/site-announcements/${id}`, options)),
-  getAnnouncementsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => announcementsQuerySchema.parse(await request<unknown>(`/api/site-announcements${buildQueryString({ ...query, view: 'query' })}`, options)),
+  getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(eventsQuerySchema, await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
+  getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => parseContract(announcementItemSchema, await request<unknown>(`/api/site-announcements/${id}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
+  getAnnouncementsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(announcementsQuerySchema, await request<unknown>(`/api/site-announcements${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
   markEventsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/events/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
   markAnnouncementsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/site-announcements/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
   getWorkspaceInfo: (options: ApiRequestOptions = {}) => request<{ workspaceName: string }>('/api/settings/workspace', options),
-  getOperationsSettings: async (options: ApiRequestOptions = {}) => runtimeSettingsSchema.parse(await request<unknown>('/api/settings/runtime', options)),
+  getOperationsSettings: async (options: ApiRequestOptions = {}) => parseContract(runtimeSettingsSchema, await request<unknown>('/api/settings/runtime', options), ZOD_RESPONSE_ERROR_MESSAGE),
   updateOperationsSettings: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
     request('/api/settings/runtime?view=management', {
       ...options,
@@ -1576,7 +1577,7 @@ export const api = {
       body: JSON.stringify(data),
     }),
   applyRuntimeSettings: (options: ApiRequestOptions = {}) => request<unknown>('/api/settings/runtime/apply', { ...options, method: 'POST' }),
-  getOperationsWebdav: async (options: ApiRequestOptions = {}) => webdavSchema.parse(await request<unknown>('/api/settings/backup/webdav', options)),
+  getOperationsWebdav: async (options: ApiRequestOptions = {}) => parseContract(webdavSchema, await request<unknown>('/api/settings/backup/webdav', options), ZOD_RESPONSE_ERROR_MESSAGE),
 
   // Events
   getEvents: (params?: string, requestOptions: ApiRequestOptions = {}) =>

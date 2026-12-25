@@ -8,6 +8,7 @@ import type { ChartConfig } from '@/components/liquid-charts/liquid/core';
 import { usePageTheme } from '@/components/liquid-charts/liquid/core/page-theme';
 import { CreditHost, LiquidCredit } from '@/components/liquid-charts/liquid/credit';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { PiButton, PiMascot, type PiState } from '@/components/shared/PiMascot';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
@@ -110,7 +111,11 @@ export function DashboardPage() {
       <CorbelSurface>
         <CorbelRiseTitle text="仪表盘" />
         <p role={resources.resource.error ? 'alert' : 'status'} className="cb-muted mt-4">
-          {resources.resource.error?.message ?? '正在读取…'}
+          {resources.resource.error ? (
+            <ErrorText error={resources.resource.error} expandable />
+          ) : (
+            '正在读取…'
+          )}
         </p>
         {resources.resource.error && (
           <Button variant="secondary" className="mt-3" onClick={() => void resources.resource.reload()}>

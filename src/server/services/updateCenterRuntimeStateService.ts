@@ -365,14 +365,14 @@ export async function ensureUpdateCenterRuntimeDirectories(runtimeDir?: string):
   await mkdir(root, { recursive: true });
   const rootDetails = await lstat(root);
   if (!rootDetails.isDirectory() || rootDetails.isSymbolicLink()) {
-    throw new Error('update center runtime root must be a real directory');
+    throw new Error('更新中心 runtime 根目录必须是真实目录');
   }
   for (const name of ['releases', 'staging'] as const) {
     const child = join(root, name);
     try {
       const details = await lstat(child);
       if (!details.isDirectory() || details.isSymbolicLink()) {
-        throw new Error(`update center runtime ${name} directory must not be a symbolic link`);
+        throw new Error(`更新中心 runtime/${name} 目录不能是符号链接`);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;

@@ -99,7 +99,7 @@ describe('Sub2ApiAdapter', () => {
   it('returns unsupported for checkin', async () => {
     const result = await adapter.checkin('http://localhost', 'token');
     expect(result.success).toBe(false);
-    expect(result.message).toContain('not supported');
+    expect(result.message).toContain('不支持签到');
   });
 
   it('fetches balance from /api/v1/auth/me', async () => {

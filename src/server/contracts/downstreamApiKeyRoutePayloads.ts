@@ -53,58 +53,58 @@ function formatDownstreamApiKeyPayloadError(error: z.ZodError): string {
     return '参数无效：请求体必须是对象';
   }
   if (firstPath === 'name') {
-    return 'Invalid name. Expected string.';
+    return '密钥名称无效，应为字符串';
   }
   if (firstPath === 'key') {
-    return 'Invalid key. Expected string.';
+    return '密钥值无效，应为字符串';
   }
   if (firstPath === 'description') {
-    return 'Invalid description. Expected string or null.';
+    return '备注说明无效，应为字符串或空值';
   }
   if (firstPath === 'groupName') {
-    return 'Invalid groupName. Expected string or null.';
+    return '分组名称无效，应为字符串或空值';
   }
   if (firstPath === 'tags') {
-    return 'Invalid tags. Expected string or string[].';
+    return '标签格式无效，应为字符串或字符串数组';
   }
   if (firstPath === 'enabled') {
-    return 'Invalid enabled. Expected boolean.';
+    return '启用状态无效，应为布尔值';
   }
   if (firstPath === 'expiresAt') {
-    return 'Invalid expiresAt. Expected string or null.';
+    return '过期时间无效，应为字符串或空值';
   }
   if (firstPath === 'maxCost') {
-    return 'Invalid maxCost. Expected number, string, or null.';
+    return '额度上限无效，应为数字、字符串或空值';
   }
   if (firstPath === 'maxRequests') {
-    return 'Invalid maxRequests. Expected number, string, or null.';
+    return '请求次数上限无效，应为数字、字符串或空值';
   }
   if (firstPath === 'supportedModels') {
-    return 'Invalid supportedModels. Expected string or string[].';
+    return '可用模型列表无效，应为字符串或字符串数组';
   }
   if (firstPath === 'allowedRouteIds') {
-    return 'Invalid allowedRouteIds. Expected string or array.';
+    return '允许的路由范围无效，应为字符串或数组';
   }
   if (firstPath === 'siteWeightMultipliers') {
-    return 'Invalid siteWeightMultipliers. Expected JSON object or string.';
+    return '站点权重倍率无效，应为 JSON 对象或字符串';
   }
   if (firstPath === 'excludedSiteIds') {
-    return 'Invalid excludedSiteIds. Expected string or array.';
+    return '排除站点列表无效，应为字符串或数组';
   }
   if (firstPath === 'excludedCredentialRefs') {
-    return 'Invalid excludedCredentialRefs. Expected JSON string or array.';
+    return '排除凭据列表无效，应为 JSON 字符串或数组';
   }
   if (firstPath === 'ids') {
-    return 'Invalid ids. Expected number[].';
+    return '密钥 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'action') {
-    return 'Invalid action. Expected string.';
+    return '批量操作类型无效，应为字符串';
   }
   if (firstPath === 'groupOperation') {
-    return 'Invalid groupOperation. Expected string.';
+    return '分组操作类型无效，应为字符串';
   }
   if (firstPath === 'tagOperation') {
-    return 'Invalid tagOperation. Expected string.';
+    return '标签操作类型无效，应为字符串';
   }
   return '参数无效';
 }

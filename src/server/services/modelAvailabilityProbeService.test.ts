@@ -485,7 +485,7 @@ describe('modelAvailabilityProbeService', () => {
       accountId: account.id,
       siteId: site.id,
       status: 'skipped',
-      message: 'model availability probe already running for account',
+      message: '该连接的模型可用性探测正在进行中',
     });
   });
 });

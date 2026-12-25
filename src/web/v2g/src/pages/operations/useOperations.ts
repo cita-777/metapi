@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import { toast } from '@/components/ui/toast';
 import { useDomainResource, invalidateDomains, type DomainId } from '@/app/domainResources';
 import type { RecordQuery } from '../../../../domain/operationsContracts';
@@ -85,7 +86,7 @@ export function useOperationsAction() {
       else succeed(result.message);
       return response;
     } catch (failure) {
-      if (!current()) return undefined;
+      if (!current() || isAbortError(failure)) return undefined;
       invalidateDomains(domains, session);
       setError(failure instanceof Error ? failure.message : '操作失败');
       if (failure instanceof ApiError && failure.payload) return failure.payload;

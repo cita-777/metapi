@@ -18,8 +18,8 @@ import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
 
-const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
-const incompatibleCheckinPreset = 'checkinPreset does not match the selected platform.';
+const invalidCheckinPreset = '签到方式无效，仅支持 auto、none 或已知预设';
+const incompatibleCheckinPreset = '所选签到方式与平台类型不匹配';
 
 type SiteRow = typeof schema.sites.$inferSelect;
 type SiteInsert = typeof schema.sites.$inferInsert;
@@ -57,18 +57,18 @@ function normalizeSortOrder(input: unknown): number | null {
 function normalizeApiEndpoints(input: unknown): SiteResult<ApiEndpointInput[] | undefined> {
   if (input === undefined) return { success: true, data: undefined };
   if (input === null) return { success: true, data: [] };
-  if (!Array.isArray(input)) return siteError('invalid', 'Invalid apiEndpoints. Expected an array.');
+  if (!Array.isArray(input)) return siteError('invalid', '备用地址格式无效，应为数组');
 
   const seenUrls = new Set<string>();
   const data: ApiEndpointInput[] = [];
   for (const row of input) {
     if (!row || typeof row !== 'object') {
-      return siteError('invalid', 'Invalid apiEndpoints item. Expected an object.');
+      return siteError('invalid', '备用地址条目格式无效，应为对象');
     }
     const rawUrl = typeof row.url === 'string' ? row.url : '';
     const parsedUrl = configUrlText.safeParse(rawUrl);
     if (!parsedUrl.success) {
-      return siteError('invalid', 'Invalid apiEndpoints url. Expected a valid http(s) URL within length limits.');
+      return siteError('invalid', '备用地址无效，请填写长度合规的 http(s) 地址');
     }
     const url = normalizeSiteApiEndpointBaseUrl(parsedUrl.data);
     let valid = false;
@@ -76,17 +76,17 @@ function normalizeApiEndpoints(input: unknown): SiteResult<ApiEndpointInput[] | 
       const { protocol } = new URL(url);
       valid = protocol === 'http:' || protocol === 'https:';
     } catch { /* invalid URL */ }
-    if (!valid) return siteError('invalid', 'Invalid apiEndpoints url. Expected a valid http(s) URL.');
-    if (seenUrls.has(url)) return siteError('invalid', `Duplicate apiEndpoints url: ${url}`);
+    if (!valid) return siteError('invalid', '备用地址无效，请填写合法的 http(s) 地址');
+    if (seenUrls.has(url)) return siteError('invalid', `备用地址重复：${url}`);
     seenUrls.add(url);
 
     const enabled = normalizeBoolean(row.enabled);
     if (row.enabled !== undefined && enabled === null) {
-      return siteError('invalid', 'Invalid apiEndpoints enabled value. Expected boolean.');
+      return siteError('invalid', '备用地址启用状态无效，应为布尔值');
     }
     const sortOrder = normalizeSortOrder(row.sortOrder);
     if (row.sortOrder !== undefined && sortOrder === null) {
-      return siteError('invalid', 'Invalid apiEndpoints sortOrder value. Expected non-negative integer.');
+      return siteError('invalid', '备用地址显示顺序无效，应为非负整数');
     }
     data.push({ url, enabled: enabled ?? true, sortOrder: sortOrder ?? data.length });
   }
@@ -103,21 +103,21 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
   if (status === 'active' || status === 'disabled') {
     fields.status = status;
   } else if (body.status !== undefined) {
-    return siteError('invalid', 'Invalid site status. Expected active or disabled.');
+    return siteError('invalid', '站点状态无效，仅支持 active 或 disabled');
   }
 
   const useSystemProxy = normalizeBoolean(body.useSystemProxy);
   if (useSystemProxy !== null) {
     fields.useSystemProxy = useSystemProxy;
   } else if (body.useSystemProxy !== undefined) {
-    return siteError('invalid', 'Invalid useSystemProxy value. Expected boolean.');
+    return siteError('invalid', '使用系统代理开关无效，应为布尔值');
   }
   const proxy = parseSiteProxyUrlInput(body.proxyUrl);
-  if (!proxy.valid) return siteError('invalid', 'Invalid proxyUrl. Expected a valid http(s)/socks proxy URL.');
+  if (!proxy.valid) return siteError('invalid', '代理地址无效，请填写合法的 http(s) 或 socks 代理地址');
   if (proxy.present) fields.proxyUrl = proxy.proxyUrl;
 
   if (body.externalCheckinUrl !== undefined) {
-    const error = 'Invalid externalCheckinUrl. Expected a valid http(s) URL.';
+    const error = '手动签到地址无效，请填写合法的 http(s) 地址';
     if (body.externalCheckinUrl !== null && typeof body.externalCheckinUrl !== 'string') {
       return siteError('invalid', error);
     }
@@ -134,18 +134,18 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
   if (isPinned !== null) {
     fields.isPinned = isPinned;
   } else if (body.isPinned !== undefined) {
-    return siteError('invalid', 'Invalid isPinned value. Expected boolean.');
+    return siteError('invalid', '置顶设置无效，应为布尔值');
   }
   const sortOrder = normalizeSortOrder(body.sortOrder);
   if (sortOrder !== null) {
     fields.sortOrder = sortOrder;
   } else if (body.sortOrder !== undefined) {
-    return siteError('invalid', 'Invalid sortOrder value. Expected non-negative integer.');
+    return siteError('invalid', '显示顺序无效，应为非负整数');
   }
   if (body.globalWeight !== undefined) {
     const globalWeight = Number(body.globalWeight);
     if (!Number.isFinite(globalWeight) || globalWeight <= 0) {
-      return siteError('invalid', 'Invalid globalWeight value. Expected a positive number.');
+      return siteError('invalid', '站点权重无效，应为正数');
     }
     fields.globalWeight = Math.max(0.01, Math.min(100, Number(globalWeight.toFixed(3))));
   }
@@ -153,18 +153,18 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     const input = body.maxConcurrency;
     const maxConcurrency = Number(input);
     if (input === null || input === '' || !Number.isSafeInteger(maxConcurrency) || maxConcurrency < 0 || maxConcurrency > 100_000) {
-      return siteError('invalid', 'Invalid maxConcurrency value. Expected an integer from 0 to 100000.');
+      return siteError('invalid', '最大并发无效，应为 0 到 100000 之间的整数');
     }
     fields.maxConcurrency = maxConcurrency;
   }
   const headers = parseSiteCustomHeadersInput(body.customHeaders);
-  if (!headers.valid) return siteError('invalid', headers.error || 'Invalid customHeaders.');
+  if (!headers.valid) return siteError('invalid', headers.error || '自定义请求头格式无效');
   if (headers.present) fields.customHeaders = headers.customHeaders;
   const override = normalizeBoolean(body.customHeadersOverrideRequestHeaders);
   if (override !== null) {
     fields.customHeadersOverrideRequestHeaders = override;
   } else if (body.customHeadersOverrideRequestHeaders !== undefined) {
-    return siteError('invalid', 'Invalid customHeadersOverrideRequestHeaders value. Expected boolean.');
+    return siteError('invalid', '覆盖同名请求头开关无效，应为布尔值');
   }
 
   if (body.postRefreshProbeEnabled !== undefined) fields.postRefreshProbeEnabled = body.postRefreshProbeEnabled === true || body.postRefreshProbeEnabled === 1;
@@ -184,7 +184,7 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
 }
 
 function siteBindingConflict(platform: string, url: string, existingSiteId?: number) {
-  return siteError('duplicate', `A ${platform} site with URL ${url} already exists.`, existingSiteId);
+  return siteError('duplicate', `平台 ${platform} 的站点地址 ${url} 已存在`, existingSiteId);
 }
 
 function isSiteBindingConflict(error: unknown): boolean {
@@ -313,13 +313,13 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         return site.name as string;
       });
       if (name === undefined) {
-        failedItems.push({ id, message: 'Site not found' });
+        failedItems.push({ id, message: '站点不存在' });
         continue;
       }
       if (status) await logSiteStatusChange(id, name, status);
       successIds.push(id);
     } catch (error) {
-      failedItems.push({ id, message: error instanceof Error ? error.message : 'Batch operation failed' });
+      failedItems.push({ id, message: error instanceof Error ? error.message : '批量操作失败' });
     }
   }
   invalidateSiteCaches();
@@ -335,7 +335,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
     ? getSiteInitializationPreset(body.initializationPresetId)
     : null;
   if (body.initializationPresetId && !initializationPreset) {
-    return siteError('invalid', 'Invalid initializationPresetId.');
+    return siteError('invalid', '常用服务预设无效');
   }
   const preset = body.checkinPreset === undefined ? 'auto' : body.checkinPreset;
   if (!isCheckinPresetSetting(preset)) return siteError('invalid', invalidCheckinPreset);
@@ -350,9 +350,9 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
     initializationPresetId = detected?.initializationPresetId;
   }
   if (initializationPreset && initializationPreset.platform !== platform) {
-    return siteError('invalid', 'initializationPresetId does not match the selected platform.');
+    return siteError('invalid', '常用服务预设与所选平台类型不匹配');
   }
-  if (!platform) return siteError('undetected', 'Could not detect platform. Please specify manually.');
+  if (!platform) return siteError('undetected', '无法自动识别平台类型，请手动选择');
   if (!isCheckinPresetSetting(preset, platform)) return siteError('invalid', incompatibleCheckinPreset);
 
   const url = detectedUrl ?? await resolvePrimaryUrl(body.url, platform, preset);
@@ -380,9 +380,9 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
     }
     throw error;
   }
-  if (!siteId) return siteError('create-failed', 'Create site failed');
+  if (!siteId) return siteError('create-failed', '创建站点失败');
   const site = await loadSiteWithApiEndpoints(siteId);
-  if (!site) return siteError('create-failed', 'Create site failed');
+  if (!site) return siteError('create-failed', '创建站点失败');
   invalidateSiteCaches();
   return { success: true, data: { ...site, ...(initializationPresetId ? { initializationPresetId } : {}) } };
 }
@@ -404,13 +404,13 @@ export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' 
 
 export async function updateSiteConfiguration(id: number, body: SiteUpdatePayload): Promise<SiteResult<ConfiguredSite>> {
   const existing: SiteRow | undefined = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
-  if (!existing) return siteError('not-found', 'Site not found');
+  if (!existing) return siteError('not-found', '没有找到这个站点，请刷新页面');
   const normalized = normalizeSiteFields(body);
   if (!normalized.success) return normalized;
   const { fields, status, apiEndpoints } = normalized.data;
 
   const platform = body.platform === undefined ? existing.platform : normalizePlatform(body.platform);
-  if (platform === undefined) return siteError('invalid', 'Invalid platform. Expected non-empty string.');
+  if (platform === undefined) return siteError('invalid', '平台类型无效，应为非空字符串');
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
@@ -443,7 +443,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       if (status) await propagateSiteStatus(tx, id, status);
       return true;
     });
-    if (!saved) return siteError('conflict', 'Site configuration changed. Reload and retry.');
+    if (!saved) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
   } catch (error) {
     if (isSiteBindingConflict(error)) {
       const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
@@ -457,5 +457,5 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   if (status) await logSiteStatusChange(id, existing.name, status);
   invalidateSiteCaches();
   const site = await loadSiteWithApiEndpoints(id);
-  return site ? { success: true, data: site } : siteError('not-found', 'Site not found');
+  return site ? { success: true, data: site } : siteError('not-found', '没有找到这个站点，请刷新页面');
 }

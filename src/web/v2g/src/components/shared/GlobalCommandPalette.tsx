@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/combobox';
 import { useRecordSearch } from './useRecordSearch';
 import { NAVIGATION } from './navigation';
+import { formatErrorText } from '../../../../domain/errorMessage';
 import { formatMessage, useI18n } from '../../../../i18n';
 import { THEME_PALETTES, type ThemePaletteId } from '@/state/theme';
 
@@ -56,7 +57,7 @@ export function GlobalCommandPalette({
   onPaletteChange: (value: ThemePaletteId) => void;
   onRefresh: () => void;
 }) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const records = useRecordSearch(open ? query : '');
@@ -111,12 +112,13 @@ export function GlobalCommandPalette({
       ].filter((c) => c.label.toLowerCase().includes(q)),
       ...records.items.map(({ path, ...item }) => ({
         ...item,
+        label: item.kind === '签到记录' ? formatErrorText(item.label, { language, translate: t }) : item.label,
         id: `record:${path}`,
         record: true,
         run: () => navigate(path),
       })),
     ];
-  }, [query, records.items, navigate, dark, onToggleDark, onRefresh, onPaletteChange, t]);
+  }, [query, records.items, navigate, dark, onToggleDark, onRefresh, onPaletteChange, language, t]);
 
   return (
     <Dialog

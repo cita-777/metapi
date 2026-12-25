@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useErrorText } from '@/components/shared/ErrorText';
 import { LampBoard, LampPanel, LampStatus } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
 import { formatTimeLocal } from '../../../../domain/displayFormat';
@@ -21,7 +22,16 @@ export function CheckinPanel({
   selected: string | null;
   onSelect: (accountId: string | null) => void;
 }) {
-  const lamps = useMemo(() => todayLamps(accounts, records), [accounts, records]);
+  const errorText = useErrorText();
+  const lamps = useMemo(
+    () =>
+      todayLamps(accounts, records).map((lamp) =>
+        lamp.state !== 'on' && lamp.record
+          ? { ...lamp, status: errorText(lamp.status) }
+          : lamp,
+      ),
+    [accounts, records, errorText],
+  );
   const [active, setActive] = useState<CheckinLamp | null>(null);
   if (lamps.length < MIN_CONNECTIONS) return null;
   const shown = active ?? lamps.find((lamp) => lamp.id === selected);
@@ -54,7 +64,9 @@ export function CheckinPanel({
         shown ? (
           <LampStatus state={shown.state}>
             {shown.record?.createdAt && <span className="mr-3 tabular-nums">{formatTimeLocal(shown.record.createdAt)}</span>}
-            {shown.state !== 'on' && shown.record && <span title={shown.status}>{shown.status}</span>}
+            {shown.state !== 'on' && shown.record && (
+              <span translate="no" title={shown.status}>{shown.status}</span>
+            )}
           </LampStatus>
         ) : (
           <span className="flex gap-3.5 tabular-nums">

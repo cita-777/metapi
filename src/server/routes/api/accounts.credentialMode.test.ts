@@ -139,7 +139,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid siteId. Expected positive number.',
+      message: '站点 ID 无效，应为正整数',
     });
   });
 
@@ -151,7 +151,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('account payload');
+    expect((response.json() as { message?: string }).message).toBe('连接请求参数无效');
   });
 
   it('rejects non-string accessToken when adding account', async () => {
@@ -171,7 +171,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('accessToken');
+    expect((response.json() as { message?: string }).message).toContain('访问令牌');
   });
 
   it('marks apikey connection healthy in account list after model discovery succeeds', async () => {
@@ -672,7 +672,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('account payload');
+    expect((response.json() as { message?: string }).message).toBe('连接请求参数无效');
   });
 
   it('rejects non-string username when updating account', async () => {
@@ -697,6 +697,6 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('username');
+    expect((response.json() as { message?: string }).message).toContain('用户名');
   });
 });

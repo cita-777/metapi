@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { PageHeading } from '@/components/shared/ManagementUi';
 import { Switch } from '@/components/ui/controls';
@@ -142,7 +143,7 @@ function ChannelCard({
       </div>
       {action.error && (
         <p role="alert" className="absolute inset-x-5 bottom-1 truncate text-xs text-[var(--cb-down)]">
-          {action.error}
+          <ErrorText error={action.error} />
         </p>
       )}
     </article>

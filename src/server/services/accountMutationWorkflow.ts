@@ -180,7 +180,7 @@ export async function refreshAccountCoverageBatch<TFailure>(input: {
         return;
       }
 
-      refresh.push(input.mapFailure(batch[index], errorMessage(entry.reason || 'coverage refresh failed')));
+      refresh.push(input.mapFailure(batch[index], errorMessage(entry.reason || '刷新模型覆盖失败')));
     });
   }
 
@@ -197,7 +197,7 @@ export async function refreshAccountCoverageBatch<TFailure>(input: {
       refresh,
       rebuild: {
         success: false,
-        error: errorMessage(error || 'route rebuild failed'),
+        error: errorMessage(error || '重建路由失败'),
       },
     };
   }

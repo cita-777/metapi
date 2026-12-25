@@ -115,64 +115,64 @@ function formatSupportRoutePayloadError(error: z.ZodError): string {
     return '请求体必须是对象';
   }
   if (firstPath === 'oldToken') {
-    return 'Invalid oldToken. Expected string.';
+    return '旧令牌格式无效，应为字符串';
   }
   if (firstPath === 'newToken') {
-    return 'Invalid newToken. Expected string.';
+    return '新令牌格式无效，应为字符串';
   }
   if (firstPath === 'ldohCookie') {
-    return 'Invalid ldohCookie. Expected string or null.';
+    return 'LDOH Cookie 格式无效，应为字符串或空值';
   }
   if (firstPath === 'accountId') {
-    return 'Invalid accountId. Expected positive number.';
+    return '连接 ID 无效，应为正整数';
   }
   if (firstPath === 'projectId') {
-    return 'Invalid projectId. Expected string.';
+    return '项目 ID 格式无效，应为字符串';
   }
   if (firstPath === 'proxyUrl') {
-    return 'Invalid proxyUrl. Expected string or null.';
+    return '代理地址无效，应为字符串或空值';
   }
   if (firstPath === 'useSystemProxy') {
-    return 'Invalid useSystemProxy. Expected boolean.';
+    return '使用系统代理开关无效，应为布尔值';
   }
   if (firstPath === 'accountIds') {
-    return 'Invalid accountIds. Expected positive number array.';
+    return '连接 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'name') {
-    return 'Invalid name. Expected string.';
+    return '名称格式无效，应为字符串';
   }
   if (firstPath === 'strategy') {
-    return 'Invalid strategy. Expected round_robin/stick_until_unavailable.';
+    return '调度策略无效，仅支持 round_robin 或 stick_until_unavailable';
   }
   if (firstPath === 'callbackUrl') {
-    return 'Invalid callbackUrl. Expected string.';
+    return '回调地址格式无效，应为字符串';
   }
   if (firstPath === 'data') {
-    return 'Invalid data. Expected object.';
+    return '导入数据格式无效，应为 JSON 对象';
   }
   if (firstPath === 'items') {
-    return 'Invalid items. Expected object array.';
+    return '导入列表格式无效，应为对象数组';
   }
   if (firstPath === 'enabled') {
-    return 'Invalid enabled. Expected boolean.';
+    return '启用状态无效，应为布尔值';
   }
   if (firstPath === 'channel') {
-    return 'Invalid channel. Expected stable or development.';
+    return '发布通道无效，仅支持 stable 或 development';
   }
   if (firstPath === 'autoCheck') {
-    return 'Invalid autoCheck. Expected boolean.';
+    return '自动检查更新开关无效，应为布尔值';
   }
   if (firstPath === 'source' || firstPath === 'targetDigest') {
     return `字段 ${firstPath} 已移除，请使用官方 Release 版本。`;
   }
   if (firstPath === 'targetVersion') {
-    return 'Invalid targetVersion. Expected string.';
+    return '目标版本格式无效，应为字符串';
   }
-  if (firstPath === 'targetTag') return 'Invalid targetTag. Expected string.';
+  if (firstPath === 'targetTag') return '目标标签格式无效，应为字符串';
   if (firstPath === 'targetRevision') {
-    return 'Invalid targetRevision. Expected string.';
+    return '目标修订版本格式无效，应为字符串';
   }
-  return 'Invalid support route payload.';
+  return '请求参数无效';
 }
 
 const parserOptions = { formatError: formatSupportRoutePayloadError };

@@ -179,7 +179,7 @@ describe('PUT /api/channels/batch', () => {
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({
       success: false,
-      message: 'Invalid ids. Expected number[].',
+      message: '路由 ID 列表无效，应为正整数数组',
     });
   });
 
@@ -195,7 +195,7 @@ describe('PUT /api/channels/batch', () => {
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({
       success: false,
-      message: 'Invalid wait. Expected boolean.',
+      message: '等待参数无效，应为布尔值',
     });
   });
 });

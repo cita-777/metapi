@@ -70,7 +70,7 @@ function requestRestart(taskId: string): void {
   try {
     restartHandler();
   } catch (error) {
-    appendBackgroundTaskLog(taskId, `重启请求未发送：${summarizeError(error, 'update failed')}`);
+    appendBackgroundTaskLog(taskId, `重启请求未发送：${summarizeError(error, '更新失败')}`);
   }
 }
 
@@ -110,28 +110,28 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     const requestedTarget = body.targetVersion ?? body.targetTag;
     const targetVersion = requestedTarget === undefined ? undefined : normalizeTargetVersion(requestedTarget);
     if (requestedTarget !== undefined && !targetVersion) {
-      return reply.code(400).send({ success: false, message: 'targetVersion must be a release SemVer.' });
+      return reply.code(400).send({ success: false, message: '目标版本格式无效，必须是发布版 SemVer' });
     }
 
     const config = await loadUpdateCenterConfig();
-    if (!config.enabled) return reply.code(400).send({ success: false, message: 'update center is disabled' });
+    if (!config.enabled) return reply.code(400).send({ success: false, message: '更新中心未启用，请先在设置中开启' });
     if (config.channel === 'stable' && targetVersion && parseReleaseVersion(targetVersion)?.channel === 'development') {
-      return reply.code(400).send({ success: false, message: 'stable channel cannot install a development release' });
+      return reply.code(400).send({ success: false, message: '正式版通道不能安装开发版，请先切换发布通道' });
     }
     let local;
     try {
       local = await getUpdateCenterLocalStatus();
     } catch (error) {
-      return reply.code(409).send({ success: false, message: summarizeError(error, 'update failed') });
+      return reply.code(409).send({ success: false, message: summarizeError(error, '更新失败') });
     }
     if (!local.capability.supported) {
       return reply.code(409).send({
         success: false,
-        message: local.capability.reason || 'local update is not supported in this runtime',
+        message: local.capability.reason || '当前运行环境不支持应用内升级',
       });
     }
     if (local.state.restartPending || local.pending) {
-      return reply.code(409).send({ success: false, message: 'an update restart is already pending' });
+      return reply.code(409).send({ success: false, message: '已有更新待重启生效，请先等待重启完成' });
     }
 
     let taskId = '';
@@ -170,25 +170,25 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     const requestedTarget = body.targetVersion ?? body.targetRevision;
     const targetVersion = requestedTarget === undefined ? undefined : normalizeTargetVersion(requestedTarget);
     if (requestedTarget !== undefined && !targetVersion) {
-      return reply.code(400).send({ success: false, message: 'targetVersion must be a release SemVer.' });
+      return reply.code(400).send({ success: false, message: '目标版本格式无效，必须是发布版 SemVer' });
     }
 
     const config = await loadUpdateCenterConfig();
-    if (!config.enabled) return reply.code(400).send({ success: false, message: 'update center is disabled' });
+    if (!config.enabled) return reply.code(400).send({ success: false, message: '更新中心未启用，请先在设置中开启' });
     let local;
     try {
       local = await getUpdateCenterLocalStatus();
     } catch (error) {
-      return reply.code(409).send({ success: false, message: summarizeError(error, 'update failed') });
+      return reply.code(409).send({ success: false, message: summarizeError(error, '更新失败') });
     }
     if (!local.capability.supported) {
       return reply.code(409).send({
         success: false,
-        message: local.capability.reason || 'local update is not supported in this runtime',
+        message: local.capability.reason || '当前运行环境不支持应用内升级',
       });
     }
     if (local.state.restartPending || local.pending) {
-      return reply.code(409).send({ success: false, message: 'an update restart is already pending' });
+      return reply.code(409).send({ success: false, message: '已有更新待重启生效，请先等待重启完成' });
     }
 
     let taskId = '';
@@ -213,7 +213,7 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>('/api/update-center/tasks/:id/stream', async (request, reply) => {
     const taskId = String(request.params.id || '').trim();
     const task = getBackgroundTask(taskId);
-    if (!task) return reply.code(404).send({ success: false, message: 'task not found' });
+    if (!task) return reply.code(404).send({ success: false, message: '没有找到这个后台任务，可能已过期' });
 
     reply.hijack();
     reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

@@ -52,7 +52,7 @@ const MANUAL_CHECKIN_MESSAGE = '站点开启了 Turnstile 校验，需要人工�
 
 /** Describe a disabled site without making an upstream request. */
 function disabledCheckinOutcome(): CheckinOutcome {
-  const message = 'site disabled';
+  const message = '站点已禁用';
   return {
     kind: 'disabled',
     status: 'skipped',
@@ -351,7 +351,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     .where(eq(schema.accounts.id, accountId))
     .all();
 
-  if (rows.length === 0) return { success: false, message: 'account not found' };
+  if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
 
   const { accounts: account, sites: site } = rows[0];
   const identitySnapshot = JSON.stringify({
@@ -364,7 +364,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     outcome = disabledCheckinOutcome();
   } else {
     const adapter = getAdapter(site.platform);
-    if (!adapter) return { success: false, status: 'failed' as const, message: `unsupported platform: ${site.platform}` };
+    if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
 
     if (!adapter.supportsCheckinPresets) {
       outcome = classifyLegacyCheckin(await runLegacyCheckin(account, site, adapter), options?.scheduleMode);
@@ -461,10 +461,16 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   }).run();
 
   if (!options?.skipEvent) {
+    const eventTitle = outcome.kind === 'failed' && outcome.cloudflare
+      ? '签到失败，被 Cloudflare 验证拦下'
+      : status === 'success'
+        ? '签到成功'
+        : status === 'skipped'
+          ? '跳过签到'
+          : '签到失败';
     await db.insert(schema.events).values({
       type: 'checkin',
-      title: outcome.kind === 'failed' && outcome.cloudflare
-        ? 'checkin failed (cloudflare challenge)' : `checkin ${status}`,
+      title: eventTitle,
       message: `${label}: ${logMessage}`,
       level: success ? 'info' : 'error',
       relatedId: accountId,
@@ -491,9 +497,9 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
 
     const message = `${label}: ${result.message}`;
     if (outcome.cloudflare) {
-      await sendNotification('Cloudflare challenge', message, 'warning');
+      await sendNotification('触发 Cloudflare 验证', message, 'warning');
     }
-    if (!outcome.detectionBlocked) await sendNotification('checkin failed', message, 'error');
+    if (!outcome.detectionBlocked) await sendNotification('签到失败', message, 'error');
   }
 
   return {
@@ -553,7 +559,7 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
     try {
     await db.insert(schema.events).values({
       type: 'checkin',
-      title: 'checkin summary',
+      title: '签到汇总',
       message: `签到批次完成：总计 ${results.length}，成功 ${success}，跳过 ${skipped}，失败 ${failed}`,
       level: failed > 0 ? 'warning' : 'info',
       relatedType: 'account',

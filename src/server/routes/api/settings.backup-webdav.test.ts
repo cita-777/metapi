@@ -110,7 +110,7 @@ describe('settings backup webdav api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('exportType');
+    expect((response.json() as { message?: string }).message).toContain('导出类型无效');
   });
 
   it('rejects invalid export body type instead of silently falling back', async () => {
@@ -139,7 +139,7 @@ describe('settings backup webdav api', () => {
       });
 
       expect(response.statusCode).toBe(400);
-      expect((response.json() as { message?: string }).message).toContain('type');
+      expect((response.json() as { message?: string }).message).toContain('导出类型无效');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();

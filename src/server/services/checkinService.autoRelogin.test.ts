@@ -602,8 +602,8 @@ describe('checkinService auto relogin', () => {
 
     expect(result.status).toBe('failed');
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 20, status: 'failed' }));
-    expect(notifyMock).toHaveBeenCalledWith('Cloudflare challenge', expect.any(String), 'warning');
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('触发 Cloudflare 验证', expect.any(String), 'warning');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('reports token-expired checkin failures and sends an error notification', async () => {
@@ -620,7 +620,7 @@ describe('checkinService auto relogin', () => {
 
     expect(result.status).toBe('failed');
     expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 21 }));
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('records a generic checkin failure and sends an error notification', async () => {
@@ -636,7 +636,7 @@ describe('checkinService auto relogin', () => {
     const result = await checkinAccount(22);
 
     expect(result.status).toBe('failed');
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('records a disabled site as skipped without checking in', async () => {
@@ -656,16 +656,16 @@ describe('checkinService auto relogin', () => {
     });
     try {
       const result = await checkinAccount(25);
-      expect(result).toEqual({ success: true, status: 'skipped', skipped: true, reason: 'site_disabled', message: 'site disabled' });
+      expect(result).toEqual({ success: true, status: 'skipped', skipped: true, reason: 'site_disabled', message: '站点已禁用' });
     } finally {
       vi.useRealTimers();
     }
 
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'skipped', message: 'site disabled', createdAt: '2026-01-01 12:00:00',
+      status: 'skipped', message: '站点已禁用', createdAt: '2026-01-01 12:00:00',
     }));
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'checkin skipped', level: 'info', createdAt: '2026-01-01 12:00:00',
+      title: '跳过签到', level: 'info', createdAt: '2026-01-01 12:00:00',
     }));
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
       extraConfig: expect.stringContaining('"state":"disabled"'),

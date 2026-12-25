@@ -5,11 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/controls';
 import { Textarea } from '@/components/ui/primitives';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Waiting } from '@/components/shared/Lamps';
 import { copyText } from '@/components/shared/ManagementUi';
 import { formatInteger } from '../../../../domain/displayFormat';
 import { MarkdownContent } from '../../../../domain/siteAnnouncementPresentation';
-import { proxyErrorText } from './proxyError';
 import { isSendKey } from './sendKey';
 import { splitThinking, type ConversationUsage, type Message } from './useConversation';
 
@@ -190,7 +190,7 @@ function Reply({
           className="mt-1 rounded-[18px] bg-[var(--cb-down-soft)] px-4.5 py-3.5 text-sm"
         >
           <p className="leading-relaxed break-words text-[var(--cb-down)]">
-            {proxyErrorText(message.error ?? '请求失败')}
+            <ErrorText error={message.error ?? '请求失败'} expandable />
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {onRetry && (

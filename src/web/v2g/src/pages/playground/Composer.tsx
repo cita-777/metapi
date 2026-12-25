@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { ArrowUp, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/primitives';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { FilePicker } from '@/components/shared/FilePicker';
 import { PiPerch } from '@/components/shared/PiPerch';
 import type { PiState } from '@/components/shared/PiMascot';
@@ -151,7 +152,7 @@ export function Composer({
         />
         {fileError && (
           <p role="alert" className="px-3 pb-2 text-xs text-[var(--cb-down)]">
-            {fileError}
+            <ErrorText error={fileError} />
           </p>
         )}
         <div className="flex min-w-0 items-center gap-0.5">

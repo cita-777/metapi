@@ -52,7 +52,7 @@ export type CreateManualAccountResult = {
 };
 
 export function buildAccountVerifyTimeoutMessage(): string {
-  return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
+  return `令牌验证超时（${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s）`;
 }
 
 export async function getModelsWithSiteApiEndpointPool(
@@ -142,7 +142,7 @@ function buildQueuedAccountInitializationMessage(
 
 export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
   const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
-  if (!parsedProxy.valid) throw new Error('Invalid proxyUrl');
+  if (!parsedProxy.valid) throw new Error('代理地址无效');
   return withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
 }
 
@@ -268,7 +268,7 @@ async function createManualAccountWithProxy({
         dedupeKey: `account-init-${result.id}`,
         notifyOnFailure: true,
         successMessage: () => `${taskTitle}已完成`,
-        failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || 'unknown error'}`,
+        failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
       },
       async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
         accountId: result.id,

@@ -178,7 +178,7 @@ describe('accounts verify-token shield detection', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Token invalid: cannot use it as session cookie or API key',
+      message: '令牌无效，既无法作为会话 Cookie 也不支持作为 API Key 使用',
     });
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -211,7 +211,7 @@ describe('accounts verify-token shield detection', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Token invalid: cannot use it as session cookie or API key',
+      message: '令牌无效，既无法作为会话 Cookie 也不支持作为 API Key 使用',
     });
     expect(response.json()).not.toMatchObject({
       shieldBlocked: true,

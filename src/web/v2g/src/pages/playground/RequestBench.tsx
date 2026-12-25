@@ -12,11 +12,13 @@ import { Input } from '@/components/ui/controls';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
 import { Textarea } from '@/components/ui/primitives';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { FilePicker } from '@/components/shared/FilePicker';
 import { LampStatus, Waiting } from '@/components/shared/Lamps';
 import { Choice, copyText, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { cn } from '@/lib/utils';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import { useIsMobile } from '../../../../components/useIsMobile';
 import { readPlaygroundFile } from './readFile';
 import {
@@ -43,7 +45,6 @@ import {
   type RequestMethod,
 } from './requestKinds';
 import { useI18n } from '@/i18n';
-import { proxyErrorText } from './proxyError';
 import { useProxyExecution } from './useProxyExecution';
 
 const FORMATS: { value: RequestFormat; label: string }[] = [
@@ -83,7 +84,7 @@ export const RequestBench = memo(function RequestBench({
   const [removeVideo, setRemoveVideo] = useState(false);
   const [modes, setModes] = useState<Partial<Record<RequestKind, 'plain' | 'stream' | 'job'>>>({});
   const [access, setAccess] = useState<RequestAccess>({});
-  const [localError, setLocalError] = useState('');
+  const [localError, setLocalError] = useState<string | Error>('');
   const [downloading, setDownloading] = useState(false);
   const [showRequest, setShowRequest] = useState(false);
   /** 当前响应属于哪一类请求。切换类型时响应仍然留着。 */
@@ -148,8 +149,8 @@ export const RequestBench = memo(function RequestBench({
       link.download = file.filename ?? id;
       link.click();
     } catch (error) {
-      if (!controller.signal.aborted)
-        setLocalError(error instanceof Error ? error.message : '下载失败');
+      if (!controller.signal.aborted && !isAbortError(error))
+        setLocalError(error instanceof Error ? error : '下载失败');
     } finally {
       download.current = null;
       if (mounted.current) setDownloading(false);
@@ -230,7 +231,7 @@ export const RequestBench = memo(function RequestBench({
       : createdId && sentKind === 'files'
         ? { kind: 'download' as const, label: '下载这个文件' }
         : null;
-  const error = localError || proxyErrorText(execution.error);
+  const error = localError || execution.error;
   const output = showRequest ? execution.request : execution.result;
   const outputText = useMemo(
     () => (output === null ? '' : JSON.stringify(output, null, 2)),
@@ -563,7 +564,7 @@ export const RequestBench = memo(function RequestBench({
             )}
             {!showRequest && error && (
               <p role="alert" className="text-sm leading-relaxed break-words text-[var(--cb-down)]">
-                {error}
+                <ErrorText error={error} expandable />
               </p>
             )}
             {!showRequest && next && !execution.running && (

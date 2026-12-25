@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { CloudUpload } from 'lucide-react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { Choice, ConfirmButton, Editor, Field, Toggle } from '@/components/shared/ManagementUi';
 import { TimeAgo } from '@/components/shared/TimeAgo';
@@ -89,7 +90,9 @@ export function WebdavCard({
           <span className="min-w-0">
             {action.error || state.lastError ? (
               <LampStatus state="error">
-                <span role="alert">{action.error || state.lastError}</span>
+                <span role="alert">
+                  <ErrorText error={action.error || state.lastError} expandable />
+                </span>
               </LampStatus>
             ) : state.lastSyncAt ? (
               <LampStatus state="on">{synced}</LampStatus>

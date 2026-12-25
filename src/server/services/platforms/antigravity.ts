@@ -37,7 +37,7 @@ export class AntigravityAdapter extends BasePlatformAdapter {
   }
 
   override async login(_baseUrl: string, _username: string, _password: string) {
-    return { success: false, message: 'login endpoint not supported' };
+    return { success: false, message: '该平台不支持账号密码登录' };
   }
 
   override async getUserInfo(_baseUrl: string, _accessToken: string): Promise<UserInfo | null> {
@@ -45,7 +45,7 @@ export class AntigravityAdapter extends BasePlatformAdapter {
   }
 
   async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
-    return { success: false, message: 'checkin endpoint not supported' };
+    return { success: false, message: '该平台不支持签到' };
   }
 
   async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {

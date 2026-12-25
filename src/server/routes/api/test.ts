@@ -65,7 +65,7 @@ export async function testRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const job = jobs.get(request.params.jobId);
       if (!job) {
-        return reply.code(404).send({ error: { message: 'job not found', type: 'not_found' } });
+        return reply.code(404).send({ error: { message: '测试任务不存在或已过期', type: 'not_found' } });
       }
 
       return reply.send({
@@ -85,7 +85,7 @@ export async function testRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const job = jobs.get(request.params.jobId);
       if (!job) {
-        return reply.code(404).send({ error: { message: 'job not found', type: 'not_found' } });
+        return reply.code(404).send({ error: { message: '测试任务不存在或已过期', type: 'not_found' } });
       }
 
       if (job.status === 'pending' && job.controller) {
@@ -155,7 +155,7 @@ export async function testRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const job = jobs.get(request.params.jobId);
       if (!job) {
-        return reply.code(404).send({ error: { message: 'job not found', type: 'not_found' } });
+        return reply.code(404).send({ error: { message: '测试任务不存在或已过期', type: 'not_found' } });
       }
 
       return reply.send({
@@ -175,7 +175,7 @@ export async function testRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const job = jobs.get(request.params.jobId);
       if (!job) {
-        return reply.code(404).send({ error: { message: 'job not found', type: 'not_found' } });
+        return reply.code(404).send({ error: { message: '测试任务不存在或已过期', type: 'not_found' } });
       }
 
       if (job.status === 'pending' && job.controller) {

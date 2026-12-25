@@ -164,7 +164,7 @@ describe('accounts manual models endpoint', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'Invalid models. Expected string[].',
+      message: '模型列表无效，应为字符串数组',
     });
   });
 

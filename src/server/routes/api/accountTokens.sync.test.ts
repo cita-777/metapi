@@ -620,7 +620,7 @@ describe('account tokens sync routes with site status', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid wait. Expected boolean.',
+      message: '等待参数无效，应为布尔值',
     });
   });
 
@@ -829,7 +829,7 @@ describe('account tokens sync routes with site status', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('token');
+    expect((response.json() as { message?: string }).message).toContain('令牌内容');
   });
 
   it('rejects non-boolean unlimitedQuota payload when creating upstream account token', async () => {
@@ -846,7 +846,7 @@ describe('account tokens sync routes with site status', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('unlimitedQuota');
+    expect((response.json() as { message?: string }).message).toContain('不限额度');
     expect(createApiTokenMock).not.toHaveBeenCalled();
   });
 
@@ -1154,7 +1154,7 @@ describe('account tokens sync routes with site status', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('name');
+    expect((response.json() as { message?: string }).message).toContain('令牌名称');
   });
 
   it('deletes masked_pending placeholders locally without calling upstream delete', async () => {

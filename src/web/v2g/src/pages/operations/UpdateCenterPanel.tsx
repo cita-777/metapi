@@ -6,6 +6,7 @@ import { useI18n } from '../../../../i18n';
 import { isRecord } from '../../../../valueHelpers';
 import { useDomainResource } from '@/app/domainResources';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText, useErrorText } from '@/components/shared/ErrorText';
 import { LampStatus, type LampState } from '@/components/shared/Lamps';
 import { Choice } from '@/components/shared/ManagementUi';
 import { TimeAgo } from '@/components/shared/TimeAgo';
@@ -25,16 +26,22 @@ const sameVersion = (left: string | undefined, right: string | null) =>
   !!left && !!right && left.replace(/^v/, '') === right.replace(/^v/, '');
 
 /** 版本号下面的一句话：有没有新版本，不能装时为什么。 */
-function versionNote(status: UpdateCenterStatus): { state: LampState; text: string } | null {
+function versionNote(
+  status: UpdateCenterStatus,
+  formatReason: (value: unknown) => string,
+): { state: LampState; text: string } | null {
   const latest = status.latestRelease;
   if (!status.config.enabled) return null;
   if (!latest) return { state: 'off', text: '还没有检查过新版本' };
   if (!status.updateAction) return { state: 'on', text: '已经是最新版本' };
   if (status.canUpdate || !status.supported || status.runningTask || status.restartPending)
     return { state: 'warn', text: `有新版本 ${latest.displayVersion}` };
+  const blocked = status.updateBlockedReason
+    ? formatReason(status.updateBlockedReason)
+    : '但没有适合当前系统的安装包，请拉取新的 Docker 镜像更新';
   return {
     state: 'warn',
-    text: `有新版本 ${latest.displayVersion}，${status.updateBlockedReason ?? '但没有适合当前系统的安装包，请拉取新的 Docker 镜像更新'}`,
+    text: `有新版本 ${latest.displayVersion}，${blocked}`,
   };
 }
 
@@ -50,6 +57,7 @@ function failureOf(status: UpdateCenterStatus): string {
 
 export function UpdateCenterPanel() {
   const { language } = useI18n();
+  const errorText = useErrorText();
   const action = useOperationsAction();
   // 开关点了就保存，等服务器的新值读回来之前先显示点过的结果。
   const [pending, setPending] = useState<Partial<UpdateCenterConfig>>({});
@@ -166,7 +174,7 @@ export function UpdateCenterPanel() {
   const locked = action.busy || !!status?.runningTask || !!status?.restartPending;
   const latest = status?.latestRelease;
   const working = !!status && WORKING_STATES.includes(status.updateState);
-  const note = status && versionNote(status);
+  const note = status && versionNote(status, errorText);
   const otherVersions = status?.installedVersions.filter((version) => !version.current) ?? [];
   const failure = status ? failureOf(status) : '';
   const shownLogs =
@@ -272,7 +280,7 @@ export function UpdateCenterPanel() {
               hint={
                 status.supported ? undefined : (
                   <>
-                    {`当前部署方式不能在应用内升级：${status.reason}。请按`}
+                    {`当前部署方式不能在应用内升级：${errorText(status.reason)}。请按`}
                     <a
                       className="mx-1 font-semibold text-foreground underline underline-offset-4"
                       href={`${SITE_DOCS_URL}${language === 'zh' ? '/zh' : ''}/deployment`}
@@ -334,7 +342,15 @@ export function UpdateCenterPanel() {
                 <SettingRow
                   key={version.version}
                   label={version.version}
-                  hint={version.switchBlockedReason ?? (version.previous ? '上一版本' : '已安装')}
+                  hint={
+                    version.switchBlockedReason ? (
+                      <ErrorText error={version.switchBlockedReason} />
+                    ) : version.previous ? (
+                      '上一版本'
+                    ) : (
+                      '已安装'
+                    )
+                  }
                 >
                   <ConfirmAction
                     title={`换回 ${version.version}`}

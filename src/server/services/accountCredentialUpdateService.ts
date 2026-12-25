@@ -21,7 +21,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   reactivate?: boolean;
 }) {
   const adapter = getAdapter(site.platform);
-  if (!adapter) throw new ResourceIdentityError(400, `platform not supported: ${site.platform}`);
+  if (!adapter) throw new ResourceIdentityError(400, `不支持的平台：${site.platform}`);
   const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
   const verified = await withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(

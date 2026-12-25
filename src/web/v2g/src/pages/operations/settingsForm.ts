@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  parseContract,
   runtimeSettingsPatchSchema,
   type RuntimeSettingsView,
 } from '../../../../domain/operationsContracts';
@@ -166,15 +167,19 @@ export function useSettingsForm(
     if (errors.size > 0) return false;
     if (changed.length === 0 && !extra) return true;
     const cleared = changed.filter((field) => edits[field.key] === CLEARED);
-    const payload = runtimeSettingsPatchSchema.parse({
-      ...extra,
-      ...Object.fromEntries(
-        changed
-          .filter((field) => !cleared.includes(field))
-          .map((field) => [field.key, submittedValue(field, edits[field.key])]),
-      ),
-      ...(cleared.length > 0 ? { clearSecrets: cleared.map((field) => field.key) } : {}),
-    });
+    const payload = parseContract(
+      runtimeSettingsPatchSchema,
+      {
+        ...extra,
+        ...Object.fromEntries(
+          changed
+            .filter((field) => !cleared.includes(field))
+            .map((field) => [field.key, submittedValue(field, edits[field.key])]),
+        ),
+        ...(cleared.length > 0 ? { clearSecrets: cleared.map((field) => field.key) } : {}),
+      },
+      '提交的设置格式无效，请检查填写的内容',
+    );
     setSaving(true);
     try {
       const result = await action.run(

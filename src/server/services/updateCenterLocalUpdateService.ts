@@ -171,7 +171,7 @@ export class UpdateCenterUpdateInProgressError extends UpdateCenterLocalUpdateEr
   readonly lockOwner: Record<string, unknown> | null;
 
   constructor(lockOwner: Record<string, unknown> | null) {
-    super('UPDATE_IN_PROGRESS', 'another update is already in progress');
+    super('UPDATE_IN_PROGRESS', '已有更新任务正在执行，请稍后再试');
     this.name = 'UpdateCenterUpdateInProgressError';
     this.lockOwner = lockOwner;
   }
@@ -185,7 +185,7 @@ function normalizeSha256(value: unknown): string | null {
 function normalizeTaskId(value: unknown): string {
   const normalized = asNullableString(value) || randomUUID();
   if (!isUpdateTaskId(normalized)) {
-    throw new UpdateCenterLocalUpdateError('INVALID_TASK_ID', 'invalid update task id');
+    throw new UpdateCenterLocalUpdateError('INVALID_TASK_ID', '更新任务 ID 无效');
   }
   return normalized;
 }
@@ -214,16 +214,16 @@ export function validateUpdateCenterDownloadUrl(input: string | URL): URL {
   try {
     url = input instanceof URL ? new URL(input.href) : new URL(input);
   } catch (error) {
-    throw new UpdateCenterLocalUpdateError('INVALID_DOWNLOAD_URL', 'release asset URL is invalid', error);
+    throw new UpdateCenterLocalUpdateError('INVALID_DOWNLOAD_URL', '发布包下载地址无效', error);
   }
   if (url.protocol !== 'https:') {
-    throw new UpdateCenterLocalUpdateError('INSECURE_DOWNLOAD_URL', 'release asset URL must use HTTPS');
+    throw new UpdateCenterLocalUpdateError('INSECURE_DOWNLOAD_URL', '发布包下载地址必须使用 HTTPS');
   }
   if (url.username || url.password || url.port) {
-    throw new UpdateCenterLocalUpdateError('INVALID_DOWNLOAD_URL', 'release asset URL contains credentials or a custom port');
+    throw new UpdateCenterLocalUpdateError('INVALID_DOWNLOAD_URL', '发布包下载地址不能包含认证信息或自定义端口');
   }
   if (!isAllowedUpdateCenterHost(url.hostname)) {
-    throw new UpdateCenterLocalUpdateError('UNTRUSTED_DOWNLOAD_HOST', `release asset host is not allowlisted: ${url.hostname}`);
+    throw new UpdateCenterLocalUpdateError('UNTRUSTED_DOWNLOAD_HOST', `发布包下载域名不在允许列表中：${url.hostname}`);
   }
   return url;
 }
@@ -235,7 +235,7 @@ export async function acquireUpdateCenterLock(runtimeDir: string, taskId: string
   } catch (error) {
     const failure = error as { code?: string; owner?: Record<string, unknown> };
     if (failure.code === 'UPDATE_IN_PROGRESS') throw new UpdateCenterUpdateInProgressError(failure.owner || null);
-    throw new UpdateCenterLocalUpdateError('LOCK_FAILED', 'unable to initialize update lock', error);
+    throw new UpdateCenterLocalUpdateError('LOCK_FAILED', '无法初始化更新锁，请检查 runtime 目录权限', error);
   }
 }
 
@@ -346,24 +346,24 @@ async function assertRuntimeReady(input: {
     architecture: input.architecture,
   });
   if (capability.platform !== 'linux') {
-    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_PLATFORM', capability.reason || 'unsupported platform');
+    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_PLATFORM', capability.reason || '当前操作系统不支持应用内升级');
   }
   if (!capability.architecture) {
-    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_ARCHITECTURE', capability.reason || 'unsupported architecture');
+    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_ARCHITECTURE', capability.reason || '当前系统架构不支持应用内升级');
   }
   if (input.enforcePersistent !== false && !capability.persistent) {
-    throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_PERSISTENT', capability.reason || 'runtime is not persistent');
+    throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_PERSISTENT', capability.reason || 'runtime 目录未配置为持久化存储');
   }
   if (!await isSafeRuntimeLayout(root)) {
     throw new UpdateCenterLocalUpdateError('RUNTIME_PATH_UNSAFE', 'runtime 目录里的文件或链接不符合要求');
   }
   if (!capability.writable) {
-    throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_WRITABLE', capability.reason || 'runtime is not writable');
+    throw new UpdateCenterLocalUpdateError('RUNTIME_NOT_WRITABLE', capability.reason || 'runtime 目录不可写，请检查目录权限');
   }
   if (input.enforcePersistent !== false && capability.persistent && capability.nodeMajor !== UPDATE_CENTER_REQUIRED_NODE_MAJOR) {
     throw new UpdateCenterLocalUpdateError(
       'NODE_VERSION_MISMATCH',
-      capability.reason || `automatic server updates require Node ${UPDATE_CENTER_REQUIRED_NODE_MAJOR}`,
+      capability.reason || `应用内升级需要 Node.js ${UPDATE_CENTER_REQUIRED_NODE_MAJOR}`,
     );
   }
   await ensureUpdateCenterRuntimeDirectories(root);
@@ -382,16 +382,16 @@ function safeArchivePath(entryPath: string): boolean {
 
 function validateTarEntry(entry: { path: string; type: string; size?: number }): void {
   if (!safeArchivePath(entry.path)) {
-    throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `archive contains an unsafe path: ${entry.path}`);
+    throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `压缩包包含不安全路径：${entry.path}`);
   }
   if (!ALLOWED_TAR_METADATA_TYPES.has(entry.type) && entry.type !== 'File' && entry.type !== 'Directory') {
-    throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `archive contains unsupported entry type: ${entry.type}`);
+    throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `压缩包包含不支持的条目类型：${entry.type}`);
   }
   if (entry.type === 'File' && (typeof entry.size !== 'number' || !Number.isFinite(entry.size) || entry.size < 0)) {
-    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', 'archive contains a file with an invalid size');
+    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', '压缩包中存在大小异常的文件');
   }
   if (typeof entry.size === 'number' && entry.size > UPDATE_CENTER_MAX_EXTRACTED_BYTES) {
-    throw new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', 'archive contains an oversized entry');
+    throw new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', '压缩包中存在超出大小限制的条目');
   }
 }
 
@@ -407,19 +407,19 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
       onentry: (entry) => {
         entryCount += 1;
         if (entryCount > UPDATE_CENTER_MAX_ARCHIVE_ENTRIES) {
-          preflightError ||= new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', 'archive contains too many entries');
+          preflightError ||= new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', '压缩包内文件数量超过上限');
           return;
         }
         try {
           validateTarEntry(entry);
         } catch (error) {
           if (error instanceof UpdateCenterLocalUpdateError) preflightError ||= error;
-          else preflightError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, 'update failed'), error);
+          else preflightError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, '更新失败'), error);
           return;
         }
         if (entry.type === 'File') extractedBytes += entry.size;
         if (extractedBytes > UPDATE_CENTER_MAX_EXTRACTED_BYTES) {
-          preflightError ||= new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', 'archive expands beyond the extraction limit');
+          preflightError ||= new UpdateCenterLocalUpdateError('ARCHIVE_TOO_LARGE', '压缩包解压后体积超过上限');
         }
       },
     });
@@ -427,7 +427,7 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
     await mkdir(destination, { recursive: true });
     const destinationDetails = await lstat(destination);
     if (!destinationDetails.isDirectory() || destinationDetails.isSymbolicLink()) {
-      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', 'staging destination must be a real directory');
+      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', '暂存目标路径必须是真实目录');
     }
     let extractionFilterError: UpdateCenterLocalUpdateError | null = null;
     await tarExtract({
@@ -446,12 +446,12 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
           validateTarEntry({ path: entryPath, type: entryType, size: entrySize });
         } catch (error) {
           if (error instanceof UpdateCenterLocalUpdateError) extractionFilterError ||= error;
-          else extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, 'update failed'), error);
+          else extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', summarizeError(error, '更新失败'), error);
           return false;
         }
         const resolvedEntry = resolve(destination, entryPath);
         if (!isPathInside(destination, resolvedEntry)) {
-          extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `archive escapes staging directory: ${entryPath}`);
+          extractionFilterError ||= new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `压缩包条目越界到暂存目录之外：${entryPath}`);
           return false;
         }
         return true;
@@ -461,7 +461,7 @@ export async function extractUpdateCenterArchive(archivePath: string, destinatio
   } catch (error) {
     await rm(destination, { recursive: true, force: true }).catch(() => undefined);
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', `unable to unpack release archive: ${summarizeError(error, 'update failed')}`, error);
+    throw new UpdateCenterLocalUpdateError('ARCHIVE_INVALID', `无法解压发布包：${summarizeError(error, '更新失败')}`, error);
   }
 }
 
@@ -509,7 +509,7 @@ function normalizeManifest(input: unknown): UpdateCenterReleaseManifest | null {
 
 function assertRelativeBundlePath(value: string, label: string): string {
   if (!safeArchivePath(value) || value.startsWith('./')) {
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `${label} must be a safe relative path`);
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `清单字段 ${label} 必须是安全的相对路径`);
   }
   return posix.normalize(value);
 }
@@ -517,13 +517,13 @@ function assertRelativeBundlePath(value: string, label: string): string {
 async function assertRegularFile(bundleRoot: string, relativePath: string, label: string): Promise<void> {
   const target = resolve(bundleRoot, relativePath);
   if (!isPathInside(bundleRoot, target)) {
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `${label} escapes bundle root`);
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `清单字段 ${label} 超出发布包目录范围`);
   }
   try {
     const details = await lstat(target);
-    if (!details.isFile()) throw new Error('not a regular file');
+    if (!details.isFile()) throw new Error('目标不是普通文件');
   } catch (error) {
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `${label} does not exist`, error);
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', `清单字段 ${label} 指向的文件不存在`, error);
   }
 }
 
@@ -532,7 +532,7 @@ async function validateNoSymlinks(root: string, current = root): Promise<void> {
   for (const entry of entries) {
     const target = join(current, entry.name);
     if (entry.isSymbolicLink()) {
-      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `bundle contains a symbolic link: ${relative(root, target)}`);
+      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `发布包包含不允许的符号链接：${relative(root, target)}`);
     }
     if (entry.isDirectory()) await validateNoSymlinks(root, target);
   }
@@ -556,7 +556,7 @@ async function updateBundlePayloadHash(root: string, current: string, hash: Retu
     const target = join(current, entry.name);
     const relativePath = relative(root, target).replaceAll('\\', '/');
     if (entry.isSymbolicLink()) {
-      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `bundle contains a symbolic link: ${relativePath}`);
+      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', `发布包包含不允许的符号链接：${relativePath}`);
     }
     if (entry.isDirectory()) {
       await updateBundlePayloadHash(root, target, hash);
@@ -583,7 +583,7 @@ async function validateNativeAddons(root: string): Promise<void> {
     } catch (error) {
       throw new UpdateCenterLocalUpdateError(
         'NATIVE_MODULE_INVALID',
-        `native addon cannot be loaded: ${relative(root, modulePath)}`,
+        `无法加载原生扩展模块：${relative(root, modulePath)}`,
         error,
       );
     }
@@ -602,44 +602,44 @@ export async function validateUpdateCenterBundle(input: {
   try {
     const bundleDetails = await lstat(bundleDir);
     if (!bundleDetails.isDirectory() || bundleDetails.isSymbolicLink()) {
-      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', 'bundle root must be a real directory');
+      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', '发布包根目录必须是真实目录');
     }
   } catch (error) {
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release bundle directory is missing', error);
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', '缺少发布包目录', error);
   }
   let manifestPayload: unknown;
   try {
     const manifestPath = join(bundleDir, MANIFEST_FILE);
     const manifestDetails = await lstat(manifestPath);
     if (!manifestDetails.isFile() || manifestDetails.isSymbolicLink()) {
-      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', 'release.json must be a regular file');
+      throw new UpdateCenterLocalUpdateError('UNSAFE_ARCHIVE', 'release.json 必须是普通文件');
     }
     manifestPayload = JSON.parse(await readFile(manifestPath, 'utf8')) as unknown;
   } catch (error) {
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release.json is missing or invalid', error);
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release.json 缺失或格式无效', error);
   }
   const manifest = normalizeManifest(manifestPayload);
-  if (!manifest) throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release.json does not match the release schema');
+  if (!manifest) throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release.json 不符合发布清单格式要求');
   const parsedVersion = parseReleaseVersion(manifest.version);
-  if (!parsedVersion) throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'release version is not a release SemVer');
+  if (!parsedVersion) throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', '发布版本号不是有效的发布版 SemVer');
   if (input.targetVersion) {
     const target = parseReleaseVersion(input.targetVersion);
     if (!target || target.normalized !== parsedVersion.normalized) {
-      throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', 'release manifest version does not match target version');
+      throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', '发布清单版本与目标版本不一致');
     }
   }
   if (input.architecture && manifest.arch !== input.architecture) {
-    throw new UpdateCenterLocalUpdateError('ARCHITECTURE_MISMATCH', `release targets ${manifest.arch}, expected ${input.architecture}`);
+    throw new UpdateCenterLocalUpdateError('ARCHITECTURE_MISMATCH', `发布包架构为 ${manifest.arch}，与当前架构 ${input.architecture} 不匹配`);
   }
   const nodeBlock = nodeBlockReason(manifest.nodeMajor, input.expectedNodeMajor);
   if (nodeBlock) throw new UpdateCenterLocalUpdateError('NODE_VERSION_MISMATCH', nodeBlock);
   if (input.artifactName && manifest.artifactName !== input.artifactName) {
-    throw new UpdateCenterLocalUpdateError('ARTIFACT_MISMATCH', 'release manifest artifact name does not match downloaded asset');
+    throw new UpdateCenterLocalUpdateError('ARTIFACT_MISMATCH', '发布清单中的安装包名称与下载文件不一致');
   }
   if (input.artifactName && (!manifest.artifactName || !manifest.artifactSha256)) {
-    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', 'downloaded release manifest must include artifact metadata');
+    throw new UpdateCenterLocalUpdateError('INVALID_MANIFEST', '已下载的发布清单缺少安装包校验元数据');
   }
   const entrypoint = assertRelativeBundlePath(manifest.entrypoint, 'entrypoint');
   await assertRegularFile(bundleDir, entrypoint, 'entrypoint');
@@ -648,7 +648,7 @@ export async function validateUpdateCenterBundle(input: {
   }
   await validateNoSymlinks(bundleDir);
   if (manifest.artifactSha256 && manifest.artifactSha256 !== await hashBundlePayload(bundleDir)) {
-    throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'release manifest payload checksum does not match the bundle');
+    throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', '发布清单内容校验和与实际文件不一致');
   }
   if (input.validateNativeModules !== false) await validateNativeAddons(bundleDir);
   return manifest;
@@ -665,13 +665,13 @@ async function fetchWithRedirects(
     if (!isRedirect(response.status)) return response;
     const location = response.headers.get('location');
     await response.body?.cancel().catch(() => undefined);
-    if (!location) throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', 'release server returned a redirect without a location');
+    if (!location) throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', '发布服务器返回了缺少目标地址的重定向');
     if (redirectCount === UPDATE_CENTER_MAX_REDIRECTS) {
-      throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', 'release download exceeded redirect limit');
+      throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', '发布包下载重定向次数超过上限');
     }
     url = validateUpdateCenterDownloadUrl(new URL(location, url));
   }
-  throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', 'release download redirect failed');
+  throw new UpdateCenterLocalUpdateError('DOWNLOAD_REDIRECT', '发布包下载重定向失败');
 }
 
 async function streamResponseToFile(
@@ -687,27 +687,27 @@ async function streamResponseToFile(
   let reader: ReturnType<typeof createReader> | undefined;
   let created = false;
   try {
-    if (!response.ok) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', `release download failed with HTTP ${response.status}`);
+    if (!response.ok) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', `发布包下载失败（HTTP ${response.status}）`);
     const declaredLength = Number.parseInt(response.headers.get('content-length') || '', 10);
     const totalBytes = Number.isFinite(declaredLength) && declaredLength >= 0 ? declaredLength : null;
-    if (totalBytes !== null && totalBytes > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
-    if (!response.body) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', 'release response did not include a body');
+    if (totalBytes !== null && totalBytes > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `发布包大小超过 ${maxBytes} 字节上限`);
+    if (!response.body) throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', '发布包下载响应缺少正文内容');
     await mkdir(dirname(destination), { recursive: true });
     try { output = await open(destination, 'wx', 0o600); created = true; } catch (error) {
-      throw new UpdateCenterLocalUpdateError('DOWNLOAD_WRITE_FAILED', 'unable to create release staging file', error);
+      throw new UpdateCenterLocalUpdateError('DOWNLOAD_WRITE_FAILED', '无法创建发布包暂存文件，请检查目录权限', error);
     }
     const hash = createHash('sha256');
     let downloadedBytes = 0;
     reader = response.body.getReader();
     while (true) {
-      if (signal?.aborted) throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', 'release download was aborted');
+      if (signal?.aborted) throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', '发布包下载已取消');
       const { done, value } = await reader.read();
       if (done) break;
       const chunk = Buffer.from(value);
-      if (downloadedBytes + chunk.byteLength > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `release download exceeds the ${maxBytes}-byte limit`);
+      if (downloadedBytes + chunk.byteLength > maxBytes) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', `发布包大小超过 ${maxBytes} 字节上限`);
       for (let offset = 0; offset < chunk.byteLength;) {
         const { bytesWritten } = await output.write(chunk, offset, chunk.byteLength - offset);
-        if (bytesWritten <= 0) throw new Error('download write made no progress');
+        if (bytesWritten <= 0) throw new Error('下载写入未产生进度');
         offset += bytesWritten;
       }
       downloadedBytes += chunk.byteLength;
@@ -718,7 +718,7 @@ async function streamResponseToFile(
     await output.close();
     output = undefined;
     const sha256 = hash.digest('hex');
-    if (expectedSha256 && sha256 !== expectedSha256) throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'release checksum does not match checksums.txt');
+    if (expectedSha256 && sha256 !== expectedSha256) throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', '发布包校验和与 checksums.txt 不一致');
     return { sha256, size: downloadedBytes };
   } catch (error) {
     if (reader) await reader.cancel(undefined).catch(() => undefined);
@@ -742,7 +742,7 @@ export async function downloadUpdateCenterAsset(input: {
 }): Promise<{ sha256: string; size: number }> {
   const expectedSha256 = input.expectedSha256 ? normalizeSha256(input.expectedSha256) : null;
   if (input.expectedSha256 && !expectedSha256) {
-    throw new UpdateCenterLocalUpdateError('INVALID_CHECKSUM', 'expected checksum must be a SHA-256 hex digest');
+    throw new UpdateCenterLocalUpdateError('INVALID_CHECKSUM', '预期校验和必须是 64 位 SHA-256 十六进制字符串');
   }
   try {
     const response = await fetchWithRedirects(
@@ -759,10 +759,10 @@ export async function downloadUpdateCenterAsset(input: {
     return await streamResponseToFile(response, input.destination, expectedSha256, input.signal, input.onProgress, input.maxBytes);
   } catch (error) {
     if (input.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
-      throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', 'release download was aborted', error);
+      throw new UpdateCenterLocalUpdateError('DOWNLOAD_ABORTED', '发布包下载已取消', error);
     }
     if (error instanceof UpdateCenterLocalUpdateError) throw error;
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', summarizeError(error, 'update failed'), error);
+    throw new UpdateCenterLocalUpdateError('DOWNLOAD_FAILED', summarizeError(error, '更新失败'), error);
   }
 }
 
@@ -780,7 +780,7 @@ async function resolveInstallTarget(input: UpdateCenterInstallInput, architectur
   let candidate = input.candidate || null;
   if (!candidate && input.archivePath && requestedVersion) {
     const parsed = parseReleaseVersion(requestedVersion);
-    if (!parsed) throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', 'requested release version is invalid');
+    if (!parsed) throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', '请求的目标版本号无效');
     candidate = {
       source: 'github-release',
       channel: parsed.channel,
@@ -798,41 +798,41 @@ async function resolveInstallTarget(input: UpdateCenterInstallInput, architectur
   if (!candidate) {
     candidate = requestedVersion ? await fetchGitHubRelease(requestedVersion, input.channel) : await fetchLatestGitHubRelease(input.channel);
   }
-  if (!candidate) throw new UpdateCenterLocalUpdateError('RELEASE_NOT_FOUND', 'eligible GitHub release was not found');
+  if (!candidate) throw new UpdateCenterLocalUpdateError('RELEASE_NOT_FOUND', '未找到可用的官方 GitHub Release');
   if (candidate.source !== 'github-release') {
-    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_RELEASE_SOURCE', 'only official GitHub releases can be installed');
+    throw new UpdateCenterLocalUpdateError('UNSUPPORTED_RELEASE_SOURCE', '仅支持安装官方 GitHub Release');
   }
   const parsed = parseReleaseVersion(requestedVersion || candidate.normalizedVersion);
   if (!parsed || parsed.normalized !== candidate.normalizedVersion) {
-    throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', 'requested release version is invalid or does not match the candidate');
+    throw new UpdateCenterLocalUpdateError('VERSION_MISMATCH', '请求的目标版本号无效或与候选版本不一致');
   }
   if (candidate.tagName !== `v${parsed.normalized}` || (candidate.channel && candidate.channel !== parsed.channel)
     || (candidate.prerelease !== undefined && candidate.prerelease !== (parsed.channel === 'development'))
     || (input.channel === 'stable' && parsed.channel !== 'stable')) {
-    throw new UpdateCenterLocalUpdateError('CHANNEL_MISMATCH', 'release version, channel and prerelease status do not match');
+    throw new UpdateCenterLocalUpdateError('CHANNEL_MISMATCH', '发布版本、通道与预发布标记不匹配');
   }
   const asset = input.asset || findServerReleaseAsset(candidate, architecture);
   const expectedAssetName = buildServerReleaseAssetName(parsed.normalized, architecture);
   if (asset && asset.name !== expectedAssetName) {
-    throw new UpdateCenterLocalUpdateError('ASSET_MISMATCH', `release asset must be named ${expectedAssetName}`);
+    throw new UpdateCenterLocalUpdateError('ASSET_MISMATCH', `发布安装包文件名必须是 ${expectedAssetName}`);
   }
   if (asset?.size !== null && asset?.size !== undefined && asset.size > UPDATE_CENTER_MAX_DOWNLOAD_BYTES) {
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', 'release asset exceeds the 512 MiB limit');
+    throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', '发布安装包超过 512 MiB 大小限制');
   }
   if (input.checksumAsset && input.checksumAsset.name !== 'checksums.txt') {
-    throw new UpdateCenterLocalUpdateError('CHECKSUM_ASSET_INVALID', 'checksum asset must be checksums.txt');
+    throw new UpdateCenterLocalUpdateError('CHECKSUM_ASSET_INVALID', '校验文件名称必须是 checksums.txt');
   }
   if (input.checksumAsset?.size !== null && input.checksumAsset?.size !== undefined && input.checksumAsset.size > UPDATE_CENTER_MAX_DOWNLOAD_BYTES) {
-    throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', 'checksum asset exceeds the 512 MiB limit');
+    throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', '校验文件超过 512 MiB 大小限制');
   }
   if (!input.archivePath && !asset) {
-    throw new UpdateCenterLocalUpdateError('ASSET_NOT_FOUND', `server asset ${buildServerReleaseAssetName(parsed.normalized, architecture)} is missing`);
+    throw new UpdateCenterLocalUpdateError('ASSET_NOT_FOUND', `缺少服务端安装包 ${buildServerReleaseAssetName(parsed.normalized, architecture)}`);
   }
   if (!input.archivePath && !asNullableString(asset?.downloadUrl)) {
-    throw new UpdateCenterLocalUpdateError('ASSET_INVALID', 'release asset does not provide a download URL');
+    throw new UpdateCenterLocalUpdateError('ASSET_INVALID', '发布安装包缺少下载地址');
   }
   if (input.checksumAsset && !asNullableString(input.checksumAsset.downloadUrl)) {
-    throw new UpdateCenterLocalUpdateError('CHECKSUM_ASSET_INVALID', 'checksum asset does not provide a download URL');
+    throw new UpdateCenterLocalUpdateError('CHECKSUM_ASSET_INVALID', '校验文件缺少下载地址');
   }
   return { candidate, version: parsed.normalized, asset, checksumAsset: input.checksumAsset || findChecksumsAsset(candidate) };
 }
@@ -842,10 +842,10 @@ async function copyAndHashLocalArchive(source: string, destination: string, expe
   try {
     details = await lstat(source);
   } catch (error) {
-    throw new UpdateCenterLocalUpdateError('ARCHIVE_NOT_FOUND', 'local release archive does not exist', error);
+    throw new UpdateCenterLocalUpdateError('ARCHIVE_NOT_FOUND', '本地发布包文件不存在', error);
   }
-  if (!details.isFile()) throw new UpdateCenterLocalUpdateError('ARCHIVE_NOT_FOUND', 'local release archive is not a regular file');
-  if (details.size > UPDATE_CENTER_MAX_DOWNLOAD_BYTES) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', 'release archive exceeds the 512 MiB limit');
+  if (!details.isFile()) throw new UpdateCenterLocalUpdateError('ARCHIVE_NOT_FOUND', '本地发布包路径不是普通文件');
+  if (details.size > UPDATE_CENTER_MAX_DOWNLOAD_BYTES) throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', '本地发布包超过 512 MiB 大小限制');
   await copyFile(source, destination, fsConstants.COPYFILE_EXCL);
   const hash = createHash('sha256');
   let size = 0;
@@ -853,12 +853,12 @@ async function copyAndHashLocalArchive(source: string, destination: string, expe
     const buffer = Buffer.from(chunk as Uint8Array);
     size += buffer.length;
     if (size > UPDATE_CENTER_MAX_DOWNLOAD_BYTES) {
-      throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', 'release archive exceeds the 512 MiB limit');
+      throw new UpdateCenterLocalUpdateError('DOWNLOAD_TOO_LARGE', '本地发布包超过 512 MiB 大小限制');
     }
     hash.update(buffer);
   }
   const sha256 = hash.digest('hex');
-  if (expectedSha256 && sha256 !== expectedSha256) throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'release checksum does not match expected digest');
+  if (expectedSha256 && sha256 !== expectedSha256) throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', '发布包校验和与预期摘要不一致');
   return { sha256, size };
 }
 
@@ -866,14 +866,14 @@ function relativePointerTarget(root: string, releasePath: string): string {
   const resolvedReleasePath = resolve(releasePath);
   const releasesRoot = resolve(root, 'releases');
   if (!isPathInside(releasesRoot, resolvedReleasePath) || resolvedReleasePath === releasesRoot) {
-    throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', 'release path is outside runtime releases');
+    throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', '目标版本目录超出 runtime/releases 范围');
   }
   const target = relative(root, resolvedReleasePath);
-  if (!target || target.startsWith('../') || isAbsolute(target)) throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', 'release path is outside runtime');
+  if (!target || target.startsWith('../') || isAbsolute(target)) throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', '目标版本目录超出 runtime 目录范围');
   const relativeRelease = relative(releasesRoot, resolvedReleasePath).replaceAll('\\', '/');
   const version = parseReleaseVersion(relativeRelease)?.normalized;
   if (!version || relativeRelease !== version || target !== `releases/${version}`) {
-    throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', 'release path is not a canonical version directory');
+    throw new UpdateCenterLocalUpdateError('INVALID_RELEASE_PATH', '目标版本目录不是规范的版本路径');
   }
   return target;
 }
@@ -887,7 +887,7 @@ async function atomicallySetPointer(root: string, pointer: 'current' | 'previous
     await rename(temporary, join(root, pointer));
   } catch (error) {
     await unlink(temporary).catch(() => undefined);
-    throw new UpdateCenterLocalUpdateError('POINTER_SWITCH_FAILED', `unable to replace ${pointer} pointer`, error);
+    throw new UpdateCenterLocalUpdateError('POINTER_SWITCH_FAILED', `切换版本指针 ${pointer} 失败`, error);
   }
 }
 
@@ -954,7 +954,7 @@ function buildPending(input: {
 async function assertNoPendingUpdate(root: string): Promise<void> {
   const pending = await loadUpdateCenterPendingState(root);
   if (pending) {
-    throw new UpdateCenterLocalUpdateError('RESTART_PENDING', 'an update restart is already pending');
+    throw new UpdateCenterLocalUpdateError('RESTART_PENDING', '已有更新待重启生效，请先等待重启完成');
   }
 }
 
@@ -964,20 +964,20 @@ async function assertReleasePathAvailable(root: string, releasePath: string): Pr
     details = await lstat(releasePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-    throw new UpdateCenterLocalUpdateError('RELEASE_PATH_UNAVAILABLE', 'unable to inspect the target release directory', error);
+    throw new UpdateCenterLocalUpdateError('RELEASE_PATH_UNAVAILABLE', '无法检查目标版本目录', error);
   }
   if (details.isSymbolicLink()) {
-    throw new UpdateCenterLocalUpdateError('RUNTIME_PATH_UNSAFE', 'target release directory must not be a symbolic link');
+    throw new UpdateCenterLocalUpdateError('RUNTIME_PATH_UNSAFE', '目标版本目录不能是符号链接');
   }
   if (!details.isDirectory()) {
-    throw new UpdateCenterLocalUpdateError('RELEASE_PATH_UNAVAILABLE', 'target release path is not a directory');
+    throw new UpdateCenterLocalUpdateError('RELEASE_PATH_UNAVAILABLE', '目标版本路径不是目录');
   }
   const currentPath = readUpdateCenterPointer(root, 'current');
   const previousPath = readUpdateCenterPointer(root, 'previous');
   if (currentPath === resolve(releasePath) || previousPath === resolve(releasePath)) {
-    throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', 'target release is already installed and protected');
+    throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', '目标版本已安装且受保护，无需重复安装');
   }
-  throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', 'target release is already installed');
+  throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', '目标版本已安装');
 }
 
 export async function listInstalledUpdateCenterVersions(runtimeDir?: string): Promise<UpdateCenterInstalledVersion[]> {
@@ -1093,11 +1093,11 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
 
     const archivePath = join(stagingPath, target.asset?.name || `${target.version}.tar.gz`);
     let expectedSha256 = normalizeSha256(input.expectedSha256);
-    if (input.expectedSha256 && !expectedSha256) throw new UpdateCenterLocalUpdateError('INVALID_CHECKSUM', 'expected checksum must be a SHA-256 hex digest');
+    if (input.expectedSha256 && !expectedSha256) throw new UpdateCenterLocalUpdateError('INVALID_CHECKSUM', '预期校验和必须是 64 位 SHA-256 十六进制字符串');
     if (!input.archivePath) {
       const signature = target.candidate.assets.find(({ name }) => name === RELEASE_CHECKSUM_SIGNATURE_ASSET);
       if (!target.checksumAsset?.downloadUrl || !signature?.downloadUrl) {
-        throw new UpdateCenterLocalUpdateError('SIGNATURE_MISSING', 'a signed release checksum manifest is required');
+        throw new UpdateCenterLocalUpdateError('SIGNATURE_MISSING', '缺少带签名的校验清单文件，无法验证官方发布包');
       }
       const checksumPath = join(stagingPath, 'checksums.txt');
       const signaturePath = join(stagingPath, RELEASE_CHECKSUM_SIGNATURE_ASSET);
@@ -1111,10 +1111,10 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       }
       const signedSha256 = parseChecksums(await readFile(checksumPath, 'utf8'), target.asset!.name);
       if (!signedSha256) {
-        throw new UpdateCenterLocalUpdateError('CHECKSUM_MISSING', 'checksums.txt does not contain the selected release asset');
+        throw new UpdateCenterLocalUpdateError('CHECKSUM_MISSING', 'checksums.txt 中未包含所选发布包的校验和');
       }
       if (expectedSha256 && expectedSha256 !== signedSha256) {
-        throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', 'expected checksum differs from the signed release manifest');
+        throw new UpdateCenterLocalUpdateError('CHECKSUM_MISMATCH', '预期校验和与签名校验清单不一致');
       }
       expectedSha256 = signedSha256;
     }
@@ -1140,13 +1140,13 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       validateNativeModules: input.validateNativeModules,
     });
     if (!input.archivePath && !manifest.databaseCompatibility) {
-      throw new UpdateCenterLocalUpdateError('DATABASE_COMPATIBILITY_MISSING', 'signed release must declare database compatibility');
+      throw new UpdateCenterLocalUpdateError('DATABASE_COMPATIBILITY_MISSING', '官方发布包清单缺少数据库兼容性声明');
     }
     const databaseBlockReason = await updateCenterDatabaseBlockReason(ready.root, manifest.databaseCompatibility,
       currentVersion === null || compareReleaseVersions(target.version, currentVersion) === 1);
     if (databaseBlockReason) throw new UpdateCenterLocalUpdateError('DATABASE_INCOMPATIBLE', databaseBlockReason);
     if (existsSync(releasePath)) {
-      throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', `release ${target.version} is already installed`);
+      throw new UpdateCenterLocalUpdateError('VERSION_ALREADY_INSTALLED', `版本 ${target.version} 已安装`);
     }
     await refreshState(ready.root, { updateState: 'switching', taskId });
     await rename(bundlePath, releasePath);
@@ -1200,12 +1200,12 @@ export async function installUpdateCenterRelease(input: UpdateCenterInstallInput
       }
       await refreshState(ready.root, {
         updateState: 'failed', taskId: recovered ? null : taskId,
-        restartPending: !recovered, lastError: summarizeError(error, 'update failed'),
+        restartPending: !recovered, lastError: summarizeError(error, '更新失败'),
       }).catch((stateError) => console.warn('[UpdateCenter] 保存安装失败状态时出错', stateError));
     }
 
     if (error instanceof UpdateCenterLocalUpdateError || error instanceof UpdateCenterUpdateInProgressError) throw error;
-    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, 'update failed'), error);
+    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, '更新失败'), error);
   } finally {
     if (stagingOwned) await rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
     await releaseLock(releaseLockRelease);
@@ -1234,15 +1234,15 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
       await assertNoPendingUpdate(ready.root);
       const installed = await listInstalledUpdateCenterVersions(ready.root);
       const requestedTargetVersion = asNullableString(input.targetVersion) || pointerVersion(ready.root, 'previous');
-      if (!requestedTargetVersion) throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', 'no previous release is installed');
+      if (!requestedTargetVersion) throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', '没有可回滚的上一版本');
       const parsedTargetVersion = parseReleaseVersion(requestedTargetVersion);
-      if (!parsedTargetVersion) throw new UpdateCenterLocalUpdateError('INVALID_VERSION', 'rollback target must be a release SemVer');
+      if (!parsedTargetVersion) throw new UpdateCenterLocalUpdateError('INVALID_VERSION', '回滚目标版本必须是有效的发布版 SemVer');
       const target = installed.find((entry) => parseReleaseVersion(entry.version)?.normalized === parsedTargetVersion.normalized);
-      if (!target) throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', `release ${requestedTargetVersion} is not installed`);
+      if (!target) throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', `版本 ${requestedTargetVersion} 尚未安装`);
       const currentPath = readUpdateCenterPointer(ready.root, 'current');
       const previousPath = readUpdateCenterPointer(ready.root, 'previous');
       if (target.current || (currentPath && resolve(currentPath) === resolve(target.path))) {
-        throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', 'rollback target is already the current release');
+        throw new UpdateCenterLocalUpdateError('ROLLBACK_UNAVAILABLE', '目标版本已经是当前运行版本');
       }
 
       await validateUpdateCenterBundle({
@@ -1299,7 +1299,7 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
             if (recovered) await clearUpdateCenterPendingState(ready.root);
             await refreshState(ready.root, {
               updateState: 'failed', taskId: recovered ? null : taskId,
-              restartPending: !recovered, lastError: summarizeError(error, 'update failed'),
+              restartPending: !recovered, lastError: summarizeError(error, '更新失败'),
             }).catch((stateError) => console.warn('[UpdateCenter] 保存版本切换失败状态时出错', stateError));
           }
         }
@@ -1308,7 +1308,7 @@ async function switchInstalledRelease(input: UpdateCenterRollbackInput, install:
     });
   } catch (error) {
     if (error instanceof UpdateCenterLocalUpdateError || error instanceof UpdateCenterUpdateInProgressError) throw error;
-    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, 'update failed'), error);
+    throw new UpdateCenterLocalUpdateError('UPDATE_FAILED', summarizeError(error, '更新失败'), error);
   }
 }
 
@@ -1317,7 +1317,7 @@ export async function markUpdateCenterFailed(error: unknown, runtimeDir?: string
   return await refreshState(root, {
     updateState: 'failed',
     restartPending: false,
-    lastError: summarizeError(error, 'update failed'),
+    lastError: summarizeError(error, '更新失败'),
   });
 }
 
@@ -1332,31 +1332,31 @@ export async function rollbackPendingUpdateCenter(
 ): Promise<UpdateCenterRuntimeState> {
   const root = resolveUpdateCenterRuntimeDir(runtimeDir);
   const initialPending = await loadUpdateCenterPendingState(root);
-  if (!initialPending) return await markUpdateCenterFailed(error || new Error('no pending update'), root);
+  if (!initialPending) return await markUpdateCenterFailed(error || new Error('当前没有待生效的更新'), root);
   const taskId = normalizeTaskId(initialPending.taskId);
   return await withUpdateCenterLock(root, taskId, async () => {
     const pending = await loadUpdateCenterPendingState(root);
-    if (!pending) return await markUpdateCenterFailed(error || new Error('no pending update'), root);
+    if (!pending) return await markUpdateCenterFailed(error || new Error('当前没有待生效的更新'), root);
     if (pending.rollbackBudget <= 0) {
       await clearUpdateCenterPendingState(root);
-      return await markUpdateCenterFailed(error || new Error('automatic rollback budget exhausted'), root);
+      return await markUpdateCenterFailed(error || new Error('自动回滚次数已用尽，请手动排查'), root);
     }
     const previousPath = readUpdateCenterPointer(root, 'previous');
     const candidatePath = readUpdateCenterPointer(root, 'current');
     if (!previousPath || !candidatePath) {
       await clearUpdateCenterPendingState(root);
-      return await markUpdateCenterFailed(error || new Error('previous release is unavailable'), root);
+      return await markUpdateCenterFailed(error || new Error('上一版本不可用，无法自动回滚'), root);
     }
     const candidateVersion = pointerVersion(root, 'current');
     const previousVersion = pointerVersion(root, 'previous');
     if (candidateVersion !== pending.targetVersion || (pending.previousVersion && previousVersion !== pending.previousVersion)) {
       await clearUpdateCenterPendingState(root);
-      return await markUpdateCenterFailed(error || new Error('pending release pointers do not match'), root);
+      return await markUpdateCenterFailed(error || new Error('待生效更新的版本指针不一致'), root);
     }
     const previousManifest = normalizeManifest(JSON.parse(await readFile(join(previousPath, MANIFEST_FILE), 'utf8')));
     const blockReason = previousManifest
       ? nodeBlockReason(previousManifest.nodeMajor) || await updateCenterDatabaseBlockReason(root, previousManifest.databaseCompatibility)
-      : 'previous manifest is invalid';
+      : '上一版本的发布清单无效';
     if (blockReason) {
       await clearUpdateCenterPendingState(root);
       return markUpdateCenterFailed(blockReason, root);

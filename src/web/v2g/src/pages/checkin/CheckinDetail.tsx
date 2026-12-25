@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useDomainResource } from '@/app/domainResources';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { Editor, FormSection } from '@/components/shared/ManagementUi';
 import { FactList, RawRecord } from '@/components/shared/Specs';
@@ -63,7 +64,11 @@ export function CheckinDetail({
         <p className="flex items-center font-semibold">
           <LampStatus state={lamp}>{lamp === 'on' ? item.message || '已签到' : RESULTS[lamp]}</LampStatus>
         </p>
-        {lamp !== 'on' && item.message && <p translate="no" className="break-words whitespace-pre-wrap">{item.message}</p>}
+        {lamp !== 'on' && item.message && (
+          <p className="break-words whitespace-pre-wrap">
+            <ErrorText error={item.message} expandable />
+          </p>
+        )}
       </div>
       <FactList
         items={[

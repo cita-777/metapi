@@ -738,3 +738,7 @@ export function useI18n() {
   }
   return value;
 }
+
+export function useOptionalI18n(): I18nContextValue | null {
+  return useContext(I18nContext);
+}

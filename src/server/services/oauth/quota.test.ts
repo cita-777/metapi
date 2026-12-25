@@ -77,15 +77,15 @@ describe('oauth quota snapshot helpers', () => {
     expect(snapshot).toEqual({
       status: 'unsupported',
       source: 'official',
-      providerMessage: 'official quota windows are not exposed for antigravity oauth',
+      providerMessage: '当前 antigravity OAuth 未提供官方额度窗口',
       windows: {
         fiveHour: {
           supported: false,
-          message: 'official 5h quota window is unavailable for this provider',
+          message: '该提供方不支持官方 5h 额度窗口',
         },
         sevenDay: {
           supported: false,
-          message: 'official 7d quota window is unavailable for this provider',
+          message: '该提供方不支持官方 7d 额度窗口',
         },
       },
     });
@@ -101,7 +101,7 @@ describe('oauth quota snapshot helpers', () => {
 
     expect(reset).toEqual({
       resetAt: '2026-03-18T02:20:00.000Z',
-      message: 'codex usage_limit_reached reset hint observed from upstream',
+      message: '已从上游获取 Codex 限额重置时间提示',
     });
   });
 });

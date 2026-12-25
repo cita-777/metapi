@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, KeyRound, LogOut, RotateCw } from 'lucide-react';
 import { api } from '../../../api';
 import { getAuthSession } from '../../../authSession';
+import { isAbortError } from '../../../components/useAsyncResource';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { PageHeading } from '@/components/shared/ManagementUi';
 import { SecretCapsule } from '@/components/shared/PiCapsule';
@@ -21,7 +22,7 @@ export default function MonitorsPage() {
   const [updating, setUpdating] = useState(false);
   const [cookie, setCookie] = useState('');
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState('');
+  const [saveError, setSaveError] = useState<string | Error>('');
   const mutation = useRef<AbortController | null>(null);
   const configured = config.data?.ldohCookieConfigured === true;
 
@@ -45,10 +46,10 @@ export default function MonitorsPage() {
       setUpdating(false);
       toast.success(result.message);
     } catch (error) {
-      if (controller.signal.aborted || session.signal.aborted) return;
-      const message = error instanceof Error ? error.message : '保存 Cookie 失败';
-      if (value === null) toast.error(message);
-      else setSaveError(message);
+      if (controller.signal.aborted || session.signal.aborted || isAbortError(error)) return;
+      const failure = error instanceof Error ? error : '保存 Cookie 失败';
+      if (value === null) toast.error(failure);
+      else setSaveError(failure);
     } finally {
       mutation.current = null;
       if (!controller.signal.aborted) setSaving(false);

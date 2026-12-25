@@ -82,7 +82,7 @@ describe('sites proxy settings', () => {
 
     expect(duplicate.statusCode).toBe(409);
     expect(duplicate.json()).toMatchObject({
-      error: expect.stringContaining('already exists'),
+      error: expect.stringContaining('已存在'),
       reason: 'duplicate',
       existingSiteId: (first.json() as { id: number }).id,
     });
@@ -111,7 +111,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(duplicate.statusCode).toBe(409);
-    expect((duplicate.json() as { error?: string }).error).toContain('already exists');
+    expect((duplicate.json() as { error?: string }).error).toContain('已存在');
   });
 
   it('rejects invalid useSystemProxy flag', async () => {
@@ -127,7 +127,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid useSystemProxy');
+    expect((response.json() as { error?: string }).error).toContain('使用系统代理开关无效');
   });
 
   it('rejects invalid proxy url', async () => {
@@ -143,7 +143,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid proxyUrl');
+    expect((response.json() as { error?: string }).error).toContain('代理地址无效');
   });
 
   it('rejects invalid site global weight', async () => {
@@ -159,7 +159,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid globalWeight');
+    expect((response.json() as { error?: string }).error).toContain('站点权重无效');
   });
 
   it('rejects invalid external checkin url', async () => {
@@ -175,7 +175,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid externalCheckinUrl');
+    expect((response.json() as { error?: string }).error).toContain('手动签到地址无效');
   });
 
   it('updates per-site proxy settings for an existing site', async () => {
@@ -313,7 +313,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(409);
-    expect((response.json() as { error?: string }).error).toContain('already exists');
+    expect((response.json() as { error?: string }).error).toContain('已存在');
   });
 
   it('rejects blank platform updates instead of persisting an empty platform', async () => {
@@ -338,7 +338,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('platform');
+    expect((response.json() as { error?: string }).error).toContain('平台类型无效');
   });
 
   it('rejects invalid custom headers json', async () => {
@@ -354,7 +354,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid customHeaders');
+    expect((response.json() as { error?: string }).error).toContain('自定义请求头格式无效');
   });
 
   it('rejects invalid custom header override priority flag', async () => {
@@ -370,7 +370,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid customHeadersOverrideRequestHeaders');
+    expect((response.json() as { error?: string }).error).toContain('覆盖同名请求头开关无效');
   });
 
   it('rejects custom headers with non-string values', async () => {
@@ -388,7 +388,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('must use a string value');
+    expect((response.json() as { error?: string }).error).toContain('值必须是字符串');
   });
 
   it('rejects create payloads whose name is not a string', async () => {
@@ -403,7 +403,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid name');
+    expect((response.json() as { error?: string }).error).toContain('站点名称不能为空');
   });
 
   it('rejects update payloads whose url is not a string', async () => {
@@ -428,7 +428,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid url');
+    expect((response.json() as { error?: string }).error).toContain('站点地址不能为空');
   });
 
   it('rejects create payloads that are not objects', async () => {
@@ -439,7 +439,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid site payload');
+    expect((response.json() as { error?: string }).error).toContain('站点请求参数无效');
   });
 
   it('rejects update payloads that are not objects', async () => {
@@ -462,7 +462,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Invalid site payload');
+    expect((response.json() as { error?: string }).error).toContain('站点请求参数无效');
   });
 
   it('detects Aliyun CodingPlan endpoints with initialization preset metadata', async () => {
@@ -509,7 +509,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('url');
+    expect((response.json() as { error?: string }).error).toContain('站点地址不能为空');
   });
 
   it('does not force CodingPlan preset metadata when the user explicitly chooses generic openai', async () => {
@@ -580,7 +580,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(duplicate.statusCode).toBe(409);
-    expect((duplicate.json() as { error?: string }).error).toContain('already exists');
+    expect((duplicate.json() as { error?: string }).error).toContain('已存在');
   });
 
   it('canonicalizes update payload url, strips known non-api api suffixes, and normalizes platform before saving', async () => {

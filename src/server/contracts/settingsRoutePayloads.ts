@@ -61,10 +61,10 @@ export type SystemProxyTestPayload = z.output<typeof systemProxyTestPayloadSchem
 function formatSettingsPayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
   if (firstPath === 'exportType') {
-    return 'Invalid exportType. Expected all/accounts/preferences.';
+    return '导出类型无效，仅支持 all、accounts 或 preferences';
   }
   if (firstPath === 'type') {
-    return 'Invalid type. Expected all/accounts/preferences.';
+    return '导出类型无效，仅支持 all、accounts 或 preferences';
   }
   if (firstPath === 'channel') {
     return '通知渠道无效';
@@ -73,16 +73,16 @@ function formatSettingsPayloadError(error: z.ZodError): string {
     return '系统代理地址格式无效：需要 string';
   }
   if (firstPath === 'dialect') {
-    return 'Invalid dialect. Expected sqlite/mysql/postgres.';
+    return '数据库类型无效，仅支持 sqlite、mysql 或 postgres';
   }
   if (firstPath === 'connectionString') {
-    return 'Invalid connectionString. Expected non-empty string.';
+    return '数据库连接地址不能为空';
   }
   if (firstPath === 'overwrite') {
-    return 'Invalid overwrite. Expected boolean.';
+    return '覆盖模式参数无效，应为布尔值';
   }
   if (firstPath === 'ssl') {
-    return 'Invalid ssl. Expected boolean.';
+    return 'SSL 开关参数无效，应为布尔值';
   }
   if (firstPath === 'data') {
     return '导入数据格式错误：需要 JSON 对象';
@@ -117,7 +117,7 @@ function formatSettingsPayloadError(error: z.ZodError): string {
   if (firstPath === 'logCleanupProgramLogsEnabled') {
     return '自动清理程序日志格式无效：需要 boolean';
   }
-  return 'Invalid settings payload.';
+  return '系统设置请求参数无效';
 }
 
 const parserOptions = { formatError: formatSettingsPayloadError };

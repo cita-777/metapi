@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/controls';
 import { useSidebar } from '@/components/ui/sidebar';
+import { useErrorText } from '@/components/shared/ErrorText';
 import { Choice, Editor, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { ChannelPriorityBoard } from '@/pages/routes/ChannelPriorityBoard';
@@ -30,6 +31,7 @@ import {
 import { persistRouteDraft, RouteSaveError, useRoutingResources } from './useRoutesResources';
 import { api } from '../../../../api';
 import { getAuthSession } from '../../../../authSession';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import { setSiteModelsDisabled, useResourceAction } from '../management/resourceQueries';
 import { createUuid } from '../../../../browser';
 import { useI18n } from '../../../../i18n';
@@ -87,6 +89,7 @@ export function RouteInspector({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const errorText = useErrorText();
   const { isNarrow } = useSidebar();
   const { state, mutate, connById, resource } = useRoutingResources();
   const operation = useRef<AbortController | null>(null);
@@ -103,7 +106,7 @@ export function RouteInspector({
     [],
   );
   const [draft, setDraft] = useState<RouteItem>(() => structuredClone(initial));
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<string | Error>();
   const [issue, setIssue] = useState<RouteIssue | null>(null);
   const fieldId = useId();
   const [openChannels, setOpenChannels] = useState<ReadonlySet<string>>(new Set());
@@ -331,10 +334,10 @@ export function RouteInspector({
       toast.success(create ? '路由已创建' : '路由已保存');
       onClose();
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isAbortError(error)) return;
       if (error instanceof RouteSaveError && error.savedRouteId)
         setDraft((previous) => ({ ...previous, id: String(error.savedRouteId) }));
-      setError(error instanceof Error ? error.message : '保存失败');
+      setError(error instanceof Error ? error : '保存失败');
       invalidateDomains(['routes', 'models'], session);
     } finally {
       operation.current = null;
@@ -416,7 +419,8 @@ export function RouteInspector({
         previewChannelIds: response.channelIds,
       }));
     } catch (error) {
-      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : '模拟失败');
+      if (!controller.signal.aborted && !isAbortError(error))
+        setError(error instanceof Error ? error : '模拟失败');
     } finally {
       if (!controller.signal.aborted) setSimulating(false);
     }
@@ -496,8 +500,8 @@ export function RouteInspector({
           {issue ? (
             issueText('model')
           ) : matched?.error ? (
-            <p id={issueId('model')} role="alert" className="text-xs text-[var(--cb-down)]">
-              {matched.error}
+            <p id={issueId('model')} role="alert" translate="no" className="text-xs text-[var(--cb-down)]">
+              {errorText(matched.error)}
             </p>
           ) : (
             matched && (

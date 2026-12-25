@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LineLamp, type LampState } from '@/components/shared/Lamps';
 import { Button } from '@/components/ui/button';
 import type { ImportResult } from '../../../../domain/operationsContracts';
@@ -57,19 +58,27 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
       <div className="min-w-0 flex-1 basis-64">
         <p className="text-control font-semibold">{title.text}</p>
         {detail !== title.text && (
-          <p className="cb-muted mt-0.5 text-xs leading-relaxed break-words">{detail}</p>
+          <p className="cb-muted mt-0.5 text-xs leading-relaxed break-words">
+            {result && result.outcome !== 'complete' ? (
+              <ErrorText error={detail} expandable />
+            ) : (
+              detail
+            )}
+          </p>
         )}
         {summary && <p className="cb-muted mt-0.5 text-xs leading-relaxed">{summary}</p>}
         {result?.warnings && (
           <ul className="cb-muted mt-0.5 max-h-40 overflow-y-auto text-xs leading-relaxed break-words">
             {result.warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
+              <li key={warning}>
+                <ErrorText error={warning} expandable />
+              </li>
             ))}
           </ul>
         )}
         {action.error && (
           <p role="alert" className="mt-0.5 text-xs text-[var(--cb-down)]">
-            {action.error}
+            <ErrorText error={action.error} expandable />
           </p>
         )}
       </div>

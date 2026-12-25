@@ -66,7 +66,7 @@ describe('accounts login shield detection', () => {
     const body = response.json() as { success?: boolean; shieldBlocked?: boolean; message?: string };
     expect(body.success).toBe(false);
     expect(body.shieldBlocked).toBe(true);
-    expect((body.message || '').toLowerCase()).toContain('shield');
+    expect(body.message || '').toContain('反爬验证');
     expect(body.message || '').not.toContain('Unexpected token');
   });
 
@@ -128,7 +128,7 @@ describe('accounts login shield detection', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid siteId. Expected positive number.',
+      message: '站点 ID 无效，应为正整数',
     });
   });
 });

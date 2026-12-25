@@ -34,7 +34,7 @@ function SiteModelExclusions({ close }: { close: () => void }) {
       title="按站点禁用模型"
       draft={models}
       saving={action.busy}
-      error={sites.error?.message ?? action.error}
+      error={sites.error ?? (action.error || null)}
       onClose={close}
       onSave={models ? () => void save(models) : undefined}
     >

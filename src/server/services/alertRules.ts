@@ -82,6 +82,9 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
     text.includes('check-in is not supported') ||
     text.includes('checkin is not supported') ||
     text.includes('does not support checkin') ||
-    text.includes('not support checkin')
+    text.includes('not support checkin') ||
+    text.includes('签到接口不存在') ||
+    text.includes('签到端点不存在') ||
+    text.includes('不支持签到')
   );
 }

@@ -15,7 +15,7 @@ export async function loadUpdateCenterDatabaseHighWater(runtimeDir: string): Pro
   if (!current) return null;
   const payload = JSON.parse(await readFile(join(current, 'release.json'), 'utf8')) as { databaseCompatibility?: unknown };
   const contract = normalizeDatabaseCompatibility(payload.databaseCompatibility);
-  if (payload.databaseCompatibility != null && !contract) throw new Error('current database compatibility manifest is invalid');
+  if (payload.databaseCompatibility != null && !contract) throw new Error('当前版本的数据库兼容性清单无效');
   return contract;
 }
 
@@ -37,9 +37,9 @@ export async function prepareUpdateCenterDatabaseAttempt(input: {
   if (!releaseRoot || !runtime) return;
   const payload = JSON.parse(await readFile(join(releaseRoot, 'release.json'), 'utf8'));
   const contract = normalizeDatabaseCompatibility(payload.databaseCompatibility);
-  if (!contract) throw new Error('DATABASE_INCOMPATIBLE: running release has no valid database contract');
+  if (!contract) throw new Error('DATABASE_INCOMPATIBLE：当前运行版本缺少有效的数据库兼容声明，无法切换数据库');
   const env = { ...process.env, DB_TYPE: input.dialect, DB_URL: input.connectionString || '', DATA_DIR: input.dataDir || config.dataDir };
   const high = await readDatabaseHighWaterAsync(runtime, env);
-  if (!canRunDatabaseContract(contract, high, true)) throw new Error('DATABASE_INCOMPATIBLE: selected database cannot run this release');
+  if (!canRunDatabaseContract(contract, high, true)) throw new Error('DATABASE_INCOMPATIBLE：所选数据库版本与当前运行版本不兼容，无法启动');
   await recordDatabaseAttemptAsync(runtime, { version: payload.version, databaseCompatibility: contract }, 'server-bootstrap', env);
 }

@@ -609,7 +609,7 @@ describe('接口', () => {
     serve({ 'POST /api/test/proxy': reply(502, { message: 'Upstream returned HTTP 429: too many requests' }) });
     await openBench();
     fireEvent.click(submit());
-    expect((await result().findByRole('alert')).textContent).toBe('上游返回 HTTP 429：too many requests');
+    expect((await result().findByRole('alert')).textContent).toBe('上游返回 HTTP 429：请求过于频繁，触发限流，请稍后重试');
   });
 
   it('上传文件以表单发送，成功后可以接着下载', async () => {

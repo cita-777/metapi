@@ -14,7 +14,7 @@ export class DoneHubAdapter extends OneHubAdapter {
   // DoneHub deployments generally do not expose /api/user/checkin.
   // Mark as unsupported so higher-level logic records it as skipped instead of failed.
   override async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
-    return { success: false, message: 'checkin endpoint not found' };
+    return { success: false, message: '站点不支持签到，未找到签到接口' };
   }
 
   // DoneHub reports `quota` as remaining balance and `used_quota` as spent amount.

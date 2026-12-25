@@ -191,7 +191,8 @@ function isVerificationTimeoutError(error: unknown): boolean {
   return (
     lowered.includes("timeout") ||
     lowered.includes("timed out") ||
-    lowered.includes("abort")
+    lowered.includes("abort") ||
+    lowered.includes("超时")
   );
 }
 
@@ -390,7 +391,7 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       const { siteId, platformUserId } = parsedBody.data;
       const parsedProxy = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
-      if (!parsedProxy.valid) return reply.code(400).send({ success: false, message: "Invalid proxyUrl" });
+      if (!parsedProxy.valid) return reply.code(400).send({ success: false, message: "代理地址无效" });
       const accessToken = (parsedBody.data.accessToken || "").trim();
       const credentialMode = resolveRequestedCredentialMode(
         parsedBody.data.credentialMode,
@@ -400,7 +401,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         .from(schema.sites)
         .where(eq(schema.sites.id, siteId))
         .get();
-      if (!site) return { success: false, message: "site not found" };
+      if (!site) return { success: false, message: "没有找到这个站点，请刷新页面" };
 
       let proxyUrl = parsedProxy.proxyUrl;
       const { accountId } = parsedBody.data;
@@ -470,7 +471,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             success: false,
             needsUserId: true,
             message:
-              "This site requires a user ID. Please fill in your site user ID.",
+              "该站点需要填写用户 ID，请补充站点用户 ID 后重试",
           };
         }
 
@@ -479,7 +480,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             success: false,
             invalidUserId: true,
             message:
-              "The provided user ID does not match this token. Please check your site user ID.",
+              "填写的用户 ID 与当前令牌不匹配，请核对站点用户 ID",
           };
         }
 
@@ -488,7 +489,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             success: false,
             shieldBlocked: true,
             message:
-              "This site is shielded by anti-bot challenge. Create an API key on the target site and import that key.",
+              "该站点开启了反爬验证，请在目标站点创建 API Key 后导入",
           };
         }
 
@@ -610,7 +611,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         message:
           credentialMode === "session"
             ? "Session Token 验证失败"
-            : "Token invalid: cannot use it as session cookie or API key",
+            : "令牌无效，既无法作为会话 Cookie 也不支持作为 API Key 使用",
       };
     },
   );
@@ -696,7 +697,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     if (!site) {
       return reply
         .code(400)
-        .send({ success: false, message: "site not found" });
+        .send({ success: false, message: "没有找到这个站点，请刷新页面" });
     }
 
     const adapter = getAdapter(site.platform);
@@ -705,7 +706,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         .code(400)
         .send({
           success: false,
-          message: `platform not supported: ${site.platform}`,
+          message: `不支持的平台：${site.platform}`,
         });
     }
 
@@ -835,7 +836,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         .where(eq(schema.accounts.id, id))
         .get();
       if (!row) {
-        return reply.code(404).send({ message: "account not found" });
+        return reply.code(404).send({ message: "没有找到这个连接，请刷新页面" });
       }
       const account = row.accounts;
       const site = row.sites;
@@ -896,7 +897,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (normalizedPinned === null) {
           return reply
             .code(400)
-            .send({ message: "Invalid isPinned value. Expected boolean." });
+            .send({ message: "置顶设置无效，应为布尔值" });
         }
         updates.isPinned = normalizedPinned;
       }
@@ -908,7 +909,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             .code(400)
             .send({
               message:
-                "Invalid sortOrder value. Expected non-negative integer.",
+                "显示顺序无效，应为非负整数",
             });
         }
         updates.sortOrder = normalizedSortOrder;
@@ -925,7 +926,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           proxyUrl: normalizedProxy,
         } = parseSiteProxyUrlInput(body.proxyUrl);
         if (present && !valid) {
-          return reply.code(400).send({ message: "Invalid proxy URL format" });
+          return reply.code(400).send({ message: "代理地址格式无效" });
         }
         updates.extraConfig = mergeAccountExtraConfig(baseExtraConfig, {
           proxyUrl: normalizedProxy ?? undefined,
@@ -1023,10 +1024,10 @@ export async function accountsRoutes(app: FastifyInstance) {
     const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || "").trim();
     if (ids.length === 0) {
-      return reply.code(400).send({ message: "ids is required" });
+      return reply.code(400).send({ message: "请先选择要操作的连接" });
     }
     if (!["enable", "disable", "delete", "refreshBalance"].includes(action)) {
-      return reply.code(400).send({ message: "Invalid action" });
+      return reply.code(400).send({ message: "不支持的批量操作类型" });
     }
 
     const successIds: number[] = [];
@@ -1040,7 +1041,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           if (!result) {
             failedItems.push({
               id,
-              message: "Account not found or balance refresh unsupported",
+              message: "连接不存在或当前平台不支持刷新余额",
             });
             continue;
           }
@@ -1054,7 +1055,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           .where(eq(schema.accounts.id, id))
           .get();
         if (!existing) {
-          failedItems.push({ id, message: "Account not found" });
+          failedItems.push({ id, message: "连接不存在" });
           continue;
         }
 
@@ -1077,7 +1078,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       } catch (error: any) {
         failedItems.push({
           id,
-          message: error?.message || "Batch operation failed",
+          message: error?.message || "批量操作失败",
         });
       }
     }
@@ -1142,7 +1143,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             return `${taskTitle}完成：健康 ${summary.healthy}，异常 ${summary.unhealthy}，禁用 ${summary.disabled}`;
           },
           failureMessage: (currentTask) =>
-            `${taskTitle}失败：${currentTask.error || "unknown error"}`,
+            `${taskTitle}失败：${currentTask.error || "未知错误"}`,
         },
         async () => executeRefreshAccountRuntimeHealth(accountId),
       );
@@ -1169,12 +1170,12 @@ export async function accountsRoutes(app: FastifyInstance) {
         const result = await refreshBalance(id);
         if (!result) {
           reply.code(404);
-          return { message: "account not found or platform not supported" };
+          return { message: "连接不存在或当前平台不支持刷新余额" };
         }
         return result;
       } catch (err: any) {
         reply.code(400);
-        return { message: err?.message || "failed to fetch balance" };
+        return { message: err?.message || "获取余额失败" };
       }
     },
   );

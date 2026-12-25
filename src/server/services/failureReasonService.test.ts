@@ -58,4 +58,11 @@ describe('failureReasonService', () => {
     expect(result.code).toBe('checkin_not_supported');
     expect(result.category).toBe('site');
   });
+
+  it('classifies localized Chinese site/checkin/timeout messages consistently with legacy English records', () => {
+    expect(classifyFailureReason({ message: '站点已禁用', status: 'skipped' }).code).toBe('site_disabled');
+    expect(classifyFailureReason({ message: '站点不支持签到，未找到签到接口', status: 'skipped' }).code).toBe('checkin_not_supported');
+    expect(classifyFailureReason({ message: 'Sub2API 不支持签到', status: 'failed' }).code).toBe('checkin_not_supported');
+    expect(classifyFailureReason({ message: '令牌验证超时（12s）', status: 'failed' }).code).toBe('network_timeout');
+  });
 });

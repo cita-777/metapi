@@ -40,7 +40,7 @@ export function classifyFailureReason(
   const status = (input.status || '').toLowerCase();
   const httpStatus = typeof input.httpStatus === 'number' ? input.httpStatus : 0;
 
-  if (status === 'skipped' && includesAny(text, ['site disabled'])) {
+  if (status === 'skipped' && includesAny(text, ['site disabled', '站点已禁用'])) {
     return {
       code: 'site_disabled',
       category: 'site',
@@ -53,7 +53,9 @@ export function classifyFailureReason(
   if (includesAny(text, [
     'checkin endpoint not found',
     '签到端点不存在',
+    '签到接口不存在',
     '站点不支持签到',
+    '不支持签到',
     'not support checkin',
     'check-in is not supported',
     'checkin is not supported',
@@ -118,7 +120,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['timeout', 'timed out', 'etimedout', '请求超时'])) {
+  if (includesAny(text, ['timeout', 'timed out', 'etimedout', '请求超时', '超时'])) {
     return {
       code: 'network_timeout',
       category: 'network',

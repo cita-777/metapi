@@ -13,7 +13,8 @@ export { extractClientIp, findInvalidIpAllowlistEntries, getRequestClientIp, isI
 
 const checkAdminFailures = createRateLimitCheck({ bucket: 'admin-auth', max: 60, windowMs: 60_000 });
 const checkProxyFailures = createRateLimitCheck({ bucket: 'proxy-auth', max: 120, windowMs: 60_000 });
-const AUTH_RATE_LIMIT_MESSAGE = 'Too many authentication attempts. Please try again later.';
+const ADMIN_AUTH_RATE_LIMIT_MESSAGE = '验证尝试次数过多，请稍后再试';
+const PROXY_AUTH_RATE_LIMIT_MESSAGE = 'Too many authentication attempts. Please try again later.';
 
 export interface ProxyAuthContext {
   token: string;
@@ -39,12 +40,12 @@ export async function authMiddleware(request: FastifyRequest, reply: FastifyRepl
 
   const token = extractBearerToken(request.headers.authorization);
   if (!token) {
-    reply.code(401).send({ error: 'Missing Authorization header' });
+    reply.code(401).send({ error: '缺少管理员授权令牌' });
     return;
   }
   const limit = checkAdminFailures(clientIp);
   if (!limit.allowed) {
-    reply.code(429).header('retry-after', String(limit.retryAfterSec)).send({ error: AUTH_RATE_LIMIT_MESSAGE });
+    reply.code(429).header('retry-after', String(limit.retryAfterSec)).send({ error: ADMIN_AUTH_RATE_LIMIT_MESSAGE });
     return;
   }
   if (token !== config.authToken) {
@@ -67,7 +68,7 @@ export async function authorizeProxyRequest(
   }
   const limit = checkProxyFailures(getRequestClientIp(request));
   if (!limit.allowed) {
-    return { ok: false, statusCode: 429, error: AUTH_RATE_LIMIT_MESSAGE, retryAfterSec: limit.retryAfterSec };
+    return { ok: false, statusCode: 429, error: PROXY_AUTH_RATE_LIMIT_MESSAGE, retryAfterSec: limit.retryAfterSec };
   }
   const result = await authorizeDownstreamToken(token);
   if (!result.ok && result.reason === 'invalid') limit.record();

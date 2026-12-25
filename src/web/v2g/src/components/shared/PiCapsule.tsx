@@ -3,6 +3,7 @@ import { ArrowRight, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { ErrorText } from './ErrorText';
 import type { PiState } from './PiMascot';
 import { PiPerch } from './PiPerch';
 
@@ -72,7 +73,7 @@ export function SecretCapsule({
   busy: boolean;
   /** 提交期间也能改内容，由调用方取消上一次提交。 */
   editableWhileBusy?: boolean;
-  error?: string | null;
+  error?: string | Error | null;
   /** 胶囊下方的说明和链接，排在报错后面。 */
   children?: ReactNode;
 }) {
@@ -93,7 +94,7 @@ export function SecretCapsule({
           <>
             {error && (
               <p id={errorId} role="alert" className="max-w-full font-medium break-words text-[var(--cb-down)]">
-                {error}
+                <ErrorText error={error} expandable />
               </p>
             )}
             {children}

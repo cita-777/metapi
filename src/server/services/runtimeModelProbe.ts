@@ -72,7 +72,7 @@ export async function probeRuntimeModel(input: {
     return {
       status: 'skipped',
       latencyMs: null,
-      reason: 'skipped non-conversation model probe',
+      reason: '已跳过非对话模型探测',
     };
   }
 
@@ -82,7 +82,7 @@ export async function probeRuntimeModel(input: {
     return {
       status: 'inconclusive',
       latencyMs: null,
-      reason: 'missing credential for probe',
+      reason: '缺少用于探测的凭据',
     };
   }
 
@@ -101,15 +101,15 @@ export async function probeRuntimeModel(input: {
       ),
       resolveRemainingTimeoutMs(
         deadlineAtMs,
-        `runtime model probe candidate resolution timeout (${Math.round(input.timeoutMs / 1000)}s)`,
+        `解析模型探测端点超时（${Math.round(input.timeoutMs / 1000)}s）`,
       ),
-      `runtime model probe candidate resolution timeout (${Math.round(input.timeoutMs / 1000)}s)`, { unref: true },
+      `解析模型探测端点超时（${Math.round(input.timeoutMs / 1000)}s）`, { unref: true },
     );
     if (endpointCandidates.length <= 0) {
       return {
         status: 'inconclusive',
         latencyMs: Date.now() - startedAt,
-        reason: 'no compatible probe endpoint candidates',
+        reason: '没有兼容的模型探测端点',
       };
     }
 
@@ -122,10 +122,10 @@ export async function probeRuntimeModel(input: {
     const abortController = new AbortController();
     const remainingExecutionTimeoutMs = resolveRemainingTimeoutMs(
       deadlineAtMs,
-      `runtime model probe timeout (${Math.round(input.timeoutMs / 1000)}s)`,
+      `模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`,
     );
     const abortTimer = setTimeout(() => {
-      abortController.abort(new Error(`runtime model probe timeout (${Math.round(input.timeoutMs / 1000)}s)`));
+      abortController.abort(new Error(`模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`));
     }, remainingExecutionTimeoutMs);
     abortTimer.unref();
 
@@ -194,7 +194,7 @@ export async function probeRuntimeModel(input: {
       return {
         status: 'supported',
         latencyMs,
-        reason: 'probe succeeded',
+        reason: '探测成功',
       };
     }
 
@@ -202,13 +202,13 @@ export async function probeRuntimeModel(input: {
     return {
       status: classifyUnsupportedFailure(result.status, rawErrorText) ? 'unsupported' : 'inconclusive',
       latencyMs,
-      reason: rawErrorText || `probe failed with status ${result.status}`,
+      reason: rawErrorText || `探测失败（HTTP ${result.status}）`,
     };
   } catch (error) {
     return {
       status: 'inconclusive',
       latencyMs: Date.now() - startedAt,
-      reason: error instanceof Error ? error.message : 'probe failed',
+      reason: error instanceof Error ? error.message : '探测失败',
     };
   }
 }

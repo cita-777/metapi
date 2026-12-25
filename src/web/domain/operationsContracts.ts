@@ -37,3 +37,10 @@ export const importResultSchema = z.object({ success: flag, allImported: flag.op
 export type ImportResult = z.infer<typeof importResultSchema>;
 export const notificationResultSchema = z.object({ success: flag, message: str, attempted: num, succeeded: num, failed: num, channels: z.array(z.object({ channel: str, attempted: flag, succeeded: flag, error: str.nullable() })) });
 export const runtimeSettingsPatchSchema = runtimeSettingsSchema.omit({ serverChanKeyMasked: true, telegramBotTokenMasked: true, smtpPassMasked: true, proxyTokenMasked: true, currentAdminIp: true, serverTimeZone: true, pendingFields: true, restartRequired: true }).partial().extend({ serverChanKey: str.optional(), telegramBotToken: str.optional(), smtpPass: str.optional(), proxyToken: str.optional(), clearSecrets: z.array(str).optional() });
+
+/** 校验契约失败时抛出可读中文错误，避免把 Zod 默认英文 JSON 暴露到界面。 */
+export function parseContract<T>(schema: z.ZodType<T>, value: unknown, message: string): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error(message, { cause: result.error });
+  return result.data;
+}

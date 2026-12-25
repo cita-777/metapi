@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCheck, Download, Trash2 } from 'lucide-react';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed, useFeedState } from '@/components/shared/Feed';
 import { LampNote, LineLamp } from '@/components/shared/Lamps';
@@ -35,6 +36,7 @@ const TYPES = enumOptions('eventType', [
 function EventRow({ event }: { event: EventItem }) {
   const [open, setOpen] = useState(false);
   const message = eventMessage(event);
+  const isAnnouncement = event.relatedType === 'site_announcement' || event.type === 'site_notice';
   const target = eventTarget(event);
   const read = () => {
     if (!event.read) void markRead('events', event.id);
@@ -60,18 +62,30 @@ function EventRow({ event }: { event: EventItem }) {
           <LampNote state={eventLamp(event)} />
           {!event.read && <span className="sr-only">，未读</span>}
           {!open && message && (
-            <span translate="no" className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
-              {message}
-            </span>
+            isAnnouncement ? (
+              <span translate="no" className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
+                {message}
+              </span>
+            ) : (
+              <span className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
+                <ErrorText error={message} />
+              </span>
+            )
           )}
         </button>
         {open && message && (
-          <p
-            translate="no"
-            className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap"
-          >
-            {message}
-          </p>
+          isAnnouncement ? (
+            <p
+              translate="no"
+              className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap"
+            >
+              {message}
+            </p>
+          ) : (
+            <p className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap">
+              <ErrorText error={message} expandable />
+            </p>
+          )
         )}
         {open && (
           <div className="mt-2.5 flex items-center gap-3">

@@ -40,12 +40,12 @@ describe('standardApiProvider helpers', () => {
 
     await expect(adapter.login('https://api.example.com', 'user', 'pass')).resolves.toEqual({
       success: false,
-      message: 'login endpoint not supported',
+      message: '该平台不支持账号密码登录',
     });
     await expect(adapter.getUserInfo('https://api.example.com', 'token')).resolves.toBe(null);
     await expect(adapter.checkin('https://api.example.com', 'token')).resolves.toEqual({
       success: false,
-      message: 'checkin endpoint not supported',
+      message: '该平台不支持签到',
     });
     await expect(adapter.getBalance('https://api.example.com', 'token')).resolves.toEqual({
       balance: 0,
@@ -80,6 +80,6 @@ describe('standardApiProvider helpers', () => {
 
     await expect(adapter.fetchModelsForTest({
       baseUrl: 'https://api.example.com',
-    })).rejects.toThrow('invalid standard models payload');
+    })).rejects.toThrow('上游返回的模型列表格式无效');
   });
 });

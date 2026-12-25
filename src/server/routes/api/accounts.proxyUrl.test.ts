@@ -104,7 +104,7 @@ describe('account creation proxy configuration', () => {
   it.each(['/api/accounts', '/api/accounts/verify-token', '/api/accounts/login'])('rejects invalid proxy before sending credentials through %s', async (url) => {
     const response = await request(url, { accessToken: 'fixture-key', username: 'alice', password: 'fixture-password', proxyUrl: 'file:///tmp/proxy' });
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({ success: false, message: 'Invalid proxyUrl' });
+    expect(response.json()).toMatchObject({ success: false, message: '代理地址无效' });
     expect(mocks.verifyToken).not.toHaveBeenCalled(); expect(mocks.login).not.toHaveBeenCalled();
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
   });
