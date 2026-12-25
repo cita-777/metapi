@@ -5,6 +5,8 @@ import { useOperationsAction } from '@/pages/operations/useOperations';
 import { commandResult, commandWarnings, discoverMissingModels } from '../management/resourceQueries';
 import { projectDashboard, type DashboardChannelScope } from './dashboardPresentation';
 
+const POLL_INTERVAL_MS = 60_000;
+
 export function useDashboardResources(scope: DashboardChannelScope) {
   const resource = useDomainResource(
     ['usage', 'accounts', 'sites', 'models', 'routes', 'tokens', 'oauth'],
@@ -15,15 +17,18 @@ export function useDashboardResources(scope: DashboardChannelScope) {
         api.getManagementSites({ signal }),
         api.getDashboardResourceSummary(scope, { signal }),
       ]);
-      return { insights, accounts: accounts.accounts, sites, summary };
-
+      return { insights, accounts: accounts.accounts, sites, summary, loadedAt: Date.now() };
     },
-    { resourceKey: scope, pollIntervalMs: 60_000 },
+    { resourceKey: scope, pollIntervalMs: POLL_INTERVAL_MS },
   );
   // 重新读取时 error 会先清空，所以记住刷新失败时留下的是哪份数据，换成新数据才算恢复。
   const [failedData, setFailedData] = useState<typeof resource.data>(null);
   if (resource.error && resource.data !== failedData) setFailedData(resource.data);
-  const stale = resource.data !== null && resource.data === failedData;
+  // 页面隐藏时不刷新，回来后手里可能是很久以前的数据，读到新的之前也算过期。
+  const outdated = (resource.loading || resource.refreshing)
+    && resource.data !== null
+    && Date.now() - resource.data.loadedAt >= POLL_INTERVAL_MS;
+  const stale = outdated || (resource.data !== null && resource.data === failedData);
   const action = useOperationsAction();
   const [siteSpeeds, setSiteSpeeds] = useState<Record<number, number | null>>({});
   const toggleAccounts = (ids: number[], enabled: boolean) =>

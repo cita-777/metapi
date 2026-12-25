@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import { invalidateDomains } from '@/app/domainResources';
@@ -197,11 +197,14 @@ describe('概况', () => {
     renderPage(<DashboardPage />);
     const health = await card('健康评分');
     expect(mood()).toBe('success');
+    expect(health.getByText('运行平稳')).toBeTruthy();
 
     server.on({ 'GET /api/stats/dashboard-resources': reply(500, { message: '概况暂时不可用' }) });
     act(() => invalidateDomains(['usage']));
     expect((await screen.findByRole('alert')).textContent).toContain('概况暂时不可用');
     expect(mood()).toBe('unknown');
+    expect(health.queryByText('运行平稳')).toBeNull();
+    expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
     fireEvent.click(pi());
     expect(health.getByText('3 条路由可用')).toBeTruthy();
 
@@ -215,6 +218,7 @@ describe('概况', () => {
     act(() => invalidateDomains(['usage']));
     await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
     expect(health.queryByText(/畅通/)).toBeNull();
+    expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
     fireEvent.click(pi());
     expect(health.getByText('3 条路由可用')).toBeTruthy();
 
@@ -225,6 +229,44 @@ describe('概况', () => {
       expect(health.getByText('3 条路由畅通！')).toBeTruthy();
     });
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(health.getByText('运行平稳')).toBeTruthy();
+  });
+
+  it('隔了一分钟以上再回到页面，读到新数据前不把旧评分当成现在的状态', async () => {
+    serve();
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    expect(mood()).toBe('success');
+
+    let finish = () => {};
+    server.on({
+      'GET /api/stats/dashboard-resources': () =>
+        new Promise((resolve) => { finish = () => resolve(summary()); }),
+    });
+    const refresh = async (event: () => void) => {
+      const before = server.requests('GET /api/stats/dashboard-resources').length;
+      act(event);
+      await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+    };
+
+    // 数据还新时，正常刷新不改变状态。
+    await refresh(() => invalidateDomains(['usage']));
+    expect(mood()).toBe('success');
+    await act(async () => finish());
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    try {
+      await refresh(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(await health.findByText('上次的评分，还没有更新')).toBeTruthy();
+      expect(mood()).toBe('unknown');
+
+      finish();
+      expect(await health.findByText('运行平稳')).toBeTruthy();
+      expect(mood()).toBe('success');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('只读到一部分时段时，趋势不会说成没有调用', async () => {

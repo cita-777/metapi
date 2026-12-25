@@ -132,6 +132,8 @@ export const dashboardTranslations: Record<string, string> = {
   '近 24 小时：成功率占 60%，响应速度占 20%，可用连接占 20%。': 'Last 24 hours: 60% success rate, 20% response speed, 20% available connections',
   '{0} 条路由畅通！': '{0} {0|route|routes} ready!',
   '还没有可用的路由': 'No available routes yet',
+  '上次的评分，还没有更新': 'Last score, not updated yet',
+  '上次的健康评分': 'Last health score',
   '{0} 条路由可用': '{0} {0|route|routes} available',
   '{0}/{1} 条路由可用': '{0}/{1} {1|route|routes} available',
   '24h 趋势': '24h trend',

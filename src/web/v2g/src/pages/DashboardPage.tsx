@@ -396,7 +396,7 @@ function HealthCard({ corbel, scope, busy, stale }: {
   corbel: DashboardProjection['corbel'];
   scope: DashboardChannelScope;
   busy: boolean;
-  /** 上次刷新失败，还没有读到新数据。 */
+  /** 数据已经过期或上次刷新失败，还没有读到新数据。 */
   stale: boolean;
 }) {
   const palette = useCorbelPalette();
@@ -409,7 +409,7 @@ function HealthCard({ corbel, scope, busy, stale }: {
     ]));
   }, [palette]);
   const scored = Number.isFinite(corbel.healthScore);
-  // 没有评分或刷新失败时不知道现在是否正常，路由可用不等于调用正常。
+  // 没有评分或评分过期时不知道现在是否正常，路由可用不等于调用正常。
   const known = scored && !stale;
   const mood: PiState = busy
     ? 'working'
@@ -462,11 +462,11 @@ function HealthCard({ corbel, scope, busy, stale }: {
             labels="none"
             caption={false}
             format={{ kind: 'number', decimals: 0 }}
-            label="健康评分"
+            label={known ? '健康评分' : '上次的健康评分'}
           />
         )}
         <p className="cb-muted py-1 text-center text-sm font-medium" aria-live="polite">
-          {corbel.healthHeadline}
+          {scored && stale ? '上次的评分，还没有更新' : corbel.healthHeadline}
         </p>
         {corbel.totalRoutes > 0 && (
           <Link
