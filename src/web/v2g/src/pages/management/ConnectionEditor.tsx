@@ -187,8 +187,9 @@ export function ConnectionEditor({
   const preset =
     !value && detectedPreset?.recommendedSkipModelFetch ? detectedPreset : null;
   const skipModelFetch =
-    !value && apiKeyMode && (draft.skipModelFetch ?? preset !== null);
-  const skipVerifyOnEdit = Boolean(detectedPreset?.recommendedSkipModelFetch);
+    apiKeyMode &&
+    (draft.skipModelFetch ??
+      Boolean(detectedPreset?.recommendedSkipModelFetch));
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
   const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
   const batch = !value && !saved && keys.length > 1;
@@ -457,13 +458,19 @@ export function ConnectionEditor({
         throw new Error("更换平台用户 ID 时，请同时填写新的凭据");
       const replacingApiKey =
         apiKeyMode && Boolean(accessToken) && credentialsChanged && !rebindsUserId;
-      // 更换 API Key 前先验证，没通过不覆盖原有可用 Key；无模型列表接口的预设站点跳过。
+      // 更换 API Key 前先验证，没通过不覆盖原有可用 Key；没有模型列表接口的站点可以跳过。
       if (
         replacingApiKey &&
-        !skipVerifyOnEdit &&
+        !skipModelFetch &&
         saved?.draftSignature !== draftSignature
       ) {
-        checkCredential(await api.verifyToken(credential, options));
+        checkCredential(
+          await api.verifyToken(
+            // 没改代理时不提交，由服务器沿用连接保存的代理。
+            { ...credential, accountId: currentAccountId, proxyUrl: proxyChange },
+            options,
+          ),
+        );
       }
       const loggedIn =
         draft.mode === "password" && credentialsChanged
@@ -1018,7 +1025,8 @@ export function ConnectionEditor({
             onChange={setEditedModels}
           />
         )}
-        {!value && apiKeyMode && (
+        {apiKeyMode &&
+          (!value || (!identityChanged && draft.accessToken.trim() !== "")) && (
           <Toggle
             label="跳过模型列表验证"
             hint="站点没有模型列表接口时打开"

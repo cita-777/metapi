@@ -894,6 +894,7 @@ export const api = {
   verifyToken: (
     data: {
       siteId: number;
+      accountId?: number;
       accessToken: string;
       platformUserId?: number;
       credentialMode?: "auto" | "session" | "apikey";

@@ -16,6 +16,18 @@ vi.mock('../../services/platforms/index.js', () => ({
   }),
 }));
 
+const usedProxies: unknown[] = [];
+vi.mock('../../services/siteProxy.js', async (load) => {
+  const actual = await load<typeof import('../../services/siteProxy.js')>();
+  return {
+    ...actual,
+    withAccountProxyOverride: <T>(proxyUrl: string | null | undefined, run: () => Promise<T>) => {
+      usedProxies.push(proxyUrl);
+      return actual.withAccountProxyOverride(proxyUrl, run);
+    },
+  };
+});
+
 type DbModule = typeof import('../../db/index.js');
 
 describe('accounts verify-token shield detection', () => {
@@ -33,6 +45,7 @@ describe('accounts verify-token shield detection', () => {
   beforeEach(async () => {
     verifyTokenMock.mockReset();
     getModelsMock.mockReset();
+    usedProxies.length = 0;
     fetchMock.mockReset();
     adapterPlatformName = 'new-api';
     resetRequestRateLimitStore();
@@ -71,6 +84,32 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       message: 'invalid access token，请在中转站重新生成系统访问令牌后重新绑定账号',
     });
+  });
+
+  it('给已有连接更换 Key 时，没有提交代理就沿用连接保存的代理', async () => {
+    adapterPlatformName = 'openai';
+    getModelsMock.mockResolvedValue(['gpt-test']);
+    const [site, otherSite] = [
+      await db.insert(schema.sites).values({ name: 'A', url: 'https://a.example.com', platform: 'openai' }).returning().get(),
+      await db.insert(schema.sites).values({ name: 'B', url: 'https://b.example.com', platform: 'openai' }).returning().get(),
+    ];
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'key', accessToken: '', apiToken: 'sk-old', status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'apikey', proxyUrl: 'http://saved-proxy.example.test:7890' }),
+    }).returning().get();
+    const verify = async (extra: Record<string, unknown>) => (await app.inject({
+      method: 'POST', url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-new', ...extra },
+    })).json();
+
+    expect(await verify({ accountId: account.id })).toMatchObject({ success: true });
+    expect(await verify({ accountId: account.id, proxyUrl: 'http://new-proxy.example.test:7890' })).toMatchObject({ success: true });
+    expect(await verify({ accountId: account.id, proxyUrl: null })).toMatchObject({ success: true });
+    expect(usedProxies).toEqual(['http://saved-proxy.example.test:7890', 'http://new-proxy.example.test:7890', null]);
+
+    // 其他站点的连接不能借来验证。
+    expect(await verify({ siteId: otherSite.id, accountId: account.id })).toEqual({ success: false, message: '连接不存在' });
+    expect(usedProxies).toHaveLength(3);
   });
 
   it('rate limits repeated verify-token attempts from the same client ip', async () => {

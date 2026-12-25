@@ -413,7 +413,7 @@ export async function restoreSiteModelAvailability(siteId: number, modelNames: s
   if (accounts.length === 0) return;
   await db.update(schema.modelAvailability).set({ available: true })
     .where(and(
-      inArray(schema.modelAvailability.accountId, accounts.map(({ id }) => id)),
+      inArray(schema.modelAvailability.accountId, accounts.map((account: { id: number }) => account.id)),
       inArray(sql`lower(${schema.modelAvailability.modelName})`, modelNames.map((name) => name.toLowerCase())),
       eq(schema.modelAvailability.available, false),
     ))

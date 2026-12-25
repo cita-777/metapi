@@ -19,6 +19,7 @@ import {
   mergeAccountExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
   type AccountCredentialMode,
+  resolveProxyUrlFromExtraConfig,
 } from "../../services/accountExtraConfig.js";
 import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
 import { AccountUpdateConflictError, applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
@@ -401,6 +402,18 @@ export async function accountsRoutes(app: FastifyInstance) {
         .get();
       if (!site) return { success: false, message: "site not found" };
 
+      let proxyUrl = parsedProxy.proxyUrl;
+      const { accountId } = parsedBody.data;
+      if (accountId !== undefined && parsedBody.data.proxyUrl === undefined) {
+        const account = await db
+          .select({ extraConfig: schema.accounts.extraConfig })
+          .from(schema.accounts)
+          .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.siteId, siteId)))
+          .get();
+        if (!account) return { success: false, message: "连接不存在" };
+        proxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
+      }
+
       if (!accessToken) {
         return { success: false, message: "Token 不能为空" };
       }
@@ -445,7 +458,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, {
             headers,
             signal,
-          }, parsedProxy.proxyUrl),
+          }, proxyUrl),
         });
         return diagnostic.reason;
       };
@@ -496,7 +509,7 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       if (credentialMode === "apikey") {
         try {
-          const models = await withAccountProxyOverride(parsedProxy.proxyUrl, () => getModelsWithSiteApiEndpointPool(
+          const models = await withAccountProxyOverride(proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
             adapter,
             accessToken,
@@ -510,7 +523,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           if (availableModels.length === 0) {
             return {
               success: false,
-              message: await withAccountProxyOverride(parsedProxy.proxyUrl, () => isApiKeyRejected(site, accessToken))
+              message: await withAccountProxyOverride(proxyUrl, () => isApiKeyRejected(site, accessToken))
                 ? API_KEY_REJECTED_MESSAGE
                 : "API Key 验证失败：未获取到可用模型",
             };
@@ -541,7 +554,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         result = await withTimeout(
           () =>
-            withAccountProxyOverride(parsedProxy.proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
+            withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
           ACCOUNT_VERIFY_TIMEOUT_MS,
           buildAccountVerifyTimeoutMessage(),
         );

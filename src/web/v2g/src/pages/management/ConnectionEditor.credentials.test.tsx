@@ -143,6 +143,44 @@ describe('更新账号连接的凭据', () => {
     expect(server.writes()).toEqual(['PUT /api/accounts/7']);
   });
 
+  it.each<[string, () => void, Record<string, unknown>]>([
+    ['没改代理时交给服务器沿用保存的代理', () => {}, {}],
+    ['填了新代理时用新代理', () => fill(/^代理地址/, 'http://proxy.example.test:7890'), { proxyUrl: 'http://proxy.example.test:7890' }],
+    ['清除代理时不再使用代理', () => fireEvent.click(screen.getByRole('switch', { name: '清除已配置的代理' })), { proxyUrl: null }],
+  ])('更换 Key 前验证：%s', async (_, change, proxy) => {
+    server.on({
+      'POST /api/accounts/verify-token': { success: true, tokenType: 'apikey', modelCount: 1 },
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key', hasProxy: true }));
+    await openAdvanced();
+    change();
+    fill(/^API Key/, 'sk-new');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/accounts/verify-token')[0]?.body).toEqual({
+      siteId: 1, accountId: 7, credentialMode: 'apikey', accessToken: 'sk-new', ...proxy,
+    });
+  });
+
+  it('站点没有模型列表接口时，更换 Key 可以跳过验证直接保存', async () => {
+    server.on({
+      'POST /api/accounts/verify-token': { success: false, message: 'API Key 验证失败：未获取到可用模型' },
+      'PUT /api/accounts/:id': saved,
+    });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    await openAdvanced();
+    expect(screen.queryByRole('switch', { name: /^跳过模型列表验证/ })).toBeNull();
+    fill(/^API Key/, 'sk-new');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toContain('未获取到可用模型');
+    fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/accounts/verify-token')).toHaveLength(1);
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ apiToken: 'sk-new' });
+  });
+
   it('编辑 API Key 连接只改其他字段时不验证 Key', async () => {
     server.on({ 'PUT /api/accounts/:id': saved });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
