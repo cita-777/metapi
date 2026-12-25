@@ -247,13 +247,16 @@ describe('routing insights persisted facts', () => {
       .values([
         { createdAt, modelRequested: 'no-channel', status: 'failed', httpStatus: 503, totalTokens: 0 },
         { createdAt, modelRequested: 'legacy', status: 'success', accountId: account.id, totalTokens: 1 },
+        // 导入备份后找不到原账号的旧日志，仍然分不清渠道。
+        { createdAt, modelRequested: 'orphan', modelActual: 'orphan', status: 'success', totalTokens: 1 },
+        { createdAt, modelRequested: 'orphan', modelActual: 'orphan', status: 'failed', httpStatus: 503, totalTokens: 0 },
       ])
       .run();
 
     const result = await insights.readRoutingInsightSamples('all');
 
-    expect(result.scopeCounts.all).toBe(2);
-    expect(result.coverage.unknownAccessCount).toBe(1);
+    expect(result.scopeCounts.all).toBe(4);
+    expect(result.coverage.unknownAccessCount).toBe(3);
   });
 
   it('keeps uncollected days missing, collected idle days zero, and scopes frozen snapshots', async () => {

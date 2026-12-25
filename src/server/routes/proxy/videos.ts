@@ -104,6 +104,8 @@ export async function videosProxyRoute(app: FastifyInstance) {
           downstreamPath,
           errorMessage: noChannelMessage,
           retryCount,
+          // 视频的失败尝试只更新通道状态，不写日志。
+          unloggedAttempts: retryCount,
           requestStartedAtMs,
           isStream: false,
           clientContext,

@@ -381,7 +381,7 @@ describe('无可用通道的代理请求日志记录', () => {
     expect(mocks.insertProxyLog.mock.calls[0]?.[0]?.latencyMs).toBeGreaterThanOrEqual(0);
   });
 
-  it.each(entryCases)('$name 尝试过通道失败后重试又无通道时不再重复写无通道日志', async (entry) => {
+  it.each(entryCases)('$name 尝试过通道失败后重试又无通道时只留一条失败日志', async (entry) => {
     const selected = {
       channel: { id: 11, routeId: 22 },
       account: { id: 33, username: 'tester' },
@@ -413,8 +413,82 @@ describe('无可用通道的代理请求日志记录', () => {
         httpStatus: 502,
       }));
     } else {
-      expect(mocks.insertProxyLog).not.toHaveBeenCalled();
+      // 视频的失败尝试不写日志，由无通道日志补上这次请求。
+      expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
+      expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({
+        channelId: null,
+        accountId: null,
+        modelActual: null,
+        status: 'failed',
+        httpStatus: 503,
+        retryCount: 1,
+      }));
     }
+  });
+
+  describe('换通道前没有写过日志的尝试', () => {
+    const countTokens = { path: '/v1/messages/count_tokens', payload: { model: 'missing-claude-model', messages: [{ role: 'user', content: 'hi' }] } };
+    const channel = (id: number, platform: string) => ({
+      channel: { id, routeId: 22 },
+      account: { id: 33, username: 'tester' },
+      site: { id: 44, name: 'demo-site', url: 'https://upstream.example.test', platform },
+      tokenName: 'default',
+      tokenValue: 'sk-upstream-test',
+      actualModel: 'upstream-model',
+    });
+
+    it('没有可用端点的 count_tokens 重试后无通道时补记一条', async () => {
+      mocks.selectChannel.mockResolvedValueOnce(channel(11, 'gemini'));
+      mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([]);
+
+      await app.inject({ method: 'POST', url: countTokens.path, headers, payload: countTokens.payload });
+
+      expect(mocks.selectNextChannel).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
+      expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({
+        channelId: null, accountId: null, status: 'failed', httpStatus: 503, retryCount: 1,
+      }));
+    });
+
+    it('之后的尝试写过日志时不再补记', async () => {
+      mocks.selectChannel.mockResolvedValueOnce(channel(11, 'gemini'));
+      mocks.selectNextChannel.mockResolvedValueOnce(channel(12, 'claude')).mockResolvedValue(null);
+      mocks.resolveUpstreamEndpointCandidates.mockResolvedValueOnce([]).mockResolvedValue(['messages']);
+      fetchMock.mockResolvedValueOnce(new Response('upstream gateway error', { status: 502 }));
+
+      await app.inject({ method: 'POST', url: countTokens.path, headers, payload: countTokens.payload });
+
+      expect(mocks.selectNextChannel).toHaveBeenCalledTimes(2);
+      expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
+      expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({ channelId: 12, httpStatus: 502 }));
+    });
+  });
+
+  it('Gemini CLI 缺少项目 ID 时记录真实原因，换不到通道也不再补记', async () => {
+    mocks.selectChannel.mockResolvedValueOnce({
+      channel: { id: 11, routeId: 22 },
+      account: { id: 33, username: 'tester' },
+      site: { id: 44, name: 'demo-site', url: 'https://upstream.example.test', platform: 'gemini-cli' },
+      tokenName: 'default',
+      tokenValue: 'sk-upstream-test',
+      actualModel: 'upstream-model',
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1beta/models/missing-gemini-model:generateContent',
+      headers,
+      payload: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    });
+
+    expect(response.statusCode).toBe(500);
+    expect(mocks.selectNextChannel).toHaveBeenCalledTimes(1);
+    expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
+    expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({
+      channelId: 11, accountId: 33, status: 'failed', httpStatus: 500,
+      errorMessage: expect.stringContaining('Gemini CLI OAuth project is missing'),
+    }));
   });
 
   it('写无通道日志抛错时不影响客户端收到 503 响应', async () => {

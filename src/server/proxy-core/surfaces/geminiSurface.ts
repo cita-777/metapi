@@ -564,6 +564,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               status: 500,
               errorText: 'Gemini CLI OAuth project is missing',
             }, selected.account.id, selected.sourceSnapshot);
+            await writeSurfaceProxyLog({
+              ...attemptLog,
+              status: 'failed', errorMessage: 'Gemini CLI OAuth project is missing', usageSource: 'unknown',
+              httpStatus: lastStatus, latencyMs: Date.now() - startTime,
+              upstreamPath: null, firstByteLatencyMs: null,
+            });
             if (canRetryChannelSelection(retryCount, forcedChannelId)) {
               retryCount += 1;
               continue;

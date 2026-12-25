@@ -100,15 +100,17 @@ export type NoChannelProxyLog = {
   downstreamPath: string;
   errorMessage: string;
   retryCount: number;
+  /** 已换过的通道里，有几次没有写日志。 */
+  unloggedAttempts?: number;
   requestStartedAtMs: number;
   isStream?: boolean | null;
   clientContext?: DownstreamClientContext | null;
   downstreamApiKeyId?: number | null;
 };
 
-/** 首次选通道即无可用通道时补记失败日志；重试耗尽前已有尝试记录，不再重复写入。 */
+/** 请求因无可用通道而失败、之前的尝试也没有留下日志时，补记一条；已有尝试日志则不重复写入。 */
 export async function writeNoChannelProxyLog(input: NoChannelProxyLog): Promise<void> {
-  if (input.retryCount > 0) return;
+  if (input.retryCount > (input.unloggedAttempts ?? 0)) return;
   await writeSurfaceProxyLog({
     warningScope: input.warningScope,
     selected: {
@@ -123,7 +125,7 @@ export async function writeNoChannelProxyLog(input: NoChannelProxyLog): Promise<
     firstByteLatencyMs: null,
     latencyMs: Math.max(0, Date.now() - input.requestStartedAtMs),
     errorMessage: input.errorMessage,
-    retryCount: 0,
+    retryCount: input.retryCount,
     downstreamPath: input.downstreamPath,
     ...ZERO_PROXY_TOKENS,
     estimatedCost: 0,

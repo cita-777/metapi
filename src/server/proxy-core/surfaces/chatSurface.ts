@@ -1339,6 +1339,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
   const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
   const excludeChannelIds: number[] = [];
   let retryCount = 0;
+  let unloggedAttempts = 0;
 
   while (retryCount <= maxRetries) {
     const stickyPreferredChannelId = retryCount === 0
@@ -1361,6 +1362,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
         downstreamPath,
         errorMessage: noChannelMessage,
         retryCount,
+        unloggedAttempts,
         requestStartedAtMs,
         isStream: false,
         clientContext,
@@ -1425,6 +1427,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
     if (endpointCandidates.length === 0) {
       if (canRetryChannelSelection(retryCount, forcedChannelId)) {
         retryCount += 1;
+        unloggedAttempts += 1;
         continue;
       }
       await finalizeDebugFailure(501, {
