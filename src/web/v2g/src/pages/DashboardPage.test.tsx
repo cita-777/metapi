@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
+import { invalidateDomains } from '@/app/domainResources';
 import type { DashboardInsightResponse, DashboardInsightSample } from '../../../../shared/routingInsights';
 // 图表按需加载，提前引入，测试里展开时不用等模块首次编译。
 import './dashboard/DashboardCharts';
@@ -78,6 +79,8 @@ function serve(routes: Record<string, unknown> = {}) {
 }
 
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
+const pi = () => screen.getByRole('button', { name: '和 π 打个招呼' });
+const mood = () => pi().querySelector('[data-pi-state]')?.getAttribute('data-pi-state');
 
 describe('快速开始', () => {
   const fresh = {
@@ -176,9 +179,31 @@ describe('概况', () => {
     serve({ 'GET /api/stats/routing-insights': () => insights([]) });
     renderPage(<DashboardPage />);
     const health = await card('健康评分');
-    fireEvent.click(health.getByRole('button', { name: '和 π 打个招呼' }));
+    expect(mood()).toBe('unknown');
+    fireEvent.click(pi());
     expect(health.getByText('3 条路由可用')).toBeTruthy();
     expect(health.queryByText(/畅通/)).toBeNull();
+  });
+
+  it('刷新失败时，不用上一次的评分说路由畅通，恢复后再说', async () => {
+    serve();
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    expect(mood()).toBe('success');
+
+    server.on({ 'GET /api/stats/dashboard-resources': reply(500, { message: '概况暂时不可用' }) });
+    act(() => invalidateDomains(['usage']));
+    expect((await screen.findByRole('alert')).textContent).toContain('概况暂时不可用');
+    expect(mood()).toBe('unknown');
+    fireEvent.click(pi());
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+
+    serve();
+    act(() => invalidateDomains(['usage']));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    // 气泡只停留片刻，恢复后重新点一次。
+    fireEvent.click(pi());
+    expect(health.getByText('3 条路由畅通！')).toBeTruthy();
   });
 
   it('只读到一部分时段时，趋势不会说成没有调用', async () => {

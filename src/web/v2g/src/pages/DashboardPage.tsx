@@ -231,7 +231,7 @@ function DashboardContent({
             {called && (
               <>
                 <KpiTiles corbel={corbel} scope={scope} />
-                <HealthCard corbel={corbel} scope={scope} busy={action.busy} />
+                <HealthCard corbel={corbel} scope={scope} busy={action.busy} stale={Boolean(resources.resource.error)} />
                 <TrendCard corbel={corbel} scope={scope} />
               </>
             )}
@@ -390,10 +390,12 @@ function KpiTiles({ corbel, scope }: {
   );
 }
 
-function HealthCard({ corbel, scope, busy }: {
+function HealthCard({ corbel, scope, busy, stale }: {
   corbel: DashboardProjection['corbel'];
   scope: DashboardChannelScope;
   busy: boolean;
+  /** 刷新失败，显示的还是上一次的数据。 */
+  stale: boolean;
 }) {
   const palette = useCorbelPalette();
   // .cb-ocean 始终为深色卡，用高亮度色阶。
@@ -404,17 +406,20 @@ function HealthCard({ corbel, scope, busy }: {
       { label, colors: { dark: [colours[index]!], light: [colours[index]!] } },
     ]));
   }, [palette]);
-  // 近期没有调用就没有评分，路由可用不等于调用正常。
   const scored = Number.isFinite(corbel.healthScore);
+  // 没有评分或刷新失败时不知道现在是否正常，路由可用不等于调用正常。
+  const known = scored && !stale;
   const mood: PiState = busy
     ? 'working'
-    : corbel.healthScore < 40
-      ? 'error'
-      : corbel.readyRoutes > 0
-        ? scored ? 'success' : 'idle'
-        : corbel.activeConnections > 0
-          ? 'warning'
-          : 'idle';
+    : !known
+      ? 'unknown'
+      : corbel.healthScore < 40
+        ? 'error'
+        : corbel.readyRoutes > 0
+          ? 'success'
+          : corbel.activeConnections > 0
+            ? 'warning'
+            : 'idle';
   return (
     <CorbelLand
       index={1}
@@ -433,7 +438,7 @@ function HealthCard({ corbel, scope, busy }: {
           label="和 π 打个招呼"
           greeting={corbel.readyRoutes === 0
             ? '还没有可用的路由'
-            : scored ? `${corbel.readyRoutes} 条路由畅通！` : `${corbel.readyRoutes} 条路由可用`}
+            : known ? `${corbel.readyRoutes} 条路由畅通！` : `${corbel.readyRoutes} 条路由可用`}
         />
       </header>
       <div className="grid flex-1 content-center">
