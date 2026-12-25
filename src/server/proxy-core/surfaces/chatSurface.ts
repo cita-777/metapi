@@ -666,26 +666,21 @@ export async function handleChatSurfaceRequest(
         errorMessage: busyMessage,
         retryCount,
       });
+      // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
+      lastRetryFailure ??= {
+        status: 503,
+        payload: { error: { message: busyMessage, type: 'server_error' as const } },
+      };
       if (canRetryChannelSelection(retryCount, forcedChannelId)) {
-        lastRetryFailure = {
-          status: 503,
-          payload: { error: { message: busyMessage, type: 'server_error' as const } },
-        };
         retryCount += 1;
         continue;
       }
-      await finalizeDebugFailure(503, {
-        error: {
-          message: busyMessage,
-          type: 'server_error',
-        },
-      });
-      return reply.code(503).send({
-        error: {
-          message: busyMessage,
-          type: 'server_error',
-        },
-      });
+      await finalizeDebugFailure(
+        lastRetryFailure.status,
+        lastRetryFailure.payload,
+        lastRetryFailure.upstreamPath ?? null,
+      );
+      return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
     }
     const channelLease = leaseResult.lease;
 
@@ -1186,17 +1181,21 @@ export async function handleChatSurfaceRequest(
           errorMessage: failure.message,
           retryCount,
         });
+        // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
+        lastRetryFailure ??= {
+          status: failure.status,
+          payload: { error: { message: failure.message, type: 'server_error' as const } },
+        };
         if (canRetryChannelSelection(retryCount, forcedChannelId)) {
-          lastRetryFailure = {
-            status: failure.status,
-            payload: { error: { message: failure.message, type: 'server_error' as const } },
-          };
           retryCount += 1;
           continue;
         }
-        const payload = { error: { message: failure.message, type: 'server_error' as const } };
-        await finalizeDebugFailure(failure.status, payload, null);
-        return reply.code(failure.status).send(payload);
+        await finalizeDebugFailure(
+          lastRetryFailure.status,
+          lastRetryFailure.payload,
+          lastRetryFailure.upstreamPath ?? null,
+        );
+        return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
       }
       const isSiteApiEndpointFailure = (
         err instanceof SiteApiEndpointRequestError

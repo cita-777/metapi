@@ -10,6 +10,7 @@ import { imagesProxyRoute } from '../../routes/proxy/images.js';
 import { searchProxyRoute } from '../../routes/proxy/search.js';
 import { videosProxyRoute } from '../../routes/proxy/videos.js';
 import { geminiProxyRoute } from './geminiSurface.js';
+import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 
 const mocks = vi.hoisted(() => ({
   selectChannel: vi.fn(),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   recordManagedKeyCostUsage: vi.fn(),
   refreshModelsAndRebuildRoutes: vi.fn(),
   resolveUpstreamEndpointCandidates: vi.fn(),
+  acquireSiteSlot: vi.fn(),
 }));
 
 vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
@@ -71,7 +73,10 @@ vi.mock('../../services/proxyChannelRetry.js', () => ({
 }));
 vi.mock('../../services/siteApiEndpointService.js', async (load) => ({
   ...await load<typeof import('../../services/siteApiEndpointService.js')>(),
-  runWithSiteApiEndpointPool: (site: { url: string }, run: (target: { baseUrl: string }) => unknown) => run({ baseUrl: site.url }),
+  runWithSiteApiEndpointPool: async (site: { url: string }, run: (target: { baseUrl: string }) => unknown) => {
+    await mocks.acquireSiteSlot();
+    return run({ baseUrl: site.url });
+  },
 }));
 vi.mock('../../services/upstreamEndpointDerivation.js', async (load) => ({
   ...await load<typeof import('../../services/upstreamEndpointDerivation.js')>(),
@@ -432,6 +437,51 @@ describe('无可用通道的代理请求日志记录', () => {
         retryCount: 1,
       }));
     }
+  });
+
+  describe('上游失败后，换到的通道繁忙', () => {
+    const upstream = (id: number) => ({
+      channel: { id, routeId: 22 },
+      account: { id: 33, username: 'tester' },
+      site: { id: 44, name: 'demo-site', url: 'https://upstream.example.test', platform: 'openai' },
+      tokenName: 'default',
+      tokenValue: 'sk-upstream-test',
+      actualModel: 'upstream-model',
+    });
+    const siteBusy = Object.assign(new Error('Site busy'), {
+      name: 'SiteApiEndpointRequestError', status: 503, rawErrText: 'Site busy', siteConcurrencyTimeout: true,
+    });
+    const requests = entryCases.filter((entry) => ['OpenAI Chat 非流式', 'OpenAI Responses'].includes(entry.name));
+    const cases = requests.flatMap((entry) => (['通道', '站点'] as const).flatMap((busy) => [
+      { ...entry, busy, end: '再没有可用通道', channels: 1 },
+      { ...entry, busy, end: '重试次数用完', channels: 2 },
+    ]));
+
+    it.each(cases)('$name：$busy繁忙，$end时返回上游的真实错误', async (entry) => {
+      mocks.selectChannel.mockResolvedValueOnce(upstream(11));
+      for (let id = 12; id < 12 + entry.channels; id += 1) mocks.selectNextChannel.mockResolvedValueOnce(upstream(id));
+      mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([entry.endpointCandidate]);
+      fetchMock.mockResolvedValueOnce(new Response('upstream gateway error', { status: 502 }));
+      const lease = vi.spyOn(proxyChannelCoordinator, 'acquireChannelLease');
+      if (entry.busy === '通道') {
+        const acquired = await proxyChannelCoordinator.acquireChannelLease({ channelId: 0 });
+        lease.mockResolvedValue({ status: 'timeout', waitMs: 0 }).mockResolvedValueOnce(acquired);
+      } else {
+        mocks.acquireSiteSlot.mockRejectedValue(siteBusy).mockResolvedValueOnce(undefined);
+      }
+
+      try {
+        const response = await app.inject({ method: 'POST', url: entry.path, headers, payload: entry.payload });
+
+        expect(response.statusCode).toBe(502);
+        expect(response.body).toContain('upstream gateway error');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        // 每次尝试各留一条日志，繁忙的原因仍能在日志里看到。
+        expect(mocks.insertProxyLog.mock.calls.map(([log]) => log.httpStatus)).toEqual([502, ...Array(entry.channels).fill(503)]);
+      } finally {
+        lease.mockRestore();
+      }
+    });
   });
 
   describe('换通道前没有写过日志的尝试', () => {
