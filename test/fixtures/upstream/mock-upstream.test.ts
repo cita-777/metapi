@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { redactExchanges, serializeCassette } from './cassette.mjs';
-import { MOCK_MODEL, startMockUpstream } from './mock-upstream.mjs';
+import { MOCK_FALLBACK_503_MODEL, MOCK_MODEL, startMockUpstream } from './mock-upstream.mjs';
 
 let server: Awaited<ReturnType<typeof startMockUpstream>>;
 beforeAll(async () => { server = await startMockUpstream({ delayMs: 1000 }); });
@@ -102,6 +102,18 @@ describe.each(['chat/completions', 'responses', 'messages', 'gemini'])('%s', (pr
       expect((await send(model, true)).status).toBe(status);
     },
   );
+
+  it('模拟主端点 503 饱和而回退端点返回路径 404', async () => {
+    const response = await send(MOCK_FALLBACK_503_MODEL, false);
+    const body = await response.json();
+    if (protocol === 'responses') {
+      expect(response.status).toBe(503);
+      expect(body).toMatchObject({ error: { message: '当前分组上游负载已饱和' } });
+    } else {
+      expect(response.status).toBe(404);
+      expect(body).toMatchObject({ error: { message: '404 page not found' } });
+    }
+  });
 
   it('requires a token and never captures credentials', async () => {
     expect((await send('sample', false, '')).status).toBe(401);

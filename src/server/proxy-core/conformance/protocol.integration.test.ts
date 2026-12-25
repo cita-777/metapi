@@ -160,3 +160,116 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(await logs()).toEqual([]);
   });
 });
+
+describe('端点回退保留主端点真实错误', () => {
+  it('chat 在 new-api 主端点返回 503、回退端点返回路径 404 时对外与最终日志保留 503', async () => {
+    const { model, key, first, logs } = await fixture('new-api', 'mock-chat-503-fallback-404');
+    const response = await send('chat', model, key.key);
+    const raw = await response.text();
+    expect(response.status, raw).toBe(503);
+    expect(raw).toContain('[upstream:/v1/chat/completions]');
+    expect(raw).toContain('当前分组上游负载已饱和');
+    expect(raw).not.toContain('404 page not found');
+    expect(primary.requests).toMatchObject([
+      { path: '/v1/chat/completions', model: 'mock-chat-503-fallback-404', status: 503, stream: false },
+      { path: '/v1/messages', model: 'mock-chat-503-fallback-404', status: 404, stream: false },
+      { path: '/v1/responses', model: 'mock-chat-503-fallback-404', status: 404, stream: false },
+    ]);
+    await vi.waitFor(async () => {
+      const entries = await logs();
+      expect(entries).toHaveLength(3);
+      expect(entries.at(-1)).toMatchObject({
+        channelId: first,
+        status: 'failed',
+        httpStatus: 503,
+        terminationReason: 'upstream_error',
+        retryCount: 0,
+      });
+      expect(entries.at(-1)?.errorMessage).toContain('[upstream:/v1/chat/completions]');
+      expect(entries.at(-1)?.errorMessage).toContain('当前分组上游负载已饱和');
+    }, { interval: 10 });
+  });
+
+  it('responses 在 openai 主端点返回 503、回退端点返回路径 404 时单通道保留 503', async () => {
+    const { model, key, first, logs } = await fixture('openai', 'mock-503-fallback-404');
+    const response = await send('responses', model, key.key);
+    const raw = await response.text();
+    expect(response.status, raw).toBe(503);
+    expect(raw).toContain('[upstream:/v1/responses]');
+    expect(raw).toContain('当前分组上游负载已饱和');
+    expect(primary.requests).toMatchObject([
+      { path: '/v1/responses', model: 'mock-503-fallback-404', status: 503, stream: false },
+      { path: '/v1/chat/completions', model: 'mock-503-fallback-404', status: 404, stream: false },
+      { path: '/v1/messages', model: 'mock-503-fallback-404', status: 404, stream: false },
+    ]);
+    await vi.waitFor(async () => {
+      const entries = await logs();
+      expect(entries).toHaveLength(3);
+      expect(entries.at(-1)).toMatchObject({
+        channelId: first,
+        status: 'failed',
+        httpStatus: 503,
+        terminationReason: 'upstream_error',
+      });
+      expect(entries.at(-1)?.errorMessage).toContain('当前分组上游负载已饱和');
+    }, { interval: 10 });
+  });
+
+  it('gemini 兼容链路主端点返回 503、回退端点返回路径 404 时保留 503', async () => {
+    const { model, key, first, logs } = await fixture('new-api', 'mock-chat-503-fallback-404');
+    const response = await send('gemini', model, key.key);
+    const raw = await response.text();
+    expect(response.status, raw).toBe(503);
+    expect(raw).toContain('[upstream:/v1/chat/completions]');
+    expect(raw).toContain('当前分组上游负载已饱和');
+    expect(primary.requests).toMatchObject([
+      { path: '/v1/chat/completions', model: 'mock-chat-503-fallback-404', status: 503, stream: false },
+      { path: '/v1/messages', model: 'mock-chat-503-fallback-404', status: 404, stream: false },
+      { path: '/v1/responses', model: 'mock-chat-503-fallback-404', status: 404, stream: false },
+    ]);
+    await vi.waitFor(async () => {
+      expect(await logs()).toMatchObject([{
+        channelId: first,
+        status: 'failed',
+        httpStatus: 503,
+        terminationReason: 'upstream_error',
+      }]);
+    }, { interval: 10 });
+  });
+
+  it('主端点 503 不被回退 404 盖掉后，双通道会触发换通道重试并完成计费', async () => {
+    const { model, key, first, second, logs } = await fixture('openai', 'mock-503-fallback-404', true);
+    const response = await send('chat', model, key.key);
+    const raw = await response.text();
+    expect(response.status, raw).toBe(200);
+    expect(responseText('chat', raw)).toBe('ok recovered');
+    expect(primary.requests).toMatchObject([
+      { path: '/v1/responses', model: 'mock-503-fallback-404', status: 503, stream: false },
+      { path: '/v1/chat/completions', model: 'mock-503-fallback-404', status: 404, stream: false },
+      { path: '/v1/messages', model: 'mock-503-fallback-404', status: 404, stream: false },
+    ]);
+    expect(backup.requests).toMatchObject([
+      { path: '/v1/responses', model: 'recovered', status: 200, stream: false },
+    ]);
+    await vi.waitFor(async () => {
+      const entries = await logs();
+      expect(entries).toHaveLength(4);
+      expect(entries[2]).toMatchObject({
+        channelId: first,
+        status: 'failed',
+        httpStatus: 503,
+        retryCount: 0,
+      });
+      expect(entries[2]?.errorMessage).toContain('当前分组上游负载已饱和');
+      expect(entries[3]).toMatchObject({
+        channelId: second,
+        status: 'success',
+        httpStatus: 200,
+        retryCount: 1,
+        promptTokens: 3,
+        completionTokens: 1,
+        totalTokens: 4,
+      });
+    }, { interval: 10 });
+  });
+});

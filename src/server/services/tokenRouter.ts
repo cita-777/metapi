@@ -19,7 +19,12 @@ import {
 } from '../config.js';
 import { getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
-import { RETRYABLE_TIMEOUT_PATTERNS } from './proxyRetryPolicy.js';
+import {
+  MODEL_UNSUPPORTED_PATTERNS,
+  NON_RETRYABLE_REQUEST_PATTERNS,
+  PROTOCOL_ENDPOINT_FAILURE_PATTERNS,
+  RETRYABLE_TIMEOUT_PATTERNS,
+} from '../proxy-core/orchestration/failureVocabulary.js';
 import {
   normalizeRouteRoutingStrategy,
   type RouteRoutingStrategy,
@@ -136,45 +141,6 @@ const SITE_RUNTIME_HEALTH_PERSIST_DEBOUNCE_MS = 500;
 const SITE_RUNTIME_HEALTH_PERSIST_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SITE_RUNTIME_HEALTH_PERSIST_IDLE_TTL_MS = 12 * 60 * 60 * 1000;
 const SITE_RUNTIME_HEALTH_PERSIST_MIN_PENALTY = 0.02;
-
-const SITE_PROTOCOL_FAILURE_PATTERNS: RegExp[] = [
-  /unsupported\s+legacy\s+protocol/i,
-  /please\s+use\s+\/v1\/responses/i,
-  /please\s+use\s+\/v1\/messages/i,
-  /please\s+use\s+\/v1\/chat\/completions/i,
-  /does\s+not\s+allow\s+\/v1\/[a-z0-9/_:-]+\s+dispatch/i,
-  /unsupported\s+endpoint/i,
-  /unsupported\s+path/i,
-  /unknown\s+endpoint/i,
-  /unrecognized\s+request\s+url/i,
-  /no\s+route\s+matched/i,
-];
-
-const SITE_MODEL_FAILURE_PATTERNS: RegExp[] = [
-  /unsupported\s+model/i,
-  /model\s+not\s+supported/i,
-  /does\s+not\s+support(?:\s+the)?\s+model/i,
-  /no\s+such\s+model/i,
-  /unknown\s+model/i,
-  /unknown\s+provider\s+for\s+model/i,
-  /invalid\s+model/i,
-  /model.*does\s+not\s+exist/i,
-  /当前\s*api\s*不支持所选模型/i,
-  /不支持所选模型/i,
-];
-
-const SITE_VALIDATION_FAILURE_PATTERNS: RegExp[] = [
-  /invalid\s+request\s+body/i,
-  /validation/i,
-  /missing\s+required/i,
-  /required\s+parameter/i,
-  /unknown\s+parameter/i,
-  /unrecognized\s+(field|key|parameter)/i,
-  /malformed/i,
-  /invalid\s+json/i,
-  /cannot\s+parse/i,
-  /unsupported\s+media\s+type/i,
-];
 
 const SITE_TRANSIENT_FAILURE_PATTERNS: RegExp[] = [
   /bad\s+gateway/i,
@@ -389,15 +355,15 @@ function isUsageLimitRateLimitFailure(context: SiteRuntimeFailureContext = {}): 
 }
 
 function isModelScopedRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(SITE_MODEL_FAILURE_PATTERNS, context.errorText);
+  return matchesAnyPattern(MODEL_UNSUPPORTED_PATTERNS, context.errorText);
 }
 
 function isProtocolRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(SITE_PROTOCOL_FAILURE_PATTERNS, context.errorText);
+  return matchesAnyPattern(PROTOCOL_ENDPOINT_FAILURE_PATTERNS, context.errorText);
 }
 
 function isValidationRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(SITE_VALIDATION_FAILURE_PATTERNS, context.errorText);
+  return matchesAnyPattern(NON_RETRYABLE_REQUEST_PATTERNS, context.errorText);
 }
 
 function clampNumber(value: number, min: number, max: number): number {

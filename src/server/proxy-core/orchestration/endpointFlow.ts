@@ -8,6 +8,10 @@ import {
   summarizeUpstreamError,
   type UpstreamEndpoint,
 } from './upstreamRequest.js';
+import {
+  isModelUnsupportedErrorMessage,
+  isProtocolEndpointFailureMessage,
+} from './failureVocabulary.js';
 
 export type BuiltEndpointRequest = {
   endpoint: UpstreamEndpoint;
@@ -49,19 +53,21 @@ export type EndpointRecoverResult = {
   targetUrl?: string;
 } | null;
 
+export type EndpointFlowFailure = {
+  ok: false;
+  status: number;
+  errText: string;
+  rawErrText?: string;
+  attemptTimedOut?: boolean;
+};
+
 export type EndpointFlowResult =
   | {
     ok: true;
     upstream: Awaited<ReturnType<typeof fetch>>;
     upstreamPath: string;
   }
-  | {
-    ok: false;
-    status: number;
-    errText: string;
-    rawErrText?: string;
-    attemptTimedOut?: boolean;
-  };
+  | EndpointFlowFailure;
 
 export type ExecuteEndpointFlowInput = {
   siteUrl: string;
@@ -87,6 +93,29 @@ export function withUpstreamPath(path: string, message: string): string {
   return `[upstream:${path}] ${message}`;
 }
 
+// 仅识别路径/端点不存在或未实现类错误；鉴权、限流与模型不存在保持原有语义。
+export function isEndpointNotFoundFailure(status: number, upstreamErrorText?: string | null): boolean {
+  if (status === 401 || status === 403 || status === 429) return false;
+  if (isModelUnsupportedErrorMessage(upstreamErrorText)) return false;
+  if (status === 404 || status === 405 || status === 501) return true;
+  if (status === 400 && isProtocolEndpointFailureMessage(upstreamErrorText)) return true;
+  return false;
+}
+
+export function selectEndpointFlowFailure(
+  previous: EndpointFlowFailure | null,
+  current: EndpointFlowFailure,
+): EndpointFlowFailure {
+  if (
+    previous
+    && !isEndpointNotFoundFailure(previous.status, previous.rawErrText ?? previous.errText)
+    && isEndpointNotFoundFailure(current.status, current.rawErrText ?? current.errText)
+  ) {
+    return previous;
+  }
+  return current;
+}
+
 async function runEndpointFlowHook<T>(
   hook: ((ctx: T) => void | Promise<void>) | undefined,
   ctx: T,
@@ -102,6 +131,7 @@ async function runEndpointFlowHook<T>(
 
 export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Promise<EndpointFlowResult> {
   const endpointCount = input.endpointCandidates.length;
+  let selectedFailure: EndpointFlowFailure | null = null;
   for (let endpointIndex = 0; endpointIndex < endpointCount; endpointIndex += 1) {
     throwIfRequestTerminated();
     const endpoint = input.endpointCandidates[endpointIndex];
@@ -165,8 +195,16 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
         errText,
       };
       await runEndpointFlowHook(input.onAttemptFailure, timeoutContext, 'onAttemptFailure');
+      const timeoutFailure: EndpointFlowFailure = {
+        ok: false,
+        status: response.status,
+        errText,
+        rawErrText,
+        attemptTimedOut: true,
+      };
+      selectedFailure = selectEndpointFlowFailure(selectedFailure, timeoutFailure);
       if (input.disableCrossProtocolFallback) {
-        return { ok: false, status: response.status, errText, rawErrText, attemptTimedOut: true };
+        return selectedFailure;
       }
       continue;
     }
@@ -211,18 +249,19 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       errText,
     }, 'onAttemptFailure');
 
-    const failure = {
+    const failure: EndpointFlowFailure = {
       ok: false as const,
       status: response.status || 502,
       errText,
       rawErrText,
       ...(isObservedFirstByteTimeoutResponse(response) ? { attemptTimedOut: true } : {}),
     };
-    if (isLastEndpoint || input.disableCrossProtocolFallback) return failure;
-    if (input.shouldAbortRemainingEndpoints?.({ ...baseContext, errText })) return failure;
-    if (!input.shouldDowngrade?.(baseContext)) return failure;
+    selectedFailure = selectEndpointFlowFailure(selectedFailure, failure);
+    if (isLastEndpoint || input.disableCrossProtocolFallback) return selectedFailure;
+    if (input.shouldAbortRemainingEndpoints?.({ ...baseContext, errText })) return selectedFailure;
+    if (!input.shouldDowngrade?.(baseContext)) return selectedFailure;
     await runEndpointFlowHook(input.onDowngrade, { ...baseContext, errText }, 'onDowngrade');
   }
 
-  return { ok: false, status: 502, errText: 'Upstream request failed' };
+  return selectedFailure ?? { ok: false, status: 502, errText: 'Upstream request failed' };
 }

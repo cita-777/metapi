@@ -81,7 +81,7 @@ function checkResponse(response, expectSpec, billingClientId) {
   if (expectSpec.chatStream) {
     return checkChatStream(response.text, response.contentType, expectSpec.chatStream.content);
   }
-  if (expectSpec.chatUsage || expectSpec.billingLog) {
+  if (expectSpec.chatUsage || expectSpec.billingLog || expectSpec.latestProxyLog) {
     let body;
     try {
       body = JSON.parse(response.text);
@@ -101,6 +101,18 @@ function checkResponse(response, expectSpec, billingClientId) {
         return 'proxy log did not record the expected billing data';
       }
     }
+    if (expectSpec.latestProxyLog) {
+      const logs = Array.isArray(body?.items) ? body.items : [];
+      const entries = logs.filter((item) => item?.clientAppId === billingClientId);
+      if (entries.length === 0) return 'expected at least one proxy log for this request';
+      const latest = entries.reduce((best, item) => ((item?.id ?? 0) > (best?.id ?? 0) ? item : best), entries[0]);
+      const { errorMessageIncludes, errorMessageExcludes, ...exactFields } = expectSpec.latestProxyLog;
+      if (!Object.entries(exactFields).every(([key, value]) => latest[key] === value)
+        || (errorMessageIncludes && !String(latest.errorMessage ?? '').includes(errorMessageIncludes))
+        || (errorMessageExcludes && String(latest.errorMessage ?? '').includes(errorMessageExcludes))) {
+        return 'latest proxy log did not record the expected failure data';
+      }
+    }
   }
   return null;
 }
@@ -118,7 +130,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
     const result = { id: testCase.id, tags: testCase.tags ?? [], ok: true, detail: '' };
     try {
       const steps = stepsOf(testCase);
-      const billingClientId = steps.some((step) => step.expect?.billingLog)
+      const billingClientId = steps.some((step) => step.expect?.billingLog || step.expect?.latestProxyLog)
         ? `metapi-staging-${randomUUID()}`
         : null;
       for (const step of steps) {
@@ -134,7 +146,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
           body = JSON.stringify(step.body);
         }
         const url = assertLoopbackUrl(`${base}${step.path}`, 'e2e case must use a loopback URL');
-        if (billingClientId && step.expect?.billingLog) {
+        if (billingClientId && (step.expect?.billingLog || step.expect?.latestProxyLog)) {
           url.searchParams.set('client', `app:${billingClientId}`);
         }
         const deadline = Date.now() + billingWaitMs;
@@ -144,7 +156,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
           const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
           failure = checkResponse({ status: response.status, contentType: response.headers?.get('content-type'), text }, step.expect, billingClientId);
           let rowsMissing = false;
-          if (step.expect?.billingLog && response.status === 200 && (step.method || 'GET') === 'GET') {
+          if ((step.expect?.billingLog || step.expect?.latestProxyLog) && response.status === 200 && (step.method || 'GET') === 'GET') {
             try { const payload = JSON.parse(text); rowsMissing = Array.isArray(payload.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
           }
           if (!rowsMissing || Date.now() >= deadline) break;

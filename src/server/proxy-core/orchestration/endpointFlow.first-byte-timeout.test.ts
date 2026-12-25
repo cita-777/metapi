@@ -133,4 +133,35 @@ describe('executeEndpointFlow first-byte timeout', () => {
     expect(result).toMatchObject({ ok: false, status: 408 });
     expect(result).not.toHaveProperty('attemptTimedOut');
   });
+
+  it('首字节超时后回退端点返回路径 404 时保留超时失败', async () => {
+    const { executeEndpointFlow } = await import('./endpointFlow.js');
+    const result = await executeEndpointFlow({
+      siteUrl: 'https://relay.example.test',
+      endpointCandidates: ['responses', 'chat'],
+      buildRequest: (endpoint: 'responses' | 'chat') => endpoint === 'responses'
+        ? requestFor('/v1/responses')
+        : { ...requestFor('/v1/chat/completions'), endpoint },
+      dispatchRequest: async (
+        request: BuiltEndpointRequest,
+        _targetUrl?: string,
+        signal?: AbortSignal,
+      ) => (
+        request.path === '/v1/responses'
+          ? buildDelayedResponse(JSON.stringify({ ok: false }), 60, 200, signal)
+          : new Response(JSON.stringify({ error: { message: '404 page not found' } }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          })
+      ) as unknown as Awaited<ReturnType<typeof import('undici').fetch>>,
+      firstByteTimeoutMs: 10,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(408);
+      expect(result.attemptTimedOut).toBe(true);
+      expect(result.errText).toContain('first byte timeout');
+    }
+  });
 });

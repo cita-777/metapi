@@ -353,6 +353,8 @@ export async function handleChatSurfaceRequest(
 
   const excludeChannelIds: number[] = [];
   let retryCount = 0;
+  // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
+  let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null } | null = null;
 
   while (retryCount <= maxRetries) {
     const stickyPreferredChannelId = retryCount === 0
@@ -368,6 +370,18 @@ export async function handleChatSurfaceRequest(
     });
 
     if (!selected) {
+      if (lastRetryFailure) {
+        await reportProxyAllFailed({
+          model: requestedModel,
+          reason: `upstream returned HTTP ${lastRetryFailure.status}`,
+        });
+        await finalizeDebugFailure(
+          lastRetryFailure.status,
+          lastRetryFailure.payload,
+          lastRetryFailure.upstreamPath ?? null,
+        );
+        return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
+      }
       const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
       await reportProxyAllFailed({
         model: requestedModel,
@@ -640,6 +654,10 @@ export async function handleChatSurfaceRequest(
         retryCount,
       });
       if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+        lastRetryFailure = {
+          status: 503,
+          payload: { error: { message: busyMessage, type: 'server_error' as const } },
+        };
         retryCount += 1;
         continue;
       }
@@ -902,6 +920,10 @@ export async function handleChatSurfaceRequest(
                 : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
               : failureOutcome;
             if (!terminalFailureOutcome) {
+              lastRetryFailure = {
+                ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
+                upstreamPath: successfulUpstreamPath,
+              };
               retryCount += 1;
               continue;
             }
@@ -1081,6 +1103,10 @@ export async function handleChatSurfaceRequest(
             : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
           : failureOutcome;
         if (!terminalFailureOutcome) {
+          lastRetryFailure = {
+            ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
+            upstreamPath: successfulUpstreamPath,
+          };
           retryCount += 1;
           continue;
         }
@@ -1148,6 +1174,10 @@ export async function handleChatSurfaceRequest(
           retryCount,
         });
         if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+          lastRetryFailure = {
+            status: failure.status,
+            payload: { error: { message: failure.message, type: 'server_error' as const } },
+          };
           retryCount += 1;
           continue;
         }
@@ -1197,6 +1227,7 @@ export async function handleChatSurfaceRequest(
             : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
           : failureOutcome;
         if (!terminalFailureOutcome) {
+          lastRetryFailure = finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message);
           retryCount += 1;
           continue;
         }
@@ -1223,6 +1254,7 @@ export async function handleChatSurfaceRequest(
           : finalizeRetryAsExecutionFailure(message))
         : failureOutcome;
       if (!terminalFailureOutcome) {
+        lastRetryFailure = finalizeRetryAsExecutionFailure(message);
         retryCount += 1;
         continue;
       }

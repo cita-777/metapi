@@ -21,6 +21,7 @@ describe('box staging e2e runner', () => {
       'proxy-responses', 'proxy-responses-stream-billing-log',
       'proxy-messages', 'proxy-messages-stream-billing-log',
       'proxy-gemini-billing-log', 'proxy-gemini-stream-billing-log',
+      'proxy-fallback-preserves-primary-error',
     ]);
     expect(selectCases(catalog.cases, ['stream']).map((item: { id: string }) => item.id)).toEqual([
       'proxy-stream', 'proxy-responses-stream-billing-log',
@@ -173,6 +174,35 @@ describe('box staging e2e runner', () => {
       },
     });
     expect(result[0].ok).toBe(true); expect(polls).toBe(3); expect(proxyRequests).toBe(1);
+  });
+
+  it('校验最近一条失败日志保留主端点 503 而不是回退 404', async () => {
+    let clientId = '';
+    const cases = catalog.cases.filter((item: { id: string }) => item.id === 'proxy-fallback-preserves-primary-error');
+    const results = await executeCases(cases, {
+      base: 'http://127.0.0.1',
+      billingWaitMs: 0,
+      env: { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy' },
+      fetchImpl: async (target: string, init: RequestInit) => {
+        const url = new URL(target);
+        if (init.method === 'POST') {
+          clientId = new Headers(init.headers).get('x-openai-client-user-agent') ?? '';
+          return Response.json(
+            { error: { message: '[upstream:/v1/responses] Upstream returned HTTP 503: 当前分组上游负载已饱和', type: 'upstream_error' } },
+            { status: 503 },
+          );
+        }
+        expect(url.searchParams.get('client')).toBe(`app:${clientId}`);
+        return Response.json({
+          items: [
+            { id: 10, clientAppId: clientId, modelRequested: 'mock-503-fallback-404', status: 'failed', httpStatus: 503, errorMessage: '[upstream:/v1/responses] 当前分组上游负载已饱和' },
+            { id: 11, clientAppId: clientId, modelRequested: 'mock-503-fallback-404', status: 'failed', httpStatus: 404, errorMessage: '[upstream:/v1/chat/completions] 404 page not found' },
+            { id: 12, clientAppId: clientId, modelRequested: 'mock-503-fallback-404', status: 'failed', httpStatus: 503, errorMessage: '[upstream:/v1/responses] Upstream returned HTTP 503: 当前分组上游负载已饱和' },
+          ],
+        });
+      },
+    });
+    expect(results[0]).toMatchObject({ id: 'proxy-fallback-preserves-primary-error', ok: true, detail: '' });
   });
 
   it('writes a filtered report on CLI failure without request data', () => {

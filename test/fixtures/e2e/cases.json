@@ -272,6 +272,41 @@
           }
         }
       ]
+    },
+    {
+      "id": "proxy-fallback-preserves-primary-error",
+      "title": "Fallback 404 endpoints do not overwrite primary 503 upstream error",
+      "tags": ["proxy"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "auth": "proxy",
+          "body": {
+            "model": "mock-503-fallback-404",
+            "messages": [{ "role": "user", "content": "ping" }]
+          },
+          "expect": {
+            "status": 503,
+            "bodyIncludes": "当前分组上游负载已饱和"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=5",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "latestProxyLog": {
+              "modelRequested": "mock-503-fallback-404",
+              "status": "failed",
+              "httpStatus": 503,
+              "errorMessageIncludes": "当前分组上游负载已饱和",
+              "errorMessageExcludes": "404 page not found"
+            }
+          }
+        }
+      ]
     }
   ]
 }

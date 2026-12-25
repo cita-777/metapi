@@ -7,6 +7,7 @@ import { createReplay, loadCassette, queryObject, renderSseFrame, requestKey } f
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 export const MOCK_MODEL = 'mock-chat';
+export const MOCK_FALLBACK_503_MODEL = 'mock-503-fallback-404';
 
 // 与 src/server/test-fixtures/protocol 的事件形状一致。正常文本分两帧，便于验证增量和取消。
 const data = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
@@ -261,6 +262,20 @@ export function startMockUpstream({
       if (typeof model !== 'string') return json(400, { error: 'invalid model' });
     } catch {
       return json(400, { error: 'invalid request' });
+    }
+
+    const fallback503PrimaryPath = model === MOCK_FALLBACK_503_MODEL
+      ? '/v1/responses'
+      : model === 'mock-chat-503-fallback-404'
+        ? '/v1/chat/completions'
+        : null;
+    if (fallback503PrimaryPath) {
+      const status = !hasToken(request, url) ? 401 : path === fallback503PrimaryPath ? 503 : 404;
+      const entry = { path, model, stream, status, aborted: false };
+      requests.push(entry);
+      if (status === 401) return json(401, { error: { message: 'mock HTTP 401' } });
+      if (status === 503) return json(503, { error: { message: '当前分组上游负载已饱和' } });
+      return json(404, { error: { message: '404 page not found' } });
     }
 
     const status = !hasToken(request, url) || model === 'mock-auth-fail' ? 401

@@ -64,4 +64,16 @@ describe('proxyRetryPolicy', () => {
       shouldAbortSameSiteEndpointFallback(429, '{"error":{"message":"too many requests"}}'),
     ).toBe(true);
   });
+
+  it('保留 503 上游饱和错误后触发换通道重试，而路径 404 不会触发重试', () => {
+    expect(
+      shouldRetryProxyRequest(404, '[upstream:/v1/responses] Upstream returned HTTP 404: 404 page not found'),
+    ).toBe(false);
+    expect(
+      shouldRetryProxyRequest(503, '[upstream:/v1/chat/completions] Upstream returned HTTP 503: 当前分组上游负载已饱和'),
+    ).toBe(true);
+    expect(
+      shouldRetryProxyRequest(404, '{"error":{"message":"模型不存在"}}'),
+    ).toBe(true);
+  });
 });
