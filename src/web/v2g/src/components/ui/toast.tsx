@@ -1,7 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 import { Toast as BaseToast } from "@animate-ui/react/primitives/base-ui/toast";
 import { X } from "lucide-react";
-import { formatErrorText } from "../../../../domain/errorMessage";
+import { ErrorDetail } from "@/components/shared/ErrorText";
+import { formatErrorDisplay } from "../../../../domain/errorMessage";
 import { translateText, useOptionalI18n } from "../../i18n";
 
 const manager = BaseToast.createToastManager();
@@ -41,8 +42,8 @@ function ToastViewport() {
       <BaseToast.Viewport aria-label="通知" className="fixed inset-x-4 top-20 z-300 mx-auto outline-none sm:top-4 sm:w-90">
         {toasts.map((item) => {
           const isError = item.type === "error";
-          const title = isError
-            ? formatErrorText(item.title, {
+          const error = isError
+            ? formatErrorDisplay(item.title, {
                 language,
                 translate: t,
                 status: statusOf(item.data),
@@ -62,9 +63,13 @@ function ToastViewport() {
                     translate={isError ? "no" : undefined}
                     className="text-control font-semibold leading-snug"
                   >
-                    {title}
+                    {error?.text}
                   </BaseToast.Title>
                   <BaseToast.Description className="mt-0.5 text-xs opacity-75" />
+                  {/* 展开原文后不再自动消失，留出时间看完和复制。 */}
+                  {error?.detail && (
+                    <ErrorDetail detail={error.detail} onExpand={() => manager.update(item.id, { timeout: 0 })} />
+                  )}
                 </div>
                 <BaseToast.Close
                   aria-label="关闭"

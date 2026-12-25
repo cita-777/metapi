@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { sharedMessages } from '../../../web/i18n.js';
 import { messages } from '../../../web/v2g/src/i18n.js';
-import { serverTranslations } from '../../../web/v2g/src/serverTranslations.js';
+import { serverTranslations } from '../../../web/serverTranslations.js';
 
 const apiRoot = fileURLToPath(new URL('.', import.meta.url));
 const repositoryRoot = resolve(apiRoot, '../../../..');
@@ -239,7 +239,7 @@ describe('管理接口响应文案中文化与 V2g 词条覆盖', () => {
 
     expect(
       [...missing.entries()].map(([text, at]) => `${at} ${text}`),
-      '请在 src/web/v2g/src/serverTranslations.ts 补齐这些服务端中文提示的英文词条',
+      '请在 src/web/serverTranslations.ts 补齐这些服务端中文提示的英文词条',
     ).toEqual([]);
   });
 

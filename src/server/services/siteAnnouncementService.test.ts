@@ -167,4 +167,17 @@ describe('siteAnnouncementService', () => {
     expect(eventRows).toHaveLength(1);
     expect(sendNotificationMock).toHaveBeenCalledTimes(1);
   });
+
+  it('自动起的标题不写进事件和通知的正文，站点自己写的标题保留', async () => {
+    await db.insert(schema.sites).values({ name: 'Sub Site', url: 'https://sub.example.com', platform: 'sub2api', status: 'active', apiKey: 'key' }).run();
+    getAdapterMock.mockReturnValue({
+      getSiteAnnouncements: vi.fn(async () => [
+        { sourceKey: 'announcement:11', title: '公告 11', content: 'Maintenance', level: 'info' },
+        { sourceKey: 'announcement:12', title: '公告 11', content: 'Upgrade', level: 'info' },
+      ]),
+    });
+    await syncSiteAnnouncements();
+    const messages = (await db.select().from(schema.events).all()).map((row) => row.message);
+    expect(messages).toEqual(['Maintenance', '公告 11\nUpgrade']);
+  });
 });

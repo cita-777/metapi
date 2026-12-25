@@ -20,6 +20,8 @@ export const ZOD_INPUT_ERROR_MESSAGE = '提交的数据格式有误，请检查�
 
 const HAS_HAN_RE = /[\u3400-\u9fff]/;
 const UPSTREAM_TAG_RE = /^\[upstream:[^\]]*\]\s*/i;
+/** 代理自己加的英文外壳，后面的原因可能是中文。 */
+const UPSTREAM_WRAPPER_RE = /^(?:Upstream\s+returned\s+HTTP\s+\d{3}|Upstream\s+request\s+failed|No\s+available\s+channels)\b/i;
 const ERROR_CLASS_PREFIX_RE =
   /^(?:TypeError|SyntaxError|FetchError|RangeError|ReferenceError|DOMException|AbortError|TimeoutError|Error):\s*(.+)$/i;
 const BROWSER_FETCH_ERROR_RE =
@@ -452,7 +454,7 @@ function localizePureEnglishSegment(text: string, rawForDetail: string, ctx: Mat
 }
 
 function localizeSegmentZh(text: string, rawForDetail: string, ctx: MatchContext): LocalizedSegment {
-  const trimmed = text.trim();
+  const trimmed = text.trim().replace(UPSTREAM_TAG_RE, '').trim();
   if (!trimmed) return { text: '', detail: null };
 
   if (looksLikeZodIssuesJson(trimmed)) {
@@ -467,7 +469,7 @@ function localizeSegmentZh(text: string, rawForDetail: string, ctx: MatchContext
     return { text: `${recordMatch[1]!}${sub.text}`, detail: sub.detail ? rawForDetail : null };
   }
 
-  if (!HAS_HAN_RE.test(trimmed)) {
+  if (!HAS_HAN_RE.test(trimmed) || UPSTREAM_WRAPPER_RE.test(trimmed)) {
     return localizePureEnglishSegment(trimmed, rawForDetail, ctx);
   }
 
@@ -642,4 +644,13 @@ export function formatErrorText(
   options: ErrorLocalizationOptions,
 ): string {
   return formatErrorDisplay(input, options).text;
+}
+
+/** 签到、事件这类记录的说明。成功的说明不是报错，中文界面原样显示，不套用“无法识别的错误”。 */
+export function formatRecordMessage(
+  message: string,
+  options: ErrorLocalizationOptions & { failed: boolean },
+): string {
+  if (!options.failed && options.language === 'zh') return message;
+  return formatErrorText(message, options);
 }

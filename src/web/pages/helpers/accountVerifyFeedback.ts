@@ -21,7 +21,7 @@ export function isTimeoutFailureMessage(message: unknown): boolean {
   const lowered = normalizeMessageText(message).toLowerCase();
   return lowered.includes('timed out')
     || lowered.includes('timeout')
-    || lowered.includes('请求超时');
+    || /(?:请求|验证)超时/.test(lowered);
 }
 
 export function normalizeVerifyFailureMessage(message: unknown): string {

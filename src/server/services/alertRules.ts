@@ -72,6 +72,7 @@ export function appendSessionTokenRebindHint(message?: string | null): string {
   return `${raw}，${SESSION_TOKEN_REBIND_HINT}`;
 }
 
+/** 只用于失败的签到结果：成功的消息里也可能提到“不支持签到补签”。 */
 export function isUnsupportedCheckinMessage(message?: string | null): boolean {
   if (!message) return false;
   const text = message.toLowerCase();

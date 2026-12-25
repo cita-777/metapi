@@ -17,7 +17,7 @@ const FOUND = {
   accountTokens: [{ id: 5, name: '晨星令牌', site: { name: '晨星' } }],
   models: [{ name: '晨星/model-a', siteCount: 1 }],
   proxyLogs: [{ id: 99, modelRequested: '晨星-chat', createdAt: null }],
-  checkinLogs: [{ id: 1, message: '晨星签到成功', account: { username: '晨星账号' } }],
+  checkinLogs: [{ id: 1, status: 'success', message: '晨星签到成功', account: { username: '晨星账号' } }],
 };
 const ROUTES = [
   { id: 21, modelPattern: 'chat-default', displayName: '晨星路由' },
@@ -112,4 +112,17 @@ it('搜索接口出错时，页面和操作照常可用', async () => {
   expect(options()).toEqual(['刷新数据']);
   chooseFirst(input);
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+});
+
+it.each([
+  ['success', 'Check-in successful', 'Check-in successful'],
+  ['failed', 'upstream edge proxy rejected handshake', '站点返回了无法识别的错误'],
+])('签到记录为 %s 时，说明“%s”显示为“%s”', async (status, message, shown) => {
+  server.on({
+    'POST /api/search': { ...NOTHING, checkinLogs: [{ id: 1, status, message, account: { username: 'alice' } }] },
+    'GET /api/routes/lite': [],
+  });
+  open();
+  type('check');
+  await waitFor(() => expect(options().some((text) => text?.startsWith(shown))).toBe(true));
 });

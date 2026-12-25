@@ -65,4 +65,15 @@ describe('failureReasonService', () => {
     expect(classifyFailureReason({ message: 'Sub2API 不支持签到', status: 'failed' }).code).toBe('checkin_not_supported');
     expect(classifyFailureReason({ message: '令牌验证超时（12s）', status: 'failed' }).code).toBe('network_timeout');
   });
+
+  it('签到成功时，消息里的“超时”“不支持签到”不算失败原因', () => {
+    for (const message of ['签到成功，超时未领取奖励将失效', '签到成功，本站不支持签到补签']) {
+      expect(classifyFailureReason({ message, status: 'success' })).toMatchObject({ code: 'unknown_error', title: '执行成功' });
+    }
+    expect(classifyFailureReason({ message: '今日已签到', status: 'success' }).code).toBe('already_checked_in');
+  });
+
+  it('同时提到不支持签到和令牌过期时，按令牌失效归类', () => {
+    expect(classifyFailureReason({ message: '不支持签到：令牌已过期', status: 'failed' }).code).toBe('token_expired');
+  });
 });

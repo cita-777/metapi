@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/combobox';
 import { useRecordSearch } from './useRecordSearch';
 import { NAVIGATION } from './navigation';
-import { formatErrorText } from '../../../../domain/errorMessage';
+import { formatRecordMessage } from '../../../../domain/errorMessage';
 import { formatMessage, useI18n } from '../../../../i18n';
 import { THEME_PALETTES, type ThemePaletteId } from '@/state/theme';
 
@@ -110,9 +110,9 @@ export function GlobalCommandPalette({
           run: () => onPaletteChange(p.id),
         })),
       ].filter((c) => c.label.toLowerCase().includes(q)),
-      ...records.items.map(({ path, ...item }) => ({
+      ...records.items.map(({ path, failed, ...item }) => ({
         ...item,
-        label: item.kind === '签到记录' ? formatErrorText(item.label, { language, translate: t }) : item.label,
+        label: failed === undefined ? item.label : formatRecordMessage(item.label, { language, translate: t, failed }),
         id: `record:${path}`,
         record: true,
         run: () => navigate(path),

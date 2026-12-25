@@ -480,6 +480,49 @@ describe('checkinService auto relogin', () => {
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
   });
 
+  it('签到成功的消息提到不支持补签时，仍按成功处理', async () => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 31, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
+      sites: { id: 31, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue({ success: true, message: '签到成功，本站不支持签到补签' });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(31, { scheduleMode: 'interval' })).status).toBe('success');
+    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
+  });
+
+  it('失败消息同时提到不支持签到和令牌过期时，提醒凭据失效', async () => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 32, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
+      sites: { id: 32, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue({ success: false, message: '不支持签到：令牌已过期' });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(32)).status).toBe('failed');
+    expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 32 }));
+  });
+
+  it.each([
+    [{ success: false, message: 'Sub2API 不支持签到' }, false],
+    [{ success: false, message: 'Turnstile token 为空' }, false],
+    [{ success: true, message: '签到成功' }, true],
+    [{ success: false, message: '今日已签到' }, true],
+  ])('过期的连接签到得到 %o 时，是否恢复为可用：%s', async (reply, recovered) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 33, username: 'alice', accessToken: 'token', status: 'expired', extraConfig: null },
+      sites: { id: 33, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    selectGetMock.mockReturnValue({ status: 'expired', extraConfig: null });
+    adapterMock.checkin.mockResolvedValue(reply);
+
+    const { checkinAccount } = await import('./checkinService.js');
+    await checkinAccount(33);
+    const restored = updateSetMock.mock.calls.some(([value]) => (value as { status?: string }).status === 'active');
+    expect(restored).toBe(recovered);
+  });
+
   it('treats unsupported checkin endpoint responses as skipped', async () => {
     selectAllMock.mockReturnValue([
       {

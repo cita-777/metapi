@@ -9,11 +9,13 @@ import { LampNote, LineLamp } from '@/components/shared/Lamps';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
 import { RowMenu } from '@/components/shared/RowMenu';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/i18n';
 import { formatDateTimeLocal, formatTimeLocal } from '../../../domain/displayFormat';
 import { enumOptions } from '../../../domain/enumLabels';
+import { formatRecordMessage } from '../../../domain/errorMessage';
 import type { EventItem } from '../../../domain/operationsContracts';
 import { ResourceFeedback } from './management/ResourceFeedback';
-import { eventLamp, eventMessage, eventTarget, eventTitle } from './operations/eventPresentation';
+import { eventLamp, eventMessage, eventTarget, eventTitle, isProblemEvent } from './operations/eventPresentation';
 import { downloadOperationsJson } from './operations/OperationsUi';
 import { api, markRead, useEvents, useOperationsAction } from './operations/useOperations';
 
@@ -35,8 +37,13 @@ const TYPES = enumOptions('eventType', [
 /** 时间线上的一条：左侧的线把同一天的灯串起来。点开看全文，同时标为已读。 */
 function EventRow({ event }: { event: EventItem }) {
   const [open, setOpen] = useState(false);
-  const message = eventMessage(event);
+  const { language, t } = useI18n();
+  const problem = isProblemEvent(event);
+  const rawMessage = eventMessage(event);
   const isAnnouncement = event.relatedType === 'site_announcement' || event.type === 'site_notice';
+  const message = problem || isAnnouncement
+    ? rawMessage
+    : formatRecordMessage(rawMessage, { language, translate: t, failed: false });
   const target = eventTarget(event);
   const read = () => {
     if (!event.read) void markRead('events', event.id);
@@ -68,7 +75,7 @@ function EventRow({ event }: { event: EventItem }) {
               </span>
             ) : (
               <span className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
-                <ErrorText error={message} />
+                {problem ? <ErrorText error={message} /> : <span translate="no">{message}</span>}
               </span>
             )
           )}
@@ -83,7 +90,7 @@ function EventRow({ event }: { event: EventItem }) {
             </p>
           ) : (
             <p className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap">
-              <ErrorText error={message} expandable />
+              {problem ? <ErrorText error={message} expandable /> : <span translate="no">{message}</span>}
             </p>
           )
         )}

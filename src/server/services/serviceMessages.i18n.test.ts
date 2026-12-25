@@ -211,7 +211,7 @@ describe('服务端中文提示在 V2g 英文界面的翻译覆盖', () => {
 
     expect(
       untranslated,
-      '请在 src/web/v2g/src/serverTranslations.ts 为这些服务端中文提示补齐英文词条，或确认不展示给用户后加入允许清单',
+      '请在 src/web/serverTranslations.ts 为这些服务端中文提示补齐英文词条，或确认不展示给用户后加入允许清单',
     ).toEqual([]);
 
     expect(

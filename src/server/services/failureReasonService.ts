@@ -50,7 +50,20 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, [
+  const alreadyCheckedIn = includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到']);
+  // 成功的消息里也可能出现“超时未领取”之类的字样，不能按失败归类。
+  if (status === 'success' && !alreadyCheckedIn) {
+    return {
+      code: 'unknown_error',
+      category: 'unknown',
+      title: '执行成功',
+      actionHint: '无需操作',
+      detailHint: '任务已成功完成。',
+    };
+  }
+
+  const tokenExpired = isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage });
+  if (!tokenExpired && includesAny(text, [
     'checkin endpoint not found',
     '签到端点不存在',
     '签到接口不存在',
@@ -100,7 +113,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage })) {
+  if (tokenExpired) {
     return {
       code: 'token_expired',
       category: 'auth',
@@ -110,7 +123,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到'])) {
+  if (alreadyCheckedIn) {
     return {
       code: 'already_checked_in',
       category: 'state',
@@ -143,10 +156,8 @@ export function classifyFailureReason(
   return {
     code: 'unknown_error',
     category: 'unknown',
-    title: status === 'success' ? '执行成功' : '未知错误',
-    actionHint: status === 'success' ? '无需操作' : '查看详细日志后重试',
-    detailHint: status === 'success'
-      ? '任务已成功完成。'
-      : '暂未识别到明确错误类型，可根据原始信息进一步排查。',
+    title: '未知错误',
+    actionHint: '查看详细日志后重试',
+    detailHint: '暂未识别到明确错误类型，可根据原始信息进一步排查。',
   };
 }

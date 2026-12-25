@@ -5,10 +5,24 @@ const COPY = {
   en: { ok: 'OAuth authorization succeeded. You can close this window.', failed: 'OAuth authorization failed. Return to Metapi and check the server logs.' },
 };
 
+/** 按权重选语言，权重相同时排在前面的优先。没有给出语言时用中文，给出的都不支持时用英文。 */
+function preferredLanguage(acceptLanguage = ''): keyof typeof COPY {
+  const ranges = acceptLanguage.toLowerCase().split(',')
+    .map((range) => {
+      const [tag = '', ...params] = range.split(';').map((part) => part.trim());
+      const weight = params.find((param) => param.startsWith('q='));
+      return { tag, weight: weight === undefined ? 1 : Number(weight.slice(2)) || 0 };
+    })
+    .filter(({ tag }) => tag);
+  const accepted = ranges.filter(({ weight }) => weight > 0).sort((left, right) => right.weight - left.weight);
+  const supported = accepted.map(({ tag }) => tag.split('-')[0]).find((tag) => tag === 'zh' || tag === 'en');
+  if (supported === 'zh' || supported === 'en') return supported;
+  return ranges.length === 0 || accepted[0]?.tag === '*' ? 'zh' : 'en';
+}
+
 /** 授权完成后浏览器停留的页面。它不在管理端里，语言跟随浏览器。 */
 export function renderOauthCallbackPage(succeeded: boolean, acceptLanguage: string | undefined): string {
-  const preferred = (acceptLanguage ?? '').split(',')[0]!.trim().toLowerCase();
-  const language = !preferred || preferred.startsWith('zh') || preferred === '*' ? 'zh' : 'en';
+  const language = preferredLanguage(acceptLanguage);
   return `<!doctype html>
 <html lang="${language === 'zh' ? 'zh-CN' : 'en'}">
   <head>

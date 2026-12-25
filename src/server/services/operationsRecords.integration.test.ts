@@ -34,4 +34,12 @@ describe('operation record queries',()=>{
     const response=await app.inject({method:'GET',url:'/api/site-announcements?view=query&q=needle&limit=5&offset=5&read=false'});expect(response.statusCode).toBe(200);const result=response.json<{total:number;globalUnread:number;items:Array<{id:number}>}>();expect(result.total).toBe(18);expect(result.items).toHaveLength(5);
     const marked=await app.inject({method:'POST',url:'/api/site-announcements/read-batch',payload:{ids:result.items.map((row)=>row.id)}});expect(marked.json().successIds).toHaveLength(5);const unread=await db.select().from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,1)).get();expect(unread.readAt).toBeNull();
   });
+  it('签到事件的新旧标题用哪种写法都能搜到',async()=>{
+    const {db,schema}=database;const titles=['checkin success','签到成功','checkin summary','签到汇总','余额已刷新'];
+    await db.insert(schema.events).values(titles.map((title,index)=>({id:index+1,type:'status',title,message:'message',level:'info',read:false}))).run();
+    const found=async(q:string)=>(await records.queryEvents(records.operationsQuerySchema.parse({q}))).items.map((row:{title:string})=>row.title).sort();
+    expect(await found('checkin')).toEqual(titles.slice(0,4).sort());
+    expect(await found('签到成功')).toEqual(['checkin success','签到成功'].sort());
+    expect(await found('余额')).toEqual(['余额已刷新']);
+  });
 });

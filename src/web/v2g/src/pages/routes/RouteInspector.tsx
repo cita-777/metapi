@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/controls';
 import { useSidebar } from '@/components/ui/sidebar';
-import { useErrorText } from '@/components/shared/ErrorText';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Choice, Editor, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { ChannelPriorityBoard } from '@/pages/routes/ChannelPriorityBoard';
@@ -89,7 +89,6 @@ export function RouteInspector({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const errorText = useErrorText();
   const { isNarrow } = useSidebar();
   const { state, mutate, connById, resource } = useRoutingResources();
   const operation = useRef<AbortController | null>(null);
@@ -500,8 +499,8 @@ export function RouteInspector({
           {issue ? (
             issueText('model')
           ) : matched?.error ? (
-            <p id={issueId('model')} role="alert" translate="no" className="text-xs text-[var(--cb-down)]">
-              {errorText(matched.error)}
+            <p id={issueId('model')} role="alert" className="text-xs text-[var(--cb-down)]">
+              <ErrorText error={matched.error} expandable />
             </p>
           ) : (
             matched && (

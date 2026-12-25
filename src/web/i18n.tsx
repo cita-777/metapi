@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { zhToEnSupplemental } from './i18n.supplement.js';
+import { serverTranslations } from './serverTranslations.js';
 import { enumTranslationContexts, type EnumTranslationContext } from './domain/enumTranslations';
 
 export type Language = 'zh' | 'en';
@@ -375,7 +376,7 @@ const zhToEn: Record<string, string> = {
   'Metapi 完全自托管，所有数据（账号、令牌、路由、日志）均存储在本地 SQLite 数据库中，不会向任何第三方发送数据。代理请求仅在你的服务器与上游站点之间直连传输。': 'Metapi is fully self-hosted. All data (accounts, tokens, routes, logs) is stored in a local SQLite database and never sent to any third party. Proxy requests travel directly between your server and upstream sites.',
 };
 
-for (const [source, target] of Object.entries(zhToEnSupplemental)) {
+for (const [source, target] of Object.entries({ ...serverTranslations, ...zhToEnSupplemental })) {
   if (!zhToEn[source]) {
     zhToEn[source] = target;
   }

@@ -5,6 +5,7 @@ import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import type { SiteAnnouncement } from './platforms/base.js';
+import { generatedAnnouncementTitle } from '../../shared/generatedAnnouncementTitle.js';
 
 export type SiteAnnouncementSyncResult = {
   scannedSites: number;
@@ -30,7 +31,8 @@ function toStoredPayload(rawPayload: unknown): string | null {
 function buildAnnouncementMessage(row: SiteAnnouncement): string {
   const title = row.title.trim();
   const content = row.content.trim();
-  if (title && content && title !== content && title.toLowerCase() !== 'site notice' && title !== '站点公告') {
+  // 自动起的标题没有信息，写进原文后也没法按界面语言翻译。
+  if (title && content && title !== content && !generatedAnnouncementTitle(row)) {
     return `${title}\n${content}`;
   }
   return content || title;

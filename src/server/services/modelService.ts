@@ -192,9 +192,10 @@ function looksLikeShieldChallenge(message: string): boolean {
 
 function classifyModelDiscoveryError(message: string): ModelRefreshErrorCode {
   const lowered = message.toLowerCase();
-  if (lowered.includes('timeout') || lowered.includes('timed out') || lowered.includes('请求超时') || lowered.includes('超时')) return 'timeout';
-  if (lowered.includes('http 401') || lowered.includes('http 403')
-    || lowered.includes('unauthorized') || lowered.includes('invalid')
+  // 状态码最可靠，先看它：“HTTP 403: 登录超时”是凭据问题。
+  if (lowered.includes('http 401') || lowered.includes('http 403')) return 'unauthorized';
+  if (lowered.includes('timeout') || lowered.includes('timed out') || /(?:请求|发现|验证)超时/.test(lowered)) return 'timeout';
+  if (lowered.includes('unauthorized') || lowered.includes('invalid')
     || lowered.includes('无权') || lowered.includes('未提供令牌')) return 'unauthorized';
   return 'unknown';
 }

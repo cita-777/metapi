@@ -90,7 +90,7 @@ describe('界面错误提示中文化与英文回退', () => {
     expect(within(enAlert).queryByRole('button', { name: '查看原文' })).toBeNull();
   });
 
-  it('浮动提示只显示中文原因，不提供展开原文', async () => {
+  it('浮动提示先只显示中文原因，点开后可以看到原文', async () => {
     const raw = 'upstream edge proxy rejected handshake';
     renderPage(
       <Button
@@ -102,7 +102,8 @@ describe('界面错误提示中文化与英文回退', () => {
     fireEvent.click(screen.getByRole('button', { name: '触发提示' }));
     expect(await screen.findByText('站点返回了无法识别的错误（HTTP 502）')).toBeTruthy();
     expect(screen.queryByText(raw)).toBeNull();
-    expect(screen.queryByRole('button', { name: '查看原文' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看原文' }));
+    expect(screen.getByText(raw)).toBeTruthy();
   });
 
   it('主动取消进行中的请求不会展示报错提示', async () => {

@@ -115,4 +115,17 @@ describe('站点公告', () => {
     await confirmWith('清空');
     expect(await screen.findByText('公告已清空')).toBeTruthy();
   });
+
+  it('英文界面翻译自动起的标题，站点自己写的标题不变', async () => {
+    localStorage.setItem('app_language', 'en');
+    serve([
+      notice({ id: 1, sourceKey: 'notice:abc', title: '站点公告' }),
+      notice({ id: 2, sourceKey: 'announcement:11', title: '公告 11' }),
+      notice({ id: 3, sourceKey: 'announcement:12', title: '维护通知' }),
+    ]);
+    renderPage(<AnnouncementsPage />);
+    expect(await screen.findByRole('button', { name: /Site notice/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Announcement 11/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /维护通知/ })).toBeTruthy();
+  });
 });

@@ -54,6 +54,7 @@ export function Composer({
   modelPicker: ReactNode;
 }) {
   const [fileError, setFileError] = useState('');
+  const [rejectedFiles, setRejectedFiles] = useState('');
   /** 正在读取的批次。读完之前不能发送，否则附件会漏掉。 */
   const [reading, setReading] = useState(0);
   const latestFiles = useRef(files);
@@ -71,6 +72,7 @@ export function Composer({
   const addFiles = async (picked: File[]) => {
     if (picked.length === 0) return;
     setFileError('');
+    setRejectedFiles('');
     setReading((count) => count + 1);
     try {
       const read = (await Promise.all(picked.map(readPlaygroundFile))).map((file) => ({
@@ -82,7 +84,7 @@ export function Composer({
       const accepted = read.filter((file) => isConversationUploadedFileSupported(capability, file));
       const rejected = read.filter((file) => !accepted.includes(file));
       if (rejected.length > 0)
-        setFileError(`当前协议不支持附件：${rejected.map((file) => file.filename).join('、')}`);
+        setRejectedFiles(rejected.map((file) => file.filename).join('、'));
       onFilesChange([...latestFiles.current, ...accepted]);
     } catch (error) {
       if (mounted.current) setFileError(error instanceof Error ? error.message : '读取附件失败');
@@ -150,9 +152,9 @@ export function Composer({
           placeholder="给模型发消息"
           className="max-h-[40svh] min-h-0 resize-none border-0 bg-transparent px-3 pt-2.5 pb-3 text-base! hover:bg-transparent focus-visible:border-0 focus-visible:bg-transparent focus-visible:ring-0"
         />
-        {fileError && (
-          <p role="alert" className="px-3 pb-2 text-xs text-[var(--cb-down)]">
-            <ErrorText error={fileError} />
+        {(fileError || rejectedFiles) && (
+          <p role="alert" className="px-3 pb-2 text-xs break-words text-[var(--cb-down)]">
+            {fileError ? <ErrorText error={fileError} /> : <>当前协议不支持附件：<span translate="no" className="ml-0.5">{rejectedFiles}</span></>}
           </p>
         )}
         <div className="flex min-w-0 items-center gap-0.5">

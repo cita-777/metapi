@@ -4,6 +4,7 @@ import {
   ZOD_INPUT_ERROR_MESSAGE,
   formatErrorDisplay,
   formatErrorText,
+  formatRecordMessage,
   httpStatusErrorMessage,
 } from './errorMessage.js';
 import { translateText } from '../v2g/src/i18n';
@@ -271,4 +272,21 @@ describe('程序日志', () => {
       detail: expired,
     });
   });
+});
+
+describe('代理外壳里的中文原因', () => {
+  it.each([
+    ['[upstream:/v1/chat/completions] Upstream returned HTTP 503: 当前分组上游负载已饱和', '上游返回 HTTP 503：当前分组上游负载已饱和'],
+    ['Upstream returned HTTP 503: 当前分组上游负载已饱和', '上游返回 HTTP 503：当前分组上游负载已饱和'],
+    ['[upstream:/v1/messages] Upstream request failed: 站点维护中。请稍后再试', '请求上游失败：站点维护中。请稍后再试'],
+    ['[upstream:/v1/messages] 额度不足', '额度不足'],
+  ])('%s', (raw, text) => {
+    expect(formatErrorDisplay(raw, { language: 'zh' })).toEqual({ text, detail: null });
+  });
+});
+
+it('成功记录的英文说明不当成报错，失败记录照常转换', () => {
+  expect(formatRecordMessage('Check-in successful', { language: 'zh', failed: false })).toBe('Check-in successful');
+  expect(formatRecordMessage('fetch failed', { language: 'zh', failed: true })).toBe('网络连接失败，请检查目标地址、网络或代理设置');
+  expect(formatRecordMessage('签到成功', { language: 'en', translate: (text) => translateText(text, 'en'), failed: false })).toBe(translateText('签到成功', 'en'));
 });

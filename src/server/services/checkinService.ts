@@ -44,6 +44,7 @@ type CheckinOutcome = {
     advanceLastCheckinAt: boolean;
     inferReward: boolean;
     updateLegacyAccount: boolean;
+    credentialVerified?: boolean;
   }
 );
 
@@ -100,7 +101,9 @@ function classifyLegacyCheckin(
   // Preserve the legacy first check, including errors for malformed adapter messages.
   const cloudflare = isCloudflareChallenge(message);
   const alreadyClaimed = isAlreadyCheckedInMessage(message);
-  const unsupported = isUnsupportedCheckinMessage(message);
+  const tokenExpired = !result.success && isTokenExpiredError({ message });
+  // 凭据失效时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
+  const unsupported = !result.success && !tokenExpired && isUnsupportedCheckinMessage(message);
   const manual = isManualVerificationRequiredMessage(message);
   if (!result.success && !alreadyClaimed && !unsupported && !manual) {
     return {
@@ -110,7 +113,7 @@ function classifyLegacyCheckin(
       logMessage: message,
       health: { state: 'unhealthy', reason: message || '签到失败' },
       cloudflare,
-      tokenExpired: isTokenExpiredError({ message }),
+      tokenExpired,
     };
   }
 
@@ -134,6 +137,8 @@ function classifyLegacyCheckin(
     advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
     inferReward: directClaim,
     updateLegacyAccount: true,
+    // 跳过签到不能证明凭据有效，只有签到成功或今天已签到才能恢复过期的连接。
+    credentialVerified: result.success || alreadyClaimed,
   };
 }
 
@@ -416,7 +421,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
           });
         }
       }
-      if (latest?.status === 'expired') {
+      if (outcome.credentialVerified && latest?.status === 'expired') {
         updates.status = 'active';
         updates.updatedAt = new Date().toISOString();
       }

@@ -5,6 +5,7 @@ import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { getSiteAnnouncementListSelectFields } from './siteAnnouncementStore.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
+import { matchCheckinEventTitles } from '../../shared/checkinEventTitles.js';
 
 export const operationsQuerySchema = z.object({
   view: z.string().optional(), q: z.string().max(200).default(''), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).default(0),
@@ -65,7 +66,15 @@ export async function queryEvents(query: OperationsQuery) {
   if (query.type) filters.push(eq(schema.events.type, query.type));
   if (query.level !== 'all') filters.push(eq(schema.events.level, query.level));
   if (query.read !== 'all') filters.push(eq(schema.events.read, query.read === 'true'));
-  if (query.q) filters.push(sql`(lower(${schema.events.title}) like ${`%${query.q.toLowerCase()}%`} or lower(${schema.events.message}) like ${`%${query.q.toLowerCase()}%`})`);
+  if (query.q) {
+    const needle = `%${query.q.toLowerCase()}%`;
+    const titles = matchCheckinEventTitles(query.q);
+    filters.push(or(
+      sql`lower(${schema.events.title}) like ${needle}`,
+      sql`lower(${schema.events.message}) like ${needle}`,
+      titles.length > 0 ? inArray(schema.events.title, titles) : undefined,
+    ) as SQL);
+  }
   if (query.from) filters.push(gte(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.from))));
   if (query.to) filters.push(lt(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.to))));
   const condition = and(...filters);
