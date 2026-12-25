@@ -68,6 +68,7 @@ import {
   recordSurfaceSuccess,
   selectSurfaceChannelForAttempt,
   trySurfaceOauthRefreshRecovery,
+  writeNoChannelProxyLog,
 } from './sharedSurface.js';
 import {
   buildSurfaceProviderHeaders,
@@ -262,6 +263,7 @@ export async function handleChatSurfaceRequest(
   reply: FastifyReply,
   downstreamFormat: DownstreamFormat,
 ) {
+  const requestStartedAtMs = Date.now();
   const downstreamTransformer = downstreamFormat === 'claude'
     ? anthropicMessagesTransformer
     : openAiChatTransformer;
@@ -369,6 +371,17 @@ export async function handleChatSurfaceRequest(
 
     if (!selected) {
       const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+      await writeNoChannelProxyLog({
+        warningScope: 'chat',
+        modelRequested: requestedModel,
+        downstreamPath,
+        errorMessage: noChannelMessage,
+        retryCount,
+        requestStartedAtMs,
+        isStream,
+        clientContext,
+        downstreamApiKeyId,
+      });
       await reportProxyAllFailed({
         model: requestedModel,
         reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
@@ -1265,6 +1278,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
   request: FastifyRequest,
   reply: FastifyReply,
 ) {
+  const requestStartedAtMs = Date.now();
   const rawBody = isRecord(request.body) ? { ...request.body } : null;
   if (!rawBody) {
     return reply.code(400).send({
@@ -1341,6 +1355,17 @@ export async function handleClaudeCountTokensSurfaceRequest(
 
     if (!selected) {
       const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+      await writeNoChannelProxyLog({
+        warningScope: 'chat',
+        modelRequested: requestedModel,
+        downstreamPath,
+        errorMessage: noChannelMessage,
+        retryCount,
+        requestStartedAtMs,
+        isStream: false,
+        clientContext,
+        downstreamApiKeyId,
+      });
       await reportProxyAllFailed({
         model: requestedModel,
         reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

@@ -15,7 +15,7 @@ import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy
 import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
+import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
@@ -31,6 +31,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
   ensureMultipartBufferParser(app);
 
   app.post('/v1/images/generations', async (request: FastifyRequest, reply: FastifyReply) => {
+    const requestStartedAtMs = Date.now();
     const input = normalizeImageGenerationRequest(request.body);
     if (!input.ok) {
       return reply.code(400).send({
@@ -67,6 +68,17 @@ export async function imagesProxyRoute(app: FastifyInstance) {
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'images',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          requestStartedAtMs,
+          isStream: false,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
@@ -183,6 +195,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
   });
 
   app.post('/v1/images/edits', async (request: FastifyRequest, reply: FastifyReply) => {
+    const requestStartedAtMs = Date.now();
     const multipartForm = await parseMultipartFormData(request);
     const jsonBody = (!multipartForm && request.body && typeof request.body === 'object')
       ? request.body as Record<string, unknown>
@@ -219,6 +232,17 @@ export async function imagesProxyRoute(app: FastifyInstance) {
 
       if (!selected) {
         const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        await writeNoChannelProxyLog({
+          warningScope: 'images',
+          modelRequested: requestedModel,
+          downstreamPath,
+          errorMessage: noChannelMessage,
+          retryCount,
+          requestStartedAtMs,
+          isStream: false,
+          clientContext,
+          downstreamApiKeyId,
+        });
         await reportProxyAllFailed({
           model: requestedModel,
           reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',

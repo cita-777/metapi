@@ -333,4 +333,92 @@ describe('stats dashboard filters disabled sites', () => {
     ).toBe(1);
     expect(typeof body.siteAvailability?.[0]?.buckets[0]?.startUtc).toBe('string');
   });
+
+  it('仪表盘 24 小时调用统计与 RPM 包含无账号和站点的失败日志并继续排除停用站点', async () => {
+    const activeSite = await db.insert(schema.sites).values({
+      name: 'active-no-channel-site',
+      url: 'https://active-no-channel.example.test',
+      platform: 'new-api',
+    }).returning().get();
+
+    const disabledSite = await db.insert(schema.sites).values({
+      name: 'disabled-no-channel-site',
+      url: 'https://disabled-no-channel.example.test',
+      platform: 'new-api',
+    }).returning().get();
+    await db.run(sql`update sites set status = 'disabled' where id = ${disabledSite.id}`);
+
+    const activeAccount = await db.insert(schema.accounts).values({
+      siteId: activeSite.id,
+      username: 'active-user',
+      accessToken: 'active-token',
+      status: 'active',
+    }).returning().get();
+
+    const disabledAccount = await db.insert(schema.accounts).values({
+      siteId: disabledSite.id,
+      username: 'disabled-user',
+      accessToken: 'disabled-token',
+      status: 'active',
+    }).returning().get();
+
+    const recentAt = formatUtcSqlDateTime(new Date(Date.now() - 20_000));
+    await db.insert(schema.proxyLogs).values([
+      {
+        accountId: activeAccount.id,
+        modelRequested: 'gpt-4o',
+        status: 'success',
+        httpStatus: 200,
+        totalTokens: 100,
+        estimatedCost: 0.01,
+        createdAt: recentAt,
+      },
+      {
+        routeId: null,
+        channelId: null,
+        accountId: null,
+        modelRequested: 'missing-model',
+        modelActual: null,
+        status: 'failed',
+        httpStatus: 503,
+        latencyMs: 5,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        errorMessage: '[downstream:/v1/chat/completions] No available channels for this model',
+        createdAt: recentAt,
+      },
+      {
+        accountId: disabledAccount.id,
+        modelRequested: 'gpt-4o',
+        status: 'failed',
+        httpStatus: 500,
+        totalTokens: 50,
+        createdAt: recentAt,
+      },
+    ]).run();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/stats/dashboard?refresh=1',
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      proxy24h: { success: number; failed: number; total: number; totalTokens: number };
+      performance: { requestsPerMinute: number; tokensPerMinute: number };
+    };
+
+    expect(body.proxy24h).toEqual({
+      success: 1,
+      failed: 1,
+      total: 2,
+      totalTokens: 100,
+    });
+    expect(body.performance).toMatchObject({
+      requestsPerMinute: 2,
+      tokensPerMinute: 100,
+    });
+  });
 });

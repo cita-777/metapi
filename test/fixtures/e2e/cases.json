@@ -272,6 +272,51 @@
           }
         }
       ]
+    },
+    {
+      "id": "proxy-no-channel-log",
+      "title": "A request with no available channel returns 503 and records a failed proxy log",
+      "tags": ["proxy", "billing"],
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "auth": "proxy",
+          "body": {
+            "model": "missing-model-no-channel",
+            "messages": [{ "role": "user", "content": "ping" }]
+          },
+          "expect": {
+            "status": 503,
+            "bodyIncludes": "No available channels for this model"
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "auth": "admin",
+          "expect": {
+            "status": 200,
+            "billingLog": {
+              "modelRequested": "missing-model-no-channel",
+              "modelActual": null,
+              "routeId": null,
+              "channelId": null,
+              "accountId": null,
+              "siteId": null,
+              "siteName": null,
+              "status": "failed",
+              "httpStatus": 503,
+              "isStream": false,
+              "promptTokens": 0,
+              "completionTokens": 0,
+              "totalTokens": 0,
+              "estimatedCost": 0,
+              "errorMessageIncludes": "No available channels for this model"
+            }
+          }
+        }
+      ]
     }
   ]
 }

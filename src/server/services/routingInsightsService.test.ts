@@ -239,6 +239,23 @@ describe('routing insights persisted facts', () => {
       ),
     ).rejects.toThrow('10000');
   });
+  it('没有选中通道的失败调用计入总数，但不算分不清渠道', async () => {
+    const { account } = await owner();
+    const createdAt = new Date(Date.now() - 60_000).toISOString().slice(0, 19).replace('T', ' ');
+    await db
+      .insert(schema.proxyLogs)
+      .values([
+        { createdAt, modelRequested: 'no-channel', status: 'failed', httpStatus: 503, totalTokens: 0 },
+        { createdAt, modelRequested: 'legacy', status: 'success', accountId: account.id, totalTokens: 1 },
+      ])
+      .run();
+
+    const result = await insights.readRoutingInsightSamples('all');
+
+    expect(result.scopeCounts.all).toBe(2);
+    expect(result.coverage.unknownAccessCount).toBe(1);
+  });
+
   it('keeps uncollected days missing, collected idle days zero, and scopes frozen snapshots', async () => {
     await db
       .insert(schema.analyticsProjectionCheckpoints)
@@ -268,7 +285,7 @@ describe('routing insights persisted facts', () => {
           estimatedCost: null,
           createdAt: '2026-12-07 11:59:40',
         },
-        { status: 'retried', createdAt: '2026-12-06 11:00:00' },
+        { status: 'retried', accountId: source.accountId, createdAt: '2026-12-06 11:00:00' },
         { status: 'success', createdAt: '2026-12-04 11:00:00' },
       ])
       .run();

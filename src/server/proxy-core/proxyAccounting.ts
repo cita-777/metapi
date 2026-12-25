@@ -94,6 +94,45 @@ type ParsedUsage = ReturnType<typeof parseProxyUsage>;
 type TokenCounts = Pick<ParsedUsage, 'promptTokens' | 'completionTokens' | 'totalTokens'>;
 export const ZERO_PROXY_TOKENS: Readonly<TokenCounts> = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
+export type NoChannelProxyLog = {
+  warningScope: string;
+  modelRequested: string;
+  downstreamPath: string;
+  errorMessage: string;
+  retryCount: number;
+  requestStartedAtMs: number;
+  isStream?: boolean | null;
+  clientContext?: DownstreamClientContext | null;
+  downstreamApiKeyId?: number | null;
+};
+
+/** 首次选通道即无可用通道时补记失败日志；重试耗尽前已有尝试记录，不再重复写入。 */
+export async function writeNoChannelProxyLog(input: NoChannelProxyLog): Promise<void> {
+  if (input.retryCount > 0) return;
+  await writeSurfaceProxyLog({
+    warningScope: input.warningScope,
+    selected: {
+      channel: { routeId: null, id: null },
+      account: { id: null },
+    },
+    modelRequested: input.modelRequested,
+    modelActual: null,
+    status: 'failed',
+    httpStatus: 503,
+    isStream: input.isStream ?? null,
+    firstByteLatencyMs: null,
+    latencyMs: Math.max(0, Date.now() - input.requestStartedAtMs),
+    errorMessage: input.errorMessage,
+    retryCount: 0,
+    downstreamPath: input.downstreamPath,
+    ...ZERO_PROXY_TOKENS,
+    estimatedCost: 0,
+    billingDetails: null,
+    clientContext: input.clientContext,
+    downstreamApiKeyId: input.downstreamApiKeyId ?? null,
+  });
+}
+
 export async function runProxyBestEffort<T>(scope: string, label: string, operation: () => T | Promise<T>) {
   try {
     return await operation();

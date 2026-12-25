@@ -1,4 +1,4 @@
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import { buildModelAnalysisFromDailyUsage } from "./modelAnalysisService.js";
 import { readCheckinLogReward } from "./checkinRewardParser.js";
@@ -130,15 +130,19 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
         totalTokens: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.totalTokens}, 0)), 0)`,
       })
       .from(schema.proxyLogs)
-      .innerJoin(
+      .leftJoin(
         schema.accounts,
         eq(schema.proxyLogs.accountId, schema.accounts.id),
       )
-      .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+      .leftJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
       .where(
         and(
           gte(schema.proxyLogs.createdAt, last24hDate),
-          eq(schema.sites.status, "active"),
+          // 无可用通道的失败记录没有关联账号和站点，不能被站点状态过滤丢弃。
+          or(
+            isNull(schema.proxyLogs.accountId),
+            eq(schema.sites.status, "active"),
+          ),
         ),
       )
       .get(),
@@ -148,15 +152,18 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
         totalTokens: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.totalTokens}, 0)), 0)`,
       })
       .from(schema.proxyLogs)
-      .innerJoin(
+      .leftJoin(
         schema.accounts,
         eq(schema.proxyLogs.accountId, schema.accounts.id),
       )
-      .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+      .leftJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
       .where(
         and(
           gte(schema.proxyLogs.createdAt, lastMinuteDate),
-          eq(schema.sites.status, "active"),
+          or(
+            isNull(schema.proxyLogs.accountId),
+            eq(schema.sites.status, "active"),
+          ),
         ),
       )
       .get(),
