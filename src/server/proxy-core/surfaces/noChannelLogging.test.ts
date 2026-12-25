@@ -1,6 +1,6 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { chatProxyRoute, claudeMessagesProxyRoute } from '../../routes/proxy/chat.js';
 import { responsesProxyRoute } from '../../routes/proxy/responses.js';
 import { rerankProxyRoute } from '../../routes/proxy/rerank.js';
@@ -456,6 +456,31 @@ describe('无可用通道的代理请求日志记录', () => {
       { ...entry, busy, end: '再没有可用通道', channels: 1 },
       { ...entry, busy, end: '重试次数用完', channels: 2 },
     ]));
+    const makeBusy = (busy: string, lease: MockInstance<typeof proxyChannelCoordinator.acquireChannelLease>) => (
+      busy === '通道'
+        ? lease.mockResolvedValue({ status: 'timeout', waitMs: 0 })
+        : mocks.acquireSiteSlot.mockRejectedValue(siteBusy)
+    );
+
+    it.each(cases.filter((entry) => entry.channels === 1))('$name：只遇到$busy繁忙、没有请求过上游时，告警写明繁忙', async (entry) => {
+      mocks.selectChannel.mockResolvedValueOnce(upstream(11));
+      mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([entry.endpointCandidate]);
+      const lease = vi.spyOn(proxyChannelCoordinator, 'acquireChannelLease');
+      makeBusy(entry.busy, lease);
+
+      try {
+        const response = await app.inject({ method: 'POST', url: entry.path, headers, payload: entry.payload });
+
+        const message = entry.busy === '通道' ? 'Channel busy: no session slot available' : 'Site busy';
+        expect(response.statusCode).toBe(503);
+        expect(response.json().error.message).toBe(message);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(mocks.reportProxyAllFailed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: message }));
+        expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
+      } finally {
+        lease.mockRestore();
+      }
+    });
 
     it.each(cases)('$name：$busy繁忙，$end时返回上游的真实错误', async (entry) => {
       mocks.selectChannel.mockResolvedValueOnce(upstream(11));
@@ -464,11 +489,11 @@ describe('无可用通道的代理请求日志记录', () => {
       fetchMock.mockResolvedValueOnce(new Response('upstream gateway error', { status: 502 }));
       const lease = vi.spyOn(proxyChannelCoordinator, 'acquireChannelLease');
       if (entry.busy === '通道') {
-        const acquired = await proxyChannelCoordinator.acquireChannelLease({ channelId: 0 });
-        lease.mockResolvedValue({ status: 'timeout', waitMs: 0 }).mockResolvedValueOnce(acquired);
+        lease.mockResolvedValueOnce(await proxyChannelCoordinator.acquireChannelLease({ channelId: 0 }));
       } else {
-        mocks.acquireSiteSlot.mockRejectedValue(siteBusy).mockResolvedValueOnce(undefined);
+        mocks.acquireSiteSlot.mockResolvedValueOnce(undefined);
       }
+      makeBusy(entry.busy, lease);
 
       try {
         const response = await app.inject({ method: 'POST', url: entry.path, headers, payload: entry.payload });

@@ -292,7 +292,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const excludeChannelIds: number[] = [];
     let retryCount = 0;
     // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
-    let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null } | null = null;
+    let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null; reason?: string } | null = null;
 
     while (retryCount <= maxRetries) {
       const stickyPreferredChannelId = retryCount === 0
@@ -311,7 +311,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         if (lastRetryFailure) {
           await reportProxyAllFailed({
             model: requestedModel,
-            reason: `upstream returned HTTP ${lastRetryFailure.status}`,
+            reason: lastRetryFailure.reason ?? `upstream returned HTTP ${lastRetryFailure.status}`,
           });
           await finalizeDebugFailure(
             lastRetryFailure.status,
@@ -789,6 +789,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       lastRetryFailure ??= {
         status: 503,
         payload: { error: { message: busyMessage, type: 'server_error' as const } },
+        reason: busyMessage,
       };
       if (retryCount < maxRetries && canRetryChannelSelection(retryCount, forcedChannelId)) {
         retryCount += 1;
@@ -1255,6 +1256,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             lastRetryFailure ??= {
               status: failure.status,
               payload: { error: { message: failure.message, type: 'server_error' as const } },
+              reason: failure.message,
             };
             if (canRetryChannelSelection(retryCount, forcedChannelId)) {
               retryCount += 1;
