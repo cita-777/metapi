@@ -15,7 +15,7 @@ describe('管理端默认语言与偏好', () => {
   beforeEach(() => {
     stored = new Map();
     setAttribute.mockClear();
-    vi.stubGlobal('navigator', { language: 'zh-CN' });
+    vi.stubGlobal('navigator', { language: 'en-US' });
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => stored.get(key) ?? null,
       setItem: (key: string, value: string) => stored.set(key, value),
@@ -32,16 +32,24 @@ describe('管理端默认语言与偏好', () => {
   const mount = () => act(() => { root = create(<I18nProvider><LanguageProbe /></I18nProvider>); });
   const button = () => root!.root.findByType('button');
 
-  it.each([undefined, 'invalid'])('中文浏览器在没有有效偏好 %s 时也默认英文', (preference) => {
+  it.each([
+    ['zh-CN', undefined, 'zh', '登录'],
+    ['zh-TW', undefined, 'zh', '登录'],
+    ['ZH', 'invalid', 'zh', '登录'],
+    ['en-US', undefined, 'en', 'Sign In'],
+    ['ja-JP', 'invalid', 'en', 'Sign In'],
+  ])('浏览器语言为 %s、偏好为 %s 时默认 %s', (browserLanguage, preference, language, label) => {
+    vi.stubGlobal('navigator', { language: browserLanguage });
     if (preference) stored.set('app_language', preference);
     mount();
-    expect(button().props['data-language']).toBe('en');
-    expect(button().props['data-runtime']).toBe('Sign In');
-    expect(button().children).toEqual(['Sign In']);
-    expect(setAttribute).toHaveBeenLastCalledWith('lang', 'en');
+    expect(button().props['data-language']).toBe(language);
+    expect(button().props['data-runtime']).toBe(label);
+    expect(button().children).toEqual([label]);
+    expect(setAttribute).toHaveBeenLastCalledWith('lang', language === 'zh' ? 'zh-CN' : 'en');
   });
 
-  it.each(['zh', 'en'])('保留已保存的 %s 语言选择', (preference) => {
+  it.each([['zh', 'en-US'], ['en', 'zh-CN']])('已保存 %s 时不受浏览器语言 %s 影响', (preference, browserLanguage) => {
+    vi.stubGlobal('navigator', { language: browserLanguage });
     stored.set('app_language', preference);
     mount();
     expect(button().props['data-language']).toBe(preference);
