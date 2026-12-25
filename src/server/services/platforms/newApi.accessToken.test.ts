@@ -7,6 +7,7 @@ import { NewApiAdapter } from './newApi.js';
 const ACCESS_TOKEN = `nap_${'0'.repeat(43)}`;
 const MASKED = 'abcd**********wxyz';
 type Reply = [status: number, body: unknown];
+type Handler = Reply | ((call: { cookie?: string }) => Reply);
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -14,7 +15,7 @@ afterEach(async () => {
 });
 
 /** 按新版 New API 的契约应答，没有列出的接口返回 404。 */
-async function site(replies: Record<string, Reply>) {
+async function site(replies: Record<string, Handler>) {
   const calls: { route: string; authorization?: string; cookie?: string; contentType?: string; body: string }[] = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -23,7 +24,8 @@ async function site(replies: Record<string, Reply>) {
       const route = `${req.method} ${req.url?.split('?')[0]}`;
       const { authorization, cookie, 'content-type': contentType } = req.headers;
       calls.push({ route, authorization, cookie, contentType, body });
-      const [status, payload] = replies[route] ?? [404, { success: false, message: 'not found' }];
+      const reply = replies[route] ?? [404, { success: false, message: 'not found' }];
+      const [status, payload] = typeof reply === 'function' ? reply({ cookie }) : reply;
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
     });
   });
@@ -79,8 +81,19 @@ describe('New API 访问令牌', () => {
     const { url, calls } = await site({
       'GET /api/user/self': [401, { success: false, code: 'ACCESS_TOKEN_LEGACY_RETIRED', message: 'retired' }],
     });
-    await expect(new NewApiAdapter().verifyToken(url, 'legacy-access-token', 42)).rejects.toThrow('旧版访问令牌已失效');
+    await expect(new NewApiAdapter().verifyToken(url, 'legacy0access0token0legacy0token', 42)).rejects.toThrow('旧版访问令牌已失效');
     expect(calls.some((call) => call.cookie)).toBe(false);
+  });
+
+  it('旧版令牌停用后，有效的 Cookie 仍能通过验证', async () => {
+    const cookie = `session=${'c'.repeat(120)}`;
+    const { url, calls } = await site({
+      'GET /api/user/self': (call) => (call.cookie?.includes(cookie)
+        ? self
+        : [401, { success: false, code: 'ACCESS_TOKEN_LEGACY_RETIRED', message: 'retired' }]),
+    });
+    expect(await new NewApiAdapter().verifyToken(url, cookie, 42)).toMatchObject({ tokenType: 'session', platformUserId: 42 });
+    expect(calls.some((call) => call.cookie)).toBe(true);
   });
 
   it('余额、签到和模型都不退回 Cookie 或模型接口', async () => {
@@ -110,6 +123,18 @@ describe('New API 访问令牌', () => {
   it('看不到完整 Key 时不当成上游已经删除', async () => {
     const { url } = await site({ 'GET /api/token/': maskedList, 'POST /api/token/batch/keys': denied });
     expect(await new NewApiAdapter().deleteApiToken(url, ACCESS_TOKEN, 'full-key-value', 42)).toBe(false);
+  });
+
+  it.each<[string, Reply, boolean]>([
+    ['列表读取被拒绝', denied, false],
+    ['站点出错', [500, { success: false, message: 'server error' }], false],
+    ['列表满一页，可能还有下一页', [200, { success: true, data: { items: Array.from({ length: 100 }, (_, id) => ({ id: id + 1, key: `other-${id}` })) } }], false],
+    ['列表里确实没有', [200, { success: true, data: { items: [{ id: 6, key: 'other-key' }] } }], true],
+    ['列表为空', [200, { success: true, data: { items: [] } }], true],
+  ])('删除令牌时，%s', async (_name, list, deleted) => {
+    const { url, routes } = await site({ 'GET /api/token/': list });
+    expect(await new NewApiAdapter().deleteApiToken(url, ACCESS_TOKEN, 'full-key-value', 42)).toBe(deleted);
+    expect(routes().some((route) => route.startsWith('DELETE'))).toBe(false);
   });
 
   it('把访问令牌填成 API Key 时给出原因', () => {

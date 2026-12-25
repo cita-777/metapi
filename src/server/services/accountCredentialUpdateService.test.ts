@@ -49,6 +49,32 @@ describe('manual credential generation and ownership', () => {
     await expect(tokens.syncTokensFromUpstream(account.id, [{ name: 'late', key: 'sk-late' }], 1)).rejects.toThrow('身份已变更');
   });
 
+  it('只更换同一账号的凭据时，不换掉正在使用的 Key', async () => {
+    const { account, site, token } = await fixture();
+    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' }, apiToken: 'sk-other' });
+    const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session' });
+    expect(result.account).toMatchObject({ accessToken: 'new-session', apiToken: 'sk-old' });
+    expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ id: token.id, token: 'sk-old', isDefault: true });
+  });
+
+  it('原来没有 Key 时，用站点返回的补上', async () => {
+    const { account, site, token } = await fixture();
+    const { db, schema } = database;
+    await db.delete(schema.accountTokens).where(eq(schema.accountTokens.id, token.id)).run();
+    const empty = await db.update(schema.accounts).set({ apiToken: null }).where(eq(schema.accounts.id, account.id)).returning().get();
+    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' }, apiToken: 'sk-found' });
+    const result = await credentials.updateAccountSessionCredentials(empty, site, { accessToken: 'new-session' });
+    expect(result).toMatchObject({ apiTokenFound: true, account: { apiToken: 'sk-found' } });
+  });
+
+  it('站点说明了验证失败的原因时返回 400，原凭据不变', async () => {
+    const { account, site } = await fixture();
+    mocks.verify.mockRejectedValueOnce(new Error('访问令牌已过期，请在站点重新创建'));
+    await expect(credentials.updateAccountSessionCredentials(account, site, { accessToken: 'expired' }))
+      .rejects.toMatchObject({ statusCode: 400, message: '访问令牌已过期，请在站点重新创建' });
+    expect((await database.db.select().from(database.schema.accounts).get()).accessToken).toBe('old-session');
+  });
+
   it('isolates a different verified principal and does not carry the old API token or login password', async () => {
     const { account, site, token, channel } = await fixture();
     mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 8, userInfo: { username: 'bob' } });

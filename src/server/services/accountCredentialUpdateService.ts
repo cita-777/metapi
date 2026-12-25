@@ -7,6 +7,7 @@ import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
 import { withAccountProxyOverride } from './siteProxy.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
@@ -26,7 +27,9 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
   const verified = await withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(
     site.url, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
-  ));
+  )).catch((error: unknown) => {
+    throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
+  });
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
   const username = verified.userInfo?.username?.trim() || account.username;
   const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
@@ -41,9 +44,11 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   const tokenExpiresAt = input.tokenExpiresAt ?? oldManagedAuth?.tokenExpiresAt;
   const sub2apiAuth = site.platform === 'sub2api' && refreshToken
     ? { refreshToken, ...(tokenExpiresAt ? { tokenExpiresAt } : {}) } : undefined;
+  // 同一个账号只换凭据时保留正在使用的 Key，站点返回的 Key 只用来补空缺。
+  const currentApiToken = sameIdentity && !isMaskedTokenValue(account.apiToken) ? account.apiToken?.trim() || null : null;
   const apiToken = input.updates?.apiToken === null ? null
     : sameIdentity && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
-      : verified.apiToken?.trim() || (sameIdentity ? account.apiToken : null);
+      : currentApiToken || verified.apiToken?.trim() || null;
   const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
   if (!sameIdentity) {
     const result = await commitVerifiedAccountIdentity(account, site, {
@@ -62,7 +67,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     ...input.updates, accessToken: input.accessToken, apiToken, username, status,
     extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
   };
-  const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : verified.apiToken?.trim() || undefined;
+  const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : currentApiToken ? undefined : verified.apiToken?.trim() || undefined;
   const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, refreshModels: true, continueOnError: true });
   return { ...result, identityChanged: false, apiTokenFound: Boolean(apiToken) };
 }

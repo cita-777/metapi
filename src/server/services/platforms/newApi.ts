@@ -41,6 +41,9 @@ import {
 
 const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 
+/** 站点每页和每次批量读取 Key 的上限。 */
+const TOKEN_PAGE_SIZE = 100;
+
 type ApiTokenItem = { id?: number; key?: string };
 type PanelReply = { success?: boolean; data?: { items?: ApiTokenItem[]; keys?: Record<string, unknown> } | null };
 type PanelRequest = (path: string, options?: UndiciRequestInit) => Promise<PanelReply | null>;
@@ -529,12 +532,12 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   /** 新版站点的列表只返回打码的 Key，完整的要按 ID 另外读取。没有权限或接口时保留打码的值。 */
   private async listApiTokenItems(request: PanelRequest): Promise<{ items?: ApiTokenItem[]; success: boolean }> {
-    const res = await request('/api/token/?p=0&size=100');
+    const res = await request(`/api/token/?p=0&size=${TOKEN_PAGE_SIZE}`);
     const items: ApiTokenItem[] | undefined = readOneApiTokenItems(res);
     const ids = (items ?? [])
       .filter((item) => isMaskedTokenValue(item?.key) && Number.isSafeInteger(item?.id))
       .map((item) => item.id as number)
-      .slice(0, 100);
+      .slice(0, TOKEN_PAGE_SIZE);
     if (!items || ids.length === 0) return { items, success: res?.success === true };
 
     let keys: Record<string, unknown> = {};
@@ -794,8 +797,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
         }
       }
     } catch {}
-    // 站点认出了这个访问令牌并说明了原因，不用再当成 Cookie 重试。
-    if (retiredReason) throw new Error(retiredReason);
+    // 旧版令牌停用后，站点对 Cookie 也会这样回答。旧令牌只有 32 位左右，更长的或带等号的仍按 Cookie 试一次。
+    if (retiredReason && token.length <= 64 && !token.includes('=')) throw new Error(retiredReason);
 
     const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
     if (cookieRes?.success && cookieRes?.data) {
@@ -810,6 +813,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     }
 
+    if (retiredReason) throw new Error(retiredReason);
     return { tokenType: 'unknown' };
   }
 
@@ -1135,12 +1139,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     let tokenId: number | null = null;
-    // 列表里还有打码的 Key 时，没找到不代表上游已经删掉。
-    let hasMaskedKeys = false;
+    // 读到完整列表、里面确实没有这个 Key，才算上游已经删掉。读取失败、有打码的 Key 或可能还有下一页都不算。
+    let confirmedAbsent = false;
     const findTokenId = async (request: PanelRequest) => {
-      const items = (await this.listApiTokenItems(request)).items ?? [];
-      hasMaskedKeys ||= items.some((item) => isMaskedTokenValue(item?.key));
-      return pickTokenId(items);
+      const { items = [], success } = await this.listApiTokenItems(request);
+      const id = pickTokenId(items);
+      confirmedAbsent ||= success && !id && items.length < TOKEN_PAGE_SIZE
+        && !items.some((item) => isMaskedTokenValue(item?.key));
+      return id;
     };
 
     try {
@@ -1178,7 +1184,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     // Upstream key already absent means local deletion is safe.
-    return !tokenId && !hasMaskedKeys;
+    return !tokenId && confirmedAbsent;
   }
 
   private async getApiTokensWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<ApiTokenInfo[]> {

@@ -974,18 +974,24 @@ export function ConnectionEditor({
           </Field>
           {apiKeyMode && keys.some(isNewApiAccessToken) && (
             <div className="cb-well flex flex-wrap items-center justify-between gap-3 rounded-control py-2 pr-2 pl-4 text-sm">
-              <p role="status">这是站点级访问令牌，不是 API Key</p>
-              <Button
-                type="button"
-                size="sm"
-                // 只换方式，已经粘贴的令牌保留。
-                onClick={() => {
-                  patch({ mode: "session" });
-                  operationKey.current = createUuid();
-                }}
-              >
-                改用站点级访问令牌
-              </Button>
+              <p role="status">
+                {keys.length === 1
+                  ? "这是站点级访问令牌，不是 API Key"
+                  : "这里面有站点级访问令牌，请删掉它，另外单独添加"}
+              </p>
+              {keys.length === 1 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  // 只换方式，已经粘贴的令牌保留。
+                  onClick={() => {
+                    patch({ mode: "session", accessToken: keys[0] });
+                    operationKey.current = createUuid();
+                  }}
+                >
+                  改用站点级访问令牌
+                </Button>
+              )}
             </div>
           )}
           {userIdRequired && userIdField}

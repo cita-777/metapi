@@ -19,6 +19,8 @@ export { isMaskedTokenValue };
 
 export const ACCOUNT_TOKEN_VALUE_STATUS_READY = 'ready' as const;
 export const ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING = 'masked_pending' as const;
+/** 创建时就选择了停用、但还没有读到完整 Key 的令牌。之后读到了也保持停用。 */
+export const ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED = 'created_disabled' as const;
 export type AccountTokenValueStatus =
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_READY
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
@@ -390,14 +392,17 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
     ));
 
     if (matchingPlaceholder) {
-      const nextEnabled = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY ? enabled : false;
+      const isReady = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY;
+      const createdDisabled = matchingPlaceholder.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED;
+      const nextEnabled = isReady && enabled && !createdDisabled;
+      const nextSource = !isReady && createdDisabled ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : 'sync';
       await database.update(schema.accountTokens)
         .set({
           name: tokenName,
           token: tokenValue,
           tokenGroup,
           valueStatus: nextValueStatus,
-          source: 'sync',
+          source: nextSource,
           enabled: nextEnabled,
           isDefault: false,
           updatedAt: now,
@@ -408,7 +413,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
       matchingPlaceholder.token = tokenValue;
       matchingPlaceholder.tokenGroup = tokenGroup;
       matchingPlaceholder.valueStatus = nextValueStatus;
-      matchingPlaceholder.source = 'sync';
+      matchingPlaceholder.source = nextSource;
       matchingPlaceholder.enabled = nextEnabled;
       matchingPlaceholder.isDefault = false;
       matchingPlaceholder.updatedAt = now;

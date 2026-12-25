@@ -11,6 +11,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
+  ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isMaskedPendingAccountToken,
@@ -660,6 +661,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         } finally {
           invalidateTokenRouterCache();
         }
+      } else if (body.enabled === false && isMaskedPendingAccountToken(createdToken)) {
+        await db.update(schema.accountTokens).set({ source: ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED }).where(tokenVersionWhere(createdToken)).run();
       }
     }
     const coverageRefresh = await refreshCoverageForAccounts([account.id]);

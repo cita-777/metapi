@@ -400,6 +400,7 @@ export const managementTranslations: Record<string, string> = {
   '其他站点': 'Another site',
   '改用 OAuth 授权': 'Use OAuth',
   '站点级访问令牌': 'Site access token',
+  '这里面有站点级访问令牌，请删掉它，另外单独添加': 'This includes a site access token. Remove it and add it separately',
   '改用站点级访问令牌': 'Use site access token',
   '这是站点级访问令牌，不是 API Key': 'This is a site access token, not an API key',
   '账号密码': 'Username and password',

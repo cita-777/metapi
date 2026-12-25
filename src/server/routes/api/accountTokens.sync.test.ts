@@ -745,6 +745,28 @@ describe('account tokens sync routes with site status', () => {
     expect(tokens.every((token) => !token.enabled && !token.isDefault)).toBe(true);
   });
 
+  it.each([[false, false], [true, true]])('创建时 enabled=%s，先读到打码的 Key，之后读到完整 Key 时 enabled=%s', async (requested, expected) => {
+    const { account } = await seedAccount({});
+    createApiTokenMock.mockResolvedValue(true);
+    const masked = [{ name: 'Later', key: 'sk-mask***tail', enabled: true }];
+    getApiTokensMock.mockResolvedValueOnce(masked);
+    const created = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name: 'Later', enabled: requested },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+
+    const sync = async (tokens: unknown[]) => {
+      getApiTokensMock.mockResolvedValueOnce(tokens);
+      const synced = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+      expect(synced.statusCode, synced.body).toBe(200);
+      return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.json().id)).get();
+    };
+    expect(await sync(masked)).toMatchObject({ enabled: false, valueStatus: 'masked_pending' });
+    expect(await sync([{ name: 'Later', key: 'sk-mask-full-tail', enabled: true }]))
+      .toMatchObject({ token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: expected, source: 'sync' });
+  });
+
   it('creates token via upstream api and syncs into local store when manual token is omitted', async () => {
     const { account, site } = await seedAccount({ siteStatus: 'active' });
     createApiTokenMock.mockResolvedValue(true);

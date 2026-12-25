@@ -117,7 +117,10 @@ describe('更新账号连接的凭据', () => {
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     fill(/^API Key/, 'sk-regular');
     expect(screen.queryByText('这是站点级访问令牌，不是 API Key')).toBeNull();
-    fill(/^API Key/, accessToken);
+    fill(/^API Key/, `sk-regular\n${accessToken}`);
+    expect(screen.getByText('这里面有站点级访问令牌，请删掉它，另外单独添加')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '改用站点级访问令牌' })).toBeNull();
+    fill(/^API Key/, `${accessToken},`);
     expect(screen.getByText('这是站点级访问令牌，不是 API Key')).toBeTruthy();
     press('改用站点级访问令牌');
     expect((screen.getByLabelText('站点级访问令牌') as HTMLInputElement).value).toBe(accessToken);
