@@ -15,6 +15,7 @@ import { createUuid } from "../../../../browser";
 import { resolveProviderLabel } from "../../../../domain/enumLabels";
 import { isRecord } from "../../../../valueHelpers";
 import { parseBatchApiKeys } from "../../../../../shared/apiKeyBatch.js";
+import { isNewApiAccessToken } from "../../../../../shared/newApiAccessToken.js";
 import { detectSiteInitializationPreset } from "../../../../../shared/siteInitializationPresets.js";
 import { ModelScope } from "./ModelScope";
 import {
@@ -55,7 +56,8 @@ type SavedProgress = {
 };
 
 const MODE_HINTS: Record<string, string> = {
-  session: "登录站点后的访问令牌或 Cookie，可以同步余额和签到",
+  apikey: "通常以 sk- 开头，只能调用模型",
+  session: "可以管理你在站点上的全部信息，如余额、签到和 API Key。也可以填 Cookie",
   password: "登录失效时会自动重新登录",
 };
 
@@ -837,7 +839,7 @@ export function ConnectionEditor({
           value={draft.mode}
           options={[
             { value: "apikey", label: "API Key" },
-            { value: "session", label: "Session / Cookie" },
+            { value: "session", label: "站点级访问令牌" },
             // 已有的账号连接可以重新登录；其他连接要先换成账号方式。
             ...(!value || hasSiteTokens(value)
               ? [{ value: "password", label: "账号密码" }]
@@ -947,7 +949,7 @@ export function ConnectionEditor({
         </>
       ) : (
         <>
-          <Field label={apiKeyMode ? "API Key" : "Session / Cookie"}>
+          <Field label={apiKeyMode ? "API Key" : "站点级访问令牌"}>
             <Textarea
               autoComplete="off"
               autoFocus={
@@ -970,6 +972,22 @@ export function ConnectionEditor({
               onChange={(event) => patch({ accessToken: event.target.value })}
             />
           </Field>
+          {apiKeyMode && keys.some(isNewApiAccessToken) && (
+            <div className="cb-well flex flex-wrap items-center justify-between gap-3 rounded-control py-2 pr-2 pl-4 text-sm">
+              <p role="status">这是站点级访问令牌，不是 API Key</p>
+              <Button
+                type="button"
+                size="sm"
+                // 只换方式，已经粘贴的令牌保留。
+                onClick={() => {
+                  patch({ mode: "session" });
+                  operationKey.current = createUuid();
+                }}
+              >
+                改用站点级访问令牌
+              </Button>
+            </div>
+          )}
           {userIdRequired && userIdField}
           {preset && skipModelFetch && (
             <p role="status" className="text-xs text-muted-foreground">

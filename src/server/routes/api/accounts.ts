@@ -434,6 +434,8 @@ export async function accountsRoutes(app: FastifyInstance) {
           ? Math.trunc(platformUserId)
           : undefined;
       const hasProvidedUserId = parsedPlatformUserId !== undefined;
+      const misuse = credentialMode === "apikey" ? adapter.describeApiKeyMisuse?.(accessToken) : null;
+      if (misuse) return { success: false, message: misuse };
       const skipRawShieldDetection =
         normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter";
       const diagnoseVerificationFailure = async (
@@ -972,6 +974,10 @@ export async function accountsRoutes(app: FastifyInstance) {
         });
         if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
         return result.account;
+      }
+      if (nextCredentialMode === "apikey" && body.apiToken) {
+        const misuse = getAdapter(site.platform)?.describeApiKeyMisuse?.(body.apiToken);
+        if (misuse) return reply.code(400).send({ success: false, message: misuse });
       }
       const needsModelRefresh =
         Object.prototype.hasOwnProperty.call(body, "accessToken") ||

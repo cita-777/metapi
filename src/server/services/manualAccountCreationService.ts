@@ -164,6 +164,8 @@ async function createManualAccountWithProxy({
   let verifiedPlatformUserId: number | undefined;
 
   if (credentialMode === 'apikey') {
+    const misuse = adapter.describeApiKeyMisuse?.(rawAccessToken);
+    if (misuse) throw new Error(misuse);
     if (body.skipModelFetch === true) {
       tokenType = 'apikey';
       accessToken = '';

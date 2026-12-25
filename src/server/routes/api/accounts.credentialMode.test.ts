@@ -19,6 +19,7 @@ vi.mock('../../services/platforms/index.js', () => ({
     getApiTokens: (...args: unknown[]) => getApiTokensMock(...args),
     getApiToken: (...args: unknown[]) => getApiTokenMock(...args),
     getBalance: (...args: unknown[]) => getBalanceMock(...args),
+    describeApiKeyMisuse: (token: string) => (token === 'panel-token' ? '这是站点的访问令牌' : null),
   }),
 }));
 
@@ -86,6 +87,25 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
     expect(getModelsMock).toHaveBeenCalledTimes(1);
     expect(verifyTokenMock).not.toHaveBeenCalled();
+  });
+
+  it('把站点访问令牌当成 API Key 时直接说明原因，不请求站点，也不改动连接', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'Panel', url: 'https://panel.example.com', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: '', apiToken: 'sk-old', extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+    const payload = { siteId: site.id, accessToken: 'panel-token', credentialMode: 'apikey' };
+
+    const verified = await app.inject({ method: 'POST', url: '/api/accounts/verify-token', payload });
+    const created = await app.inject({ method: 'POST', url: '/api/accounts', payload });
+    const updated = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { apiToken: 'panel-token' } });
+
+    expect(verified.json()).toMatchObject({ success: false, message: '这是站点的访问令牌' });
+    expect(created.statusCode).toBe(400);
+    expect(created.json().message).toContain('这是站点的访问令牌');
+    expect(updated.statusCode).toBe(400);
+    expect(getModelsMock).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: account.id, apiToken: 'sk-old' }]);
   });
 
   it('adds account as proxy-only when credentialMode is apikey', async () => {

@@ -37,9 +37,9 @@ it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后
     'POST /api/accounts/verify-token': { success: false, needsUserId: true },
   });
   const closed = await open();
-  press('Session / Cookie');
+  press('站点级访问令牌');
   expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
-  fill('Session / Cookie', 'session-value');
+  fill('站点级访问令牌', 'session-value');
   press('添加连接');
   expect((await screen.findByRole('alert')).textContent).toBe('这个站点还需要平台用户 ID，请填写后重试');
   fill(/^平台用户 ID/, '42');
@@ -57,7 +57,7 @@ describe('更新账号连接的凭据', () => {
     const closed = await open(session({ platformUserId: 41 }));
     await openAdvanced();
     fill(/^平台用户 ID/, '42');
-    fill('Session / Cookie', 'session-value');
+    fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
     expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
@@ -77,7 +77,7 @@ describe('更新账号连接的凭据', () => {
     const closed = await open(session({ status: 'disabled' }));
     await openAdvanced();
     fill(/^平台用户 ID/, '42');
-    fill('Session / Cookie', 'session-value');
+    fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
     expect(server.requests('PUT /api/accounts/:id')[1]?.body).toEqual({ status: 'disabled', expectedIdentityRevision: 4 });
@@ -109,6 +109,22 @@ describe('更新账号连接的凭据', () => {
     await openAdvanced();
     expect(screen.queryByRole('button', { name: '账号密码' })).toBeNull();
     expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
+  });
+
+  it('把访问令牌填进 API Key 时可以直接改用站点级访问令牌，不用重新粘贴', async () => {
+    const accessToken = `nap_${'0'.repeat(43)}`;
+    server.on({ 'POST /api/accounts/:id/identity-change': { success: true, committed: true, resourceId: 7, revision: 4 }, 'POST /api/accounts/:id/coverage': { success: true }, 'PUT /api/accounts/:id': saved });
+    const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
+    fill(/^API Key/, 'sk-regular');
+    expect(screen.queryByText('这是站点级访问令牌，不是 API Key')).toBeNull();
+    fill(/^API Key/, accessToken);
+    expect(screen.getByText('这是站点级访问令牌，不是 API Key')).toBeTruthy();
+    press('改用站点级访问令牌');
+    expect((screen.getByLabelText('站点级访问令牌') as HTMLInputElement).value).toBe(accessToken);
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/accounts/verify-token')).toHaveLength(0);
+    expect(server.requests('POST /api/accounts/:id/identity-change')[0]?.body).toMatchObject({ credentialMode: 'session', accessToken });
   });
 
   it('编辑连接更换 API Key 没通过验证时不提交保存，旧 Key 不变', async () => {

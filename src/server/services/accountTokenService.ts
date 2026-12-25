@@ -1,3 +1,4 @@
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
@@ -13,6 +14,8 @@ type UpstreamApiToken = {
 };
 
 type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
+
+export { isMaskedTokenValue };
 
 export const ACCOUNT_TOKEN_VALUE_STATUS_READY = 'ready' as const;
 export const ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING = 'masked_pending' as const;
@@ -47,12 +50,6 @@ function normalizeTokenName(name: string | null | undefined, fallbackIndex = 1):
 function normalizeTokenValue(token: string | null | undefined): string | null {
   const trimmed = (token || '').trim();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-export function isMaskedTokenValue(token: string | null | undefined): boolean {
-  const value = (token || '').trim();
-  if (!value) return false;
-  return value.includes('*') || value.includes('•');
 }
 
 function normalizeMaskedTokenForCompare(token: string | null | undefined): string {
