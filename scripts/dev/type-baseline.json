@@ -8,7 +8,6 @@
     "src/server/routes/api/accounts.ts": 8,
     "src/server/routes/api/downstreamApiKeys.ts": 11,
     "src/server/routes/api/oauth.ts": 1,
-    "src/server/routes/api/search.ts": 3,
     "src/server/routes/api/settings.ts": 1,
     "src/server/routes/api/siteAnnouncements.ts": 1,
     "src/server/routes/api/stats.ts": 5,
