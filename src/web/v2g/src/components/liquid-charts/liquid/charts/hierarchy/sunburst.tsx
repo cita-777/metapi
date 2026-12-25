@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   ChartFrame,
   ChartScope,
@@ -260,6 +261,7 @@ export function Sunburst({
   describe,
   className,
 }: SunburstProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const compact = density === "tile";
   const plotHeight = height ?? (compact ? 180 : density === "hero" ? 420 : 340);
@@ -653,14 +655,14 @@ export function Sunburst({
   const rows: TooltipRow[] = focusArc
     ? [
         {
-          label: "Value",
+          label: words.value,
           color: cssOf(focusArc.node),
           value: <Figure value={focusArc.node.value} {...format} className={roles.figureS} />,
         },
         ...(focusArc.node.parent && focusArc.node.parent !== tree
           ? [
               {
-                label: <>Of <span translate={focusArc.node.parent.translate === false ? "no" : undefined}>{nameNode(focusArc.node.parent)}</span></>,
+                label: <span translate={focusArc.node.parent.translate === false ? "no" : undefined}>{words.of(nameNode(focusArc.node.parent))}</span>,
                 color: cssOf(focusArc.node.parent),
                 muted: true,
                 value: (
@@ -675,7 +677,7 @@ export function Sunburst({
             ]
           : []),
         {
-          label: "Of total",
+          label: words.ofTotal,
           color: "var(--chart-ink-3)",
           muted: true,
           value: (
@@ -786,7 +788,7 @@ export function Sunburst({
               describe={(index) => (arcs[index] ? speak(arcs[index].node) : "")}
               table={{
                 caption: `${label}: ${nameNode(view)}`,
-                columns: ["Part", "Value", "Of parent", "Of total"],
+                columns: [words.part, words.value, words.ofParent, words.ofTotal],
                 rows: arcs.map((a) => [
                   a.level > 1 && a.node.parent
                     ? `${nameNode(a.node.parent)} · ${nameNode(a.node)}`

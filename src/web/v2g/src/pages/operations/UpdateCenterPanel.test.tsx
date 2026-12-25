@@ -1,0 +1,201 @@
+// @vitest-environment jsdom
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UpdateCenterStatus } from '../../../../api';
+import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { UpdateCenterPanel } from './UpdateCenterPanel';
+
+setupPageTests();
+
+const latestRelease: NonNullable<UpdateCenterStatus['latestRelease']> = {
+  source: 'github-release',
+  rawVersion: '2.1.0',
+  normalizedVersion: '2.1.0',
+  tagName: 'v2.1.0',
+  displayVersion: '2.1.0',
+  url: 'https://releases.example.test/2.1.0',
+  publishedAt: '2026-01-02T00:00:00.000Z',
+  assets: [],
+};
+let status: UpdateCenterStatus;
+let health: { status: string; ready: boolean; version: string };
+
+function serve(change: Partial<UpdateCenterStatus> = {}) {
+  status = {
+    supported: true,
+    mode: 'native',
+    reason: null,
+    currentVersion: '2.0.0',
+    latestRelease,
+    updateAction: 'upgrade',
+    installedVersions: [],
+    updateState: 'idle',
+    restartPending: false,
+    canUpdate: true,
+    canRollback: true,
+    lastError: null,
+    config: { enabled: true, autoCheck: true, channel: 'stable' },
+    runningTask: null,
+    ...change,
+  };
+  health = { status: 'ok', ready: true, version: status.currentVersion };
+  server.on({
+    'GET /api/update-center/status': () => status,
+    'GET /healthz': () => health,
+    'POST /api/update-center/check': { success: true },
+    'PUT /api/update-center/config': ({ body }: { body: UpdateCenterStatus['config'] }) => {
+      status = { ...status, config: body };
+      return { success: true };
+    },
+  });
+}
+
+const current = () => screen.findByRole('region', { name: '当前版本' });
+const stream = (text: string) =>
+  new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+
+beforeEach(() => serve());
+
+describe('版本状态', () => {
+  it('有新版本时写明版本，并链接到更新说明', async () => {
+    renderPage(<UpdateCenterPanel />);
+    const panel = within(await current());
+    expect(panel.getByText('有新版本 2.1.0')).toBeTruthy();
+    expect(panel.getByRole('link', { name: '更新说明' }).getAttribute('href')).toBe(latestRelease.url);
+    expect(panel.getByRole('button', { name: '升级' })).toBeTruthy();
+  });
+
+  it.each<[string, Partial<UpdateCenterStatus>, string]>([
+    ['已经是最新', { updateAction: null, canUpdate: false }, '已经是最新版本'],
+    ['还没检查过', { latestRelease: null, updateAction: null, canUpdate: false }, '还没有检查过新版本'],
+    ['有新版本但不能装', { canUpdate: false, updateBlockedReason: '磁盘空间不足' }, '有新版本 2.1.0，磁盘空间不足'],
+  ])('%s', async (_, change, text) => {
+    serve(change);
+    renderPage(<UpdateCenterPanel />);
+    const panel = within(await current());
+    expect(panel.getByText(text)).toBeTruthy();
+    expect(panel.queryByRole('button', { name: '升级' })).toBeNull();
+  });
+
+  it('当前部署不能在应用内升级时说明原因，并指向部署文档', async () => {
+    serve({ supported: false, reason: '应用内升级只支持 Linux', lastError: '应用内升级只支持 Linux', canUpdate: false });
+    renderPage(<UpdateCenterPanel />);
+    expect(await screen.findByRole('link', { name: '部署文档' })).toBeTruthy();
+    // 同一个原因不再当成错误重复一遍。
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each<[string, Partial<UpdateCenterStatus>, string]>([
+    ['更新失败', { updateState: 'failed', lastError: '下载中断' }, '下载中断'],
+    [
+      '新版本没启动、自动换回旧版本',
+      { updateState: 'rolled_back', lastError: '健康检查超时' },
+      '新版本没有启动成功，已经换回 2.0.0：健康检查超时',
+    ],
+    [
+      '只有上一次任务记下了原因',
+      { lastFinishedTask: { id: 't', status: 'failed', error: '校验没有通过' } },
+      '校验没有通过',
+    ],
+  ])('%s时显示原因', async (_, change, text) => {
+    serve(change);
+    renderPage(<UpdateCenterPanel />);
+    expect((await screen.findByRole('alert')).textContent).toBe(text);
+  });
+
+  it('没有启用时只留开关；打开后立即检查一次', async () => {
+    serve({ config: { enabled: false, autoCheck: false, channel: 'stable' }, updateAction: null, canUpdate: false });
+    renderPage(<UpdateCenterPanel />);
+    const toggle = await screen.findByRole('switch', { name: '启用更新中心' });
+    expect(screen.queryByRole('button', { name: '检查更新' })).toBeNull();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(server.writes()).toEqual(['PUT /api/update-center/config', 'POST /api/update-center/check']),
+    );
+    expect(await screen.findByRole('button', { name: '检查更新' })).toBeTruthy();
+  });
+
+  it('换渠道后重新检查', async () => {
+    renderPage(<UpdateCenterPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: '开发版' }));
+    await waitFor(() => expect(server.requests('POST /api/update-center/check')).toHaveLength(1));
+    expect(server.requests('PUT /api/update-center/config')[0]!.body).toMatchObject({
+      enabled: true,
+      channel: 'development',
+    });
+  });
+});
+
+describe('安装和换回', () => {
+  const install = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: '升级' }));
+    const dialog = await screen.findByRole('dialog', { name: '升级到 2.1.0' });
+    expect(dialog.textContent).toContain('重启服务');
+    fireEvent.click(within(dialog).getByRole('button', { name: '开始安装' }));
+  };
+
+  it('安装时显示实时日志，新版本运行起来以后提示刷新', async () => {
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        status = {
+          ...status,
+          currentVersion: '2.1.0',
+          updateState: 'healthy',
+          updateAction: null,
+          canUpdate: false,
+        };
+        health = { ...health, version: '2.1.0' };
+        return { success: true, task: { id: 'task-1' } };
+      },
+      'GET /api/update-center/tasks/:id/stream': () =>
+        stream('event: log\ndata: {"message":"正在下载安装包"}\n\nevent: done\ndata: {"status":"succeeded"}\n\n'),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    expect(await screen.findByText(/正在下载安装包/)).toBeTruthy();
+    expect(await screen.findByText('已经在运行 2.1.0，请刷新页面')).toBeTruthy();
+    expect(server.requests('POST /api/update-center/deploy')[0]!.body).toEqual({ targetVersion: '2.1.0' });
+  });
+
+  it('服务器不接受时说明原因，不会一直等重启', async () => {
+    server.on({ 'POST /api/update-center/deploy': reply(409, { message: '已有更新正在进行' }) });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    expect((await screen.findByRole('alert')).textContent).toContain('已有更新正在进行');
+    expect(screen.queryByText(/正在切换到/)).toBeNull();
+  });
+
+  it('可以换回已安装的旧版本；不能换回的写明原因', async () => {
+    serve({
+      installedVersions: [
+        { version: '2.0.0', current: true, previous: false },
+        { version: '1.4.1', current: false, previous: true },
+        { version: '1.3.0', current: false, previous: false, switchBlockedReason: '数据库版本不兼容' },
+      ] as UpdateCenterStatus['installedVersions'],
+    });
+    server.on({ 'POST /api/update-center/rollback': reply(500, { message: '切换失败' }) });
+    renderPage(<UpdateCenterPanel />);
+    expect(await screen.findByText('数据库版本不兼容')).toBeTruthy();
+    const [previous, blocked] = screen.getAllByRole('button', { name: '换回' });
+    expect(blocked).toHaveProperty('disabled', true);
+    fireEvent.click(previous!);
+    const dialog = await screen.findByRole('dialog', { name: '换回 1.4.1' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '切换并重启' }));
+    await waitFor(() =>
+      expect(server.requests('POST /api/update-center/rollback')[0]?.body).toEqual({ targetVersion: '1.4.1' }),
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('切换失败');
+  });
+
+  it('重启太久时提醒去看服务有没有起来，期间不能再操作', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve({ updateState: 'restarting', restartPending: true, canUpdate: false });
+    renderPage(<UpdateCenterPanel />);
+    expect(await screen.findByRole('button', { name: '检查更新' })).toHaveProperty('disabled', true);
+    expect(screen.queryByText(/重启比平时久/)).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(71_000);
+    });
+    expect(screen.getByText(/重启比平时久/)).toBeTruthy();
+  });
+});

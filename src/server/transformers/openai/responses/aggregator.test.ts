@@ -995,6 +995,23 @@ describe('serializeConvertedResponsesEvents', () => {
     });
   });
 
+  it.each([
+    ['response.error', { type: 'response.failed', response: { status: 'failed', error: { code: 'quota', message: 'quota exceeded' } } }, 'quota exceeded'],
+    ['top-level error first', { error: { message: 'outer' }, response: { error: { message: 'inner' } } }, 'outer'],
+    ['top-level message', { type: 'error', message: 'plain' }, 'plain'],
+    ['blank reason', { error: { message: ' ' }, response: { error: null } }, 'upstream stream failed'],
+  ])('reports the upstream failure reason from %s', (_name, payload, message) => {
+    const events = parseSseEvents(failResponsesStream(
+      createOpenAiResponsesAggregateState('gpt-5'),
+      createStreamTransformContext('gpt-5'),
+      { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      payload,
+    ));
+    expect(events.find((entry) => entry.event === 'response.failed')?.payload).toMatchObject({
+      error: { message, type: 'upstream_error' },
+    });
+  });
+
   it('does not synthesize duplicate message done events after original text completion already arrived', () => {
     const state = createOpenAiResponsesAggregateState('gpt-5');
     const streamContext = createStreamTransformContext('gpt-5');

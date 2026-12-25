@@ -5,6 +5,7 @@ import { Dialog as SheetPrimitive } from "@animate-ui/react/primitives/base-ui/d
 import { cn } from "@/lib/utils"
 
 import { Button } from "@/components/ui/button"
+import { usePopupFocus } from "@/components/ui/use-popup-focus"
 import { XIcon } from "lucide-react"
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
@@ -28,7 +29,7 @@ function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
     <SheetPrimitive.Backdrop
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-200 bg-black/35",
+        "fixed inset-0 z-200 bg-black/30",
         className
       )}
       {...props}
@@ -48,6 +49,7 @@ function SheetContent({
   showCloseButton?: boolean
   closeLabel?: string
 }) {
+  const focus = usePopupFocus()
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -55,8 +57,9 @@ function SheetContent({
         data-slot="sheet-content"
         data-workbench-modal
         data-side={side}
+        {...focus}
         className={cn(
-          "fixed z-201 flex flex-col overflow-hidden bg-popover bg-clip-padding text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:rounded-t-2xl data-[side=left]:inset-y-2.5 data-[side=left]:left-2.5 data-[side=left]:h-[calc(100%-1.25rem)] data-[side=left]:w-[min(20rem,calc(100vw-1.25rem))] data-[side=left]:rounded-2xl data-[side=right]:inset-y-2.5 data-[side=right]:right-2.5 data-[side=right]:h-[calc(100%-1.25rem)] data-[side=right]:w-[min(44rem,calc(100vw-1.25rem))] data-[side=right]:rounded-2xl data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:rounded-b-2xl",
+          "fixed z-201 flex flex-col overflow-hidden bg-popover bg-clip-padding text-sm text-popover-foreground shadow-[var(--cb-shadow-pop)] ring-1 ring-foreground/8 outline-none data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:rounded-t-[22px] data-[side=left]:inset-y-2.5 data-[side=left]:left-2.5 data-[side=left]:h-[calc(100%-1.25rem)] data-[side=left]:w-[min(20rem,calc(100vw-1.25rem))] data-[side=left]:rounded-[22px] data-[side=right]:inset-y-2.5 data-[side=right]:right-2.5 data-[side=right]:h-[calc(100%-1.25rem)] data-[side=right]:w-[min(44rem,calc(100vw-1.25rem))] data-[side=right]:rounded-[22px] data-[side=top]:inset-x-0 data-[side=top]:top-0 data-[side=top]:h-auto data-[side=top]:rounded-b-[22px]",
           className
         )}
         {...props}
@@ -69,7 +72,7 @@ function SheetContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-3.5 right-3.5"
+                className="absolute top-5 right-5"
                 size="icon-sm"
               />
             }
@@ -88,7 +91,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sheet-header"
       className={cn(
-        "flex shrink-0 flex-col gap-1 border-b border-[var(--cb-line)] px-6 py-4 pr-12",
+        "flex shrink-0 flex-col gap-1.5 px-7 pt-6 pr-16 pb-3 max-sm:px-5 max-sm:pr-16",
         className
       )}
       {...props}
@@ -101,7 +104,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sheet-footer"
       className={cn(
-        "mt-auto flex shrink-0 items-center gap-2 border-t border-[var(--cb-line)] px-6 py-3.5",
+        "mt-auto flex shrink-0 items-center gap-2 border-t border-[var(--cb-line)] px-7 py-4 max-sm:px-5",
         className
       )}
       {...props}
@@ -114,7 +117,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
     <SheetPrimitive.Title
       data-slot="sheet-title"
       className={cn(
-        "text-base font-medium text-foreground",
+        "text-xl leading-snug font-semibold tracking-[-0.02em] text-foreground",
         className
       )}
       {...props}

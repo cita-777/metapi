@@ -43,12 +43,6 @@ export function resolveEnumLabel(kind: EnumKind, value: string | null | undefine
   };
 }
 
-export function resolveLogStatusLabel(status: string | null | undefined, terminationReason?: string | null): EnumLabel {
-  return terminationReason === 'client_abort'
-    ? resolveEnumLabel('terminationReason', terminationReason)
-    : resolveEnumLabel('requestStatus', status);
-}
-
 export function enumOptions(kind: EnumKind, values: readonly string[]) {
   return values.map((value) => ({ value, ...resolveEnumLabel(kind, value) }));
 }

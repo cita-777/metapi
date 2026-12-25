@@ -1,0 +1,51 @@
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/utils';
+
+/** 浮在页面底部的墨色操作条，例如批量操作、保存没有保存的改动。要直接放在长内容的容器里，才能一直吸在底部。 */
+export function InkDock({
+  label,
+  start,
+  end,
+  alert,
+  className,
+  children,
+}: {
+  label: string;
+  /** 固定在最左边的状态，例如“已选 3”。 */
+  start: ReactNode;
+  /** 固定在最右边的按钮。按钮多的时候只有中间的部分横向滚动。 */
+  end?: ReactNode;
+  /** 操作失败的原因，显示在操作条上方。 */
+  alert?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        'pointer-events-none sticky bottom-5 z-20 mt-4 flex flex-col items-center gap-2',
+        className,
+      )}
+    >
+      {alert && (
+        <p
+          role="alert"
+          className="cb-float pointer-events-auto max-h-40 max-w-[min(36rem,100%)] overflow-y-auto rounded-[18px] px-5 py-3 text-xs leading-relaxed font-medium break-words text-[var(--cb-down)]"
+        >
+          {alert}
+        </p>
+      )}
+      <div
+        role="toolbar"
+        aria-label={label}
+        className="cb-ocean cb-ink cb-lifted pointer-events-auto flex max-w-full items-center rounded-full! py-1.5 pr-1.5 pl-5"
+      >
+        <span className="shrink-0 text-control font-semibold whitespace-nowrap tabular-nums">{start}</span>
+        <div className="-my-1.5 flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5 max-sm:gap-0 max-sm:[&_button]:px-2 [mask-image:linear-gradient(to_right,transparent,#000_0.5rem,#000_calc(100%-0.5rem),transparent)] [scrollbar-width:none]">
+          {children}
+        </div>
+        {end}
+      </div>
+    </div>
+  );
+}

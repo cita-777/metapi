@@ -178,7 +178,7 @@ export function GradientLegend({
       {missing && (
         <span className={`${roles.caption} ${styles.key}`}>
           <span className={styles.etched} />
-          No data
+          暂无数据
         </span>
       )}
       {extra}

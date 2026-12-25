@@ -5,12 +5,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 
 const verifyTokenMock = vi.fn();
+const getModelsMock = vi.fn();
 let adapterPlatformName = 'new-api';
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
     platformName: adapterPlatformName,
     verifyToken: (...args: unknown[]) => verifyTokenMock(...args),
+    getModels: (...args: unknown[]) => getModelsMock(...args),
   }),
 }));
 
@@ -30,6 +32,7 @@ describe('accounts verify-token shield detection', () => {
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
+    getModelsMock.mockReset();
     fetchMock.mockReset();
     adapterPlatformName = 'new-api';
     resetRequestRateLimitStore();
@@ -318,5 +321,69 @@ describe('accounts verify-token shield detection', () => {
       needsUserId: true,
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('API Key 验证和添加在模型为空且上游返回 401/403 时提示 API Key 无效，正常返回模型时不多发请求', async () => {
+    adapterPlatformName = 'openai';
+    const site = await db.insert(schema.sites).values({
+      name: 'Relay',
+      url: 'https://relay.example.test',
+      platform: 'openai',
+    }).returning().get();
+
+    // 正常返回模型时不发额外探测请求。
+    getModelsMock.mockResolvedValueOnce(['gpt-test']);
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-valid', credentialMode: 'apikey' },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ success: true, modelCount: 1 });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 上游明确返回 401 时提示 API Key 无效。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => '{"error":"invalid_api_key"}',
+    });
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
+    });
+    expect(invalid.statusCode).toBe(200);
+    expect(invalid.json()).toEqual({ success: false, message: 'API Key 无效' });
+
+    // 上游返回 404 或网页防护时仍提示未获取到可用模型。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 403,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () => '<html>challenge</html>',
+    });
+    const shielded = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'sk-shield', credentialMode: 'apikey' },
+    });
+    expect(shielded.json()).toEqual({ success: false, message: 'API Key 验证失败：未获取到可用模型' });
+
+    // 添加连接遇到 403 JSON 时同样提示 API Key 无效。
+    getModelsMock.mockResolvedValueOnce([]);
+    fetchMock.mockResolvedValueOnce({
+      status: 403,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => '{"error":"forbidden"}',
+    });
+    const added = await app.inject({
+      method: 'POST',
+      url: '/api/accounts',
+      payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
+    });
+    expect(added.statusCode).toBe(400);
+    expect(added.json()).toMatchObject({ success: false, message: 'API Key 无效' });
   });
 });

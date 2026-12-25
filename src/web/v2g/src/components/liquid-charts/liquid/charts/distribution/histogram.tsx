@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   ChartFrame,
   ChartState,
@@ -226,6 +227,7 @@ export function Histogram({
   describe,
   className,
 }: HistogramProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const [active, setActive] = useActive(activeProp, onActiveChange);
   const valueLabels = useValueLabels();
@@ -384,10 +386,10 @@ export function Histogram({
     return `${range(i)}${beyond ? ` (over the ${limit.label ?? "limit"})` : ""}: ${parts.join("; ")}. ${formatValue(below(bin.to), { kind: "percent", decimals: 0 })} at or under ${withUnit(valueText(bin.to))}.`;
   };
   const columns = [
-    "Range",
+    words.range,
     liveName,
-    "Share",
-    ...(model.compare ? [ghostName, `${ghostName} share`] : []),
+    words.share,
+    ...(model.compare ? [ghostName, `${ghostName} ${words.share.toLowerCase()}`] : []),
   ];
   const tableRows = model.bins.map((bin, i) => [
     range(i),
@@ -671,6 +673,7 @@ const HistogramTip = forwardRef(function HistogramTip(
   },
   ref: ForwardedRef<HTMLDivElement>,
 ) {
+  const words = useChartWords();
   const bin = model.bins[index];
   const share = model.total ? bin.count / model.total : 0;
   const pair = (n: number, s: number, muted = false) => (
@@ -713,8 +716,7 @@ const HistogramTip = forwardRef(function HistogramTip(
               kind: "percent",
               decimals: atOrUnder > 0.99 && atOrUnder < 1 ? 1 : 0,
             })}{" "}
-            of {unit.many} at or under {valueText(bin.to)}
-            {format.unit ? ` ${format.unit}` : ""}
+            {words.atOrUnder(unit.many, `${valueText(bin.to)}${format.unit ? ` ${format.unit}` : ""}`)}
           </TooltipFoot>
           {limit && (
             <span
@@ -722,7 +724,7 @@ const HistogramTip = forwardRef(function HistogramTip(
               style={{ "--tint": liveColour } as CSSProperties}
             >
               <span className={styles.etch} aria-hidden="true" />
-              Over the {limit.label ?? "limit"}
+              {words.over(limit.label ?? "limit")}
             </span>
           )}
         </>

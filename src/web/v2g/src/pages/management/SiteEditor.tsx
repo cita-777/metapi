@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
@@ -6,19 +6,34 @@ import {
   Choice,
   Editor,
   Field,
+  FormSection,
   Toggle,
 } from "@/components/shared/ManagementUi";
 import { useDomainResource } from "@/app/domainResources";
-import { ModelScope } from "./ModelScope";
+import { formatDateTimeLocal } from "../../../../domain/displayFormat";
+import { isRecord } from "../../../../valueHelpers";
+import { DisabledModels } from "./DisabledModels";
 import { ResourceFeedback } from "./ResourceFeedback";
 import {
   api,
   commandResult,
-  modelNames,
   savedResourceId,
+  saveSiteDisabledModels,
   useResourceAction,
   type ManagementSite,
 } from "./resourceQueries";
+import {
+  SITE_PLATFORMS,
+  completeSiteUrl,
+  duplicateSiteId,
+  explainSiteError,
+  isDuplicateSite,
+  isUndetectedPlatform,
+  isValidSiteUrl,
+  platformLabel,
+  siteNameFromUrl,
+} from "./siteSetup";
+import { analyzePrimarySiteUrl } from "../../../../../shared/sitePrimaryUrl.js";
 import {
   checkinDetectionLabels,
   type CheckinDetection,
@@ -28,40 +43,139 @@ import {
   listSiteInitializationPresets,
 } from "../../../../../shared/siteInitializationPresets.js";
 
-const platforms = [
-  "new-api",
-  "one-api",
-  "one-hub",
-  "done-hub",
-  "veloera",
-  "anyrouter",
-  "sub2api",
-  "openai",
-  "codex",
-  "claude",
-  "gemini",
-  "cliproxyapi",
-  "orcarouter",
-  "cheaperinference",
-  "nodecode",
-];
+const CHECKIN_MODES: Record<string, string> = {
+  automatic: "自动签到",
+  recognize_only: "仅识别",
+  conditional: "条件自动签到",
+};
+
+function parseHeaders(text: string): Record<string, unknown> {
+  let headers: unknown;
+  try {
+    headers = JSON.parse(text);
+  } catch {
+    throw new Error("自定义请求头不是有效的 JSON");
+  }
+  if (!isRecord(headers)) throw new Error("自定义请求头必须是 JSON 对象");
+  return headers;
+}
+
+/** 放在折叠分组里，展开后才读取预设。 */
+function CheckinFields({
+  site,
+  platform,
+  urlChanged,
+  preset,
+  onPresetChange,
+}: {
+  site?: ManagementSite;
+  platform: string;
+  urlChanged: boolean;
+  preset: string;
+  onPresetChange: (preset: string) => void;
+}) {
+  const presets = useDomainResource(["sites"], (signal) =>
+    api.getSiteCheckinPresets(signal),
+  );
+  const detect = useResourceAction();
+  const [detection, setDetection] = useState<CheckinDetection | null>(
+    site?.checkinDetection ?? null,
+  );
+  const presetName = (id: string) =>
+    presets.data?.find((entry) => entry.id === id)?.label ?? id;
+  const matching =
+    presets.data?.filter((entry) => entry.platform === platform) ?? [];
+  return (
+    <>
+      <Field label="签到方式">
+        <Choice
+          label="签到方式"
+          value={preset}
+          options={[
+            { value: "auto", label: "自动检测" },
+            { value: "none", label: "不签到" },
+            ...matching.map((entry) => ({
+              value: entry.id,
+              label: `${entry.label}（${CHECKIN_MODES[entry.automationMode] ?? entry.automationMode}）`,
+            })),
+            ...(!["auto", "none"].includes(preset) &&
+            !matching.some((entry) => entry.id === preset)
+              ? [{ value: preset, label: preset }]
+              : []),
+          ]}
+          onChange={onPresetChange}
+        />
+      </Field>
+      <ResourceFeedback
+        loading={presets.loading}
+        error={presets.error ?? detect.error}
+        retry={() => void presets.reload()}
+      />
+      {site && (
+        <div className="space-y-2 text-xs">
+          {detection && platform === site.platform && (
+            <p role="status">
+              {checkinDetectionLabels[detection.state]}
+              {detection.state === "matched" &&
+                `：${presetName(detection.presetId)}`}
+              {detection.state === "ambiguous" &&
+                `：${detection.candidates.map(presetName).join("、")}`}
+              <span className="cb-faint ml-3 tabular-nums">
+                {formatDateTimeLocal(detection.detectedAt)}
+              </span>
+            </p>
+          )}
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={
+              detect.busy ||
+              urlChanged ||
+              platform !== site.platform ||
+              site.status !== "active"
+            }
+            onClick={() => {
+              void detect
+                .run(
+                  (options) => api.detectSiteCheckin(site.id, options),
+                  ["sites"],
+                  "签到方式检测已完成",
+                )
+                .then((result) => {
+                  if (result) setDetection(result);
+                });
+            }}
+          >
+            {detect.busy ? "检测中…" : "重新检测签到"}
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
 
 export function SiteEditor({
   value,
+  existingSites = [],
   onClose,
+  onCreated,
 }: {
   value?: ManagementSite;
+  /** 重复添加站点时，服务端未返回 ID 时的回退查找。 */
+  existingSites?: readonly ManagementSite[];
   onClose: () => void;
+  /** 新站点保存完成后，页面接着打开添加连接。 */
+  onCreated?: (site: { id: number; name: string }) => void;
 }) {
   const [draft, setDraft] = useState({
     name: value?.name ?? "",
     url: value?.url ?? "",
     platform: value?.platform ?? "",
-    status: value?.status ?? "active",
-    globalWeight: value?.globalWeight ?? 1,
+    globalWeight: String(value?.globalWeight ?? 1),
     isPinned: value?.isPinned ?? false,
-    sortOrder: value?.sortOrder ?? 0,
-    maxConcurrency: value?.maxConcurrency ?? 0,
+    sortOrder: String(value?.sortOrder ?? 0),
+    // 0 表示不限，和留空一样显示。
+    maxConcurrency: value?.maxConcurrency ? String(value.maxConcurrency) : "",
     useSystemProxy: value?.useSystemProxy ?? false,
     externalCheckinUrl: value?.externalCheckinUrl ?? "",
     checkinPreset: value?.checkinPreset ?? "auto",
@@ -72,7 +186,9 @@ export function SiteEditor({
     postRefreshProbeModel: value?.postRefreshProbeModel ?? "",
     postRefreshProbeScope: value?.postRefreshProbeScope ?? "single",
     postRefreshProbeLatencyThresholdMs:
-      value?.postRefreshProbeLatencyThresholdMs ?? 0,
+      value?.postRefreshProbeLatencyThresholdMs
+        ? String(value.postRefreshProbeLatencyThresholdMs)
+        : "",
     apiEndpoints:
       value?.apiEndpoints.map(({ url, enabled, sortOrder }) => ({
         url,
@@ -80,452 +196,465 @@ export function SiteEditor({
         sortOrder,
       })) ?? [],
   });
-  const [proxyUrl, setProxyUrl] = useState("");
-  const [customHeaders, setCustomHeaders] = useState("");
-  const [checkinDetection, setCheckinDetection] =
-    useState<CheckinDetection | null>(value?.checkinDetection ?? null);
-  const [models, setModels] = useState<string[]>([]);
-  const [modelsEdited, setModelsEdited] = useState(false);
+  const [network, setNetwork] = useState({
+    proxyUrl: "",
+    clearProxy: false,
+    headers: "",
+    clearHeaders: false,
+  });
+  // 没有改动时为 null，保存时不提交，避免用未读取到的列表覆盖服务器上的设置。
+  const [models, setModels] = useState<string[] | null>(null);
   const [saved, setSaved] = useState<{
     id: number;
     signature: string;
-    status: string;
   } | null>(null);
+  // 新建时平台放在高级设置里自动识别，识别不出来才移到站点地址下面。
+  const [undetected, setUndetected] = useState(false);
   const detectionTarget = useRef(draft.url);
   detectionTarget.current = draft.url;
   const action = useResourceAction();
   const detect = useResourceAction();
-  const detectCheckin = useResourceAction();
-  const presets = useDomainResource(["sites"], (signal) =>
-    api.getSiteCheckinPresets(signal),
-  );
-  const matchingPresets =
-    presets.data?.filter((preset) => preset.platform === draft.platform) ?? [];
-  const details = useDomainResource(
-    ["sites", "models"],
-    async (signal) => {
-      if (!value) return { disabled: [], available: [] };
-      const [disabled, available] = await Promise.all([
-        api.getSiteDisabledModels(value.id, { signal }),
-        api.getSiteAvailableModels(value.id, { signal }),
-      ]);
-      return {
-        disabled: modelNames(disabled),
-        available: modelNames(available),
-      };
-    },
-    { resourceKey: value?.id ?? "new", enabled: Boolean(value) },
-  );
-  useEffect(() => {
-    if (details.data && !modelsEdited) setModels(details.data.disabled);
-  }, [details.data, modelsEdited]);
+  const defaultName = siteNameFromUrl(draft.url);
   const patch = (change: Partial<typeof draft>) =>
     setDraft((previous) => ({ ...previous, ...change }));
-  const save = () =>
-    action
-      .run(
-        async (options) => {
-          const signature = JSON.stringify({ draft, proxyUrl, customHeaders });
-          const existingId = saved?.id ?? value?.id;
-          const unchanged = saved?.signature === signature;
-          const payload = {
-            ...draft,
-            initializationPresetId: draft.initializationPresetId || undefined,
-            ...((saved || value) &&
-            draft.status === (saved?.status ?? value?.status)
-              ? { status: undefined }
-              : {}),
-            ...(proxyUrl
-              ? { proxyUrl: proxyUrl === "clear" ? null : proxyUrl }
-              : {}),
-            ...(customHeaders
-              ? { customHeaders: JSON.parse(customHeaders) as unknown }
-              : {}),
-          };
-          const id =
-            unchanged && saved
-              ? saved.id
-              : savedResourceId(
-                  existingId
-                    ? await api.updateManagementSite(
-                        existingId,
-                        payload,
-                        options,
-                      )
-                    : await api.addManagementSite(payload, options),
-                );
-          setSaved({ id, signature, status: draft.status });
-          commandResult(
-            await api.updateSiteDisabledModels(id, models, options),
-          );
-          return { success: true, id };
-        },
-        ["sites", "accounts", "models", "routes"],
-      )
-      .then((result) => {
-        if (result) onClose();
-      });
+  const patchNetwork = (change: Partial<typeof network>) =>
+    setNetwork((previous) => ({ ...previous, ...change }));
+  const choosePreset = (initializationPresetId: string) => {
+    const preset = getSiteInitializationPreset(initializationPresetId);
+    const previous = getSiteInitializationPreset(draft.initializationPresetId);
+    // 换预设时替换上一个预设填入的内容，保留用户自己改过的。
+    const fromPrevious = (field: string, filled?: string | null) =>
+      field === "" || field === filled;
+    action.clearError();
+    patch({
+      initializationPresetId,
+      platform: preset?.platform ?? "",
+      ...(preset?.defaultUrl || fromPrevious(draft.url, previous?.defaultUrl)
+        ? { url: preset?.defaultUrl ?? "" }
+        : {}),
+      ...(fromPrevious(draft.name, previous?.providerLabel)
+        ? { name: preset?.providerLabel ?? "" }
+        : {}),
+    });
+  };
+  const save = async (options: Parameters<typeof saveSiteDisabledModels>[2]) => {
+    const signature = JSON.stringify({ draft, network });
+    const existingId = saved?.id ?? value?.id;
+    const url = completeSiteUrl(draft.url);
+    if (!url) throw new Error("请填写站点地址");
+    if (!isValidSiteUrl(url)) throw new Error("地址不正确");
+    const name = draft.name.trim() || defaultName;
+    if (!name) throw new Error("请填写站点名称");
+    const payload = {
+      ...draft,
+      url,
+      name,
+      globalWeight: Number(draft.globalWeight || 1),
+      sortOrder: Number(draft.sortOrder || 0),
+      maxConcurrency: Number(draft.maxConcurrency || 0),
+      postRefreshProbeLatencyThresholdMs: Number(
+        draft.postRefreshProbeLatencyThresholdMs || 0,
+      ),
+      initializationPresetId: draft.initializationPresetId || undefined,
+      ...(network.clearProxy
+        ? { proxyUrl: null }
+        : network.proxyUrl.trim()
+          ? { proxyUrl: network.proxyUrl.trim() }
+          : {}),
+      ...(network.clearHeaders
+        ? { customHeaders: {} }
+        : network.headers.trim()
+          ? { customHeaders: parseHeaders(network.headers) }
+          : {}),
+    };
+    let id = saved?.signature === signature ? saved.id : null;
+    if (id === null) {
+      try {
+        const response = existingId
+          ? await api.updateManagementSite(existingId, payload, options)
+          : await api.addManagementSite(payload, options);
+        id = savedResourceId(response);
+      } catch (error: unknown) {
+        if (!existingId && isDuplicateSite(error)) {
+          const fromServer = duplicateSiteId(error);
+          const normalized = analyzePrimarySiteUrl(url).persistedUrl;
+          const matched = fromServer
+            ? existingSites.find((site) => site.id === fromServer) ?? { id: fromServer, name }
+            : existingSites.find(
+                (site) =>
+                  analyzePrimarySiteUrl(site.url).persistedUrl === normalized &&
+                  (!draft.platform || site.platform === draft.platform),
+              );
+          if (matched) return { success: true, id: matched.id, name: matched.name, existing: true };
+        }
+        if (isUndetectedPlatform(error)) setUndetected(true);
+        return explainSiteError(error);
+      }
+    }
+    setSaved({ id, signature });
+    if (models) {
+      // 新站点还没有连接，没有路由要重新生成。
+      if (value) await saveSiteDisabledModels(id, models, options);
+      else commandResult(await api.updateSiteDisabledModels(id, models, options));
+    }
+    return { success: true, id, name, existing: false };
+  };
+
+  const platformField = (
+    <Field label="平台类型">
+      <Choice
+        label="平台类型"
+        value={draft.platform}
+        onChange={(platform) =>
+          patch({
+            platform,
+            initializationPresetId: "",
+            checkinPreset: "auto",
+          })
+        }
+        options={[
+          { value: "", label: "自动识别" },
+          ...[
+            ...new Set([...SITE_PLATFORMS, draft.platform].filter(Boolean)),
+          ].map((platform) => ({
+            value: platform,
+            label: platformLabel(platform),
+          })),
+        ]}
+      />
+    </Field>
+  );
+  const settings = (
+    <>
+      <FormSection title="调度和排序">
+        <div className="grid items-start gap-4 sm:grid-cols-2">
+          <Field label="站点权重" hint="越大分到的请求越多">
+            <Input
+              type="number"
+              min={0.01}
+              max={100}
+              step="0.01"
+              placeholder="1"
+              value={draft.globalWeight}
+              onChange={(event) => patch({ globalWeight: event.target.value })}
+            />
+          </Field>
+          <Field label="最大并发">
+            <Input
+              type="number"
+              min={0}
+              max={100000}
+              placeholder="不限"
+              value={draft.maxConcurrency}
+              onChange={(event) =>
+                patch({ maxConcurrency: event.target.value })
+              }
+            />
+          </Field>
+        </div>
+        <Field label="备用地址">
+          <Textarea
+            placeholder="每行一个，主地址不可用时使用"
+            value={draft.apiEndpoints
+              .map((endpoint) => endpoint.url)
+              .join("\n")}
+            onChange={(event) =>
+              patch({
+                apiEndpoints: event.target.value
+                  .split("\n")
+                  .map((url) => url.trim())
+                  .filter(Boolean)
+                  .map((url, index) => ({
+                    url,
+                    enabled:
+                      draft.apiEndpoints.find(
+                        (endpoint) => endpoint.url === url,
+                      )?.enabled ?? true,
+                    sortOrder: index,
+                  })),
+              })
+            }
+          />
+        </Field>
+        {draft.apiEndpoints.map((endpoint, index) => (
+          <Toggle
+            key={`${index}:${endpoint.url}`}
+            label={endpoint.url}
+            checked={endpoint.enabled}
+            onChange={(enabled) =>
+              patch({
+                apiEndpoints: draft.apiEndpoints.map((item, position) =>
+                  position === index ? { ...item, enabled } : item,
+                ),
+              })
+            }
+          />
+        ))}
+        <Toggle
+          label="置顶站点"
+          checked={draft.isPinned}
+          onChange={(isPinned) => patch({ isPinned })}
+        />
+        <Field label="显示顺序" hint="数值越小越靠前">
+          <Input
+            type="number"
+            min={0}
+            placeholder="0"
+            value={draft.sortOrder}
+            onChange={(event) => patch({ sortOrder: event.target.value })}
+          />
+        </Field>
+      </FormSection>
+      <FormSection title="代理和请求头">
+        <Toggle
+          label="使用系统代理"
+          checked={draft.useSystemProxy}
+          onChange={(useSystemProxy) => patch({ useSystemProxy })}
+        />
+        <Field label="站点代理地址">
+          <Input
+            autoComplete="off"
+            placeholder={
+              value?.hasProxy
+                ? "已配置，留空则不修改"
+                : "http://127.0.0.1:7890"
+            }
+            disabled={network.clearProxy}
+            value={network.proxyUrl}
+            onChange={(event) => patchNetwork({ proxyUrl: event.target.value })}
+          />
+        </Field>
+        {value?.hasProxy && (
+          <Toggle
+            label="清除已配置的代理"
+            checked={network.clearProxy}
+            onChange={(clearProxy) => patchNetwork({ clearProxy })}
+          />
+        )}
+        <Field label="自定义请求头（JSON）">
+          <Textarea
+            className="font-mono"
+            spellCheck={false}
+            placeholder={
+              value?.hasCustomHeaders
+                ? "已配置，留空则不修改"
+                : '{"X-Client": "metapi"}'
+            }
+            disabled={network.clearHeaders}
+            value={network.headers}
+            onChange={(event) => patchNetwork({ headers: event.target.value })}
+          />
+        </Field>
+        {value?.hasCustomHeaders && (
+          <Toggle
+            label="清除已配置的请求头"
+            checked={network.clearHeaders}
+            onChange={(clearHeaders) => patchNetwork({ clearHeaders })}
+          />
+        )}
+        <Toggle
+          label="覆盖同名请求头"
+          checked={draft.customHeadersOverrideRequestHeaders}
+          onChange={(customHeadersOverrideRequestHeaders) =>
+            patch({ customHeadersOverrideRequestHeaders })
+          }
+        />
+      </FormSection>
+      <FormSection title="签到">
+        <CheckinFields
+          site={value}
+          platform={draft.platform}
+          urlChanged={draft.url !== value?.url}
+          preset={draft.checkinPreset}
+          onPresetChange={(checkinPreset) => patch({ checkinPreset })}
+        />
+        <Field label="手动签到地址">
+          <Input
+            placeholder="留空则使用站点地址"
+            value={draft.externalCheckinUrl}
+            onChange={(event) =>
+              patch({ externalCheckinUrl: event.target.value })
+            }
+          />
+        </Field>
+      </FormSection>
+      <FormSection title="自动测速">
+        <Toggle
+          label="余额刷新后自动测速"
+          hint="会产生少量用量"
+          checked={draft.postRefreshProbeEnabled}
+          onChange={(postRefreshProbeEnabled) =>
+            patch({ postRefreshProbeEnabled })
+          }
+        />
+        {draft.postRefreshProbeEnabled && (
+          <>
+            <Field label="测速范围">
+              <Choice
+                label="测速范围"
+                value={draft.postRefreshProbeScope}
+                options={[
+                  { value: "single", label: "单个模型" },
+                  { value: "all", label: "全部模型" },
+                ]}
+                onChange={(scope) =>
+                  patch({
+                    postRefreshProbeScope: scope === "all" ? "all" : "single",
+                  })
+                }
+              />
+            </Field>
+            {draft.postRefreshProbeScope === "single" && (
+              <Field label="测速模型">
+                <Input
+                  placeholder="自动选择"
+                  value={draft.postRefreshProbeModel}
+                  onChange={(event) =>
+                    patch({ postRefreshProbeModel: event.target.value })
+                  }
+                />
+              </Field>
+            )}
+            <Field label="最大延迟（ms）" hint="超过时按不可用处理">
+              <Input
+                type="number"
+                min={0}
+                placeholder="不限"
+                value={draft.postRefreshProbeLatencyThresholdMs}
+                onChange={(event) =>
+                  patch({
+                    postRefreshProbeLatencyThresholdMs: event.target.value,
+                  })
+                }
+              />
+            </Field>
+          </>
+        )}
+      </FormSection>
+      <FormSection title="禁用模型">
+        <DisabledModels
+          siteId={value?.id}
+          values={models}
+          onChange={setModels}
+        />
+      </FormSection>
+    </>
+  );
 
   return (
     <Editor
       title={value ? "编辑站点" : "添加站点"}
       onClose={onClose}
-      onSave={() => {
-        void save();
-      }}
-      saving={action.busy || details.loading || Boolean(details.error)}
+      saving={action.busy}
+      saveLabel={value || saved ? undefined : "添加站点"}
+      savingLabel={value || saved ? undefined : "正在添加…"}
       error={action.error}
+      notice={
+        saved && action.error
+          ? "站点已保存，再次保存会继续保存禁用模型"
+          : undefined
+      }
+      draft={{ draft, network, models }}
+      onSave={() => {
+        void action
+          .run(
+            save,
+            ["sites", "accounts", "models", "routes"],
+            // 添加后马上打开连接抽屉时不弹提示，避免盖住抽屉标题。
+            (result) => (result.existing ? "" : value ? "站点已保存" : onCreated ? "" : "站点已添加"),
+          )
+          .then((result) => {
+            if (!result) return;
+            onClose();
+            if (!value) onCreated?.({ id: result.id, name: result.name });
+          });
+      }}
     >
-      <ResourceFeedback
-        loading={details.loading}
-        error={details.error}
-        retry={() => {
-          void details.reload();
-        }}
-      />
-      {saved && action.error && (
-        <p role="status" className="text-sm">
-          站点 #{saved.id} 已保存，禁用模型尚未保存。再次保存将继续未完成步骤。
-        </p>
+      {!value && (
+        <Field label="常用服务">
+          <Choice
+            label="常用服务"
+            value={draft.initializationPresetId}
+            options={[
+              { value: "", label: "其他（中转站、公益站）" },
+              ...listSiteInitializationPresets().map((preset) => ({
+                value: preset.id,
+                label: preset.label,
+              })),
+            ]}
+            onChange={choosePreset}
+          />
+        </Field>
       )}
-      <Field label="站点名称">
+      <Field label="站点地址">
         <Input
           required
+          autoFocus={!value}
+          inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://api.example.com"
+          value={draft.url}
+          onChange={(event) => {
+            action.clearError();
+            detect.clearError();
+            patch({ url: event.target.value });
+          }}
+          onBlur={() => patch({ url: completeSiteUrl(draft.url) })}
+        />
+      </Field>
+      {!value && undetected && platformField}
+      <Field label="站点名称">
+        <Input
+          required={Boolean(value)}
+          placeholder={defaultName || "留空则使用域名"}
           value={draft.name}
           onChange={(event) => patch({ name: event.target.value })}
         />
       </Field>
-      <Field label="站点地址">
-        <Input
-          required
-          type="url"
-          value={draft.url}
-          onChange={(event) => {
-            patch({ url: event.target.value });
-          }}
-        />
-      </Field>
-      {!value && (
-        <Choice
-          label="站点初始化预设"
-          value={draft.initializationPresetId}
-          options={[
-            { value: "", label: "自定义站点" },
-            ...listSiteInitializationPresets().map((preset) => ({
-              value: preset.id,
-              label: preset.label,
-            })),
-          ]}
-          onChange={(initializationPresetId) => {
-            const preset = getSiteInitializationPreset(initializationPresetId);
-            patch({
-              initializationPresetId,
-              ...(preset
-                ? {
-                    platform: preset.platform,
-                    url: preset.defaultUrl ?? draft.url,
-                    name: draft.name || preset.providerLabel,
-                  }
-                : {}),
-            });
-          }}
-        />
-      )}
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={detect.busy || !draft.url}
-        onClick={() => {
-          const target = draft.url;
-          void detect.run(
-            async (options) => {
-              const result = commandResult(
-                await api.detectSite(target, options),
-              );
-              if (
-                detectionTarget.current === target &&
-                typeof result.platform === "string"
-              )
-                patch({ platform: result.platform });
-              return result;
-            },
-            [],
-            "已完成平台检测",
-          );
-        }}
-      >
-        {detect.busy ? "检测中…" : "检测平台"}
-      </Button>
-      <ResourceFeedback error={detect.error} notice={detect.notice} />
-      <Field label="平台类型">
-        <Choice
-          label="平台类型"
-          value={draft.platform}
-          onChange={(platform) => {
-            patch({
-              platform,
-              initializationPresetId: "",
-              checkinPreset: "auto",
-            });
-            setCheckinDetection(null);
-          }}
-          options={[
-            { value: "", label: "自动检测" },
-            ...[...new Set([...platforms, draft.platform].filter(Boolean))].map(
-              (platform) => ({ value: platform, label: platform }),
-            ),
-          ]}
-        />
-      </Field>
-      <div className="grid grid-cols-2 gap-4">
-        <Field label="站点权重">
-          <Input
-            required
-            type="number"
-            min={0.01}
-            max={100}
-            step="0.01"
-            value={draft.globalWeight}
-            onChange={(event) =>
-              patch({ globalWeight: Number(event.target.value) })
-            }
-          />
-        </Field>
-        <Field label="最大并发" hint="0 表示不限制">
-          <Input
-            required
-            type="number"
-            min={0}
-            max={100000}
-            value={draft.maxConcurrency}
-            onChange={(event) =>
-              patch({ maxConcurrency: Number(event.target.value) })
-            }
-          />
-        </Field>
-      </div>
-      <Toggle
-        label="启用站点"
-        hint="改变站点启停状态会同步改变关联账号状态。"
-        checked={draft.status === "active"}
-        onChange={(enabled) =>
-          patch({ status: enabled ? "active" : "disabled" })
-        }
-      />
-      <Toggle
-        label="置顶站点"
-        checked={draft.isPinned}
-        onChange={(isPinned) => patch({ isPinned })}
-      />
-      <Field label="显示顺序" hint="数值越小越靠前。">
-        <Input
-          type="number"
-          min={0}
-          value={draft.sortOrder}
-          onChange={(event) => patch({ sortOrder: Number(event.target.value) })}
-        />
-      </Field>
-      <Toggle
-        label="使用系统代理"
-        checked={draft.useSystemProxy}
-        onChange={(useSystemProxy) => patch({ useSystemProxy })}
-      />
-      <Field
-        label="代理地址"
-        hint={
-          value?.hasProxy
-            ? "已配置代理；留空保留，填写 clear 清除。"
-            : "可选；留空继承系统设置。"
-        }
-      >
-        <Input
-          type="text"
-          autoComplete="off"
-          value={proxyUrl}
-          onChange={(event) => setProxyUrl(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="自定义请求头（JSON）"
-        hint={
-          value?.hasCustomHeaders
-            ? "已配置；留空保留，填写 {} 清除。"
-            : '可选；例如 {"X-Client":"metapi"}。'
-        }
-      >
-        <Textarea
-          value={customHeaders}
-          onChange={(event) => setCustomHeaders(event.target.value)}
-        />
-      </Field>
-      <Toggle
-        label="覆盖同名请求头"
-        hint="启用后，站点自定义请求头优先于转发请求中的同名字段。"
-        checked={draft.customHeadersOverrideRequestHeaders}
-        onChange={(customHeadersOverrideRequestHeaders) =>
-          patch({ customHeadersOverrideRequestHeaders })
-        }
-      />
-      <Field label="签到地址（可选）">
-        <Input
-          value={draft.externalCheckinUrl}
-          onChange={(event) =>
-            patch({ externalCheckinUrl: event.target.value })
-          }
-        />
-      </Field>
-      <Choice
-        label="签到预设"
-        value={draft.checkinPreset}
-        options={[
-          { value: "auto", label: "自动检测" },
-          { value: "none", label: "不签到" },
-          ...matchingPresets.map((preset) => ({
-            value: preset.id,
-            label: `${preset.label} · ${preset.automationMode}`,
-          })),
-          ...(!["auto", "none"].includes(draft.checkinPreset) &&
-          !matchingPresets.some((preset) => preset.id === draft.checkinPreset)
-            ? [{ value: draft.checkinPreset, label: draft.checkinPreset }]
-            : []),
-        ]}
-        onChange={(checkinPreset) => patch({ checkinPreset })}
-      />
-      <ResourceFeedback
-        loading={presets.loading}
-        error={presets.error ?? detectCheckin.error}
-        retry={() => void presets.reload()}
-      />
-      {value && (
-        <div className="space-y-2 text-xs">
-          {checkinDetection && (
-            <p role="status">
-              {checkinDetectionLabels[checkinDetection.state]} ·{" "}
-              {checkinDetection.detectedAt}
-              {checkinDetection.state === "matched" &&
-                ` · ${checkinDetection.presetId}`}
-              {checkinDetection.state === "ambiguous" &&
-                ` · ${checkinDetection.candidates.join(", ")}`}
-            </p>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={
-              detectCheckin.busy ||
-              draft.url !== value.url ||
-              draft.platform !== value.platform ||
-              value.status !== "active"
-            }
-            onClick={() => {
-              void detectCheckin
-                .run(
-                  (options) => api.detectSiteCheckin(value.id, options),
-                  ["sites"],
-                )
-                .then((result) => {
-                  if (result) setCheckinDetection(result);
-                });
-            }}
-          >
-            重新检测签到
-          </Button>
-        </div>
-      )}
-      <Field
-        label="备用端点"
-        hint="每行一个 HTTP(S) 地址。已有端点开关和顺序会保留。"
-      >
-        <Textarea
-          value={draft.apiEndpoints.map((endpoint) => endpoint.url).join("\n")}
-          onChange={(event) =>
-            patch({
-              apiEndpoints: event.target.value
-                .split("\n")
-                .map((url) => url.trim())
-                .filter(Boolean)
-                .map((url, index) => ({
-                  url,
-                  enabled:
-                    draft.apiEndpoints.find((endpoint) => endpoint.url === url)
-                      ?.enabled ?? true,
-                  sortOrder: index,
-                })),
-            })
-          }
-        />
-      </Field>
-      {draft.apiEndpoints.map((endpoint, index) => (
-        <Toggle
-          key={`${index}:${endpoint.url}`}
-          label={endpoint.url}
-          checked={endpoint.enabled}
-          onChange={(enabled) =>
-            patch({
-              apiEndpoints: draft.apiEndpoints.map((item, position) =>
-                position === index ? { ...item, enabled } : item,
-              ),
-            })
-          }
-        />
-      ))}
-      <Toggle
-        label="余额刷新后自动测速"
-        checked={draft.postRefreshProbeEnabled}
-        onChange={(postRefreshProbeEnabled) =>
-          patch({ postRefreshProbeEnabled })
-        }
-      />
-      {draft.postRefreshProbeEnabled && (
+      {value ? (
         <>
-          <Field label="测速模型">
-            <Input
-              value={draft.postRefreshProbeModel}
-              onChange={(event) =>
-                patch({ postRefreshProbeModel: event.target.value })
-              }
-            />
-          </Field>
-          <Choice
-            label="测速范围"
-            value={draft.postRefreshProbeScope}
-            options={[
-              { value: "single", label: "单个模型" },
-              { value: "all", label: "全部模型" },
-            ]}
-            onChange={(scope) =>
-              patch({
-                postRefreshProbeScope: scope === "all" ? "all" : "single",
-              })
-            }
-          />
-          <Field label="延迟阈值（ms）">
-            <Input
-              type="number"
-              min={0}
-              value={draft.postRefreshProbeLatencyThresholdMs}
-              onChange={(event) =>
-                patch({
-                  postRefreshProbeLatencyThresholdMs: Number(
-                    event.target.value,
-                  ),
-                })
-              }
-            />
-          </Field>
+          <div className="space-y-2">
+            {platformField}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={detect.busy || !draft.url.trim()}
+              onClick={() => {
+                const target = draft.url;
+                void detect.run(
+                  async (options) => {
+                    if (!isValidSiteUrl(target)) throw new Error("地址不正确");
+                    const result = commandResult(
+                      await api
+                        .detectSite(completeSiteUrl(target), options)
+                        .catch(explainSiteError),
+                    );
+                    if (
+                      detectionTarget.current === target &&
+                      typeof result.platform === "string"
+                    )
+                      patch({ platform: result.platform });
+                    return result;
+                  },
+                  [],
+                  (result) =>
+                    `识别为 ${platformLabel(String(result.platform ?? ""))}`,
+                );
+              }}
+            >
+              {detect.busy ? "正在识别…" : "重新识别"}
+            </Button>
+            <ResourceFeedback error={detect.error} />
+          </div>
+          {settings}
         </>
+      ) : (
+        <FormSection title="高级设置">
+          {!undetected && platformField}
+          {settings}
+        </FormSection>
       )}
-      <ModelScope
-        label="禁用模型"
-        values={models}
-        available={details.data?.available}
-        onChange={(next) => {
-          setModelsEdited(true);
-          setModels(next);
-        }}
-        empty="未禁用任何模型"
-      />
     </Editor>
   );
 }

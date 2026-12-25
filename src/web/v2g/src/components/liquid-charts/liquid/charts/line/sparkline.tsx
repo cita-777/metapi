@@ -291,7 +291,7 @@ export function Sparkline({
         <ChartState
           kind={kind}
           compact
-          message={kind === "error" ? (error === true ? undefined : error) : (empty ?? "No data")}
+          message={kind === "error" ? (error === true ? undefined : error) : (empty ?? "暂无数据")}
         />
       </div>
     );

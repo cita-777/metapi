@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
 import { Field } from "@/components/shared/ManagementUi";
@@ -18,25 +19,32 @@ export function OAuthAuthorization({
   provider,
   projectId,
   proxyUrl,
+  useSystemProxy,
   identityChange,
   rebindAccountId,
+  completedMessage = "授权已完成。",
   onAuthorized,
 }: {
   provider: string;
   projectId: string;
   proxyUrl: string;
+  /** 没有传时，重新授权沿用连接现在的设置。 */
+  useSystemProxy?: boolean;
   identityChange?: {
     accountId: number;
     siteId: number;
     expectedRevision: number;
   };
   rebindAccountId?: number;
+  /** 授权完成后还要用户再做一步时，写明下一步。 */
+  completedMessage?: string;
   onAuthorized: (result: OAuthAuthorizationResult) => void;
 }) {
   const action = useResourceAction();
   const callback = useResourceAction();
   const [session, setSession] = useState<OAuthStartResponse | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
+  const [manual, setManual] = useState(false);
   const [done, setDone] = useState(false);
   const [terminal, setTerminal] = useState<OAuthSessionInfo | null>(null);
   const [pollingError, setPollingError] = useState("");
@@ -84,17 +92,21 @@ export function OAuthAuthorization({
     setPollingError(polling.error.message);
     setDone(true);
   }, [polling.error]);
+  // 只有从其他设备访问时服务器才给出隧道命令，这时浏览器收不到回调，要手动粘贴地址。
+  const tunnel = session?.instructions.sshTunnelCommand;
   return (
     <div className="space-y-3">
       <Button
         type="button"
-        variant="secondary"
+        variant={session || rebindAccountId ? "secondary" : "default"}
         disabled={action.busy || !provider}
         onClick={() => {
           setDone(false);
           setSession(null);
           setTerminal(null);
           setPollingError("");
+          setCallbackUrl("");
+          setManual(false);
           delivered.current = "";
           void action.run(
             async (options) => {
@@ -102,7 +114,13 @@ export function OAuthAuthorization({
                 rebindAccountId && !identityChange
                   ? await api.rebindOAuthConnection(
                       rebindAccountId,
-                      { ...(proxyUrl ? { proxyUrl } : {}) },
+                      {
+                        // 改用系统代理时，原来单独的代理要让开。
+                        ...(proxyUrl || useSystemProxy
+                          ? { proxyUrl: proxyUrl || null }
+                          : {}),
+                        useSystemProxy,
+                      },
                       options,
                     )
                   : await api.startOAuthProvider(
@@ -111,6 +129,7 @@ export function OAuthAuthorization({
                         projectId: projectId || undefined,
                         initialStatus: "disabled",
                         proxyUrl: proxyUrl || undefined,
+                        useSystemProxy,
                         identityChange,
                       },
                       options,
@@ -119,7 +138,7 @@ export function OAuthAuthorization({
               return next;
             },
             [],
-            "授权会话已开始",
+            "",
           );
         }}
       >
@@ -140,67 +159,94 @@ export function OAuthAuthorization({
         }
         notice={callback.notice}
       />
-      {session && (
-        <>
-          <a
-            className="block break-all text-sm text-[var(--cb-primary-ink)] underline"
-            href={session.authorizationUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            在新窗口打开授权页面
-          </a>
-          <p role="status" className="text-xs">
-            {terminal?.status === "prepared"
-              ? "授权已验证，保存后才会变更连接身份。"
-              : terminal?.status === "success"
-                ? "授权已完成。"
-                : done
-                  ? "会话读取已停止，请检查错误后重试。"
-                  : "等待提供商回调…"}
-          </p>
-          <Field
-            label="手动回调 URL"
-            hint="远程部署或回调未自动返回时，粘贴授权后浏览器地址。"
-          >
-            <Input
-              autoComplete="off"
-              value={callbackUrl}
-              onChange={(event) => setCallbackUrl(event.target.value)}
-            />
-          </Field>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={!callbackUrl || callback.busy}
-            onClick={() => {
-              void callback.run(
-                async (options) => {
-                  const result = commandResult(
-                    await api.submitOAuthManualCallback(
-                      session.state,
-                      callbackUrl,
-                      options,
-                    ),
+      {session && !terminal && (
+        <div className="space-y-4 rounded-[18px] border border-[var(--cb-line-2)] p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button asChild size="sm">
+              <a
+                href={session.authorizationUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开授权页面
+                <ExternalLink />
+              </a>
+            </Button>
+            {!tunnel && !manual && (
+              <Button
+                type="button"
+                size="sm"
+                variant="link"
+                onClick={() => setManual(true)}
+              >
+                没有自动完成？
+              </Button>
+            )}
+          </div>
+          {(tunnel || manual) && (
+            <>
+              <Field
+                label="授权后的页面地址"
+                hint={
+                  tunnel
+                    ? "授权后会停在打不开的 localhost 页面，把它的完整地址粘贴到这里"
+                    : "把授权后页面的完整地址粘贴到这里"
+                }
+              >
+                <Input
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={`${session.instructions.redirectUri}?code=…`}
+                  value={callbackUrl}
+                  onChange={(event) => setCallbackUrl(event.target.value)}
+                />
+              </Field>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={!callbackUrl.trim() || callback.busy}
+                onClick={() => {
+                  void callback.run(
+                    async (options) => {
+                      const result = commandResult(
+                        await api.submitOAuthManualCallback(
+                          session.state,
+                          callbackUrl.trim(),
+                          options,
+                        ),
+                      );
+                      setDone(false);
+                      await polling.reload();
+                      return result;
+                    },
+                    [],
+                    "",
                   );
-                  setDone(false);
-                  await polling.reload();
-                  return result;
-                },
-                [],
-                "回调已提交",
-              );
-            }}
-          >
-            提交回调
-          </Button>
-          {session.instructions.sshTunnelCommand && (
-            <p className="break-all font-mono text-xs">
-              {session.instructions.sshTunnelCommand}
-            </p>
+                }}
+              >
+                提交地址
+              </Button>
+            </>
           )}
-        </>
+          {tunnel && (
+            <div className="space-y-1.5 text-xs text-muted-foreground">
+              <p>也可以先在自己的电脑上运行这条命令，授权后会自动完成</p>
+              <code className="block rounded-xl bg-[var(--cb-surface-2)] px-3 py-2 font-mono break-all">
+                {tunnel}
+              </code>
+            </div>
+          )}
+        </div>
+      )}
+      {session && terminal?.status !== "error" && !pollingError && (
+        <p role="status" className="text-xs">
+          {terminal?.status === "prepared"
+            ? "授权已完成，保存后更换为新的授权"
+            : terminal?.status === "success"
+              ? completedMessage
+              : "等待授权完成…"}
+        </p>
       )}
     </div>
   );

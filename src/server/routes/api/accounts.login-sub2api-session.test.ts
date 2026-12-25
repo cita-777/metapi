@@ -14,7 +14,7 @@ vi.mock('../../services/platforms/index.js', () => ({
 }));
 
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
-  convergeAccountMutation: vi.fn(async () => undefined),
+  convergeAccountMutation: vi.fn(async () => ({ modelRefreshResult: null })),
   rebuildRoutesBestEffort: vi.fn(),
 }));
 

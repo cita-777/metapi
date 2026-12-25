@@ -16,6 +16,7 @@ import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
 import { validateBackupAccountsSection } from './backupValidation.js';
 import { isCheckinPresetSetting } from './checkinPresets/index.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
+import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 import { clearModelContextLengthCache } from './modelContextLengthCache.js';
 
 const BACKUP_VERSION = '2.1';
@@ -1268,6 +1269,10 @@ async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Respon
     if (error?.name === 'AbortError') {
       throw new Error(`WebDAV 请求超时（${Math.max(1, Math.round(BACKUP_WEBDAV_FETCH_TIMEOUT_MS / 1000))}s）`);
     }
+    if (error?.message === 'fetch failed') {
+      const code = typeof error.cause?.code === 'string' ? `（${error.cause.code}）` : '';
+      throw new Error(`连不上 WebDAV 服务器${code}，请检查地址和网络`, { cause: error });
+    }
     throw error;
   } finally {
     if (timeoutHandle) {
@@ -1954,24 +1959,29 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
       throw new BackupImportError(state.message, 400, state);
     }
   })();
-  for (const section of ['accounts', 'preferences'] as const) {
-    if (state.sectionResults[section] === 'notRequested') continue;
-    try {
-      if (section === 'accounts' && prepared.accounts) await importAccountsSection(prepared.accounts);
-      if (section === 'preferences' && prepared.preferences) {
-        const committed = await commitImportedRuntimeSettings(prepared.preferences.settings);
-        state.appliedSettings = committed.appliedSettings;
-        state.application = committed.application;
+  try {
+    for (const section of ['accounts', 'preferences'] as const) {
+      if (state.sectionResults[section] === 'notRequested') continue;
+      try {
+        if (section === 'accounts' && prepared.accounts) await importAccountsSection(prepared.accounts);
+        if (section === 'preferences' && prepared.preferences) {
+          const committed = await commitImportedRuntimeSettings(prepared.preferences.settings);
+          state.appliedSettings = committed.appliedSettings;
+          state.application = committed.application;
+        }
+        state.sections[section] = true;
+        state.sectionResults[section] = 'committed';
+        state.committedSections.push(section);
+      } catch {
+        state.sectionResults[section] = 'failed';
+        state.outcome = state.committedSections.length > 0 ? 'partial' : 'failed';
+        state.message = `${section === 'accounts' ? '账号' : '设置'}段导入失败，已提交段：${state.committedSections.join('、') || '无'}`;
+        throw new BackupImportError(state.message, 500, state);
       }
-      state.sections[section] = true;
-      state.sectionResults[section] = 'committed';
-      state.committedSections.push(section);
-    } catch {
-      state.sectionResults[section] = 'failed';
-      state.outcome = state.committedSections.length > 0 ? 'partial' : 'failed';
-      state.message = `${section === 'accounts' ? '账号' : '设置'}段导入失败，已提交段：${state.committedSections.join('、') || '无'}`;
-      throw new BackupImportError(state.message, 500, state);
     }
+  } finally {
+    // 备份里没有模型列表，连接恢复后要重新读取才能调用。设置段失败时，已恢复的连接同样需要。
+    if (state.sections.accounts) routeRefreshWorkflow.queueModelRefreshAndRouteRebuild();
   }
   if (state.appliedSettings.some((row) => row.key === BACKUP_WEBDAV_CONFIG_SETTING_KEY)) {
     try { await reloadBackupWebdavScheduler(); } catch { state.application.state = 'pending'; state.application.pendingFields.push(BACKUP_WEBDAV_CONFIG_SETTING_KEY); state.application.restartRequired = true; }

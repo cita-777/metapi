@@ -1,44 +1,345 @@
-import { EnumLabel } from '@/components/shared/EnumLabel';
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
+import type { UpdateCenterConfig, UpdateCenterStatus } from '../../../../api';
+import { SITE_DOCS_URL } from '../../../../docsLink';
+import { useI18n } from '../../../../i18n';
+import { isRecord } from '../../../../valueHelpers';
 import { useDomainResource } from '@/app/domainResources';
-import { Section, Toggle, Choice } from '@/components/shared/ManagementUi';
+import { EnumLabel } from '@/components/shared/EnumLabel';
+import { LampStatus, type LampState } from '@/components/shared/Lamps';
+import { Choice } from '@/components/shared/ManagementUi';
+import { TimeAgo } from '@/components/shared/TimeAgo';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/controls';
 import { ResourceFeedback } from '../management/ResourceFeedback';
-import { api, useOperationsAction } from './useOperations';
 import { ConfirmAction } from './OperationsUi';
-import type { UpdateCenterConfig } from '../../../../api';
+import { SettingRow, SettingsGroup } from './SettingsRows';
+import { api, useOperationsAction } from './useOperations';
 
-const acceptedTaskSchema = z.object({task:z.object({id:z.string()})});
+const acceptedTaskSchema = z.object({ task: z.object({ id: z.string() }) });
+const WORKING_STATES = ['checking', 'downloading', 'staging', 'switching', 'restarting'];
+/** 正常重启用不了这么久，超过后提醒去看一眼服务。 */
+const SLOW_RESTART_MS = 70_000;
+
+const sameVersion = (left: string | undefined, right: string | null) =>
+  !!left && !!right && left.replace(/^v/, '') === right.replace(/^v/, '');
+
+/** 版本号下面的一句话：有没有新版本，不能装时为什么。 */
+function versionNote(status: UpdateCenterStatus): { state: LampState; text: string } | null {
+  const latest = status.latestRelease;
+  if (!status.config.enabled) return null;
+  if (!latest) return { state: 'off', text: '还没有检查过新版本' };
+  if (!status.updateAction) return { state: 'on', text: '已经是最新版本' };
+  if (status.canUpdate || !status.supported || status.runningTask || status.restartPending)
+    return { state: 'warn', text: `有新版本 ${latest.displayVersion}` };
+  return {
+    state: 'warn',
+    text: `有新版本 ${latest.displayVersion}，${status.updateBlockedReason ?? '但没有适合当前系统的安装包，请拉取新的 Docker 镜像更新'}`,
+  };
+}
+
+/** 上一次更新为什么没有成功。`reason` 只是说明当前部署不支持升级，在开关下面已经写了。 */
+function failureOf(status: UpdateCenterStatus): string {
+  const { lastError, lastFinishedTask: task } = status;
+  if (lastError && lastError !== status.reason)
+    return status.updateState === 'rolled_back'
+      ? `新版本没有启动成功，已经换回 ${status.currentVersion}：${lastError}`
+      : lastError;
+  return (task?.status === 'failed' && task.error) || '';
+}
+
 export function UpdateCenterPanel() {
-  const resource = useDomainResource(['settings','tasks'], async (signal) => {
-    const [status,health] = await Promise.all([api.getUpdateCenterStatus({signal}),api.getRuntimeHealth({signal})]);
-    return {status,health};
-  }, {pollIntervalMs:3000});
-  const action = useOperationsAction(); const [draft,setDraft] = useState<UpdateCenterConfig | null>(null); const [taskId,setTaskId] = useState<string | null>(null); const [logs,setLogs] = useState<string[]>([]); const [expectedVersion,setExpectedVersion] = useState<string | null>(null); const [streamError,setStreamError] = useState('');
-  const status = resource.data?.status; const config = draft ?? status?.config; const activeTaskId = taskId ?? status?.runningTask?.id ?? null;
+  const { language } = useI18n();
+  const action = useOperationsAction();
+  // 开关点了就保存，等服务器的新值读回来之前先显示点过的结果。
+  const [pending, setPending] = useState<Partial<UpdateCenterConfig>>({});
+  const [expectedVersion, setExpectedVersion] = useState<string | null>(null);
+  const [taskId, setTaskId] = useState<string | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [streamError, setStreamError] = useState('');
+  const [watching, setWatching] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const resource = useDomainResource(
+    ['settings', 'tasks'],
+    async (signal) => {
+      const [status, health] = await Promise.all([
+        api.getUpdateCenterStatus({ signal }),
+        // 健康检查只用来确认重启完成，读不到时不影响查看版本和设置。
+        api.getRuntimeHealth({ signal }).catch(() => null),
+      ]);
+      return { status, health };
+    },
+    { pollIntervalMs: expectedVersion || watching ? 3000 : 15_000 },
+  );
+  const status = resource.data?.status;
+  const health = resource.data?.health;
+  const config = status && { ...status.config, ...pending };
+  const activeTaskId = taskId ?? status?.runningTask?.id ?? null;
+  const verified =
+    !!health?.ready &&
+    !status?.restartPending &&
+    sameVersion(health.version, expectedVersion) &&
+    sameVersion(status?.currentVersion, expectedVersion) &&
+    (status?.updateState === 'healthy' || status?.updateState === 'rolled_back');
+  const switching =
+    !!expectedVersion && !verified && !action.error && status?.updateState !== 'failed';
+
+  const restarting = switching || !!status?.restartPending;
+  const inProgress =
+    !!status &&
+    (!!status.runningTask || status.restartPending || WORKING_STATES.includes(status.updateState));
+
+  // 刷新页面或在别处开始的更新，也要跟得上进度。
+  useEffect(() => setWatching(inProgress), [inProgress]);
+
+  useEffect(() => {
+    setSlow(false);
+    if (!restarting) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_RESTART_MS);
+    return () => window.clearTimeout(timer);
+  }, [restarting]);
+
   useEffect(() => {
     if (!activeTaskId) return;
-    const controller = new AbortController(); setLogs([]); setStreamError('');
-    void api.streamUpdateCenterTaskLogs(activeTaskId,{signal:controller.signal,onLog:(entry) => {if(!controller.signal.aborted && entry.message)setLogs((items) => [...items,entry.message as string].slice(-200));},onDone:() => {if(!controller.signal.aborted)void resource.reload({silent:true,dedupe:true});}}).catch(() => {if(!controller.signal.aborted)setStreamError('日志流暂不可用，继续轮询运行状态。');});
+    const controller = new AbortController();
+    setLogs([]);
+    setStreamError('');
+    void api
+      .streamUpdateCenterTaskLogs(activeTaskId, {
+        signal: controller.signal,
+        onLog: ({ message }) => {
+          if (!controller.signal.aborted && message)
+            setLogs((items) => [...items, message].slice(-200));
+        },
+        onDone: () => {
+          if (!controller.signal.aborted) void resource.reload({ silent: true, dedupe: true });
+        },
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setStreamError('暂时读不到实时日志，仍在检查更新是否完成');
+      });
     return () => controller.abort();
-  },[activeTaskId]);
-  const patch = (value: Partial<UpdateCenterConfig>) => {if(config)setDraft({...config,...value});};
-  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(status?.config);
-  const normalized = (value:string) => value.replace(/^v/,'');
-  const verified = !!expectedVersion && !!resource.data?.health.ready && !status?.restartPending && normalized(resource.data.health.version) === normalized(expectedVersion) && normalized(status?.currentVersion ?? '') === normalized(expectedVersion) && (status?.updateState === 'healthy' || status?.updateState === 'rolled_back');
-  const start = async (kind:'update'|'rollback', target:string) => {
-    setExpectedVersion(target); setTaskId(null); setLogs([]);
-    const result = await action.run((options) => kind === 'update' ? api.deployUpdateCenter({targetVersion:target},options) : api.rollbackUpdateCenter({targetVersion:target},options), ['settings','tasks'], '更新任务已受理，等待重启与健康检查');
-    const parsed = acceptedTaskSchema.safeParse(result); if(parsed.success)setTaskId(parsed.data.task.id);
+  }, [activeTaskId]);
+
+  const check = () => action.run(api.checkUpdateCenter, ['settings'], '已经检查过新版本');
+  const configure = async (change: Partial<UpdateCenterConfig>) => {
+    if (!config) return;
+    setPending(change);
+    const result = await action.run(
+      (options) => api.saveUpdateCenterConfig({ ...config, ...change }, options),
+      ['settings'],
+      '设置已保存',
+    );
+    await resource.reload({ silent: true, dedupe: true });
+    setPending({});
+    // 刚打开或换了渠道，接下来一定是想看有没有新版本。
+    if (isRecord(result) && result.success === true && (change.enabled || change.channel))
+      await check();
   };
-  const rollbackTarget = status?.installedVersions.find((version) => version.previous)?.version;
-  return <Section title="更新中心" description="当前版本来自运行进程。任务准备完成后，需等待目标版本启动并通过健康检查。"><ResourceFeedback loading={resource.loading} error={resource.error ?? action.error} notice={verified ? `目标版本 ${expectedVersion} 已运行，健康检查通过` : expectedVersion ? `目标版本 ${expectedVersion}：等待运行版本与健康检查确认` : action.notice} retry={() => void resource.reload()} />
-    {status && <><div className="cb-well rounded-xl p-3 text-sm"><p>运行版本：{status.currentVersion}</p><p>可用版本：{status.latestRelease?.displayVersion ?? '尚未检查'}</p><p>状态：<EnumLabel kind="updateState" value={status.updateState} />{status.restartPending ? ' · 等待重启' : ''}</p>{status.reason && <p>{status.reason}</p>}{status.updateBlockedReason && <p>{status.updateBlockedReason}</p>}{status.lastError && <p role="alert">{status.lastError}</p>}</div>
-    {config && <><Toggle label="启用更新中心" checked={config.enabled} onChange={(value) => patch({enabled:value})} /><Toggle label="自动检查更新" checked={config.autoCheck} onChange={(value) => patch({autoCheck:value})} /><Choice label="发布渠道" value={config.channel} options={[{value:'stable',label:'稳定版'},{value:'development',label:'开发版'}]} onChange={(value) => {if(value==='stable'||value==='development')patch({channel:value});}} /><div className="flex flex-wrap gap-2"><Button size="sm" disabled={action.busy || !dirty} onClick={() => void action.run((options) => api.saveUpdateCenterConfig(config,options)).then((result) => {if(result && typeof result === 'object' && 'success' in result && result.success === true)setDraft(null);})}>保存更新配置</Button><Button size="sm" variant="secondary" disabled={action.busy || dirty} onClick={() => void action.run(api.checkUpdateCenter,['settings'],'更新信息已刷新')}>检查更新</Button></div></>}
-    <div className="flex flex-wrap gap-2"><ConfirmAction title="安装可用版本" busy={action.busy || dirty || !status.canUpdate || !!status.runningTask || status.restartPending} description={`将下载并安装 ${status.latestRelease?.displayVersion ?? ''}，切换期间服务会重启。确认已保存工作。`} onConfirm={async () => {if(status.latestRelease)await start('update',status.latestRelease.rawVersion);}} /><ConfirmAction title="回滚上一版本" busy={action.busy || !status.canRollback || !rollbackTarget || status.restartPending} description={`将回滚到 ${rollbackTarget ?? ''} 并重启，之后核对运行版本与健康状态。`} onConfirm={async () => {if(rollbackTarget)await start('rollback',rollbackTarget);}} /></div>
-    {status.installedVersions.length > 0 && <div className="space-y-2 text-sm">{status.installedVersions.map((version) => <div key={version.version} className="flex flex-wrap items-center justify-between gap-2"><span>{version.version} {version.current ? '当前运行' : ''} {version.previous ? '上一版本' : ''}{version.switchBlockedReason && ` · ${version.switchBlockedReason}`}</span>{!version.current && <ConfirmAction title="切换到此版本" description={`切换到已安装版本 ${version.version}，服务将重启。`} busy={action.busy || !status.canRollback || !!version.switchBlockedReason || status.restartPending} onConfirm={() => start('rollback',version.version)} />}</div>)}</div>}
-    </>}
-    {streamError && <p className="cb-muted text-xs">{streamError}</p>}{(logs.length > 0 || status?.runningTask?.logs?.length) && <pre className="cb-well max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl p-3 text-xs">{(logs.length > 0 ? logs : status?.runningTask?.logs?.map((entry) => entry.message) ?? []).join('\n')}</pre>}
-  </Section>;
+  const start = async (kind: 'update' | 'rollback', target: string) => {
+    setExpectedVersion(target);
+    setTaskId(null);
+    setLogs([]);
+    const result = await action.run(
+      (options) =>
+        kind === 'update'
+          ? api.deployUpdateCenter({ targetVersion: target }, options)
+          : api.rollbackUpdateCenter({ targetVersion: target }, options),
+      ['settings', 'tasks'],
+      '已经开始，完成后服务会重启',
+    );
+    const accepted = acceptedTaskSchema.safeParse(result);
+    if (accepted.success) setTaskId(accepted.data.task.id);
+  };
+  const locked = action.busy || !!status?.runningTask || !!status?.restartPending;
+  const latest = status?.latestRelease;
+  const working = !!status && WORKING_STATES.includes(status.updateState);
+  const note = status && versionNote(status);
+  const otherVersions = status?.installedVersions.filter((version) => !version.current) ?? [];
+  const failure = status ? failureOf(status) : '';
+  const shownLogs =
+    logs.length > 0 ? logs : (status?.runningTask?.logs?.map((entry) => entry.message) ?? []);
+
+  return (
+    <>
+      <ResourceFeedback
+        loading={resource.loading}
+        // 切换版本时服务会重启，这期间读取失败是正常的。
+        error={action.error || (switching ? null : resource.error)}
+        notice={
+          verified
+            ? `已经在运行 ${expectedVersion}，请刷新页面`
+            : switching
+              ? `正在切换到 ${expectedVersion}，服务会重启，页面可能短暂断开`
+              : action.notice
+        }
+        retry={action.error ? undefined : () => void resource.reload()}
+      />
+      {status && config && (
+        <>
+          <section
+            aria-label="当前版本"
+            className="cb-ocean cb-ink flex flex-wrap items-end justify-between gap-x-8 gap-y-6 p-7 max-sm:p-6"
+          >
+            <div className="min-w-0">
+              <p
+                translate="no"
+                className="text-[2.5rem] leading-none font-semibold tracking-[-0.04em] break-words max-sm:text-[2rem]"
+              >
+                {status.currentVersion}
+              </p>
+              {(working || note) && (
+                <p
+                  role={working ? 'status' : undefined}
+                  className="cb-muted mt-4 text-xs leading-relaxed"
+                >
+                  {working ? (
+                    <LampStatus state="warn">
+                      <EnumLabel kind="updateState" value={status.updateState} />…
+                    </LampStatus>
+                  ) : (
+                    note && <LampStatus state={note.state}>{note.text}</LampStatus>
+                  )}
+                  {latest?.publishedAt && status.updateAction && !working && (
+                    <TimeAgo value={latest.publishedAt} label="发布于" className="cb-faint ml-3" />
+                  )}
+                  {latest?.url && status.updateAction && !working && (
+                    <a
+                      className="ml-3 font-semibold text-foreground underline underline-offset-4"
+                      href={latest.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      更新说明
+                    </a>
+                  )}
+                </p>
+              )}
+            </div>
+            {config.enabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={locked}
+                  onClick={() => void check()}
+                >
+                  检查更新
+                </Button>
+                {latest && status.canUpdate && (
+                  <ConfirmAction
+                    variant="default"
+                    title={`${status.updateAction === 'switch' ? '切换到正式版' : '升级到'} ${latest.displayVersion}`}
+                    description="安装后会重启服务，正在处理的请求会中断。建议先导出一份备份。"
+                    confirmLabel="开始安装"
+                    busy={locked}
+                    onConfirm={() => start('update', latest.rawVersion)}
+                  >
+                    {status.updateAction === 'switch' ? '切换到正式版' : '升级'}
+                  </ConfirmAction>
+                )}
+              </div>
+            )}
+          </section>
+          {slow && (
+            <p role="status" className="cb-pane px-6 py-4 text-control font-semibold max-sm:px-5">
+              重启比平时久，请检查服务是否在运行，必要时手动重启
+            </p>
+          )}
+          {failure && !restarting && <ResourceFeedback error={failure} />}
+          {streamError && <p className="cb-muted px-1 text-xs">{streamError}</p>}
+          {shownLogs.length > 0 && (
+            <pre className="cb-well max-h-72 overflow-auto rounded-[18px] p-4 text-xs leading-relaxed break-words whitespace-pre-wrap">
+              {shownLogs.join('\n')}
+            </pre>
+          )}
+          <SettingsGroup>
+            <SettingRow
+              id="update-center-enabled"
+              label="启用更新中心"
+              hint={
+                status.supported ? undefined : (
+                  <>
+                    当前部署方式不能在应用内升级：{status.reason}。请按
+                    <a
+                      className="mx-1 font-semibold text-foreground underline underline-offset-4"
+                      href={`${SITE_DOCS_URL}${language === 'zh' ? '/zh' : ''}/deployment`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      部署文档
+                    </a>
+                    更新。
+                  </>
+                )
+              }
+            >
+              <Switch
+                id="update-center-enabled"
+                checked={config.enabled}
+                disabled={action.busy}
+                onCheckedChange={(enabled) => void configure({ enabled })}
+              />
+            </SettingRow>
+            {config.enabled && (
+              <SettingRow
+                id="update-center-auto-check"
+                label="自动检查"
+                hint="发现新版本时发送通知，不会自动安装"
+              >
+                <Switch
+                  id="update-center-auto-check"
+                  checked={config.autoCheck}
+                  disabled={action.busy}
+                  onCheckedChange={(autoCheck) => void configure({ autoCheck })}
+                />
+              </SettingRow>
+            )}
+            {config.enabled && (
+              <SettingRow label="发布渠道" layout="field">
+                <Choice
+                  tiles
+                  label="发布渠道"
+                  value={config.channel}
+                  disabled={action.busy}
+                  options={[
+                    { value: 'stable', label: '正式版' },
+                    { value: 'development', label: '开发版' },
+                  ]}
+                  onChange={(channel) => {
+                    if (channel !== config.channel)
+                      void configure({
+                        channel: channel === 'development' ? 'development' : 'stable',
+                      });
+                  }}
+                />
+              </SettingRow>
+            )}
+          </SettingsGroup>
+          {otherVersions.length > 0 && (
+            <SettingsGroup>
+              {otherVersions.map((version) => (
+                <SettingRow
+                  key={version.version}
+                  label={version.version}
+                  hint={version.switchBlockedReason ?? (version.previous ? '上一版本' : '已安装')}
+                >
+                  <ConfirmAction
+                    title={`换回 ${version.version}`}
+                    description="切换后会重启服务，正在处理的请求会中断。"
+                    confirmLabel="切换并重启"
+                    busy={locked || !status.canRollback || !!version.switchBlockedReason}
+                    onConfirm={() => start('rollback', version.version)}
+                  >
+                    换回
+                  </ConfirmAction>
+                </SettingRow>
+              ))}
+            </SettingsGroup>
+          )}
+        </>
+      )}
+    </>
+  );
 }

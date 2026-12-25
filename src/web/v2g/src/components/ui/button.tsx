@@ -1,10 +1,12 @@
 import {
   Children,
+  cloneElement,
   isValidElement,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { Button as ButtonPrimitive } from "@base-ui/react/button";
+import { mergeProps } from "@base-ui/react/merge-props";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
@@ -52,6 +54,12 @@ type ButtonProps = Omit<ButtonPrimitive.Props, "className"> &
     loading?: boolean;
   };
 
+/** 样子是按钮、实际会跳转的元素。 */
+function isLink(child: unknown): child is ReactElement<Record<string, unknown>> {
+  if (!isValidElement<Record<string, unknown>>(child)) return false;
+  return child.type === "a" || "to" in child.props || "href" in child.props;
+}
+
 function Button({
   className,
   variant = "default",
@@ -64,6 +72,16 @@ function Button({
 }: ButtonProps) {
   const child = asChild ? Children.only(children) : null;
   const isChildElement = isValidElement(child);
+  // ButtonPrimitive 会给链接加上按钮角色，读屏听不出会跳转，所以链接只套样式。
+  if (isLink(child))
+    return cloneElement(
+      child,
+      mergeProps<"a">(
+        { ...props, className: cn(buttonVariants({ variant, size, className })) } as React.ComponentProps<"a">,
+        child.props,
+        { "data-slot": "button" } as React.ComponentProps<"a">,
+      ),
+    );
   return (
     <ButtonPrimitive
       data-slot="button"

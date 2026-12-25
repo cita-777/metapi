@@ -40,6 +40,8 @@ export type InsightLogQuery = {
   search?: string;
   accountId?: number;
   siteId?: number;
+  downstreamApiKeyId?: number;
+  clientFamily?: string;
   accessType?: InsightAccessType;
   terminationReason?: InsightTermination;
   from?: string;

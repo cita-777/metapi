@@ -1,4 +1,5 @@
 import { withTimeout } from '../shared/async.js';
+import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { buildOauthProviderHeaders } from './oauth/service.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from './siteProxy.js';
@@ -18,19 +19,6 @@ export type RuntimeModelProbeResult = {
   reason: string;
 };
 
-const NON_CONVERSATION_MODEL_PATTERNS = [
-  /(^|[-_/])embedding(s)?($|[-_/])/i,
-  /(^|[-_/])rerank($|[-_/])/i,
-  /(^|[-_/])moderation($|[-_/])/i,
-  /(^|[-_/])whisper($|[-_/])/i,
-  /(^|[-_/])tts($|[-_/])/i,
-  /(^|[-_/])transcribe|transcription/i,
-  /(^|[-_/])dall-e($|[-_/])/i,
-  /(^|[-_/])imagen($|[-_/])/i,
-  /(^|[-_/])veo($|[-_/])/i,
-  /(^|[-_/])cogvideo($|[-_/])/i,
-];
-
 const DEFINITE_UNSUPPORTED_PATTERNS = [
   /no such model/i,
   /unknown model/i,
@@ -43,13 +31,6 @@ const DEFINITE_UNSUPPORTED_PATTERNS = [
   /model[^]{0,80}(access denied|permission|forbidden|not allowed)/i,
   /模型[^]{0,40}(无权限|未授权|禁止访问)/,
 ];
-
-function isLikelyConversationModel(modelName: string): boolean {
-  const normalized = modelName.trim();
-  if (!normalized) return false;
-  if (normalized.startsWith('__')) return false;
-  return !NON_CONVERSATION_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
-}
 
 function classifyUnsupportedFailure(status: number, rawErrorText: string): boolean {
   if (![400, 403, 404, 422].includes(status)) return false;
@@ -87,7 +68,7 @@ export async function probeRuntimeModel(input: {
   timeoutMs: number;
   tokenValue?: string | null;
 }): Promise<RuntimeModelProbeResult> {
-  if (!isLikelyConversationModel(input.modelName)) {
+  if (!isConversationModel(input.modelName)) {
     return {
       status: 'skipped',
       latencyMs: null,

@@ -108,6 +108,183 @@ describe('demo handlers', () => {
     expect(top.reduce((sum, candidate) => sum + candidate.probability, 0)).toBeCloseTo(100, 0);
   });
 
+  it('按服务端口径返回站点可用性、模型排行和站点趋势', async () => {
+    const { siteAvailability, modelAnalysis } = await api.getDashboardInsights();
+    expect(siteAvailability).toHaveLength(9);
+    const logs = dataset.logs();
+    const start = Date.parse(siteAvailability[0].buckets[0].startUtc);
+    const recent = logs.filter(row => Date.parse(row.createdAt!) >= start);
+    const requests = (site: { buckets: { totalRequests: number }[] }) => site.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0);
+    for (const site of siteAvailability) {
+      expect(site.buckets).toHaveLength(24);
+      expect(requests(site)).toBe(site.totalRequests);
+      expect(site.totalRequests).toBe(recent.filter(row => row.siteId === site.siteId).length);
+    }
+    expect(modelAnalysis.callRanking).toHaveLength(9);
+
+    const { trend } = await api.getSiteTrend(7);
+    expect(trend).toHaveLength(7);
+    expect(trend.at(-1).date).toBe('2026-12-15');
+    const calls = trend.flatMap((day: { sites: Record<string, { calls: number }> }) => Object.values(day.sites))
+      .reduce((sum: number, site: { calls: number }) => sum + site.calls, 0);
+    expect(calls).toBe(modelAnalysis.callRanking.reduce((sum: number, model: { calls: number }) => sum + model.calls, 0));
+    expect((await api.getSiteTrend(90)).trend).toHaveLength(90);
+    await expect(api.getDashboard()).rejects.toMatchObject({ status: 501 });
+  });
+
+  it('签到记录支持筛选、分页和重试名单', async () => {
+    const all = await api.getCheckinQuery({ limit: 100 });
+    expect(all.items).toHaveLength(100);
+    expect(all.total).toBe(105);
+    expect(all.summary.success + all.summary.failed + all.summary.skipped).toBe(all.total);
+    expect(all.retryAccountIds).toEqual([5]);
+    const rest = await api.getCheckinQuery({ limit: 100, offset: 100 });
+    expect(new Set([...all.items, ...rest.items].map(item => item.id)).size).toBe(all.total);
+
+    const { accounts } = await api.getManagementAccounts();
+    const participants = accounts.filter(account => account.checkinEnabled && account.capabilities.canCheckin);
+    expect(new Set(all.items.map(item => item.accountId))).toEqual(new Set(participants.map(account => account.id)));
+
+    const failed = await api.getCheckinQuery({ status: 'failed', accountId: 5, limit: 100 });
+    expect(failed.total).toBeGreaterThan(0);
+    expect(failed.items.every(item => item.status === 'failed' && item.accountId === 5)).toBe(true);
+    const today = await api.getCheckinQuery({ from: '2026-12-14T16:00:00.000Z', to: '2026-12-15T16:00:00.000Z', limit: 100 });
+    expect(today.total).toBe(participants.length);
+    await expect(api.getCheckinQuery({ q: '人工验证', siteId: 7 })).resolves.toMatchObject({ summary: { success: 0, failed: 0, skipped: 7 } });
+  });
+
+  it('公告和程序日志支持筛选，数量与未读数一致', async () => {
+    const all = await api.getAnnouncementsQuery({ limit: 100 });
+    const states = await Promise.all(['active', 'expired', 'dismissed'].map(status => api.getAnnouncementsQuery({ status })));
+    expect(states.map(page => page.total)).toEqual([6, 1, 1]);
+    await expect(api.getAnnouncementsQuery({ read: 'false' })).resolves.toMatchObject({ total: all.globalUnread });
+    await expect(api.getAnnouncementsQuery({ siteId: 1, q: '维护' })).resolves.toMatchObject({ total: 1 });
+    await expect(api.getAnnouncementDetail(all.items[0].id)).resolves.toEqual(all.items[0]);
+    await expect(api.getAnnouncementDetail(999)).rejects.toMatchObject({ status: 404 });
+
+    const events = await api.getEventsQuery({ limit: 50 });
+    expect(events.items).toHaveLength(50);
+    const times = events.items.map(event => event.createdAt!);
+    expect(times).toEqual([...times].sort().reverse());
+    await expect(api.getEventCount()).resolves.toEqual({ count: events.globalUnread });
+    await expect(api.getEventsQuery({ read: 'false' })).resolves.toMatchObject({ total: events.globalUnread });
+    await expect(api.getEventsQuery({ type: 'site_notice' })).resolves.toMatchObject({ total: all.total });
+    const errors = await api.getEventsQuery({ type: 'proxy', level: 'error', q: 'nebula-chat-' });
+    expect(errors.total).toBeGreaterThan(0);
+    expect(errors.items.every(event => event.type === 'proxy' && event.level === 'error')).toBe(true);
+  });
+
+  it('下游密钥的用量、趋势和汇总都来自使用日志', async () => {
+    const { items } = await api.getManagementDownstreamKeys();
+    expect(items).toHaveLength(6);
+    for (const key of items) {
+      const logs = await api.getInsightLogs({ downstreamApiKeyId: key.id, limit: 1 });
+      expect(key.usedRequests).toBe(logs.total);
+      expect(key.lastUsedAt).toBe(logs.items[0]?.createdAt ?? null);
+      expect(key.usedCost).toBeCloseTo(logs.summary.estimatedCost, 2);
+      const trend = await api.getDownstreamApiKeyTrend(key.id, { range: 'all', timeZone: 'America/New_York' });
+      expect(trend.timeZone).toBe('America/New_York');
+      expect(trend.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0)).toBe(logs.total);
+      expect(new Set(trend.buckets.map(bucket => new Date(bucket.startUtc!).toLocaleTimeString('en-GB', { timeZone: 'America/New_York' }))))
+        .toEqual(new Set(logs.total ? ['00:00:00'] : []));
+    }
+    const hourly = await api.getDownstreamApiKeyTrend(1, { range: '24h' });
+    expect(hourly.buckets.length).toBeGreaterThan(1);
+    expect(hourly.buckets.every(bucket => bucket.startUtc!.endsWith(':00:00.000Z'))).toBe(true);
+    const overview = await api.getDownstreamApiKeyOverview(1);
+    expect(overview.usage.last24h.totalRequests).toBe(hourly.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0));
+    expect(overview.usage.all.totalRequests).toBe(items[0].usedRequests);
+
+    const summary = await api.getDownstreamApiKeysSummary({ range: 'all', status: 'disabled' });
+    expect(summary.items.map((key: { id: number }) => key.id)).toEqual([5]);
+    const found = await api.getDownstreamApiKeysSummary({ search: '自动化' });
+    expect(found.items.map((key: { id: number }) => key.id)).toEqual([2]);
+    await expect(api.getDownstreamKeyValue(1)).resolves.toMatchObject({ key: expect.stringContaining('placeholder') });
+    await expect(api.getDownstreamApiKeyTrend(999)).rejects.toMatchObject({ status: 404 });
+
+    const { clientOptions } = await api.getProxyLogsMeta();
+    for (const { value } of clientOptions) {
+      expect((await api.getInsightLogs({ clientFamily: value.replace('family:', ''), limit: 1 })).total).toBeGreaterThan(0);
+    }
+  });
+
+  it('令牌、订阅账号与连接、路由通道互相对应', async () => {
+    const { accounts } = await api.getManagementAccounts();
+    const tokens = await api.getManagementAccountTokens();
+    const withTokens = accounts.filter(account => account.credentialMode === 'session' && !account.oauthProvider);
+    expect(new Set(tokens.map(token => token.accountId))).toEqual(new Set(withTokens.map(account => account.id)));
+    expect((await api.getManagementAccountTokens(1)).map(token => token.id)).toEqual([1, 2]);
+    await expect(api.getAccountTokenGroups(1)).resolves.toEqual({ success: true, groups: ['default', 'vip'] });
+    await expect(api.getAccountTokenGroups(8)).rejects.toMatchObject({ status: 400 });
+    await expect(api.getAccountTokenValue(1)).resolves.toMatchObject({ token: expect.stringContaining('placeholder') });
+    const masked = tokens.find(token => token.valueStatus !== 'ready')!;
+    await expect(api.getAccountTokenValue(masked.id)).rejects.toMatchObject({ status: 409 });
+    const candidates = await api.getModelTokenCandidates();
+    expect(Object.keys(candidates.modelsMissingTokenGroups)).toHaveLength(3);
+
+    const oauth = await api.getManagementOAuthConnections({ limit: 100, offset: 0 });
+    expect(oauth.items.map(item => item.accountId)).toEqual([9, 6, 3]);
+    expect(oauth.items.every(item => item.provider === accounts.find(account => account.id === item.accountId)?.oauthProvider)).toBe(true);
+    await expect(api.getManagementOAuthConnections({ accountId: 6, limit: 1 })).resolves.toMatchObject({ items: [{ accountId: 6 }], total: 3 });
+    const { providers } = await api.getOAuthProviders();
+    expect(providers.map(provider => provider.provider)).toEqual(expect.arrayContaining(oauth.items.map(item => item.provider)));
+    expect((await api.getInsightLogs({ accessType: 'oauth', limit: 100 })).items.every(row => [3, 6, 9].includes(row.accountId!))).toBe(true);
+
+    const routes = await api.getManagementRoutes();
+    for (const channel of routes.flatMap(route => route.channels)) {
+      const account = accounts.find(item => item.id === channel.accountId)!;
+      expect(channel.site.platform).toBe(account.site.platform);
+      expect(channel.account.oauthProvider).toBe(account.oauthProvider);
+      expect(channel.token?.id).toBe(tokens.find(token => token.accountId === account.id && token.isDefault)?.id);
+    }
+  });
+
+  it('系统页面、站点编辑和调试记录都能读取', async () => {
+    await expect(api.getOperationsWebdav()).resolves.toMatchObject({ config: { fileUrl: expect.stringContaining('.invalid/') } });
+    await expect(api.getRuntimeDatabaseConfig()).resolves.toMatchObject({ success: true, saved: null, restartRequired: false });
+    const status = await api.getUpdateCenterStatus();
+    await expect(api.getRuntimeHealth()).resolves.toMatchObject({ ready: true, version: status.currentVersion });
+    await expect(api.getMonitorConfig()).resolves.toEqual({ ldohCookieConfigured: false, ldohCookieMasked: '' });
+    const presets = await api.getSiteCheckinPresets();
+    const used = (await api.getCheckinQuery({ siteId: 7 })).items.map(item => item.presetId);
+    expect(presets.map(preset => preset.id)).toEqual(expect.arrayContaining(used));
+    await expect(api.getSiteDisabledModels(1)).resolves.toEqual({ siteId: 1, models: [] });
+    expect((await api.getSiteAvailableModels(1)).models).toHaveLength(3);
+    await expect(api.getSiteAvailableModels(999)).rejects.toMatchObject({ status: 404 });
+
+    const { items } = await api.getProxyDebugTraces({ limit: 200 });
+    expect(items).toHaveLength(3);
+    await expect(api.getProxyDebugTraces({ limit: 1 })).resolves.toMatchObject({ items: [items[0]] });
+    const detail = await api.getProxyDebugTraceDetail(items[0].id);
+    expect(detail).toMatchObject({ trace: { requestedModel: items[0].requestedModel }, attempts: [{ attemptIndex: 0 }] });
+  });
+
+  it('签到时间没到时没有今天的记录，数据不会晚于当前时刻', () => {
+    for (const [time, today] of [['2026-12-14T16:02:00.000Z', 0], ['2026-12-14T16:05:30.000Z', 5]] as const) {
+      const early = createDemoDataset(Date.parse(time), 'Asia/Shanghai');
+      expect(early.checkins().filter(item => early.clock.dayOf(Date.parse(item.createdAt!)) === '2026-12-15')).toHaveLength(today);
+      const times = [...early.checkins(), ...early.events()].map(item => Date.parse(item.createdAt!));
+      expect(Math.max(...times)).toBeLessThanOrEqual(early.now);
+    }
+  });
+
+  it('夏令时切换当天仍按本地零点划分', () => {
+    const { clock } = createDemoDataset(Date.parse('2026-11-02T12:00:00.000Z'), 'America/New_York');
+    expect(clock.daily(3, 0).map(clock.iso)).toEqual(['2026-11-02T05:00:00.000Z', '2026-11-01T04:00:00.000Z', '2026-10-31T04:00:00.000Z']);
+    expect(clock.iso(clock.startOfDay(Date.parse('2026-11-01T20:00:00.000Z')))).toBe('2026-11-01T04:00:00.000Z');
+  });
+
+  it('网址只用保留域名，密钥和令牌只有占位值', () => {
+    const everything = JSON.stringify([
+      dataset.sites, dataset.accounts, dataset.tokens, dataset.keys(), dataset.oauthConnections, dataset.routes,
+      dataset.announcements(), dataset.events(), dataset.checkins(), dataset.traces(),
+    ]);
+    const hosts = [...everything.matchAll(/https?:\/\/([^/"\s\\]+)/g)].map(match => match[1]);
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(hosts.filter(host => !host.endsWith('.invalid'))).toEqual([]);
+    expect([...everything.matchAll(/sk-[\w-]+/g)].filter(([value]) => !/^sk-de?m?$/.test(value))).toEqual([]);
+  });
+
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
     await expect(api.updateManagementSite(1, { name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.getRoutesLite()).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
@@ -138,6 +315,10 @@ describe('demo handlers', () => {
     expect(again.logs().slice(0, 20)).toEqual(dataset.logs().slice(0, 20));
     expect(again.insights('all')).toEqual(dataset.insights('all'));
     expect(again.decisions).toEqual(dataset.decisions);
+    expect(again.keys()).toEqual(dataset.keys());
+    expect(again.checkins()).toEqual(dataset.checkins());
+    expect(again.events()).toEqual(dataset.events());
+    expect(again.history()).toEqual(dataset.history());
   });
 
   it('keeps firstByteLatencyMs within [0, latencyMs] across all 10,000 demo logs', () => {

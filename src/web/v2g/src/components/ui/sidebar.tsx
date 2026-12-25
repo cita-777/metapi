@@ -97,7 +97,7 @@ export function Sidebar({
   return (
     <motion.aside
       aria-label={ariaLabel}
-      aria-hidden={!open || undefined}
+      inert={!open}
       initial={false}
       animate={{
         x: open ? 0 : -280,
@@ -151,7 +151,7 @@ export function SidebarTrigger(props: ComponentProps<typeof Button>) {
 export function SidebarHeader({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex shrink-0 items-center gap-3 px-5 py-6", className)}
+      className={cn("flex shrink-0 items-center gap-3 px-5 pb-2 pt-5", className)}
       {...props}
     />
   );
@@ -160,7 +160,7 @@ export function SidebarHeader({ className, ...props }: ComponentProps<"div">) {
 export function SidebarContent({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
-      className={cn("min-h-0 flex-1 overflow-auto px-3", className)}
+      className={cn("min-h-0 flex-1 overflow-auto px-3 pb-2", className)}
       {...props}
     />
   );
@@ -186,7 +186,7 @@ export function SidebarGroupLabel({
   return (
     <div
       className={cn(
-        "px-3 pb-2 pt-4 text-xs font-semibold tracking-[0.05em] text-[var(--cb-faint)]",
+        "px-3 pb-1.5 pt-3 text-xs font-semibold tracking-[0.05em] text-[var(--cb-faint)]",
         className,
       )}
       {...props}
@@ -195,7 +195,7 @@ export function SidebarGroupLabel({
 }
 
 export function SidebarMenu({ className, ...props }: ComponentProps<"ul">) {
-  return <ul className={cn("space-y-0.5", className)} {...props} />;
+  return <ul className={cn("space-y-0.5 md:space-y-px", className)} {...props} />;
 }
 
 export function SidebarMenuItem(props: ComponentProps<"li">) {
@@ -224,7 +224,7 @@ export function SidebarMenuButton({
     <span
       {...props}
       className={cn(
-        "relative flex w-full items-center gap-2.5 rounded-full px-3.5 py-2 text-control transition-colors duration-200 [&_svg]:size-4",
+        "relative flex w-full items-center gap-2.5 rounded-full px-3.5 py-2 text-control transition-colors duration-200 md:h-8 md:py-0 [&_svg]:size-4",
         isActive
           ? "font-semibold text-[var(--cb-on-pill)]"
           : "text-[var(--cb-muted)] hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)]",

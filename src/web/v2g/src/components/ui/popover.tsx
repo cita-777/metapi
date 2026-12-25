@@ -18,11 +18,12 @@ function PopoverContent({
   alignOffset = 0,
   side = "bottom",
   sideOffset = 4,
+  collisionAvoidance,
   ...props
 }: PopoverPrimitive.Popup.Props &
   Pick<
     PopoverPrimitive.Positioner.Props,
-    "align" | "alignOffset" | "side" | "sideOffset"
+    "align" | "alignOffset" | "side" | "sideOffset" | "collisionAvoidance"
   >) {
   return (
     <PopoverPrimitive.Portal>
@@ -32,12 +33,13 @@ function PopoverContent({
         side={side}
         sideOffset={sideOffset}
         collisionPadding={12}
+        collisionAvoidance={collisionAvoidance}
         className="isolate z-300"
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           className={cn(
-            "z-300 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-xl bg-popover p-3.5 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-hidden",
+            "z-300 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-[18px] bg-popover p-4 text-sm text-popover-foreground shadow-[var(--cb-shadow-pop)] ring-1 ring-foreground/8 outline-hidden",
             className
           )}
           {...props}

@@ -196,7 +196,15 @@ describe('management resource projections', () => {
     const saved = await database.db.select().from(database.schema.accounts).get();
     expect(response.json()).toMatchObject({ success: true, account: { id: saved.id, identityRevision: saved.identityRevision } });
     expect(response.body).not.toContain('password-login-secret');
+    expect(response.json()).not.toHaveProperty('coverageRefresh');
     expect(saved).toMatchObject({ isPinned: true, sortOrder: 8, unitCost: 0.5 });
+  });
+
+  it('密码登录已创建连接但模型发现失败时，回执带上失败原因', async () => {
+    const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
+    convergence.mockResolvedValue({ modelRefreshResult: { status: 'failed', errorMessage: '模型获取失败（请求超时）' } });
+    const response = await app.inject({ method: 'POST', url: '/api/accounts/login?view=management', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password' } });
+    expect(response.json()).toMatchObject({ success: true, coverageRefresh: { refresh: [{ status: 'failed', errorMessage: '模型获取失败（请求超时）' }] } });
   });
 
   it('does not report a successful account update when it is deleted during convergence', async () => {

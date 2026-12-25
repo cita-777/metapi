@@ -56,6 +56,44 @@ describe('routing insights persisted facts', () => {
     };
     return { site, account, source };
   }
+  it('按下游密钥和客户端筛选时，列表、汇总和导出范围一致；不传时返回全部', async () => {
+    const createdAt = '2026-12-07 04:00:00';
+    await db
+      .insert(schema.proxyLogs)
+      .values([
+        { modelRequested: 'a', status: 'success', downstreamApiKeyId: 7, clientFamily: 'codex', createdAt },
+        { modelRequested: 'b', status: 'failed', downstreamApiKeyId: 7, clientFamily: 'claude_code', createdAt },
+        { modelRequested: 'c', status: 'success', downstreamApiKeyId: 8, clientFamily: 'codex', createdAt },
+        { modelRequested: 'd', status: 'success', createdAt },
+      ])
+      .run();
+    const models = async (filter: Parameters<typeof query.queryInsightLogs>[0]) => {
+      const page = await query.queryInsightLogs(filter);
+      const exported = await query.prepareInsightLogExport({
+        ...filter,
+        from: '2026-12-07T00:00:00Z',
+        to: '2026-12-08T00:00:00Z',
+      }, Date.parse('2026-12-08T00:00:00Z'));
+      expect(page.summary.totalCount).toBe(page.items.length);
+      expect(exported.count).toBe(page.items.length);
+      return page.items.map((row) => row.modelRequested).sort();
+    };
+    expect(await models({})).toEqual(['a', 'b', 'c', 'd']);
+    expect(await models({ downstreamApiKeyId: 7 })).toEqual(['a', 'b']);
+    expect(await models({ clientFamily: 'codex' })).toEqual(['a', 'c']);
+    expect(await models({ downstreamApiKeyId: 7, clientFamily: 'codex' })).toEqual(['a']);
+  });
+  it('密钥和客户端条件从查询串读取，非法值会被拒绝', async () => {
+    const { insightLogQuerySchema } = await import('../contracts/insightLogQuery.js');
+    expect(insightLogQuerySchema.parse({ downstreamApiKeyId: '7', clientFamily: 'codex' })).toEqual({
+      downstreamApiKeyId: 7,
+      clientFamily: 'codex',
+    });
+    expect(insightLogQuerySchema.parse({})).toEqual({});
+    expect(insightLogQuerySchema.safeParse({ downstreamApiKeyId: '0' }).success).toBe(false);
+    expect(insightLogQuerySchema.safeParse({ clientFamily: '' }).success).toBe(false);
+    expect(insightLogQuerySchema.safeParse({ clientFamily: 'x'.repeat(65) }).success).toBe(false);
+  });
   it('uses the identical combined filter for pagination, summary and exports beyond a page', async () => {
     const { account, source } = await owner();
     await db
@@ -185,6 +223,35 @@ describe('routing insights persisted facts', () => {
     });
     expect(result.coverage.reason).toContain('原始日志留存不足');
     expect(result.coverage.from).toBeDefined();
+  });
+  it('只有启用采集之前真的有过调用，才算统计不完整', async () => {
+    await db
+      .insert(schema.analyticsProjectionCheckpoints)
+      .values({
+        projectorKey: 'routing-insights-v1',
+        createdAt: '2026-12-07T09:00:00Z',
+        lastProxyLogId: 0,
+      })
+      .run();
+    const now = Date.parse('2026-12-07T12:00:00Z');
+    await db
+      .insert(schema.proxyLogs)
+      .values({ status: 'success', createdAt: '2026-12-07 10:00:00' })
+      .run();
+    expect((await insights.readRoutingInsightSamples('all', now)).coverage).toMatchObject({
+      complete: true,
+      reason: [],
+    });
+    await db
+      .insert(schema.proxyLogs)
+      .values({ status: 'success', createdAt: '2026-12-07 08:00:00' })
+      .run();
+    // 旧记录没有渠道信息，按渠道筛选时也要说明。
+    for (const scope of ['all', 'account'] as const)
+      expect((await insights.readRoutingInsightSamples(scope, now)).coverage).toMatchObject({
+        complete: false,
+        reason: ['窗口起点早于统计采集启用时间'],
+      });
   });
   it('streams a stable CSV across pages, escapes formulas and rejects oversized exports before producing data', async () => {
     await db

@@ -119,7 +119,14 @@ import {
   type ColourScale,
   type HeatScale,
 } from "@/components/liquid-charts/liquid/core/colour-scale";
-import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { GradientLegend, strengthCss } from "@/components/liquid-charts/liquid/core/gradient-legend";
 import { quadrantTooltipPosition, sweepDelay, thinLabels } from "./layout";
 import { usePageTheme } from "@/components/liquid-charts/liquid/core/page-theme";
@@ -179,6 +186,8 @@ export type CalendarHeatmapProps = {
   error?: ReactNode;
   replay?: number;
   label: string;
+  /** The language of month, weekday and date names. */
+  locale?: string;
   describe?: (index: number) => string;
   className?: string;
 };
@@ -196,7 +205,24 @@ export const longDate = (ms: number) =>
     .filter((part) => part.type !== "literal")
     .map((part) => part.value)
     .join(" ");
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** The calendar's date names in one language. */
+function calendarNames(locale: string) {
+  const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+  const full = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeZone: "UTC" });
+  return {
+    // 1 January 2024 is a Monday.
+    weekdays: Array.from({ length: 7 }, (_, day) => weekday.format(Date.UTC(2024, 0, 1 + day))),
+    date: locale.startsWith("en") ? longDate : (ms: number) => full.format(ms),
+  };
+}
+
+/** Chinese names are set full width, which the core's estimate (Latin) leaves out. */
+const nameWidth = (name: string) =>
+  [...name].reduce(
+    (px, char) => px + (char >= "\u2e80" ? TYPE.micro : textWidth(char, TYPE.micro)),
+    0,
+  );
 
 /** Days [from, to] of a range as offsets inside the model, clipped to it; null when it misses. */
 function rangeIn(model: CalendarModel, range: CalendarRange | null | undefined) {
@@ -246,6 +272,7 @@ export function CalendarHeatmap({
   error,
   replay = 0,
   label,
+  locale = "en-US",
   describe,
   className,
 }: CalendarHeatmapProps) {
@@ -254,7 +281,8 @@ export function CalendarHeatmap({
   const [outerRef, width] = useWidth();
   const anchor = useRef<number | null>(null);
   const model = calendarModel({ data, from, to, months });
-  const left = Math.ceil(textWidth("Wed", TYPE.micro) + 10);
+  const names = useMemo(() => calendarNames(locale), [locale]);
+  const left = Math.ceil(Math.max(...names.weekdays.map(nameWidth)) + 10);
   const layout = calendarLayout({ model, width: width || 760, fold, left, minCell, maxCell });
   const frameHeight = layout.height + 2;
   const insets: Insets = { left, top: 18, right: 0, bottom: 2 };
@@ -407,7 +435,7 @@ export function CalendarHeatmap({
         ? `day ${i - selected.from + 1} of ${selected.length} in the ${rangeName.toLowerCase()}`
         : "",
     ].filter(Boolean);
-    return `${longDate(model.date(i))}: ${measure} ${formatted(model.values[i])}${notes.length ? `, ${notes.join(", ")}` : ""}.`;
+    return `${names.date(model.date(i))}: ${measure} ${formatted(model.values[i])}${notes.length ? `, ${notes.join(", ")}` : ""}.`;
   };
   const activeValue =
     active !== null && active >= 0 && active < model.days ? model.values[active] : null;
@@ -436,7 +464,7 @@ export function CalendarHeatmap({
             table={{
               caption: label,
               columns: ["Date", measure],
-              rows: model.values.map((v, i) => [longDate(model.date(i)), formatted(v)]),
+              rows: model.values.map((v, i) => [names.date(model.date(i)), formatted(v)]),
             }}
           >
             {glass ? (
@@ -446,12 +474,18 @@ export function CalendarHeatmap({
             ) : (
               <FlatCellLayer theme={theme} replay={replay} layout={flatLayout} overlay={overlay} />
             )}
-            <CalendarAxes model={model} layout={layout} active={active} />
+            <CalendarAxes
+              model={model}
+              layout={layout}
+              active={active}
+              locale={locale}
+              weekdays={names.weekdays}
+            />
             {tooltip && active !== null && active >= 0 && active < model.days && (
               <DayTooltip
                 layout={layout}
                 index={active}
-                title={longDate(model.date(active))}
+                title={names.date(model.date(active))}
                 measure={measure}
                 value={model.values[active]}
                 colours={colours}
@@ -496,7 +530,7 @@ export function CalendarHeatmap({
                         : colours.colour(model.values[todayIndex]!)
                     }
                   >
-                    Today
+                    今天
                   </CellKey>
                 )}
                 {selected && <CellKey mark="range">{range?.label ?? "Selected"}</CellKey>}
@@ -517,12 +551,16 @@ function CalendarAxes({
   model,
   layout,
   active,
+  locale,
+  weekdays,
 }: {
   model: CalendarModel;
   layout: CalendarLayout;
   active: number | null;
+  locale: string;
+  weekdays: readonly string[];
 }) {
-  const ticks = monthTicks(model);
+  const ticks = monthTicks(model, locale);
   const activeMonth =
     active !== null && active >= 0 && active < model.days
       ? new Date(model.date(active)).getUTCMonth()
@@ -532,9 +570,8 @@ function CalendarAxes({
     <div className={styles.axes} aria-hidden="true">
       {layout.bands.map((band, b) => {
         const own = ticks.filter((t) => t.week >= band.from && t.week < band.to);
-        const texts = own.map((t) => (t.month === 0 ? `${t.label} ${t.year}` : t.label));
         const starts = own.map((t) => layout.left + (t.week - band.from) * layout.pitch);
-        const widths = texts.map((text) => textWidth(text, TYPE.micro) + 2);
+        const widths = own.map((t) => nameWidth(t.label) + 2);
         const thin = thinLabels({
           centres: starts.map((s, i) => s + widths[i] / 2),
           extents: widths,
@@ -542,9 +579,9 @@ function CalendarAxes({
           hi: Math.max(layout.width, layout.left + 1),
           gap: 8,
         });
-        const weekdays = thinLabels({
-          centres: WEEKDAYS.map((_, d) => band.top + d * layout.pitch + layout.cell / 2),
-          extents: WEEKDAYS.map(() => lineHeight),
+        const rows = thinLabels({
+          centres: weekdays.map((_, d) => band.top + d * layout.pitch + layout.cell / 2),
+          extents: weekdays.map(() => lineHeight),
           lo: band.top - 2,
           hi: band.top + 7 * layout.pitch,
           gap: 1,
@@ -560,14 +597,13 @@ function CalendarAxes({
                 style={{ left: thin.starts[i], top: band.labelTop }}
               >
                 {t.label}
-                {t.month === 0 && <span className={styles.year}>{t.year}</span>}
               </span>
             ))}
-            {WEEKDAYS.map((name, d) => (
+            {weekdays.map((name, d) => (
               <span
                 key={name}
                 className={`${styles.weekdayLabel} ${roles.micro}`}
-                data-shown={weekdays.visible[d]}
+                data-shown={rows.visible[d]}
                 style={{
                   right: `calc(100% - ${layout.left - 8}px)`,
                   top: band.top + d * layout.pitch + layout.cell / 2,
@@ -646,7 +682,7 @@ function DayTooltip({
         Day {range.day} of {range.length} · {range.name ?? "selected"}
       </TooltipFoot>,
     );
-  if (today) notes.push(<TooltipFoot key="today">Today</TooltipFoot>);
+  if (today) notes.push(<TooltipFoot key="today">今天</TooltipFoot>);
   return (
     <ChartTooltip
       ref={tip}
@@ -658,7 +694,7 @@ function DayTooltip({
           muted: value === null,
           value:
             value === null ? (
-              <span className={`${roles.caption} ${mutedText}`}>No data</span>
+              <span className={`${roles.caption} ${mutedText}`}>暂无数据</span>
             ) : (
               <Fig value={value} format={format} />
             ),

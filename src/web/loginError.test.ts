@@ -11,6 +11,10 @@ describe('resolveLoginErrorMessage', () => {
     expect(resolveLoginErrorMessage(401, 'Missing Authorization header')).toBe('登录令牌无效');
   });
 
+  it('explains that too many attempts were made instead of blaming the service', () => {
+    expect(resolveLoginErrorMessage(429, 'Too many authentication attempts, please try again later')).toBe('尝试次数太多，请稍后再试');
+  });
+
   it('returns server error message for 5xx', () => {
     expect(resolveLoginErrorMessage(500, 'internal error')).toBe('服务端异常，请稍后重试');
   });

@@ -3,7 +3,7 @@ import { withTimeout } from "../../shared/async.js";
 import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
 import { parseAccountIdentityChange, parseIdentityCoverageRefresh } from '../../contracts/resourceIdentityPayloads.js';
 import { changeAccountIdentity, refreshAccountIdentityCoverage, ResourceIdentityError } from '../../services/accountIdentityService.js';
-import { projectManagementAccount } from '../../services/managementResourceProjection.js';
+import { projectCoverageRefresh, projectManagementAccount } from '../../services/managementResourceProjection.js';
 import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
 import { and, eq } from "drizzle-orm";
@@ -70,6 +70,7 @@ import {
   createManualAccount,
   getModelsWithSiteApiEndpointPool,
 } from "../../services/manualAccountCreationService.js";
+import { API_KEY_REJECTED_MESSAGE, isApiKeyRejected } from "../../services/apiKeyRejection.js";
 import {
   AccountManualModelServiceError,
   removeManualModelsFromAccount,
@@ -361,10 +362,10 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       try {
-        const result = await loginAndPersistAccount(parsedBody.data);
+        const { modelRefreshResult, ...result } = await loginAndPersistAccount(parsedBody.data);
         if (request.query.view === 'management' && result.success) {
           const saved = managementAccountMutationResult(result.account);
-          return { success: true, account: { id: saved.id, identityRevision: saved.identityRevision }, tokenCount: result.tokenCount, reusedAccount: result.reusedAccount };
+          return { success: true, account: { id: saved.id, identityRevision: saved.identityRevision }, tokenCount: result.tokenCount, reusedAccount: result.reusedAccount, ...projectCoverageRefresh(modelRefreshResult) };
         }
         return result;
       } catch (error) {
@@ -509,7 +510,9 @@ export async function accountsRoutes(app: FastifyInstance) {
           if (availableModels.length === 0) {
             return {
               success: false,
-              message: "API Key 验证失败：未获取到可用模型",
+              message: await withAccountProxyOverride(parsedProxy.proxyUrl, () => isApiKeyRejected(site, accessToken))
+                ? API_KEY_REJECTED_MESSAGE
+                : "API Key 验证失败：未获取到可用模型",
             };
           }
           return {
@@ -954,7 +957,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           refreshToken: normalizeManagedRefreshToken(body.refreshToken),
           tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
         });
-        if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged };
+        if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
         return result.account;
       }
       const needsModelRefresh =
@@ -967,7 +970,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       const shouldAttemptExpiredApiKeyRecovery =
         isExpiredApiKeyAccount && needsModelRefresh;
 
-      const { account: updatedAccount } = await applyAccountUpdateWorkflow({
+      const { account: updatedAccount, convergence } = await applyAccountUpdateWorkflow({
         accountId: id,
         expectedIdentityRevision: account.identityRevision,
         expectedAccount: account,
@@ -982,7 +985,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         continueOnError: true,
       });
 
-      if (request.query.view === 'management') return managementAccountMutationResult(updatedAccount);
+      if (request.query.view === 'management') return { ...managementAccountMutationResult(updatedAccount), ...projectCoverageRefresh(convergence.modelRefreshResult) };
       return updatedAccount;
     },
   );

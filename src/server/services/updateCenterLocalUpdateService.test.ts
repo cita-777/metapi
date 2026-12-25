@@ -350,7 +350,7 @@ describe('updateCenterLocalUpdateService', () => {
       persistent: false,
     });
     expect(capability.supported).toBe(false);
-    expect(capability.reason).toContain('persistent');
+    expect(capability.reason).toContain('UPDATE_CENTER_RUNTIME_PERSISTENT=true');
   });
 
   it('reports an unsafe runtime layout before writable checks', async () => {
@@ -573,9 +573,9 @@ describe('updateCenterLocalUpdateService', () => {
     }));
 
     const { installedVersions } = await getUpdateCenterLocalStatus(runtime);
-    expect(installedVersions.find(entry => entry.previous)?.switchBlockedReason).toContain('Docker image');
+    expect(installedVersions.find(entry => entry.previous)?.switchBlockedReason).toContain('Docker 镜像');
     await expect(rollbackPendingUpdateCenter(new Error('candidate failed'), runtime)).resolves.toMatchObject({
-      updateState: 'failed', restartPending: false, lastError: expect.stringContaining('Docker image'),
+      updateState: 'failed', restartPending: false, lastError: expect.stringContaining('Docker 镜像'),
     });
     expect(await loadUpdateCenterPendingState(runtime)).toBeNull();
     await expect(rollbackUpdateCenter({ ...options, targetVersion: '1.2.3' })).rejects.toMatchObject({

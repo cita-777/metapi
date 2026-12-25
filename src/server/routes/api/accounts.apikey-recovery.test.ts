@@ -121,6 +121,31 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     if (expected === 'disabled') expect(getModelsMock).not.toHaveBeenCalled();
   });
 
+  it('管理端保存凭据后模型发现失败，回执说明原因；只改备注时不带发现结果', async () => {
+    getModelsMock.mockRejectedValue(new Error('HTTP 401: invalid key'));
+    const site = await db.insert(schema.sites).values({
+      name: 'Receipt', url: 'https://receipt.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: '', apiToken: 'sk-old', status: 'expired',
+      extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+    const save = (payload: Record<string, unknown>) => app.inject({
+      method: 'PUT', url: `/api/accounts/${account.id}?view=management`, payload,
+    });
+
+    const failed = await save({ expectedIdentityRevision: account.identityRevision, apiToken: 'sk-wrong' });
+    expect(failed.statusCode, failed.body).toBe(200);
+    expect(failed.json()).toMatchObject({
+      success: true,
+      coverageRefresh: { refresh: [{ accountId: account.id, status: 'failed', errorMessage: '模型获取失败，API Key 已无效' }], rebuild: null },
+    });
+    expect(failed.body).not.toContain('sk-wrong');
+
+    const metadata = await save({ note: '只改备注' });
+    expect(metadata.json()).toEqual({ success: true, id: account.id, identityRevision: failed.json().identityRevision });
+  });
+
   it('keeps an expired API key connection pinned when only status is edited', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Pinned Site',

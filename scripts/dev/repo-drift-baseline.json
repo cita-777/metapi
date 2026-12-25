@@ -2,7 +2,7 @@
   "tracked_debt": {
     "escape-hatch-ratchet": 170,
     "test-no-fixed-sleep": 11,
-    "web-test-no-react-test-renderer": 91,
+    "web-test-no-react-test-renderer": 89,
     "web-test-no-style-assertion": 30
   },
   "allowlistedFiles": {
@@ -105,11 +105,9 @@
       "src/web/pages/tokens.redirect.test.tsx",
       "src/web/v2g/src/app/domainResources.test.tsx",
       "src/web/v2g/src/app/useAdminSession.test.tsx",
-      "src/web/v2g/src/pages/ImportExportPage.test.tsx",
       "src/web/v2g/src/pages/management/ConnectionEditor.test.tsx",
       "src/web/v2g/src/pages/management/OAuthAuthorization.test.tsx",
       "src/web/v2g/src/pages/management/TokenEditor.test.tsx",
-      "src/web/v2g/src/pages/management/resources.test.tsx",
       "src/web/v2g/src/pages/operations/operations.test.tsx"
     ],
     "web-test-no-style-assertion": [
@@ -225,7 +223,7 @@
       "any": 4
     },
     "src/server/routes/api/tokens.ts": {
-      "any": 4
+      "any": 3
     },
     "src/server/routes/proxy/chat.codex-oauth.test.ts": {
       "any": 8
@@ -547,14 +545,14 @@
     "src/web/pages/helpers/modelTesterSession.test.ts": {
       "any": 1
     },
-    "src/web/pages/settings/payloadRulesVisual.ts": {
-      "any": 2
-    },
     "src/web/pages/token-routes/AddChannelModal.tsx": {
       "any": 1
     },
     "src/web/pages/token-routes/RouteCard.test.tsx": {
       "any": 1
+    },
+    "src/web/pages/tokens/TokensPanel.tsx": {
+      "any": 32
     },
     "src/web/test-utils/testApiCompat.ts": {
       "any": 7
@@ -657,9 +655,6 @@
     },
     "src/web/v2g/src/components/liquid-charts/liquid/rings/ring-marks.ts": {
       "eslint-disable": 1
-    },
-    "src/web/pages/tokens/TokensPanel.tsx": {
-      "any": 32
     }
   }
 }

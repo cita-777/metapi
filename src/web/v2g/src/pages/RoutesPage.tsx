@@ -1,76 +1,89 @@
-import { lazy, Suspense, useDeferredValue, useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  Download,
-  Pause,
-  Play,
-  Plus,
-  Shuffle,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Copy, Download, Eye, FlaskConical, Pencil, Power, Snowflake, Trash2, X } from 'lucide-react';
 import { toast } from '@/components/ui/toast';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/overlays';
-import { Badge } from '@/components/ui/primitives';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/primitives';
-import { Checkbox } from '@/components/ui/controls';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/primitives';
-import { SearchField } from '@/components/ui/controls';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/controls';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/overlays';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/controls';
+import { useSidebar } from '@/components/ui/sidebar';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
-import { FacetFilterBar, type FacetGroupConfig } from '@/components/shared/FacetFilterBar';
-import { PaginationBar } from '@/components/shared/PaginationBar';
-import { PiButton, PiMascot, type PiState } from '@/components/shared/PiMascot';
-import { CorbelRiseTitle } from '@/components/ui/corbel-dashboard';
-import { RouteRow } from '@/pages/routes/RouteRow';
-const RouteInspector = lazy(() =>
-  import('@/pages/routes/RouteInspector').then((m) => ({
-    default: m.RouteInspector,
-  })),
-);
+import { FacetFilter, type FacetGroupConfig } from '@/components/shared/FacetFilter';
+import { Ledger } from '@/components/shared/Ledger';
 import {
-  ROUTE_LIST_GRID_COLS,
+  ConfirmButton,
+  CreateButton,
+  EmptyMessage,
+  PageHeading,
+  listStatus,
+} from '@/components/shared/ManagementUi';
+import type { RowAction } from '@/components/shared/RowMenu';
+import { createUuid } from '../../../browser';
+import { ResourceFeedback } from './management/ResourceFeedback';
+import { ChannelLamps } from './routes/ChannelLamps';
+import { RoutePanel, type RouteSummary } from './routes/RoutePanel';
+import {
+  ROUTE_KINDS,
   STRATEGIES,
   brandKeyOf,
   buildBrandFacets,
   buildDraftNewRoute,
+  channelName,
+  channelSummary,
   downloadJson,
   eligibleChannels,
+  hasCooldown,
+  routeKind,
   routeMatchesModel,
-  siteColor,
   type RouteItem,
+  type RouteKind,
   type Strategy,
-} from '@/pages/routes/routePresentation';
+} from './routes/routePresentation';
 import { RoutingProvider, useRoutingResources } from './routes/useRoutesResources';
-import { RouteMaintenance } from './routes/RouteMaintenance';
+import { RouteAvatar } from './routes/RouteAvatar';
+import { useRouteHints } from './routes/useRouteHints';
+import { endpointLabel } from './models/modelAccess';
+import { RouteActions, rebuildRoutes } from './routes/RouteActions';
+import { useOperationsAction } from './operations/useOperations';
+import { addConnectionPath } from './management/siteSetup';
+const RouteInspector = lazy(() =>
+  import('./routes/RouteInspector').then((module) => ({
+    default: module.RouteInspector,
+  })),
+);
 
-type RouteSort = 'channels' | 'eligible' | 'name' | 'state';
+const SORTS = [
+  { value: 'requests', label: '使用最多' },
+  { value: 'channels', label: '通道最多' },
+  { value: 'channels-asc', label: '通道最少' },
+  { value: 'eligible-desc', label: '可用通道最多' },
+  { value: 'eligible', label: '可用通道最少' },
+  { value: 'name', label: '名称 A–Z' },
+  { value: 'name-desc', label: '名称 Z–A' },
+] as const;
+type Sort = (typeof SORTS)[number]['value'];
+type View = 'all' | 'blocked' | 'disabled';
+
+/** 上方的分段列出要处理的路由，这里是其余几种状态。 */
+const STATES: Record<string, { label: string; test: (row: RouteRow) => boolean }> = {
+  ready: { label: '有可用通道', test: (row) => row.availability === 'ready' },
+  cooling: { label: '冷却或最近失败', test: (row) => row.cooling },
+  enabled: { label: '已启用', test: (row) => row.availability !== 'disabled' },
+  multiple: { label: '多条通道', test: (row) => row.route.channels.length > 1 },
+  empty: { label: '没有通道', test: (row) => row.route.channels.length === 0 },
+};
+
+interface RouteRow extends RouteSummary {
+  id: string;
+  sites: string[];
+  connections: string[];
+  endpoints: string[];
+  cooling: boolean;
+}
 
 export function RoutesPage() {
   return (
@@ -81,63 +94,45 @@ export function RoutesPage() {
 }
 
 function RoutesContent() {
-  const { state, mutate, connById, modelAccess, resource, defaultPreset, busy } =
+  const { state, mutate, connById, modelById, modelAccess, resource, defaultPreset, busy } =
     useRoutingResources();
+  const { isNarrow } = useSidebar();
+  const maintenance = useOperationsAction();
   const [params, setParams] = useSearchParams();
-
-  const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [view, setView] = useState<View>('all');
   const [brandFilter, setBrandFilter] = useState<string | null>(null);
   const [strategyFilter, setStrategyFilter] = useState<string | null>(null);
   const [siteFilter, setSiteFilter] = useState<string | null>(null);
-  const [sort, setSort] = useState<RouteSort>('channels');
-  const [dir, setDir] = useState<'asc' | 'desc'>('desc');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [pendingDelete, setPendingDelete] = useState<string[]>([]);
+  const [kindFilter, setKindFilter] = useState<string | null>(null);
+  const [stateFilter, setStateFilter] = useState<string | null>(null);
+  const [endpointFilter, setEndpointFilter] = useState<string | null>(null);
+  const { missingTokens, endpointsByModel } = useRouteHints(Boolean(resource.data));
+  const [sort, setSort] = useState<Sort>('requests');
 
   const modelParam = params.get('model');
   const createFlag = params.has('create');
   const editId = params.get('edit');
-  const inspectorTab = params.get('tab') === 'simulate' ? 'simulate' : 'config';
+  const simulate = params.get('tab') === 'simulate';
 
   // 新建路由草稿仅在进入新建态或切换预填模型时生成一次，避免连接启停导致 modelAccess 更新进而重挂载编辑器、丢失未保存改动
   const createKey = createFlag && resource.data ? `create:${modelParam ?? ''}` : null;
-  const [draftEntry, setDraftEntry] = useState<{
-    key: string;
-    route: RouteItem;
-  } | null>(() =>
-    createKey
-      ? {
+  const buildDraft = () =>
+    createKey === null
+      ? null
+      : {
           key: createKey,
           route: buildDraftNewRoute(
             modelParam ?? '',
             modelParam ? (modelAccess.get(modelParam)?.connections ?? []) : [],
             defaultPreset,
           ),
-        }
-      : null,
-  );
+        };
+  const [draftEntry, setDraftEntry] = useState<{ key: string; route: RouteItem } | null>(buildDraft);
+  if (createKey !== (draftEntry?.key ?? null)) setDraftEntry(buildDraft());
 
-  if (createKey !== (draftEntry?.key ?? null)) {
-    setDraftEntry(
-      createKey
-        ? {
-            key: createKey,
-            route: buildDraftNewRoute(
-              modelParam ?? '',
-              modelParam ? (modelAccess.get(modelParam)?.connections ?? []) : [],
-              defaultPreset,
-            ),
-          }
-        : null,
-    );
-  }
-
-  const editingRoute = createFlag ? draftEntry?.route : state.routes.find((r) => r.id === editId);
+  const editingRoute = createFlag
+    ? draftEntry?.route
+    : state.routes.find((route) => route.id === editId);
 
   // 若正在编辑的路由因重置快照或删除而不存在，自动清理 URL 中孤立的 ?edit= 参数
   useEffect(() => {
@@ -159,664 +154,481 @@ function RoutesContent() {
     },
     [modelParam, createFlag, setParams],
   );
-
   const openCreate = () => {
     const next = new URLSearchParams();
     next.set('create', '1');
     if (modelParam) next.set('model', modelParam);
     setParams(next);
   };
-
   const closeEditor = () => {
     const next = new URLSearchParams();
     if (modelParam && !createFlag) next.set('model', modelParam);
     setParams(next);
   };
 
-  // 每条路由衍生索引
-  const enriched = useMemo(
+  const summaries = useMemo<RouteRow[]>(
     () =>
       state.routes.map((route) => {
-        const sites = [
-          ...new Set(
-            route.channels.map((ch) => connById.get(ch.connId)?.site).filter(Boolean) as string[],
-          ),
-        ];
-        const connNames = route.channels
-          .map((ch) => connById.get(ch.connId)?.name ?? '')
-          .filter(Boolean);
-        const eligible = eligibleChannels(route, state.connections);
-        const availability =
-          route.enabled === false ? 'disabled' : eligible.length > 0 ? 'ready' : 'blocked';
+        const connections = route.channels.flatMap((channel) => connById.get(channel.connId) ?? []);
+        const eligibleCount = eligibleChannels(route).length;
         return {
+          id: route.id,
           route,
-          sites,
-          connNames,
-          eligibleCount: eligible.length,
-          availability,
+          name: route.name || modelById.get(route.modelId)?.name || route.modelId,
+          sites: [...new Set(connections.map((connection) => connection.site))],
+          connections: connections.map((connection) => channelName(route, connection)),
+          endpoints: [...new Set(route.matchedModelIds.flatMap((id) => endpointsByModel.get(id) ?? []))],
+          cooling: hasCooldown(route, connById),
+          eligibleCount,
+          availability:
+            route.enabled === false ? 'disabled' : eligibleCount > 0 ? 'ready' : 'blocked',
         };
       }),
-    [state.routes, state.connections, connById],
+    [state.routes, connById, modelById, endpointsByModel],
   );
-
-  // 分面计数
-  const statusItems = useMemo(() => {
-    let on = 0;
-    let off = 0;
-    let ready = 0;
-    let blocked = 0;
-    let multi = 0;
-    let regex = 0;
-    let empty = 0;
-    for (const item of enriched) {
-      if (item.route.enabled !== false) on += 1;
-      else off += 1;
-      if (item.availability === 'ready') ready += 1;
-      if (item.availability === 'blocked') blocked += 1;
-      if (item.route.channels.length > 1) multi += 1;
-      if (item.route.modelId.startsWith('re:')) regex += 1;
-      if (item.route.channels.length === 0) empty += 1;
-    }
-    return [
-      { key: 'ready', label: '可调度', count: ready },
-      { key: 'on', label: '已启用', count: on },
-      { key: 'off', label: '已停用', count: off },
-      { key: 'blocked', label: '无可用通道', count: blocked },
-      { key: 'multi', label: '多通道', count: multi },
-      { key: 'regex', label: '正则规则', count: regex },
-      { key: 'empty', label: '无通道', count: empty },
-    ];
-  }, [enriched]);
-
-  const brandItems = useMemo(
-    () => buildBrandFacets(state.routes.map((r) => r.modelId)),
-    [state.routes],
-  );
-
-  const strategyItems = useMemo(
+  // 灯阵按品牌排列，同一品牌的模型挨在一起。
+  const panelRows = useMemo(
     () =>
-      (Object.keys(STRATEGIES) as Strategy[]).map((key) => ({
-        key,
-        label: STRATEGIES[key].label,
-        count: state.routes.filter((r) => r.strategy === key).length,
-      })),
-    [state.routes],
+      [...summaries].sort(
+        (left, right) =>
+          brandKeyOf(left.route.modelId).localeCompare(brandKeyOf(right.route.modelId)) ||
+          left.name.localeCompare(right.name),
+      ),
+    [summaries],
   );
+  const facets: FacetGroupConfig[] = useMemo(() => {
+    const siteCounts = new Map<string, number>();
+    for (const row of summaries)
+      for (const site of row.sites) siteCounts.set(site, (siteCounts.get(site) ?? 0) + 1);
+    const endpointCounts = new Map<string, number>();
+    for (const row of summaries)
+      for (const type of row.endpoints) endpointCounts.set(type, (endpointCounts.get(type) ?? 0) + 1);
+    return [
+      {
+        id: 'brand',
+        label: '品牌',
+        items: buildBrandFacets(state.routes.map((route) => route.modelId)),
+        value: brandFilter,
+        onChange: setBrandFilter,
+        initialLimit: 12,
+      },
+      {
+        id: 'site',
+        label: '站点',
+        items: [...siteCounts]
+          .sort((left, right) => right[1] - left[1])
+          .map(([label, count]) => ({ key: label, label, translate: false, count })),
+        value: siteFilter,
+        onChange: setSiteFilter,
+        initialLimit: 10,
+      },
+      {
+        id: 'strategy',
+        label: '调度方式',
+        items: (Object.keys(STRATEGIES) as Strategy[])
+          .map((key) => ({
+            key,
+            label: STRATEGIES[key].label,
+            count: state.routes.filter((route) => route.strategy === key).length,
+          }))
+          .filter((item) => item.count > 0),
+        value: strategyFilter,
+        onChange: setStrategyFilter,
+      },
+      {
+        id: 'kind',
+        label: '类型',
+        items: (Object.keys(ROUTE_KINDS) as RouteKind[])
+          .map((key) => ({
+            key,
+            label: ROUTE_KINDS[key],
+            count: state.routes.filter((route) => routeKind(route) === key).length,
+          }))
+          .filter((item) => item.count > 0),
+        value: kindFilter,
+        onChange: setKindFilter,
+      },
+      {
+        id: 'state',
+        label: '状态',
+        items: Object.entries(STATES)
+          .map(([key, { label, test }]) => ({ key, label, count: summaries.filter(test).length }))
+          .filter((item) => item.count > 0),
+        value: stateFilter,
+        onChange: setStateFilter,
+      },
+      {
+        id: 'endpoint',
+        label: '接口',
+        items: [...endpointCounts]
+          .sort((left, right) => right[1] - left[1])
+          .map(([key, count]) => ({ key, label: endpointLabel(key), translate: false, count })),
+        value: endpointFilter,
+        onChange: setEndpointFilter,
+      },
+    ];
+  }, [summaries, state.routes, brandFilter, siteFilter, strategyFilter, kindFilter, stateFilter, endpointFilter]);
 
-  const siteItems = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of enriched) {
-      for (const s of item.sites) counts.set(s, (counts.get(s) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([label, count]) => ({
-        key: label,
-        label,
-        translate: false,
-        count,
-        siteAccent: siteColor(label),
-      }));
-  }, [enriched]);
-
-  const filtered = useMemo(() => {
-    const needle = deferredQuery.trim().toLowerCase();
-    const out = enriched.filter((item) => {
-      const { route, sites, connNames, availability } = item;
-      if (modelParam && !createFlag && !routeMatchesModel(route, modelParam)) {
-        return false;
-      }
-      if (
-        needle &&
-        !`${route.name ?? ''} ${route.modelId} ${sites.join(' ')} ${connNames.join(' ')}`
-          .toLowerCase()
-          .includes(needle)
-      ) {
-        return false;
-      }
-      if (statusFilter === 'ready' && availability !== 'ready') return false;
-      if (statusFilter === 'on' && route.enabled === false) return false;
-      if (statusFilter === 'off' && route.enabled !== false) return false;
-      if (statusFilter === 'blocked' && availability !== 'blocked') return false;
-      if (statusFilter === 'multi' && route.channels.length < 2) return false;
-      if (statusFilter === 'regex' && !route.modelId.startsWith('re:')) return false;
-      if (statusFilter === 'empty' && route.channels.length > 0) return false;
-      if (brandFilter && brandKeyOf(route.modelId) !== brandFilter) return false;
-      if (strategyFilter && route.strategy !== strategyFilter) return false;
-      if (siteFilter && !sites.includes(siteFilter)) return false;
-      return true;
-    });
-
-    const sign = dir === 'asc' ? 1 : -1;
-    const score = (item: (typeof enriched)[number]) => {
-      if (sort === 'name') {
-        return (item.route.name || item.route.modelId).toLowerCase();
-      }
-      if (sort === 'eligible') return item.eligibleCount;
-      if (sort === 'state') return Number(item.route.enabled !== false);
-      return item.route.channels.length;
-    };
-    return out.sort((a, b) => {
-      const x = score(a);
-      const y = score(b);
-      if (x < y) return -1 * sign;
-      if (x > y) return 1 * sign;
-      return (a.route.name || a.route.modelId).localeCompare(b.route.name || b.route.modelId);
-    });
-  }, [
-    enriched,
-    modelParam,
-    createFlag,
-    deferredQuery,
-    statusFilter,
-    brandFilter,
-    strategyFilter,
-    siteFilter,
-    sort,
-    dir,
-  ]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [
-    deferredQuery,
-    statusFilter,
-    brandFilter,
-    strategyFilter,
-    siteFilter,
-    modelParam,
-    sort,
-    dir,
-    pageSize,
-  ]);
-
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  useEffect(() => {
-    if (page > pageCount) setPage(pageCount);
-  }, [page, pageCount]);
-  const pageItems = useMemo(
-    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filtered, safePage, pageSize],
+  const scoped = useMemo(
+    () =>
+      summaries
+        .filter(
+          (row) => {
+            const { route, sites, endpoints } = row;
+            return (
+              (!modelParam || createFlag || routeMatchesModel(route, modelParam)) &&
+              (!brandFilter || brandKeyOf(route.modelId) === brandFilter) &&
+              (!strategyFilter || route.strategy === strategyFilter) &&
+              (!siteFilter || sites.includes(siteFilter)) &&
+              (!kindFilter || routeKind(route) === kindFilter) &&
+              (!stateFilter || STATES[stateFilter].test(row)) &&
+              (!endpointFilter || endpoints.includes(endpointFilter))
+            );
+          },
+        )
+        .sort((left, right) => {
+          const byName = left.name.localeCompare(right.name);
+          switch (sort) {
+            case 'requests':
+              return (right.route.requestCount ?? 0) - (left.route.requestCount ?? 0) || byName;
+            case 'channels':
+              return right.route.channels.length - left.route.channels.length || byName;
+            case 'channels-asc':
+              return left.route.channels.length - right.route.channels.length || byName;
+            case 'eligible-desc':
+              return right.eligibleCount - left.eligibleCount || byName;
+            case 'eligible':
+              return left.eligibleCount - right.eligibleCount || byName;
+            case 'name-desc':
+              return -byName;
+            default:
+              return byName;
+          }
+        }),
+    [
+      summaries,
+      modelParam,
+      createFlag,
+      brandFilter,
+      strategyFilter,
+      siteFilter,
+      kindFilter,
+      stateFilter,
+      endpointFilter,
+      sort,
+    ],
   );
-
-  // 仅保留当前筛选范围内的有效选中 ID（保留同筛选跨页选择，避免误操作隐藏项）
-  const validSelectedIds = useMemo(() => {
-    const visible = new Set(filtered.map((item) => item.route.id));
-    return [...selectedIds].filter((id) => visible.has(id));
-  }, [selectedIds, filtered]);
-
-  const pageSelectedCount = pageItems.filter((item) => selectedIds.has(item.route.id)).length;
-  const allPageSelected = pageItems.length > 0 && pageSelectedCount === pageItems.length;
-  const somePageSelected = pageSelectedCount > 0 && pageSelectedCount < pageItems.length;
-
-  const toggleSelect = useCallback((id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-
-  const togglePageAll = (checked: boolean) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const item of pageItems) {
-        if (checked) next.add(item.route.id);
-        else next.delete(item.route.id);
-      }
-      return next;
-    });
+  const views: Record<View, RouteRow[]> = {
+    all: scoped,
+    blocked: scoped.filter((row) => row.availability === 'blocked'),
+    disabled: scoped.filter((row) => row.availability === 'disabled'),
   };
-
-  const totalChannels = useMemo(
-    () => state.routes.reduce((sum, r) => sum + r.channels.length, 0),
-    [state.routes],
-  );
-  const readyCount = useMemo(
-    () => enriched.filter((e) => e.availability === 'ready').length,
-    [enriched],
-  );
-  const blockedCount = useMemo(
-    () => enriched.filter((e) => e.availability === 'blocked').length,
-    [enriched],
+  // 一条路由都没有时，标题旁的按钮用不上，只留说明和下一步。
+  const noRoutes = Boolean(resource.data) && state.routes.length === 0;
+  const hasConnections = state.connections.length > 0;
+  const hasUsableConnection = state.connections.some(
+    (connection) => connection.status === 'ok' && !connection.expired,
   );
 
-  const filterGroups: FacetGroupConfig[] = [
-    {
-      id: 'status',
-      label: '状态',
-      items: statusItems,
-      value: statusFilter,
-      onChange: setStatusFilter,
+  const menuOf = ({ id, route, name, cooling }: RouteRow): (RowAction | false)[] => [
+    { label: '编辑', icon: <Pencil />, onSelect: () => openEditor(id) },
+    { label: '模拟选路', icon: <FlaskConical />, onSelect: () => openEditor(id, 'simulate') },
+    modelById.has(route.modelId) && {
+      label: '查看模型',
+      icon: <Eye />,
+      to: `/models?inspect=${encodeURIComponent(route.modelId)}`,
+    },
+    isNarrow && {
+      label: route.enabled === false ? '启用' : '停用',
+      icon: <Power />,
+      disabled: busy,
+      onSelect: () => {
+        void mutate({ type: 'route.toggle', ids: [id], enabled: route.enabled === false });
+      },
+    },
+    cooling && {
+      label: '清除冷却',
+      icon: <Snowflake />,
+      disabled: busy,
+      onSelect: () => {
+        void mutate({ type: 'route.clearCooldown', ids: [id] });
+      },
     },
     {
-      id: 'brand',
-      label: '品牌',
-      items: brandItems,
-      value: brandFilter,
-      onChange: setBrandFilter,
-      initialLimit: 12,
+      label: '复制',
+      icon: <Copy />,
+      disabled: busy,
+      onSelect: () => {
+        void mutate({ type: 'route.duplicate', id, newId: createUuid() });
+      },
     },
     {
-      id: 'strategy',
-      label: '策略',
-      items: strategyItems,
-      value: strategyFilter,
-      onChange: setStrategyFilter,
+      label: '导出',
+      icon: <Download />,
+      onSelect: () => {
+        downloadJson(`route-${id}`, route);
+        toast.success('路由已导出');
+      },
     },
     {
-      id: 'site',
-      label: '站点',
-      items: siteItems,
-      value: siteFilter,
-      onChange: setSiteFilter,
-      initialLimit: 10,
+      label: '删除',
+      icon: <Trash2 />,
+      disabled: busy,
+      confirm: {
+        title: (
+          <>
+            删除路由 <span translate="no">{name}</span>？
+          </>
+        ),
+        description: '应用不能再通过它调用对应的模型。连接和模型不受影响。',
+        confirmLabel: '删除路由',
+      },
+      onSelect: () => {
+        void mutate({ type: 'route.delete', ids: [id] });
+      },
     },
   ];
-
-  const resetAllFilters = () => {
-    setQuery('');
-    setStatusFilter(null);
-    setBrandFilter(null);
-    setStrategyFilter(null);
-    setSiteFilter(null);
-    if (modelParam && !createFlag) setParams({});
+  const batch = (ids: string[], clear: () => void) => {
+    const item = (label: string, onClick: () => void) => (
+      <Button key={label} size="xs" variant="ghost" disabled={busy} onClick={onClick}>
+        {label}
+      </Button>
+    );
+    return (
+      <>
+        {item('启用', () => void mutate({ type: 'route.toggle', ids, enabled: true }))}
+        {item('停用', () => void mutate({ type: 'route.toggle', ids, enabled: false }))}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="xs" variant="ghost" disabled={busy}>
+              调度方式
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center">
+            {(Object.keys(STRATEGIES) as Strategy[]).map((key) => (
+              <DropdownMenuItem
+                key={key}
+                onSelect={() => void mutate({ type: 'route.batchStrategy', ids, strategy: key })}
+              >
+                {STRATEGIES[key].label}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {item('清除冷却', () => void mutate({ type: 'route.clearCooldown', ids }))}
+        {item('导出', () => {
+          downloadJson(
+            'metapi-routes-selected',
+            state.routes.filter((route) => ids.includes(route.id)),
+          );
+          toast.success(`已导出 ${ids.length} 条路由`);
+        })}
+        <ConfirmButton
+          size="xs"
+          variant="ghost"
+          disabled={busy}
+          title={<>删除所选的 {ids.length} 条路由？</>}
+          description="应用不能再通过它们调用对应的模型。连接和模型不受影响。"
+          confirmLabel="删除路由"
+          onConfirm={() => {
+            void mutate({ type: 'route.delete', ids }).then((done) => {
+              if (done) clear();
+            });
+          }}
+        >
+          删除
+        </ConfirmButton>
+      </>
+    );
   };
 
-  const headerPiState: PiState =
-    filtered.length === 0
-      ? 'warning'
-      : readyCount > 0
-        ? 'success'
-        : blockedCount > 0
-          ? 'warning'
-          : 'idle';
-  const headerPiGreeting =
-    readyCount > 0
-      ? `${readyCount} 条路由可调度`
-      : blockedCount > 0
-        ? `${blockedCount} 条待启用连接`
-        : `共 ${state.routes.length} 条路由规则`;
-
   return (
-    <div className="space-y-4" aria-busy={busy || resource.loading}>
-      {resource.loading && (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在读取路由与实时决策…
-        </p>
-      )}
-      {resource.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {resource.error.message}
-          <Button variant="ghost" onClick={() => void resource.reload()}>
-            重试
-          </Button>
-        </p>
-      )}
-      {/* 页头 */}
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-0.5">
-        <div className="flex items-center gap-3.5">
-          <PiButton
-            state={headerPiState}
-            size={48}
-            bubbleSide="right"
-            label="路由调度吉祥物 π"
-            greeting={headerPiGreeting}
-          />
-          <div className="space-y-1.5">
-            <CorbelRiseTitle text="路由调度" />
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--cb-muted)] tabular-nums">
-              <span>
-                共{' '}
-                <strong className="font-semibold text-[var(--cb-text)]">
-                  {state.routes.length.toLocaleString()}
-                </strong>{' '}
-                条路由
-              </span>
-              <span>
-                <strong className="font-semibold text-[var(--cb-text)]">
-                  {totalChannels.toLocaleString()}
-                </strong>{' '}
-                条通道
-              </span>
-              <span>
-                可调度 <strong className="font-semibold text-[var(--cb-up)]">{readyCount}</strong>
-              </span>
-              {blockedCount > 0 && (
-                <span>
-                  无可用通道{' '}
-                  <strong className="font-semibold text-[var(--cb-down)]">{blockedCount}</strong>
-                </span>
+    <div className="space-y-5" aria-busy={busy || resource.loading}>
+      <PageHeading
+        title="路由调度"
+        count={resource.data ? state.routes.length : undefined}
+        action={
+          resource.data &&
+          !noRoutes && (
+            <>
+              <RouteActions routes={state.routes} missingTokens={missingTokens} action={maintenance} />
+              <CreateButton onClick={openCreate}>新建路由</CreateButton>
+            </>
+          )
+        }
+      />
+      <ResourceFeedback
+        error={resource.error ?? maintenance.error}
+        notice={maintenance.notice}
+        retry={() => void resource.reload()}
+      />
+      {(!modelParam || createFlag) && <RoutePanel rows={panelRows} onOpen={openEditor} />}
+      <Ledger
+        label="路由"
+        rows={views[view]}
+        twoColumns
+        pageSizes={[40, 80, 160]}
+        status={listStatus(resource)}
+        hasFilters={
+          !noRoutes && (
+            view !== 'all' ||
+            facets.some((group) => group.value !== null) ||
+            Boolean(modelParam && !createFlag)
+          )
+        }
+        resetKey={[...facets.map((group) => group.value), sort].join()}
+        onClearFilters={() => {
+          setView('all');
+          facets.forEach((group) => group.onChange(null));
+          if (modelParam && !createFlag) setParams({});
+        }}
+        searchText={({ route, name, sites, connections }) =>
+          `${name} ${route.modelId} ${sites.join(' ')} ${connections.join(' ')}`
+        }
+        views={{
+          label: '路由状态',
+          value: view,
+          onChange: setView,
+          items: [
+            { id: 'all', label: '全部', count: views.all.length },
+            { id: 'blocked', label: '没有可用通道', count: views.blocked.length },
+            { id: 'disabled', label: '已停用', count: views.disabled.length },
+          ],
+        }}
+        filters={
+          state.routes.length > 0 && (
+            <>
+              <FacetFilter
+                groups={facets}
+                sort={{ value: sort, onChange: setSort, items: [...SORTS] }}
+              />
+              {/* 从模型广场带入的模型范围 */}
+              {modelParam && !createFlag && (
+                <Button
+                  size="sm"
+                  variant="tinted"
+                  aria-label="清除模型筛选"
+                  onClick={() => setParams({})}
+                >
+                  <BrandAvatar model={modelParam} size={14} />
+                  <span translate="no" className="max-w-52 truncate">
+                    {modelParam}
+                  </span>
+                  <X />
+                </Button>
               )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              downloadJson('metapi-routes', state.routes);
-              toast.success(`已导出 ${state.routes.length} 条路由配置`);
-            }}
-          >
-            <Download />
-            导出配置
-          </Button>
-          <Button type="button" size="sm" onClick={openCreate}>
-            <Plus />
-            新建路由
-          </Button>
-        </div>
-      </div>
-
-      <RouteMaintenance selected={validSelectedIds} />
-      {/* 从模型广场带入的模型范围提示条 */}
-      {modelParam && !createFlag && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--cb-primary-soft)] px-4 py-2.5 text-xs text-[var(--cb-primary-ink)]">
-          <span className="flex items-center gap-2">
-            <BrandAvatar model={modelParam} size={16} />
-            仅显示匹配模型 <strong translate="no" className="font-mono font-semibold">{modelParam}</strong>{' '}
-            的路由规则
-          </span>
-          <Button type="button" size="xs" variant="ghost" onClick={() => setParams({})}>
-            <X />
-            查看全部路由
-          </Button>
-        </div>
-      )}
-
-      {/* 工具栏：搜索 + 排序 */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <SearchField
-          value={query}
-          onValueChange={setQuery}
-          placeholder="搜索路由名称、模型规则、上游连接或站点…"
-          showCancel="never"
-          className="min-w-60 flex-1"
-        />
-
-        <div className="flex items-center gap-1.5 max-sm:w-full">
-          <Select value={sort} onValueChange={(v) => setSort(v as RouteSort)}>
-            <SelectTrigger aria-label="排序依据" className="w-40 max-sm:flex-1">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value="channels">按通道数</SelectItem>
-              <SelectItem value="eligible">按可用通道数</SelectItem>
-              <SelectItem value="name">按路由名称</SelectItem>
-              <SelectItem value="state">按启用状态</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon"
-                aria-label={dir === 'asc' ? '当前升序，点击切换降序' : '当前降序，点击切换升序'}
-                onClick={() => setDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-              >
-                {dir === 'asc' ? <ArrowUpNarrowWide /> : <ArrowDownWideNarrow />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{dir === 'asc' ? '当前升序' : '当前降序'}</TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-
-      {/* 1.4.0 分行芯片筛选条 */}
-      <FacetFilterBar
-        groups={filterGroups}
-        total={filtered.length}
-        totalAll={state.routes.length}
-        onReset={() => {
-          setStatusFilter(null);
-          setBrandFilter(null);
-          setStrategyFilter(null);
-          setSiteFilter(null);
+            </>
+          )
+        }
+        batch={batch}
+        empty={
+          hasConnections && !hasUsableConnection ? (
+            <EmptyMessage
+              title="没有可用的连接"
+              state="warning"
+              action={
+                <Button asChild>
+                  <Link to="/sites">查看连接</Link>
+                </Button>
+              }
+            >
+              连接已停用或凭据已失效
+            </EmptyMessage>
+          ) : (
+            <EmptyMessage
+              title="还没有路由"
+              action={
+                hasUsableConnection ? (
+                  <Button disabled={maintenance.busy} onClick={() => void rebuildRoutes(maintenance)}>
+                    按现有连接生成
+                  </Button>
+                ) : (
+                  <Button asChild>
+                    <Link to={addConnectionPath()}>添加连接</Link>
+                  </Button>
+                )
+              }
+            >
+              添加连接后会自动生成，不用手动新建
+            </EmptyMessage>
+          )
+        }
+        line={(row) => {
+          const { route, name, sites, eligibleCount, availability } = row;
+          const partial = availability === 'ready' && eligibleCount < route.channels.length;
+          return {
+            name,
+            avatar: <RouteAvatar route={route} size={32} />,
+            // 列表窄时放不下两栏，通道灯顶替站点名。
+            subtitle:
+              availability === 'blocked' ? (
+                <span className="font-medium text-[var(--cb-down)]">
+                  {route.channels.length === 0 ? '还没有通道' : '没有可用通道'}
+                </span>
+              ) : (
+                <>
+                  <span className="flex h-5 items-center @xl/paper:hidden">
+                    <ChannelLamps route={route} connById={connById} />
+                  </span>
+                  <span className="@max-xl/paper:hidden">
+                    {partial ? (
+                      channelSummary(route.channels.length, eligibleCount, true)
+                    ) : (
+                      <>
+                        {route.strategy !== 'weighted' && <span className="mr-2">{STRATEGIES[route.strategy].label}</span>}
+                        <span translate="no" title={sites.join('、')}>
+                          {name === route.modelId ? sites.join('、') : route.modelId}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </>
+              ),
+            cells: [
+              {
+                id: 'channels',
+                className: 'flex justify-end @xl/paper:min-w-16',
+                content: (
+                  <>
+                    <span className="@max-xl/paper:hidden">
+                      <ChannelLamps route={route} connById={connById} />
+                    </span>
+                    <span className="sr-only">
+                      {channelSummary(route.channels.length, eligibleCount, availability !== 'disabled')}
+                    </span>
+                  </>
+                ),
+              },
+            ],
+            control: (
+              <Switch
+                size="sm"
+                className="ml-2 max-md:hidden"
+                aria-label={`启用路由 ${name}`}
+                disabled={busy}
+                checked={route.enabled !== false}
+                onCheckedChange={(enabled) => {
+                  void mutate({ type: 'route.toggle', ids: [route.id], enabled });
+                }}
+              />
+            ),
+            menu: menuOf(row),
+            dim: availability === 'disabled',
+            onOpen: () => openEditor(route.id),
+          };
         }}
       />
-
-      {/* 批量操作栏 */}
-      {validSelectedIds.length > 0 && (
-        <div
-          role="region"
-          aria-label="批量操作"
-          className="cb-float flex flex-wrap items-center gap-2 rounded-[20px] px-4 py-2.5"
-        >
-          <Badge variant="tinted" className="tabular-nums">
-            已选 {validSelectedIds.length} 条路由
-          </Badge>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              onClick={() => {
-                void mutate({
-                  type: 'route.toggle',
-                  ids: validSelectedIds,
-                  enabled: true,
-                });
-              }}
-            >
-              <Play />
-              批量启用
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              onClick={() => {
-                void mutate({
-                  type: 'route.toggle',
-                  ids: validSelectedIds,
-                  enabled: false,
-                });
-              }}
-            >
-              <Pause />
-              批量停用
-            </Button>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button type="button" size="xs" variant="secondary">
-                  <Shuffle />
-                  批量改策略
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuLabel>切换为调度策略</DropdownMenuLabel>
-                {(Object.keys(STRATEGIES) as Strategy[]).map((key) => (
-                  <DropdownMenuItem
-                    key={key}
-                    onSelect={() => {
-                      void mutate({
-                        type: 'route.batchStrategy',
-                        ids: validSelectedIds,
-                        strategy: key,
-                      });
-                    }}
-                  >
-                    {STRATEGIES[key].label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              onClick={() => {
-                const picked = state.routes.filter((r) => validSelectedIds.includes(r.id));
-                downloadJson('metapi-routes-selected', picked);
-                toast.success(`已导出 ${picked.length} 条路由`);
-              }}
-            >
-              <Download />
-              导出所选
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="destructive"
-              onClick={() => setPendingDelete(validSelectedIds)}
-            >
-              <Trash2 />
-              删除
-            </Button>
-          </div>
-
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            className="ms-auto"
-            onClick={() => setSelectedIds(new Set())}
-          >
-            取消选择
-          </Button>
-        </div>
-      )}
-
-      {/* 1.4.0 可展开路由列表 */}
-      {filtered.length === 0 ? (
-        <Card material="regular" elevation="flat">
-          <Empty>
-            <PiMascot state="warning" size={68} />
-            <EmptyHeader>
-              <EmptyTitle>没有匹配的路由规则</EmptyTitle>
-              <EmptyDescription>尝试清除筛选条件，或为目标模型新建一条调度路由。</EmptyDescription>
-            </EmptyHeader>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="secondary" onClick={resetAllFilters}>
-                清除筛选
-              </Button>
-              <Button type="button" onClick={openCreate}>
-                <Plus />
-                新建路由
-              </Button>
-            </div>
-          </Empty>
-        </Card>
-      ) : (
-        <Card material="thick" elevation="flat" className="gap-0 overflow-hidden py-0">
-          {/* 表头 */}
-          <div className={`grid items-center gap-3 border-b border-[var(--cb-line)] bg-[var(--cb-surface-2)] px-4 py-2.5 text-xs font-semibold text-[var(--cb-muted)] ${ROUTE_LIST_GRID_COLS}`}>
-            <div className="flex items-center justify-center">
-              <Checkbox
-                aria-label="全选当前页路由"
-                checked={allPageSelected ? true : somePageSelected ? 'indeterminate' : false}
-                onCheckedChange={(v) => togglePageAll(v === true)}
-              />
-            </div>
-            <span>路由 / 匹配模型</span>
-            <span className="hidden lg:inline">通道与站点</span>
-            <span className="hidden lg:inline">策略</span>
-            <span className="hidden lg:inline">状态</span>
-            <span className="hidden text-center lg:inline">启用</span>
-            <span className="text-end">操作</span>
-          </div>
-
-          {/* 路由条目 */}
-          <div className="divide-y divide-separator">
-            {pageItems.map(({ route, sites, eligibleCount, availability }) => (
-              <RouteRow
-                key={route.id}
-                route={route}
-                sites={sites}
-                eligibleCount={eligibleCount}
-                availability={availability}
-                isOpen={expandedId === route.id}
-                isSelected={selectedIds.has(route.id)}
-                setExpandedId={setExpandedId}
-                toggleSelect={toggleSelect}
-                openEditor={openEditor}
-                setPendingDelete={setPendingDelete}
-              />
-            ))}
-          </div>
-        </Card>
-      )}
-
-      {/* 分页 */}
-      <PaginationBar
-        page={safePage}
-        pageCount={pageCount}
-        pageSize={pageSize}
-        total={filtered.length}
-        pageSizeOptions={[15, 25, 50, 100]}
-        onPageChange={setPage}
-        onPageSizeChange={setPageSize}
-      />
-
-      {/* 右侧路由编辑器 / 模拟器 */}
       {editingRoute && (
-        <Suspense
-          fallback={
-            <p role="status" className="text-sm text-muted-foreground">
-              正在载入详情…
-            </p>
-          }
-        >
+        <Suspense fallback={null}>
           <RouteInspector
-            key={`${editingRoute.id}-${inspectorTab}`}
+            key={editingRoute.id}
             initial={editingRoute}
             create={createFlag}
-            defaultTab={inspectorTab}
+            simulateOnOpen={simulate}
             onClose={closeEditor}
           />
         </Suspense>
       )}
-
-      {/* 删除确认 */}
-      <AlertDialog
-        open={pendingDelete.length > 0}
-        onOpenChange={(open) => !open && setPendingDelete([])}
-      >
-        <AlertDialogContent className="gap-3.5 ring-1 ring-warning/35 data-[size=default]:sm:max-w-[26rem]">
-          <AlertDialogHeader>
-            <div className="flex items-center gap-3.5">
-              <PiMascot state="warning" size={44} />
-              <div className="min-w-0 flex-1 space-y-1">
-                <AlertDialogTitle className="text-base">
-                  删除 {pendingDelete.length} 条路由规则？
-                </AlertDialogTitle>
-                <AlertDialogDescription className="text-xs leading-relaxed">
-                  将同时移除这些规则下的通道配置，不会影响上游连接与模型目录。
-                </AlertDialogDescription>
-              </div>
-            </div>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="pt-1">
-            <AlertDialogCancel size="sm">取消</AlertDialogCancel>
-            <AlertDialogAction
-              size="sm"
-              variant="destructive"
-              onClick={() => {
-                void mutate({ type: 'route.delete', ids: pendingDelete });
-                setSelectedIds((prev) => {
-                  const next = new Set(prev);
-                  pendingDelete.forEach((id) => next.delete(id));
-                  return next;
-                });
-
-                setPendingDelete([]);
-              }}
-            >
-              确认删除
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

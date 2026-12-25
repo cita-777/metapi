@@ -9,12 +9,12 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { ArrowUpToLine, Layers, Plus } from 'lucide-react';
-import { Badge } from '@/components/ui/primitives';
+import { ArrowDownToLine, ArrowUpToLine } from 'lucide-react';
 import {
   applyChannelPriorityDrop,
   buildChannelPriorityBuckets,
   moveChannelByStep,
+  moveChannelToTier,
   type ChannelDropTarget,
   type RouteChannel,
   type Strategy,
@@ -27,7 +27,7 @@ const SWAP_COOLDOWN_MS = 110;
 const SETTLE_DURATION_MS = 260;
 
 function isInteractiveControl(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!(target instanceof HTMLElement) || target.closest('[data-drag-through]')) return false;
   return Boolean(
     target.closest(
       'button, a, input, textarea, select, label, [role="switch"], [role="slider"], [role="combobox"], [data-slot="slider"], [data-slot="stepper"], [data-slot="switch"], [data-no-drag]',
@@ -57,16 +57,14 @@ function findScrollAncestor(el: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
-function tierSubtitle(bucketIndex: number): string {
-  if (bucketIndex === 0) return '主力梯队 · 优先调度';
-  if (bucketIndex === 1) return '备用梯队 · 主力不可用时顺延';
-  return `顺延梯队 · P${bucketIndex - 1} 不可用时接管`;
-}
-
 export interface ChannelDragRenderContext {
   channel: RouteChannel;
+  /** 在第几档，从 0 开始。 */
   bucketIndex: number;
+  bucketCount: number;
   isDragging: boolean;
+  /** 移到某一档，焦点留在这条通道的档位按钮上。 */
+  onTierChange: (tier: number) => void;
 }
 
 interface RestingRect {
@@ -90,19 +88,24 @@ interface ActiveDragVisual {
  * 无把手、原位液态 FLIP 拖拽排序面板：
  * - 直接按住任意账号卡片非控件区域即可拖动，无需占用空间的拖拽把手，也不生成割裂的小悬浮定位盒；
  * - 被拖动的真实账号卡片本身以液态玻璃质感浮起并紧随指针（轻微横向阻尼摆动 + 抬升阴影）；
- * - 拖动经过其他卡片或跨梯队时，其余卡片与梯队通过 FLIP 弹簧动画如水流般平滑让位，松手后卡片弹性归位；
- * - 顶部定高条原地变形为「提升为新 P0」、梯队间隙就地亮起「插入新档位」、底部常驻「拆分到新档位」，全程 0px 突兀跳动。
+ * - 拖动经过其他卡片或跨档位时，其余卡片通过 FLIP 弹簧动画平滑让位，松手后卡片弹性归位；
+ * - 每一档都写明 P0、P1…，只有一档时也写，底部常驻新建下一档的投放区，让人看得出可以分档。
+ * - 拖动时顶部提示行原地变为“设为最优先”，档位间隙亮起“新的一档”，不推动上方的卡片。
+ *   触屏上没有拖动，用通道里的 P 档菜单调整。
  */
 export function ChannelPriorityBoard({
   channels,
   strategy,
-  compact = false,
+  locked = false,
+  nameOf,
   onReorder,
   renderChannel,
 }: {
   channels: RouteChannel[];
   strategy: Strategy;
-  compact?: boolean;
+  /** 合并路由的通道在来源路由里维护，这里只展示。 */
+  locked?: boolean;
+  nameOf: (channel: RouteChannel) => string;
   onReorder: (nextChannels: RouteChannel[]) => void;
   renderChannel: (ctx: ChannelDragRenderContext) => ReactNode;
 }) {
@@ -113,6 +116,9 @@ export function ChannelPriorityBoard({
   const restingScrollTopRef = useRef(0);
   const scrollHostRef = useRef<HTMLElement | null>(null);
   const settlingIdRef = useRef<string | null>(null);
+  // 换档后通道会重新挂载，记下要把焦点放回哪里。
+  const refocusRef = useRef<{ connId: string; menu: boolean } | null>(null);
+  const [announcement, setAnnouncement] = useState('');
 
   // 拖拽中的实时预览列表：松手后一次性提交，Esc 可一键无损还原
   const [previewChannels, setPreviewChannels] = useState<RouteChannel[] | null>(null);
@@ -121,7 +127,8 @@ export function ChannelPriorityBoard({
   const displayedChannels = previewChannels ?? channels;
   const orderKey = displayedChannels.map((c) => `${c.connId}:${c.priority ?? 0}`).join('|');
   const tierMode = strategy !== 'round_robin';
-  const canDrag = displayedChannels.length > 1;
+  // 轮询总是选最久没用过的通道，排列顺序不起作用，不提供拖动。
+  const canDrag = !locked && tierMode && displayedChannels.length > 1;
 
   const buckets = tierMode
     ? buildChannelPriorityBuckets(displayedChannels)
@@ -143,10 +150,9 @@ export function ChannelPriorityBoard({
   const latestRef = useRef({
     channels,
     displayedChannels,
-    tierMode,
     onReorder,
   });
-  latestRef.current = { channels, displayedChannels, tierMode, onReorder };
+  latestRef.current = { channels, displayedChannels, onReorder };
 
   const settleTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -159,6 +165,16 @@ export function ChannelPriorityBoard({
     }
     prevRectsRef.current = map;
   }, []);
+
+  // 放在 FLIP 之前，滚动到焦点时用的是通道的最终位置。
+  useLayoutEffect(() => {
+    const target = refocusRef.current;
+    refocusRef.current = null;
+    const item = target && itemRefs.current.get(target.connId);
+    if (!item) return;
+    const menu = target.menu ? item.querySelector<HTMLElement>('[data-tier-menu]') : null;
+    (menu ?? item).focus();
+  }, [orderKey]);
 
   // 仅在通道排序/档位变化或卡片拖拽中执行 FLIP 测量，避免滑块调节权重时触发同步重排
   useLayoutEffect(() => {
@@ -271,23 +287,20 @@ export function ChannelPriorityBoard({
 
       // 1. 检测「新建档位」区域（顶部新 P0 / 梯队间隙 / 底部拆分坞）
       let hoveredNewTier: number | null = null;
-      if (latestRef.current.tierMode) {
-        const zones = board.querySelectorAll<HTMLElement>('[data-drop-new-tier]');
-        for (const zone of zones) {
-          const rect = zone.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) continue;
-          const padY = Number(zone.dataset.dropNewTierPad ?? 6);
-          if (
-            clientY >= rect.top - padY &&
-            clientY <= rect.bottom + padY &&
-            clientX >= rect.left - 24 &&
-            clientX <= rect.right + 24
-          ) {
-            const idx = Number(zone.dataset.dropNewTier);
-            if (Number.isFinite(idx)) {
-              hoveredNewTier = idx;
-              break;
-            }
+      for (const zone of board.querySelectorAll<HTMLElement>('[data-drop-new-tier]')) {
+        const rect = zone.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const padY = Number(zone.dataset.dropNewTierPad ?? 6);
+        if (
+          clientY >= rect.top - padY &&
+          clientY <= rect.bottom + padY &&
+          clientX >= rect.left - 24 &&
+          clientX <= rect.right + 24
+        ) {
+          const idx = Number(zone.dataset.dropNewTier);
+          if (Number.isFinite(idx)) {
+            hoveredNewTier = idx;
+            break;
           }
         }
       }
@@ -307,9 +320,7 @@ export function ChannelPriorityBoard({
 
       // 2. 检测与相邻通道的实时液态穿插交换
       const current = latestRef.current.displayedChannels;
-      const ordered = latestRef.current.tierMode
-        ? buildChannelPriorityBuckets(current).flatMap((b) => b.channels)
-        : current;
+      const ordered = buildChannelPriorityBuckets(current).flatMap((b) => b.channels);
       const activeIdx = ordered.findIndex((c) => c.connId === meta.connId);
       if (activeIdx < 0) return;
 
@@ -338,9 +349,7 @@ export function ChannelPriorityBoard({
 
       if (!nextTarget) return;
 
-      const nextList = applyChannelPriorityDrop(current, meta.connId, nextTarget, {
-        tierMode: latestRef.current.tierMode,
-      });
+      const nextList = applyChannelPriorityDrop(current, meta.connId, nextTarget);
       if (!sameChannelOrder(current, nextList)) {
         meta.lastSwapAt = now;
         capturePreFlipRects();
@@ -452,7 +461,7 @@ export function ChannelPriorityBoard({
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
-        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keydown', onKeyDown, { capture: true });
         stopAutoScroll();
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
@@ -467,7 +476,7 @@ export function ChannelPriorityBoard({
         let finalList = latestRef.current.displayedChannels;
 
         // 若松手时停在「新建档位」区域，应用新档位拆分/提拔
-        if (commit && latestRef.current.tierMode && currentBoard) {
+        if (commit && currentBoard) {
           const zones = currentBoard.querySelectorAll<HTMLElement>('[data-drop-new-tier]');
           for (const zone of zones) {
             const r = zone.getBoundingClientRect();
@@ -480,12 +489,10 @@ export function ChannelPriorityBoard({
             ) {
               const insertAtBucketIndex = Number(zone.dataset.dropNewTier);
               if (Number.isFinite(insertAtBucketIndex)) {
-                finalList = applyChannelPriorityDrop(
-                  finalList,
-                  meta.connId,
-                  { kind: 'new_tier', insertAtBucketIndex },
-                  { tierMode: true },
-                );
+                finalList = applyChannelPriorityDrop(finalList, meta.connId, {
+                  kind: 'new_tier',
+                  insertAtBucketIndex,
+                });
                 break;
               }
             }
@@ -537,7 +544,9 @@ export function ChannelPriorityBoard({
       const onPointerCancel = () => finish(false);
       const onKeyDown = (ev: globalThis.KeyboardEvent) => {
         if (ev.key === 'Escape') {
+          // 只取消拖动，不让外层的抽屉也收到。
           ev.preventDefault();
+          ev.stopPropagation();
           finish(false);
         }
       };
@@ -545,10 +554,21 @@ export function ChannelPriorityBoard({
       window.addEventListener('pointermove', onPointerMove, { passive: false });
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerCancel);
-      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keydown', onKeyDown, { capture: true });
     },
     [canDrag, capturePreFlipRects, clearItemInlineStyles, evaluateLiveMove, stopAutoScroll],
   );
+
+  const moveChannel = (connId: string, next: RouteChannel[], menu: boolean) => {
+    if (sameChannelOrder(channels, next)) return;
+    capturePreFlipRects();
+    refocusRef.current = { connId, menu };
+    const tiers = buildChannelPriorityBuckets(next);
+    const tier = tiers.findIndex((item) => item.channels.some((channel) => channel.connId === connId));
+    const index = tiers[tier]!.channels.findIndex((channel) => channel.connId === connId);
+    setAnnouncement(`${nameOf(tiers[tier]!.channels[index]!)} 已移到 P${tier} 第 ${index + 1} 条`);
+    onReorder(next);
+  };
 
   const handleCardKeyDown = (
     e: KeyboardEvent<HTMLDivElement>,
@@ -558,22 +578,14 @@ export function ChannelPriorityBoard({
     if (!canDrag || e.target !== e.currentTarget) return;
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
-      capturePreFlipRects();
       const next =
-        e.shiftKey && tierMode
-          ? applyChannelPriorityDrop(
-              channels,
-              connId,
-              {
-                kind: 'new_tier',
-                insertAtBucketIndex: e.key === 'ArrowUp' ? 0 : bucketIndex + 1,
-              },
-              { tierMode: true },
-            )
-          : moveChannelByStep(channels, connId, e.key === 'ArrowUp' ? 'up' : 'down', { tierMode });
-      if (!sameChannelOrder(channels, next)) {
-        onReorder(next);
-      }
+        e.shiftKey
+          ? applyChannelPriorityDrop(channels, connId, {
+              kind: 'new_tier',
+              insertAtBucketIndex: e.key === 'ArrowUp' ? 0 : bucketIndex + 1,
+            })
+          : moveChannelByStep(channels, connId, e.key === 'ArrowUp' ? 'up' : 'down');
+      moveChannel(connId, next, false);
     }
   };
 
@@ -585,47 +597,39 @@ export function ChannelPriorityBoard({
     activeBucketIndex >= 0 ? buckets[activeBucketIndex]!.channels.length : 0;
 
   const canPromoteToNewP0 =
-    tierMode && activeConnId !== null && !(activeBucketIndex === 0 && activeBucketCount === 1);
+    activeConnId !== null && !(activeBucketIndex === 0 && activeBucketCount === 1);
 
   const canDemoteToBottomTier =
-    tierMode &&
-    !(activeConnId !== null && activeBucketIndex === buckets.length - 1 && activeBucketCount === 1);
+    activeConnId !== null &&
+    !(activeBucketIndex === buckets.length - 1 && activeBucketCount === 1);
 
   return (
-    <div ref={boardRef} data-testid="route-channel-sortable-list" className="space-y-2">
-      {/* 顶部定高条（32px）：静止时轻提示，拖动时原地变为「提升为新 P0」投放区（0px 跳动） */}
+    <div ref={boardRef} data-testid="route-channel-sortable-list" className="relative space-y-2">
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
+      {/* 顶部定高条（32px）：静止时轻提示，拖动时原地变为“设为最优先”投放区（0px 跳动） */}
       {canDrag && (
         <div
           data-testid={canPromoteToNewP0 ? 'route-priority-new-layer-target' : undefined}
           data-drop-new-tier={canPromoteToNewP0 ? '0' : undefined}
           data-drop-new-tier-pad="8"
           className={cn(
-            'flex min-h-8 items-center justify-between gap-2 rounded-control px-2.5 text-xs transition-all duration-150',
+            'flex min-h-8 items-center gap-2 rounded-control border border-dashed px-1 text-xs transition-colors duration-150 pointer-coarse:hidden',
             canPromoteToNewP0
               ? dragVisual?.hoveredNewTier === 0
-                ? 'border border-dashed border-primary bg-primary/18 font-medium text-primary-ink shadow-xs'
-                : 'border border-dashed border-primary/40 bg-primary/6 text-primary-ink/90'
-              : 'border border-transparent text-muted-foreground',
+                ? 'border-[var(--cb-text)] bg-[var(--cb-well)] font-semibold'
+                : 'border-[var(--cb-line-2)]'
+              : 'cb-faint border-transparent',
           )}
         >
           {canPromoteToNewP0 ? (
             <span className="mx-auto inline-flex items-center gap-1.5">
               <ArrowUpToLine className="size-3.5" />
-              松手提升为新 P0（最高优先）
+              拖到这里，设为最优先
             </span>
           ) : (
-            <>
-              <span>
-                {tierMode
-                  ? '直接拖动通道卡片即可实时换位、跨梯队迁移，或拖至下方新建档位'
-                  : '轮询模式忽略优先级 P，直接拖动通道卡片可调整轮转顺序'}
-              </span>
-              {!compact && tierMode && (
-                <span className="hidden text-xs text-muted-foreground/80 sm:inline">
-                  Esc 取消 · 聚焦卡片支持 ↑↓ / Shift+↑↓
-                </span>
-              )}
-            </>
+            <span>拖动调整优先级</span>
           )}
         </div>
       )}
@@ -650,41 +654,26 @@ export function ChannelPriorityBoard({
                 data-testid="route-priority-bucket-card"
                 data-priority-tier={bucketIndex}
                 className={cn(
-                  'rounded-[18px] border p-2.5 transition-colors duration-200',
-                  containsDragging
-                    ? 'border-[var(--cb-primary)]/45 bg-[var(--cb-primary-soft)]/50'
-                    : isTopTier && tierMode
-                      ? 'border-[var(--cb-line-2)] bg-[var(--cb-surface)]'
-                      : 'border-[var(--cb-line)] bg-[var(--cb-surface-2)]',
+                  'rounded-[20px] bg-[var(--cb-well)] p-1.5 transition-shadow duration-200',
+                  containsDragging && 'shadow-[inset_0_0_0_1.5px_var(--cb-line-2)]',
                 )}
               >
                 {tierMode && (
                   <div
                     data-testid="route-priority-bucket-header"
-                    className="mb-2 flex items-center justify-between gap-2 px-1"
+                    className="flex items-baseline gap-2 px-3 pt-1.5 pb-2 text-xs"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Badge
-                        variant={containsDragging || isTopTier ? 'tinted' : 'secondary'}
-                        className={cn(
-                          'h-5 px-2 font-mono text-xs leading-none font-semibold transition-all',
-                          containsDragging && 'ring-1 ring-primary/50',
-                        )}
-                      >
-                        P{bucketIndex}
-                      </Badge>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {tierSubtitle(bucketIndex)}
+                    <span className="font-semibold">P{bucketIndex}</span>
+                    {buckets.length > 1 && (
+                      <span className="cb-faint truncate">
+                        {isTopTier ? '优先使用' : `P${bucketIndex - 1} 都不可用时使用`}
                       </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                      {bucket.channels.length} 条通道
-                    </span>
+                    )}
                   </div>
                 )}
 
                 <div role="list" className="space-y-1.5">
-                  {bucket.channels.map((ch) => {
+                  {bucket.channels.map((ch, index) => {
                     const isDragging = activeConnId === ch.connId;
                     const isSettling =
                       dragVisual?.settling === true && dragVisual.connId === ch.connId;
@@ -700,8 +689,8 @@ export function ChannelPriorityBoard({
                         tabIndex={canDrag ? 0 : undefined}
                         aria-label={
                           tierMode
-                            ? `通道 ${ch.connId}，当前 P${bucketIndex}，拖动或按方向键调整排序`
-                            : `通道 ${ch.connId}，拖动或按方向键调整轮转顺序`
+                            ? `${nameOf(ch)}，P${bucketIndex} 第 ${index + 1} 条${canDrag ? '，按上下方向键调整顺序' : ''}`
+                            : nameOf(ch)
                         }
                         data-testid="route-channel-shell"
                         data-channel-conn={ch.connId}
@@ -710,17 +699,19 @@ export function ChannelPriorityBoard({
                         onPointerDown={(e) => startCardDrag(e, ch.connId)}
                         onKeyDown={(e) => handleCardKeyDown(e, ch.connId, bucketIndex)}
                         className={cn(
-                          'glass-focus relative rounded-xl select-none will-change-transform',
+                          'relative rounded-[14px] outline-none select-none will-change-transform focus-visible:ring-2 focus-visible:ring-ring',
                           canDrag && 'cursor-grab active:cursor-grabbing',
-                          isDragging &&
-                            'z-40 shadow-[var(--cb-shadow-pop)] ring-1 ring-[var(--cb-primary)]/55',
+                          isDragging && 'z-40 shadow-[var(--cb-shadow-pop)]',
                           isSettling && 'z-30',
                         )}
                       >
                         {renderChannel({
                           channel: ch,
                           bucketIndex,
+                          bucketCount: buckets.length,
                           isDragging,
+                          onTierChange: (tier) =>
+                            moveChannel(ch.connId, moveChannelToTier(channels, ch.connId, tier), true),
                         })}
                       </div>
                     );
@@ -728,43 +719,42 @@ export function ChannelPriorityBoard({
                 </div>
               </div>
 
-              {/* 梯队间隙：拖动经过时就地亮起「插入新档位」（0px 布局跳动） */}
+              {/* 档位间隙：拖动经过时就地亮起“插入新档位”（0px 布局跳动） */}
               {showBetweenGap && (
                 <div
                   data-testid={
-                    tierMode && activeConnId && !gapRedundant
+                    activeConnId && !gapRedundant
                       ? 'route-priority-new-layer-target'
                       : undefined
                   }
                   data-drop-new-tier={
-                    tierMode && activeConnId && !gapRedundant ? String(gapInsertIndex) : undefined
+                    activeConnId && !gapRedundant ? String(gapInsertIndex) : undefined
                   }
                   data-drop-new-tier-pad="8"
                   className="relative flex h-3.5 items-center"
                 >
-                  {tierMode && activeConnId && !gapRedundant && (
+                  {activeConnId && !gapRedundant && (
                     <div className="flex w-full items-center gap-2">
                       <span
                         className={cn(
                           'h-px flex-1 border-t border-dashed transition-colors',
-                          gapHighlighted ? 'border-primary' : 'border-separator/80',
+                          gapHighlighted ? 'border-[var(--cb-text)]' : 'border-[var(--cb-line-2)]',
                         )}
                       />
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-badge border border-dashed px-2 py-0.5 text-xs leading-none font-medium transition-all',
+                          'relative z-10 inline-flex items-center rounded-full px-2 py-0.5 text-xs leading-none font-semibold',
                           gapHighlighted
-                            ? 'scale-105 border-primary bg-primary/18 text-primary-ink shadow-xs'
-                            : 'border-separator bg-background/80 text-muted-foreground',
+                            ? 'bg-[var(--cb-pill)] text-[var(--cb-on-pill)]'
+                            : 'cb-faint bg-[var(--cb-surface)]',
                         )}
                       >
-                        <Layers className="size-2.5" />
-                        插入新档位
+                        新的一档
                       </span>
                       <span
                         className={cn(
                           'h-px flex-1 border-t border-dashed transition-colors',
-                          gapHighlighted ? 'border-primary' : 'border-separator/80',
+                          gapHighlighted ? 'border-[var(--cb-text)]' : 'border-[var(--cb-line-2)]',
                         )}
                       />
                     </div>
@@ -776,29 +766,22 @@ export function ChannelPriorityBoard({
         })}
       </div>
 
-      {/* 底部常驻新档位投放坞 */}
-      {tierMode && canDrag && (
+      {/* 常驻的新档位投放区。最后一档只剩正在拖动的这一条时，再往下放没有意义，不接收投放。 */}
+      {canDrag && (
         <div
           data-testid="route-priority-new-layer-target"
           data-drop-new-tier={canDemoteToBottomTier ? String(buckets.length) : undefined}
           data-drop-new-tier-pad="10"
           className={cn(
-            'flex items-center justify-center gap-1.5 rounded-control border border-dashed px-3 py-2 text-xs transition-all duration-150',
-            !canDemoteToBottomTier
-              ? 'border-separator/50 text-muted-foreground/50'
-              : dragVisual?.hoveredNewTier === buckets.length
-                ? 'border-primary bg-primary/18 font-medium text-primary-ink shadow-xs'
-                : activeConnId
-                  ? 'border-primary/45 bg-primary/6 text-primary-ink/90'
-                  : 'border-separator/80 bg-fill-faint/40 text-muted-foreground',
+            'flex min-h-11 items-center justify-center gap-1.5 rounded-[20px] border border-dashed px-3 text-xs transition-colors duration-150 pointer-coarse:hidden',
+            canDemoteToBottomTier && dragVisual?.hoveredNewTier === buckets.length
+              ? 'border-[var(--cb-text)] bg-[var(--cb-well)] font-semibold'
+              : 'border-[var(--cb-line-2)]',
+            !canDemoteToBottomTier && 'cb-faint',
           )}
         >
-          <Plus className="size-3.5" />
-          <span>
-            {activeConnId && canDemoteToBottomTier
-              ? `松手拆分到新档位 P${activeBucketCount === 1 ? buckets.length - 1 : buckets.length}`
-              : `拖入此处拆分到更低优先级档位（新建 P${buckets.length}）`}
-          </span>
+          <ArrowDownToLine className="size-3.5" />
+          拖到这里，新建 P{activeBucketCount === 1 ? buckets.length - 1 : buckets.length}
         </div>
       )}
     </div>

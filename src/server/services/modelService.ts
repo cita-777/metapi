@@ -18,6 +18,7 @@ import {
   isUsableAccountToken,
 } from './accountTokenService.js';
 import {
+  isApiKeyConnection,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
   requiresManagedAccountTokens,
@@ -43,6 +44,7 @@ import {
   setModelContextLengths,
 } from './modelContextLengthCache.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
+import { isApiKeyRejected } from './apiKeyRejection.js';
 import {
   discoverAntigravityModelsFromCloud,
   discoverClaudeModelsFromCloud,
@@ -1251,7 +1253,9 @@ async function refreshAccountModelAvailability(
       setModelContextLengths(previousModelContextLengths ?? new Map(), modelContextScope);
     });
     const firstMessage = failureMessages[0] || '';
-    const errorCode = firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
+    const apiKey = !firstMessage && isApiKeyConnection(account) && account.apiToken?.trim();
+    const rejected = apiKey && await withAccountProxyOverride(accountProxyUrl, () => isApiKeyRejected(site, apiKey));
+    const errorCode = rejected ? 'unauthorized' : firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,

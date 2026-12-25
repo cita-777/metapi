@@ -1,5 +1,7 @@
 import '../../test-fixtures/isolatedDb.js';
-import { describe, expect, it } from 'vitest';
+import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { detectSite } from '../siteDetector.js';
 import { OpenAiAdapter } from './openai.js';
 import { ClaudeAdapter } from './claude.js';
 import { CodexAdapter } from './codex.js';
@@ -15,6 +17,10 @@ const providers = [
 ];
 
 describe('official provider detection', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
   it.each(providers)('keeps $host detection inside the parsed origin', async ({ adapter, host, path }) => {
     expect(await adapter.detect(`https://${host}${path}`)).toBe(true);
     for (const url of [
@@ -28,5 +34,27 @@ describe('official provider detection', () => {
     ]) {
       expect(await adapter.detect(url), url).toBe(false);
     }
+  });
+
+  it('带 /v1 的地址直接识别失败时，去掉路径后再识别一次', async () => {
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const target = String(input);
+      if (target === 'http://relay.example.test/api/status') {
+        return new Response(JSON.stringify({ success: true, data: { system_name: 'New API' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const detected = await detectSite('http://relay.example.test/v1');
+    expect(detected).toEqual({
+      url: 'http://relay.example.test',
+      platform: 'new-api',
+    });
   });
 });

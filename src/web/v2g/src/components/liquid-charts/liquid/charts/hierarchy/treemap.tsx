@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   ChartFrame,
   ChartScope,
@@ -264,6 +265,7 @@ export function Treemap({
   describe,
   className,
 }: TreemapProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const tree = useMemo(() => buildTree(data, { rootName, sort }), [data, rootName, sort]);
   const [localView, setLocalView] = useState<string | null>(null);
@@ -604,14 +606,14 @@ export function Treemap({
   const focusRows: TooltipRow[] = focusTile
     ? [
         {
-          label: "Value",
+          label: words.value,
           color: cssOf(focusTile.node),
           value: <Figure value={focusTile.node.value} {...format} className={roles.figureS} />,
         },
         ...(focusTile.node.parent && focusTile.node.parent !== tree
           ? [
               {
-                label: <>Of <span translate={focusTile.node.parent.translate === false ? "no" : undefined}>{nameNode(focusTile.node.parent)}</span></>,
+                label: <span translate={focusTile.node.parent.translate === false ? "no" : undefined}>{words.of(nameNode(focusTile.node.parent))}</span>,
                 color: cssOf(focusTile.node.parent),
                 muted: true,
                 value: (
@@ -626,7 +628,7 @@ export function Treemap({
             ]
           : []),
         {
-          label: "Of total",
+          label: words.ofTotal,
           color: "var(--chart-ink-3)",
           muted: true,
           value: (
@@ -708,7 +710,7 @@ export function Treemap({
             describe={(index) => (tiles[index] ? speak(tiles[index].node) : "")}
             table={{
               caption: `${label}: ${nameNode(view)}`,
-              columns: ["Part", "Value", "Of parent", "Of total"],
+              columns: [words.part, words.value, words.ofParent, words.ofTotal],
               rows: tableRows,
             }}
           >

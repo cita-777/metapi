@@ -23,23 +23,21 @@ export async function refreshModelsAndRebuildRoutes(options: RebuildTokenRoutesO
   return refreshModelsAndRebuildRoutesViaModelService(options);
 }
 
-export function queueRefreshModelsAndRebuildRoutesTask(input: {
-  type: string;
-  title: string;
-  dedupeKey?: string;
-  notifyOnFailure?: boolean;
-  successMessage: (currentTask: { result?: unknown }) => string;
-  failureMessage: (currentTask: { error?: string | null }) => string;
-}) {
+/** 后台刷新全部模型并重建路由。同一时间只跑一个，重复触发时返回正在执行的任务。 */
+export function queueModelRefreshAndRouteRebuild(options: RebuildTokenRoutesOptions = {}) {
   return startBackgroundTask(
     {
-      type: input.type,
-      title: input.title,
-      dedupeKey: input.dedupeKey || 'refresh-models-and-rebuild-routes',
-      notifyOnFailure: input.notifyOnFailure ?? true,
-      successMessage: input.successMessage,
-      failureMessage: input.failureMessage,
+      type: 'route',
+      title: '刷新模型并重建路由',
+      dedupeKey: 'refresh-models-and-rebuild-routes',
+      notifyOnFailure: true,
+      successMessage: (currentTask) => {
+        const rebuild = (currentTask.result as Partial<Awaited<ReturnType<typeof refreshModelsAndRebuildRoutes>>> | null)?.rebuild;
+        if (!rebuild) return '刷新模型并重建路由已完成';
+        return `刷新模型并重建路由完成：新增路由 ${rebuild.createdRoutes}，移除旧路由 ${rebuild.removedRoutes ?? 0}，新增通道 ${rebuild.createdChannels}，移除通道 ${rebuild.removedChannels}`;
+      },
+      failureMessage: (currentTask) => `刷新模型并重建路由失败：${currentTask.error || 'unknown error'}`,
     },
-    async () => refreshModelsAndRebuildRoutes(),
+    async () => refreshModelsAndRebuildRoutes(options),
   );
 }

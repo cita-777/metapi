@@ -41,7 +41,7 @@ export async function readRoutingInsightSamples(
       tokenSamples: number;
       costSamples: number;
     }>,
-    Array<{ access: string | null; count: number }>,
+    Array<{ access: string | null; count: number; firstAt: string | null }>,
   ] = await Promise.all([
     db
       .select({
@@ -96,7 +96,11 @@ export async function readRoutingInsightSamples(
       .groupBy(schema.insightDayUsage.localDay)
       .all(),
     db
-      .select({ access: schema.proxyLogs.accessTypeSnapshot, count: sql<number>`count(*)` })
+      .select({
+        access: schema.proxyLogs.accessTypeSnapshot,
+        count: sql<number>`count(*)`,
+        firstAt: sql<string | null>`min(${schema.proxyLogs.createdAt})`,
+      })
       .from(schema.proxyLogs)
       .where(
         and(
@@ -135,7 +139,9 @@ export async function readRoutingInsightSamples(
       return null;
     }
   })();
-  if (!projection.startedAt || Date.parse(projection.startedAt) > Date.parse(from))
+  // 启用采集之前没有调用就没有遗漏，新部署的实例头两天都是这种情况。
+  const startedAt = projection.startedAt ? Date.parse(projection.startedAt) : Infinity;
+  if (counts.some(({ firstAt }) => (parseStoredUtcDateTime(firstAt)?.getTime() ?? Infinity) < startedAt))
     reason.push('窗口起点早于统计采集启用时间');
   if (retainedFrom !== null && retainedFrom > Date.parse(from)) reason.push('原始日志留存不足');
   if (retained && retainedFrom === null) reason.push('日志留存边界未知');

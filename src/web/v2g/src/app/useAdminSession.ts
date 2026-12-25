@@ -66,6 +66,9 @@ export function useAdminSession() {
 
   useEffect(() => {
     if (!session.token) {
+      // 主动退出时会先清掉这个标记；还留着就是用着用着失效了，要说一声为什么回到登录页。
+      if (approvedGeneration.current !== null) setError('登录已失效，请重新登录');
+      approvedGeneration.current = null;
       setValidated(null);
       setChecking(false);
       return;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { enumLabels, enumLabelText, enumOptions, resolveEnumLabel, resolveLogStatusLabel, resolveProviderLabel, type EnumKind } from './enumLabels';
+import { enumLabels, enumLabelText, enumOptions, resolveEnumLabel, resolveProviderLabel, type EnumKind } from './enumLabels';
 
 describe('后端枚举的显示边界', () => {
   it.each(Object.keys(enumLabels) as EnumKind[])('%s 的已知值有显示文案，过滤值保持原样', (kind) => {
@@ -22,12 +22,10 @@ describe('后端枚举的显示边界', () => {
     expect(resolveEnumLabel('accessType', value)).toEqual({ label: '未知', translate: true, tone: 'secondary' });
   });
 
-  it('成功、重试、失败与客户端断开采用不同语义', () => {
-    expect(resolveLogStatusLabel('success')).toMatchObject({ label: '成功', tone: 'success' });
-    expect(resolveLogStatusLabel('retried')).toMatchObject({ label: '重试', tone: 'warning' });
-    expect(resolveLogStatusLabel('failed')).toMatchObject({ label: '失败', tone: 'destructive' });
-    expect(resolveLogStatusLabel('failed', 'client_abort')).toMatchObject({ label: '客户端断开', tone: 'secondary' });
-    expect(resolveLogStatusLabel('new_status')).toMatchObject({ label: 'new_status', tone: 'secondary', translate: false });
+  it('成功、重试与失败采用不同语义', () => {
+    expect(resolveEnumLabel('requestStatus', 'success')).toMatchObject({ label: '成功', tone: 'success' });
+    expect(resolveEnumLabel('requestStatus', 'retried')).toMatchObject({ label: '重试', tone: 'warning' });
+    expect(resolveEnumLabel('requestStatus', 'failed')).toMatchObject({ label: '失败', tone: 'destructive' });
   });
 
   it('级别表格与筛选复用标签和警告语义', () => {

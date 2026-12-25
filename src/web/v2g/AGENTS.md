@@ -1,6 +1,8 @@
 # V2g 管理端
 
 - 改界面前先读 [README.md](README.md) 和仓库根目录的 [design.md](../../../design.md)，核对当前组件和样式。
-- 优先复用 [components/ui](src/components/ui/) 的按钮、菜单、选择器和浮层等交互原语，跨页面的导航、主题选择等用 [components/shared](src/components/shared/)。
-- 按[测试写法](../../../AGENTS.md#测试写法)断言用户可见的文本、角色和可用状态。
+- 优先复用 [components/ui](src/components/ui/) 的按钮、菜单、选择器和浮层等交互原语，列表、筛选、状态灯、抽屉和表单项用 [components/shared](src/components/shared/)，分工见[共享组件](README.md#共享组件)。
+- 精简界面时只减文字，不减功能。挪动或合并页面前，对照改动前的页面和后端接口，确认操作、字段和筛选条件都还能找到，旧地址能跳转。
+- 开关和保存按[生效方式](README.md#生效方式)处理，文字按[文案](README.md#文案)写。
+- 按[测试写法](../../../AGENTS.md#测试写法)断言用户可见的文本、角色和可用状态。页面测试复用 [src/testing](src/testing/)，用法见[页面测试](README.md#页面测试)。
 - [交付验收](../../../CONTRIBUTING.md#界面设计与组件复用)和[截图](../../../AGENTS.md#pr-与分支)只用合成数据，覆盖有数据的列表和长文本等场景。另做本地排查时，真实数据库仅使用脱敏副本，副本、相关截图和报告只放在本地临时目录，不入库。

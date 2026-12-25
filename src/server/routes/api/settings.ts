@@ -33,6 +33,7 @@ import {
   parseBackupImportPayload,
   parseBackupWebdavConfigPayload,
   parseBackupWebdavExportPayload,
+  parseNotificationTestPayload,
 } from '../../contracts/settingsRoutePayloads.js';
 import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
 import { getRequestClientIp } from '../../middleware/auth.js';
@@ -503,8 +504,14 @@ export async function settingsRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post('/api/settings/notify/test', async (_, reply) => {
-    const result = await sendNotification('测试通知', '这是一条来自 Metapi 的已保存通知渠道连通性测试。', 'info', { bypassThrottle: true, manualTest: true });
+  app.post<{ Body: unknown }>('/api/settings/notify/test', async (request, reply) => {
+    const parsedBody = parseNotificationTestPayload(request.body);
+    if (!parsedBody.success) return reply.code(400).send({ success: false, message: parsedBody.error });
+    // 指定渠道时只测这一个，不打扰其他已启用的渠道。
+    const { channel } = parsedBody.data;
+    const result = await sendNotification('测试通知', '这是一条来自 Metapi 的已保存通知渠道连通性测试。', 'info', {
+      bypassThrottle: true, manualTest: true, ...(channel ? { channels: [channel] } : {}),
+    });
     const success = result.attempted > 0 && result.failed === 0;
     return reply.code(result.succeeded > 0 ? 200 : 400).send({
       ...result, success, anySucceeded: result.succeeded > 0,

@@ -1,197 +1,193 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Download, Copy } from 'lucide-react';
-import { api, type InsightLogQuery } from '../../../api';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp, Download } from 'lucide-react';
+import { api, type InsightLog, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
 import { useDomainResource } from '@/app/domainResources';
-import {
-  Badge,
-  Card,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/primitives';
 import { Button } from '@/components/ui/button';
-import { FilterBar } from '@/components/shared/FilterBar';
-import { DateTimePicker } from '@/components/shared/DateTimeRange';
-import { PageHeading, Stats, Choice, Editor, copyText } from '@/components/shared/ManagementUi';
-import { BrandAvatar } from '@/components/shared/BrandAvatar';
-import { PaginationBar } from '@/components/shared/PaginationBar';
+import { useSidebar } from '@/components/ui/sidebar';
 import { toast } from '@/components/ui/toast';
-import { formatUsd, formatCompactUsd, formatCompactNumber, formatInteger, formatDurationMs, formatDateTimeLocal } from '../../../domain/displayFormat';
-import { resolveConnectionLabel, resolveLogConnectionLabel } from '../../../domain/connectionLabel';
-import { EnumLabel, LogStatusBadge } from '@/components/shared/EnumLabel';
-import { ProxyDebugPanel } from './proxy-logs/ProxyDebugPanel';
+import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { DateTimeRange } from '@/components/shared/DateTimeRange';
+import { FacetFilter } from '@/components/shared/FacetFilter';
+import { Feed } from '@/components/shared/Feed';
+import { LedgerRow } from '@/components/shared/Ledger';
+import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
+import { Money } from '@/components/shared/Money';
+import { resolveConnectionLabel, resolveLogConnectionLabel, siteBeside } from '../../../domain/connectionLabel';
+import {
+  formatCompactNumber,
+  formatDateTimeLocal,
+  formatDurationMs,
+  formatInteger,
+  formatTimeLocal,
+} from '../../../domain/displayFormat';
+import { ResourceFeedback } from './management/ResourceFeedback';
+import { useDownstreamKeys } from './management/resourceQueries';
+import { DebugRecords } from './proxy-logs/DebugRecords';
+import { LogDetail } from './proxy-logs/LogDetail';
+import { LogPanel } from './proxy-logs/LogPanel';
+import { deletedKeyLabel, failureOf, logLamp } from './proxy-logs/logPresentation';
+import { LOG_VIEWS, logQuery, useLogFilters, type LogView } from './proxy-logs/useLogFilters';
 
-function LogDetail({ id, onClose }: { id: number; onClose: () => void }) {
-  const resource = useDomainResource(
-    ['usage'],
-    (signal) => api.getInsightLogDetail(id, { signal }),
-    { resourceKey: id },
+const ACCESS = [
+  { key: 'account', label: '账号接入' },
+  { key: 'oauth', label: 'OAuth' },
+  { key: 'unknown', label: '未知归属' },
+] as const;
+
+function LogRow({
+  log,
+  accounts,
+  keyLabel,
+  onOpen,
+}: {
+  log: InsightLog;
+  accounts: Parameters<typeof resolveLogConnectionLabel>[1];
+  keyLabel?: { label: string; translate: boolean };
+  onOpen: () => void;
+}) {
+  const { isNarrow } = useSidebar();
+  const connection = resolveLogConnectionLabel(log, accounts);
+  const failure = failureOf(log);
+  const lamp = logLamp(log);
+  const time = (
+    <time title={formatDateTimeLocal(log.createdAt)} className="tabular-nums">{formatTimeLocal(log.createdAt)}</time>
   );
-  const detail = resource.data;
   return (
-    <Editor title="请求详情" description={`#${id}`} onClose={onClose}>
-      {resource.loading && <p role="status">正在读取详情…</p>}
-      {resource.error && (
-        <p role="alert" className="text-destructive">
-          {resource.error.message}
-        </p>
-      )}
-      {detail && (
-        <>
-          <div className="flex flex-wrap gap-2">
-            <LogStatusBadge status={detail.status} terminationReason={detail.terminationReason} />
-            <Badge variant="secondary"><EnumLabel kind="terminationReason" value={detail.terminationReason} /></Badge>
-            <Badge variant="outline"><EnumLabel kind="accessType" value={detail.accessType} /></Badge>
-          </div>
-          {detail.errorMessage && (
-            <p translate="no" className="break-words rounded-2xl bg-[var(--cb-down-soft)] p-3.5 text-sm">
-              {detail.errorMessage}
-            </p>
-          )}
-          {/* 无空格的长模型名、站点名在字段内断行，不撑出边框。 */}
-          <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[var(--cb-line)] p-4 text-sm [&>dd]:break-words">
-            <dt>请求 / 实际模型</dt>
-            <dd>
-              {detail.modelRequested ? <span translate="no">{detail.modelRequested}</span> : '未知'} /{' '}
-              {detail.modelActual ? <span translate="no">{detail.modelActual}</span> : '未知'}
-            </dd>
-            <dt>输入 / 输出 / 总 Token</dt>
-            <dd>
-              {formatInteger(detail.promptTokens)} / {formatInteger(detail.completionTokens)} /{' '}
-              {formatInteger(detail.totalTokens)}
-            </dd>
-            <dt>费用 / 用量来源</dt>
-            <dd>
-              {detail.estimatedCost === null ? '未知' : formatUsd(detail.estimatedCost)} /{' '}
-              <EnumLabel kind="usageSource" value={detail.usageSource} />
-            </dd>
-            <dt>延迟 / 首字节</dt>
-            <dd>
-              {formatDurationMs(detail.latencyMs)} / {formatDurationMs(detail.firstByteLatencyMs)}
-            </dd>
-            <dt>路由 / 通道 / 账号</dt>
-            <dd>
-              {detail.routeId ?? '未知'} / {detail.channelId ?? '未知'} /{' '}
-              {detail.accountId ?? '未知'}
-            </dd>
-            <dt>历史站点 / 接入</dt>
-            <dd>
-              {detail.siteName ? <span translate="no">{detail.siteName}</span> : '历史未采集'} / <EnumLabel kind="accessType" value={detail.accessType} />
-            </dd>
-            <dt>重试次数 / HTTP</dt>
-            <dd>
-              {detail.retryCount ?? '未知'} / {detail.httpStatus ?? '未知'}
-            </dd>
-          </dl>
-          <p className="text-xs text-muted-foreground">
-            日志未保存请求正文；重试将打开同模型的新会话。客户端断开不能区分主动停止与网络断开。
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button asChild size="sm" variant="secondary">
-              <Link
-                to={`/playground?model=${encodeURIComponent(detail.modelRequested ?? detail.modelActual ?? '')}&fromLog=${id}`}
+    <LedgerRow
+      line={{
+        name: log.modelRequested ?? '未知模型',
+        avatar: <BrandAvatar model={log.modelRequested ?? 'unknown'} size={26} />,
+        subtitle: (
+          <span className="flex min-w-0 gap-2.5">
+            {isNarrow && time}
+            {failure && (
+              <span
+                className={
+                  lamp === 'error'
+                    ? 'shrink-0 font-medium text-[var(--cb-down)]'
+                    : lamp === 'warn'
+                      ? 'shrink-0 font-medium text-[var(--cb-warn)]'
+                      : 'shrink-0'
+                }
               >
-                在操练场重试
-              </Link>
-            </Button>
-            <Button asChild size="sm" variant="secondary">
-              <Link to={`/routes?model=${encodeURIComponent(detail.modelRequested ?? '')}`}>
-                检查模型路由
-              </Link>
-            </Button>
-            {detail.accountId && (
-              <Button asChild size="sm" variant="secondary">
-                <Link to={`/accounts?q=${detail.accountId}`}>查看连接</Link>
-              </Button>
+                {failure.short}
+              </span>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => void copyText(JSON.stringify(detail, null, 2))}
+            <span
+              translate={connection.translate ? undefined : 'no'}
+              title={`${connection.label} ${siteBeside(connection.label, log.siteName)}`.trim()}
+              className="truncate"
             >
-              <Copy />
-              复制详情
-            </Button>
-          </div>
-          <pre className="max-h-72 overflow-auto rounded-2xl border border-[var(--cb-line)] bg-[var(--cb-surface-2)] p-3.5 text-xs">
-            {JSON.stringify(detail, null, 2)}
-          </pre>
-        </>
-      )}
-    </Editor>
+              <span className="cb-muted">{connection.label}</span>{' '}
+              <span className="ml-1">{siteBeside(connection.label, log.siteName)}</span>
+            </span>
+            {keyLabel && (
+              <span
+                translate={keyLabel.translate ? undefined : 'no'}
+                title={keyLabel.label}
+                className="max-w-40 shrink-0 truncate"
+              >
+                {keyLabel.label}
+              </span>
+            )}
+          </span>
+        ),
+        cells: [
+          !isNarrow && { id: 'time', className: 'cb-faint w-12 text-right', content: time },
+          {
+            id: 'latency',
+            className: 'hidden w-16 text-right tabular-nums @2xl/paper:block',
+            content: <span title="耗时">{formatDurationMs(log.latencyMs)}</span>,
+          },
+          {
+            id: 'tokens',
+            className: 'hidden w-36 justify-end gap-3 tabular-nums @3xl/paper:flex',
+            content: (
+              <span
+                title={`输入 ${formatInteger(log.promptTokens)}，输出 ${formatInteger(log.completionTokens)} Token`}
+                className="inline-flex gap-3"
+              >
+                <span className="inline-flex items-center gap-0.5">
+                  <ArrowUp className="size-3 opacity-60" aria-hidden="true" />
+                  {formatCompactNumber(log.promptTokens)}
+                </span>
+                <span className="inline-flex min-w-12 items-center justify-end gap-0.5">
+                  <ArrowDown className="size-3 opacity-60" aria-hidden="true" />
+                  {formatCompactNumber(log.completionTokens)}
+                </span>
+              </span>
+            ),
+          },
+        ],
+        // 没有成功的调用一般不计费，不显示 $0.00。
+        value: (
+          <span className="inline-block text-sm sm:min-w-24">
+            {log.estimatedCost !== null && (log.estimatedCost > 0 || !failure) && <Money value={log.estimatedCost} />}
+          </span>
+        ),
+        onOpen,
+      }}
+    />
   );
-}
-
-function downloadCsv(blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'metapi-usage.csv';
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 export default function LogsPage() {
-  const [params] = useSearchParams();
-  const [status, setStatus] = useState(params.get('status') ?? 'all');
-  const [account, setAccount] = useState('all');
-  const [site, setSite] = useState('all');
-  const [access, setAccess] = useState('all');
-  const [date, setDate] = useState('');
-  const [search, setSearch] = useState(params.get('q') ?? '');
-  const queryText = useDeferredValue(search);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const [detail, setDetail] = useState<number | null>(() =>
-    Number(params.get('detail')) > 0 ? Number(params.get('detail')) : null,
-  );
+  const { feed, filters, narrowed, set, clear, openDetail } = useLogFilters();
   const [exporting, setExporting] = useState(false);
   const exportController = useRef<AbortController | null>(null);
   useEffect(() => () => exportController.current?.abort(), []);
-  useEffect(() => setPage(1), [status, account, site, access, date, queryText, pageSize]);
-  const dates = date
-    ? {
-        from: new Date(`${date}T00:00:00`).toISOString(),
-        to: (() => {
-          const end = new Date(`${date}T00:00:00`);
-          end.setDate(end.getDate() + 1);
-          return end.toISOString();
-        })(),
-      }
-    : {};
   const query: InsightLogQuery = {
-    limit: pageSize,
-    offset: (page - 1) * pageSize,
-    search: queryText,
-    ...(status === 'stopped'
-      ? { terminationReason: 'client_abort' }
-      : {
-          status:
-            status === 'success' || status === 'failed' || status === 'retried' ? status : 'all',
-        }),
-    ...(account !== 'all' ? { accountId: Number(account) } : {}),
-    ...(site !== 'all' ? { siteId: Number(site) } : {}),
-    ...(access === 'account' || access === 'oauth' || access === 'unknown'
-      ? { accessType: access }
-      : {}),
-    ...dates,
+    limit: feed.limit,
+    offset: feed.offset,
+    search: feed.q,
+    ...logQuery(filters),
   };
   const resource = useDomainResource(['usage'], (signal) => api.getInsightLogs(query, { signal }), {
     resourceKey: JSON.stringify(query),
     pollIntervalMs: 30_000,
   });
-  const filters = useDomainResource(['accounts', 'sites'], async (signal) => {
+  const directory = useDomainResource(['accounts', 'sites'], async (signal) => {
     const [accounts, sites] = await Promise.all([
       api.getManagementAccounts(false, { signal }),
       api.getManagementSites({ signal }),
     ]);
     return { accounts: accounts.accounts, sites };
   });
-  const summary = resource.data?.summary;
+  const accounts = directory.data?.accounts;
+  const keys = useDownstreamKeys().data ?? undefined;
+  // 客户端名称由服务器给出，这里只去掉分类前缀。只有协议类的能用来筛选。
+  const clients = useDomainResource(['usage'], async (signal) => {
+    const { clientOptions } = await api.getProxyLogsMeta(undefined, { signal });
+    return clientOptions
+      .filter((item) => item.value.startsWith('family:'))
+      .map((item) => ({
+        key: item.value.slice('family:'.length),
+        label: item.label.replace(/^协议 · /, ''),
+        translate: false,
+      }));
+  }).data ?? [];
+  // 密钥删除后日志还在，本页出现过的仍然可以选。
+  const deletedKeys = keys
+    ? [...new Set([Number(filters.keyId ?? 0), ...(resource.data?.items ?? []).map((log) => log.downstreamApiKeyId ?? 0)])]
+        .filter((id) => id > 0 && !keys.some((key) => key.id === id))
+    : [];
+  // 只有“全部”的汇总带着每一段的数量，切到某一段后沿用。
+  const { status: view, ...scope } = { ...filters, detail: null, q: feed.q };
+  const scopeKey = JSON.stringify(scope);
+  const counted = useRef<{ key: string; summary: InsightLogsResponse['summary'] }>(undefined);
+  if (view === 'all' && resource.data) counted.current = { key: scopeKey, summary: resource.data.summary };
+  const summary = counted.current?.key === scopeKey ? counted.current.summary : undefined;
+  const counts: Partial<Record<LogView, number>> = summary
+    ? {
+        success: summary.successCount,
+        failed: summary.failedCount,
+        retried: summary.retriedCount,
+        stopped: summary.clientAbortCount,
+      }
+    : {};
+  const mixedAccess =
+    !!accounts?.some((item) => item.oauthProvider) && accounts.some((item) => !item.oauthProvider);
   const exportRows = async () => {
     if (exportController.current) return;
     const controller = new AbortController();
@@ -199,10 +195,13 @@ export default function LogsPage() {
     setExporting(true);
     try {
       const result = await api.exportInsightLogs(query, { signal: controller.signal });
-      downloadCsv(result.blob);
-      toast.success(
-        `已导出全部 ${result.count} 条筛选结果 · ${result.timezone} · ${result.from} — ${result.to}`,
-      );
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'metapi-usage.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success(`已导出 ${result.count} 条日志`);
     } catch (error) {
       if (!controller.signal.aborted)
         toast.error(error instanceof Error ? error.message : '导出失败');
@@ -215,204 +214,150 @@ export default function LogsPage() {
     <div className="space-y-5">
       <PageHeading
         title="使用日志"
-        description="列表、汇总与导出共用筛选；计数单位为调用/尝试，旧记录的接入归属保持未知。"
+        count={resource.data?.total}
         action={
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={exporting}
-            onClick={() => void exportRows()}
-          >
-            <Download />
-            导出当前结果
-          </Button>
+          <>
+            <DebugRecords />
+            {!!resource.data?.total && (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                title="导出当前结果，最多 31 天、10,000 条"
+                aria-label="导出当前结果"
+                disabled={exporting}
+                onClick={() => void exportRows()}
+              >
+                <Download />
+              </Button>
+            )}
+          </>
         }
       />
-      <Stats
-        items={[
-          { label: '调用 / 尝试', value: summary?.totalCount ?? '—' },
-          {
-            label: '成功率',
-            value: summary?.totalCount
-              ? `${((summary.successCount / summary.totalCount) * 100).toFixed(1)}%`
-              : '—',
-            hint: `重试 ${formatInteger(summary?.retriedCount ?? 0)} · 客户端断开 ${formatInteger(summary?.clientAbortCount ?? 0)}`,
-          },
-          {
-            label: 'Token 用量',
-            value: summary?.tokenSamples ? formatCompactNumber(summary.totalTokens) : '未知',
-            title: summary?.tokenSamples ? formatInteger(summary.totalTokens) : undefined,
-            hint: `${formatInteger(summary?.tokenSamples ?? 0)} 条有效样本`,
-          },
-          {
-            label: '消费 / 平均延迟',
-            value: summary?.costSamples ? formatCompactUsd(summary.estimatedCost) : '未知',
-            title: summary?.costSamples ? formatUsd(summary.estimatedCost, { exact: true }) : undefined,
-            hint: `${formatDurationMs(summary?.averageLatencyMs)} · ${formatInteger(summary?.latencySamples ?? 0)} 条延迟样本`,
-          },
-        ]}
-      />
-      <FilterBar
-          label="搜索日志"
-          value={search}
-          onValueChange={setSearch}
-          placeholder="搜索模型、账号或错误…"
-      >
-        <Choice
-          label="请求状态"
-          value={status}
-          onChange={setStatus}
-          options={[
-            { value: 'all', label: '全部状态' },
-            { value: 'success', label: '成功' },
-            { value: 'failed', label: '失败' },
-            { value: 'retried', label: '重试尝试' },
-            { value: 'stopped', label: '客户端断开' },
-          ]}
-        />
-        <Choice
-          label="接入类型"
-          value={access}
-          onChange={setAccess}
-          options={[
-            { value: 'all', label: '全部接入' },
-            { value: 'account', label: '账号接入' },
-            { value: 'oauth', label: 'OAuth' },
-            { value: 'unknown', label: '未知归属' },
-          ]}
-        />
-        <Choice
-          label="日志连接"
-          value={account}
-          onChange={setAccount}
-          options={[
-            { value: 'all', label: '全部连接' },
-            ...(filters.data?.accounts ?? []).map((item) => ({
-              value: String(item.id),
-              ...resolveConnectionLabel(item),
-            })),
-          ]}
-        />
-        <Choice
-          label="日志站点"
-          value={site}
-          onChange={setSite}
-          options={[
-            { value: 'all', label: '全部历史站点' },
-            ...(filters.data?.sites ?? []).map((item) => ({
-              value: String(item.id),
-              label: item.name,
-              translate: false,
-            })),
-          ]}
-        />
-        <DateTimePicker label="日志日期" value={date} onChange={setDate} />
-      </FilterBar>
-      <p className="text-xs text-muted-foreground">
-        CSV 导出最多 31 天、10,000 条；超出范围请按日期筛选后导出。
-      </p>
-      {resource.error && (
-        <p role="alert" className="text-destructive">
-          {resource.error.message}
-          <Button variant="ghost" onClick={() => void resource.reload()}>
-            重试
-          </Button>
-        </p>
+      <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
+      {resource.data && (
+        <LogPanel logs={resource.data.items} summary={resource.data.summary} onOpen={openDetail} />
       )}
-      {resource.loading && <p role="status">正在读取日志…</p>}
-      <Card className="overflow-x-auto">
-        <Table className="[&_td]:px-3 [&_th]:px-3">
-          <TableHeader>
-            <TableRow>
-              {[
-                '模型 / 时间',
-                '上游连接 / 站点',
-                '结果',
-                '耗时',
-                '输入 / 输出',
-                '消费',
-                '详情',
-              ].map((label) => (
-                <TableHead key={label}>{label}</TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {(resource.data?.items ?? []).map((log) => (
-              <TableRow key={log.id}>
-                <TableCell>
-                  <button onClick={() => setDetail(log.id)} className="max-w-full text-left">
-                    {/* 长模型名单行截断，悬停看全文，不把结果、消费等列挤出可视区。 */}
-                    <span className="flex max-w-52 items-center gap-2 xl:max-w-64">
-                      <BrandAvatar model={log.modelRequested ?? 'unknown'} size={18} />
-                      {log.modelRequested ? (
-                        <span translate="no" title={log.modelRequested} className="truncate">
-                          {log.modelRequested}
-                        </span>
-                      ) : (
-                        '未知模型'
-                      )}
-                    </span>
-                    <span className="text-xs text-muted-foreground">{formatDateTimeLocal(log.createdAt)}</span>
-                  </button>
-                </TableCell>
-                <TableCell>
-                  {(() => {
-                    const identity = resolveLogConnectionLabel(log, filters.data?.accounts);
-                    return (
-                      <p title={identity.label} className="max-w-44 truncate xl:max-w-52">
-                        <span translate={identity.translate ? undefined : 'no'}>{identity.label}</span>
-                      </p>
-                    );
-                  })()}
-                  {/* 只截断站点名，接入方式始终可见。 */}
-                  <p className="flex max-w-44 items-center gap-1 overflow-hidden text-xs text-muted-foreground xl:max-w-52">
-                    {log.siteName ? (
-                      <span translate="no" title={log.siteName} className="min-w-0 truncate">
-                        {log.siteName}
-                      </span>
-                    ) : (
-                      <span className="min-w-0 truncate">历史未采集</span>
-                    )}
-                    <span className="shrink-0">
-                      · <EnumLabel kind="accessType" value={log.accessType} />
-                    </span>
-                  </p>
-                </TableCell>
-                <TableCell>
-                  <LogStatusBadge status={log.status} terminationReason={log.terminationReason} />
-                </TableCell>
-                <TableCell className="tabular-nums">{formatDurationMs(log.latencyMs)}</TableCell>
-                <TableCell className="tabular-nums">
-                  {formatInteger(log.promptTokens)} / {formatInteger(log.completionTokens)}
-                </TableCell>
-                <TableCell className="tabular-nums" title={formatUsd(log.estimatedCost, { exact: true })}>
-                  {formatUsd(log.estimatedCost)}
-                </TableCell>
-                <TableCell>
-                  <Button size="xs" variant="ghost" onClick={() => setDetail(log.id)}>
-                    查看请求
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        {!resource.loading && resource.data?.total === 0 && (
-          <p className="p-8 text-center text-muted-foreground">当前筛选没有日志。</p>
-        )}
-      </Card>
-      <PaginationBar
-        page={page}
-        pageCount={Math.max(1, Math.ceil((resource.data?.total ?? 0) / pageSize))}
-        pageSize={pageSize}
-        total={resource.data?.total ?? 0}
-        pageSizeOptions={[25, 50, 100]}
-        onPageChange={setPage}
-        onPageSizeChange={setPageSize}
-      />
-      <ProxyDebugPanel />
-      {detail !== null && <LogDetail id={detail} onClose={() => setDetail(null)} />}
+      <Feed
+        label="日志"
+        feed={feed}
+        rows={resource.data?.items}
+        total={resource.data?.total}
+        status={listStatus(resource)}
+        dateOf={(log) => log.createdAt}
+        views={{ label: '请求状态', value: view, onChange: (status) => set({ status: status === 'all' ? null : status }), items: LOG_VIEWS.map((item) => ({ ...item, count: counts[item.id] })) }}
+        filters={
+          <FacetFilter
+            groups={[
+              {
+                id: 'key',
+                label: '下游密钥',
+                value: filters.keyId,
+                onChange: (keyId) => set({ keyId }),
+                items: [
+                  ...(keys ?? []).map((key) => ({ key: String(key.id), label: key.name, translate: false })),
+                  ...deletedKeys.map((id) => ({ key: String(id), label: deletedKeyLabel(id) })),
+                ],
+              },
+              {
+                id: 'site',
+                label: '站点',
+                value: filters.siteId,
+                onChange: (siteId) => set({ siteId }),
+                // 没有连接的站点可能还有以前的日志，排在后面。
+                items: [...(directory.data?.sites ?? [])]
+                  .sort((left, right) => Number(right.accountCount > 0) - Number(left.accountCount > 0))
+                  .map((item) => ({ key: String(item.id), label: item.name, translate: false })),
+              },
+              {
+                id: 'account',
+                label: '连接',
+                value: filters.accountId,
+                onChange: (accountId) => set({ accountId }),
+                items: (accounts ?? []).map((item) => ({ key: String(item.id), ...resolveConnectionLabel(item) })),
+              },
+              {
+                id: 'client',
+                label: '客户端',
+                value: filters.client,
+                onChange: (client) => set({ client }),
+                items: clients,
+              },
+              {
+                id: 'access',
+                label: '接入方式',
+                value: filters.access,
+                onChange: (access) => set({ access }),
+                items: mixedAccess ? [...ACCESS] : ACCESS.filter((item) => item.key === filters.access),
+              },
+            ]}
+            controls={[
+              {
+                id: 'time',
+                label: '时间',
+                value:
+                  filters.from || filters.to
+                    ? [filters.from, filters.to].map((value) => value.replace('T', ' ')).join(' – ')
+                    : null,
+                onClear: () => set({ from: null, to: null }),
+                control: (
+                  <DateTimeRange
+                    from={filters.from}
+                    to={filters.to}
+                    onFromChange={(from) => set({ from })}
+                    onToChange={(to) => set({ to })}
+                  />
+                ),
+              },
+            ]}
+          />
+        }
+        narrowed={narrowed}
+        onClear={clear}
+        empty={
+          <EmptyMessage
+            title="还没有调用记录"
+            state="idle"
+            action={
+              <>
+                <Button asChild>
+                  <Link to="/playground">去操练场试一次</Link>
+                </Button>
+                <Button variant="secondary" asChild>
+                  <Link to="/downstream-keys">查看下游密钥</Link>
+                </Button>
+              </>
+            }
+          />
+        }
+      >
+        {(log) => {
+          const key = log.downstreamApiKeyId
+            ? keys?.find((item) => item.id === log.downstreamApiKeyId)
+            : undefined;
+          const keyLabel = key
+            ? { label: key.name, translate: false }
+            : log.downstreamApiKeyId && keys
+              ? { label: deletedKeyLabel(log.downstreamApiKeyId), translate: true }
+              : undefined;
+          return (
+            <LogRow
+              log={log}
+              accounts={accounts}
+              keyLabel={keyLabel}
+              onOpen={() => openDetail(log.id)}
+            />
+          );
+        }}
+      </Feed>
+      {filters.detail && (
+        <LogDetail
+          id={Number(filters.detail)}
+          accounts={accounts}
+          keys={keys}
+          clients={clients}
+          onClose={() => openDetail(null)}
+        />
+      )}
     </div>
   );
 }

@@ -33,6 +33,7 @@ const siteConfigurationErrorStatus = {
   invalid: 400,
   'not-found': 404,
   conflict: 409,
+  duplicate: 409,
   undetected: 400,
   'create-failed': 500,
 } as const;
@@ -174,7 +175,11 @@ export async function sitesRoutes(app: FastifyInstance) {
     const parsed = parseSiteCreatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await createSiteConfiguration(parsed.data);
-    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({
+      error: result.error,
+      reason: result.reason,
+      ...(result.existingSiteId ? { existingSiteId: result.existingSiteId } : {}),
+    });
     if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
@@ -187,7 +192,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     const parsed = parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await updateSiteConfiguration(id, parsed.data);
-    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error });
+    if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error, reason: result.reason });
     if (request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
@@ -387,7 +392,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const result = await detectSite(parsedBody.data.url);
-    if (!result) return reply.code(400).send({ error: 'Could not detect platform. Please specify manually.' });
+    if (!result) return reply.code(400).send({ error: 'Could not detect platform. Please specify manually.', reason: 'undetected' });
     return result;
   });
 }

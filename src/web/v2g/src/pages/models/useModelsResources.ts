@@ -15,9 +15,12 @@ export type ModelConnection = {
   platform: string;
   type: 'API Key' | '账号' | 'OAuth';
   status: Status;
+  /** 凭据已失效，要先更新凭据才能启用。 */
+  expired: boolean;
   latency: number | null;
   balance: number | null;
   available: boolean;
+  tokens: MarketplaceModel['accounts'][number]['tokens'];
 };
 type Access = { connections: ModelConnection[]; sites: Set<string>; activeCount: number };
 
@@ -60,13 +63,15 @@ export function projectModelsResources(
         : account.credentialMode === 'apikey'
           ? 'API Key'
           : '账号',
-      status: account.status === 'active' ? 'ok' : 'off',
+      status: account.status === 'active' ? 'ok' : account.status === 'expired' ? 'error' : 'off',
+      expired: account.status === 'expired',
       latency: account.latency,
       balance: account.balance,
       available:
         account.available === true &&
         account.siteStatus === 'active' &&
         account.status === 'active',
+      tokens: account.tokens,
     }));
     offered.forEach((connection) => connections.set(connection.id, connection));
     if (offered.length)
@@ -132,9 +137,7 @@ export function useModelsResources() {
           );
           return;
         }
-        toast.success(
-          `已${enabled ? '启用' : '停用'} ${result.successIds.length} 个账号及其全部模型`,
-        );
+        toast.success(enabled ? '连接已启用' : '连接已停用');
       } catch (error) {
         if (!controller.signal.aborted)
           toast.error(error instanceof Error ? error.message : '账号状态更新失败');

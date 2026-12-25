@@ -129,7 +129,7 @@ it('Toast 不阻止快捷键，已有模态说明面板会阻止另开命令面�
   await hotkey();
   await settleLazyPalette();
   await hotkey();
-  const info = Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('当前会话'))!;
+  const info = document.querySelector<HTMLButtonElement>('button[aria-label="当前会话"]')!;
   await act(async () => info.click());
   expect(document.querySelector('button[aria-label="关闭会话信息"]')).not.toBeNull();
   await hotkey();
@@ -146,13 +146,15 @@ it('Toast 不阻止快捷键，已有模态说明面板会阻止另开命令面�
 it('主题选择、顶栏切换与持久化使用同一个外观状态', async () => {
   const picker = document.querySelector<HTMLButtonElement>('button[aria-label^="主题配色："]')!;
   await act(async () => picker.click());
+  expect(document.querySelector('[role="dialog"][aria-label="主题配色"]')).not.toBeNull();
+  expect(document.querySelector('[role="tablist"][aria-label="外观模式"]')).not.toBeNull();
   const dark = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.trim() === '深色')!;
   await act(async () => dark.click());
   expect(localStorage.getItem('theme_mode')).toBe('dark');
   expect(document.documentElement.classList.contains('dark')).toBe(true);
   expect(dark.getAttribute('aria-selected')).toBe('true');
 
-  const ocean = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((option) => option.textContent?.includes('深海蔚蓝'))!;
+  const ocean = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')).find((option) => option.textContent?.includes('深海蔚蓝'))!;
   await act(async () => ocean.click());
   expect(document.documentElement.getAttribute('data-palette')).toBe('ocean');
   expect(localStorage.getItem('metapi:corbel:palette')).toBe('ocean');

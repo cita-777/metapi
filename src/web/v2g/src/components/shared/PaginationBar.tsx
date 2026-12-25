@@ -1,9 +1,4 @@
-import {
-  ChevronLeft,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Select,
@@ -12,6 +7,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/controls';
+import { cn } from '@/lib/utils';
+import { formatInteger } from '../../../../domain/displayFormat';
 
 export function PaginationBar({
   page,
@@ -21,6 +18,7 @@ export function PaginationBar({
   pageSizeOptions = [12, 24, 48, 96],
   onPageChange,
   onPageSizeChange,
+  className,
 }: {
   page: number;
   pageCount: number;
@@ -29,96 +27,58 @@ export function PaginationBar({
   pageSizeOptions?: number[];
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
+  className?: string;
 }) {
-  if (total === 0) return null;
-  const start = (page - 1) * pageSize + 1;
-  const end = Math.min(total, page * pageSize);
+  // 一页就能放下时不需要翻页，也不需要改每页数量。
+  if (total <= Math.min(...pageSizeOptions)) return null;
+  const from = (page - 1) * pageSize + 1;
+  const to = Math.min(page * pageSize, total);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-muted-foreground tabular-nums">
+    <nav
+      aria-label="分页"
+      className={cn('flex items-center justify-between gap-3 text-xs text-muted-foreground tabular-nums', className)}
+    >
       <span>
-        显示第 <strong className="font-medium text-foreground">{start}</strong>–
-        <strong className="font-medium text-foreground">{end}</strong> 项，共{' '}
-        <strong className="font-medium text-foreground">
-          {total.toLocaleString()}
-        </strong>{' '}
-        项
+        {formatInteger(from)}–{formatInteger(to)}
+        <span className="cb-faint"> / {formatInteger(total)}</span>
       </span>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2">
-          <span>每页</span>
-          <Select
-            value={String(pageSize)}
-            onValueChange={(v) => onPageSizeChange(Number(v))}
+      <div className="flex items-center gap-1">
+        <Select value={String(pageSize)} onValueChange={(v) => onPageSizeChange(Number(v))}>
+          <SelectTrigger
+            aria-label="每页显示数量"
+            size="sm"
+            className="h-8 bg-transparent text-xs text-muted-foreground max-sm:hidden"
           >
-            <SelectTrigger
-              aria-label="每页显示数量"
-              size="sm"
-              className="w-[4.75rem]"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {pageSizeOptions.map((n) => (
-                <SelectItem key={n} value={String(n)}>
-                  {n}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <span className="min-w-[5.5rem] text-center">
-          第 <strong className="font-medium text-foreground">{page}</strong> /{' '}
-          {pageCount} 页
-        </span>
-
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon-xs"
-            aria-label="第一页"
-            disabled={page <= 1}
-            onClick={() => onPageChange(1)}
-            className="max-sm:hidden"
-          >
-            <ChevronsLeft />
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon-xs"
-            aria-label="上一页"
-            disabled={page <= 1}
-            onClick={() => onPageChange(page - 1)}
-          >
-            <ChevronLeft />
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon-xs"
-            aria-label="下一页"
-            disabled={page >= pageCount}
-            onClick={() => onPageChange(page + 1)}
-          >
-            <ChevronRight />
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="icon-xs"
-            aria-label="最后一页"
-            disabled={page >= pageCount}
-            onClick={() => onPageChange(pageCount)}
-            className="max-sm:hidden"
-          >
-            <ChevronsRight />
-          </Button>
-        </div>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {pageSizeOptions.map((n) => (
+              <SelectItem key={n} value={String(n)}>
+                每页 {n}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="上一页"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+        >
+          <ChevronLeft className="size-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="下一页"
+          disabled={page >= pageCount}
+          onClick={() => onPageChange(page + 1)}
+        >
+          <ChevronRight className="size-4" />
+        </Button>
       </div>
-    </div>
+    </nav>
   );
 }

@@ -17,7 +17,7 @@ describe('unrecognized site errors', () => {
   it.each(['/api/sites', '/api/sites/detect'])('returns a client error instead of success from %s', async (url) => {
     const response = await app.inject({ method: 'POST', url, payload: { name: 'Unknown site', url: 'https://unknown.example.com' } });
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({ error: 'Could not detect platform. Please specify manually.' });
+    expect(response.json()).toEqual({ error: 'Could not detect platform. Please specify manually.', reason: 'undetected' });
     expect(await database.db.select().from(database.schema.sites).all()).toHaveLength(0);
   });
 

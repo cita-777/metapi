@@ -26,7 +26,7 @@ export function ComboboxInputGroup({
     <BaseCombobox.InputGroup
       {...props}
       className={cn(
-        "flex h-10 w-full items-center gap-1.5 rounded-xl border border-input bg-card px-3.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30 dark:bg-input/30",
+        "flex h-11 w-full items-center gap-1.5 rounded-control border border-transparent bg-muted pr-3.5 pl-4 transition-colors hover:bg-[var(--cb-line)] focus-within:border-ring focus-within:bg-card focus-within:ring-3 focus-within:ring-ring/15 has-[input[aria-invalid=true]]:border-destructive has-[input[aria-invalid=true]]:ring-3 has-[input[aria-invalid=true]]:ring-destructive/20 dark:has-[input[aria-invalid=true]]:border-destructive/50 dark:has-[input[aria-invalid=true]]:ring-destructive/40",
         className,
       )}
     >
@@ -43,7 +43,7 @@ export function ComboboxInput({
     <BaseCombobox.Input
       {...props}
       className={cn(
-        "min-w-0 flex-1 border-none bg-transparent py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
+        "min-w-0 flex-1 border-none bg-transparent py-1 text-sm text-ellipsis text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
         className,
       )}
     />
@@ -86,7 +86,7 @@ export function ComboboxContent({
       >
         <BaseCombobox.Popup
           className={cn(
-            "w-[var(--anchor-width,auto)] max-w-[var(--available-width,100vw)] origin-(--transform-origin) overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none",
+            "w-[var(--anchor-width,auto)] max-w-[var(--available-width,100vw)] origin-(--transform-origin) overflow-hidden rounded-[18px] bg-popover text-popover-foreground shadow-[var(--cb-shadow-pop)] ring-1 ring-foreground/8 outline-none",
             className,
           )}
         >
@@ -120,7 +120,7 @@ export function ComboboxList({
     <BaseCombobox.List
       {...props}
       className={cn(
-        "max-h-[min(20rem,var(--available-height,100dvh))] scroll-py-1.5 overflow-y-auto overscroll-contain p-1 outline-none data-[empty]:p-0",
+        "max-h-[min(20rem,var(--available-height,100dvh))] scroll-py-1.5 overflow-y-auto overscroll-contain p-1.5 outline-none data-[empty]:p-0",
         className,
       )}
     />
@@ -138,7 +138,7 @@ export function ComboboxItem({
     <Item
       {...props}
       className={cn(
-        "flex min-h-7 cursor-pointer select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-popover-foreground outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:opacity-50",
+        "flex min-h-9 cursor-pointer select-none items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm text-popover-foreground outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:opacity-50",
         className,
       )}
     >
@@ -171,8 +171,14 @@ export function Combobox({
   searchPlaceholder,
   emptyText = "没有匹配项",
   translateLabels = true,
+  customHint,
+  start,
+  display,
   className,
+  popupClassName,
   "aria-label": label,
+  "aria-invalid": invalid,
+  "aria-describedby": describedBy,
 }: {
   options: ComboOption[];
   disabled?: boolean;
@@ -182,8 +188,17 @@ export function Combobox({
   searchPlaceholder?: string;
   emptyText?: string;
   translateLabels?: boolean;
+  /** 允许直接使用列表里没有的内容，这句话写在那一项下面。 */
+  customHint?: string;
+  /** 放在当前值前面，例如品牌图标。 */
+  start?: ReactNode;
+  /** 位置窄时代替当前值显示的短名称。 */
+  display?: string;
   className?: string;
+  popupClassName?: string;
   "aria-label"?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }) {
   const [query, setQuery] = useState("");
   // 按原始列表长度判断，避免搜索时切换组件并重新挂载匹配项。
@@ -203,10 +218,16 @@ export function Combobox({
   const shown = useMemo(() => {
     const filterQuery = query.toLowerCase();
     if (!filterQuery) return displayOptions;
-    return displayOptions.filter((o) =>
-      `${o.label} ${o.value} ${o.description ?? ""}`.toLowerCase().includes(filterQuery),
-    );
-  }, [displayOptions, query]);
+    const custom = query.trim();
+    // 回车选中第一项，名称完全相同的要排在最前，否则会选成名字更长的另一项。
+    const exact = (o: ComboOption) => Number([o.value, o.label].some((text) => text.toLowerCase() === custom.toLowerCase()));
+    const matched = displayOptions
+      .filter((o) => `${o.label} ${o.value} ${o.description ?? ""}`.toLowerCase().includes(filterQuery))
+      .sort((a, b) => exact(b) - exact(a));
+    return customHint && custom && !displayOptions.some((o) => o.value === custom)
+      ? [...matched, { value: custom, label: custom, description: t(customHint) }]
+      : matched;
+  }, [customHint, displayOptions, query, t]);
   return (
     <BaseCombobox.Root
       disabled={disabled}
@@ -228,18 +249,28 @@ export function Combobox({
       autoHighlight
     >
       <ComboboxInputGroup data-slot="combobox" className={cn("min-w-0 w-full", className)}>
+        {start}
         <ComboboxInput
           translate="no"
           aria-label={label ? t(label) : label}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
           title={selected?.label}
+          // 列表收起或没有匹配项时，Base UI 会放行回车，外层表单就被提交了。
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.preventDefault();
+          }}
+          // 选中的值显示在 placeholder 里，用正文颜色，避免看起来像还没有选。
+          className={selected ? "placeholder:text-foreground" : undefined}
           placeholder={
-            selected?.label ??
+            (selected && display) ||
+            selected?.label ||
             (placeholder ? t(placeholder) : searchPlaceholder ? t(searchPlaceholder) : undefined)
           }
         />
         <ComboboxTrigger />
       </ComboboxInputGroup>
-      <ComboboxContent className="max-w-[calc(100vw-2rem)]">
+      <ComboboxContent className={cn("max-w-[calc(100vw-2rem)]", popupClassName)}>
         <ComboboxEmpty>{t(emptyText)}</ComboboxEmpty>
         <ComboboxList ref={listRef}>
           {(o: ComboOption) => (

@@ -52,6 +52,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   ChartScope,
   ChartState,
@@ -240,6 +241,7 @@ export function DonutChart({
   describe,
   className,
 }: DonutChartProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const tile = density === "tile";
   const hero = density === "hero";
@@ -726,12 +728,12 @@ export function DonutChart({
     item && active !== null
       ? [
           {
-            label: "Value",
+            label: words.value,
             color: colours[active],
             value: <Figure value={values[active]} {...format} className={roles.figureS} />,
           },
           {
-            label: "Share",
+            label: words.share,
             color: colours[active],
             muted: true,
             value: (
@@ -772,7 +774,7 @@ export function DonutChart({
           describe={(index) => speak(visible[index])}
           table={{
             caption: label,
-            columns: ["Segment", "Value", "Share"],
+            columns: [words.part, words.value, words.share],
             rows: data.map((d, i) => [
               name(i),
               formatText(values[i], format),

@@ -58,6 +58,7 @@ vi.mock("./OAuthAuthorization", () => ({
 vi.mock("@/components/shared/ManagementUi", () => ({
   Editor: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Field: ({ children }: { children: ReactNode }) => <label>{children}</label>,
+  FormSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Choice: ({
     label,
     value,
@@ -184,6 +185,11 @@ beforeEach(() => {
   persistAuthSession(undefined, "editor-admin");
   state.sites = [site(1), site(2), site(3)];
   state.authorization = null;
+  // 身份变更后连接已启用，编辑器会接着读取模型。
+  vi.spyOn(api, "refreshAccountCoverage").mockResolvedValue({
+    success: true,
+    result: { accountId: 7, status: "success", modelCount: 3 },
+  });
 });
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -278,6 +284,11 @@ describe("connection editor committed generations", () => {
     const update = vi
       .spyOn(api, "updateManagementAccount")
       .mockResolvedValue(saved(2, 12));
+    vi.spyOn(api, "verifyToken").mockResolvedValue({
+      success: true,
+      tokenType: "apikey",
+      modelCount: 1,
+    });
     vi.spyOn(api, "addAccountAvailableModels")
       .mockRejectedValueOnce(new Error("models failed"))
       .mockResolvedValue({ success: true });

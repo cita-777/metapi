@@ -7,7 +7,7 @@
 
   /* 圆角与密度令牌 */
   --glass-radius-surface: 1.375rem;
-  --glass-radius-control: 0.75rem;
+  --glass-radius-control: 0.875rem;
   --glass-radius-button: 9999px;
   --glass-radius-badge: 9999px;
   --glass-ring-width: 2px;

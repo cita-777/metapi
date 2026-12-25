@@ -77,7 +77,7 @@ export function lineTooltipValue(
   quiet = false,
 ) {
   return value === null ? (
-    <span className={`${styles.gap} ${roles.caption}`}>No data</span>
+    <span className={`${styles.gap} ${roles.caption}`}>暂无数据</span>
   ) : (
     fmt(value, quiet ? `${roles.figureS} ${mutedText}` : roles.figureS)
   );

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
+import { toast } from '@/components/ui/toast';
 import { useDomainResource, invalidateDomains, type DomainId } from '@/app/domainResources';
 import type { RecordQuery } from '../../../../domain/operationsContracts';
 
@@ -10,6 +11,16 @@ export function useRuntimeSettings() { return useDomainResource(['settings'], (s
 export function useCheckinLogs(query: RecordQuery) { return useDomainResource(['checkin'], (signal) => api.getCheckinQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useEvents(query: RecordQuery) { return useDomainResource(['events'], (signal) => api.getEventsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useAnnouncements(query: RecordQuery) { return useDomainResource(['announcements'], (signal) => api.getAnnouncementsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
+
+/** 点开就算读过。离开页面也会继续完成；失败时保持未读，不打断阅读。 */
+export async function markRead(kind: 'events' | 'announcements', id: number) {
+  const session = getAuthSession();
+  const options = { signal: session.signal };
+  try {
+    await (kind === 'events' ? api.markEventsRead([id], options) : api.markAnnouncementsRead([id], options));
+    if (isCurrentAuthSession(session)) invalidateDomains([kind], session);
+  } catch { /* 仍显示为未读，下次点开时再标。 */ }
+}
 export function useBackup() { return useDomainResource(['settings'], (signal) => api.getOperationsWebdav({ signal })); }
 
 function record(value: unknown): Record<string, unknown> {
@@ -25,19 +36,25 @@ function wait(signal: AbortSignal) {
   });
 }
 
+/** 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。 */
 export function useOperationsAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
-  const run = async (operation: (options: ApiRequestOptions) => Promise<unknown>, domains: DomainId[] = ['settings'], label = '操作已完成'): Promise<unknown> => {
+  /** `label` 是成功后的提示，优先于服务器返回的说明；传空字符串则不提示。 */
+  const run = async (operation: (options: ApiRequestOptions) => Promise<unknown>, domains: DomainId[] = ['settings'], label?: string): Promise<unknown> => {
     if (controller.current) return undefined;
     const pending = new AbortController();
     controller.current = pending;
     const session = getAuthSession();
     const signal = AbortSignal.any([pending.signal, session.signal]);
     const current = () => !signal.aborted && isCurrentAuthSession(session);
+    const succeed = (message?: unknown) => {
+      const text = label ?? (typeof message === 'string' ? message : '操作已完成');
+      if (text) toast.success(text);
+    };
     setBusy(true); setError(''); setNotice('');
     try {
       const response = await operation({ signal });
@@ -46,7 +63,7 @@ export function useOperationsAction() {
       invalidateDomains(domains, session);
       const taskId = result.jobId ?? result.taskId;
       if (typeof taskId === 'string') {
-        setNotice(typeof result.message === 'string' ? result.message : '任务已受理，正在等待执行结果…');
+        setNotice(typeof result.message === 'string' ? result.message : '任务已开始，正在等待结果…');
         while (current()) {
           if (document.visibilityState === 'hidden') { await wait(signal); continue; }
           const task = record(record(await api.getTask(taskId, { signal })).task);
@@ -56,9 +73,8 @@ export function useOperationsAction() {
             invalidateDomains(domains, session);
             const detail = task.result && typeof task.result === 'object' ? record(task.result) : {};
             const summary = detail.summary && typeof detail.summary === 'object' ? record(detail.summary) : detail;
-            const message = typeof summary.failed === 'number' && summary.failed > 0 ? `任务完成，失败 ${summary.failed} 项，请查看记录与逐项原因` : label;
-            if (typeof summary.failed === 'number' && summary.failed > 0) setError(message);
-            setNotice(message);
+            if (typeof summary.failed === 'number' && summary.failed > 0) setError(`任务完成，失败 ${summary.failed} 项，请查看记录与逐项原因`);
+            else succeed();
             return response;
           }
           await wait(signal);
@@ -66,7 +82,7 @@ export function useOperationsAction() {
       }
       if (result.success === false) { setError(typeof result.message === 'string' ? result.message : '部分操作未完成，请查看结果'); return response; }
       if (Array.isArray(result.failedItems) && result.failedItems.length > 0) setError(`部分操作失败：${result.failedItems.length} 项`);
-      setNotice(typeof result.message === 'string' ? result.message : label);
+      else succeed(result.message);
       return response;
     } catch (failure) {
       if (!current()) return undefined;
@@ -76,7 +92,7 @@ export function useOperationsAction() {
       return undefined;
     } finally {
       if (controller.current === pending) controller.current = null;
-      if (current()) setBusy(false);
+      if (current()) { setBusy(false); setNotice(''); }
     }
   };
   return { run, busy, error, notice };

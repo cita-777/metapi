@@ -95,8 +95,8 @@ describe('管理端正式入口架构', () => {
     expect(dashboard).not.toMatch(/<button\b/);
     const logs = readFileSync(resolve(sourceRoot, 'pages/LogsPage.tsx'), 'utf8');
     const checkin = readFileSync(resolve(sourceRoot, 'pages/CheckinPage.tsx'), 'utf8');
-    expect(logs).toContain('<FilterBar');
-    expect(logs).toContain('<DateTimePicker');
+    expect(logs).toContain('<FacetFilter');
+    expect(logs).toContain('<DateTimeRange');
     expect(checkin).toContain('<DateTimeRange');
   });
 
@@ -117,6 +117,8 @@ describe('管理端正式入口架构', () => {
 
       expect(source, file).not.toMatch(/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/);
       expect(source, file).not.toMatch(/from\s+['"][^'"]*(?:apiTransport|node:|better-sqlite3)/);
+      expect(source, `${file}: 局域网 HTTP 下没有这些接口，改用 browser.ts 的 createUuid 和 copyToClipboard`)
+        .not.toMatch(/crypto\.(?:randomUUID|subtle)|navigator\.clipboard/);
       if (file !== 'app/ThemePreferences.tsx') {
         expect(source, file).not.toMatch(/(?:localStorage|sessionStorage)\.setItem/);
       }

@@ -6,8 +6,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { NumberField as BaseNumberField } from "@base-ui/react/number-field";
-import { Minus, Plus, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { Checkbox as ShadcnCheckbox } from "./checkbox";
 import {
   Collapsible as ShadcnCollapsible,
@@ -92,6 +91,7 @@ export function SearchField({
   size,
   showCancel,
   className,
+  onKeyDown,
   ref,
   ...props
 }: Omit<ComponentProps<"input">, "onChange" | "size"> & {
@@ -117,6 +117,18 @@ export function SearchField({
         type="search"
         value={value}
         onChange={(e) => onValueChange?.(e.target.value)}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.nativeEvent.isComposing) return;
+          // 边输边筛，回车不用提交外层表单。
+          if (event.key === "Enter") event.preventDefault();
+          // 先清空搜索，再按一次才关闭外层抽屉。
+          if (event.key === "Escape" && value) {
+            event.preventDefault();
+            event.stopPropagation();
+            onValueChange?.("");
+          }
+        }}
         className="w-full rounded-full pl-8.5 pr-8"
       />
       {value ? (
@@ -213,6 +225,7 @@ export function SegmentedControl({
   size,
   shape,
   className,
+  "aria-label": label,
   ...props
 }: Omit<ComponentProps<typeof ShadcnTabs>, "onValueChange" | "className"> & {
   onValueChange?: (v: string) => void;
@@ -227,6 +240,7 @@ export function SegmentedControl({
       onValueChange={(v) => onValueChange?.(String(v))}
     >
       <ShadcnTabsList
+        aria-label={label}
         className={cn(
           "w-full rounded-full",
           size === "sm" ? "h-9" : "h-10",
@@ -281,57 +295,6 @@ export function Slider({
       }
       className={className}
     />
-  );
-}
-
-export function Stepper({
-  value,
-  onValueChange,
-  formatValue,
-  size,
-  "aria-label": label,
-  ...props
-}: Omit<
-  ComponentProps<typeof BaseNumberField.Root>,
-  "value" | "onValueChange"
-> & {
-  value: number;
-  onValueChange: (v: number) => void;
-  formatValue?: (v: number) => string;
-  size?: string;
-  "aria-label"?: string;
-}) {
-  return (
-    <BaseNumberField.Root
-      {...props}
-      data-slot="stepper"
-      value={value}
-      onValueChange={(v) => onValueChange(v ?? 0)}
-    >
-      <BaseNumberField.Group
-        className={cn(
-          "inline-flex w-28 items-center overflow-hidden rounded-lg border border-input bg-card transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30 dark:bg-input/30",
-          size === "sm" ? "h-8" : "h-9",
-        )}
-      >
-        <BaseNumberField.Decrement
-          aria-label={`减少${label ?? "数值"}`}
-          className="inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-        >
-          <Minus className="size-3.5" />
-        </BaseNumberField.Decrement>
-        <BaseNumberField.Input
-          aria-label={label}
-          className="h-full w-full min-w-0 bg-transparent text-center text-xs font-medium text-foreground tabular-nums outline-none"
-        />
-        <BaseNumberField.Increment
-          aria-label={`增加${label ?? "数值"}`}
-          className="inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-        >
-          <Plus className="size-3.5" />
-        </BaseNumberField.Increment>
-      </BaseNumberField.Group>
-    </BaseNumberField.Root>
   );
 }
 

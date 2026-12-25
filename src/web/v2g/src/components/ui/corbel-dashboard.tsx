@@ -1,6 +1,7 @@
 import { Button } from './button';
 import {
   useEffect,
+  useId,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -14,6 +15,8 @@ import {
   useTransform,
 } from "motion/react";
 import { ArrowUp, Info } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { formatCompactNumber, formatInteger } from '../../../../domain/displayFormat';
 import { cn } from "@/lib/utils";
 import { useI18n } from '../../../../i18n';
@@ -95,31 +98,10 @@ export function CorbelCount({
   return <motion.span translate="no" className={className}>{text}</motion.span>;
 }
 
-/** 变化幅度徽章（正增绿、负降红、零值中性） */
-export function CorbelDelta({
-  value,
-  points = false,
-  invert = false,
-  neutral = false,
-  label,
-}: {
-  value: number;
-  points?: boolean;
-  invert?: boolean;
-  neutral?: boolean;
-  label?: string;
-}) {
-  const safe = Number.isFinite(value) ? value : 0;
-  const isNeutral = neutral || (!label && Math.abs(safe) < 0.0005);
-  const isDown = !isNeutral && (invert ? safe > 0 : safe < 0);
-  const text =
-    label ??
-    (isNeutral
-      ? "持平"
-      : points
-        ? `${Math.abs(safe).toFixed(1)} pt`
-        : `${Math.abs(safe * 100).toFixed(1)}%`);
-
+/** 与前一时段相比的变化比例（正增绿、负降红、零值中性） */
+export function CorbelDelta({ value }: { value: number }) {
+  const isNeutral = Math.abs(value) < 0.0005;
+  const isDown = !isNeutral && value < 0;
   return (
     <span
       className={cn(
@@ -130,30 +112,35 @@ export function CorbelDelta({
       {!isNeutral && (
         <ArrowUp size={12} strokeWidth={2.4} aria-hidden="true" />
       )}
-      <span className="sr-only">
-        {isNeutral ? "" : isDown ? "下降 " : "上升 "}
-      </span>
-      {text}
+      {!isNeutral && (
+        <span className="sr-only">{isDown ? "下降 " : "上升 "}</span>
+      )}
+      {isNeutral ? "持平" : `${Math.abs(value * 100).toFixed(1)}%`}
     </span>
   );
 }
 
-/** 轻量信息提示图标 */
+/** 说明图标。悬停、点按和键盘都能打开，手机上没有悬停也能看。 */
 export function CorbelInfoDot({ text }: { text: string }) {
+  const { t } = useI18n();
   return (
-    <span
-      className="cb-faint inline-grid cursor-help place-items-center rounded-full"
-      tabIndex={0}
-      role="note"
-      aria-label={text}
-      title={text}
-    >
-      <Info size={14} aria-hidden="true" />
-    </span>
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={150}
+        aria-label={t("说明")}
+        className="cb-faint relative inline-grid size-5 cursor-help place-items-center rounded-full after:absolute after:-inset-2.5 after:content-[''] outline-none hover:text-[var(--cb-text)] focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Info size={14} aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent side="top" className="text-xs leading-relaxed font-normal">
+        {text}
+      </PopoverContent>
+    </Popover>
   );
 }
 
-/** 等宽滑块分段选择器（纯 x 位移，无变形缩放） */
+/** 分段选择器。选中的底片滑到新的一段。 */
 export function CorbelSegmented<T extends string>({
   items,
   value,
@@ -161,6 +148,7 @@ export function CorbelSegmented<T extends string>({
   label,
   small = false,
   tabs = false,
+  fit = false,
   counts,
   className,
 }: {
@@ -170,10 +158,13 @@ export function CorbelSegmented<T extends string>({
   label: string;
   small?: boolean;
   tabs?: boolean;
+  /** 每一段按文字的长短，不等宽。各段文字长短差很多时更省地方。 */
+  fit?: boolean;
   counts?: Partial<Record<T, number>>;
   className?: string;
 }) {
   const { t } = useI18n();
+  const pill = useId();
   const idx = Math.max(
     0,
     items.findIndex((item) => item.id === value),
@@ -203,22 +194,11 @@ export function CorbelSegmented<T extends string>({
       aria-label={label}
       onKeyDown={handleKeyDown}
       className={cn(
-        "cb-well relative inline-grid auto-cols-fr grid-flow-col rounded-full p-0.5",
+        "cb-well relative inline-grid grid-flow-col rounded-full p-0.5",
+        fit ? "auto-cols-auto" : "auto-cols-fr",
         className,
       )}
     >
-      <span
-        className="pointer-events-none absolute inset-y-0.5 left-0.5"
-        style={{ width: `calc((100% - 4px) / ${Math.max(1, items.length)})` }}
-        aria-hidden="true"
-      >
-        <motion.span
-          className="block h-full rounded-full bg-[var(--cb-glass-3)] shadow-[0_2px_8px_rgba(20,40,56,.1)] dark:bg-white/15"
-          initial={false}
-          animate={{ x: `${idx * 100}%` }}
-          transition={{ duration: 0.45, ease: CORBEL_EXPO }}
-        />
-      </span>
       {items.map((item) => {
         const active = item.id === value;
         const count = counts?.[item.id];
@@ -244,6 +224,16 @@ export function CorbelSegmented<T extends string>({
                 : "text-[var(--cb-muted)] hover:text-[var(--cb-text)]",
             )}
           >
+            {active && (
+              <motion.span
+                aria-hidden="true"
+                layoutId={pill}
+                layoutDependency={value}
+                className="absolute inset-0 -z-10 bg-[var(--cb-glass-3)] shadow-[0_2px_8px_rgba(20,40,56,.1)] dark:bg-white/15"
+                style={{ borderRadius: 999 }}
+                transition={{ duration: 0.45, ease: CORBEL_EXPO }}
+              />
+            )}
             {t(item.label)}
             {count !== undefined && (
               <span
@@ -252,7 +242,7 @@ export function CorbelSegmented<T extends string>({
                   "min-w-5 shrink-0 rounded-full px-1.5 text-center text-xs font-semibold leading-[18px] transition-colors",
                   active
                     ? "bg-[var(--cb-primary-soft)] text-[var(--cb-primary-ink)]"
-                    : "cb-well cb-faint",
+                    : "cb-well cb-muted",
                 )}
               >
                 {formatCompactNumber(count)}
@@ -314,43 +304,6 @@ export function CorbelRiseTitle({
   );
 }
 
-/** 滚轮数字里程表 */
-export function CorbelOdometer({ value }: { value: string }) {
-  const { t } = useI18n();
-  const chars = [...t(value)];
-  return (
-    <span
-      translate="no"
-      className="inline-flex h-[1.3em] overflow-hidden leading-[1.3]"
-      aria-hidden="true"
-    >
-      {chars.map((ch, i) =>
-        /\d/.test(ch) ? (
-          <span
-            key={chars.length - i}
-            className="inline-block h-[1.3em] w-[0.62em] overflow-hidden text-center"
-          >
-            <motion.span
-              className="flex flex-col"
-              initial={false}
-              animate={{ y: `${-Number(ch) * 1.3}em` }}
-              transition={{ duration: 0.85, ease: CORBEL_EXPO }}
-            >
-              {"0123456789".split("").map((digit) => (
-                <span key={digit} className="h-[1.3em]">
-                  {digit}
-                </span>
-              ))}
-            </motion.span>
-          </span>
-        ) : (
-          <span key={`s-${chars.length - i}`}>{ch}</span>
-        ),
-      )}
-    </span>
-  );
-}
-
 /** 按阅读顺序渐次落位的卡片容器 */
 export function CorbelLand({
   index = 0,
@@ -383,46 +336,36 @@ export function CorbelLand({
   );
 }
 
-/** 四色核心指标瓦片（内部微型图由 Liquid Charts 驱动） */
+/** 四色核心指标瓦片。整块可点，进入对应页面；内部微型图由 Liquid Charts 驱动。 */
 export function CorbelKpiTile({
   index,
   tone,
   label,
-  tip,
+  to,
   value,
   format,
+  exact,
   delta,
-  valueTitle,
-  deltaLabel,
-  deltaPoints,
-  deltaInvert,
-  deltaNeutral,
-  compareText,
-  moreLabel,
-  onMore,
+  note,
   children,
 }: {
   index: number;
   tone: CorbelTileTone;
   label: string;
-  tip: string;
+  to: string;
   value: number;
   format: (n: number) => string;
+  /** 悬停时显示的完整数值。 */
+  exact?: string;
+  /** 和前一天相比的涨跌幅。 */
   delta?: number;
-  valueTitle?: string;
-  deltaLabel?: string;
-  deltaPoints?: boolean;
-  deltaInvert?: boolean;
-  deltaNeutral?: boolean;
-  compareText: string;
-  moreLabel: string;
-  onMore: () => void;
-  children: ReactNode;
+  note?: string;
+  children?: ReactNode;
 }) {
   return (
     <motion.article
       className={cn(
-        "cb-tile grid min-w-0 grid-cols-1 gap-3 px-5 pb-4 pt-[18px] max-sm:gap-2 max-sm:p-3.5",
+        "cb-tile relative grid min-w-0 grid-cols-1 content-between gap-3 px-5 py-[18px] max-sm:gap-2 max-sm:p-3.5",
         `cb-${tone}`,
       )}
       initial={{ opacity: 0, y: 14 }}
@@ -434,13 +377,18 @@ export function CorbelKpiTile({
       }}
       whileHover={{ y: -3, transition: { duration: 0.4, ease: CORBEL_CALM } }}
     >
-      <h2 className="cb-muted flex items-center gap-1.5 text-control font-semibold">
-        {label}
-        <CorbelInfoDot text={tip} />
+      <h2 className="cb-muted text-control font-semibold">
+        <Link
+          to={to}
+          title={exact}
+          className="outline-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
+        >
+          {label}
+        </Link>
       </h2>
       <div className="flex items-end justify-between gap-2.5">
         <div className="grid min-w-min flex-1 gap-2">
-          <p title={valueTitle} className="whitespace-nowrap text-2xl font-semibold leading-[1.1] tracking-[-0.025em] max-sm:text-xl">
+          <p className="whitespace-nowrap text-2xl font-semibold leading-[1.1] tracking-[-0.025em] max-sm:text-xl">
             <CorbelCount
               value={value}
               format={format}
@@ -448,32 +396,20 @@ export function CorbelKpiTile({
               delay={0.28}
             />
           </p>
-          <p className="cb-faint flex flex-wrap items-center gap-1.5 text-xs">
-            {(delta !== undefined || deltaLabel) && (
-              <CorbelDelta
-                value={delta ?? 0}
-                points={deltaPoints}
-                invert={deltaInvert}
-                neutral={deltaNeutral}
-                label={deltaLabel}
-              />
+          <p className="cb-faint flex min-h-[22px] flex-wrap items-center gap-1.5 text-xs leading-relaxed">
+            {delta !== undefined && (
+              <span title="比前一天">
+                <span className="sr-only">比前一天</span>
+                <CorbelDelta value={delta} />
+              </span>
             )}
-            <span className="min-w-0 leading-relaxed">{compareText}</span>
+            {note}
           </p>
         </div>
-        <div className="relative flex h-14 w-[96px] min-w-0 shrink items-center justify-end overflow-hidden max-sm:hidden [&>*]:min-w-0 [&>*]:w-full">
+        <div className="flex h-14 w-[96px] min-w-0 shrink items-center justify-end overflow-hidden max-sm:hidden [&>*]:min-w-0 [&>*]:w-full">
           {children}
         </div>
       </div>
-      <Button
-        type="button"
-        variant="link"
-        size="sm"
-        onClick={onMore}
-        className="h-auto min-h-9 w-full justify-start whitespace-normal rounded-none border-0 border-t border-dashed border-[var(--cb-line-2)] px-0 py-1.5 text-left text-xs text-[var(--cb-muted)]"
-      >
-        {moreLabel}
-      </Button>
     </motion.article>
   );
 }

@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const login = vi.hoisted(() => vi.fn());
 vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ login, getApiToken: async () => null, getApiTokens: async () => [] }) }));
-vi.mock('./accountMutationWorkflow.js', () => ({ convergeAccountMutation: async () => {} }));
+vi.mock('./accountMutationWorkflow.js', () => ({ convergeAccountMutation: async () => ({ modelRefreshResult: null }) }));
 let database: typeof import('../db/index.js');
 let workflow: typeof import('./accountLoginWorkflow.js');
 beforeAll(async () => {

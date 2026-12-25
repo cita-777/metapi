@@ -53,8 +53,9 @@ export function routeFixture(
     name: model, routeIds: [id], accountCount: channels.length, tokenCount: 0, avgLatency: 150,
     successRate: 1, description: null, tags: [], supportedEndpointTypes: [], pricingSources: [],
     accounts: channels.map(({ account, site }) => ({
-      id: account.id, site: site.name, username: account.username, latency: 150,
-      unitCost: item.unitPrice, balance: account.balance, tokens: [],
+      id: account.id, siteId: site.id, site: site.name, siteStatus: 'active', platform: site.platform,
+      username: account.username, status: 'active', credentialMode: 'apikey', oauthProvider: account.oauthProvider,
+      available: true, latency: 150, unitCost: item.unitPrice, balance: account.balance, tokens: [],
     })),
   };
   return { model, record, catalogModel };

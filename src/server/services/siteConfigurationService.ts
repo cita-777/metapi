@@ -16,6 +16,7 @@ import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
+import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
 
 const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
 const incompatibleCheckinPreset = 'checkinPreset does not match the selected platform.';
@@ -24,13 +25,13 @@ type SiteRow = typeof schema.sites.$inferSelect;
 type SiteInsert = typeof schema.sites.$inferInsert;
 type SiteStatus = 'active' | 'disabled';
 type ApiEndpointInput = { url: string; enabled: boolean; sortOrder: number };
-type SiteErrorReason = 'invalid' | 'not-found' | 'conflict' | 'undetected' | 'create-failed';
+type SiteErrorReason = 'invalid' | 'not-found' | 'conflict' | 'duplicate' | 'undetected' | 'create-failed';
 
-type SiteError = { success: false; reason: SiteErrorReason; error: string };
+type SiteError = { success: false; reason: SiteErrorReason; error: string; existingSiteId?: number };
 type SiteResult<T> = { success: true; data: T } | SiteError;
 
-function siteError(reason: SiteErrorReason, error: string): SiteError {
-  return { success: false, reason, error };
+function siteError(reason: SiteErrorReason, error: string, existingSiteId?: number): SiteError {
+  return existingSiteId ? { success: false, reason, error, existingSiteId } : { success: false, reason, error };
 }
 
 function normalizePlatform(value: string | undefined): string | undefined {
@@ -182,8 +183,8 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
   };
 }
 
-function siteBindingConflict(platform: string, url: string) {
-  return siteError('conflict', `A ${platform} site with URL ${url} already exists.`);
+function siteBindingConflict(platform: string, url: string, existingSiteId?: number) {
+  return siteError('duplicate', `A ${platform} site with URL ${url} already exists.`, existingSiteId);
 }
 
 function isSiteBindingConflict(error: unknown): boolean {
@@ -280,6 +281,8 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
 export async function deleteSiteConfiguration(id: number) {
   await writeSite((tx) => tx.delete(schema.sites).where(eq(schema.sites.id, id)).run());
   invalidateSiteCaches();
+  // 通道随连接一起删除，重建后不会留下没有通道的路由。
+  await rebuildRoutesBestEffort();
 }
 
 const batchActions = ['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy'] as const;
@@ -320,6 +323,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
     }
   }
   invalidateSiteCaches();
+  if (action === 'delete' && successIds.length > 0) await rebuildRoutesBestEffort();
   return { success: true, successIds, failedItems };
 }
 
@@ -368,7 +372,12 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
       return id;
     });
   } catch (error) {
-    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url);
+    if (isSiteBindingConflict(error)) {
+      const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
+        .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))
+        .get();
+      return siteBindingConflict(platform, url, duplicate?.id);
+    }
     throw error;
   }
   if (!siteId) return siteError('create-failed', 'Create site failed');
@@ -436,7 +445,12 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     });
     if (!saved) return siteError('conflict', 'Site configuration changed. Reload and retry.');
   } catch (error) {
-    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url);
+    if (isSiteBindingConflict(error)) {
+      const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
+        .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))
+        .get();
+      return siteBindingConflict(platform, url, duplicate?.id);
+    }
     throw error;
   }
 

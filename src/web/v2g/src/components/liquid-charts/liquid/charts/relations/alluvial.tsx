@@ -64,6 +64,7 @@ SOFTWARE.
 
 */
 
+import { useChartWords } from "@/components/liquid-charts/liquid/core/chart-words";
 import {
   arrived,
   ChartFrame,
@@ -202,6 +203,7 @@ export function Alluvial({
   describe,
   className,
 }: AlluvialProps) {
+  const words = useChartWords();
   const theme = usePageTheme(themeProp);
   const tile = density === "tile";
   const plotHeight = height ?? (tile ? 200 : density === "hero" ? 460 : 360);
@@ -498,14 +500,14 @@ export function Alluvial({
     );
     rows = [
       {
-        label: "Total",
+        label: words.total,
         color: c,
         value: <Figure value={node.value} {...format} className={roles.figureS} />,
       },
-      ...(node.stage > 0
+      ...(kept(node) > 0
         ? [
             {
-              label: `Stayed from ${stageName(node.stage - 1)}`,
+              label: words.stayedFrom(stageName(node.stage - 1)),
               color: c,
               muted: true,
               value: (
@@ -519,7 +521,7 @@ export function Alluvial({
           ]
         : []),
       {
-        label: `Of ${stageName(node.stage)}`,
+        label: words.of(stageName(node.stage)),
         color: "var(--chart-ink-3)",
         muted: true,
         value: (
@@ -544,12 +546,12 @@ export function Alluvial({
     );
     rows = [
       {
-        label: "Moved",
+        label: words.moved,
         color: colourOf(t.key).css,
         value: <Figure value={l.value} {...format} className={roles.figureS} />,
       },
       {
-        label: <>Of <span translate={config[s.key]?.translate === false ? "no" : undefined}>{nameOf(s.key)}</span></>,
+        label: <span translate={config[s.key]?.translate === false ? "no" : undefined}>{words.of(nameOf(s.key))}</span>,
         color: colourOf(s.key).css,
         muted: true,
         value: (
@@ -591,7 +593,7 @@ export function Alluvial({
           describe={(index) => (items[index] ? speak(items[index]) : "")}
           table={{
             caption: label,
-            columns: ["From", "To", "Moved"],
+            columns: [words.start, words.end, words.moved],
             rows: laid.links.map((l) => [
               `${nameOf(laid.nodes[l.source].key)}, ${stageName(l.stage)}`,
               `${nameOf(laid.nodes[l.target].key)}, ${stageName(l.stage + 1)}`,

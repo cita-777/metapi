@@ -10,9 +10,11 @@ import {
   mergeAccountExtraConfig,
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
+import { API_KEY_REJECTED_MESSAGE, isApiKeyRejected } from './apiKeyRejection.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
+import { projectCoverageRefresh } from './managementResourceProjection.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 
 export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
@@ -119,7 +121,7 @@ async function initializeAccountInBackground({
   summary.refreshedModels = convergence.refreshedModels;
   summary.rebuiltRoutes = convergence.rebuiltRoutes;
 
-  return summary;
+  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult) };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -175,7 +177,9 @@ async function createManualAccountWithProxy({
       );
       verifiedModels = models.filter((item) => typeof item === 'string' && item.trim().length > 0);
       if (verifiedModels.length === 0) {
-        const error = new Error('API Key 验证失败：未获取到可用模型');
+        const error = new Error(await isApiKeyRejected(site, rawAccessToken)
+          ? API_KEY_REJECTED_MESSAGE
+          : 'API Key 验证失败：未获取到可用模型');
         (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
         throw error;
       }

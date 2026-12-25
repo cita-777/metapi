@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { settings } from '@/demo/fixtures/settings';
+import { renderPage, server, setupPageTests } from '@/testing/page';
+import { account, downstreamKey, site } from '@/testing/records';
+import type { InsightLog, InsightLogsResponse } from '../../../api';
+import LogsPage from './LogsPage';
+
+setupPageTests();
+
+const LIST = 'GET /api/stats/proxy-logs';
+
+function log(value: Partial<InsightLog> = {}): InsightLog {
+  return {
+    id: 1,
+    createdAt: '2026-01-02T03:04:05.000Z',
+    routeId: 1,
+    channelId: 1,
+    accountId: 1,
+    downstreamApiKeyId: 1,
+    modelRequested: 'gpt-test',
+    modelActual: 'gpt-test',
+    status: 'success',
+    httpStatus: 200,
+    latencyMs: 1200,
+    firstByteLatencyMs: 300,
+    isStream: true,
+    promptTokens: 100,
+    completionTokens: 20,
+    totalTokens: 120,
+    estimatedCost: 0.5,
+    retryCount: 0,
+    accessType: 'account',
+    terminationReason: 'completed',
+    siteId: 1,
+    siteName: '甲站',
+    platform: 'new-api',
+    username: 'user-1',
+    errorMessage: null,
+    usageSource: 'upstream',
+    clientFamily: 'codex',
+    ...value,
+  };
+}
+
+function page(items: InsightLog[], summary: Partial<InsightLogsResponse['summary']> = {}): InsightLogsResponse {
+  return {
+    items,
+    total: summary.totalCount ?? items.length,
+    generatedAt: '2026-01-02T03:04:05.000Z',
+    export: { limit: 50, returned: items.length, complete: true },
+    summary: {
+      totalCount: items.length,
+      successCount: items.length,
+      failedCount: 0,
+      retriedCount: 0,
+      clientAbortCount: 0,
+      totalTokens: 0,
+      tokenSamples: 0,
+      estimatedCost: 0,
+      costSamples: 0,
+      averageLatencyMs: null,
+      latencySamples: 0,
+      unknownAccessCount: 0,
+      ...summary,
+    },
+  };
+}
+
+function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse)) {
+  server.on({
+    [LIST]: ({ query }: { query: URLSearchParams }) =>
+      query.get('view') === 'meta'
+        ? { clientOptions: [{ value: 'app:editor', label: '应用 · 编辑器' }, { value: 'family:codex', label: '协议 · Codex' }, { value: 'family:claude_code', label: '协议 · Claude Code' }], sites: [] }
+        : typeof respond === 'function' ? respond(query) : respond,
+    'GET /api/accounts': { generatedAt: '', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
+    'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '旧站', accountCount: 0 })],
+    'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '命令行' })] },
+    'GET /api/settings/runtime': settings,
+    'GET /api/stats/proxy-debug/traces': { items: [], total: 0 },
+  });
+}
+
+/** 最近一次读取日志列表的条件，不含读取筛选项的请求。 */
+const lastQuery = () =>
+  Object.fromEntries(server.requests(LIST).filter((request) => request.query.get('view') !== 'meta').at(-1)!.query);
+const list = () => screen.findByRole('list');
+const filterGroup = (name: string) => screen.findByRole('group', { name });
+
+const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downstreamApiKeyId: index === 0 ? 5 : 1 }));
+
+describe('使用日志', () => {
+  it('地址里的条件全部发给服务器，时间换成 UTC', async () => {
+    serve(page(many));
+    renderPage(<LogsPage />, {
+      path: '/logs?status=failed&accountId=2&siteId=3&access=oauth&keyId=5&client=codex&from=2026-01-02T08:00&to=2026-01-03T08:00&q=gpt',
+    });
+    await screen.findAllByRole('listitem');
+    expect(lastQuery()).toMatchObject({
+      status: 'failed',
+      accountId: '2',
+      siteId: '3',
+      accessType: 'oauth',
+      downstreamApiKeyId: '5',
+      clientFamily: 'codex',
+      search: 'gpt',
+      from: new Date('2026-01-02T08:00').toISOString(),
+      to: new Date('2026-01-03T08:00').toISOString(),
+    });
+  });
+
+  it('地址里不认识的条件不发给服务器', async () => {
+    serve(page(many));
+    renderPage(<LogsPage />, { path: '/logs?status=other&accountId=-1&siteId=abc&access=x&keyId=0&from=2026-02-30T00:00' });
+    await screen.findAllByRole('listitem');
+    const query = lastQuery();
+    expect(query.status).toBe('all');
+    for (const name of ['accountId', 'siteId', 'accessType', 'downstreamApiKeyId', 'from']) expect(query).not.toHaveProperty(name);
+  });
+
+  it('密钥和客户端按名称选择，写进地址；已删除的密钥写编号', async () => {
+    serve(page(many));
+    const view = renderPage(<LogsPage />, { path: '/logs' });
+    await list();
+    fireEvent.click(await screen.findByRole('button', { name: '筛选' }));
+    const keys = await filterGroup('下游密钥');
+    expect(within(keys).getByRole('button', { name: '命令行' })).toBeTruthy();
+    fireEvent.click(within(keys).getByRole('button', { name: '已删除的密钥 #5' }));
+    const clients = await filterGroup('客户端');
+    // 只有协议类的客户端能筛选。
+    expect(within(clients).getAllByRole('button').map((button) => button.textContent)).toEqual(['Codex', 'Claude Code']);
+    fireEvent.click(within(clients).getByRole('button', { name: 'Codex' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '5', clientFamily: 'codex' }));
+    expect(view.address()).toBe('/logs?keyId=5&client=codex');
+    fireEvent.click(screen.getByRole('button', { name: '清除下游密钥筛选', hidden: true }));
+    await waitFor(() => expect(lastQuery()).not.toHaveProperty('downstreamApiKeyId'));
+    expect(view.address()).toContain('client=codex');
+  });
+
+  it('没有匹配的日志时，一次清除搜索词和全部条件', async () => {
+    serve((query) => (query.get('search') ? page([]) : page(many)));
+    const view = renderPage(<LogsPage />, { path: '/logs?q=nothing&status=failed&keyId=1' });
+    fireEvent.click(await screen.findByRole('button', { name: '清除筛选' }));
+    expect(await screen.findAllByRole('listitem')).toHaveLength(6);
+    expect(view.address()).toBe('/logs');
+    expect(lastQuery()).toMatchObject({ status: 'all' });
+  });
+
+  it('翻页后换条件会回到第一页', async () => {
+    serve(page(many, { totalCount: 120, successCount: 100, failedCount: 20 }));
+    renderPage(<LogsPage />);
+    await list();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50' }));
+    fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed', offset: '0' }));
+  });
+
+  it('分段写着数量，没有的结果不显示', async () => {
+    serve(page(many, { totalCount: 9, successCount: 6, failedCount: 3 }));
+    renderPage(<LogsPage />);
+    await list();
+    expect(screen.getByRole('button', { name: /失败/ }).textContent).toContain('3');
+    expect(screen.queryByRole('button', { name: /换过通道/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /客户端断开/ })).toBeNull();
+  });
+
+  it('列表行副标题显示密钥名，操练场调用不显示密钥名', async () => {
+    serve(
+      page([
+        log({ id: 1, modelRequested: 'model-app', downstreamApiKeyId: 1 }),
+        log({ id: 2, modelRequested: 'model-playground', downstreamApiKeyId: null }),
+      ]),
+    );
+    renderPage(<LogsPage />);
+    const items = await screen.findAllByRole('listitem');
+    expect(within(items[0]!).getByText('命令行')).toBeTruthy();
+    expect(within(items[1]!).queryByText('命令行')).toBeNull();
+  });
+
+  it('从链接打开一条失败记录：先说原因，再列调用信息和计费明细；关闭后地址复原', async () => {
+    serve(page(many));
+    server.on({
+      'GET /api/stats/proxy-logs/:id': log({
+        id: 9,
+        status: 'failed',
+        httpStatus: 429,
+        errorMessage: 'quota exceeded',
+        billingDetails: {
+          quotaType: 0,
+          usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cacheReadTokens: 60, cacheCreationTokens: 0, billablePromptTokens: 40, promptTokensIncludeCache: true },
+          pricing: { modelRatio: 1, completionRatio: 4, cacheRatio: 0.1, cacheCreationRatio: 1.25, groupRatio: 0.8 },
+          breakdown: { inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.2, cacheCreationPerMillion: 2.5, inputCost: 0.00008, outputCost: 0.00016, cacheReadCost: 0.000012, cacheCreationCost: 0, totalCost: 0.000252 },
+        },
+      }),
+    });
+    const view = renderPage(<LogsPage />, { path: '/logs?detail=9' });
+    const drawer = await screen.findByRole('dialog', { name: 'gpt-test' });
+    expect(within(drawer).getByText('额度用完或限流')).toBeTruthy();
+    expect(within(drawer).getByText('quota exceeded')).toBeTruthy();
+    expect((await within(drawer).findByText('命令行')).closest('a')?.getAttribute('href')).toBe('/downstream-keys?edit=1');
+    expect(within(drawer).getByText('Codex')).toBeTruthy();
+    expect(within(drawer).getByText('流式')).toBeTruthy();
+    expect(within(drawer).getByText('60 Token')).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole('button', { name: '计费明细' }));
+    expect(await within(drawer).findByText('分组倍率')).toBeTruthy();
+    expect(within(drawer).getByText('$0.000252')).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(view.address()).toBe('/logs');
+  });
+
+  it('成功的记录也能检查路由和在操练场重试', async () => {
+    serve(page(many));
+    server.on({ 'GET /api/stats/proxy-logs/:id': log({ id: 2, modelRequested: 'a/b' }) });
+    renderPage(<LogsPage />, { path: '/logs?detail=2' });
+    const drawer = await screen.findByRole('dialog', { name: 'a/b' });
+    expect(within(drawer).getByText('检查路由').closest('a')?.getAttribute('href')).toBe('/routes?model=a%2Fb');
+    expect(within(drawer).getByText('在操练场重试').closest('a')?.getAttribute('href')).toBe('/playground?model=a%2Fb&fromLog=2');
+  });
+
+  it('导出使用当前的筛选条件', async () => {
+    serve(page(many));
+    server.on({
+      'GET /api/stats/proxy-logs/export': new Response('id\n1', { headers: { 'content-type': 'text/csv', 'x-export-count': '6' } }),
+    });
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    renderPage(<LogsPage />, { path: '/logs?keyId=1' });
+    await screen.findAllByRole('listitem');
+    fireEvent.click(screen.getByRole('button', { name: '导出当前结果' }));
+    expect(await screen.findByText('已导出 6 条日志')).toBeTruthy();
+    expect(server.requests('GET /api/stats/proxy-logs/export')[0]!.query.get('downstreamApiKeyId')).toBe('1');
+  });
+
+  it('正在记录调试时可以打开记录并停止', async () => {
+    serve(page(many));
+    server.on({
+      'GET /api/settings/runtime': { ...settings, proxyDebugTraceEnabled: true },
+      'GET /api/stats/proxy-debug/traces': {
+        items: [{ id: 4, createdAt: '2026-01-02T03:04:05.000Z', downstreamPath: '/v1/responses', clientKind: 'codex', requestedModel: 'gpt-debug', finalStatus: 'failed' }],
+        total: 1,
+      },
+      'PUT /api/settings/runtime': { success: true },
+    });
+    renderPage(<LogsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '调试记录' }));
+    const drawer = await screen.findByRole('dialog', { name: '调试记录' });
+    expect(await within(drawer).findByText('gpt-debug')).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole('button', { name: '停止记录' }));
+    expect(await screen.findByText('已停止记录')).toBeTruthy();
+    expect(server.requests('PUT /api/settings/runtime')[0]!.body).toEqual({ proxyDebugTraceEnabled: false });
+  });
+});

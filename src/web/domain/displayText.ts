@@ -3,7 +3,7 @@ import { formatInteger } from './displayFormat';
 
 const entityLabels = {
   account: ['1 个账号', '{count} 个账号'],
-  connection: ['1 条连接', '{count} 条连接'],
+  connection: ['1 个连接', '{count} 个连接'],
   site: ['1 个站点', '{count} 个站点'],
   model: ['1 个模型', '{count} 个模型'],
   channel: ['1 通道', '{count} 通道'],

@@ -155,4 +155,28 @@ describe('accounts background initialization', () => {
       await responsePromise.catch(() => undefined);
     }
   });
+
+  it('连接已创建但模型发现失败时，后台任务结果带上失败原因', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Discovery Site', url: 'https://discovery.example.com', platform: 'new-api',
+    }).returning().get();
+    verifyTokenMock.mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo-user' } });
+    getApiTokensMock.mockResolvedValue([]);
+    const discovery = { accountId: 1, refreshed: true, status: 'failed', errorMessage: '模型获取失败（请求超时）' };
+    refreshModelsForAccountMock.mockResolvedValue(discovery);
+
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts?view=management',
+      payload: { siteId: site.id, accessToken: 'session-token' },
+    });
+    const task = await waitForBackgroundTaskToReachTerminalState(
+      (taskId) => getBackgroundTask?.(taskId) ?? null,
+      response.json().jobId,
+    );
+
+    expect(task).toMatchObject({
+      status: 'succeeded',
+      result: { coverageRefresh: { refresh: [discovery], rebuild: null } },
+    });
+  });
 });

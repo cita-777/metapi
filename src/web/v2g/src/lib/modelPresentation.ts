@@ -22,43 +22,13 @@ export interface FacetOption {
   key: string;
   label: string;
   translate?: boolean;
-  count: number;
+  /** 服务器分页的列表不知道每一项的数量，不传。 */
+  count?: number;
   brand?: BrandInfo | null;
-  siteAccent?: string;
 }
 
-const SITE_PALETTE = [
-  '#157f61',
-  '#1f7a8c',
-  '#3a7d44',
-  '#9a6209',
-  '#b34d1a',
-  '#2b6cb0',
-  '#5c7c2c',
-  '#0f766e',
-  '#9c4221',
-  '#3f6b7a',
-];
-
-export function siteColor(name: string): string {
-  let h = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    h = (h * 31 + name.charCodeAt(i)) | 0;
-  }
-  return SITE_PALETTE[Math.abs(h) % SITE_PALETTE.length] ?? SITE_PALETTE[0] ?? '#157f61';
-}
-
-export function siteMonogram(name: string): string {
-  const recovered = name.match(/^Recovered site\s*(\d+)/i);
-  if (recovered) return `S${recovered[1]}`;
-  const cleaned = name.replace(/^https?:\/\//, '').trim();
-  const parts = cleaned.split(/[\s._/-]+/).filter(Boolean);
-  if (parts.length >= 2) return (`${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`).toUpperCase();
-  return cleaned.slice(0, 2).toUpperCase();
-}
-
-export function buildBrandFacets(modelIds: string[]): FacetOption[] {
-  const map = new Map<string, FacetOption>();
+export function buildBrandFacets(modelIds: string[]): (FacetOption & { count: number })[] {
+  const map = new Map<string, FacetOption & { count: number }>();
   let other = 0;
   for (const id of modelIds) {
     const brand = resolveBrand(id);
@@ -84,8 +54,6 @@ export function buildBrandFacets(modelIds: string[]): FacetOption[] {
   }
   return sorted;
 }
-
-export { formatUsd as formatMoney } from '../../../domain/displayFormat';
 
 export function formatPrice(value: number | null | undefined): string {
   if (value === null || value === undefined) return '未记录';

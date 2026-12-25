@@ -18,6 +18,9 @@ describe('sites batch routes', () => {
   });
 
   beforeEach(async () => {
+    await db.delete(schema.routeChannels).run();
+    await db.delete(schema.tokenRoutes).run();
+    await db.delete(schema.modelAvailability).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
   });
@@ -112,5 +115,54 @@ describe('sites batch routes', () => {
     expect(response.json()).toMatchObject({
       message: 'Invalid ids. Expected number[].',
     });
+  });
+
+  it('删除站点和批量删除站点后会移除没有通道的路由', async () => {
+    const seedSiteWithRoute = async (name: string, model: string) => {
+      const site = await db.insert(schema.sites).values({
+        name,
+        url: `https://${name}.example.test`,
+        platform: 'new-api',
+      }).returning().get();
+      const account = await db.insert(schema.accounts).values({
+        siteId: site.id,
+        accessToken: '',
+        apiToken: 'sk-test',
+        status: 'active',
+        extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+      }).returning().get();
+      await db.insert(schema.modelAvailability).values({
+        accountId: account.id,
+        modelName: model,
+        available: true,
+      }).run();
+      const route = await db.insert(schema.tokenRoutes).values({
+        modelPattern: model,
+        enabled: true,
+      }).returning().get();
+      await db.insert(schema.routeChannels).values({
+        routeId: route.id,
+        accountId: account.id,
+        tokenId: null,
+        priority: 0,
+        weight: 10,
+        enabled: true,
+      }).run();
+      return { site, route };
+    };
+
+    const single = await seedSiteWithRoute('single-del', 'model-single');
+    const delResp = await app.inject({ method: 'DELETE', url: `/api/sites/${single.site.id}` });
+    expect(delResp.statusCode).toBe(200);
+    expect(await db.select().from(schema.tokenRoutes).all()).toEqual([]);
+
+    const batchOne = await seedSiteWithRoute('batch-del', 'model-batch');
+    const batchResp = await app.inject({
+      method: 'POST',
+      url: '/api/sites/batch',
+      payload: { ids: [batchOne.site.id], action: 'delete' },
+    });
+    expect(batchResp.statusCode).toBe(200);
+    expect(await db.select().from(schema.tokenRoutes).all()).toEqual([]);
   });
 });

@@ -110,3 +110,29 @@ it('stops a pending job on the server and ignores an unmounted late response', a
   });
   expect(mocks.proxy.mock.calls[0]?.[1].signal.aborted).toBe(true);
 });
+
+it('按编号查询的任务离开页面后不删除，也不留下上一次的请求内容', async () => {
+  mocks.proxy.mockResolvedValue({ ok: true });
+  await act(() => current.run({ method: 'POST', path: '/v1/search', requestKind: 'json' }));
+  expect(current.request?.path).toBe('/v1/search');
+  mocks.read.mockResolvedValue({ jobId: 'other-job', status: 'pending' });
+  let done: Promise<void>;
+  await act(async () => {
+    done = current.run(undefined, 'other-job');
+    await Promise.resolve();
+  });
+  expect(current.job?.jobId).toBe('other-job');
+  expect(current.request).toBeNull();
+  await act(async () => {
+    root.unmount();
+    await done;
+  });
+  expect(mocks.remove).not.toHaveBeenCalled();
+});
+it('流式事件一个不少，error 为 null 的事件不算失败', async () => {
+  const events = Array.from({ length: 50 }, (_, index) => ({ index, error: null }));
+  mocks.stream.mockImplementation(async (_envelope, { onEvent }) => events.forEach(onEvent));
+  await act(() => current.run({ method: 'POST', path: '/v1/x', requestKind: 'json', stream: true }));
+  expect(current.result).toEqual(events);
+  expect(current.error).toBe('');
+});
