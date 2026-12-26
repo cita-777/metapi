@@ -8,11 +8,11 @@ type Profile = Pick<ManagementAccount, 'credentialMode' | 'oauthProvider'> & { p
 const session = (platform: string): Profile => ({ credentialMode: 'session', oauthProvider: null, platform });
 const oauth = (provider: string): Profile => ({ credentialMode: 'session', oauthProvider: provider, platform: provider });
 
-// 每组 3 个连接里都有账号接入和订阅账号，没列出的 8 号保持 API Key。
+// 每组 3 个连接里都有账号接入和订阅账号，8 号演示可以查余额的 API Key。
 const PROFILES: Readonly<Record<number, Profile>> = {
   1: session('new-api'), 2: session('new-api'), 3: oauth('codex'),
   4: session('new-api'), 5: session('new-api'), 6: oauth('claude'),
-  7: session('sub2api'), 9: oauth('antigravity'),
+  7: session('sub2api'), 8: { platform: 'openrouter', credentialMode: 'apikey', oauthProvider: null }, 9: oauth('antigravity'),
 };
 const API_KEY: Profile = { credentialMode: 'apikey', oauthProvider: null, platform: 'openai' };
 const profileOf = (accountId: number) => PROFILES[accountId] ?? API_KEY;
@@ -34,6 +34,7 @@ export function demoSite(site: ManagementSite): ManagementSite {
 export function demoAccount(account: ManagementAccount, clock: DemoClock): ManagementAccount {
   const { credentialMode, oauthProvider, platform } = profileOf(account.id);
   const sessionCapable = credentialMode === 'session' && !oauthProvider;
+  const canRefreshBalance = sessionCapable || platform === 'openrouter';
   const checkedAt = clock.iso(clock.now - (4 + account.id) * 60_000);
   return {
     ...account,
@@ -42,8 +43,9 @@ export function demoAccount(account: ManagementAccount, clock: DemoClock): Manag
     checkinEnabled: sessionCapable,
     balance: balanceOf(account.id, account.balance),
     platformUserId: sessionCapable ? 1000 + account.id : null,
-    lastBalanceRefresh: sessionCapable ? checkedAt : null,
-    capabilities: { canCheckin: sessionCapable, canRefreshBalance: sessionCapable, proxyOnly: !sessionCapable },
+    lastBalanceRefresh: canRefreshBalance ? checkedAt : null,
+    ...(platform === 'openrouter' ? { balanceUsed: 8.25, hasModelKey: true } : {}),
+    capabilities: { canCheckin: sessionCapable, canRefreshBalance, proxyOnly: !canRefreshBalance },
     runtimeHealth: { ...account.runtimeHealth, checkedAt },
     site: { ...account.site, platform },
   };
@@ -122,7 +124,7 @@ export function demoModel(model: MarketplaceModel, tokens: readonly ManagementTo
 
 /** 站点上的令牌分组。只有账号接入的连接有，其他连接返回 undefined。 */
 export function tokenGroups(tokens: readonly ManagementToken[], account: ManagementAccount): string[] | undefined {
-  if (!account.capabilities.canRefreshBalance) return undefined;
+  if (!account.capabilities.canRefreshBalance || account.credentialMode === 'apikey') return undefined;
   const used = tokens.filter((token) => token.accountId === account.id).map((token) => token.tokenGroup ?? 'default');
   return [...new Set(['default', 'vip', ...used])];
 }

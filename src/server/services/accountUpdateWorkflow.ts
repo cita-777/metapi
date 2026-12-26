@@ -1,9 +1,12 @@
 import { and, eq } from 'drizzle-orm';
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { parseRecordOrEmpty } from '../shared/values.js';
 import { getPlatformUserIdFromExtraConfig, isApiKeyConnection } from './accountExtraConfig.js';
 import { AccountUpdateConflictError, carryActiveTokensToIdentityRevision } from './accountIdentityTransaction.js';
+import { savePastedModelKey } from './accountTokenService.js';
+import { requireUnchangedSite } from './siteWriteScope.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import {
@@ -59,8 +62,11 @@ export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
     updatedAt: new Date().toISOString(),
   };
 
+  const managed = usesManagementKey(input.expectedSite?.platform);
   await db.transaction(async (tx) => {
-    if (input.expectedSite) {
+    if (input.expectedSite && managed) {
+      await requireUnchangedSite(tx, input.expectedSite, input.expectedSite.status);
+    } else if (input.expectedSite) {
       const site = input.expectedSite;
       const locked = await tx.update(schema.sites).set({ updatedAt: new Date().toISOString() })
         .where(and(eq(schema.sites.id, site.id), exactTextMatch(schema.sites.url, site.url, runtimeDbDialect), eq(schema.sites.platform, site.platform), eq(schema.sites.status, site.status))).run();
@@ -86,6 +92,9 @@ export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
           .where(and(eq(schema.accountTokens.accountId, source.id), eq(schema.accountTokens.accountIdentityRevision, identityRevision), eq(schema.accountTokens.identityStatus, 'active'), exactTextMatch(schema.accountTokens.token, source.apiToken, runtimeDbDialect))).run();
       }
     }
+    if (managed && input.preferredApiToken?.trim()) {
+      await savePastedModelKey(tx, { id: source.id, identityRevision }, input.preferredApiToken);
+    }
   });
   if (credentialsChanged) invalidateSiteCaches();
   return identityRevision;
@@ -102,7 +111,8 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
   const convergence = await convergeAccountMutation({
     accountId: input.accountId,
     expectedIdentityRevision: identityRevision,
-    preferredApiToken: input.preferredApiToken,
+    // 手填模型 Key 已在站点锁内写入，刷新阶段不能再写一次。
+    preferredApiToken: usesManagementKey(input.expectedSite?.platform) ? null : input.preferredApiToken,
     ...(input.preferredApiTokenChosenByUser ? { preferredApiTokenChosenByUser: true } : {}),
     defaultTokenSource: 'manual',
     refreshModels: input.refreshModels,

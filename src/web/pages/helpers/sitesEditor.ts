@@ -16,6 +16,7 @@ export type SiteApiEndpointField = {
 export type SiteForm = {
   name: string;
   url: string;
+  urlAutoFilled?: boolean;
   externalCheckinUrl: string;
   checkinPreset: string;
   platform: string;
@@ -35,7 +36,7 @@ export type SiteEditorState =
 export type SiteSavePayload = {
   name: string;
   url: string;
-  externalCheckinUrl: string;
+  externalCheckinUrl?: string;
   checkinPreset?: string;
   platform: string;
   initializationPresetId?: string | null;

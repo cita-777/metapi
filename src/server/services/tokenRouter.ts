@@ -1,4 +1,5 @@
-﻿import assert from 'node:assert/strict';
+﻿import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import assert from 'node:assert/strict';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
@@ -18,6 +19,7 @@ import {
   normalizeTokenRouterFailureCooldownMaxSec,
   TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
 } from '../config.js';
+import { getAdapter } from './platforms/index.js';
 import { getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
 import {
@@ -2496,29 +2498,38 @@ export class TokenRouter {
     const refreshedKeys = options.refreshedKeys ?? new Set<string>();
 
     await Promise.allSettled(match.channels.map(async (candidate) => {
-      const refreshKey = `${candidate.site.id}:${candidate.account.id}`;
-      if (refreshedKeys.has(refreshKey)) return;
-      refreshedKeys.add(refreshKey);
-
       const modelName = useChannelSourceModelForCost
         ? (normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
         : mappedModel;
       if (!modelName) return;
 
-      await refreshModelPricingCatalog({
-        site: {
-          id: candidate.site.id,
-          url: candidate.site.url,
-          platform: candidate.site.platform,
-          apiKey: candidate.site.apiKey,
-        },
-        account: {
-          id: candidate.account.id,
-          accessToken: candidate.account.accessToken,
-          apiToken: candidate.account.apiToken,
-        },
+      let { site, account } = candidate;
+      let tokenValue: string | undefined;
+      if (getAdapter(site.platform)?.getModelPricing) {
+        if (isOauthRouteUnitCandidate(candidate)) {
+          const now = Date.now();
+          const member = this.selectRouteUnitMember(candidate, requestedModel,
+            options.downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY, new Date(now).toISOString(), now);
+          if (!member) return;
+          ({ site, account } = member);
+          tokenValue = this.resolveRouteUnitMemberTokenValue(member) ?? undefined;
+        } else {
+          tokenValue = this.resolveChannelTokenValue(candidate, modelName) ?? undefined;
+        }
+        if (!tokenValue) return;
+      }
+
+      const refreshKey = `${site.id}:${account.id}`;
+      if (refreshedKeys.has(refreshKey)) return;
+      // 通用目录仍每个账号只查一次。按 Key 取价由定价服务合并请求，成功后才跳过同账号的其他通道。
+      if (!tokenValue) refreshedKeys.add(refreshKey);
+      const catalog = await refreshModelPricingCatalog({
+        site: { id: site.id, url: site.url, platform: site.platform, apiKey: site.apiKey },
+        account: { id: account.id, accessToken: account.accessToken, apiToken: account.apiToken, extraConfig: account.extraConfig },
+        tokenValue,
         modelName,
       });
+      if (catalog) refreshedKeys.add(refreshKey);
     }));
   }
 
@@ -3165,8 +3176,10 @@ export class TokenRouter {
   }
 
   private resolveRouteUnitMemberTokenValue(candidate: {
+    site: typeof schema.sites.$inferSelect;
     account: typeof schema.accounts.$inferSelect;
   }): string | null {
+    if (usesManagementKey(candidate.site.platform)) return null;
     const oauthAccessToken = candidate.account.accessToken.trim();
     if (oauthAccessToken) return oauthAccessToken;
     const apiToken = candidate.account.apiToken?.trim();
@@ -3346,6 +3359,10 @@ export class TokenRouter {
     site?: typeof schema.sites.$inferSelect | null;
     token: typeof schema.accountTokens.$inferSelect | null;
   }, actualModel?: string): string | null {
+    if (usesManagementKey(candidate.site?.platform)) {
+      const selected = candidate.channel.tokenId ? candidate.token?.token : candidate.account.apiToken;
+      if (!selected?.trim() || selected.trim() === candidate.account.accessToken.trim() || getOauthInfoFromAccount(candidate.account)) return null;
+    }
     if (candidate.token && !isAccountTokenCurrentIdentity(candidate.token, candidate.account)) return null;
     if (candidate.token && !isUsableAccountToken(candidate.token)) return null;
     if (candidate.token && actualModel !== undefined && !isAccountTokenModelAllowed(candidate.token.modelAllowlist, actualModel)) return null;

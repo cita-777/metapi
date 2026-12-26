@@ -48,6 +48,7 @@ describe('backupService', () => {
       },
       reused: false,
     }));
+    await db.delete(schema.resourceIdentityOperations).run();
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.routeGroupSources).run();
     await db.delete(schema.tokenRoutes).run();
@@ -84,8 +85,11 @@ describe('backupService', () => {
     await db.insert(schema.accountTokens).values({ id: 11, accountId: 11, name: 'fixture', token: 'fixture', accountIdentityRevision: 7 }).run();
     await db.insert(schema.tokenRoutes).values({ id: 11, modelPattern: 'gpt-*' }).run();
     await db.insert(schema.routeChannels).values({ id: 11, accountId: 11, tokenId: 11, routeId: 11 }).run();
-    const sourceSnapshot = JSON.stringify({ version: 1, kind: 'site', siteId: 11, platform: 'anyrouter' });
-    await db.insert(schema.proxyLogs).values({ accountId: 11, sourceSnapshot, status: 'success', modelRequested: 'gpt-test' }).run();
+    const source = { version: 1, kind: 'site', siteId: 11, platform: 'anyrouter' };
+    await db.insert(schema.proxyLogs).values({ accountId: 11, sourceSnapshot: JSON.stringify(source), status: 'success', modelRequested: 'gpt-test' }).run();
+    // 外部数据库会规范化 JSON 文本，先确认内容，再逐字比较转换和恢复前后的存储值。
+    const { sourceSnapshot } = await db.select({ sourceSnapshot: schema.proxyLogs.sourceSnapshot }).from(schema.proxyLogs).get();
+    expect(JSON.parse(sourceSnapshot)).toEqual(source);
     await db.insert(schema.insightDayUsage).values({
       localDay: '2026-01-01', siteIdSnapshot: 11, platformSnapshot: 'anyrouter', model: 'gpt-test',
     }).run();
@@ -191,6 +195,45 @@ describe('backupService', () => {
       .toMatchObject(sources.map((source) => ({ successCount: source ?? 0 })));
   });
 
+  it('旧站点来源和 OpenRouter 创建登记从同一份账号备份恢复，不依赖进程内的规则缓存', async () => {
+    const { migrateSitePlatformAliases } = await import('./sitePlatformAliases.js');
+    const { isLegacyPayloadSite, setLegacyPayloadSites } = await import('./payloadRules.js');
+    await db.insert(schema.sites).values([
+      { id: 1, name: 'legacy', ...legacy },
+      { id: 2, name: 'model', platform: 'openrouter', url: 'https://example.org/api/v1' },
+    ]).run();
+    await db.insert(schema.accounts).values([
+      { id: 1, siteId: 1, accessToken: 'fixture', balanceUsed: 5 },
+      { id: 2, siteId: 2, accessToken: 'example-management', apiToken: 'example-model' },
+    ]).run();
+    await db.insert(schema.accountTokens).values({ id: 2, accountId: 2, name: 'model', token: 'example-model', isDefault: true }).run();
+    await db.insert(schema.resourceIdentityOperations).values({
+      operationKey: 'site-model-key:example', resourceType: 'site-model-key', resourceId: 2, expectedRevision: 0,
+      beforeIdentity: '{}', afterIdentity: '{}', result: JSON.stringify({ committed: true, tokenId: 2 }),
+    }).run();
+    await migrateSitePlatformAliases();
+    // 模拟另一进程刚更新了登记，本进程用于转发的缓存尚未同步。
+    setLegacyPayloadSites([2]);
+    try {
+      const backup = await backupService.exportBackup('accounts');
+      if (!('accounts' in backup)) throw new Error('缺少账号备份');
+      const { sites, accounts } = backup.accounts;
+      expect(sites.map((site) => site.legacyPayloadProtocol)).toEqual(['anyrouter', undefined]);
+      // 恢复时增加一个同址原生站，只有按旧来源匹配才能保留正确的消费记录。
+      sites[0].platform = 'anyrouter';
+      sites.push({ ...sites[0], id: 3, platform: 'new-api', legacyPayloadProtocol: undefined });
+      accounts.push({ ...accounts[0], id: 3, siteId: 3 });
+      await backupService.importBackup(backup);
+      expect([1, 2, 3].map(isLegacyPayloadSite)).toEqual([true, false, false]);
+      const restored = await db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all();
+      expect(restored.map((row: AccountRow) => row.balanceUsed)).toEqual([5, 0, 0]);
+      expect((await db.select().from(schema.accountTokens).get()).accountId).toBe(2);
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toEqual(backup.accounts.identityOperations);
+    } finally {
+      setLegacyPayloadSites([]);
+    }
+  });
+
   it('同站同凭据连接没有唯一对应时不把历史归给最后一行', async () => {
     const site = { ...native, id: 1, name: 'fixture' };
     await db.insert(schema.sites).values(site).run();
@@ -251,8 +294,9 @@ describe('backupService', () => {
     await batchUpdateSiteConfigurations([92, 93], 'delete');
     expect(await registry()).toEqual([]);
     for (const id of [91, 92, 93]) expect(hasLegacyPayloadProtocol({ id, platform: 'new-api' })).toBe(false);
-    const fresh = await db.insert(schema.sites).values({ ...native, name: 'fresh' }).returning().get();
-    expect(fresh.id).toBeGreaterThan(93);
+    await db.insert(schema.sites).values({ ...native, name: 'fresh' }).run();
+    const fresh = await db.select().from(schema.sites).where(eq(schema.sites.name, 'fresh')).get();
+    if ((await import('../db/index.js')).runtimeDbDialect === 'sqlite') expect(fresh.id).toBeGreaterThan(93);
     expect(hasLegacyPayloadProtocol(fresh)).toBe(false);
   });
 

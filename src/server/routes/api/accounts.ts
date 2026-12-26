@@ -1,3 +1,4 @@
+import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
 import { parseBatchIds } from "../../shared/numbers.js";
 import { withTimeout } from "../../shared/async.js";
 import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
@@ -65,7 +66,7 @@ import {
   buildBatchApiKeyConnectionName,
   parseBatchApiKeys,
 } from "../../services/shared/apiKeyBatchCore.js";
-import { prepareAccountTokenVerification } from "../../services/accountTokenVerification.js";
+import { prepareAccountTokenVerification, verifyModelKey, verifyTypedKey } from "../../services/accountTokenVerification.js";
 import {
   createManualAccount,
   getModelsWithSiteApiEndpointPool,
@@ -201,7 +202,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
 
   if (
     (row.accounts.status || "active") === "disabled" ||
@@ -223,14 +224,14 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
-  if (capabilities.proxyOnly) {
+  if (capabilities.proxyOnly || usesManagementKey(row.sites.platform)) {
     return {
       accountId,
       username,
       siteName,
       status: "skipped",
       state: "unknown",
-      message: "仅代理账号不支持会话健康检查",
+      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
     };
   }
 
@@ -249,7 +250,7 @@ async function refreshRuntimeHealthForRow(
       accountStatus: refreshedAccount?.status || row.accounts.status,
       siteStatus: row.sites.status,
       extraConfig: refreshedAccount?.extraConfig ?? row.accounts.extraConfig,
-      sessionCapable: capabilities.canRefreshBalance,
+      sessionCapable: capabilities.canCheckin,
     });
 
     return {
@@ -320,7 +321,9 @@ export async function accountsRoutes(app: FastifyInstance) {
     try {
       return await changeAccountIdentity(accountId, parsed.data);
     } catch (error) {
-      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error instanceof ResourceIdentityError || error instanceof AccountUpdateConflictError) {
+        return reply.code(error.statusCode).send({ message: error.message });
+      }
       throw error;
     }
   });
@@ -370,7 +373,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
         return result;
       } catch (error) {
-        if (error instanceof AccountLoginError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+        if (error instanceof AccountLoginError || error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
+        }
         throw error;
       }
     },
@@ -434,6 +439,14 @@ export async function accountsRoutes(app: FastifyInstance) {
           ? Math.trunc(platformUserId)
           : undefined;
       const hasProvidedUserId = parsedPlatformUserId !== undefined;
+      if (usesManagementKey(site.platform)) {
+        try {
+          const { tokenType } = await withAccountProxyOverride(proxyUrl, () => verifyTypedKey(site, adapter, accessToken, credentialMode));
+          return { success: true, tokenType };
+        } catch (error) {
+          return { success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' };
+        }
+      }
       const misuse = credentialMode === "apikey" ? adapter.describeApiKeyMisuse?.(accessToken) : null;
       if (misuse) return { success: false, message: misuse };
       const verification = prepareAccountTokenVerification(site, adapter, accessToken, parsedPlatformUserId);
@@ -660,9 +673,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         const saved = managementAccountMutationResult(result.account);
         return {
           success: true,
-          account: request.query.view === 'management' ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
+          account: request.query.view === 'management' || usesManagementKey(site.platform) ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
           tokenType: "session", credentialMode: "session",
-          capabilities: buildCapabilitiesForAccount(result.account),
+          capabilities: buildCapabilitiesForAccount(result.account, site.platform),
           apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
           identityRevision: saved.identityRevision,
         };
@@ -790,10 +803,10 @@ export async function accountsRoutes(app: FastifyInstance) {
       });
       if (request.query.view === 'management') return { ...managementAccountMutationResult(created.account), queued: created.queued, jobId: created.jobId, message: created.message, modelCount: created.modelCount };
       return {
-        ...created.account,
+        ...(usesManagementKey(site.platform) ? managementAccountMutationResult(created.account) : created.account),
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account),
+        capabilities: buildCapabilitiesForAccount(created.account, site.platform),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,
@@ -802,11 +815,12 @@ export async function accountsRoutes(app: FastifyInstance) {
         message: created.message,
       };
     } catch (err) {
+      if (err instanceof AccountUpdateConflictError) return reply.code(err.statusCode).send({ success: false, message: err.message });
       return reply.code(400).send({
         success: false,
         requiresVerification: err instanceof Error && 'requiresVerification' in err && err.requiresVerification === true,
         message:
-          credentialMode !== "apikey"
+          credentialMode !== "apikey" && !usesManagementKey(site.platform)
             ? appendSessionTokenRebindHint(err instanceof Error ? err.message : "Token 验证失败")
             : err instanceof Error ? err.message : "API Key 验证失败",
       });
@@ -938,12 +952,6 @@ export async function accountsRoutes(app: FastifyInstance) {
         typeof updates.accessToken === "string"
           ? updates.accessToken
           : account.accessToken;
-      const nextApiToken = Object.prototype.hasOwnProperty.call(
-        updates,
-        "apiToken",
-      )
-        ? updates.apiToken
-        : account.apiToken;
       const nextExtraConfig =
         typeof updates.extraConfig === "string"
           ? updates.extraConfig
@@ -958,6 +966,22 @@ export async function accountsRoutes(app: FastifyInstance) {
             : "apikey";
       const canRecoverExpired =
         account.status === "expired" && updates.status?.trim() !== "disabled";
+      const managed = usesManagementKey(site.platform);
+      if (managed) {
+        updates.checkinEnabled = false;
+        if (nextCredentialMode === 'apikey' && nextAccessToken) {
+          return reply.code(400).send({ message: '请使用 API Key 字段更新模型 Key' });
+        }
+        const modelKey = body.apiToken?.trim();
+        if (modelKey) {
+          try {
+            await verifyModelKey(site, modelKey, resolveProxyUrlFromExtraConfig(nextExtraConfig));
+            updates.apiToken = modelKey;
+          } catch (error) {
+            return reply.code(400).send({ message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
+          }
+        }
+      }
       if (nextAccessToken !== account.accessToken && nextCredentialMode === 'session' && !account.oauthProvider) {
         const result = await updateAccountSessionCredentials(account, site, {
           accessToken: nextAccessToken, updates,
@@ -965,7 +989,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           refreshToken: normalizeManagedRefreshToken(body.refreshToken),
           tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
         });
-        if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
+        if (managed || request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
         return result.account;
       }
       if (nextCredentialMode === "apikey" && body.apiToken) {
@@ -986,9 +1010,10 @@ export async function accountsRoutes(app: FastifyInstance) {
         accountId: id,
         expectedIdentityRevision: account.identityRevision,
         expectedAccount: account,
+        expectedSite: managed && body.apiToken?.trim() ? site : undefined,
         updates,
         preferredApiToken:
-          nextCredentialMode !== "apikey" && body.apiToken !== undefined ? nextApiToken : null,
+          nextCredentialMode !== "apikey" && body.apiToken !== undefined ? updates.apiToken : null,
         preferredApiTokenChosenByUser: body.apiToken !== undefined,
         refreshModels: needsModelRefresh,
         preserveExpiredStatus: isExpiredApiKeyAccount,
@@ -998,7 +1023,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         continueOnError: true,
       });
 
-      if (request.query.view === 'management') return { ...managementAccountMutationResult(updatedAccount), ...projectCoverageRefresh(convergence.modelRefreshResult) };
+      if (managed || request.query.view === 'management') return { ...managementAccountMutationResult(updatedAccount), ...projectCoverageRefresh(convergence.modelRefreshResult) };
       return updatedAccount;
     },
   );

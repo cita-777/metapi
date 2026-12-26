@@ -13,9 +13,10 @@ const matrix = downstreamFormats.flatMap((downstream) => [
   { downstream, platform: 'claude', upstream: 'messages' },
   ...(downstream === 'gemini' ? [{ downstream, platform: 'gemini', upstream: 'gemini' }] : []),
 ]);
+const openRouterProtocols = ['chat', 'messages', 'responses'] as const;
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
+  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
 ].map((platform) => ({ downstream: 'chat' as const, platform, upstream: 'chat' }));
 const NOT_COVERED = {
   codex: '多轮 Responses 用例覆盖 HTTP 转发，未覆盖 OAuth 会话和令牌刷新。',
@@ -76,6 +77,60 @@ async function checkSuccess(row: Combination, stream: boolean) {
     channelId: created.first, stream, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
 }
+
+it.each(openRouterProtocols)('OpenRouter 保留模型 ID 和 %s 原生路径', async (format) => {
+  primary.requests.length = 0;
+  const sourceModel = 'openai/gpt-x:free';
+  const created = await harness.fixture('openrouter', [{ url: primary.url + '/api/v1', sourceModel }], sourceModel);
+  const response = await send(format, created.model, created.key.key);
+  expect(response.status).toBe(200);
+  expect(responseText(format, await response.text())).toBe('ok ' + sourceModel);
+  expect(primary.requests).toMatchObject([{ model: sourceModel, path: '/api' + downstreamPath(format, sourceModel, false) }]);
+});
+
+it('OpenRouter 转发日志按整次请求的阶梯价计费，目录和路由参考价保持基础档', async () => {
+  const { getCachedModelPricingCatalog, getCachedModelRoutingReferenceCost } = await import('../../services/modelPricingService.js');
+  const sourceModel = 'vendor/tiered';
+  const upstream = await startMockUpstream({
+    models: [sourceModel],
+    openRouterPricing: {
+      prompt: '0.000002', completion: '0.000008',
+      overrides: [{ min_prompt_tokens: 2, prompt: '0.000004' }],
+    },
+  });
+  try {
+    const url = upstream.url + '/api/v1';
+    const created = await harness.fixture('openrouter', [{ url, sourceModel }], sourceModel);
+    const response = await send('chat', created.model, created.key.key);
+    expect(response.status).toBe(200);
+    expect(responseText('chat', await response.text())).toBe('ok ' + sourceModel);
+    await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
+    const [log] = await created.logs();
+    expect(log).toMatchObject({ status: 'success', promptTokens: 3, completionTokens: 1, estimatedCost: 0.00002 });
+    expect(JSON.parse(log.billingDetails)).toMatchObject({
+      pricing: { minPromptTokens: 2, modelRatio: 2, completionRatio: 2 },
+      breakdown: { inputPerMillion: 4, outputPerMillion: 8, totalCost: log.estimatedCost },
+    });
+    const { siteId, accountId } = JSON.parse(log.sourceSnapshot);
+    expect(getCachedModelRoutingReferenceCost({ siteId, accountId, modelName: sourceModel })).toBe(5);
+    const catalog = getCachedModelPricingCatalog({
+      site: { id: siteId, url, platform: 'openrouter' }, account: { id: accountId, extraConfig: null }, modelName: sourceModel,
+    });
+    expect(catalog?.models[0].groupPricing.default).toMatchObject({ inputPerMillion: 2, outputPerMillion: 8 });
+  } finally {
+    await upstream.close();
+  }
+});
+
+it('OpenRouter 只有管理 Key 时不会回退到账号凭据', async () => {
+  primary.requests.length = 0;
+  const created = await harness.fixture('openrouter', [
+    { url: primary.url + '/api/v1', sourceModel: 'openai/gpt-x:free', managementOnly: true },
+  ]);
+  const response = await send('chat', created.model, created.key.key);
+  expect(response.status).toBe(503);
+  expect(primary.requests).toHaveLength(0);
+});
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
 

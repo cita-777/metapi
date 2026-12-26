@@ -11,7 +11,7 @@ export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, M
 import type { ManagementSite, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../shared/checkinDetection.js';
 import { getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
-import { fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
+import { ApiError, fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
 export { ApiError } from './apiTransport.js';
 export type { ApiRequestOptions } from './apiTransport.js';
 
@@ -63,6 +63,20 @@ async function request<T = any>(
       throw await responseError(res);
     }
     return res.json() as Promise<T>;
+  });
+}
+
+/** 两套管理端创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
+function createAccountResource(url: string, data: Record<string, unknown>, options: ApiRequestOptions) {
+  const attempt = request(url, { ...options, method: 'POST', body: JSON.stringify(data) });
+  if (!data?.creationId) return attempt;
+  const uncertain = '可能已创建，请先到 OpenRouter 核对，勿重复提交';
+  return attempt.then((receipt) => {
+    if (!Number.isSafeInteger(receipt?.id)) throw new Error(uncertain);
+    return receipt;
+  }, (error: unknown) => {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+    throw new Error(uncertain);
   });
 }
 
@@ -406,6 +420,12 @@ export type ProxyLogBillingDetails = {
     cacheRatio: number;
     cacheCreationRatio: number;
     groupRatio: number;
+    minPromptTokens?: number;
+    directPrices?: {
+      outputPerMillion: number;
+      cacheReadPerMillion?: number;
+      cacheCreationPerMillion?: number;
+    };
   };
   breakdown: {
     inputPerMillion: number;
@@ -758,7 +778,7 @@ export const api = {
   addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}, scope: 'ordinary' | 'oauth' = 'ordinary') =>
     request<{ success: true; id: number }>(`/api/sites/${id}?view=management&scope=${scope}`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
-  addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => createAccountResource('/api/accounts?view=management', data, options),
   loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number; coverageRefresh?: unknown }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
   rebindManagementAccountSession: (id: number, data: { accessToken: string; platformUserId: number; refreshToken?: string; tokenExpiresAt?: string; expectedIdentityRevision: number }, options: ApiRequestOptions = {}) => request<{ success: true; identityRevision: number }>(`/api/accounts/${id}/rebind-session?view=management`, { ...options, method: 'POST', body: JSON.stringify(data) }),
@@ -873,11 +893,7 @@ export const api = {
     };
   },
   addAccount: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/accounts", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    createAccountResource('/api/accounts', data, requestOptions),
   loginAccount: (
     data: {
       accountId?: number;
@@ -995,17 +1011,9 @@ export const api = {
       requestOptions,
     ),
   addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/account-tokens", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}) =>
-    request<ManagementTokenReceipt>('/api/account-tokens?view=management', {
-      ...options,
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+    createAccountResource('/api/account-tokens', data, requestOptions),
+  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}): Promise<ManagementTokenReceipt> =>
+    createAccountResource('/api/account-tokens?view=management', data, options),
   updateManagementAccountToken: (id: number, data: Record<string, unknown> & { expectedRevision: number }, options: ApiRequestOptions = {}) =>
     request<ManagementTokenReceipt>(`/api/account-tokens/${id}?view=management`, {
       ...options,

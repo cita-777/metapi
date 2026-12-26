@@ -14,7 +14,7 @@
 
 ## 3. 契约
 
-- 普通平台共 11 项，面板为 `new-api`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
+- 普通平台共 12 项，面板为 `new-api`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
 - 分清授权账号身份与宿主。Claude 宿主可同时有 API Key 和订阅。创建订阅由服务端按提供方归属，切换身份要核对账号代次与目标站点，旧参数不得把普通连接直接变为订阅。V2g 规则见 [连接与路由筛选](../frontend/account-route-controls.md#v2g-站点与连接)。
 - `GET /api/oauth/connections` 的 `status` 表示综合健康，`accountStatus` 和 `site.status` 分别表示账号和站点开关。`PUT /api/sites/:id?view=management&scope=oauth` 仅接受 `{"status":"active"}`，在事务中按 `findOauthProviderForSite()` 复核平台与地址，恢复站点不改变账号状态。重复恢复不重复记事件。普通站点管理不使用此操作。
 - New API 的 `/api/status` 读取按站点复用并发请求和成功结果。失败、内容无效或显式额度单位无效时，下一次查询立即重试。旧请求返回较迟时不得驱逐新结果。已识别的旧站未声明单位时沿用默认换算。
@@ -25,14 +25,38 @@
 - `anyrouter` 是 `new-api` 的别名。启动在路由重建前调用 `migrateSitePlatformAliases()`，备份按原平台分配 ID 后共用事务转换。同址冲突保留原行和绑定，提示不含站点信息。读取、公告筛选和统计按归一化平台，全局搜索同时匹配原标识和展示标识，历史快照不改写。端点按 New API 的模型声明和运行时记忆选择。
 - 恢复运行记录时，当前库与备份按规范化的完整基础地址共同判断同址冲突。保留部署路径，忽略尾斜杠。导入 ALL-API-Hub 时保留面板的版本部署路径，直连 API 的版本后缀按主站点规范处理。任一侧同址并存时，两侧按原平台和站点来源区分。站点或连接无法唯一对应时不关联历史记录。
 - 旧 Payload 协议仅匹配当前平台为 New API 的原站点 ID，转发和探测都须传入 `siteId`。归属保存在 `settings.legacy_payload_sites`，随站点的 `legacyPayloadProtocol` 导出，切换平台或重启不移除登记。删除站点时同一事务清理登记，删除和导入提交后更新内存。偏好备份不得覆盖站点归属。两代编辑器仅在编辑旧规则时提供原选项。
+- 共享定价目录通过 `runOutsideLogicalRequest` 脱离下游取消和请求时限，保留账号代理及取价自身的超时。请求断开后的结算仍等待目录，不能因此让同一连接或模型 Key 进入失败冷却。
 - 定价读取用 `normalizeCommonPricingPayload` 判断响应是否包含可用价格表。Cookie 返回的 JSON 无可用模型时，直接用同一凭据尝试 Bearer。价格表有效时不再请求。每份凭据的 Cookie 候选和验证页重试共用 8 秒，切换 Bearer 时另计 8 秒。Cookie 超时或网络失败时不再尝试同一凭据的 Bearer。自助日志各阶段仍共用调用方的时限和取消信号。
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。
+
+### OpenRouter 与模型 Key
+
+- 只按解析后的精确主机名 `openrouter.ai` 识别，预设和转发目标统一使用 `https://openrouter.ai/api/v1`。保留已显式选择其他平台的站点。适配器声明 `prefersNativeEndpoints` 时，三种对话协议按下游格式选择原生端点，仍经过共享能力排序和回退。
+- OpenRouter 允许自定义 HTTPS 地址，HTTP 仅供本机回环使用。新建、编辑和切换平台时校验主地址和全部备用地址，包括保留的原列表。凭据请求、模型探测和转发共用该规则。端点池排序前排除旧配置或备份中不合规的地址，全部不合规时明确提示“OpenRouter 地址必须使用 HTTPS”。
+- `usesManagementKey()` 声明管理凭据语义。普通 API Key 连接仅写 `apiToken`，管理 Key 使用 `accessToken`。新建、编辑、换绑和手填令牌用 `GET /key` 核对 `is_management_key`。管理 Key 不参与模型发现、探测、定价或转发回退。用模型 Key 读 `GET /models/user`，按文本输入和输出筛选，保留模型 ID 及上下文，失败不得回退到公开目录。`getModelPricing` 只发布可换算的固定单价，允许零价。
+- 价格与路由参考价按连接共享，使用通道实际转发的模型 Key 和连接代理。刷新失败保留未过期的目录和参考价，不延长有效期。失败只记录该 Key 的 SHA-256 摘要，逐项保留 60 秒，每个连接最多 64 项，满额后等待旧记录到期。等待其他取价请求前先检查本次 Key 的失败记录，未到期立即返回空结果。其他请求合并查询，等待结束后再次核对是否可补查。
+- 按 [OpenRouter Pricing Overrides](https://openrouter.ai/docs/guides/overview/models.md) 解析 `pricing.overrides`。仅支持以 `min_prompt_tokens` 为唯一条件的整次请求阶梯价。总输入严格超过阈值才切档，多档命中时取最高阈值。普通输入与缓存读写的数量相加，`promptTokensIncludeCache` 为 `true` 或 `null` 时先按既有口径从输入中扣除缓存，为 `false` 时缓存单独上报。
+- 阶梯未覆盖的美元单价沿用基础价，每档独立换算倍率，输入免费时保留其他项目的独立单价。计费与日志明细使用同一档，价格目录和路由参考价只用基础档。时段价使用顶层当前价格，更新可能延迟一个 10 分钟缓存周期。跳过 `min_unit_index` 分段价、多条件组合、未知条件和价格无效的条目，保留基础价及其他有效档。
+- 新建连接和更换管理身份时，已验证的手填模型 Key 与所属连接在同一事务内保存，跳过模型发现也必须有可管理的令牌记录。旧身份的令牌保持隔离，自动创建的令牌不再重复登记。
+- 普通平台和管理 Key 平台新增连接时都要先锁定并复核站点的平台和地址，改变管理 Key 类型前先锁定站点再检查连接。SQLite 复用顶层事务队列，MySQL 和 Postgres 在事务内按站点、账号顺序使用 `FOR UPDATE`。
+- 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额，其他 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
+- 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两个创建入口必须提供 UUID 格式的 `creationId`，缺失或格式错误时在验证凭据前返回 400。两代界面在提交前说明远端操作，同一表单按站点或连接复用该 ID。两代令牌页新建或粘贴时均发送首次选中连接的 `expectedIdentityRevision`，代次不符在登记和验证前返回 409。旧客户端可省略此字段，粘贴写入仍要在事务内复核验证前的连接代次，冲突时不留令牌。提交前按[账户与路由契约](./account-routing-contracts.md)在同一事务中登记操作、复核站点和已有连接身份，不在后台重发。
+- 每次提交在 `submitted` 登记中写入独立的 `submissionId`。保存一次性 Key 的事务先按原登记快照条件更新，影响行数必须为 1，再复核站点、写入账号及令牌。账号恢复也先处理登记再替换这些数据。备份包含同一笔未完成登记时允许继续，登记缺失、已完成或被其他提交替换时整笔回滚，不覆盖恢复后的数据。明确未创建时也只释放原登记。
+- 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。结果不明时保留登记，重试间隔不影响去重。释放失败时仍返回原始错误。
+- `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。此平台删除只移除本地记录，界面须明确说明。
+- 账号备份从同一事务快照导出站点、旧规则来源、账号、令牌、通道和完整的 `resourceIdentityOperations`。导出和恢复匹配都读取事务内的 `settings.legacy_payload_sites`，不依赖进程缓存。建 Key 登记中 `model-key` 归属连接，代次为正数。`site-model-key` 归属站点，代次为 0。原有 `account`、`token` 仍要求正数代次。历史清理按资源类型核对归属，不能因其他类型的编号相同删除登记。
 
 ## 4. 错误与处理
 
 | 条件 | 行为 |
 |---|---|
+| OpenRouter 校验失败 | 401 表示凭据无效或过期，403、429、服务端错误和超时分别提示。类型不符不写入，不提交新建 |
+| OpenRouter 余额查询失败或缺少有效字段 | 保留上次余额、刷新时间、连接开关和健康状态，403 提示余额权限不足 |
+| 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
+| 新建断线、超时、408、5xx 或 2xx 回执异常 | 保留登记，提示先核对，同一操作不得再次发出 POST。未分类错误也保留登记 |
+| 上游已创建但原登记或连接身份变化，或本地保存失败 | 保持当前登记状态，提示名称和远端清理步骤 |
+| 模型 Key 已保存但模型发现或路由重建失败 | 返回已提交的令牌回执和脱敏的 `coverageRefresh` 失败项，提示用户单独刷新模型 |
 | 已移除上游或别名 | 拒绝创建和修改，旧备份在覆盖前拒绝，不转入其他平台 |
 | 目标宿主不匹配 | 拒绝变更身份，保留原连接 |
 | 普通页对有订阅的站点整站操作 | 单条返回 409，批量列入失败项，其余逐项执行 |
@@ -48,6 +72,9 @@
 
 ## 6. 必需回归
 
+- `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
+- `platforms/openrouter.pricing.test.ts` 覆盖阶梯边界、缓存口径、继承及零价。`protocol.integration.test.ts` 使用回环上游核对转发费用、日志明细、目录和路由参考价。
+- 通过正式导出与导入回读两类建 Key 登记，覆盖默认 Key 失败后的并发取价、主备地址与探测校验、验证期间站点变更、手填令牌、连接代次冲突和提交后的刷新失败。
 - `platforms/index.test.ts`、`platformIdentity.test.ts`、`retiredPlatforms.test.ts` 检查注册、别名、标题、地址、管理视图与批量边界。
 - `newApi.accessToken.test.ts` 覆盖状态恢复、额度换算和并发刷新。`oauth.test.ts` 与 `retiredPlatforms.test.ts` 验证空宿主、已停用的混合宿主、拒绝错误地址与账号开关不变。
 - `platforms/keyPagination.test.ts`、`platforms/newApiTokenList.test.ts`、`accountTokens.upstream.test.ts`、`accountTokens.sync.test.ts` 检查页码、远端请求和最终本地状态。

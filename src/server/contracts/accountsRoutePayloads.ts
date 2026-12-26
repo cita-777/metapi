@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createPayloadParser } from './payloadParser.js';
-import { batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSchemas.js';
+import { modelKeyCreationIdError, modelKeyCreationFields, batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSchemas.js';
 
 const accountCredentialModeSchema = z.enum(['auto', 'session', 'apikey']);
 
@@ -14,6 +14,8 @@ const accountListQuerySchema = z.object({
 });
 
 const accountCreatePayloadSchema = z.object({
+  autoCreateModelKey: z.boolean().optional(),
+  ...modelKeyCreationFields,
   siteId: z.number().int().positive(),
   username: z.string().optional(),
   displayName: z.string().trim().max(120).optional(),
@@ -101,6 +103,8 @@ export type AccountVerifyTokenPayload = z.output<typeof accountVerifyTokenPayloa
 
 function formatAccountsPayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
+  if (firstPath === 'creationId') return modelKeyCreationIdError;
+  if (firstPath === 'limitUsd') return '消费限额必须是正数（USD）';
   if (firstPath === 'siteId') {
     return '站点 ID 无效，应为正整数';
   }

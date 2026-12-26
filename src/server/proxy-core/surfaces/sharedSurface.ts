@@ -80,7 +80,7 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
     username?: string | null;
     accessToken?: string | null;
     apiToken?: string | null;
-    extraConfig?: string | null;
+    extraConfig: string | null;
     platformUserId?: number | null;
   };
   site: Record<string, unknown> & {
@@ -493,6 +493,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     const billing = await resolveProxyLogBilling({
       site: input.selected.site,
       account: input.selected.account,
+      tokenValue: input.selected.tokenValue,
       modelName: input.modelName,
       parsedUsage: input.parsedUsage,
       resolvedUsage,

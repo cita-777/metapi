@@ -45,6 +45,8 @@ export type ManagementAccount = {
   oauthProvider: string | null;
   checkinEnabled: boolean;
   balance: number | null;
+  balanceUsed?: number | null;
+  hasModelKey?: boolean;
   modelCount: number;
   lastBalanceRefresh: string | null;
   capabilities: { canCheckin: boolean; canRefreshBalance: boolean; proxyOnly: boolean };

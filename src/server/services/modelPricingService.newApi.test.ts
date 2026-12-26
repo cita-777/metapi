@@ -12,7 +12,8 @@ const ANYROUTER_CHALLENGE_HTML = readFileSync(
 );
 const ANYROUTER_CHALLENGE_ACW = '699dbedad126579b6bc0ebb91eaae8d7af3548b5';
 
-vi.mock('./siteProxy.js', () => ({
+vi.mock('./siteProxy.js', async (original) => ({
+  ...await original<typeof import('./siteProxy.js')>(),
   withSiteProxyRequestInit: (...args: unknown[]) => withSiteProxyRequestInitMock(...args),
 }));
 
@@ -25,7 +26,7 @@ describe('New API 定价', () => {
     withSiteProxyRequestInitMock.mockImplementation(async (_url: string, init: Record<string, unknown>) => init);
   });
 
-  it.each(['new-api', 'anyrouter'])('%s 遇到验证页时复用定价读取流程', async (platform) => {
+  it.each([['new-api', 903], ['anyrouter', 902]] as const)('%s 遇到验证页时复用定价读取流程', async (platform, id) => {
     fetchMock
       .mockResolvedValueOnce(new Response(ANYROUTER_CHALLENGE_HTML, {
         status: 200,
@@ -52,13 +53,14 @@ describe('New API 定价', () => {
 
     const catalog = await fetchModelPricingCatalog({
       site: {
-        id: platform === 'anyrouter' ? 902 : 903,
+        id,
         url: 'https://pricing.example.com',
         platform,
       },
       account: {
         id: 77,
         accessToken: 'challenge-seed',
+        extraConfig: null,
       },
       modelName: 'claude-haiku-4-5-20251001',
       totalTokens: 0,
@@ -78,13 +80,13 @@ describe('New API 定价', () => {
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain(`acw_sc__v2=${ANYROUTER_CHALLENGE_ACW}`);
   });
   it.each([
-    ['anyrouter', 's'.repeat(80), true],
-    ['new-api', 's'.repeat(80), true],
-    ['anyrouter', 't'.repeat(32), false],
-    ['new-api', 't'.repeat(32), false],
-    ['anyrouter', `nap_${'A'.repeat(43)}`, false],
-    ['new-api', `nap_${'A'.repeat(43)}`, false],
-  ] as const)('%s 按凭据选择首个请求并保留分组定价（%#）', async (platform, token, cookieFirst) => {
+    ['anyrouter', 99004, 's'.repeat(80), true],
+    ['new-api', 99005, 's'.repeat(80), true],
+    ['anyrouter', 99004, 't'.repeat(32), false],
+    ['new-api', 99005, 't'.repeat(32), false],
+    ['anyrouter', 99004, `nap_${'A'.repeat(43)}`, false],
+    ['new-api', 99005, `nap_${'A'.repeat(43)}`, false],
+  ] as const)('%s 按凭据选择首个请求并保留分组定价（%#）', async (platform, id, token, cookieFirst) => {
     fetchMock.mockImplementation(async (_url, { headers }) => {
       const group = headers.Cookie === 'session=' + token ? 'member' : 'default';
       return Response.json({
@@ -93,8 +95,8 @@ describe('New API 定价', () => {
       });
     });
     const catalog = await fetchModelPricingCatalog({
-      site: { id: platform === 'anyrouter' ? 99004 : 99005, url: 'https://pricing.example.test', platform },
-      account: { id: token.length, accessToken: token }, modelName: 'fixture-model',
+      site: { id, url: 'https://pricing.example.test', platform },
+      account: { id: token.length, accessToken: token, extraConfig: null }, modelName: 'fixture-model',
     });
     expect(catalog?.models[0].groupPricing[cookieFirst ? 'member' : 'default']?.inputPerMillion).toBe(cookieFirst ? 1 : 2);
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -110,7 +112,7 @@ describe('New API 定价', () => {
     }));
     const result = await fetchModelPricingCatalog({
       site: { id: 99003, url: 'https://pricing.example.test', platform: 'new-api' },
-      account: { id: 1, accessToken: 'ordinary=' }, modelName: 'fixture-model',
+      account: { id: 1, accessToken: 'ordinary=', extraConfig: null }, modelName: 'fixture-model',
     });
     expect(result).not.toBeNull();
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -129,7 +131,7 @@ describe('New API 定价', () => {
     ));
     const catalog = await fetchModelPricingCatalog({
       site: { id, url: 'https://pricing.example.test', platform: 'new-api' },
-      account: { id: 1, accessToken: 'fixture=' }, modelName: 'fixture-model',
+      account: { id: 1, accessToken: 'fixture=', extraConfig: null }, modelName: 'fixture-model',
     });
     expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
     expect(fetchMock.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname, init.headers.Cookie, init.headers.Authorization]))
@@ -147,7 +149,7 @@ describe('New API 定价', () => {
       }
       return new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403, headers: { 'content-type': 'text/html' } });
     });
-    const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'new-api' }, account: { id: 1, accessToken: 'session=fixture' }, modelName: 'fixture-model' });
+    const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'new-api' }, account: { id: 1, accessToken: 'session=fixture', extraConfig: null }, modelName: 'fixture-model' });
     expect(result).not.toBeNull();
     expect(fetchMock.mock.calls.some(([, init]) => init?.headers?.Cookie === 'token=session=fixture')).toBe(true);
     expect(fetchMock.mock.calls.every(([, init]) => !!init?.headers?.Cookie && !init?.headers?.Authorization)).toBe(true);
@@ -169,7 +171,7 @@ describe('New API 定价', () => {
         .mockResolvedValueOnce(Response.json({ data: [] }));
       const catalog = await fetchModelPricingCatalog({
         site: { id: 99009, url: 'https://pricing.example.test', platform: 'new-api' },
-        account: { id: 1, accessToken: 'fixture=' }, modelName: 'fixture-model',
+        account: { id: 1, accessToken: 'fixture=', extraConfig: null }, modelName: 'fixture-model',
       });
       expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
       expect(timeout.mock.calls).toEqual([[8_000], [8_000]]);

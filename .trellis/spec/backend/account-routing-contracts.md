@@ -15,7 +15,21 @@
 
 ## 3. 请求、存储和运行契约
 
-账户代理复用 `parseSiteProxyUrlInput` 校验与规范化。空值继承站点/系统代理；非空值通过 `withAccountProxyOverride` 作用于验证、登录、初始 Token 发现与后台初始化，再保存至账户 `extraConfig.proxyUrl`。诊断请求显式使用同一代理。无效代理在发送凭据前返回 400。
+账户代理复用 `parseSiteProxyUrlInput` 校验与规范化。空值继承站点/系统代理；非空值通过 `withAccountProxyOverride` 作用于验证、登录、初始 Token 发现与后台初始化，再保存至账户 `extraConfig.proxyUrl`。诊断请求和取价使用同一代理。计费、路由参考价和目录查询都传入连接的 `extraConfig`，由定价服务统一应用连接代理，未配置时沿用站点或系统代理。代理地址和凭据不进入价格缓存键、日志或计费明细。无效代理在发送凭据前返回 400。
+
+新增连接时先在事务外完成凭据验证和上游读取。手动添加、密码登录、OAuth 写入及旧站点 Key 迁移通过 `withUnchangedSite` 在写入事务内复核站点 ID、平台和地址。模型 Key 创建及所有平台的身份变更在已有事务内使用 `requireUnchangedSite`。身份变更先锁定并复核启用中的目标站点，再写账号和令牌，与空站点切换管理 Key 类型互斥，冲突返回 409。若站点已变更，拒绝旧表单并提示重新打开。OAuth 手动、网页和本地回调均返回 409，手动回执和会话保留原提示，公开回调页只展示通用失败文案。切换管理 Key 类型先锁相同的站点，再确认没有关联连接。SQLite 使用同一事务队列，MySQL 和 PostgreSQL 使用行锁。备份恢复沿用整段恢复语义。
+
+OpenRouter 粘贴、替换模型 Key 和轮换管理 Key 时在事务外验证凭据，在写入事务内通过 `siteWriteScope` 复核站点。编辑连接时仅非空 `apiToken` 触发模型 Key 验证和站点复核，传 `null` 或空字符串清空时跳过这两步。手填模型 Key 与账号默认项必须一致，选中停用的 Key 返回 409 并回滚，先在令牌管理中启用才能选择。
+
+OpenRouter 新增连接自动创建和令牌页新建模型 Key 都要求 UUID 格式的 `creationId`。共享请求契约在校验后统一转为小写，同一 UUID 的大小写形式共用一笔登记。缺少或格式错误时，在验证管理 Key、写入登记和访问上游之前返回 400。同一操作重试必须复用原值，结果不明时登记一直阻止重复创建。仅登记管理 Key、粘贴已有 Key 和其他平台无需提供。
+
+两个入口在验证前拒绝无法落实的面板限制、分组和非 `manual` 来源，返回 400 并指出字段。空白文本、`expiredTime: -1`、`unlimitedQuota: true` 和 `modelLimitsEnabled: false` 不表示限制。美元限额使用 `limitUsd`。令牌页支持仅在本地生效的 `modelAllowlist`。新增连接自动创建时，模型范围只接受省略、`null` 或空数组，非空时提示先创建再到令牌页设置。首个模型 Key 固定名为 `metapi`，启用并设为默认，拒绝自定义 `name`、`enabled: false`、`isDefault: false` 和非空 `token`。
+
+验证通过后，短事务按登记、站点、已有连接的顺序加锁。先插入创建登记，再用 `requireUnchangedSite(tx, site, 'active')` 复核站点仍启用且平台、地址未变。已有连接还须通过 `lockAccountIdentity` 锁定验证时的 `identityRevision` 并比对 `siteId` 和 `accessToken`。连接删除或任一条件冲突均返回 409，回滚登记，恢复后可重用原 `creationId`。事务提交后才发起 `POST /keys`。保存一次性回执时按相同顺序复核，若仅站点变为停用则保留 Key，平台、地址或连接身份变化则提示用户核对上游已创建的 Key。
+
+实现 `getModelPricing` 的平台按实际转发通道或路由单元成员的 Key 刷新参考价。按连接合并请求，第一个 Key 失败后允许其他 Key 补查，保留仍有效的目录和参考价。其他平台仍按连接去重。
+
+账号备份在同一只读查询事务中顺序读取账号、令牌、创建登记和通道。SQLite 复用顶层事务队列，MySQL 和 PostgreSQL 使用 `repeatable read`。
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 

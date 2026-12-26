@@ -1,4 +1,7 @@
-﻿import { isSiteDisabled } from '../../shared/siteStatus.js';
+﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
+import { verifyModelKey } from '../../services/accountTokenVerification.js';
+import { createManagedModelKey, requireModelKeyCreationOptions } from '../../services/managedModelKeyService.js';
+import { isSiteDisabled } from '../../shared/siteStatus.js';
 import { withTimeout } from '../../shared/async.js';
 import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
 import { asNonEmptyString } from '../../shared/values.js';
@@ -10,16 +13,16 @@ import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } fr
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../../db/index.js';
 import { exactTextMatch } from '../../db/textComparison.js';
-import { insertAndGetById } from '../../db/insertHelpers.js';
+import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
 import {
   ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   externalAccountTokenSource,
+  insertManualAccountToken,
   isMaskedPendingAccountToken,
   isReadyAccountToken,
   isMaskedTokenValue,
-  isUsableAccountToken,
   listTokensWithRelations,
   normalizeTokenForDisplay,
   maskToken,
@@ -27,6 +30,9 @@ import {
   repairDefaultToken,
   resolveAccountTokenValueStatus,
   setDefaultToken,
+  staleTokenMessage,
+  tokenVersionWhere,
+  updateManualAccountToken,
   withAccountTokenSyncLock,
   AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
@@ -63,15 +69,6 @@ function managementTokenReceipt(token: AccountTokenRow) {
   return { success: true, id: token.id, accountId: token.accountId, revision: token.revision };
 }
 
-function tokenVersionWhere(token: AccountTokenRow) {
-  return and(
-    eq(schema.accountTokens.id, token.id),
-    eq(schema.accountTokens.accountId, token.accountId),
-    eq(schema.accountTokens.revision, token.revision),
-  );
-}
-
-const staleTokenMessage = '令牌已被另一操作变更，请重新读取';
 const inactiveIdentityMessage = '旧身份令牌已隔离，需通过所属连接迁移验证后才能启用';
 
 type SyncExecutionResult = {
@@ -242,6 +239,14 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       updated: 0,
       total: 0,
       defaultTokenId: null,
+    };
+  }
+
+  if (usesManagementKey(row.sites.platform)) {
+    return {
+      ...base, status: 'skipped', reason: 'metadata_only', synced: false,
+      message: 'OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌',
+      created: 0, updated: 0, total: 0,
     };
   }
 
@@ -524,56 +529,46 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(404).send({ success: false, message: '账号不存在' });
     }
 
+    const managed = usesManagementKey(row.sites.platform);
+    if (managed && body.expectedIdentityRevision !== undefined
+      && body.expectedIdentityRevision !== row.accounts.identityRevision) {
+      return reply.code(409).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
+    }
     if (isApiKeyConnection(row.accounts)) {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持创建账号令牌' });
     }
 
     const tokenValue = (body.token || '').trim();
+    if (managed && body.token !== undefined && !tokenValue) {
+      return reply.code(400).send({ success: false, message: '请填写模型 Key' });
+    }
     if (tokenValue) {
-      const now = new Date().toISOString();
-      const existing = await db.select().from(schema.accountTokens)
-        .where(eq(schema.accountTokens.accountId, body.accountId))
-        .all();
-      const valueStatus = isMaskedTokenValue(tokenValue)
-        ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-        : ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      const enabled = valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        ? (body.enabled ?? true)
-        : false;
-
-      let created = await insertAndGetById<typeof schema.accountTokens.$inferSelect>({
-        table: schema.accountTokens,
-        idColumn: schema.accountTokens.id,
-        values: {
-          accountId: body.accountId,
-          name: (body.name || '').trim() || (existing.length === 0 ? 'default' : `token-${existing.length + 1}`),
-          token: tokenValue,
-          tokenGroup: (body.group || '').trim() || null,
-          modelAllowlist: body.modelAllowlist === undefined ? null : serializeAccountTokenModelAllowlist(body.modelAllowlist),
-          accountIdentityRevision: row.accounts.identityRevision,
-          valueStatus,
-          source: valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && body.enabled === false
-            ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(body.source) || 'manual',
-          enabled,
-          isDefault: false,
-          createdAt: now,
-          updatedAt: now,
-        },
-        insertErrorMessage: '创建令牌失败',
-        loadErrorMessage: '创建令牌失败',
-      });
-
-      if (valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && (body.isDefault || (existing.length === 0 && enabled))) {
-        await setDefaultToken(created.id);
-      } else if (valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && existing.every((token) => !token.isDefault) && enabled) {
-        await setDefaultToken(created.id);
+      if (managed) {
+        try {
+          await verifyModelKey(row.sites, tokenValue, getProxyUrlFromExtraConfig(row.accounts.extraConfig));
+        } catch (error) {
+          return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
+        }
+      }
+      let tokenId: number;
+      try {
+        tokenId = await insertManualAccountToken(row.accounts, {
+          verifiedSite: managed ? row.sites : undefined, token: tokenValue, name: body.name, group: body.group, source: body.source,
+          enabled: body.enabled, isDefault: body.isDefault,
+          modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+        });
+      } catch (error) {
+        if (error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
+        }
+        throw error;
       }
       const coverageRefresh = await refreshCoverageForAccounts([body.accountId]);
-      created = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.id)).get();
+      const created = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
       if (!created) {
         return reply.code(500).send({ success: false, message: '创建令牌失败' });
       }
-      if (request.query.view === 'management') {
+      if (managed || request.query.view === 'management') {
         return { ...managementTokenReceipt(created), coverageRefresh };
       }
       return { success: true, token: created, coverageRefresh };
@@ -582,7 +577,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const account = row.accounts;
     const site = row.sites;
 
-    if (isSiteDisabled(site.status)) {
+    if (!managed && isSiteDisabled(site.status)) {
       return reply.code(400).send({ success: false, message: '站点已禁用，无法创建令牌' });
     }
 
@@ -593,6 +588,30 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const adapter = getAdapter(site.platform);
     if (!adapter) {
       return reply.code(400).send({ success: false, message: `不支持的平台: ${site.platform}` });
+    }
+
+    if (managed) {
+      let created;
+      try {
+        const creation = requireModelKeyCreationOptions(body, 'token');
+        created = await withAccountProxyOverride(getProxyUrlFromExtraConfig(account.extraConfig), () =>
+          createManagedModelKey({
+            account, site, adapter, managementKey: account.accessToken, name: body.name,
+            ...creation, enabled: body.enabled, isDefault: body.isDefault,
+            modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+          }));
+      } catch (error) {
+        if (error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
+        }
+        return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '可能已创建，请先到 OpenRouter 核对，勿重复提交' });
+      }
+      invalidateTokenRouterCache();
+      const coverage = await refreshCoverageForAccounts([account.id]).catch(() => null);
+      const coverageRefresh = !coverage || coverage.rebuild?.success === false || coverage.refresh.some((row) => row.status === 'failed')
+        ? { refresh: [buildCoverageRefreshFailureItem(account.id, '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型')], rebuild: null }
+        : coverage;
+      return { ...managementTokenReceipt(created.token), committed: true, createdViaUpstream: true, coverageRefresh };
     }
 
     const unlimitedQuota = body.unlimitedQuota === undefined
@@ -752,7 +771,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const account = row.accounts;
     const site = row.sites;
     const adapter = getAdapter(site.platform);
-    const shouldDeleteUpstream = isAccountTokenCurrentIdentity(existing, account)
+    const localOnly = usesManagementKey(site.platform);
+    const shouldDeleteUpstream = !localOnly && isAccountTokenCurrentIdentity(existing, account)
       && !isMaskedPendingAccountToken(existing)
       && !isSiteDisabled(site.status)
       && !!account.accessToken?.trim()
@@ -781,7 +801,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     if (deleted.changes !== 1) return { success: false, message: staleTokenMessage };
     if (existing.isDefault) await repairDefaultToken(existing.accountId);
 
-    return { success: true };
+    return localOnly ? { success: true, message: '仅移除本地记录，OpenRouter 上的 Key 仍然存在' } : { success: true };
   };
 
   app.post<{ Body: unknown }>('/api/account-tokens/batch', async (request, reply) => {
@@ -889,6 +909,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持管理账号令牌' });
     }
 
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, owner.siteId)).get();
+    const managed = usesManagementKey(site?.platform);
     const body = parsedBody.data;
     if ((body.expectedRevision !== undefined && body.expectedRevision !== existing.revision)
       || (body.accountId !== undefined && body.accountId !== existing.accountId)) {
@@ -909,6 +931,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       const tokenValue = body.token.trim();
       if (!tokenValue) {
         return reply.code(400).send({ success: false, message: '令牌不能为空' });
+      }
+      if (managed && site) {
+        try {
+          await verifyModelKey(site, tokenValue, getProxyUrlFromExtraConfig(owner.extraConfig));
+        } catch (error) {
+          return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
+        }
       }
       updates.token = tokenValue;
       nextValueStatus = isMaskedTokenValue(tokenValue)
@@ -942,29 +971,22 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     if ((body.enabled === true || body.isDefault === true) && !isAccountTokenCurrentIdentity(existing, owner)) {
       return reply.code(409).send({ success: false, message: inactiveIdentityMessage });
     }
-    const updated = await db.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
-    if (updated.changes !== 1) return reply.code(409).send({ success: false, message: staleTokenMessage });
+    let latest: AccountTokenRow | undefined;
+    try {
+      latest = await updateManualAccountToken(owner, existing, updates, body.isDefault,
+        managed && updates.token !== undefined ? site : undefined);
+    } catch (error) {
+      if (error instanceof AccountUpdateConflictError) {
+        return reply.code(error.statusCode).send({ success: false, message: error.message });
+      }
+      throw error;
+    }
     invalidateTokenRouterCache();
-
-    let latest = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
     if (!latest) {
       return reply.code(500).send({ success: false, message: '更新失败' });
     }
 
-    if ((body.isDefault || latest.isDefault) && isUsableAccountToken(latest)) {
-      await setDefaultToken(tokenId);
-    } else if (existing.isDefault && !isUsableAccountToken(latest)) {
-      await repairDefaultToken(existing.accountId);
-    } else if (body.isDefault === false && existing.isDefault) {
-      await repairDefaultToken(existing.accountId);
-    }
-
-    latest = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
-    if (!latest) {
-      return reply.code(500).send({ success: false, message: '更新失败' });
-    }
-
-    if (request.query.view === 'management') return managementTokenReceipt(latest);
+    if (managed || request.query.view === 'management') return managementTokenReceipt(latest);
     return { success: true, token: latest };
   });
 
@@ -1025,6 +1047,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     reply.header("Cache-Control", "no-store");
+    if (usesManagementKey(row.sites.platform)) {
+      return reply.code(400).send({ success: false, message: 'OpenRouter 模型 Key 仅供转发，不支持查看或复制' });
+    }
     const tokenValue = normalizeTokenForDisplay(row.account_tokens.token, row.sites.platform);
     return {
       success: true,
@@ -1094,7 +1119,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(statusCode).send({ success: false, message: result.message });
     }
     invalidateTokenRouterCache();
-    return { success: true };
+    return result;
   });
 
   app.post<{ Params: { accountId: string } }>('/api/account-tokens/sync/:accountId', async (request, reply) => {
@@ -1114,6 +1139,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
 
     const result = await executeAccountTokenSync(row);
     appendTokenSyncEvent(result);
+    if (result.reason === 'metadata_only') return { success: true, ...result };
     if (result.status === 'skipped' && result.reason === 'apikey_connection') {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持同步账号令牌' });
     }

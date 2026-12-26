@@ -1,3 +1,5 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { parseRecordOrEmpty } from '../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -42,11 +44,15 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement(onApiTokens)).catch((error: unknown) => {
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
+  const managed = usesManagementKey(site.platform);
+  if (managed && verified.tokenType !== 'session') throw new ResourceIdentityError(400, '这是普通 API Key，请切换到 API Key 模式');
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
   const username = verified.userInfo?.username?.trim() || account.username;
   const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
   const platformUserId = resolveVerifiedPlatformUserId(verified.platformUserId, input.platformUserId ?? previousUserId, username);
-  const samePrincipal = previousUserId !== undefined && verified.platformUserId !== undefined
+  const samePrincipal = managed
+    ? !!verified.managementPrincipal && parseRecordOrEmpty(account.extraConfig).managementPrincipal === verified.managementPrincipal
+    : previousUserId !== undefined && verified.platformUserId !== undefined
     ? previousUserId === verified.platformUserId
     : Boolean(account.username && verified.userInfo?.username && account.username === verified.userInfo.username.trim());
   const sameIdentity = !hasOauthProvider(account) && !isApiKeyConnection(account)
@@ -66,18 +72,18 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     if (keyRemovedUpstream) currentApiToken = null;
   }
   const apiToken = input.updates?.apiToken === null ? null
-    : sameIdentity && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
+    : (sameIdentity || managed) && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
       : currentApiToken || verified.apiToken?.trim() || null;
   const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
   if (!sameIdentity) {
     const result = await commitVerifiedAccountIdentity(account, site, {
       operationKey: randomUUID(), expectedRevision: account.identityRevision, credentialMode: 'session',
       accessToken: input.accessToken, apiToken, username, platformUserId, proxyUrl, status,
-      sub2apiAuth,
+      sub2apiAuth, managementPrincipal: verified.managementPrincipal,
       displayMetadata: getAccountDisplayMetadata(baseExtraConfig),
       metadataUpdates: { checkinEnabled: input.updates?.checkinEnabled, unitCost: input.updates?.unitCost, isPinned: input.updates?.isPinned, sortOrder: input.updates?.sortOrder },
     });
-    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: apiToken, defaultTokenSource: 'sync', refreshBalance: true, refreshModels: true, rebuildRoutes: true, continueOnError: true });
+    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: managed ? null : apiToken, defaultTokenSource: 'sync', refreshBalance: true, refreshModels: true, rebuildRoutes: true, continueOnError: true });
     const saved: Account | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, result.revision))).get();
     if (!saved) throw new ResourceIdentityError(409, '本次身份更新已提交，但连接身份随后再次变更，请重新读取');
     return { account: saved, convergence, identityChanged: true, apiTokenFound: Boolean(apiToken) };

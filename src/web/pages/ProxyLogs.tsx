@@ -315,7 +315,8 @@ function formatPerMillionPrice(value: number) {
 
 function formatBillingDetailSummary(log: ProxyLogRenderItem) {
   const detail = log.billingDetails;
-  if (!detail) return null;
+  // 输入免费时其余单价无法用倍率表达，直接展示下方计费明细。
+  if (!detail || detail.pricing.directPrices) return null;
   return `模型倍率 ${formatCompactNumber(detail.pricing.modelRatio)}，输出倍率 ${formatCompactNumber(detail.pricing.completionRatio)}，缓存倍率 ${formatCompactNumber(detail.pricing.cacheRatio)}，缓存创建倍率 ${formatCompactNumber(detail.pricing.cacheCreationRatio)}，分组倍率 ${formatCompactNumber(detail.pricing.groupRatio)}`;
 }
 
@@ -354,13 +355,15 @@ function buildBillingProcessLines(log: ProxyLogRenderItem) {
 
   if (detail.usage.cacheReadTokens > 0) {
     lines.push(
-      `缓存价格：${formatPerMillionPrice(detail.breakdown.cacheReadPerMillion)} (缓存倍率: ${formatCompactNumber(detail.pricing.cacheRatio)})`,
+      `缓存价格：${formatPerMillionPrice(detail.breakdown.cacheReadPerMillion)}`
+        + (detail.pricing.directPrices ? "" : ` (缓存倍率: ${formatCompactNumber(detail.pricing.cacheRatio)})`),
     );
   }
 
   if (detail.usage.cacheCreationTokens > 0) {
     lines.push(
-      `缓存创建价格：${formatPerMillionPrice(detail.breakdown.cacheCreationPerMillion)} (缓存创建倍率: ${formatCompactNumber(detail.pricing.cacheCreationRatio)})`,
+      `缓存创建价格：${formatPerMillionPrice(detail.breakdown.cacheCreationPerMillion)}`
+        + (detail.pricing.directPrices ? "" : ` (缓存创建倍率: ${formatCompactNumber(detail.pricing.cacheCreationRatio)})`),
     );
   }
 

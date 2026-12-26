@@ -1,3 +1,5 @@
+import { getAdapter } from './platforms/index.js';
+import { withAccountProxyOverride } from './siteProxy.js';
 import { withTimeout } from '../shared/async.js';
 import { NEW_API_ACCESS_TOKEN_TIMEOUT_MS, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import type { PlatformAdapter, TokenVerificationOptions } from './platforms/base.js';
@@ -37,4 +39,24 @@ export function prepareAccountTokenVerification(
     // 其他平台更换凭据时沿用适配器原有的超时设置。
     verifyReplacement: siteAccessToken ? verifyWithTimeout : verify,
   };
+}
+
+/** 两种 Key 都由同一身份接口判定。不要用公开目录或面板诊断做第二次判断。 */
+export async function verifyTypedKey(
+  site: { platform: string; url: string }, adapter: PlatformAdapter, key: string, mode: 'apikey' | 'session' | 'auto',
+) {
+  const result = await prepareAccountTokenVerification(site, adapter, key).verify();
+  if (result.tokenType === 'unknown') throw new Error('OpenRouter 未返回 Key 类型');
+  if (mode === 'apikey' && result.tokenType !== mode) throw new Error('这是管理 Key，请切换到管理 Key 模式');
+  if (mode === 'session' && result.tokenType !== mode) throw new Error('这是普通 API Key，请切换到 API Key 模式');
+  return result;
+}
+
+/** 粘贴或更新模型 Key 时先核对类型，使用所属连接的代理。 */
+export async function verifyModelKey(
+  site: { platform: string; url: string }, key: string, proxyUrl?: string | null,
+) {
+  const adapter = getAdapter(site.platform);
+  if (!adapter) throw new Error('OpenRouter Key 验证失败');
+  await withAccountProxyOverride(proxyUrl, () => verifyTypedKey(site, adapter, key, 'apikey'));
 }

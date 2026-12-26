@@ -13,7 +13,7 @@ import { externalAccountTokenSource } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
 import { convertSitePlatformAliases, LEGACY_PAYLOAD_SITES_KEY } from './sitePlatformAliases.js';
-import { LEGACY_PAYLOAD_PROTOCOL, isLegacyPayloadSite, setLegacyPayloadSites } from './payloadRules.js';
+import { LEGACY_PAYLOAD_PROTOCOL, setLegacyPayloadSites } from './payloadRules.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
 import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
@@ -332,8 +332,12 @@ function resolveImportedOauthColumns(row: Pick<AccountRow, 'oauthProvider' | 'oa
   };
 }
 
-function siteWithPayloadOrigin(site: SiteRow): BackupSiteRow {
-  return isLegacyPayloadSite(site.id) ? { ...site, legacyPayloadProtocol: LEGACY_PAYLOAD_PROTOCOL } : site;
+// 导出和恢复都按事务内的登记判断来源，不能混用转发进程的内存缓存。
+async function readBackupSites(tx: typeof db): Promise<BackupSiteRow[]> {
+  const sites: SiteRow[] = await tx.select().from(schema.sites).orderBy(asc(schema.sites.id)).all();
+  const ids = await readSettingValue(LEGACY_PAYLOAD_SITES_KEY, tx);
+  const legacy = new Set(Array.isArray(ids) ? ids : []);
+  return sites.map((site) => legacy.has(site.id) ? { ...site, legacyPayloadProtocol: LEGACY_PAYLOAD_PROTOCOL } : site);
 }
 
 // 身份有歧义时不迁移运行记录，不能按遍历顺序选中最后一条。
@@ -348,7 +352,7 @@ function uniqueIdentityKeys<T extends { id: number }>(rows: T[], keyOf: (row: T)
   return keys;
 }
 
-function buildSiteIdentityKeys(current: SiteRow[], incoming: BackupSiteRow[]) {
+function buildSiteIdentityKeys(current: BackupSiteRow[], incoming: BackupSiteRow[]) {
   const conflicts = new Set<string>();
   const describe = (rows: BackupSiteRow[]) => {
     const seen = new Set<string>();
@@ -364,7 +368,7 @@ function buildSiteIdentityKeys(current: SiteRow[], incoming: BackupSiteRow[]) {
     });
   };
   // 任一侧同址并存时，两侧都按原平台区分。单站仍允许旧平台与 New API 互相恢复。
-  const before = describe(current.map(siteWithPayloadOrigin));
+  const before = describe(current);
   const after = describe(incoming);
   const index = (rows: typeof before) => uniqueIdentityKeys(rows, ({ key, source }) =>
     conflicts.has(key) ? JSON.stringify([key, source]) : key);
@@ -1201,8 +1205,8 @@ function toBackupWebdavConfigView(config: BackupWebdavConfig): BackupWebdavConfi
   };
 }
 
-async function readSettingValue(key: string): Promise<unknown> {
-  const row = await db.select({ value: schema.settings.value }).from(schema.settings).where(eq(schema.settings.key, key)).get();
+async function readSettingValue(key: string, database: typeof db = db): Promise<unknown> {
+  const row = await database.select({ value: schema.settings.value }).from(schema.settings).where(eq(schema.settings.key, key)).get();
   return parseSettingValue(row?.value ?? null);
 }
 
@@ -1271,49 +1275,34 @@ function stopBackupWebdavScheduler() {
   backupWebdavTask = null;
 }
 
-async function exportAccountsSection(): Promise<AccountsBackupSection> {
-  const [
-    sites,
-    siteApiEndpoints,
-    accounts,
-    accountTokens,
-    tokenRoutes,
-    routeChannels,
-    routeGroupSources,
-    siteDisabledModels,
-    manualModels,
-    downstreamApiKeys,
-    identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
-  ] = await Promise.all([
-    db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all() as Promise<SiteRow[]>,
-    db.select().from(schema.siteApiEndpoints)
-      .orderBy(
-        asc(schema.siteApiEndpoints.siteId),
-        asc(schema.siteApiEndpoints.sortOrder),
-        asc(schema.siteApiEndpoints.id),
-      )
-      .all() as Promise<SiteApiEndpointRow[]>,
-    db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all() as Promise<AccountRow[]>,
-    db.select().from(schema.accountTokens).orderBy(asc(schema.accountTokens.id)).all() as Promise<AccountTokenRow[]>,
-    db.select().from(schema.tokenRoutes).orderBy(asc(schema.tokenRoutes.id)).all() as Promise<TokenRouteRow[]>,
-    db.select().from(schema.routeChannels).orderBy(asc(schema.routeChannels.id)).all() as Promise<RouteChannelRow[]>,
-    db.select().from(schema.routeGroupSources).orderBy(asc(schema.routeGroupSources.id)).all() as Promise<RouteGroupSourceRow[]>,
-    db.select().from(schema.siteDisabledModels)
-      .orderBy(asc(schema.siteDisabledModels.siteId), asc(schema.siteDisabledModels.modelName))
-      .all() as Promise<SiteDisabledModelRow[]>,
-    db.select().from(schema.modelAvailability)
-      .where(eq(schema.modelAvailability.isManual, true))
-      .orderBy(asc(schema.modelAvailability.accountId), asc(schema.modelAvailability.modelName))
-      .all() as Promise<ModelAvailabilityRow[]>,
-    db.select().from(schema.downstreamApiKeys).orderBy(asc(schema.downstreamApiKeys.id)).all() as Promise<DownstreamApiKeyRow[]>,
-    db.select().from(schema.resourceIdentityOperations).all(),
-    db.select().from(schema.oauthRouteUnits).all(),
-    db.select().from(schema.oauthRouteUnitMembers).all(),
-  ]);
+function exportAccountsSection(): Promise<AccountsBackupSection> {
+  return db.transaction(readAccountsSection, { isolationLevel: 'repeatable read' });
+}
+
+// 同一连接顺序读取，避免令牌、创建登记和通道分属一次提交前后的两个快照。
+async function readAccountsSection(tx: typeof db): Promise<AccountsBackupSection> {
+  const sites = await readBackupSites(tx);
+  const siteApiEndpoints: SiteApiEndpointRow[] = await tx.select().from(schema.siteApiEndpoints)
+    .orderBy(asc(schema.siteApiEndpoints.siteId), asc(schema.siteApiEndpoints.sortOrder), asc(schema.siteApiEndpoints.id)).all();
+  const accounts: AccountRow[] = await tx.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all();
+  const accountTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).orderBy(asc(schema.accountTokens.id)).all();
+  const tokenRoutes: TokenRouteRow[] = await tx.select().from(schema.tokenRoutes).orderBy(asc(schema.tokenRoutes.id)).all();
+  const routeChannels: RouteChannelRow[] = await tx.select().from(schema.routeChannels).orderBy(asc(schema.routeChannels.id)).all();
+  const routeGroupSources: RouteGroupSourceRow[] = await tx.select().from(schema.routeGroupSources).orderBy(asc(schema.routeGroupSources.id)).all();
+  const siteDisabledModels: SiteDisabledModelRow[] = await tx.select().from(schema.siteDisabledModels)
+    .orderBy(asc(schema.siteDisabledModels.siteId), asc(schema.siteDisabledModels.modelName)).all();
+  const manualModels: ModelAvailabilityRow[] = await tx.select().from(schema.modelAvailability)
+    .where(eq(schema.modelAvailability.isManual, true))
+    .orderBy(asc(schema.modelAvailability.accountId), asc(schema.modelAvailability.modelName)).all();
+  const downstreamApiKeys: DownstreamApiKeyRow[] = await tx.select().from(schema.downstreamApiKeys)
+    .orderBy(asc(schema.downstreamApiKeys.id)).all();
+  const identityOperations = await tx.select().from(schema.resourceIdentityOperations).all();
+  const oauthRouteUnits = await tx.select().from(schema.oauthRouteUnits).all();
+  const oauthRouteUnitMembers = await tx.select().from(schema.oauthRouteUnitMembers).all();
 
   return {
     identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
-    sites: sites.map(siteWithPayloadOrigin),
+    sites,
     siteApiEndpoints,
     accounts: accounts.map(({ balanceUsed: _balanceUsed, lastCheckinAt: _lastCheckinAt, lastBalanceRefresh: _lastBalanceRefresh, ...row }) => row),
     accountTokens,
@@ -1394,7 +1383,7 @@ export async function exportBackup(type: BackupExportType): Promise<BackupV2> {
 function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   if (!isRecord(input)) return null;
 
-  const sites = Array.isArray(input.sites) ? input.sites as SiteRow[] : null;
+  const sites = Array.isArray(input.sites) ? input.sites as BackupSiteRow[] : null;
   const siteApiEndpoints = Array.isArray(input.siteApiEndpoints)
     ? input.siteApiEndpoints as SiteApiEndpointRow[]
     : undefined;
@@ -1518,7 +1507,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
   const legacySites = await db.transaction(async (tx: typeof db) => {
     const currentAccounts: AccountRow[] = await tx.select().from(schema.accounts).all();
     const currentTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).all();
-    const currentSites: SiteRow[] = await tx.select().from(schema.sites).all();
+    const currentSites = await readBackupSites(tx);
     const siteKeys = buildSiteIdentityKeys(currentSites, section.sites);
     const importedIndexes = buildRuntimeIdentityIndexesFromSection(section, siteKeys.incoming);
     const runtimeState = await collectCurrentRuntimeStateSnapshot(tx, siteKeys.current);

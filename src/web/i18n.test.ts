@@ -3,6 +3,16 @@ import { translateText } from './i18n.js';
 
 describe('translateText', () => {
   it.each([
+    ['模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key', /model key saved.*refresh models.*do not create/i],
+    ['新建 OpenRouter 模型 Key 需要 UUID 格式的 creationId，重试时请沿用同一个值', /UUID.*creationId.*same value/i],
+    ['自动创建模型 Key 不支持 modelAllowlist，请先创建，再到令牌页设置模型范围', /modelAllowlist.*Tokens page/i],
+    ['自动创建模型 Key 不支持字段 isDefault，请到令牌页新建或粘贴', /isDefault.*Tokens page/i],
+  ] as const)('OpenRouter 创建提示保留参数和后续操作 %s', (source, hint) => {
+    expect(translateText(source, 'zh')).toBe(source);
+    expect(translateText(source, 'en')).toMatch(hint);
+  });
+
+  it.each([
     ['人工签到：需要 PoW 工作量证明', 'PoW'],
     ['站点开启了 Turnstile 校验，需要人工签到', 'Turnstile'],
     ['签到服务异常（HTTP 503）', 'HTTP 503'],

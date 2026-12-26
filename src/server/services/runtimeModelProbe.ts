@@ -1,3 +1,5 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { withTimeout } from '../shared/async.js';
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -78,7 +80,7 @@ export async function probeRuntimeModel(input: {
 
   const oauth = getOauthInfoFromAccount(input.account);
   const tokenValue = (input.tokenValue || (oauth ? input.account.accessToken : input.account.apiToken))?.trim();
-  if (!tokenValue) {
+  if (!tokenValue || (usesManagementKey(input.site.platform) && tokenValue === input.account.accessToken.trim())) {
     return {
       status: 'inconclusive',
       latencyMs: null,
@@ -89,6 +91,7 @@ export async function probeRuntimeModel(input: {
   const startedAt = Date.now();
   const deadlineAtMs = startedAt + Math.max(1, input.timeoutMs);
   try {
+    const siteUrl = resolveOpenRouterApiUrl(input.site.platform, input.site.url);
     const endpointCandidates = await withTimeout(
       () => resolveUpstreamEndpointCandidates(
         {
@@ -139,7 +142,7 @@ export async function probeRuntimeModel(input: {
         oauthProjectId: oauth?.projectId,
         siteId: input.site.id,
         sitePlatform: input.site.platform,
-        siteUrl: input.site.url,
+        siteUrl,
         openaiBody,
         downstreamFormat: 'openai',
         downstreamHeaders: {},
@@ -158,7 +161,7 @@ export async function probeRuntimeModel(input: {
       targetUrl: string,
     ) => (
       dispatchRuntimeRequest({
-        siteUrl: input.site.url,
+        siteUrl,
         targetUrl,
         request,
         buildInit: (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(
@@ -177,7 +180,7 @@ export async function probeRuntimeModel(input: {
     let result: Awaited<ReturnType<typeof executeEndpointFlow>>;
     try {
       result = await executeEndpointFlow({
-        siteUrl: input.site.url,
+        siteUrl,
         proxyUrl: channelProxyUrl,
         endpointCandidates,
         buildRequest,
