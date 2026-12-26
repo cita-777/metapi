@@ -2,6 +2,11 @@ import { asTrimmedString, isRecord } from '../../shared/values.js';
 
 export type ModelPageCursor = 'after' | 'after_id' | 'pageToken';
 
+/** 失败响应也可能带有模型数组。兼容端点可以省略 success，但明确失败时不可发布数据。 */
+export function assertModelResponseSuccess(payload: unknown): void {
+  if (isRecord(payload) && payload.success === false) throw new Error('模型获取失败');
+}
+
 /**
  * 翻页只替换当前请求的游标，保留端点、查询参数和凭据范围。
  * 一页失败时不返回前半份目录，调用方只在完整读取后发布缓存。
@@ -17,6 +22,7 @@ export async function collectModelPages(
   const entries: unknown[] = [];
   let page = first;
   for (let index = 0; index < 100; index++) {
+    assertModelResponseSuccess(page);
     if (!isRecord(page) || !Array.isArray(page[prop])) {
       if (index === 0) return first;
       throw new Error('后续模型列表格式无效');

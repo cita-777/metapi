@@ -320,10 +320,10 @@ describe('account tokens sync routes with site status', () => {
     expect(getApiTokenMock).not.toHaveBeenCalled();
   });
 
-  it('returns skipped when upstream has no api tokens', async () => {
+  it.each([null, '', '  ', 'sk-***'])('returns skipped when the single Key fallback has no complete value (%s)', async (fallback) => {
     const { account } = await seedAccount({ siteStatus: 'active' });
     getApiTokensMock.mockResolvedValue([]);
-    getApiTokenMock.mockResolvedValue(null);
+    getApiTokenMock.mockResolvedValue(fallback);
 
     const response = await app.inject({
       method: 'POST',
@@ -1083,6 +1083,85 @@ describe('account tokens sync routes with site status', () => {
     expect(await withAccountTokenSyncLock(account.id, async () => 'next')).toBe('next');
     expect(createApiTokenMock).not.toHaveBeenCalled();
     expect(getApiTokensMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Paid', 'vip', 'sk-same***tail'],
+    ['default', 'default', 'sk-same***'],
+    ['token-2', null, 'sk-***'],
+  ] as const)('单 Key 回退遇到 %s 的打码记录时不另建令牌，保留手动停用和模型限制', async (name, tokenGroup, masked) => {
+    const { account } = await seedAccount({});
+    const pending = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name, tokenGroup, token: masked, valueStatus: 'masked_pending',
+      source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
+    const value = 'same-full-tail';
+    const url = `/api/account-tokens/sync/${account.id}`;
+    getApiTokensMock.mockResolvedValue([]);
+    getApiTokenMock.mockResolvedValue(value);
+    const result = await app.inject({ method: 'POST', url });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ created: 0, defaultTokenId: null });
+    const expectedPending = [{ ...pending, updatedAt: expect.any(String) }];
+    expect(await db.select().from(schema.accountTokens).all()).toEqual(expectedPending);
+    expect(await ensureDefaultTokenForAccount(account.id, value, { name: 'default', source: 'sync' })).toBeNull();
+    expect(await db.select().from(schema.accountTokens).all()).toEqual(expectedPending);
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+
+    getApiTokensMock.mockResolvedValueOnce([{ name, tokenGroup, key: value, enabled: true }]);
+    expect((await app.inject({ method: 'POST', url })).statusCode).toBe(200);
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{
+      id: pending.id, name, tokenGroup, token: value, enabled: false, isDefault: false, modelAllowlist: '["chosen"]',
+    }]);
+  });
+
+  it('单 Key 回退不绕过已有完整 Key 的来源、启停及分组，未命中时仍可导入新值', async () => {
+    const { account } = await seedAccount({});
+    const url = `/api/account-tokens/sync/${account.id}`;
+    const existing = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'Paid', tokenGroup: 'vip', token: 'sk-same-full-tail',
+      source: 'manual', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
+    getApiTokensMock.mockResolvedValue([]);
+    for (const value of ['same-full-tail', existing.token]) {
+      getApiTokenMock.mockResolvedValue(value);
+      await app.inject({ method: 'POST', url });
+      expect(await db.select().from(schema.accountTokens).all()).toEqual([{ ...existing, updatedAt: expect.any(String) }]);
+      expect(await ensureDefaultTokenForAccount(account.id, value, { name: 'default', source: 'sync' })).toBeNull();
+    }
+    getApiTokenMock.mockResolvedValue('different-full-code');
+    await app.inject({ method: 'POST', url });
+    expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toMatchObject([
+      { id: existing.id, name: 'Paid', tokenGroup: 'vip', token: existing.token, enabled: false, modelAllowlist: '["chosen"]' },
+      { token: 'different-full-code', enabled: true, isDefault: true },
+    ]);
+  });
+
+  it('单 Key 回退不能在多个可能占位中猜测，也不能跳过已有模型限制', async () => {
+    const { account } = await seedAccount({});
+    const pending = await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'A', token: 'sk-same***tail', valueStatus: 'masked_pending', source: 'sync', enabled: false, modelAllowlist: '["chosen"]' },
+      { accountId: account.id, name: 'B', token: 'sk-same***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false },
+    ]).returning().all();
+    getApiTokensMock.mockResolvedValue([]);
+    getApiTokenMock.mockResolvedValue('sk-same-other-tail');
+    const result = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(result.statusCode).toBe(200);
+    expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toEqual(
+      pending.map((item: typeof schema.accountTokens.$inferSelect) => ({ ...item, updatedAt: expect.any(String) })),
+    );
+  });
+
+  it.each(['default', 'token-2'])('未声明状态且仅有自动名称 %s 时，不把潜在匹配的待补全项导入为启用副本', async (name) => {
+    const { account } = await seedAccount({});
+    const pending = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'paid', tokenGroup: 'vip', token: 'sk-same***tail',
+      valueStatus: 'masked_pending', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
+    getApiTokensMock.mockResolvedValue([{ name, key: 'sk-same-full-tail', enabled: true, availabilityInferred: true }]);
+    const result = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(result.json()).toMatchObject({ created: 0, defaultTokenId: null });
+    expect(await db.select().from(schema.accountTokens).all()).toEqual([{ ...pending, updatedAt: expect.any(String) }]);
   });
 
   it('只知道完整 Key、认不出是哪一个待补全令牌时，不写入也不改动原来那一行', async () => {

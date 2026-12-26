@@ -1,9 +1,11 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { isRecord } from '../../shared/values.js';
+import { assertModelResponseSuccess } from './modelPages.js';
 import { StandardApiProviderAdapterBase, resolveVersionedModelsUrl } from './standardApiProvider.js';
 
 /** 普通兼容接口和订阅发现都可能返回 slug、id 或字符串列表。 */
 export function extractCodexModelIds(payload: unknown): string[] {
+  assertModelResponseSuccess(payload);
   const record = isRecord(payload) ? payload : {};
   const models = [payload, record.models, record.data, record.items].find(Array.isArray);
   if (!models) return [];

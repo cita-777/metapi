@@ -1,5 +1,6 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { assertModelResponseSuccess } from './modelPages.js';
 import { BasePlatformAdapter, emptyBalance, type BalanceInfo, type CheckinResult, type UserInfo } from './base.js';
 import {
   ANTIGRAVITY_CLIENT_METADATA,
@@ -9,6 +10,7 @@ import {
 } from '../oauth/antigravityProvider.js';
 
 export function extractAntigravityModelIds(payload: unknown): string[] {
+  assertModelResponseSuccess(payload);
   if (!payload || typeof payload !== 'object') return [];
   const record = payload as { models?: unknown };
   if (record.models && typeof record.models === 'object' && !Array.isArray(record.models)) {

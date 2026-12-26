@@ -114,6 +114,17 @@ function matchesMaskedTokenValue(
   return normalizedFull.startsWith(prefix) && normalizedFull.endsWith(suffix);
 }
 
+// 单 Key 查询没有名称和分组，不能靠自动生成的名称认领占位，或把同一个 Key 当成无限制的新令牌。
+// 完全打码时无法排除任何候选。等带名称和分组的列表同步后再补全。
+function mayAlreadyHaveToken(rows: AccountTokenRow[], key: string): boolean {
+  const full = normalizeTokenForDisplay(key);
+  return rows.some((row) => {
+    if (isReadyAccountToken(row)) return normalizeTokenForDisplay(row.token) === full;
+    const mask = normalizeMaskedTokenForCompare(row.token);
+    return !/[^*]/.test(mask.replace(/^sk-/i, '')) || matchesMaskedTokenValue(full, mask);
+  });
+}
+
 type PendingTokenMatch = AccountTokenRow | 'ambiguous' | null;
 
 /**
@@ -269,10 +280,9 @@ async function ensureDefaultTokenForAccountInTransaction(
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
-  // 单凭打码值认不出是哪一个令牌。可能已有对应的待补全令牌时先不写入，由带名称和分组的同步去补全，
-  // 免得绕过它的停用选择和模型范围。用户自己填写的完整 Key 直接使用，不当成自动发现。
-  if (!target && !options?.chosenByUser && currentTokens.some((token) => isMaskedPendingAccountToken(token)
-    && matchesMaskedTokenValue(normalizedToken, token.token))) {
+  // 自动发现不能覆盖停用记录，也不能仅凭一个值认领占位。用户明确填写的完整 Key 仍按原流程处理。
+  const keepDisabled = target && !target.enabled && options?.enabled === undefined && options?.tokenGroup === undefined;
+  if (!options?.chosenByUser && (keepDisabled || (!target && mayAlreadyHaveToken(currentTokens, normalizedToken)))) {
     return (await repairDefaultTokenForDatabase(accountId, database))?.id ?? null;
   }
   if (!target) {
@@ -392,6 +402,11 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
   for (const upstream of upstreamTokens) {
     const tokenValue = normalizeTokenValue(upstream.key);
     if (!tokenValue) continue;
+    // 旧面板未声明名称时适配器可能已填入 default 或 token-N。这类默认值不是所属分组的凭据。
+    const name = upstream.name?.trim();
+    const genericName = !name || name === 'default' || /^token-\d+$/.test(name);
+    if (upstream.availabilityInferred && genericName && !upstream.tokenGroup?.trim()
+      && mayAlreadyHaveToken(existing, tokenValue)) continue;
     const tokenName = normalizeTokenName(upstream.name, index);
     const enabled = !upstream.unavailableReason && (upstream.enabled ?? true);
     const tokenGroup = normalizeTokenGroup(upstream.tokenGroup, tokenName);

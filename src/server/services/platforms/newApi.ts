@@ -2,7 +2,7 @@ import { asRecord, asRecordOrEmpty, asTrimmedString, isRecord, parseJsonSafe } f
 import { parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
-import { collectModelPages } from './modelPages.js';
+import { assertModelResponseSuccess, collectModelPages } from './modelPages.js';
 import { hasRetiredPlatformBrand } from '../../../shared/platformIdentity.js';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { isUnsupportedCheckinMessage } from '../alertRules.js';
@@ -633,6 +633,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, userId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/models`, { headers });
+        assertModelResponseSuccess(res);
         if (Array.isArray(res?.data) && res.data.length > 0) return res.data.filter(Boolean);
         if (res?.data && typeof res.data === 'object') {
           const keys = Object.keys(res.data).filter(Boolean);
@@ -1096,6 +1097,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const res = await this.fetchPanelJson<any>(token, `${baseUrl}/api/user/models`, {
           headers: this.authHeaders(token, userId || undefined),
         });
+        assertModelResponseSuccess(res);
         if (Array.isArray(res?.data)) {
           return res.data.filter(Boolean);
         }

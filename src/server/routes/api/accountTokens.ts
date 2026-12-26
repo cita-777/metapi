@@ -326,8 +326,9 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         TOKEN_SYNC_TIMEOUT_MS,
         `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
       );
-      if (fallback) {
-        tokens = [{ name: '', key: fallback, enabled: true, availabilityInferred: true }];
+      if (fallback?.trim() && !isMaskedTokenValue(fallback)) {
+        // 回退只能证明拿到了一个完整值，不提供名称、分组或启停状态。
+        tokens = [{ name: '', key: fallback, availabilityInferred: true }];
       }
     }
 
