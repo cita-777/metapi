@@ -772,6 +772,10 @@ export async function handleChatSurfaceRequest(
           downstreamFormat,
           modelName,
           successfulUpstreamPath,
+          getStreamUsage: () => requestEnvelope.protocol === 'openai/chat'
+            && requestEnvelope.metadata?.streamOptionsIncludeUsage === true && upstreamUsagePresent
+            ? parsedUsage
+            : undefined,
           onParsedPayload: (payload) => {
             if (payload && typeof payload === 'object') {
               upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);

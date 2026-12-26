@@ -545,7 +545,7 @@ describe('openAiChatTransformer.stream', () => {
     ]);
   });
 
-  it('maps nested responses usage into chat-completions usage chunks', () => {
+  it('归一化 Responses 用量，结束块不夹带跨协议用量', () => {
     const context = openAiChatTransformer.createStreamContext('gpt-5');
     const event = openAiChatTransformer.transformStreamEvent({
       type: 'response.completed',
@@ -568,8 +568,9 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(event, context, createClaudeDownstreamContext()),
     );
 
-    expect(payloads[0]).toMatchObject({
-      usage: {
+    expect(payloads[0]).not.toHaveProperty('usage');
+    expect(event).toMatchObject({
+      usagePayload: {
         prompt_tokens: 11,
         completion_tokens: 7,
         total_tokens: 18,

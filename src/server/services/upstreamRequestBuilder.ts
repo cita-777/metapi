@@ -21,6 +21,7 @@ import {
 } from '../transformers/gemini/generate-content/requestBridge.js';
 import {
   buildClaudeRuntimeHeaders,
+  extractCodexResponsesIdentity,
 } from '../proxy-core/providers/headerUtils.js';
 
 function resolveRequestedModelForPayloadRules(input: {
@@ -81,6 +82,8 @@ const METAPI_INTERNAL_HEADER_BLOCKLIST = new Set([
   'x-metapi-responses-websocket-mode',
   'x-metapi-responses-websocket-transport',
 ]);
+// 协议前缀只放行客户端元数据，不能据此转发下游的认证和来源信息。
+const PRIVATE_PROTOCOL_HEADER = /-(?:authorization|api-key|token|secret|cookie|forwarded(?:-for)?|real-ip|connecting-ip)$/;
 
 function shouldSkipPassthroughHeader(key: string): boolean {
   if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
@@ -110,10 +113,18 @@ function extractSafePassthroughHeaders(
 
 function extractClaudePassthroughHeaders(
   headers?: Record<string, unknown>,
+  includeProtocolHeaders = true,
 ): Record<string, string> {
   if (!headers) return {};
 
   const forwarded: Record<string, string> = {};
+  const userAgent = getInputHeader(headers, 'user-agent');
+  if (userAgent?.toLowerCase().startsWith('claude-cli/')) {
+    forwarded['user-agent'] = userAgent;
+    const app = getInputHeader(headers, 'x-app');
+    if (app) forwarded['x-app'] = app;
+  }
+  if (!includeProtocolHeaders) return forwarded;
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.toLowerCase();
     const shouldForward = (
@@ -121,7 +132,7 @@ function extractClaudePassthroughHeaders(
       || key.startsWith('x-claude-')
       || key.startsWith('x-stainless-')
     );
-    if (!shouldForward) continue;
+    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -146,7 +157,7 @@ function extractResponsesPassthroughHeaders(
       || key.startsWith('chatgpt-')
       || key === 'originator'
     );
-    if (!shouldForward) continue;
+    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -487,6 +498,7 @@ export function buildUpstreamEndpointRequest(input: {
   const commonHeaders: Record<string, string> = {
     ...passthroughHeaders,
     ...codexPassthroughHeaders,
+    ...(input.endpoint === 'responses' ? extractCodexResponsesIdentity(input.downstreamHeaders) : {}),
     'Content-Type': 'application/json',
     ...(input.providerHeaders || {}),
   };
@@ -587,9 +599,7 @@ export function buildUpstreamEndpointRequest(input: {
   }
 
   if (input.endpoint === 'messages') {
-    const claudeHeaders = input.downstreamFormat === 'claude'
-      ? extractClaudePassthroughHeaders(input.downstreamHeaders)
-      : {};
+    const claudeHeaders = extractClaudePassthroughHeaders(input.downstreamHeaders, input.downstreamFormat === 'claude');
     const anthropicVersion = (
       claudeHeaders['anthropic-version']
       || '2023-06-01'

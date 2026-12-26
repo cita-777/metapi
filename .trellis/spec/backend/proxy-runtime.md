@@ -12,3 +12,10 @@
 - 整体读取上游正文用 `readRuntimeResponseText`，包括失败正文。流式读取可用 `getRuntimeResponseReader`。见 `src/server/proxy-core/executors/types.ts:166`、`src/server/proxy-core/executors/types.ts:265` 和 `proxy-surface-body-read`（`scripts/dev/repo-drift-check.ts:363`）。
 - 本地观察到首字节超时且仍有候选时，单独处理回退开关。不要把上游 HTTP 408 当作本地计时器触发。见 `src/server/proxy-core/orchestration/endpointFlow.ts:161`、`src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:87` 和 `src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:124`。
 - Codex 请求头和会话处理沿用提供方配置与共享请求头工具。WebSocket 传输集中在 `src/server/proxy-core/runtime/codexWebsocketRuntime.ts:7`，职责见 `AGENTS.md:39`。
+
+## 客户端标识与用量
+
+- `buildUpstreamEndpointRequest` 和 `buildClaudeCountTokensUpstreamRequest` 只在下游 `User-Agent` 以 `claude-cli/` 开头时采用该值和非空的 `x-app`。未提供应用名时保留 `cli`，其他客户端沿用默认标识。Claude OAuth 和 API Key 分别使用账户生成的 `Authorization` 和 `x-api-key`。协议前缀不能放行凭据、Cookie 或网络来源。
+- `extractCodexResponsesIdentity` 只为 Responses 选取线程、请求、窗口、父线程及子任务标识。不能放行整个 `x-codex-*`。客户端显式提供 `session-id` 时，Codex 运行时同时保留该拼写和已有的 `Session_id`，仍按原会话优先级取值。用 `services/upstreamRequestBuilder.test.ts` 验证普通 Responses 和 Codex 两条路径。
+- 站点请求头在 `withSiteRecordProxyRequestInit` 或 `withSiteProxyRequestInit` 合并。默认请求值优先，仅 `customHeadersOverrideRequestHeaders` 开启时站点值优先。见 `services/siteProxy.test.ts`。
+- `chatSurface` 以 `hasProxyUsagePayload` 确认上游报告过用量，`getStreamUsage()` 返回同一次尝试经 `mergeProxyUsage` 聚合的计数。不要从下游 SSE 反推计费，也不要把初始零值当作上游报告。输出顺序见[协议转换](transformers.md#chat-响应和流式用量)。

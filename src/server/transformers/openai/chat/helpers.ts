@@ -1,6 +1,7 @@
 import { asRecord, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { parseFiniteNumber } from '../../../shared/numbers.js';
 import { extractTextAndReasoning } from '../../shared/messageText.js';
+import type { NormalizedStreamEvent } from '../../shared/normalized.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -166,6 +167,37 @@ export function extractChoiceCitations(
   return Array.from(citations);
 }
 
+// 只合并当前消息的附加字段。被推理解析器消费或暂存的文本不能从原消息补回。
+export function mergeChatMessageFields(source: unknown, normalized: Record<string, unknown>) {
+  if (!isRecord(source)) return normalized;
+  const { content, reasoning, reasoning_content, tool_calls, ...fields } = source;
+  const message: Record<string, unknown> = { ...fields, ...normalized };
+  if (!normalized.content && (content === null || content === '')) message.content = content;
+  if (normalized.content === '' && content === undefined) delete message.content;
+  if (reasoning_content === null && !normalized.reasoning_content) message.reasoning_content = null;
+  if (reasoning !== undefined && typeof reasoning !== 'string') message.reasoning = reasoning;
+  if (Array.isArray(tool_calls) && Array.isArray(normalized.tool_calls)) {
+    message.tool_calls = normalized.tool_calls.map((call, index) => {
+      const original = tool_calls[index];
+      if (!isRecord(original) || !isRecord(call)) return call;
+      return {
+        ...original,
+        ...call,
+        ...(isRecord(call.function) ? { function: { ...asRecord(original.function), ...call.function } } : {}),
+      };
+    });
+  } else if (tool_calls !== undefined && normalized.tool_calls === undefined) {
+    message.tool_calls = tool_calls;
+  }
+  return message;
+}
+
+function chatReasoning(message: Record<string, unknown>, fallback: string) {
+  return (typeof message.reasoning_content === 'string' && message.reasoning_content)
+    || (typeof message.reasoning === 'string' && message.reasoning)
+    || fallback;
+}
+
 export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
@@ -177,7 +209,7 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
     const message = asRecord(choiceRecord.message) ?? asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(message.content ?? message, 'openai-chat');
+    const parsed = extractTextAndReasoning(message.content ?? message.text ?? message.output_text ?? '', 'openai-chat');
     const toolCalls = collectToolCalls(message.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
@@ -187,12 +219,11 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
 
     const choiceIndex = parseFiniteNumber(choiceRecord.index);
     choices.push({
+      source: choiceRecord,
       index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
       ...(message.role === 'assistant' ? { role: 'assistant' as const } : {}),
       content: parsed.content,
-      reasoningContent: typeof message.reasoning_content === 'string'
-        ? message.reasoning_content
-        : parsed.reasoning,
+      reasoningContent: chatReasoning(message, parsed.reasoning),
       toolCalls,
       finishReason,
       ...(annotations.length > 0 ? { annotations } : {}),
@@ -203,7 +234,10 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   return choices.sort((left, right) => left.index - right.index);
 }
 
-export function extractChatChoiceEvents(payload: unknown): OpenAiChatChoiceDelta[] {
+export function extractChatChoiceEvents(
+  payload: unknown,
+  normalize: (choice: Record<string, unknown>, index: number) => NormalizedStreamEvent,
+): OpenAiChatChoiceDelta[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
 
@@ -213,21 +247,22 @@ export function extractChatChoiceEvents(payload: unknown): OpenAiChatChoiceDelta
   for (const [index, choice] of record.choices.entries()) {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
-    const delta = asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(delta.content ?? delta, 'openai-chat');
-    const toolCallDeltas = collectToolCallDeltas(delta.tool_calls);
+    const rawIndex = parseFiniteNumber(choiceRecord.index);
+    const choiceIndex = rawIndex !== undefined ? Math.max(0, Math.trunc(rawIndex)) : index;
+    const event = normalize(choiceRecord, choiceIndex);
+    const message = asRecord(choiceRecord.message);
+    const toolCallDeltas = event.toolCallDeltas ?? collectToolCallDeltas(message?.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
-    const choiceIndex = parseFiniteNumber(choiceRecord.index);
-    const reasoningDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : parsed.reasoning;
-
     choiceEvents.push({
-      index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
-      ...(delta.role === 'assistant' ? { role: 'assistant' as const } : {}),
-      ...(parsed.content ? { contentDelta: parsed.content } : {}),
-      ...(reasoningDelta ? { reasoningDelta } : {}),
+      ...event,
+      source: choiceRecord,
+      index: choiceIndex,
+      ...(message && !event.reasoningDelta ? { reasoningDelta: chatReasoning(message, '') || undefined } : {}),
+      ...(typeof choiceRecord.finish_reason === 'string' && choiceRecord.finish_reason.trim()
+        ? { finishReason: event.finishReason || choiceRecord.finish_reason }
+        : {}),
       ...(toolCallDeltas ? { toolCallDeltas } : {}),
-      finishReason: typeof choiceRecord.finish_reason === 'string' ? choiceRecord.finish_reason : null,
       ...(annotations.length > 0 ? { annotations } : {}),
       ...(citations.length > 0 ? { citations } : {}),
     });

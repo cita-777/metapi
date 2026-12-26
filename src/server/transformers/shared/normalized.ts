@@ -1,6 +1,7 @@
 import { isRecord, cloneJsonValue } from '../../shared/values.js';
 export {
   buildSyntheticOpenAiChunks,
+  buildOpenAiStreamChunk,
   createClaudeDownstreamContext,
   createStreamTransformContext,
   normalizeStopReason,

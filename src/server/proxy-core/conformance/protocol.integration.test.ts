@@ -336,3 +336,41 @@ describe('端点回退保留主端点真实错误', () => {
     }, { interval: 10 });
   });
 });
+
+describe('Chat 流式用量', () => {
+  it.each([
+    ['new-api', '/v1/chat/completions'], ['openai', '/v1/responses'], ['claude', '/v1/messages'],
+  ])('经 %s 返回一次独立用量块，和日志、计费一致', async (platform, path) => {
+    const created = await fixture(platform, 'matrix-answer');
+    const response = await send('chat', created.model, created.key.key, true, {
+      body: { stream_options: { include_usage: true } },
+    });
+    const events = sseData(await response.text());
+    expect(primary.requests).toMatchObject([{ path, stream: true, status: 200 }]);
+    expect(events.slice(-3)).toMatchObject([
+      { choices: [{ finish_reason: 'stop' }] },
+      { object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+      '[DONE]',
+    ]);
+    expect(events.filter((event) => event.usage)).toHaveLength(1);
+    expect(events.filter((event) => event.choices?.some((choice: { finish_reason?: string }) => choice.finish_reason))).toHaveLength(1);
+    const usage = events.at(-2).usage;
+    expect(usage).toEqual({ prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 });
+    await harness.expectBilledOnce(created, {
+      channelId: created.first, stream: true,
+      usage: { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, totalTokens: usage.total_tokens },
+    });
+  });
+
+  it.each([
+    ['openai', 'matrix-answer', false], ['claude', 'matrix-answer', false], ['openai', 'mock-no-usage', true],
+  ] as const)('经 %s 转换 %s 时按请求和上游用量决定是否发送 (include_usage=%s)', async (platform, source, include) => {
+    const { model, key } = await fixture(platform, source);
+    const response = await send('chat', model, key.key, true, {
+      body: include ? { stream_options: { include_usage: true } } : {},
+    });
+    const events = sseData(await response.text());
+    expect(events.at(-1)).toBe('[DONE]');
+    for (const event of events.slice(0, -1)) expect(event).not.toHaveProperty('usage');
+  });
+});

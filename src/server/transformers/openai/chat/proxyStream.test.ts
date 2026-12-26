@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createChatProxyStreamSession } from './proxyStream.js';
+import { config } from '../../../config.js';
 
 const frame = (type: string, payload: Record<string, unknown>) => (
   `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
@@ -87,4 +88,96 @@ it('preserves failed status when cascading another Metapi emitting finish_reason
   expect(result.status).toBe('failed');
   expect(writes.join('')).toContain('partial');
   expect(writes.join('')).toContain('"finish_reason":"error"');
+});
+
+async function replayChat(frames: unknown[]) {
+  const writes: string[] = [];
+  const session = createChatProxyStreamSession({
+    downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+    writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+  });
+  const input = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+  const result = await session.run(new Response(input).body!.getReader(), { end() {} });
+  return { result, output: writes.map((line) => line.includes('[DONE]') ? '[DONE]' : JSON.parse(line.slice(6))) };
+}
+
+describe('Chat 同协议流', () => {
+  const usage = { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, provider_detail: { unit: 'tokens' } };
+
+  it('用量尾块保留空 choices，不清空已经收到的结束原因', async () => {
+    const tail = { id: 'x', choices: [], usage, vendor: 'last' };
+    const { output } = await replayChat([
+      { id: 'x', choices: [{ index: 0, delta: { content: 'ok' } }] },
+      { id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'length' }] },
+      tail,
+    ]);
+    expect(output).toMatchObject([
+      { choices: [{ delta: { content: 'ok' } }] },
+      { choices: [{ finish_reason: 'length' }] },
+      tail,
+      '[DONE]',
+    ]);
+    expect(output[2]).toEqual(tail);
+  });
+
+  it('逐块保留显式 null、扩展和结束块用量，缺省时不添加占位字段', async () => {
+    const { output } = await replayChat([
+      { choices: [{ delta: { content: null, reasoning: 'plan' } }], usage: null },
+      { choices: [{ delta: { content: 'ok' } }], usage: { prompt_tokens: 7 } },
+      { choices: [{ delta: {}, finish_reason: 'stop' }], usage },
+      { choices: [], vendor: 'after' },
+    ]);
+    expect(output).toMatchObject([
+      { choices: [{ delta: { content: null, reasoning_content: 'plan' } }], usage: null },
+      { choices: [{ delta: { content: 'ok' } }], usage: { prompt_tokens: 7 } },
+      { choices: [{ finish_reason: 'stop' }], usage },
+      { choices: [], vendor: 'after' },
+      '[DONE]',
+    ]);
+    expect(output[0].choices[0].delta).not.toHaveProperty('reasoning');
+    expect(output[1].choices[0]).not.toHaveProperty('logprobs');
+    expect(output[3]).not.toHaveProperty('usage');
+  });
+
+  it('只给尚未结束的 choice 补发结束块，保留原来的 index', async () => {
+    const { output } = await replayChat([
+      { choices: [{ index: 3, delta: { content: 'a' }, finish_reason: 'stop' }, { index: 5, delta: { content: 'b' } }] },
+      { choices: [], usage },
+    ]);
+    expect(output.slice(1)).toMatchObject([
+      { choices: [], usage }, { choices: [{ index: 5, finish_reason: 'stop' }] }, '[DONE]',
+    ]);
+  });
+
+  it('仅有附加字段和用量时不提前发送响应', async () => {
+    const previous = config.proxyEmptyContentFailEnabled;
+    config.proxyEmptyContentFailEnabled = true;
+    try {
+      const { result, output } = await replayChat([
+        { choices: [{ delta: { vendor: true }, logprobs: { content: [] } }] },
+        { choices: [], usage },
+      ]);
+      expect(result.status).toBe('failed');
+      expect(output).toEqual([]);
+    } finally {
+      config.proxyEmptyContentFailEnabled = previous;
+    }
+  });
+
+  it('整包回退时不把只有用量的 JSON 字符串当作正文', () => {
+    const previous = config.proxyEmptyContentFailEnabled;
+    config.proxyEmptyContentFailEnabled = true;
+    try {
+      const writes: string[] = [];
+      const session = createChatProxyStreamSession({
+        downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+        writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+      });
+      const payload = { choices: [], usage };
+      expect(session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload)).status).toBe('failed');
+      expect(writes).toEqual([]);
+    } finally {
+      config.proxyEmptyContentFailEnabled = previous;
+    }
+  });
 });

@@ -1,9 +1,8 @@
-import assert from 'node:assert/strict';
 import { isRecord } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
-import { type DownstreamFormat, type ParsedSseEvent } from '../../shared/normalized.js';
-import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, finalizeOpenAiChatAggregate } from './aggregator.js';
+import { type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
   normalizeOpenAiChatFinalToNormalized,
@@ -21,6 +20,7 @@ type ChatProxyStreamSessionInput = {
   downstreamFormat: DownstreamFormat;
   modelName: string;
   successfulUpstreamPath: string;
+  getStreamUsage?: () => { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
   onParsedPayload?: (payload: unknown) => void;
   writeLines: (lines: string[]) => void;
   writeRaw: (chunk: string) => void;
@@ -36,11 +36,13 @@ type ChatProxyStreamResult = {
 };
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
+  const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
   const downstreamTransformer = input.downstreamFormat === 'claude'
     ? anthropicMessagesTransformer
     : {
       createStreamContext: openAiChatStream.createContext,
-      transformStreamEvent: openAiChatStream.normalizeEvent,
+      transformStreamEvent: (payload: unknown, context: StreamTransformContext, model: string) =>
+        openAiChatStream.normalizeEvent(payload, context, model, nativeChat),
       serializeStreamEvent: openAiChatStream.serializeEvent,
       serializeDone: openAiChatStream.serializeDone,
       pullSseEvents: openAiChatStream.pullSseEvents,
@@ -97,12 +99,12 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   const hasMeaningfulNormalizedFinalOutput = (): boolean => {
     if (!terminalNormalizedFinal) return false;
-    if (terminalNormalizedFinal.choices?.some((choice) => (
-      choice.content.length > 0
-      || choice.reasoningContent.length > 0
-      || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
-    ))) {
-      return true;
+    if (terminalNormalizedFinal.choices) {
+      return terminalNormalizedFinal.choices.some((choice) => (
+        choice.content.length > 0
+        || choice.reasoningContent.length > 0
+        || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
+      ));
     }
     if (terminalNormalizedFinal.content.length > 0) return true;
     if (terminalNormalizedFinal.reasoningContent.length > 0) return true;
@@ -199,27 +201,21 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       return;
     }
 
-    if (
-      terminalResult.status !== 'failed'
-      && chatAggregateState
-      && chatAggregateState.choices.size > 0
-    ) {
-      const needsTerminalFinishChunk = Array.from(chatAggregateState.choices.values())
-        .some((choice) => !choice.finishReason);
-      if (needsTerminalFinishChunk) {
-        const terminalChunk = buildNormalizedFinalToOpenAiChatChunks(
-          finalizeOpenAiChatAggregate(chatAggregateState, {
-            id: streamContext.id,
-            model: streamContext.model,
-            created: streamContext.created,
-            content: '',
-            reasoningContent: '',
-            finishReason: 'stop',
-            toolCalls: [],
-          }),
-        ).at(-1);
-        assert(terminalChunk);
-        emitLines([`data: ${JSON.stringify(terminalChunk)}\n\n`], { meaningful: true });
+    if (terminalResult.status !== 'failed' && chatAggregateState) {
+      const pending = unfinishedChatChoices(chatAggregateState);
+      if (pending.length) {
+        emitLines(openAiChatStream.serializeEvent({ choiceEvents: pending }, streamContext));
+      }
+      const usage = !nativeChat ? input.getStreamUsage?.() : undefined;
+      if (usage) {
+        emitLines(openAiChatStream.serializeEvent({
+          choiceEvents: [],
+          usagePayload: {
+            prompt_tokens: usage.promptTokens,
+            completion_tokens: usage.completionTokens,
+            total_tokens: usage.totalTokens,
+          },
+        }, streamContext));
       }
     }
 
@@ -332,7 +328,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         emitLines(
           buildNormalizedFinalToOpenAiChatChunks(normalizedFinal)
             .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
-          { meaningful: true },
+          { meaningful: hasMeaningfulNormalizedFinalOutput() },
         );
       } else {
         emitLines(

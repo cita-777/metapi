@@ -1688,7 +1688,7 @@ export function normalizeUpstreamStreamEvent(
 function buildOpenAiStreamChunk(
   context: StreamTransformContext,
   event: NormalizedStreamEvent,
-): Record<string, unknown> | null {
+) {
   const normalizedContentDelta = event.contentDelta || '';
   const normalizedReasoningDelta = event.reasoningDelta || '';
   const delta: Record<string, unknown> = {};
@@ -1767,6 +1767,8 @@ function buildOpenAiStreamChunk(
     }],
   };
 }
+
+export { buildOpenAiStreamChunk };
 
 function ensureClaudeTextBlockStart(
   claudeContext: ClaudeDownstreamContext,

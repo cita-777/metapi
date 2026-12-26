@@ -16,3 +16,13 @@
 | Responses 直传，`normalizeResponsesMessageItem(item)` | 各角色的空字符串或纯空白优先回退到非空 `text`，否则保留原值。保留 `[]`，缺省时不补值。 | `normalization.test.ts` 检查序列化后的 `content: ""`。写入 `undefined` 会丢失必填字段，导致上游返回 400。 |
 | Responses 转 Chat 或 Messages，`convertResponsesBodyToOpenAiBody` | 跳过无内容的消息，占位消息对象不能充当内容块。推理文本只取 `summary` 或 `content`。 | `conversion.test.ts` 检查工具调用和结果仍按 `call_id` 配对。 |
 | 从 Chat 历史生成 Responses，`convertOpenAiBodyToResponsesBody` | 仅有推理签名时生成 `summary: []`，有摘要时生成 `summary_text`。原生 `reasoning` 无需补 `content`。 | `conversion.test.ts` 检查生成的摘要，`proxy-core/conformance/protocol.integration.test.ts` 用两轮 HTTP 请求验证原生历史顺序和字段。 |
+
+## Chat 响应和流式用量
+
+`openAiChatStream.normalizeEvent(payload, context, modelName, nativeChat)` 和 `normalizeOpenAiChatFinalToNormalized` 在 Chat 同协议转换时保留当前块的 `chatPayload` 和每个 choice 的 `source`。序列化时按 choice 关联原字段，再写入归一化结果。不要在最后展开原始 delta，否则可能把已拆分的 `<think>` 内容写回正文。推理文本只输出一次 `reasoning_content`。
+
+| 输入 | 客户端输出与判断 | 回归检查 |
+| --- | --- | --- |
+| 原生 Chat 的普通块、结束块或 `{"choices":[],"usage":{"total_tokens":9}}` | 保留用量位置和扩展，区分缺省和显式 `null`。流式请求收到整包 JSON 时，扩展随正文发送，用量只随结束块发送。`choiceEvents: []` 不创建第 0 个 choice，不覆盖已有结束原因。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 核对乱序 choice、对数概率、工具调用和用量明细。 |
+| 转换其他协议到 Chat，客户端请求 `stream_options.include_usage` | 只在成功结束时读取 `getStreamUsage()`，有上游计数才在结束块和唯一的 `[DONE]` 之间发一个空 choices 用量块。未请求或上游未报告时省略。 | `proxy-core/conformance/protocol.integration.test.ts` 对比响应、代理日志、计费明细和下游累计。 |
+| 只有用量或元数据、缺失结束块、错误事件 | 附加字段不触发首个有效输出。开启空响应失败时仍能返回 HTTP 错误。正常流仅为未结束的下标补发结束原因，失败流不补成功结束块。 | `openai/chat/proxyStream.test.ts` 检查写入顺序、空响应和失败状态。 |
