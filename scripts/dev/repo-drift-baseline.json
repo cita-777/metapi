@@ -345,7 +345,7 @@
       "any": 4
     },
     "src/server/services/proxyUsageParser.ts": {
-      "any": 17
+      "any": 5
     },
     "src/server/services/runtimeModelProbe.test.ts": {
       "any": 2

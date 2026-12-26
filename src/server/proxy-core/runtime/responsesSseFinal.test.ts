@@ -5,6 +5,21 @@ import { Response } from 'undici';
 import { collectResponsesFinalPayloadFromSse } from './responsesSseFinal.js';
 
 describe('collectResponsesFinalPayloadFromSse', () => {
+  it.each([
+    [0, undefined], [0, { input_tokens: 100, output_tokens: 5 }], [90, { input_tokens: 100, output_tokens: 5 }],
+  ] as const)('聚合 SSE 时保留此前报告的缓存 %i，终帧用量为 %j', async (cached_tokens, usage) => {
+    const start = { id: 'resp_usage', model: 'gpt-5.4', usage: { input_tokens: 100, input_tokens_details: { cached_tokens } } };
+    const end = { id: start.id, model: start.model, status: 'completed', output: [], usage };
+    const upstream = new Response([
+      'event: response.created', 'data: ' + JSON.stringify({ type: 'response.created', response: start }), '',
+      'event: response.completed', 'data: ' + JSON.stringify({ type: 'response.completed', response: end }), '',
+      'data: [DONE]', '',
+    ].join('\n'));
+    const { payload, parsedUsage } = await collectResponsesFinalPayloadFromSse(upstream, start.model);
+    if (usage) expect(payload.usage).toEqual(usage);
+    expect(parsedUsage.reportedCache).toMatchObject({ read: cached_tokens, includedInPrompt: true });
+  });
+
   it('treats event:error payloads as upstream failures', async () => {
     const upstream = new Response([
       'event: error',

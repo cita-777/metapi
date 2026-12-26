@@ -4,25 +4,9 @@ import {
   type ProxyBillingDetails,
   type ProxyBillingPricingOverride,
 } from './modelPricingService.js';
-import type { SelfLogBillingMeta } from './proxyUsageFallbackService.js';
-
-interface ProxyBillingUsageSummary {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  promptTokensIncludeCache: boolean | null;
-}
-
-interface ResolvedProxyUsageSummary {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  recoveredFromSelfLog: boolean;
-  estimatedCostFromQuota: number;
-  selfLogBillingMeta: SelfLogBillingMeta | null;
-}
+import type { ProxyUsageFallbackResult, SelfLogBillingMeta } from './proxyUsageFallbackService.js';
+import type { ParsedProxyUsage } from './proxyUsageParser.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 
 interface ResolveProxyLogBillingInput {
   site: {
@@ -37,14 +21,15 @@ interface ResolveProxyLogBillingInput {
     apiToken?: string | null;
   };
   modelName: string;
-  parsedUsage: ProxyBillingUsageSummary;
-  resolvedUsage: ResolvedProxyUsageSummary;
+  parsedUsage: ParsedProxyUsage;
+  resolvedUsage: Omit<ProxyUsageFallbackResult, 'usageSource'>;
 }
 
 function toPricingOverride(meta: SelfLogBillingMeta | null): ProxyBillingPricingOverride | null {
   if (!meta) return null;
   return {
     modelRatio: meta.modelRatio,
+    nonInputModelRatio: meta.nonInputModelRatio,
     completionRatio: meta.completionRatio,
     cacheRatio: meta.cacheRatio,
     cacheCreationRatio: meta.cacheCreationRatio,
@@ -56,7 +41,9 @@ export async function resolveProxyLogBilling(
   input: ResolveProxyLogBillingInput,
 ): Promise<{ estimatedCost: number; billingDetails: ProxyBillingDetails | null }> {
   const selfLogMeta = input.resolvedUsage.selfLogBillingMeta;
-  const billingPricingOverride = toPricingOverride(selfLogMeta);
+  const sub2api = normalizePlatformAlias(input.site.platform) === 'sub2api';
+  const recoveredCost = input.resolvedUsage.estimatedCostFromQuota;
+  const billingPricingOverride = sub2api && recoveredCost == null ? null : toPricingOverride(selfLogMeta);
   const cacheReadTokens = selfLogMeta?.cacheReadTokens ?? input.parsedUsage.cacheReadTokens;
   const cacheCreationTokens = selfLogMeta?.cacheCreationTokens ?? input.parsedUsage.cacheCreationTokens;
   const promptTokensIncludeCache = selfLogMeta?.promptTokensIncludeCache
@@ -75,14 +62,27 @@ export async function resolveProxyLogBilling(
     billingPricingOverride,
   };
 
+  if (sub2api && input.resolvedUsage.recoveredFromSelfLog && recoveredCost != null) {
+    const billingDetails = await buildProxyBillingDetails(billingInput);
+    if (billingDetails) {
+      // 目录定价会忽略零倍率，实际免费时不得让分项仍显示为收费。
+      if (selfLogMeta) billingDetails.pricing.groupRatio = selfLogMeta.groupRatio;
+      if (recoveredCost === 0) {
+        billingDetails.breakdown = {
+          inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0, cacheCreationPerMillion: 0,
+          inputCost: 0, outputCost: 0, cacheReadCost: 0, cacheCreationCost: 0, totalCost: 0,
+        };
+      } else {
+        billingDetails.breakdown.totalCost = recoveredCost;
+      }
+    }
+    return { estimatedCost: recoveredCost, billingDetails };
+  }
+
   let estimatedCost = await estimateProxyCost(billingInput);
   const billingDetails = await buildProxyBillingDetails(billingInput);
-
-  if (
-    input.resolvedUsage.estimatedCostFromQuota > 0
-    && (input.resolvedUsage.recoveredFromSelfLog || estimatedCost <= 0)
-  ) {
-    estimatedCost = input.resolvedUsage.estimatedCostFromQuota;
+  if (recoveredCost != null && recoveredCost > 0 && (input.resolvedUsage.recoveredFromSelfLog || estimatedCost <= 0)) {
+    estimatedCost = recoveredCost;
   }
 
   return {

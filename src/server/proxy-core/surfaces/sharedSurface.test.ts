@@ -777,6 +777,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
 
     await toolkit.recordStreamFailure({
+      upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
@@ -949,6 +950,8 @@ describe('selectSurfaceChannelForAttempt', () => {
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
+      upstreamUsagePresent: true,
+      upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'user' },
@@ -991,6 +994,8 @@ describe('selectSurfaceChannelForAttempt', () => {
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     const result = await recordSurfaceSuccess({
+      upstreamUsagePresent: true,
+      upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
@@ -1109,6 +1114,8 @@ describe('selectSurfaceChannelForAttempt', () => {
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
+      upstreamUsagePresent: false,
+      upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
@@ -1161,6 +1168,7 @@ describe('selectSurfaceChannelForAttempt', () => {
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     await recordSurfaceSuccess({
+      upstreamUsagePresent: true,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
@@ -1202,6 +1210,8 @@ describe('selectSurfaceChannelForAttempt', () => {
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     const result = await recordSurfaceSuccess({
+      upstreamUsagePresent: true,
+      upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },

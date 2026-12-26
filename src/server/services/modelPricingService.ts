@@ -23,6 +23,7 @@ export interface PricingModel {
   modelName: string;
   quotaType: number;
   modelRatio: number;
+  nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
@@ -41,6 +42,7 @@ interface PricingData {
 
 export interface ProxyBillingPricingOverride {
   modelRatio: number;
+  nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
@@ -465,6 +467,7 @@ function buildPricingOverrideModel(
       modelName,
       quotaType: 0,
       modelRatio: normalizeRatio(pricingOverride.modelRatio, 1),
+      nonInputModelRatio: pricingOverride.nonInputModelRatio,
       completionRatio: normalizeRatio(pricingOverride.completionRatio, 1),
       cacheRatio: normalizeRatio(pricingOverride.cacheRatio, 1),
       cacheCreationRatio: normalizeRatio(pricingOverride.cacheCreationRatio, 1),
@@ -528,9 +531,10 @@ export function calculateModelUsageBreakdown(
   const cacheRatio = model.cacheRatio ?? 1;
   const cacheCreationRatio = model.cacheCreationRatio ?? 1;
   const inputPerMillion = roundCost(model.modelRatio * 2 * multiplier);
-  const outputPerMillion = roundCost(model.modelRatio * model.completionRatio * 2 * multiplier);
-  const cacheReadPerMillion = roundCost(model.modelRatio * cacheRatio * 2 * multiplier);
-  const cacheCreationPerMillion = roundCost(model.modelRatio * cacheCreationRatio * 2 * multiplier);
+  const nonInputRatio = model.nonInputModelRatio ?? model.modelRatio;
+  const outputPerMillion = roundCost(nonInputRatio * model.completionRatio * 2 * multiplier);
+  const cacheReadPerMillion = roundCost(nonInputRatio * cacheRatio * 2 * multiplier);
+  const cacheCreationPerMillion = roundCost(nonInputRatio * cacheCreationRatio * 2 * multiplier);
   const inputCost = roundCost((normalizedUsage.billablePromptTokens / 1_000_000) * inputPerMillion);
   const outputCost = roundCost((normalizedUsage.completionTokens / 1_000_000) * outputPerMillion);
   const cacheReadCost = roundCost((normalizedUsage.cacheReadTokens / 1_000_000) * cacheReadPerMillion);
