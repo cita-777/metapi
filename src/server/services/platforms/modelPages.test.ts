@@ -13,6 +13,7 @@ import { collectModelPages } from './modelPages.js';
 import { clearModelContextLengthCache, getAllModelContextLengths, getModelContextLength, setModelContextLengths } from '../modelContextLengthCache.js';
 
 const servers: ReturnType<typeof createServer>[] = [];
+const accessToken = 'nap_' + '0'.repeat(43);
 
 it('内置授权的目录提取也会拒绝显式失败的模型列表', () => {
   const models = [{ id: 'demo' }];
@@ -90,16 +91,71 @@ describe('模型列表分页', () => {
 
   it.each([
     [200, ['rejected']], [503, { rejected: true }],
-  ] as const)('New API 面板与会话回退忽略 HTTP %i 且标记失败的目录', async (status, data) => {
+  ] as const)('New API 面板与会话回退均失败时报告获取失败，HTTP %i', async (status, data) => {
     const { base } = await fakeSite((url, response) => {
       if (url.pathname === '/api/user/self') return { success: true, data: { id: 1 } };
       if (url.pathname !== '/api/user/models') return null;
       response.statusCode = status;
-      return { success: status !== 200, data };
+      return { success: status !== 200, message: 'private detail', data };
     });
-    const adapter = new NewApiAdapter();
-    expect(await adapter.getModels(base, 'session=fixture', 1)).toEqual([]);
-    expect(await adapter.getModels(base, 'nap_' + '0'.repeat(43), 1)).toEqual([]);
+    await expect(new NewApiAdapter().getModels(base, 'session=fixture', 1)).rejects.toThrow(/^模型获取失败$/);
+  });
+
+  it.each([200, 503])('New API 站点级令牌仅请求面板，HTTP %i 的失败不被当成空目录', async (status) => {
+    const { base, calls } = await fakeSite((_url, response) => {
+      response.statusCode = status;
+      return { success: status !== 200, message: 'private detail', data: ['rejected'] };
+    });
+    await expect(new NewApiAdapter().getModels(base, accessToken)).rejects.toThrow(/^模型获取失败$/);
+    expect(calls.map((url) => url.pathname)).toEqual(['/api/user/models']);
+  });
+
+  it('New API 面板直连失败后仍接受有效的会话备用结果', async () => {
+    const { base } = await fakeSite((url, response) => {
+      if (url.pathname !== '/api/user/models') return null;
+      if (response.req.headers.cookie) return { data: { 'session-model': true } };
+      return { success: false, data: ['rejected'] };
+    });
+    expect(await new NewApiAdapter().getModels(base, 'session=fixture', 1)).toEqual(['session-model']);
+  });
+
+  it('New API 翻页中断且其他路径失败，既不返回部分目录也不覆盖缓存', async () => {
+    const { base } = await fakeSite((url) => {
+      if (url.pathname === '/api/user/self') return { success: true, data: { id: 1 } };
+      if (url.pathname === '/v1/models' && !url.searchParams.has('after')) {
+        return { data: [{ id: 'partial', context_length: 500 }], has_more: true, last_id: 'partial' };
+      }
+      return { success: false, message: 'private detail', data: [{ id: 'rejected', context_length: 900 }] };
+    });
+    setModelContextLengths(new Map([['existing', 42]]), 'test');
+    await expect(new NewApiAdapter().getModels(base, 'session=fixture', 1, 'test')).rejects.toThrow(/^模型获取失败$/);
+    expect([...getAllModelContextLengths('test')]).toEqual([['existing', 42]]);
+  });
+
+  it.each(['access-token', 'panel', 'cookie', 'openai'] as const)('New API 的 %s 路径成功返回空目录，保留空列表语义', async (path) => {
+    const { base } = await fakeSite((url, response) => {
+      if (url.pathname === '/api/user/self') return { success: true, data: { id: 1 } };
+      if (url.pathname === '/v1/models' && path === 'openai' && response.req.headers.cookie) return { data: [] };
+      if (url.pathname === '/api/user/models') {
+        if (path === 'access-token') return { success: true, data: [] };
+        if (path === 'panel' && !response.req.headers.cookie) return { data: {} };
+        if (path === 'cookie' && response.req.headers.cookie) return { data: [] };
+      }
+      return { success: false, data: ['rejected'] };
+    });
+    expect(await new NewApiAdapter().getModels(base, path === 'access-token' ? accessToken : 'session=fixture', 1)).toEqual([]);
+  });
+
+  it('New API 身份校验中模型探测失败仍可识别有效的面板会话', async () => {
+    const { base } = await fakeSite((url) => {
+      if (url.pathname === '/api/user/self') return { success: true, data: { id: 1, username: 'fixture', quota: 10 } };
+      if (url.pathname === '/api/token/') return { success: true, data: [] };
+      if (url.pathname === '/api/status') return { success: true, data: { quota_per_unit: 500_000 } };
+      return { success: false, data: [{ id: 'rejected' }] };
+    });
+    expect(await new NewApiAdapter().verifyToken(base, 'fixture', 1)).toMatchObject({
+      tokenType: 'session', userInfo: { username: 'fixture' },
+    });
   });
 
   it('原生模型目录即使有数组，也在首个失败信号时停止翻页', async () => {

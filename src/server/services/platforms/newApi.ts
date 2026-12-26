@@ -69,6 +69,31 @@ export function newApiAccessTokenFailure(code: unknown): string | undefined {
   return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
 }
 
+// null 表示没有读到有效目录。有效空列表仍允许后续路径补充模型。
+async function readModelCandidates<T>(
+  candidates: readonly T[],
+  read: (candidate: T) => Promise<string[] | null>,
+): Promise<string[] | null> {
+  let empty: string[] | null = null;
+  for (const candidate of candidates) {
+    const models = await read(candidate).catch(() => null);
+    if (models?.length) return models;
+    if (models) empty = models;
+  }
+  return empty;
+}
+
+function readPanelModelNames(payload: unknown): string[] | null {
+  assertModelResponseSuccess(payload);
+  if (!isRecord(payload)) return null;
+  const { data } = payload;
+  if (Array.isArray(data)) {
+    const names = data.filter((name): name is string => typeof name === 'string' && !!name.trim());
+    return names.length || !data.length ? names : null;
+  }
+  return isRecord(data) ? Object.keys(data).filter(Boolean) : null;
+}
+
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
@@ -627,70 +652,33 @@ export class NewApiAdapter extends BasePlatformAdapter {
     throw new Error('站点未返回有效令牌列表，请检查会话和 API Key 读取权限（api_key:read）');
   }
 
-  private async getSessionModelsByCookie(baseUrl: string, token: string, userId?: number | null): Promise<string[]> {
-    for (const cookie of this.buildCookieCandidates(token)) {
-      try {
-        const headers: Record<string, string> = { Cookie: cookie };
-        this.appendUserIdCompatibilityHeaders(headers, userId);
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/models`, { headers });
-        assertModelResponseSuccess(res);
-        if (Array.isArray(res?.data) && res.data.length > 0) return res.data.filter(Boolean);
-        if (res?.data && typeof res.data === 'object') {
-          const keys = Object.keys(res.data).filter(Boolean);
-          if (keys.length > 0) return keys;
-        }
-      } catch {}
-    }
-    return [];
+  private getSessionModelsByCookie(baseUrl: string, token: string, userId?: number | null) {
+    return readModelCandidates(this.buildCookieCandidates(token), async (cookie) => {
+      const headers: Record<string, string> = { Cookie: cookie };
+      this.appendUserIdCompatibilityHeaders(headers, userId);
+      return readPanelModelNames(await this.fetchJsonRaw(`${baseUrl}/api/user/models`, { headers }));
+    });
   }
 
-  private extractOpenAiModels(payload: unknown, sourceScope: string): string[] {
-    if (!isRecord(payload) || !Array.isArray(payload.data)) return [];
-    const contextLengths = extractContextLengthsFromPayload(payload);
-    setModelContextLengths(contextLengths, sourceScope);
-    const ids = payload.data.flatMap((item) =>
-      isRecord(item) && typeof item.id === 'string' && item.id.trim() ? [item.id.trim()] : []);
-    return [...new Set(ids)];
-  }
-
-  private async getOpenAiModelsViaShieldCookie(
-    baseUrl: string,
-    token: string,
-    sourceScope: string,
-  ): Promise<string[]> {
-    for (const cookie of this.buildCookieCandidates(token)) {
-      try {
-        const url = `${baseUrl}/v1/models`;
-        const read = (endpoint: string) => this.fetchJsonRaw<unknown>(endpoint, {
-          headers: { Authorization: `Bearer ${token}`, Cookie: cookie },
-        });
-        const data = await collectModelPages(url, await read(url), 'after', read);
-        const models = this.extractOpenAiModels(data, sourceScope);
-        if (models.length > 0) return models;
-      } catch {}
-    }
-    return [];
-  }
-
-  private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
-    if (isNewApiAccessToken(token)) return [];
+  private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[] | null> {
+    if (isNewApiAccessToken(token)) return null;
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
     const shouldTryShieldCookie = this.platformName === 'anyrouter' || token.includes('=');
-    if (shouldTryShieldCookie) {
-      const shieldModels = await this.getOpenAiModelsViaShieldCookie(baseUrl, token, sourceScope);
-      if (shieldModels.length > 0) return shieldModels;
-    }
-
-    try {
-      const url = `${baseUrl}/v1/models`;
-      const read = (endpoint: string) => this.fetchJson<unknown>(endpoint, {
-        redirect: 'error',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      return this.extractOpenAiModels(await collectModelPages(url, await read(url), 'after', read), sourceScope);
-    } catch {
-      return [];
-    }
+    const cookies = shouldTryShieldCookie ? this.buildCookieCandidates(token) : [];
+    const url = `${baseUrl}/v1/models`;
+    return readModelCandidates([...cookies, null], async (cookie) => {
+      const headers = { Authorization: `Bearer ${token}` };
+      const read = (endpoint: string) => cookie
+        ? this.fetchJsonRaw<unknown>(endpoint, { headers: { ...headers, Cookie: cookie } })
+        : this.fetchJson<unknown>(endpoint, { redirect: 'error', headers });
+      const payload = await collectModelPages(url, await read(url), 'after', read);
+      if (!isRecord(payload) || !Array.isArray(payload.data)) return null;
+      const ids = payload.data.flatMap((item) =>
+        isRecord(item) && typeof item.id === 'string' && item.id.trim() ? [item.id.trim()] : []);
+      if (payload.data.length && !ids.length) return null;
+      setModelContextLengths(extractContextLengthsFromPayload(payload), sourceScope);
+      return [...new Set(ids)];
+    });
   }
 
   private async discoverUserId(baseUrl: string, accessToken: string): Promise<number | null> {
@@ -855,7 +843,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token, options);
 
     const openAiModels = await this.getOpenAiModels(baseUrl, token);
-    if (openAiModels.length > 0) {
+    if (openAiModels?.length) {
       return { tokenType: 'apikey', models: openAiModels };
     }
 
@@ -1089,34 +1077,28 @@ export class NewApiAdapter extends BasePlatformAdapter {
     contextSourceScope?: string,
   ): Promise<string[]> {
     const openAiModels = await this.getOpenAiModels(baseUrl, token, contextSourceScope);
-    if (openAiModels.length > 0) return openAiModels;
+    if (openAiModels?.length) return openAiModels;
 
     const userId = platformUserId || await this.discoverUserId(baseUrl, token);
     if (userId || isNewApiAccessToken(token)) {
-      try {
-        const res = await this.fetchPanelJson<any>(token, `${baseUrl}/api/user/models`, {
-          headers: this.authHeaders(token, userId || undefined),
-        });
-        assertModelResponseSuccess(res);
-        if (Array.isArray(res?.data)) {
-          return res.data.filter(Boolean);
-        }
-        if (res?.data && typeof res.data === 'object') {
-          return Object.keys(res.data).filter(Boolean);
-        }
-      } catch {}
+      const models = await this.fetchPanelJson(token, `${baseUrl}/api/user/models`, {
+        headers: this.authHeaders(token, userId || undefined),
+      }).then(readPanelModelNames).catch(() => null);
+      if (models) return models;
     }
 
     const cookieModels = await this.getSessionModelsByCookie(baseUrl, token, userId || platformUserId);
-    if (cookieModels.length > 0) return cookieModels;
+    if (cookieModels?.length) return cookieModels;
 
     const alternateCookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, userId || platformUserId);
     if (alternateCookieUserId) {
       const fallbackModels = await this.getSessionModelsByCookie(baseUrl, token, alternateCookieUserId);
-      if (fallbackModels.length > 0) return fallbackModels;
+      if (fallbackModels) return fallbackModels;
     }
 
-    return [];
+    if (openAiModels || cookieModels) return [];
+    // 不向模型刷新或日志透传上游错误正文、账号信息和凭据。
+    throw new Error('模型获取失败');
   }
 
   async getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null> {
