@@ -1,6 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import { isRecord, parseRecordOrEmpty } from '../shared/values.js';
 import { normalizeSupportedModelsInput, normalizeAllowedRouteIdsInput } from './downstreamApiKeyService.js';
@@ -93,7 +93,13 @@ function trimSiteMap(value: unknown, ids: Set<number>): boolean {
 
 async function pruneDownstreamPolicies(tx: Tx, ids: RetirementIds) {
   const keys = schema.downstreamApiKeys;
-  const rows: Array<typeof keys.$inferSelect> = await tx.select().from(keys).all();
+  // 移除最后一条授权与决定是否停用必须基于同一版策略。按主键顺序锁定，且不读取密钥值。
+  const query = tx.select({
+    id: keys.id, supportedModels: keys.supportedModels, allowedRouteIds: keys.allowedRouteIds,
+    siteWeightMultipliers: keys.siteWeightMultipliers, excludedSiteIds: keys.excludedSiteIds,
+    excludedCredentialRefs: keys.excludedCredentialRefs,
+  }).from(keys).orderBy(asc(keys.id));
+  const rows = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
   for (const row of rows) {
     const patch: Partial<typeof keys.$inferInsert> = {};
     const allowed = normalizeAllowedRouteIdsInput(parseSettingValue(row.allowedRouteIds));
@@ -166,9 +172,9 @@ export async function removeRetiredUpstreams(): Promise<void> {
   await runWithUsageAggregationMaintenance(() => db.transaction(async (tx: Tx) => {
     if (await completed(tx)) return;
     const ids = await collectOwners(tx);
-    await purgeRetiredIdentityOperations(tx, ids);
+    const identityChanges = await purgeRetiredIdentityOperations(tx, ids);
     await collectRoutes(tx, ids);
-    const removedHistory = await purgeRetiredHistory(tx, ids);
+    const removedHistory = await purgeRetiredHistory(tx, ids, identityChanges);
     await pruneSettings(tx, ids);
     if (removedHistory || Object.values(ids).some((group) => group.size)) {
       await pruneDownstreamPolicies(tx, ids);

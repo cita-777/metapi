@@ -1,8 +1,13 @@
-import { asc, eq, gt, inArray, type Column } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, max, min, ne, or, sql, type Column } from 'drizzle-orm';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
-import { db, schema } from '../db/index.js';
-import { parseRecordOrEmpty } from '../shared/values.js';
-import { belongsToRetiredUpstream, type RetirementIds } from './retiredUpstreamOwnership.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import {
+  belongsToRetiredUpstream, recordAccountChange, videoSourceAtCreation,
+  type AccountChanges, type RetirementIds, type VideoSource,
+} from './retiredUpstreamOwnership.js';
+import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
+import { purgeRetiredProxyLogs } from './retiredUpstreamUsage.js';
 
 type Tx = typeof db;
 const BATCH = 500;
@@ -38,13 +43,69 @@ async function purgeHistory<T extends { id: number }>(
   }
 }
 
-export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds): Promise<number> {
-  const { proxyLogs, checkinLogs, proxyDebugTraces, proxyVideoTasks, insightDayUsage, events } = schema;
-  let removed = await purgeHistory<Pick<typeof proxyLogs.$inferSelect, 'id' | 'sourceSnapshot' | 'accountId' | 'channelId'>>(
-    tx, proxyLogs,
-    { id: proxyLogs.id, sourceSnapshot: proxyLogs.sourceSnapshot, accountId: proxyLogs.accountId, channelId: proxyLogs.channelId },
-    (row) => belongsToRetiredUpstream(ids, row.sourceSnapshot, row.accountId, row.channelId),
-  );
+async function purgeRetiredVideos(tx: Tx, ids: RetirementIds, changes: AccountChanges): Promise<number> {
+  const { proxyVideoTasks: videos, routeChannels, accounts, accountTokens, sites, siteApiEndpoints } = schema;
+  if (!ids.accounts.size && !ids.channels.size && !changes.size) return 0;
+  const addresses = new Map<number, Set<string>>();
+  for (const { id, url } of await tx.select({ id: sites.id, url: sites.url }).from(sites).all()) {
+    addresses.set(id, new Set([normalizeSiteApiEndpointBaseUrl(url)]));
+  }
+  for (const { siteId, url } of await tx.select({ siteId: siteApiEndpoints.siteId, url: siteApiEndpoints.url }).from(siteApiEndpoints).all()) {
+    addresses.get(siteId)?.add(normalizeSiteApiEndpointBaseUrl(url));
+  }
+  // 在库内按字节比对，不将任务或账号的凭据读出。通道只补充没有记录账号的旧映射。
+  const accountId = sql<number | null>`coalesce(${videos.accountId}, ${routeChannels.accountId})`;
+  const current = and(ne(videos.tokenValue, ''), or(
+    exactTextMatch(videos.tokenValue, accounts.apiToken, runtimeDbDialect),
+    exactTextMatch(videos.tokenValue, accounts.accessToken, runtimeDbDialect),
+  ));
+  let after = 0;
+  let removed = 0;
+  for (;;) {
+    const rows: VideoSource[] = await tx.select({
+      id: videos.id, accountId, channelId: videos.channelId, createdAt: videos.createdAt, siteUrl: videos.siteUrl,
+      siteId: accounts.siteId, revision: accounts.identityRevision, accountCreatedAt: accounts.createdAt,
+      matchesCurrent: sql<number>`case when ${current} then 1 else 0 end`,
+    }).from(videos).leftJoin(routeChannels, eq(videos.channelId, routeChannels.id))
+      .leftJoin(accounts, eq(accounts.id, accountId))
+      .where(gt(videos.id, after)).orderBy(asc(videos.id)).limit(BATCH).all();
+    const candidates = rows.filter((row) => ids.accounts.has(row.accountId ?? 0)
+      || ids.channels.has(row.channelId ?? 0) || changes.has(row.accountId ?? 0));
+    if (candidates.length) {
+      // 相同值可能出现在多个代次。只在最小和最大代次相同时才能作为唯一归属证据。
+      const byTask = new Map<number, Set<number>>();
+      const matched = await tx.select({
+        id: videos.id, first: min(accountTokens.accountIdentityRevision), last: max(accountTokens.accountIdentityRevision),
+      }).from(videos).leftJoin(routeChannels, eq(videos.channelId, routeChannels.id))
+        .innerJoin(accountTokens, and(eq(accountTokens.accountId, accountId),
+          exactTextMatch(videos.tokenValue, accountTokens.token, runtimeDbDialect)))
+        .where(and(inArray(videos.id, candidates.map((row) => row.id)), ne(videos.tokenValue, '')))
+        .groupBy(videos.id).all();
+      for (const { id, first, last } of matched) byTask.set(id, new Set([first, last]));
+      const discard = new Set<number>();
+      const detach: number[] = [];
+      for (const row of candidates) {
+        const revisions = byTask.get(row.id) ?? new Set<number>();
+        if (Number(row.matchesCurrent) === 1 && row.revision) revisions.add(row.revision);
+        const source = videoSourceAtCreation(row, ids, changes.get(row.accountId ?? 0) ?? [], revisions);
+        const sameAddress = source && addresses.get(source.siteId)?.has(normalizeSiteApiEndpointBaseUrl(row.siteUrl));
+        if (source?.retired && sameAddress) discard.add(row.id);
+        else if (!sameAddress || source?.revision !== row.revision || ids.accounts.has(row.accountId ?? 0)
+          || ids.channels.has(row.channelId ?? 0)) detach.push(row.id);
+      }
+      await deleteRetiredRows(tx, videos, discard);
+      removed += discard.size;
+      // 保留原所有者和创建时的地址，后续查询不可走已重绑账号的端点池。
+      if (detach.length) await tx.update(videos).set({ accountId: null, channelId: null }).where(inArray(videos.id, detach)).run();
+    }
+    if (rows.length < BATCH) return removed;
+    after = rows[rows.length - 1].id;
+  }
+}
+
+export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds, changes: AccountChanges): Promise<number> {
+  const { checkinLogs, proxyDebugTraces, insightDayUsage, events } = schema;
+  let removed = await purgeRetiredProxyLogs(tx, ids);
   removed += await purgeHistory<Pick<typeof checkinLogs.$inferSelect, 'id' | 'identitySnapshot' | 'accountId'>>(
     tx, checkinLogs, { id: checkinLogs.id, identitySnapshot: checkinLogs.identitySnapshot, accountId: checkinLogs.accountId },
     (row) => belongsToRetiredUpstream(ids, row.identitySnapshot, row.accountId),
@@ -72,10 +133,7 @@ export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds): Promise<n
         || ids.channels.has(row.selectedChannelId ?? row.stickyHitChannelId ?? 0);
     },
   );
-  removed += await purgeHistory<Pick<typeof proxyVideoTasks.$inferSelect, 'id' | 'channelId' | 'accountId'>>(
-    tx, proxyVideoTasks, { id: proxyVideoTasks.id, channelId: proxyVideoTasks.channelId, accountId: proxyVideoTasks.accountId },
-    (row) => ids.accounts.has(row.accountId ?? 0) || ids.channels.has(row.channelId ?? 0),
-  );
+  removed += await purgeRetiredVideos(tx, ids, changes);
   removed += await purgeHistory<Pick<typeof insightDayUsage.$inferSelect, 'id' | 'platformSnapshot' | 'siteIdSnapshot'>>(
     tx, insightDayUsage, {
       id: insightDayUsage.id, platformSnapshot: insightDayUsage.platformSnapshot, siteIdSnapshot: insightDayUsage.siteIdSnapshot,
@@ -97,19 +155,23 @@ export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds): Promise<n
   return removed;
 }
 
-type Identity = typeof schema.resourceIdentityOperations.$inferSelect;
+type Identity = Omit<typeof schema.resourceIdentityOperations.$inferSelect, 'result'>;
 
-export async function purgeRetiredIdentityOperations(tx: Tx, ids: RetirementIds): Promise<void> {
+export async function purgeRetiredIdentityOperations(tx: Tx, ids: RetirementIds): Promise<AccountChanges> {
   const table = schema.resourceIdentityOperations;
-  const operations: Identity[] = await tx.select().from(table).all();
+  const operations: Identity[] = await tx.select({
+    operationKey: table.operationKey, resourceType: table.resourceType, resourceId: table.resourceId,
+    expectedRevision: table.expectedRevision, createdAt: table.createdAt,
+    beforeIdentity: table.beforeIdentity, afterIdentity: table.afterIdentity,
+  }).from(table).orderBy(asc(table.expectedRevision)).all();
+  const changes: AccountChanges = new Map();
   // 旧代次的隔离令牌可能仍挂在已经迁往其他站点的连接上。
   const revisions = new Map<number, Set<number>>();
   for (const op of operations) {
     if (op.resourceType !== 'account') continue;
-    for (const snapshot of [op.beforeIdentity, op.afterIdentity]) {
-      if (!belongsToRetiredUpstream(ids, snapshot)) continue;
-      const revision = parseRecordOrEmpty(snapshot).identityRevision;
-      if (typeof revision !== 'number') continue;
+    const change = recordAccountChange(changes, ids, op);
+    for (const { retired, revision } of [change.before, change.after]) {
+      if (!retired) continue;
       const owned = revisions.get(op.resourceId) ?? new Set<number>();
       owned.add(revision);
       revisions.set(op.resourceId, owned);
@@ -129,4 +191,9 @@ export async function purgeRetiredIdentityOperations(tx: Tx, ids: RetirementIds)
       await tx.delete(table).where(eq(table.operationKey, op.operationKey)).run();
     }
   }
+  // 仅把曾经或当前关联退出上游的身份时间线交给历史清理。
+  for (const id of changes.keys()) {
+    if (!ids.accounts.has(id) && !revisions.has(id)) changes.delete(id);
+  }
+  return changes;
 }

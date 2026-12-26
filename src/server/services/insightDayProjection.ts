@@ -8,7 +8,9 @@ import {
 import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
 
 export const INSIGHT_PROJECTOR_KEY = 'routing-insights-v1';
-type Log = typeof schema.proxyLogs.$inferSelect;
+export type InsightLog = Pick<typeof schema.proxyLogs.$inferSelect,
+  'id' | 'sourceSnapshot' | 'createdAt' | 'accessTypeSnapshot' | 'modelActual' | 'modelRequested'
+  | 'status' | 'terminationReason' | 'promptTokens' | 'completionTokens' | 'totalTokens' | 'estimatedCost' | 'latencyMs'>;
 type Day = typeof schema.insightDayUsage.$inferSelect;
 type Delta = Omit<Day, 'id' | 'updatedAt'>;
 const measures = [
@@ -28,7 +30,7 @@ const measures = [
   'latencySamples',
 ] as const;
 
-export function aggregateInsightDays(logs: Log[]): Delta[] {
+export function aggregateInsightDays(logs: InsightLog[]): Delta[] {
   const groups = new Map<string, Delta>();
   for (const log of logs) {
     const localDay = toLocalDayKeyFromStoredUtc(log.createdAt);
@@ -91,6 +93,28 @@ export function aggregateInsightDays(logs: Log[]): Delta[] {
   return [...groups.values()];
 }
 
+function insightBucket(row: Delta) {
+  const t = schema.insightDayUsage;
+  return and(eq(t.localDay, row.localDay), eq(t.siteIdSnapshot, row.siteIdSnapshot),
+    eq(t.platformSnapshot, row.platformSnapshot), eq(t.accessType, row.accessType), eq(t.model, row.model));
+}
+
+/** 无快照的旧请求会共用 unknown 分组。在持有投影租约的删除事务里只扣已投影的明细。 */
+export async function removeProjectedInsightLogs(tx: typeof db, logs: InsightLog[]) {
+  const table = schema.insightDayUsage;
+  for (const row of aggregateInsightDays(logs)) {
+    const existing: Day | undefined = await tx.select().from(table).where(insightBucket(row)).get();
+    if (!existing) continue;
+    const id = eq(table.id, existing.id);
+    const values = Object.fromEntries(measures.map((key) => [key, Math.max(0, existing[key] - row[key])]));
+    if (measures.every((key) => values[key] < 1e-9)) {
+      await tx.delete(table).where(id).run();
+    } else {
+      await tx.update(table).set({ ...values, updatedAt: new Date().toISOString() }).where(id).run();
+    }
+  }
+}
+
 /** Only usageAggregationService invokes this while holding its existing projector lease. */
 export async function projectInsightDaysUnderUsageLease(maxBatches: number): Promise<number> {
   const now = new Date().toISOString();
@@ -112,7 +136,7 @@ export async function projectInsightDaysUnderUsageLease(maxBatches: number): Pro
       .run();
   const cursor = { id: checkpoint?.lastProxyLogId ?? 0 };
   for (let batch = 0; batch < maxBatches; batch += 1) {
-    const logs: Log[] = await db
+    const logs: InsightLog[] = await db
       .select()
       .from(schema.proxyLogs)
       .where(gt(schema.proxyLogs.id, cursor.id))
@@ -124,13 +148,7 @@ export async function projectInsightDaysUnderUsageLease(maxBatches: number): Pro
     if (!last) break;
     await db.transaction(async (tx) => {
       for (const row of aggregateInsightDays(logs)) {
-        const where = and(
-          eq(schema.insightDayUsage.localDay, row.localDay),
-          eq(schema.insightDayUsage.siteIdSnapshot, row.siteIdSnapshot),
-          eq(schema.insightDayUsage.platformSnapshot, row.platformSnapshot),
-          eq(schema.insightDayUsage.accessType, row.accessType),
-          eq(schema.insightDayUsage.model, row.model),
-        );
+        const where = insightBucket(row);
         const existing: Day | undefined = await tx
           .select()
           .from(schema.insightDayUsage)

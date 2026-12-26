@@ -25,8 +25,10 @@ function checkinSnapshotField(key: 'siteId' | 'accountName' | 'siteName') {
   return sql<string>`case when json_valid(${schema.checkinLogs.identitySnapshot}) then json_extract(${schema.checkinLogs.identitySnapshot}, ${path}) end`;
 }
 
-export async function queryCheckinLogs(query: OperationsQuery) {
+export async function queryCheckinLogs(query: OperationsQuery, { includeDetached = true } = {}) {
   const filters: SQL[] = [];
+  // 旧管理端要求每条记录都有数字账号 ID。分页、计数与列表在过滤时采用同一边界。
+  if (!includeDetached) filters.push(isNotNull(schema.checkinLogs.accountId));
   if (query.accountId) filters.push(eq(schema.checkinLogs.accountId, query.accountId));
   if (query.from) filters.push(gte(schema.checkinLogs.createdAt, formatUtcSqlDateTime(new Date(query.from))));
   if (query.to) filters.push(lt(schema.checkinLogs.createdAt, formatUtcSqlDateTime(new Date(query.to))));

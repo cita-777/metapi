@@ -2,6 +2,8 @@ import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
+import { toLocalDayKeyFromStoredUtc, toLocalHourStartUtcFromStoredUtc } from './localTimeService.js';
+import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 
 type Database = typeof import('../db/index.js');
 let db: Database['db'];
@@ -16,7 +18,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.restoreAllMocks();
   for (const table of [
-    s.settings, s.proxyLogs, s.proxyDebugTraces, s.proxyVideoTasks, s.insightDayUsage, s.events, s.adminSnapshots,
+    s.settings, s.proxyLogs, s.checkinLogs, s.proxyDebugTraces, s.proxyVideoTasks, s.insightDayUsage, s.events, s.adminSnapshots,
     s.resourceIdentityOperations, s.tokenRoutes, s.sites, s.downstreamApiKeys, s.analyticsProjectionCheckpoints,
   ]) await db.delete(table).run();
 });
@@ -27,6 +29,124 @@ async function site(id: number, platform: string) {
 }
 
 describe('退出上游一次性清理', () => {
+  it.each(['先投影且明细过期', '分批投影'])('%s 时核对原站点汇总，不把无关用量当成待删贡献', async (order) => {
+    const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-api');
+    const log = (id: number, accountId: number, totalTokens: number) => ({
+      id, accountId, totalTokens, createdAt: '2026-03-11 00:10:00', status: 'success', modelActual: 'shared',
+      estimatedCost: totalTokens / 1000, latencyMs: totalTokens,
+    });
+    const expired = order === '先投影且明细过期';
+    const kept = expired ? 300 : 200;
+    await db.insert(s.proxyLogs).values([log(1, 1, kept), log(2, 2, expired ? 100 : 600)]).run();
+    await runUsageAggregationProjectionPass();
+    await db.update(s.accounts).set({ siteId: 1, identityRevision: 2 }).where(eq(s.accounts.id, 2)).run();
+    if (expired) await db.delete(s.proxyLogs).where(eq(s.proxyLogs.id, 1)).run();
+    else {
+      await db.insert(s.proxyLogs).values(log(3, 2, 700)).run();
+      await runUsageAggregationProjectionPass();
+    }
+    const source = captureProxySourceSnapshot({
+      account: { id: 2 }, site: { id: 2, name: 'retired', platform: 'one-api' }, token: null,
+    });
+    await db.update(s.proxyLogs).set({ sourceSnapshot: JSON.stringify(source) }).where(eq(s.proxyLogs.accountId, 2)).run();
+    await cleanup();
+    for (const table of [s.siteDayUsage, s.siteHourUsage, s.modelDayUsage]) {
+      expect(await db.select().from(table).all()).toMatchObject([
+        { siteId: 1, totalCalls: 1, totalTokens: kept, totalLatencyMs: kept, successCalls: 1 },
+      ]);
+    }
+  });
+
+  it('无来源快照的洞察汇总仅扣回独立检查点以内的退出请求，保留其余明细与历史', async () => {
+    const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-api');
+    const log = (id: number, accountId: number, totalTokens: number) => ({
+      id, accountId, totalTokens, createdAt: '2026-03-12 02:10:00', status: 'success', modelActual: 'shared',
+      estimatedCost: totalTokens / 1000, latencyMs: totalTokens, promptTokens: totalTokens - 1, completionTokens: 1,
+    });
+    await db.insert(s.proxyLogs).values([log(1, 1, 90), log(2, 1, 10), log(3, 2, 300), { ...log(4, 2, 50), modelActual: 'only-retired' }]).run();
+    await runUsageAggregationProjectionPass();
+    await db.delete(s.proxyLogs).where(eq(s.proxyLogs.id, 2)).run();
+    await db.insert(s.proxyLogs).values(log(5, 2, 500)).run();
+    await cleanup();
+    await runUsageAggregationProjectionPass();
+    expect(await db.select().from(s.insightDayUsage).all()).toMatchObject([{
+      siteIdSnapshot: 0, platformSnapshot: 'unknown', model: 'shared', totalTokens: 100, successCount: 2,
+      promptTokens: 98, completionTokens: 2, estimatedCost: expect.closeTo(0.1, 8), costSamples: 2, latencySum: 100,
+    }]);
+  });
+
+  it.each(['先投影再重绑', '先重绑再投影'])('%s，按来源纠正跨站用量，保留无明细历史，待投影日志只记一次', async (order) => {
+    const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-api');
+    await site(3, 'new-api');
+    await db.insert(s.accounts).values({ id: 4, siteId: 1, accessToken: 'fixture' }).run();
+    const createdAt = '2026-03-10 02:10:00';
+    const localDay = toLocalDayKeyFromStoredUtc(createdAt)!;
+    const bucketStartUtc = toLocalHourStartUtcFromStoredUtc(createdAt)!;
+    const log = (id: number, accountId: number, siteId: number, totalTokens: number, estimatedCost: number, status = 'success') => {
+      const platform = ['', 'sub2api', 'one-api', 'new-api'][siteId];
+      return {
+        id, accountId, totalTokens, estimatedCost, status, createdAt, modelActual: 'shared', latencyMs: id * 10,
+        sourceSnapshot: JSON.stringify(captureProxySourceSnapshot({
+          account: { id: accountId }, site: { id: siteId, name: platform, platform }, token: null,
+        })),
+      };
+    };
+    const logs = [
+      log(1, 4, 1, 100, 0.05),
+      log(2, 1, 1, 125_000, 0),
+      log(3, 2, 2, 1000, 0.7, 'failed'),
+      { ...log(4, 2, 2, 1500, 0.9), modelActual: 'retired-only' },
+      log(5, 3, 3, 80, 0.6),
+      log(6, 4, 1, 8, 0.06, 'failed'),
+    ];
+    const rebind = async () => {
+      for (const id of [1, 2]) {
+        await db.update(s.accounts).set({ siteId: 3 - id, identityRevision: 2 }).where(eq(s.accounts.id, id)).run();
+      }
+    };
+    // 用没有快照的输入重现旧投影按当时的账号关联记账，恢复快照后再执行升级。
+    await db.insert(s.proxyLogs).values(logs.map((row) => ({ ...row, sourceSnapshot: null }))).run();
+    if (order === '先重绑再投影') await rebind();
+    expect((await runUsageAggregationProjectionPass()).watermarkId).toBe(6);
+    if (order === '先投影再重绑') await rebind();
+    for (const row of logs) {
+      await db.update(s.proxyLogs).set({ sourceSnapshot: row.sourceSnapshot }).where(eq(s.proxyLogs.id, row.id)).run();
+    }
+    await db.delete(s.proxyLogs).where(eq(s.proxyLogs.id, 6)).run();
+    await db.insert(s.siteDayUsage).values({ localDay: '2025-01-01', siteId: 1, totalCalls: 9, totalTokens: 987 }).run();
+    const prior = await db.select().from(s.siteDayUsage).where(eq(s.siteDayUsage.siteId, 3)).get();
+    await db.insert(s.proxyLogs).values([log(7, 1, 1, 20, 0.2), log(8, 2, 2, 500, 0.9)]).run();
+    await cleanup();
+    await cleanup();
+    const verify = async (projected: boolean) => {
+      const metrics = {
+        totalCalls: projected ? 4 : 3, successCalls: projected ? 3 : 2, failedCalls: 1,
+        totalTokens: projected ? 125_128 : 125_108, totalLatencyMs: projected ? 160 : 90, latencyCount: projected ? 4 : 3,
+      };
+      const total = expect.closeTo(projected ? 0.56 : 0.36, 7);
+      const siteUsage = { ...metrics, siteId: 1, totalSummarySpend: total, totalSiteSpend: total };
+      const days = await db.select().from(s.siteDayUsage).all();
+      expect(days).toHaveLength(3);
+      expect(days).toContainEqual(prior);
+      expect(days).toContainEqual(expect.objectContaining({ localDay: '2025-01-01', siteId: 1, totalCalls: 9, totalTokens: 987 }));
+      expect(days).toContainEqual(expect.objectContaining({ ...siteUsage, localDay }));
+      expect(await db.select().from(s.siteHourUsage).where(eq(s.siteHourUsage.siteId, 1)).all())
+        .toMatchObject([{ ...siteUsage, bucketStartUtc }]);
+      expect(await db.select().from(s.modelDayUsage).where(eq(s.modelDayUsage.siteId, 1)).all())
+        .toMatchObject([{ ...metrics, localDay, model: 'shared', totalSpend: total }]);
+    };
+    await verify(false);
+    expect(await runUsageAggregationProjectionPass()).toMatchObject({ processedLogs: 1, watermarkId: 7 });
+    expect((await runUsageAggregationProjectionPass()).processedLogs).toBe(0);
+    await verify(true);
+  });
+
   it('只删除退出平台的配置、通道及可归属历史，同址、同模型和同客户端不影响其他上游', async () => {
     const platforms = ['one-api', 'ONE_HUB', 'donehub', 'Veloera', 'gemini-cli', 'gemini', 'antigravity', 'new-api'];
     await db.insert(s.tokenRoutes).values([
@@ -83,10 +203,14 @@ describe('退出上游一次性清理', () => {
       { id: 1, decisionSnapshot: null }, { id: 3, decisionSnapshot: null }, { id: 4 },
     ]);
     expect(await db.select().from(s.routeGroupSources).all()).toMatchObject([{ groupRouteId: 3, sourceRouteId: 1 }]);
-    expect(await db.select().from(s.downstreamApiKeys).orderBy(s.downstreamApiKeys.id).all()).toMatchObject([
-      { allowedRouteIds: '[]', enabled: false, usedRequests: 77 },
-      { allowedRouteIds: '[1]', enabled: true, excludedSiteIds: '[6]', siteWeightMultipliers: '{"6":0.5}', excludedCredentialRefs: '[{"siteId":6}]' },
-    ]);
+    const keys = await db.select().from(s.downstreamApiKeys).orderBy(s.downstreamApiKeys.id).all();
+    expect(keys).toMatchObject([{ enabled: false, usedRequests: 77 }, { enabled: true }]);
+    // 数据库的 JSON 列可能规范化空格，按实际授权内容断言。
+    expect(JSON.parse(keys[0].allowedRouteIds ?? 'null')).toEqual([]);
+    expect(JSON.parse(keys[1].allowedRouteIds ?? 'null')).toEqual([1]);
+    expect(JSON.parse(keys[1].excludedSiteIds ?? 'null')).toEqual([6]);
+    expect(JSON.parse(keys[1].siteWeightMultipliers ?? 'null')).toEqual({ 6: 0.5 });
+    expect(JSON.parse(keys[1].excludedCredentialRefs ?? 'null')).toEqual([{ siteId: 6 }]);
     const setting = async (key: string) => JSON.parse((await db.select().from(s.settings).where(eq(s.settings.key, key)).get()).value);
     expect(await setting('payload_rules')).toEqual({ filter: [{ models: [{ protocol: 'gemini', name: 'a' }], params: ['y'] }] });
     expect(await setting('token_router_site_runtime_health_v1')).toEqual({ globalBySiteId: { 6: {} }, modelBySiteId: {} });
@@ -122,6 +246,108 @@ describe('退出上游一次性清理', () => {
     expect(await db.select().from(s.accountTokens).all()).toMatchObject([{ id: 2 }]);
     expect(await db.select().from(s.resourceIdentityOperations).all()).toEqual([]);
     expect(await db.select().from(s.events).all()).toMatchObject([{ title: 'unrelated' }]);
+  });
+
+  it('同址站点双向重绑后，视频按创建时的身份归属清理并保留原所有者', async () => {
+    await site(1, 'new-api');
+    await site(2, 'one-hub');
+    const changedAt = '2026-03-01 02:00:00';
+    const createdBefore = '2026-03-01T01:58:00.000Z';
+    const createdAfter = '2026-03-01 02:01:00';
+    await db.update(s.accounts).set({ createdAt: '2026-02-01 00:00:00', identityRevision: 2 }).run();
+    await db.insert(s.tokenRoutes).values({ id: 1, modelPattern: 'video' }).run();
+    for (const id of [1, 2]) {
+      await db.insert(s.resourceIdentityOperations).values({
+        operationKey: 'move-' + id, resourceType: 'account', resourceId: id, expectedRevision: 1,
+        beforeIdentity: JSON.stringify({ siteId: 3 - id, identityRevision: 1 }),
+        afterIdentity: JSON.stringify({ siteId: id, identityRevision: 2 }),
+        createdAt: changedAt, result: '{}',
+      }).run();
+      await db.insert(s.accountTokens).values({
+        id, accountId: id, accountIdentityRevision: 1, identityStatus: 'quarantined', name: 'previous', token: 'previous-' + id,
+      }).run();
+      await db.insert(s.routeChannels).values({ id, accountId: id, tokenId: id, routeId: 1, enabled: false }).run();
+    }
+    const owner = { ownerType: 'managed_key' as const, ownerId: '4' };
+    const task = (publicId: string, accountId: number, createdAt: string, tokenValue: string) => ({
+      ...owner, publicId, upstreamVideoId: 'upstream', siteUrl: 'https://shared.example.test', tokenValue, createdAt,
+      accountId, channelId: createdAt === createdAfter ? null : accountId,
+    });
+    await db.insert(s.proxyVideoTasks).values([
+      task('before-retired', 1, createdBefore, 'rotated'),
+      task('before-kept', 2, createdBefore, 'rotated'),
+      task('same-second-retired', 1, changedAt, 'previous-1'),
+      task('same-second-kept', 2, changedAt, 'previous-2'),
+      task('same-second-unsure', 2, changedAt, 'unknown'),
+      task('after-kept', 1, createdAfter, 'fixture'),
+      task('after-retired', 2, createdAfter, 'fixture'),
+    ]).run();
+    await cleanup();
+    const v = s.proxyVideoTasks;
+    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId }).from(v).orderBy(v.id).all()).toEqual([
+      { id: 'before-kept', account: null, channel: null },
+      { id: 'same-second-kept', account: null, channel: null },
+      { id: 'same-second-unsure', account: null, channel: null },
+      { id: 'after-kept', account: 1, channel: null },
+    ]);
+    const store = await import('./proxyVideoTaskStore.js');
+    const kept = await store.getProxyVideoTaskByPublicIdForOwner('before-kept', owner);
+    expect(kept).toMatchObject({ siteUrl: 'https://shared.example.test', upstreamVideoId: 'upstream', accountId: null });
+    expect(await store.resolveProxyVideoTaskSite(kept!.accountId)).toBeNull();
+    expect(await store.getProxyVideoTaskByPublicIdForOwner('before-kept', { ...owner, ownerId: '5' })).toBeNull();
+  });
+
+  it('视频任务不能只凭当前连接、通道或同址归属，跨页清理也核对站点的备选端点', async () => {
+    await site(1, 'one-api');
+    await site(2, 'new-api');
+    await db.insert(s.siteApiEndpoints).values({ siteId: 1, url: 'https://alternate.example.test/' }).run();
+    await db.insert(s.tokenRoutes).values({ id: 1, modelPattern: 'video' }).run();
+    await db.insert(s.routeChannels).values({ id: 1, accountId: 1, routeId: 1 }).run();
+    const task = { upstreamVideoId: 'video', siteUrl: 'https://shared.example.test', tokenValue: 'fixture', accountId: 1 };
+    for (let page = 0; page < 5; page++) {
+      await db.insert(s.proxyVideoTasks).values(Array.from({ length: 100 }, (_, i) => ({
+        ...task, publicId: 'removed-' + (page * 100 + i),
+      }))).run();
+    }
+    await db.insert(s.proxyVideoTasks).values([
+      { ...task, publicId: 'wrong-token', tokenValue: 'FIXTURE' },
+      { ...task, publicId: 'wrong-token-space', tokenValue: 'fixture ' },
+      { ...task, publicId: 'wrong-endpoint', siteUrl: 'https://other.example.test' },
+      { ...task, publicId: 'wrong-time', createdAt: '2000-01-01 00:00:00' },
+      { ...task, publicId: 'only-url', accountId: null },
+      { ...task, publicId: 'missing-credential', accountId: null, channelId: 1, tokenValue: 'unknown' },
+      { ...task, publicId: 'endpoint', siteUrl: 'https://alternate.example.test' },
+    ]).run();
+    await cleanup();
+    const v = s.proxyVideoTasks;
+    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId }).from(v).orderBy(v.id).all())
+      .toEqual(['wrong-token', 'wrong-token-space', 'wrong-endpoint', 'wrong-time', 'only-url', 'missing-credential']
+        .map((id) => ({ id, account: null, channel: null })));
+  });
+
+  it('多次重绑时只清理能定位到退出代次的视频，缺失前序变更不能倒推归属', async () => {
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    await db.update(s.accounts).set({ createdAt: '2026-01-01 00:00:00', identityRevision: 3 }).where(eq(s.accounts.id, 1)).run();
+    await db.insert(s.resourceIdentityOperations).values({
+      operationKey: 'move-again', resourceType: 'account', resourceId: 1, expectedRevision: 2,
+      beforeIdentity: '{"siteId":2,"identityRevision":2}', afterIdentity: '{"siteId":1,"identityRevision":3}',
+      createdAt: '2026-03-01 00:00:00', result: '{}',
+    }).run();
+    await db.insert(s.accountTokens).values([
+      { accountId: 1, accountIdentityRevision: 2, identityStatus: 'quarantined', name: 'previous', token: 'previous' },
+      { accountId: 1, accountIdentityRevision: 2, identityStatus: 'quarantined', name: 'reused', token: 'fixture' },
+    ]).run();
+    const task = { upstreamVideoId: 'video', siteUrl: 'https://shared.example.test', accountId: 1, createdAt: '2026-02-01 00:00:00' };
+    await db.insert(s.proxyVideoTasks).values([
+      { ...task, publicId: 'retired', tokenValue: 'previous' },
+      { ...task, publicId: 'unknown', tokenValue: 'rotated' },
+      { ...task, publicId: 'ambiguous', tokenValue: 'fixture', createdAt: '2026-03-01 00:00:00' },
+    ]).run();
+    await cleanup();
+    const v = s.proxyVideoTasks;
+    expect(await db.select({ id: v.publicId, account: v.accountId }).from(v).orderBy(v.id).all())
+      .toEqual([{ id: 'unknown', account: null }, { id: 'ambiguous', account: null }]);
   });
 
   it('跨站重绑后按当时的站点保护非目标签到，解除旧关联且不可重试', async () => {

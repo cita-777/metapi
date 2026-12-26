@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { errorMessage } from '../shared/errors.js';
 import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql, type Column } from 'drizzle-orm';
-import { INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay } from './insightDayProjection.js';
+import { INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay, type InsightLog } from './insightDayProjection.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { fallbackTokenCost } from './modelPricingService.js';
+import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   getResolvedTimeZone,
   toLocalDayKeyFromStoredUtc,
@@ -15,7 +17,7 @@ import {
 } from './localTimeService.js';
 import { clearSnapshotCache } from './snapshotCacheService.js';
 
-const USAGE_PROJECTOR_KEY = 'usage-aggregates-v1';
+export const USAGE_PROJECTOR_KEY = 'usage-aggregates-v1';
 const PROJECTION_BATCH_SIZE = 1_000;
 const PROJECTION_MAX_BATCHES_PER_PASS = 120;
 const PROJECTION_INTERVAL_MS = 5_000;
@@ -81,12 +83,6 @@ type ModelDayUsageDeltaRow = {
   totalSpend: number;
   totalLatencyMs: number;
   latencyCount: number;
-};
-
-type ProjectionBatchDelta = {
-  siteDayRows: SiteDayUsageDeltaRow[];
-  siteHourRows: SiteHourUsageDeltaRow[];
-  modelDayRows: ModelDayUsageDeltaRow[];
 };
 
 export type ProjectionPassResult = {
@@ -317,10 +313,20 @@ async function writeProjectionCheckpoint(
     .run();
 }
 
-async function fetchProjectionBatch(afterId: number, limit: number) {
-  const rows = await db
+type UsageLog = InsightLog & Pick<typeof schema.proxyLogs.$inferSelect, 'accountId' | 'channelId'> & { siteId: number | null };
+
+/** 有来源快照时按请求发出时的站点计量。关联已解除时仍可入账，站点已删除时不套用现在的账号。 */
+export async function fetchProjectionBatch(afterId: number, limit: number, database = db, throughId?: number) {
+  const rows: UsageLog[] = await database
     .select({
       id: schema.proxyLogs.id,
+      accountId: schema.proxyLogs.accountId,
+      channelId: schema.proxyLogs.channelId,
+      accessTypeSnapshot: schema.proxyLogs.accessTypeSnapshot,
+      terminationReason: schema.proxyLogs.terminationReason,
+      promptTokens: schema.proxyLogs.promptTokens,
+      completionTokens: schema.proxyLogs.completionTokens,
+      sourceSnapshot: schema.proxyLogs.sourceSnapshot,
       createdAt: schema.proxyLogs.createdAt,
       status: schema.proxyLogs.status,
       latencyMs: schema.proxyLogs.latencyMs,
@@ -333,18 +339,41 @@ async function fetchProjectionBatch(afterId: number, limit: number) {
     .from(schema.proxyLogs)
     .leftJoin(schema.accounts, eq(schema.proxyLogs.accountId, schema.accounts.id))
     .leftJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(gt(schema.proxyLogs.id, afterId))
+    .where(and(gt(schema.proxyLogs.id, afterId), throughId === undefined ? undefined : lte(schema.proxyLogs.id, throughId)))
     .orderBy(asc(schema.proxyLogs.id))
     .limit(limit)
     .all();
 
-  return rows as ProxyLogProjectionRow[];
+  const sources = rows.map((row) => parseProxySourceSnapshot(row.sourceSnapshot));
+  const moved = new Set<number>();
+  sources.forEach((source, i) => {
+    if (source && rows[i].siteId !== source.siteId) moved.add(source.siteId);
+  });
+  const existing = new Map<number, string>();
+  if (moved.size > 0) {
+    const sites = await database.select({ id: schema.sites.id, platform: schema.sites.platform })
+      .from(schema.sites).where(inArray(schema.sites.id, [...moved])).all();
+    for (const site of sites) existing.set(site.id, normalizePlatformAlias(site.platform));
+  }
+  return rows.map((row, i) => {
+    const source = sources[i];
+    const currentSiteId = row.siteId;
+    const siteId = !source || source.siteId === currentSiteId ? currentSiteId
+      : existing.get(source.siteId) === normalizePlatformAlias(source.platform) ? source.siteId : null;
+    return { ...row, currentSiteId, siteId, source };
+  });
 }
 
-function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBatchDelta {
-  const siteDayMap = new Map<string, SiteDayUsageDeltaRow>();
-  const siteHourMap = new Map<string, SiteHourUsageDeltaRow>();
-  const modelDayMap = new Map<string, ModelDayUsageDeltaRow>();
+export function createUsageBuckets() {
+  return {
+    siteDayMap: new Map<string, SiteDayUsageDeltaRow>(),
+    siteHourMap: new Map<string, SiteHourUsageDeltaRow>(),
+    modelDayMap: new Map<string, ModelDayUsageDeltaRow>(),
+  };
+}
+
+export function accumulateUsageRows(buckets: ReturnType<typeof createUsageBuckets>, rows: ProxyLogProjectionRow[]) {
+  const { siteDayMap, siteHourMap, modelDayMap } = buckets;
 
   for (const row of rows) {
     const siteId = typeof row.siteId === 'number' && row.siteId > 0 ? row.siteId : null;
@@ -434,18 +463,13 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     modelDayMap.set(modelDayKey, modelDay);
   }
 
-  return {
-    siteDayRows: Array.from(siteDayMap.values()),
-    siteHourRows: Array.from(siteHourMap.values()),
-    modelDayRows: Array.from(modelDayMap.values()),
-  };
 }
 
 const commonUsageMetrics = [
   'totalCalls', 'successCalls', 'failedCalls', 'totalTokens', 'totalLatencyMs', 'latencyCount',
 ] as const;
-const siteUsageMetrics = [...commonUsageMetrics, 'totalSummarySpend', 'totalSiteSpend'] as const;
-const modelUsageMetrics = [...commonUsageMetrics, 'totalSpend'] as const;
+export const siteUsageMetrics = [...commonUsageMetrics, 'totalSummarySpend', 'totalSiteSpend'] as const;
+export const modelUsageMetrics = [...commonUsageMetrics, 'totalSpend'] as const;
 
 type UsageTable = typeof schema.siteDayUsage | typeof schema.siteHourUsage | typeof schema.modelDayUsage;
 
@@ -482,7 +506,8 @@ async function applyProjectionBatch(
   const lastRow = rows.at(-1);
   assert(lastRow);
 
-  const delta = buildProjectionBatchDelta(rows);
+  const delta = createUsageBuckets();
+  accumulateUsageRows(delta, rows);
   const updatedAt = new Date().toISOString();
   const nextCheckpoint = {
     ...checkpoint,
@@ -502,15 +527,15 @@ async function applyProjectionBatch(
 
   await db.transaction(async (tx) => {
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.siteDayUsage, rows: delta.siteDayRows,
+      table: schema.siteDayUsage, rows: [...delta.siteDayMap.values()],
       conflictKeys: ['localDay', 'siteId'], metrics: siteUsageMetrics,
     });
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.siteHourUsage, rows: delta.siteHourRows,
+      table: schema.siteHourUsage, rows: [...delta.siteHourMap.values()],
       conflictKeys: ['bucketStartUtc', 'siteId'], metrics: siteUsageMetrics,
     });
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.modelDayUsage, rows: delta.modelDayRows,
+      table: schema.modelDayUsage, rows: [...delta.modelDayMap.values()],
       conflictKeys: ['localDay', 'siteId', 'model'], metrics: modelUsageMetrics,
     });
     await writeProjectionCheckpoint(tx, nextCheckpoint);
