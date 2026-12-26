@@ -198,6 +198,42 @@ describe('openai chat stream bridge', () => {
     expect(output[3].choices).toEqual([{ index: 0, logprobs: { content: [] } }]);
   });
 
+  it('首块空 choices 提供的标识沿用到多 choice 和结束块，纯用量尾块保持原样', () => {
+    const context = openAiChatStream.createContext('requested');
+    const identity = { id: 'upstream', model: 'resolved', created: 123 };
+    const head = { ...identity, choices: [], prompt_filter_results: [{ prompt_index: 0 }] };
+    const tail = { choices: [], usage: { total_tokens: 4 } };
+    const frames = [
+      head,
+      { choices: [{ index: 2, delta: { content: '<thi' } }, { index: 0, delta: { content: 'a' } }] },
+      { choices: [{ index: 2, delta: { content: 'nk>plan</think>b' }, finish_reason: 'stop' }] },
+      { choices: [{ index: 0, finish_reason: 'stop' }] },
+      tail,
+    ];
+    const output = frames.flatMap((payload) => parseSsePayloads(openAiChatStream.serializeEvent(
+      openAiChatStream.normalizeEvent(payload, context, 'requested'), context,
+    )));
+    expect(output).toMatchObject([
+      head,
+      { ...identity, choices: [{ index: 0, delta: { content: 'a' } }, { index: 2 }] },
+      { ...identity, choices: [{ index: 2, delta: { content: 'b', reasoning_content: 'plan' } }] },
+      { ...identity, choices: [{ index: 0, finish_reason: 'stop' }] },
+      tail,
+    ]);
+    expect(output.at(-1)).toEqual(tail);
+  });
+
+  it('空 choices 忽略空字符串标识，有效时间戳沿用整数归一化', () => {
+    const context = openAiChatStream.createContext('requested');
+    const initial = { id: context.id, model: context.model, created: context.created };
+    const empty = { id: '', model: '  ', created: '', choices: [] };
+    openAiChatStream.normalizeEvent(empty, context, 'requested');
+    expect(context).toMatchObject(initial);
+    openAiChatStream.normalizeEvent({ id: 'later', model: 'actual', created: '42.9', choices: [] }, context, 'requested');
+    openAiChatStream.normalizeEvent(empty, context, 'requested');
+    expect(context).toMatchObject({ id: 'later', model: 'actual', created: 42 });
+  });
+
   it('serializes stream events and done markers as openai chat chunks', () => {
     const context = openAiChatStream.createContext('gpt-5');
     const lines = openAiChatStream.serializeEvent({

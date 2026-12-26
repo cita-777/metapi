@@ -5,9 +5,11 @@ import {
   buildOpenAiStreamChunk,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  normalizeChatStreamChoice,
   normalizeUpstreamStreamEvent,
   pullSseEventsWithDone,
   serializeStreamDone,
+  updateChatStreamIdentity,
   type ClaudeDownstreamContext,
   type StreamTransformContext,
 } from '../../shared/normalized.js';
@@ -59,27 +61,11 @@ export const openAiChatStream = {
       return { ...normalizeUpstreamStreamEvent(payload, context, modelName), ...extras };
     }
 
-    // 每个 choice 独立维护跨块状态，块级标识沿用当前流，不能被其他 choice 的旧值覆盖。
-    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => {
-      const state = choiceContext(context, index);
-      if (state !== context) {
-        state.id = context.id;
-        state.model = context.model;
-        state.created = context.created;
-      }
-      const normalized = normalizeUpstreamStreamEvent(
-        Array.isArray(payload.choices) && payload.choices.length === 1 ? payload : { ...payload, choices: [choice] },
-        state,
-        modelName,
-        'openai-chat',
-      );
-      if (state !== context) {
-        context.id = state.id;
-        context.model = state.model;
-        context.created = state.created;
-      }
-      return normalized;
-    });
+    // 空 choices 也能提供流标识。标签和工具调用仍由各 choice 独立维护。
+    updateChatStreamIdentity(payload, context);
+    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => (
+      normalizeChatStreamChoice(choice, choiceContext(context, index), 'openai-chat')
+    ));
     flushFinishingChoices(choiceEvents, context);
     const { index: choiceIndex, source: _source, ...primary } = choiceEvents[0] ?? {};
     return { ...primary, choiceIndex, choiceEvents, ...extras, chatPayload: payload };

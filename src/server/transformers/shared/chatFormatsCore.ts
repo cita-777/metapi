@@ -1257,24 +1257,23 @@ export function normalizeUpstreamFinalResponse(
   };
 }
 
-export function normalizeUpstreamStreamEvent(
-  payload: unknown,
+export function updateChatStreamIdentity(payload: Record<string, unknown>, context: StreamTransformContext) {
+  if (isNonEmptyString(payload.id)) context.id = payload.id;
+  if (isNonEmptyString(payload.model)) context.model = payload.model;
+  context.created = ensureIntegerTimestamp(payload.created, context.created);
+}
+
+export function normalizeChatStreamChoice(
+  choice: unknown,
   context: StreamTransformContext,
-  fallbackModel: string,
-  chatFormat: MessageTextFormat = 'mixed',
+  chatFormat: MessageTextFormat,
 ): NormalizedStreamEvent {
-  if (!isNonNullObject(payload)) return {};
-
-  if (Array.isArray(payload.choices)) {
-    if (isNonEmptyString(payload.id)) context.id = payload.id;
-    if (isNonEmptyString(payload.model)) context.model = payload.model;
-    context.created = ensureIntegerTimestamp(payload.created, context.created);
-
-    const choice = payload.choices[0] ?? {};
-    const delta = isNonNullObject(choice?.delta) ? choice.delta : {};
+  if (isNonNullObject(choice)) {
+    const delta = isNonNullObject(choice.delta) ? choice.delta : {};
+    const message = isNonNullObject(choice.message) ? choice.message : null;
     const nativeChat = chatFormat === 'openai-chat';
     const deltaContent = nativeChat ? getChatMessageContent(delta) : delta.content ?? delta;
-    const messageContent = nativeChat ? getChatMessageContent(choice?.message) : choice?.message?.content ?? '';
+    const messageContent = nativeChat ? getChatMessageContent(message) : message?.content ?? '';
     const deltaParsed = extractStreamingTextAndReasoning(deltaContent, context.thinkTagParser, chatFormat);
     const messageParsed = extractStreamingTextAndReasoning(messageContent, context.thinkTagParser, chatFormat);
 
@@ -1336,8 +1335,23 @@ export function normalizeUpstreamStreamEvent(
       reasoningDelta: reasoningDelta || undefined,
       reasoningSignature,
       toolCallDeltas: toolCallDeltas.length > 0 ? toolCallDeltas : undefined,
-      finishReason: normalizeStopReason(choice?.finish_reason),
+      finishReason: normalizeStopReason(choice.finish_reason),
     };
+  }
+  return {};
+}
+
+export function normalizeUpstreamStreamEvent(
+  payload: unknown,
+  context: StreamTransformContext,
+  fallbackModel: string,
+  chatFormat: MessageTextFormat = 'mixed',
+): NormalizedStreamEvent {
+  if (!isNonNullObject(payload)) return {};
+
+  if (Array.isArray(payload.choices)) {
+    updateChatStreamIdentity(payload, context);
+    return normalizeChatStreamChoice(payload.choices[0] ?? {}, context, chatFormat);
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';

@@ -404,6 +404,32 @@ describe('端点回退保留主端点真实错误', () => {
 });
 
 describe('Chat 流式用量', () => {
+  it('未完成的 Responses 整包不补发 Chat 用量，仍按已收到的用量结算', async () => {
+    const sourceModel = 'matrix-answer';
+    const upstream = await startMockUpstream({ replay: [{
+      request: { method: 'POST', path: '/v1/responses', body: { model: sourceModel, stream: true, input: 'ping' } },
+      response: { status: 200, body: {
+        object: 'response', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'partial' }] }],
+        usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      } },
+    }] });
+    try {
+      const created = await harness.fixture('openai', [{ url: upstream.url, sourceModel }]);
+      const response = await send('chat', created.model, created.key.key, true, {
+        body: { stream_options: { include_usage: true } },
+      });
+      const events = sseData(await response.text());
+      await harness.expectBilledOnce(created, {
+        channelId: created.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+      });
+      expect(events).toMatchObject([
+        { choices: [{ delta: { content: 'partial' } }] }, { choices: [{ finish_reason: 'length' }] }, '[DONE]',
+      ]);
+      expect(events.some((event) => event.usage)).toBe(false);
+    } finally { await upstream.close(); }
+  });
+
   it.each([
     {
       platform: 'new-api', path: '/v1/chat/completions', index: 1,

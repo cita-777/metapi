@@ -301,6 +301,7 @@ describe('转换为 Chat 的流式用量', () => {
     { path: '/v1/responses', frames: responses, done: false },
     { path: '/v1/responses', frames: [...responses, { type: 'response.output_text.done', text: 'partial' }], done: true },
     { path: '/v1/responses', frames: [...responses, { type: 'response.incomplete', response: {} }], done: false },
+    { path: '/v1/responses', frames: [...responses, { type: 'response.completed', response: { status: 'incomplete' } }], done: false },
     { path: gemini, frames: [geminiText], done: true },
   ])('未确认完成不补用量，仍补结束块 $path %#', async ({ path, frames, done }) => {
     const { result, output } = await replayChat(frames, { path, done });
@@ -352,19 +353,42 @@ describe('转换为 Chat 的流式用量', () => {
     expect(writes.join('')).not.toContain('"usage"');
   });
 
-  it('整包 JSON 转流视为已完成', () => {
+  const response = { object: 'response', output_text: 'partial', usage: { input_tokens: 3, output_tokens: 1 } };
+  const message = { type: 'message', content: [{ type: 'text', text: 'ok' }], usage: response.usage };
+  const candidate = { content: { parts: [{ text: 'ok' }] } };
+
+  it.each([
+    ...['completed', 'incomplete', 'cancelled', 'in_progress', 'failed', 'queued', undefined].flatMap((status) => {
+      const body = status ? { ...response, status } : response;
+      return [body, { response: body }].map((payload) => ({
+        path: '/v1/responses', payload, completed: status === 'completed',
+      }));
+    }),
+    { path: '/v1/responses', payload: { type: 'response.completed', response }, completed: true },
+    { path: '/v1/responses', payload: { type: 'response.completed', response: { ...response, status: 'incomplete' } }, completed: false },
+    { path: '/v1/responses', payload: { type: 'response.incomplete', response }, completed: false },
+    { path: '/v1/messages', payload: { ...message, stop_reason: 'end_turn' }, completed: true },
+    { path: '/v1/messages', payload: { ...message, stop_reason: null }, completed: false },
+    { path: gemini, payload: { candidates: [{ ...candidate, finishReason: 'STOP' }] }, completed: true },
+    { path: gemini, payload: { candidates: [candidate] }, completed: false },
+    { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }, completed: true },
+    { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: null }] }, completed: false },
+  ])('整包 JSON 转流按上游完成信号决定是否补用量 $path %#', ({ path, payload, completed }) => {
     const writes: string[] = [];
     const session = createChatProxyStreamSession({
-      downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/messages',
+      downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: path,
       getStreamUsage: () => streamUsage,
       writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
     });
-    session.consumeUpstreamFinalPayload({
-      type: 'message', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 3, output_tokens: 1 },
-    }, '');
-    expect(JSON.parse(writes.at(-2)!.slice(6))).toMatchObject({
-      choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-    });
+    session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload));
     expect(writes.at(-1)?.trim()).toBe('data: [DONE]');
+    const chunks = writes.slice(0, -1).map((line) => JSON.parse(line.slice(6)));
+    expect(chunks.filter((chunk) => chunk.usage)).toHaveLength(completed ? 1 : 0);
+    if (completed) {
+      expect(chunks.at(-1)).toMatchObject({
+        choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+      });
+    }
+    expect(chunks.at(completed ? -2 : -1).choices[0].finish_reason).toBeTruthy();
   });
 });

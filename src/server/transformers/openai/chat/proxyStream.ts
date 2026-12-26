@@ -1,8 +1,8 @@
-import { isRecord } from '../../../shared/values.js';
+import { asRecord, asTrimmedString, isRecord } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
-import { type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import { normalizeStopReason, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
 import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
@@ -35,6 +35,28 @@ type ChatProxyStreamResult = {
   status: 'completed' | 'failed';
   errorMessage: string | null;
 };
+
+// 只看上游的结束信号，不能用转换时补出的 stop 判断是否可以发送最终用量。
+function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
+  const type = asTrimmedString(payload.type) || sseEvent || '';
+  const response = asRecord(payload.response);
+  if (isRecord(payload.error) || isRecord(response?.error) || payload.status === 'failed') return false;
+  if (type === 'message_stop') return true;
+  if (type.startsWith('response.') || response || payload.object === 'response' || Array.isArray(payload.output)) {
+    const status = asTrimmedString(response?.status ?? payload.status).toLowerCase();
+    // 旧式终帧可由事件名补足缺省状态，裸对象必须显式完成。
+    if (type === 'response.completed') return !status || status === 'completed';
+    return sseEvent === undefined && !type.startsWith('response.') && status === 'completed';
+  }
+
+  let rawReason: unknown;
+  if (Array.isArray(payload.choices)) rawReason = payload.choices[0]?.finish_reason;
+  else if (Array.isArray(payload.candidates)) rawReason = payload.candidates[0]?.finishReason || payload.finishReason;
+  else if (sseEvent === undefined && type === 'message') rawReason = payload.stop_reason;
+  else return false;
+  const reason = normalizeStopReason(rawReason);
+  return reason !== null && reason !== 'error';
+}
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
   const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
@@ -292,10 +314,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         markFailed(parsedPayload);
       }
       if (chatAggregateState) {
-        // EOF 和 [DONE] 只结束读取。Gemini 适配器只在候选项明确结束时设置 finish_reason。
-        const type = record.type ?? eventBlock.event;
-        upstreamCompleted ||= type === 'message_stop' || type === 'response.completed'
-          || ((Array.isArray(record.candidates) || Array.isArray(record.choices)) && !!normalizedEvent.finishReason);
+        if (!nativeChat) upstreamCompleted ||= hasUpstreamCompletion(record, eventBlock.event);
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }
       emitLines(
@@ -330,7 +349,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       }
       if (isRecord(payload)) {
         const payloadType = payload.type;
-        upstreamCompleted = !isRecord(payload.error) && payload.status !== 'failed' && payloadType !== 'response.incomplete';
+        upstreamCompleted = hasUpstreamCompletion(payload);
         if (payloadType === 'response.failed' || payloadType === 'error') {
           markFailed(payload);
         }
