@@ -1,3 +1,4 @@
+import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { parseJsonSafe } from '../../shared/values.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
@@ -11,14 +12,18 @@ export function isAliyunEsaBrowserChallenge(text: string): boolean {
   return /<meta\b[^>]*\bname\s*=\s*["']aliyun_waf_(?:aa|bb)["'][^>]*>/i.test(text);
 }
 
+export function isNewApiCookieCredential(token: string): boolean {
+  return /(^|;\s*)(session|token|auth_token|access_token|jwt|jwt_token)=/i.test(token);
+}
+
 export function buildNewApiCookieCandidates(token: string): string[] {
   const trimmed = token.trim();
-  if (!trimmed) return [];
+  if (!trimmed || isNewApiAccessToken(trimmed)) return [];
 
   const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
   const candidates: string[] = [];
 
-  if (raw.includes('=')) {
+  if (isNewApiCookieCredential(raw)) {
     candidates.push(raw);
   }
 
@@ -135,9 +140,9 @@ export function solveNewApiAcwScV2(html: string): string | null {
   return out || null;
 }
 
-function isShieldChallenge(contentType: string, text: string): boolean {
+export function isShieldChallenge(contentType: string, text: string): boolean {
   const normalizedType = contentType.toLowerCase();
-  if (normalizedType.includes('text/html') && /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)) {
+  if (normalizedType.includes('text/html') && /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc/i.test(text)) {
     return true;
   }
   return /var\s+arg1\s*=/.test(text);
@@ -199,13 +204,23 @@ function mergeSetCookiePairs(cookieHeader: string, setCookieHeaders: string[]): 
   return merged;
 }
 
+type ReadContext = {
+  token?: string;
+  prepare?: (options: UndiciRequestInit) => UndiciRequestInit;
+};
+
+export class NewApiShieldBlockedError extends Error {
+  constructor() { super(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE); }
+}
+
 export async function fetchJsonWithShieldCookieRetry<T>(
   url: string,
   options?: UndiciRequestInit,
+  read?: ReadContext,
 ): Promise<{ data: T | null; cookieHeader: string; status: number }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'User-Agent': SHIELD_USER_AGENT,
+    ...(!read && { 'User-Agent': SHIELD_USER_AGENT }),
     ...normalizeHeaders(options?.headers),
   };
 
@@ -220,16 +235,19 @@ export async function fetchJsonWithShieldCookieRetry<T>(
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
-      headers,
+      headers: { ...headers },
     };
-    const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
+    const proxiedRequestOptions = read?.prepare
+      ? read.prepare(requestOptions)
+      : await withSiteProxyRequestInit(url, requestOptions);
     proxiedRequestOptions.signal?.throwIfAborted();
     const response = await fetch(url, proxiedRequestOptions);
     status = response.status;
     const text = await response.text();
     proxiedRequestOptions.signal?.throwIfAborted();
 
-    cookieHeader = mergeSetCookiePairs(cookieHeader, response.headers.getSetCookie());
+    const received = response.headers.getSetCookie();
+    cookieHeader = mergeSetCookiePairs(cookieHeader, received);
     const parsed = parseJsonSafe<T>(text);
     if (parsed) return { data: parsed, cookieHeader, status };
 
@@ -237,18 +255,46 @@ export async function fetchJsonWithShieldCookieRetry<T>(
     if (!isShieldChallenge(response.headers.get('content-type') || '', text)) {
       return { data: null, cookieHeader, status };
     }
-    if (!cookieHeader) {
-      return { data: null, cookieHeader, status };
+    // 普通读取沿用原请求头。仅已识别的验证页可以进入已有的 Cookie 处理流程。
+    if (attempt === 0 && read?.token && !headers.Cookie) {
+      const [candidate] = buildNewApiCookieCandidates(read.token);
+      if (candidate) cookieHeader = mergeSetCookiePairs(candidate, received);
     }
-
+    if (!cookieHeader || status === 429 || status >= 500) throw new NewApiShieldBlockedError();
     const acwScV2 = solveNewApiAcwScV2(text);
-    if (!acwScV2) {
-      return { data: null, cookieHeader, status };
-    }
+    if (!acwScV2) throw new NewApiShieldBlockedError();
+    headers['User-Agent'] = SHIELD_USER_AGENT;
 
     cookieHeader = upsertCookie(cookieHeader, 'acw_sc__v2', acwScV2);
     headers.Cookie = cookieHeader;
   }
 
-  return { data: null, cookieHeader, status };
+  throw new NewApiShieldBlockedError();
+}
+
+/** 定价和用量读取共用凭据选择。显式 Cookie 保留旧面板的候选顺序，其他凭据先按 Bearer 读取。 */
+export async function readNewApiPanelJson(
+  url: string,
+  token: string | undefined,
+  options: { signal: AbortSignal; headers?: Record<string, string>; prepare?: ReadContext['prepare'] },
+): Promise<unknown> {
+  const { signal, headers, prepare } = options;
+  const init = { method: 'GET', signal, redirect: 'error' } as const;
+  if (token && isNewApiCookieCredential(token)) {
+    for (const cookie of buildNewApiCookieCandidates(token)) {
+      try {
+        const result = await fetchJsonWithShieldCookieRetry(url, {
+          ...init, headers: { ...headers, Cookie: cookie },
+        }, { prepare });
+        if (result.status >= 200 && result.status < 300 && result.data) return result.data;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
+      }
+    }
+  }
+  const result = await fetchJsonWithShieldCookieRetry(url, {
+    ...init, headers: { ...headers, ...(token && { Authorization: `Bearer ${token}` }) },
+  }, { token, prepare });
+  if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
+  return result.data;
 }

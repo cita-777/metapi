@@ -26,6 +26,8 @@ import {
   isAliyunEsaBrowserChallenge,
   NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
   hasUsableSessionCookie,
+  isNewApiCookieCredential,
+  NewApiShieldBlockedError,
 } from './newApiShield.js';
 import {
   buildEndpointModelContextLengthScope,
@@ -72,6 +74,11 @@ export function newApiAccessTokenFailure(code: unknown): string | undefined {
   return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
 }
 
+function modelReadFailure(error: unknown): null {
+  if (error instanceof Error && error.message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
+  return null;
+}
+
 // null 表示没有读到有效目录。有效空列表仍允许后续路径补充模型。
 async function readModelCandidates<T>(
   candidates: readonly T[],
@@ -79,7 +86,7 @@ async function readModelCandidates<T>(
 ): Promise<string[] | null> {
   let empty: string[] | null = null;
   for (const candidate of candidates) {
-    const models = await read(candidate).catch(() => null);
+    const models = await read(candidate).catch(modelReadFailure);
     if (models?.length) return models;
     if (models) empty = models;
   }
@@ -196,15 +203,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (!trimmed || isNewApiAccessToken(trimmed)) return [];
 
     const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
-    if (this.isCookieHeaderCredential(raw)) {
+    if (isNewApiCookieCredential(raw)) {
       return [raw];
     }
 
     return [`session=${raw}`, `token=${raw}`];
-  }
-
-  private isCookieHeaderCredential(token: string): boolean {
-    return /(^|;\s*)(session|token|auth_token|access_token|jwt|jwt_token)=/i.test(token);
   }
 
   private decodeBase64BufferLoose(value: string): Buffer | null {
@@ -557,9 +560,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return result.data;
   }
 
-  /** 访问令牌没有 Cookie 方式可以退回，读写都要能通过站点的防护验证。 */
+  /** 面板读取按实际内容识别验证页。写操作沿用原有凭据策略。 */
   private fetchPanelJson<T>(accessToken: string, url: string, options?: UndiciRequestInit): Promise<T | null> {
-    return isNewApiAccessToken(accessToken)
+    return isNewApiAccessToken(accessToken) || !options?.method || options.method === 'GET'
       ? this.fetchJsonRaw<T>(url, options)
       : this.fetchJson<T>(url, { ...options, redirect: 'error' });
   }
@@ -665,14 +668,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
   private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[] | null> {
     if (isNewApiAccessToken(token)) return null;
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
-    const shouldTryShieldCookie = this.platformName === 'anyrouter' || token.includes('=');
-    const cookies = shouldTryShieldCookie ? this.buildCookieCandidates(token) : [];
+    const cookies = isNewApiCookieCredential(token) ? this.buildCookieCandidates(token) : [];
     const url = `${baseUrl}/v1/models`;
     return readModelCandidates([...cookies, null], async (cookie) => {
-      const headers = { Authorization: `Bearer ${token}` };
-      const read = (endpoint: string) => cookie
-        ? this.fetchJsonRaw<unknown>(endpoint, { headers: { ...headers, Cookie: cookie } })
-        : this.fetchJson<unknown>(endpoint, { redirect: 'error', headers });
+      const headers = { Authorization: `Bearer ${token}`, ...(cookie && { Cookie: cookie }) };
+      const read = async (endpoint: string) => {
+        const { status, data } = await fetchJsonWithShieldCookieRetry(endpoint, { redirect: 'error', headers }, { token });
+        return status >= 200 && status < 300 ? data : null;
+      };
       const payload = await collectModelPages(url, await read(url), 'after', read);
       if (!isRecord(payload) || !Array.isArray(payload.data)) return null;
       const ids = payload.data.flatMap((item) =>
@@ -795,6 +798,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         message: this.extractResponseMessage(res) || '登录未返回可用凭据，请改用站点级访问令牌',
       };
     } catch (err: any) {
+      if (err instanceof NewApiShieldBlockedError) return { success: false, message: 'shield challenge blocked login' };
       return {
         success: false,
         message: this.formatRequestErrorMessage(err) || err?.message || '登录请求失败',
@@ -844,7 +848,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
     if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token, options);
 
-    const openAiModels = await this.getOpenAiModels(baseUrl, token);
+    const openAiModels = await this.getOpenAiModels(baseUrl, token).catch(() => null);
     if (openAiModels?.length) {
       return { tokenType: 'apikey', models: openAiModels };
     }
@@ -934,7 +938,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     const rawCredential = normalizeNewApiTokenKey(accessToken);
-    if (!this.isCookieHeaderCredential(rawCredential)) {
+    if (!isNewApiCookieCredential(rawCredential)) {
       try {
         const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
 
@@ -1034,7 +1038,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
         failureMessage = text;
         return;
       }
-      if (this.isHtmlJsonParseErrorMessage(failureMessage) && !this.isHtmlJsonParseErrorMessage(text)) {
+      if ((failureMessage === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE || this.isHtmlJsonParseErrorMessage(failureMessage))
+        && !this.isHtmlJsonParseErrorMessage(text)) {
         failureMessage = text;
       }
     };
@@ -1085,7 +1090,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (userId || isNewApiAccessToken(token)) {
       const models = await this.fetchPanelJson(token, `${baseUrl}/api/user/models`, {
         headers: this.authHeaders(token, userId || undefined),
-      }).then(readPanelModelNames).catch(() => null);
+      }).then(readPanelModelNames).catch(modelReadFailure);
       if (models) return models;
     }
 

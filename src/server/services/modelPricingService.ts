@@ -4,11 +4,8 @@ import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from './siteProxy.js';
-import {
-  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
-  buildNewApiCookieCandidates,
-  fetchJsonWithShieldCookieRetry,
-} from './platforms/newApiShield.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { readNewApiPanelJson } from './platforms/newApiShield.js';
 
 const PRICE_CACHE_TTL_MS = 10 * 60 * 1000;
 const PRICE_CACHE_FAILURE_TTL_MS = 60 * 1000;
@@ -302,12 +299,12 @@ function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
 }
 
 async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?: string): Promise<PricingData | null> {
-  const normalizedPlatform = (sitePlatform || '').trim().toLowerCase();
-  const shouldTryShieldCookie = !!token && (normalizedPlatform === 'anyrouter' || token.includes('='));
-  if (shouldTryShieldCookie) {
-    const payload = await fetchJsonViaNewApiShield(`${baseUrl}/api/pricing`, token!);
-    const data = normalizeCommonPricingPayload(payload);
-    if (data) return data;
+  const platform = normalizePlatformAlias(sitePlatform);
+  if (platform === 'new-api' || platform === 'anyrouter') {
+    const payload = await readNewApiPanelJson(`${baseUrl}/api/pricing`, token, {
+      signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
+    });
+    return normalizeCommonPricingPayload(payload);
   }
 
   const headers: Record<string, string> = {};
@@ -687,19 +684,6 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
     console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算', error);
     return fallbackTokenCost(totalTokens);
   }
-}
-
-async function fetchJsonViaNewApiShield(url: string, token: string): Promise<unknown> {
-  for (const cookie of buildNewApiCookieCandidates(token)) {
-    try {
-      const result = await fetchJsonWithShieldCookieRetry(url, { headers: { Cookie: cookie } });
-      if (result.data) return result.data;
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
-    }
-  }
-
-  return null;
 }
 
 export async function buildProxyBillingDetails(input: EstimateProxyCostInput): Promise<ProxyBillingDetails | null> {

@@ -25,7 +25,7 @@ describe('modelPricingService anyrouter pricing', () => {
     withSiteProxyRequestInitMock.mockImplementation(async (_url: string, init: Record<string, unknown>) => init);
   });
 
-  it('reuses anyrouter shield challenge flow when fetching pricing', async () => {
+  it.each(['new-api', 'anyrouter'])('%s 遇到验证页时复用定价读取流程', async (platform) => {
     fetchMock
       .mockResolvedValueOnce(new Response(ANYROUTER_CHALLENGE_HTML, {
         status: 200,
@@ -52,9 +52,9 @@ describe('modelPricingService anyrouter pricing', () => {
 
     const catalog = await fetchModelPricingCatalog({
       site: {
-        id: 902,
-        url: 'https://anyrouter.example.com',
-        platform: 'anyrouter',
+        id: platform === 'anyrouter' ? 902 : 903,
+        url: 'https://pricing.example.com',
+        platform,
       },
       account: {
         id: 77,
@@ -71,10 +71,25 @@ describe('modelPricingService anyrouter pricing', () => {
       cacheCreationPerMillion: 6.25,
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBeUndefined();
+    expect(fetchMock.mock.calls.every(([url, init]) => new URL(url).pathname === '/api/pricing' && init.method === 'GET')).toBe(true);
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain('session=challenge-seed');
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain('cdn_sec_tc=challenge-seed');
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain(`acw_sc__v2=${ANYROUTER_CHALLENGE_ACW}`);
   });
+  it('New API 普通 JSON 只请求一次，带等号的值不自动改为 Cookie', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }],
+    }));
+    const result = await fetchModelPricingCatalog({
+      site: { id: 99003, url: 'https://pricing.example.test', platform: 'new-api' },
+      account: { id: 1, accessToken: 'ordinary=' }, modelName: 'fixture-model',
+    });
+    expect(result).not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBeUndefined();
+  });
+
   it('continues pricing lookup after a cookie candidate hits an ESA challenge', async () => {
     fetchMock.mockImplementation(async (_url: string, init: { headers?: Record<string, string> }) => {
       const headers = init?.headers || {};
