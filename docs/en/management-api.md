@@ -1,27 +1,27 @@
 # 🛠️ Management API {#🛠️-管理-api}
 
-This document explains how to call the `/api/*` endpoints of the Metapi admin backend directly to manage sites and accounts using scripts.
+This document explains how to call the Metapi admin backend’s `/api/*` endpoint directly and use scripts to manage sites and accounts.
 
-[Back to Documentation Home](/)
+[Back to documentation home](/)
 
 ---
 
-## Use Cases {#适用范围}
+## Scope {#适用范围}
 
-These endpoints are suitable for the following scenarios:
+These APIs are suitable for the following scenarios:
 
 - Initializing a new instance and importing sites and accounts in bulk
-- Maintaining existing admin data using Shell / Python / CI scripts
-- Integrating Metapi admin functionality into external systems without manually navigating the UI
+- Maintaining existing admin data with Shell / Python / CI scripts
+- Integrating Metapi admin capabilities into external systems instead of manually using the UI
 
 > [!IMPORTANT]
-> This page covers the **Management API**, not the `/v1/*` proxy endpoints used by downstream clients.
+> This page describes the **Management API**, not the downstream client-facing `/v1/*` proxy API.
 > - The Management API uses `AUTH_TOKEN`
-> - The proxy endpoints use `PROXY_TOKEN`
+> - The proxy API uses `PROXY_TOKEN`
 
 ## Authentication {#认证方式}
 
-All protected management endpoints require the following:
+All protected management endpoints require:
 
 ```http
 Authorization: Bearer <AUTH_TOKEN>
@@ -29,17 +29,17 @@ Authorization: Bearer <AUTH_TOKEN>
 
 Where:
 
-- `AUTH_TOKEN` is the admin token you configured when starting Metapi
-- If you subsequently changed the admin token in Settings, you must also update your scripts to use the new value
-- If `ADMIN_IP_ALLOWLIST` is enabled on the admin backend, the source IP address of the script making the request must also be on the allowlist
+- `AUTH_TOKEN` is the admin token configured when you start Metapi
+- If you later change the admin token in “Settings”, update the value in your scripts as well
+- If the admin interface has `ADMIN_IP_ALLOWLIST` enabled, the calling script’s source IP must also match the allowlist
 
-The Management API does not require a separate call to a login endpoint. Simply include `AUTH_TOKEN` in your script's requests.
+The Management API does not require you to call a “login endpoint” first; scripts can send `AUTH_TOKEN` directly.
 
-The admin backend allows up to 60 invalid token attempts per minute. An attempt counts only when a nonempty token does not match `AUTH_TOKEN`. The proxy has a separate rate limit of 120 attempts per minute and counts only unknown tokens (`invalid`). Known keys that are disabled, expired, or over their spending or request limits do not count. Neither rate limit counts missing credentials, requests rejected by the admin IP allowlist, successful authentication, or database errors. In-flight requests do not consume the quota.
+The admin interface allows up to 60 invalid-token attempts per minute. Only a non-empty token that does not match `AUTH_TOKEN` is counted. The proxy interface is rate-limited separately to 120 attempts per minute and counts only unknown tokens (`invalid`); known keys that are disabled, expired, or over their cost or request limits are not counted. Missing credentials on either interface, admin IP allowlist rejections, successful authentication, and database errors are not counted. In-flight requests do not use up the quota.
 
-Rate limits are tracked per process by client IPv4 address or IPv6 `/64` prefix. If you deploy Metapi behind a reverse proxy, configure `TRUSTED_PROXIES` correctly. If you receive `429`, check the token in your script and wait for the number of seconds specified in the `Retry-After` response header. For details, see [Authentication Failure Rate Limits](./configuration.md#鉴权失败限流).
+Rate limits are tracked per client IPv4 address or IPv6 `/64` prefix within a single process. For reverse-proxy deployments, set `TRUSTED_PROXIES` correctly. If you receive `429`, check the token in your script and wait for the number of seconds specified in the `Retry-After` response header. See [Rate Limiting for Authentication Failures](./configuration.md#鉴权失败限流).
 
-We recommend setting up two environment variables first:
+We recommend preparing two environment variables first:
 
 ```bash
 export METAPI_ADMIN_BASE_URL="http://127.0.0.1:4000"
@@ -48,7 +48,7 @@ export METAPI_ADMIN_BASE_URL="http://127.0.0.1:4000"
 export METAPI_AUTH_TOKEN="your-admin-token"
 ```
 
-You can then reuse them in all subsequent requests:
+After that, all requests can reuse:
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
@@ -59,30 +59,30 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 | Item | Description |
 |------|------|
-| Endpoint prefix | All management endpoints share the `/api/*` prefix |
-| Request body | Defaults to `application/json` |
+| Endpoint prefix | Management endpoints all use `/api/*` |
+| Request body | Uses `application/json` by default |
 | Authentication | `Authorization: Bearer <AUTH_TOKEN>` |
-| Determining success | Check both the HTTP status code and `success` / `error` / `message` in the response body |
-| Application-level failures | Some endpoints return `200` with `success: false` in the response body |
-| Common error codes | `400` Invalid parameters, `401/403` Authentication failed, `409` Resource conflict, `429` Rate limit exceeded |
+| Success criteria | Check the HTTP status code as well as `success` / `error` / `message` in the response body |
+| Business failure response | Some endpoints may return `200`, while the response body contains `success: false` |
+| Common error codes | `400` invalid parameters, `401/403` authentication failure, `409` resource conflict, `429` rate limit exceeded |
 
 > [!TIP]
-> The most reliable approach for scripts is to:
+> For scripts, the safest approach is:
 > 1. Check the HTTP status code first
-> 2. Then check `success`, `error`, and `message` in the JSON response
-> 3. Avoid relying solely on `200` to determine whether the call succeeded
+> 2. Then check `success`, `error`, and `message` in the returned JSON
+> 3. Do not rely only on `200` to determine whether a call succeeded
 
-## Common Scripting Workflow {#常用脚本流程}
+## Common Script Workflow {#常用脚本流程}
 
-To add a new site and link an account using a script, typically follow these steps:
+To add a new site and bind an account using a script, the usual sequence is:
 
-1. `POST /api/sites/detect` Automatically detect the platform
-2. If the platform matches an official preset, note the returned `initializationPresetId`
-3. `POST /api/sites` Create the site
-4. `POST /api/accounts/verify-token` Verify the credentials
-5. `POST /api/accounts` Save the account
+1. `POST /api/sites/detect` automatically detects the platform
+2. If an official preset matches, note the returned `initializationPresetId`
+3. `POST /api/sites` creates the site
+4. `POST /api/accounts/verify-token` validates the credentials
+5. `POST /api/accounts` saves the account
 
-If you're automating authorization for providers such as Codex / Claude / Gemini CLI / Antigravity, see the **OAuth Endpoints** section later in this document instead of using the standard account import workflow.
+If you’re automating provider authorization for Codex / Claude / Antigravity, see the **OAuth API** section later in this document instead of trying to use the regular account import flow.
 
 Minimal workflow example:
 
@@ -128,11 +128,18 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 
 ## Site Endpoints {#站点接口}
 
-### 1. List Sites {#_1-获取站点列表}
+### 1. Get the Site List {#_1-获取站点列表}
 
 `GET /api/sites`
 
-Returns all current sites. In addition to each site's own fields, the response includes the aggregated values of `totalBalance` and `subscriptionSummary`.
+Use `GET /api/sites?view=management` to retrieve regular connection method `connectionModes`, the matching authorization provider `oauthProvider`, and the number of subscribed accounts `oauthAccountCount`.
+
+- When the regular site editor performs whole-site modifications, deletions, batch operations, or model disabling, pass the query parameter `scope=ordinary`. Whole-site operations are rejected if the same site has subscription accounts; batch requests return the failure reason for each item.
+- When the regular editor probes models, use `POST /api/sites/:id/probe-now?scope=ordinary`. If the site has subscription accounts, the API returns `409`. In the request body, `scope` can also be set to `single` or `all` to specify the probe scope.
+- For streaming probes, use `GET /api/sites/:id/probe-stream?siteScope=ordinary&scope=single`. `siteScope=ordinary` requires the server to check shared sites first. If a site has subscription accounts, the server returns `409` before opening the event stream. The probe scope `scope` accepts only `single` or `all`. Passing `scope=ordinary` by mistake returns `400`.
+- To restore a built-in authorized site in “OAuth accounts”, use `PUT /api/sites/:id?view=management&scope=oauth`. The request body allows only `{"status":"active"}`. The server checks the site against the provider’s registered platform and address, restores only the site itself, and preserves the enabled or disabled state of each connection.
+
+Returns all current sites. In addition to each site’s own fields, the response includes aggregated `totalBalance` and `subscriptionSummary`.
 
 Example:
 
@@ -159,29 +166,29 @@ Example response:
 ]
 ```
 
-`GET /api/sites/:id` returns the configuration for a single site, including `checkinPreset` and `apiEndpoints`. If the site does not exist, it returns `404`.
+`GET /api/sites/:id` returns the configuration for a single site, including `checkinPreset` and `apiEndpoints`. Returns `404` if the site does not exist.
 
-### Check-in Presets {#签到预设}
+### Check-In Presets {#签到预设}
 
-`GET /api/sites/checkin-presets` returns an array of current presets. Each entry contains `id`, `label`, `platform`, `automationMode`, and `rewardKind`. `recognize_only` indicates detection only, meaning Metapi will not submit a check-in. When an active account requires manual action, the scheduled task sends at most one reminder per day.
+`GET /api/sites/checkin-presets` returns the current preset array. Each item contains `id`, `label`, `platform`, `automationMode`, and `rewardKind`. `recognize_only` means detection only; Metapi will not submit a check-in. When an active account requires manual action, the scheduled task sends at most one reminder per day.
 
-When creating a site or updating one via `PUT /api/sites/:id`, you can set `checkinPreset` to `auto`, `none`, or a preset ID supported by the current platform. For example, you can select `sub2api-qingxiang-streak` (Qingxiang AI) or `sub2api-chatflows-period` (ChatflowsAI, resets at noon Beijing time). See the list endpoint for the complete catalog. `auto` is the default and only queries the status of known presets on the first check-in. `none` skips preset-based check-ins. When a preset is selected, check-ins use the existing path prefix of the main site URL instead of `apiEndpoints`.
+When creating a site or updating one via `PUT /api/sites/:id`, you can set `checkinPreset` to `auto`, `none`, or a preset ID supported by the current platform. For example, you can choose `sub2api-qingxiang-streak` (Qingxiang AI) or `sub2api-chatflows-period` (ChatflowsAI, resets at 12:00 PM Beijing time). Refer to the list endpoint for the full catalog. `auto` is the default; on the first check-in, it only queries the status of known presets. `none` does not run preset check-ins. When using a preset, check-ins use the existing path prefix of the primary site URL, not `apiEndpoints`.
 
-`POST /api/sites/:id/checkin-detect` runs a GET-only detection check using the site's first available account with an active session. It does not perform a check-in or change the selected preset. The results are also available in the `checkinDetection` field in both individual site and site list responses.
+`POST /api/sites/:id/checkin-detect` runs a GET-only check using the site’s first available active session account. It does not perform a check-in or change the selected preset. The result is also available in the `checkinDetection` field of the individual site and list responses.
 
-Omitting `checkinPreset` during an update preserves its existing value. When switching to an incompatible platform, you must explicitly select `auto`, `none`, or a preset supported by the new platform in the same request. Otherwise, the server returns `400`.
+When updating, omitting `checkinPreset` preserves its existing value. When switching to an incompatible platform, explicitly select `auto`, `none`, or a preset supported by the new platform in the same request; otherwise, the API returns `400`.
 
-### 2. Automatically Detect the Site Type {#_2-自动识别站点类型}
+### 2. Automatically Detect Site Type {#_2-自动识别站点类型}
 
 `POST /api/sites/detect`
 
-Detects the platform type from the URL before creating the site. If the URL matches an official preset, the response also includes `initializationPresetId`.
+Use this endpoint to detect the platform type from a URL before actually creating a site. If the URL matches an official preset, the response also includes `initializationPresetId`.
 
 Request body:
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `url` | `string` | Yes | Site URL to identify. For general-purpose platforms, typically provide the root URL. To match an official preset, provide the full URL associated with that preset |
+| `url` | `string` | Yes | Address of the site to detect. For a generic platform, usually pass the root address. To match an official preset, pass its complete corresponding address directly. |
 
 Example:
 
@@ -194,7 +201,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites/detect" \
   }'
 ```
 
-Success response:
+Successful response:
 
 ```json
 {
@@ -203,7 +210,7 @@ Success response:
 }
 ```
 
-If a preset matches, the response might look like this:
+When a preset matches, the response may look like:
 
 ```json
 {
@@ -213,7 +220,7 @@ If a preset matches, the response might look like this:
 }
 ```
 
-Error response:
+Failure response:
 
 ```json
 {
@@ -230,19 +237,19 @@ Request body fields:
 | Field | Type | Required | Description |
 |------|------|------|------|
 | `name` | `string` | Yes | Site name |
-| `url` | `string` | Yes | Site URL. For general-purpose platforms, typically use the root URL. For official presets, you can keep the full official path |
-| `platform` | `string` | No | Platform type. If left blank, the server attempts automatic detection again |
-| `initializationPresetId` | `string` | No | Official preset ID. Preserves preset-specific behavior, setup recommendations, and subsequent navigation |
-| `proxyUrl` | `string \| null` | No | Site-specific proxy URL. Supports `http(s)` / `socks` |
+| `url` | `string` | Yes | Site address. For generic platforms, this is usually the root URL; for official presets, you can keep the full official path |
+| `platform` | `string` | No | Platform type; if left blank, the server will try to detect it again |
+| `initializationPresetId` | `string` | No | Official preset ID; used to preserve preset semantics, initialization recommendations, and subsequent redirects |
+| `proxyUrl` | `string \| null` | No | Site-specific proxy address; supports `http(s)` / `socks` |
 | `useSystemProxy` | `boolean` | No | Whether to use the global `SYSTEM_PROXY_URL` |
-| `customHeaders` | `string \| null` | No | Custom request headers. Pass this value as a **JSON string** |
-| `externalCheckinUrl` | `string \| null` | No | External check-in URL. Must be `http(s)` |
-| `checkinPreset` | `string` | No | `auto` (default), `none`, or a check-in preset ID compatible with the site's platform |
+| `customHeaders` | `string \| null` | No | Custom request headers; note that this must be passed as a **JSON string** |
+| `externalCheckinUrl` | `string \| null` | No | External check-in URL; must be `http(s)` |
+| `checkinPreset` | `string` | No | `auto` (default), `none`, or a check-in preset ID matching the site platform |
 | `status` | `string` | No | `active` or `disabled` |
-| `isPinned` | `boolean` | No | Whether to pin the site to the top |
-| `sortOrder` | `number` | No | Sort order. Must be a non-negative integer |
-| `globalWeight` | `number` | No | Global site weight. Must be a positive number |
-| `apiEndpoints` | `array` | No | Data plane address pool used exclusively for API requests. Does not replace the main site URL |
+| `isPinned` | `boolean` | No | Whether to pin to the top |
+| `sortOrder` | `number` | No | Sort value, a non-negative integer |
+| `globalWeight` | `number` | No | Site-wide weight; must be a positive number |
+| `apiEndpoints` | `array` | No | Data-plane address pool used only for API requests; does not replace the primary site URL |
 
 Example:
 
@@ -262,7 +269,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
   }'
 ```
 
-Example success response:
+Example of a successful response:
 
 ```json
 {
@@ -279,17 +286,17 @@ Example success response:
 }
 ```
 
-Common errors:
+Common failures:
 
-- `409`: A site with the same `(platform, url)` already exists
-- `400`: One or more fields, such as `proxyUrl`, `externalCheckinUrl`, `customHeaders`, or `globalWeight`, have an invalid format
+- `409`: the same `(platform, url)` already exists
+- `400`: invalid format for fields such as `proxyUrl`, `externalCheckinUrl`, `customHeaders`, and `globalWeight`
 
 > [!TIP]
-> `customHeaders` is a JSON string, not an object, and each value must be a string.
+> `customHeaders` is a JSON string, not an object; its value must also be a string.
 
 ### 4. Create a Site Using an Official Preset {#_4-使用官方预设创建站点}
 
-If you already obtained `initializationPresetId` from `detect` in the previous step, we recommend explicitly including it in the site creation request:
+If you obtained `initializationPresetId` in the previous step, `detect`, we recommend explicitly including it when creating the site:
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
@@ -303,21 +310,21 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
   }'
 ```
 
-This ensures that the response also includes the preset information, making it easier for scripts to route subsequent processing based on the preset type.
+This way, the response will also retain the preset information, making it easier for scripts to route subsequent actions based on preset type.
 
-## Account API {#账号接口}
+## Account Endpoints {#账号接口}
 
-### 1. List Accounts {#_1-获取账号列表}
+### 1. Get the Account List {#_1-获取账号列表}
 
 `GET /api/accounts`
 
-OAuth connections are included by default. Pass `includeOauth=false` to retrieve only standard accounts and API Key connections. The site list is unaffected. This parameter also applies to `view=management` and can be used together with `refresh=1`.
+OAuth connections are included by default. Pass `includeOauth=false` to retrieve only regular accounts and API Key connections; the site list is unaffected. This parameter also applies to `view=management` and can be used together with `refresh=1`.
 
-Returns an account snapshot object rather than a bare array. The response includes:
+Returns an account snapshot object, not a bare array. The response includes:
 
-- `generatedAt`: The time the snapshot was generated
-- `accounts`: The accounts returned by the query, along with aggregated fields such as associated sites, credential modes, capabilities, today's spending, and operational health
-- `sites`: A snapshot of the site list commonly used by the frontend
+- `generatedAt`: snapshot generation time
+- `accounts`: accounts returned by this query, along with aggregated fields such as associated sites, credential modes, capabilities, today's spending, and runtime health status
+- `sites`: snapshot of the site list commonly used by the frontend
 
 Example:
 
@@ -362,11 +369,11 @@ Example response:
 }
 ```
 
-### 2. Verify Credentials {#_2-验证凭证}
+### 2. Validate Credentials {#_2-验证凭证}
 
 `POST /api/accounts/verify-token`
 
-We recommend calling this endpoint once before saving an account. This allows scripts to obtain more specific error messages before writing the account to the database.
+It is recommended to call this once before actually saving an account. This allows scripts to get more specific error information before storing it.
 
 Request body fields:
 
@@ -374,10 +381,10 @@ Request body fields:
 |------|------|------|------|
 | `siteId` | `number` | Yes | Target site ID |
 | `accessToken` | `string` | Yes | Session Token / Session Cookie / API Key |
-| `platformUserId` | `number` | No | Must be supplied manually for some `new-api` / `anyrouter` sites |
-| `credentialMode` | `string` | No | `auto` / `session` / `apikey`. We recommend setting this explicitly in scripts. |
+| `platformUserId` | `number` | No | Some `new-api` / `anyrouter` sites require this to be passed manually |
+| `credentialMode` | `string` | No | `auto` / `session` / `apikey`; passing this explicitly in scripts is recommended |
 
-#### Verify an API Key {#验证-api-key}
+#### Validate API Key {#验证-api-key}
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/verify-token" \
@@ -401,7 +408,7 @@ Successful response:
 }
 ```
 
-#### Verify a Session Token {#验证-session-token}
+#### Validate Session Token {#验证-session-token}
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/verify-token" \
@@ -429,9 +436,9 @@ Successful response:
 ```
 
 > [!TIP]
-> For sites such as `new-api` / `anyrouter`, if the response contains `needsUserId: true`, add `platformUserId` to your script and retry.
+> For sites such as `new-api` / `anyrouter`, if `needsUserId: true` is returned, add `platformUserId` to the script and retry.
 
-### 3. Save an Account {#_3-保存账号}
+### 3. Save Account {#_3-保存账号}
 
 `POST /api/accounts`
 
@@ -440,17 +447,17 @@ Request body fields:
 | Field | Type | Required | Description |
 |------|------|------|------|
 | `siteId` | `number` | Yes | Target site ID |
-| `accessToken` | `string` | Yes | Input credential. Supply it here first, even in API Key mode. |
-| `username` | `string` | No | Username. In Session mode, the server can usually detect it automatically. |
-| `apiToken` | `string` | No | Explicitly specifies the API Key to save. If left blank, the server infers it automatically. |
-| `platformUserId` | `number` | No | Platform user ID, commonly used by New API–based sites |
-| `checkinEnabled` | `boolean` | No | Whether to enable check-ins in Session mode |
+| `accessToken` | `string` | Yes | Input credential; even in API Key mode, put it here first |
+| `username` | `string` | No | Username; in Session mode, this can usually be identified automatically by the server |
+| `apiToken` | `string` | No | API Key to save can be specified explicitly; if left blank, the server will infer it automatically |
+| `platformUserId` | `number` | No | Platform user ID, commonly used by New API-based sites |
+| `checkinEnabled` | `boolean` | No | Whether to enable check-in in Session mode |
 | `credentialMode` | `string` | No | `auto` / `session` / `apikey` |
-| `refreshToken` | `string` | No | Optional refresh token for `sub2api` sessions |
-| `tokenExpiresAt` | `number \| string` | No | Expiration timestamp for `sub2api` sessions |
-| `skipModelFetch` | `boolean` | No | Set to `true` to skip fetching models immediately |
+| `refreshToken` | `string` | No | A `sub2api` session can include a refresh token |
+| `tokenExpiresAt` | `number \| string` | No | `sub2api` session expiration timestamp |
+| `skipModelFetch` | `boolean` | No | Immediate model fetching can be skipped when set to `true` |
 
-#### Save an API Key Account {#保存-api-key-账号}
+#### Save API Key Account {#保存-api-key-账号}
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
@@ -463,7 +470,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
   }'
 ```
 
-Example successful response:
+Successful response example:
 
 ```json
 {
@@ -484,7 +491,7 @@ Example successful response:
 }
 ```
 
-#### Save a Session Account {#保存-session-账号}
+#### Save Session Account {#保存-session-账号}
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
@@ -499,28 +506,28 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
   }'
 ```
 
-Common errors:
+Common failures:
 
-- `400` + `requiresVerification: true`: The credentials have not yet been verified. We recommend calling `/api/accounts/verify-token` first.
-- `400`: `siteId` does not exist, the token is empty, or the credential type does not match `credentialMode`.
+- `400` + `requiresVerification: true`: The credential has not yet passed validation; it is recommended to call `/api/accounts/verify-token` first
+- `400`: `siteId` does not exist, the Token is empty, or the credential type does not match `credentialMode`
 
 > [!TIP]
-> For script-only imports, always pass `credentialMode` explicitly instead of relying on `auto` for inference.
+> For script-only import scenarios, always pass `credentialMode` explicitly; do not rely on inference from `auto`.
 
-### 4. Rebind a Session Token {#_4-重新绑定-session-token}
+### 4. Rebind Session Token {#_4-重新绑定-session-token}
 
 `POST /api/accounts/:id/rebind-session`
 
-After an account's session expires, scripts can use this endpoint to write a new Session Token directly to the account.
+Used to write a new Session Token back to an account directly from a script after the account Session expires.
 
 Request body fields:
 
 | Field | Type | Required | Description |
 |------|------|------|------|
 | `accessToken` | `string` | Yes | New Session Token |
-| `platformUserId` | `number` | No | Override or supply the platform user ID |
-| `refreshToken` | `string` | No | Can be included with `sub2api` sessions |
-| `tokenExpiresAt` | `number \| string` | No | Expiration timestamp for the `sub2api` session |
+| `platformUserId` | `number` | No | Override or supplement the platform user ID |
+| `refreshToken` | `string` | No | `sub2api` can be attached to the session |
+| `tokenExpiresAt` | `number \| string` | No | `sub2api` session expiration timestamp |
 
 Example:
 
@@ -534,7 +541,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/1/rebind-session" \
   }'
 ```
 
-Example success response:
+Successful response example:
 
 ```json
 {
@@ -545,11 +552,11 @@ Example success response:
 }
 ```
 
-## OAuth Endpoints {#oauth-接口}
+## OAuth API {#oauth-接口}
 
-Use the following endpoints to automate authorization for providers such as Codex / Claude / Gemini CLI / Antigravity.
+If you want to automate provider authorization for providers such as Codex / Claude / Antigravity, use the following APIs.
 
-### 1. Get Available Providers {#_1-获取可用-provider}
+### 1. Get available providers {#_1-获取可用-provider}
 
 `GET /api/oauth/providers`
 
@@ -580,7 +587,7 @@ Example response:
 }
 ```
 
-### 2. Start OAuth Authorization {#_2-启动-oauth-授权}
+### 2. Start OAuth authorization {#_2-启动-oauth-授权}
 
 `POST /api/oauth/providers/:provider/start`
 
@@ -588,8 +595,7 @@ Request body fields:
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `projectId` | `string` | No | Optional project ID for certain providers, such as Gemini CLI |
-| `proxyUrl` | `string \| null` | No | Explicit proxy for this OAuth flow. Pass `null` to clear the inherited proxy setting |
+| `proxyUrl` | `string \| null` | No | Explicit proxy for this OAuth flow; pass `null` to clear the inherited proxy |
 
 Example:
 
@@ -600,7 +606,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers/codex/start" \
   -d '{}'
 ```
 
-Success response:
+Successful response:
 
 ```json
 {
@@ -616,7 +622,7 @@ Success response:
 }
 ```
 
-### 3. Check OAuth Session Status {#_3-查询-oauth-会话状态}
+### 3. Check OAuth session status {#_3-查询-oauth-会话状态}
 
 `GET /api/oauth/sessions/:state`
 
@@ -633,11 +639,11 @@ Typical statuses include:
 - `success`
 - `error`
 
-### 4. Manually Submit the Callback URL {#_4-手动回填-callback-url}
+### 4. Manually submit the callback URL {#_4-手动回填-callback-url}
 
 `POST /api/oauth/sessions/:state/manual-callback`
 
-If authorization is complete in the browser but the callback has not reached Metapi automatically, you can manually submit the final callback URL.
+If the browser has completed authorization but the callback did not automatically reach Metapi, you can manually submit the final callback URL.
 
 ```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/oauth-state-123/manual-callback" \
@@ -648,9 +654,13 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/oauth-state-123/manual-cal
   }'
 ```
 
-### 5. List Existing OAuth Connections {#_5-列出已有-oauth-连接}
+### 5. List existing OAuth connections {#_5-列出已有-oauth-连接}
 
 `GET /api/oauth/connections`
+
+You can use a positive integer `siteId` to filter by site before pagination. The returned total is the number of subscribed accounts on that site. You can still use `accountId` to locate a specific account.
+
+`status` indicates the overall health of the connection. `accountStatus` and `site.status` indicate the status of the account and site, respectively. After restoring a site, accounts in the `disabled` state must still be enabled individually.
 
 Example:
 
@@ -659,22 +669,24 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
   -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
 ```
 
-### 6. Rebind or Delete an OAuth Connection {#_6-重绑或删除-oauth-连接}
+### 6. Rebind or delete an OAuth connection {#_6-重绑或删除-oauth-连接}
 
-| Endpoint | Purpose |
+| API | Purpose |
 |------|------|
-| `POST /api/oauth/connections/:accountId/rebind` | Restart authorization for an existing OAuth account |
+| `POST /api/oauth/connections/:accountId/rebind` | Reinitiate authorization for an existing OAuth account |
 | `DELETE /api/oauth/connections/:accountId` | Delete an OAuth connection |
 
 ## Check-in Logs {#签到日志}
 
-`GET /api/checkin/logs` supports `limit`, `offset`, and `accountId`. Each result's `checkin_logs` contains `presetId`, `rewardKind` (`balance`, `points`, `welfare`, or `expiring`), and `verificationState` (`verified`, `unverified`, or `not_applicable`). If no corresponding record exists, the value is `null`. Each result also includes `presetLabel` and `outcomeLabel`. Unverified balance rewards remain in the logs but are excluded from balance gains.
+If an account is deleted after being moved to another site, check-in records retained by the original site may no longer be associated with an account. By default, `GET /api/checkin/logs?view=query` returns only records that are still associated with an account. Clients that support empty account IDs can add `includeDetached=1` so pagination and statistics include records that have been disassociated. For these records, `accountId` is `null`; the displayed name is taken from the snapshot at check-in time, and the record cannot be retried.
+
+`GET /api/checkin/logs` supports `limit`, `offset`, and `accountId`. The original list, without `view=query`, paginates only records still associated with an account and site. Each result’s `checkin_logs` contains `presetId`, `rewardKind` (`balance`, `points`, `welfare`, or `expiring`), and `verificationState` (`verified`, `unverified`, or `not_applicable`). These are `null` when no corresponding record exists. Results also provide `presetLabel` and `outcomeLabel`. Unverified balance rewards are retained in the logs but are not counted as balance earnings.
 
 ## Common Error Responses {#常见失败返回}
 
-### Site Creation Conflict {#站点创建冲突}
+### Site creation conflict {#站点创建冲突}
 
-If the same `(platform, url)` already exists, the endpoint returns:
+When the same `(platform, url)` already exists, the following is returned:
 
 ```json
 {
@@ -682,7 +694,7 @@ If the same `(platform, url)` already exists, the endpoint returns:
 }
 ```
 
-### Platform User ID Required {#需要补平台用户-id}
+### Platform user ID required {#需要补平台用户-id}
 
 Some `new-api` / `anyrouter` sites return:
 
@@ -694,7 +706,7 @@ Some `new-api` / `anyrouter` sites return:
 }
 ```
 
-In this case, provide `platformUserId` in `/api/accounts/verify-token` or `/api/accounts`.
+In this case, add `platformUserId` to `/api/accounts/verify-token` or `/api/accounts`.
 
 ### Platform User ID Mismatch {#平台用户-id-不匹配}
 
@@ -706,7 +718,7 @@ In this case, provide `platformUserId` in `/api/accounts/verify-token` or `/api/
 }
 ```
 
-### Protection Shield Triggered {#命中防护盾}
+### Blocked by the Protection Shield {#命中防护盾}
 
 ```json
 {
@@ -716,11 +728,11 @@ In this case, provide `platformUserId` in `/api/accounts/verify-token` or `/api/
 }
 ```
 
-This usually means a protection page has blocked the username/password or Session authentication flow. Switching to API Key mode is recommended.
+This usually means the account password or Session flow was blocked by the protection page. The API Key mode is a better choice.
 
-### Too Many Verification Attempts {#验证过于频繁}
+### Verification Too Frequent {#验证过于频繁}
 
-`POST /api/accounts/verify-token` enforces a rate limit per source IP address. Exceeding the limit returns the following response:
+`POST /api/accounts/verify-token` applies rate limits to the same source IP. Once the limit is exceeded, it returns:
 
 ```json
 {
@@ -729,11 +741,11 @@ This usually means a protection page has blocked the username/password or Sessio
 }
 ```
 
-Scripts should retry with backoff when encountering this type of error.
+We recommend adding retries with backoff for this type of error.
 
 ## Next Steps {#下一步}
 
-- [Upstream Integration](./upstream-integration.md) — Learn how to enter URLs, credentials, and User IDs for different site types
-- [OAuth Management](/oauth) — Learn how browser authorization, callbacks, and account relinking work
-- [Configuration Reference](./configuration.md) — Review settings such as `AUTH_TOKEN`, `ADMIN_IP_ALLOWLIST`, and the system proxy
-- [Client Integration](./client-integration.md) — See this guide if you want to connect to the `/v1/*` proxy API rather than the admin API
+- [Upstream Integration](./upstream-integration.md) — See how to fill in the URL, credentials, and User ID for different site types
+- [OAuth Management](/oauth) — See how browser authorization, callbacks, and rebinding work
+- [Configuration](./configuration.md) — See configuration options such as `AUTH_TOKEN`, `ADMIN_IP_ALLOWLIST`, and system proxies
+- [Client Integration](./client-integration.md) — If you need to connect to the `/v1/*` proxy API rather than the admin API, see this page
