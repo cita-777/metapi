@@ -1,157 +1,157 @@
-# 🔐 OAuth Management {#🔐-oauth-管理}
+# 🔐 OAuth accounts {#🔐-oauth-管理}
 
-This document describes the "OAuth Management" page in Metapi. It is intended for scenarios where you need to authorize provider accounts directly.
+This document introduces the “OAuth accounts” page in Metapi. It is intended for scenarios where you need to authorize provider accounts directly.
 
-Authorize the provider account in your browser. Metapi saves the connection for refresh and reauthorization. For help choosing credentials, see [Differences from ordinary sites and API keys](#和普通站点-api-key-的区别).
-
----
-
-## Where is the entry point? {#入口在哪里}
-
-In the admin panel, open **Console → OAuth Management**.
+After you authorize a provider account in your browser, Metapi saves the connection for future refreshes and rebinds. For credential selection, see [How It Differs from Regular Sites / API Keys](#和普通站点-api-key-的区别).
 
 ---
 
-## Currently supported providers {#当前支持的-provider}
+## Where to Find It {#入口在哪里}
+
+In 2.x, open “OAuth accounts” under “Connections”. In 1.x, open “OAuth accounts” under “Console”.
+
+---
+
+## Currently Supported Providers {#当前支持的-provider}
 
 | Provider | Corresponding platform | Automatically created site name | Typical use |
 |------|------|------|------|
 | Codex | `codex` | `ChatGPT Codex OAuth` | Authorize directly with a Codex account |
 | Claude | `claude` | `Anthropic Claude OAuth` | Authorize directly with a Claude / Anthropic account |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | Reuse Gemini CLI / Google Cloud account authorization, with optional Project ID input |
-| Antigravity | `antigravity` | `Google Antigravity OAuth` | Reuse Antigravity account authorization |
+| Antigravity | `antigravity` | `Google Antigravity OAuth` | Reuse an Antigravity account for authorization |
 
 ---
 
-## Preparation before authorization {#授权前的准备}
+Availability depends on the provider’s requirements for account types and usage. Before using a third-party application, confirm that the provider allows this scenario. If you only need standard model calls, use the official API Key whenever possible.
 
-### 1. Make sure Metapi can access the provider's OAuth endpoints {#_1-确保-metapi-能访问-provider-的-oauth-端点}
+## Before Authorization {#授权前的准备}
+
+### 1. Make sure Metapi can reach the provider’s OAuth endpoints {#_1-确保-metapi-能访问-provider-的-oauth-端点}
 
 If your deployment environment has restricted external network access, you can:
 
-- First configure the global `SYSTEM_PROXY_URL`
-- Or use a one-time proxy parameter when starting OAuth or rebinding
+- Configure the global `SYSTEM_PROXY_URL` first
+- Or use a one-time proxy parameter when starting or rebinding OAuth
 
-For the relevant environment variables, see the "OAuth and Provider Login" section in [Configuration](/configuration).
+For related environment variables, see the “OAuth and Provider Login” section in [Configuration](/configuration).
 
-### 2. For remote deployments, consider the callback method in advance {#_2-远程部署要提前考虑回调方式}
+### 2. Plan the callback method in advance for remote deployments {#_2-远程部署要提前考虑回调方式}
 
-OAuth by default uses a loopback callback address on the Metapi host, for example local port `127.0.0.1`.
+OAuth uses a loopback callback address on the machine running Metapi by default, for example, the local `127.0.0.1` port.
 
-If your Metapi runs on a remote server while the browser runs on your local computer, there are two common approaches:
+If Metapi is running on a remote server while your browser is on a local computer, there are two common approaches:
 
-1. **SSH tunnel**: Use the command shown on the page to forward the callback port to the remote host
-2. **Manually fill in the callback URL**: If the browser has completed authorization but the automatic callback cannot get through, you can paste the final callback address back into the admin page manually
+1. **SSH tunnel**: Use the command shown on the page to forward the callback port to the remote server
+2. **Manually submit the callback URL**: If the browser has completed authorization but the automatic callback did not go through, paste the final callback address back into the management page
 
 ---
 
-## Standard flow {#标准流程}
+## Standard Workflow {#标准流程}
 
-### Step 1: Open OAuth Management {#步骤-1-打开-oauth-管理}
+### Step 1: Open OAuth accounts {#步骤-1-打开-oauth-管理}
 
-Go to "OAuth Management" in the left-hand menu and wait for the page to load the provider list and existing connections.
+Open “OAuth accounts” from the left-hand menu and wait for the provider list and existing connections to load.
 
 ### Step 2: Click the provider you want to connect {#步骤-2-点击要连接的-provider}
 
 The page starts an OAuth session for the provider and opens an authorization window.
 
-Metapi will also provide:
+Metapi also displays:
 
 - Authorization link
 - Local callback port
-- Manual fill-in wait time
-- If you are accessing remotely, it will also provide an SSH tunnel command template
+- Wait time for manual submission
+- An SSH tunnel command template if you are accessing Metapi remotely
 
-### Step 3: Complete authorization on the provider page {#步骤-3-在-provider-页面完成授权}
+### Step 3: Complete authorization on the provider’s page {#步骤-3-在-provider-页面完成授权}
 
-After authorization is complete, Metapi polls the current session status:
+After authorization, Metapi polls the current session status:
 
 - `pending`: Waiting for callback
 - `success`: Authorization successful
-- `error`: Authorization failed; check the browser callback or network again
+- `error`: Authorization failed; check the browser callback or network and try again
 
-### Step 4: Manually fill in the callback URL if necessary {#步骤-4-必要时手动回填-callback-url}
+### Step 4: Manually submit the callback URL if needed {#步骤-4-必要时手动回填-callback-url}
 
-If you can already see a callback address such as `...?code=...&state=...` in the pop-up, but the Metapi page has not succeeded yet:
+If the popup shows a callback address like `...?code=...&state=...`, but the Metapi page has not reported success:
 
 1. Copy the final callback URL from the browser
-2. Return to "OAuth Management"
-3. Paste it into the manual fill-in area and submit
+2. Return to “OAuth accounts”
+3. Paste it into the manual submission area and submit
 
-### Step 5: Confirm that both the site and connection have appeared {#步骤-5-确认站点与连接都已出现}
+### Step 5: Confirm the subscribed account {#步骤-5-确认订阅账号}
 
-After success, you will usually see two results:
-
-- A new connection record appears on the "OAuth Management" page
-- A site row for the corresponding provider appears on the "Site Management" page
+After authorization, the connection is saved. Confirm the account, status, and model in “OAuth accounts”. The connection form for regular sites only shows credentials available to that site. Signing in to a relay site’s backend with a third-party account still requires credentials issued by that relay site.
 
 ---
 
-## Differences from ordinary sites / API Keys {#和普通站点-api-key-的区别}
+## How It Differs from Regular Sites / API Keys {#和普通站点-api-key-的区别}
 
-| Method | Entry point | Suitable for | Typical examples |
+| Method | Where to find it | Best for | Typical examples |
 |------|------|------|------|
-| Ordinary site + Session | Site Management / Account Management | Has a backend panel and requires check-in, balance, and account token management | New API, One API, DoneHub, AnyRouter, Sub2API |
-| Ordinary site + API Key | Site Management / API Key Management | Only concerned with proxy calls and model lists | OpenAI-compatible, Claude-compatible, CPA |
-| OAuth connection | OAuth Management | Requires official provider authorization, refresh, and rebinding | Codex, Claude, Gemini CLI, Antigravity |
+| Regular site + Session | Sites and Connections (2.x) or Connection Management (1.x) | Sites with an admin panel that require check-ins, balance management, or account token management | New API, AnyRouter, Sub2API |
+| Regular site + API Key | Sites and Connections (2.x) or “Add Key” under Site Management (1.x) | Users who only care about proxy calls and the model list | OpenAI-compatible, Claude-compatible, CPA |
+| OAuth connection | OAuth accounts | Direct provider authorization, refreshes, and rebinds | Codex, Claude, Antigravity |
 
-For panel and compatible API setup, see [Upstream integration](/upstream-integration).
-
----
-
-## What is the purpose of automatically generated sites? {#自动生成的站点有什么用}
-
-After authorization, Metapi creates or reuses a host site for the provider. The site associates the account with routes and proxy channels and supports refresh and reauthorization. Its record appears in Site Management. You do not need to create the site manually, sign in to a panel, or check in.
+For configuration steps for panels and compatible interfaces, see [Upstream Integration](/upstream-integration).
 
 ---
 
-## How to automate with the management API {#管理-api-里怎么自动化}
+## What Are Automatically Generated Sites For? {#自动生成的站点有什么用}
 
-If you want to handle OAuth via scripts, you can use these interfaces:
+Metapi creates or reuses host sites based on the platform and address registered for each provider. These sites are used for routing, refreshing, and rebinding. V2g displays subscribed accounts in “OAuth accounts”. The official Claude site can also be configured with a regular API Key; each type of connection is managed on its corresponding page. On shared sites, the regular page only allows management of individual connections, to prevent site-wide operations from affecting subscribed accounts.
+
+If an authorized site was previously disabled, you can re-enable it in “OAuth accounts”, even if it currently has no subscribed accounts. This makes the site’s previously enabled connections available again, including regular connections on shared sites. Disabled accounts remain disabled; enable them individually when needed.
+
+---
+
+## Automating with the Management API {#管理-api-里怎么自动化}
+
+To handle OAuth with scripts, use these endpoints:
 
 | Endpoint | Purpose |
 |------|------|
 | `GET /api/oauth/providers` | Get the list of currently available providers |
 | `POST /api/oauth/providers/:provider/start` | Start the OAuth flow |
-| `GET /api/oauth/sessions/:state` | Poll session status |
-| `POST /api/oauth/sessions/:state/manual-callback` | Manually fill in the callback URL |
+| `GET /api/oauth/sessions/:state` | Poll the session status |
+| `POST /api/oauth/sessions/:state/manual-callback` | Manually submit a callback URL |
 | `GET /api/oauth/connections` | List existing connections |
 | `POST /api/oauth/connections/:accountId/rebind` | Rebind an existing OAuth connection |
 | `DELETE /api/oauth/connections/:accountId` | Delete an OAuth connection |
 
-For script examples, see [Management API](/management-api).
+For script examples, see the [Management API](/management-api).
 
 ---
 
-## FAQ {#常见问题}
+## Frequently Asked Questions {#常见问题}
 
-### Provider displays “Currently unavailable” {#provider-显示-当前不可用}
+### A provider shows “Currently unavailable” {#provider-显示-当前不可用}
 
-This usually means the callback listener is unavailable, or the startup conditions for the current provider are not met. Check the following first:
+This usually means the callback listener is unavailable or the provider’s startup requirements are not met. Check the following first:
 
-1. Whether the service has just started but the callback listener failed
+1. Whether the service just started but the callback listener failed
 2. Whether the port is already in use
 3. Whether the current environment is missing required OAuth configuration
 
-### Browser authorization succeeded, but the page remains stuck on “Waiting for authorization to complete” {#浏览器授权成功了-但页面一直停在-等待授权完成}
+### Browser authorization succeeded, but the page stays on “Waiting for authorization to complete” {#浏览器授权成功了-但页面一直停在-等待授权完成}
 
-Suspect that the callback path is not working first:
+The callback path may not be working:
 
-1. If this is a remote server, first set up an SSH tunnel as prompted on the page
-2. If setting up a tunnel is inconvenient, manually fill in the callback instead
-3. If the provider page ultimately does not contain the `code` / `state` parameters, authorization itself has not yet succeeded
+1. If you are using a remote server, set up an SSH tunnel as instructed on the page
+2. If setting up a tunnel is inconvenient, manually submit the callback URL instead
+3. If the provider page’s final URL does not contain the `code` / `state` parameters, authorization itself has not succeeded
 
-### Does the OAuth connection require a system proxy? {#oauth-连接需要系统代理吗}
+### Does an OAuth connection need a system proxy? {#oauth-连接需要系统代理吗}
 
-It may, especially for:
+It might, especially when:
 
-- Servers in mainland China accessing OpenAI / Anthropic / Google OAuth endpoints
-- Servers that cannot connect directly to the provider
+- A server in China needs to reach OpenAI / Anthropic / Google OAuth endpoints
+- The server cannot connect directly to the provider
 
-Prefer:
+Use the following options first:
 
-1. The global `SYSTEM_PROXY_URL`
-2. A one-time proxy specified when starting or rebinding OAuth
+1. Global `SYSTEM_PROXY_URL`
+2. Specify a one-time proxy when starting or rebinding OAuth
 
 ---
 
