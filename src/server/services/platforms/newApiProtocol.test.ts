@@ -75,7 +75,7 @@ describe('New API 面板协议', () => {
       data: { list: [null, { key: ' key ', group_name: 'group-name', token_group: 'token-group' }] },
     }));
     await expect(adapter.getApiTokens(baseUrl, 'session', 17)).resolves.toEqual([
-      { key: 'key', name: 'token-2', enabled: true, tokenGroup },
+      { key: 'key', name: 'token-2', enabled: true, availabilityInferred: true, tokenGroup },
     ]);
 
     fetchMock.mockResolvedValueOnce(Response.json({ data: ['first', 'second'] }));

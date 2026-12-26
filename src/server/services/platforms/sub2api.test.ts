@@ -776,6 +776,16 @@ describe('Sub2ApiAdapter', () => {
     expect(await adapter.getApiToken(baseUrl, 'jwt-token')).toBe('sk-active');
   });
 
+  it('缺失或空白状态保留默认可用行为，但不作为恢复失效令牌的依据', async () => {
+    await startServer((_req, res) => {
+      res.end(JSON.stringify({ code: 0, data: { items: [
+        { id: 1, key: 'first' }, { id: 2, key: 'second', status: ' ' }, { id: 3, key: 'third', status: 'active' },
+      ] } }));
+    });
+    const items = await adapter.getApiTokens(baseUrl, 'fixture');
+    expect(items.map((item) => [item.enabled, item.availabilityInferred])).toEqual([[true, true], [true, true], [true, undefined]]);
+  });
+
   it('fetches user groups from /api/v1/groups', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/groups?page=1&page_size=100') {

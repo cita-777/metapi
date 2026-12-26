@@ -2,12 +2,12 @@ import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import type { ApiTokenInfo } from './platforms/base.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import { isApiKeyConnection } from './accountExtraConfig.js';
 
-type UpstreamApiToken = {
-  unavailableReason?: 'expired' | 'quota_exhausted';
+export type UpstreamApiToken = Pick<ApiTokenInfo, 'unavailableReason' | 'availabilityInferred'> & {
   name?: string | null;
   key?: string | null;
   enabled?: boolean | null;
@@ -31,11 +31,35 @@ export { isMaskedTokenValue };
 
 export const ACCOUNT_TOKEN_VALUE_STATUS_READY = 'ready' as const;
 export const ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING = 'masked_pending' as const;
-/** 创建时就选择了停用、但还没有读到完整 Key 的令牌。之后读到了也保持停用。 */
+/** 创建时选择停用或首次读取即停用的令牌。之后读到完整 Key 也保持停用。 */
 export const ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED = 'created_disabled' as const;
+/** 仅同步能记录：该身份的完整令牌原本启用，因过期或额度耗尽暂时停用。 */
+const ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE = 'sync_unavailable' as const;
+
 export type AccountTokenValueStatus =
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_READY
   | typeof ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
+
+/** 客户端或备份提供的来源不能赋予恢复资格。只改元数据时保留已有暂停状态。 */
+export function externalAccountTokenSource(source: string | null | undefined, previous?: string | null) {
+  if (previous === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE) return previous;
+  return source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE ? 'sync' : source;
+}
+
+function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken, list: UpstreamApiToken[]) {
+  const paused = local.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && local.enabled === false;
+  if (!paused && !(upstream.unavailableReason && local.enabled === true)) {
+    return { enabled: local.enabled === true, source: 'sync' };
+  }
+  const unavailable = { enabled: false, source: ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE };
+  if (upstream.unavailableReason || upstream.enabled !== true || upstream.availabilityInferred) return unavailable;
+  // 同名同分组的两个上游令牌可能具有相同打码值，不能把其中一个的可用状态分给另一个。
+  if (isMaskedTokenValue(upstream.key) && list.filter((item) =>
+    item.name?.trim() === local.name
+    && sameTokenGroup(local.tokenGroup, local.name, item.tokenGroup, local.name)
+    && matchesMaskedTokenValue(local.token, item.key)).length !== 1) return unavailable;
+  return { enabled: true, source: 'sync' };
+}
 
 export function normalizeTokenForDisplay(token?: string | null, platform?: string | null): string {
   const value = token?.trim();
@@ -260,7 +284,7 @@ async function ensureDefaultTokenForAccountInTransaction(
         token: normalizedToken,
         tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        source: options?.source || 'manual',
+        source: externalAccountTokenSource(options?.source) || 'manual',
         enabled: options?.enabled ?? true,
         isDefault: true,
         createdAt: now,
@@ -278,7 +302,9 @@ async function ensureDefaultTokenForAccountInTransaction(
         // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
         tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        source: options?.source || target.source || 'manual',
+        source: target.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && options?.enabled === undefined
+          ? target.source
+          : externalAccountTokenSource(options?.source || target.source) || 'manual',
         enabled: options?.enabled ?? target.enabled,
         isDefault: true,
         updatedAt: now,
@@ -349,10 +375,12 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
 
 async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
   const now = new Date().toISOString();
-  const existing = await database.select()
+  const query = database.select()
     .from(schema.accountTokens)
     .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, owner.identityRevision), eq(schema.accountTokens.identityStatus, 'active')))
-    .all();
+    .orderBy(schema.accountTokens.id);
+  // 同步要依据最终的本地开关决定是否恢复。外部库锁定同一批令牌，防止覆盖并发的手动停用。
+  const existing: AccountTokenRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
 
   const insertedRows: AccountTokenRow[] = [];
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
@@ -375,29 +403,6 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
       row.token === tokenValue
       && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
     ));
-    if (byToken) {
-      const nextEnabled = !upstream.unavailableReason && (byToken.enabled ?? enabled);
-      await database.update(schema.accountTokens)
-        .set({
-          name: tokenName,
-          tokenGroup,
-          valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-          source: 'sync',
-          enabled: nextEnabled,
-          updatedAt: now,
-        })
-        .where(eq(schema.accountTokens.id, byToken.id))
-        .run();
-      byToken.name = tokenName;
-      byToken.tokenGroup = tokenGroup;
-      byToken.valueStatus = ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      byToken.enabled = nextEnabled;
-      byToken.source = 'sync';
-      byToken.updatedAt = now;
-      updated++;
-      continue;
-    }
-
     const matchingReadyByMaskedValue = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
       ? existing.filter((row) => (
         resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
@@ -409,33 +414,24 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
     const readyMaskedMatch = matchingReadyByMaskedValue.length === 1
       ? matchingReadyByMaskedValue[0]
       : null;
-    if (readyMaskedMatch) {
-      const nextEnabled = !upstream.unavailableReason && (readyMaskedMatch.enabled ?? enabled);
-      const staleMaskedPlaceholders = existing.filter((row) => (
-        row.id !== readyMaskedMatch.id
+    const ready = byToken ?? readyMaskedMatch;
+    if (ready) {
+      const staleMaskedPlaceholders = readyMaskedMatch ? existing.filter((row) => (
+        row.id !== ready.id
         && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
         && matchesMaskedTokenValue(row.token, tokenValue)
         && row.name === tokenName
         && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
-      ));
-
-      await database.update(schema.accountTokens)
-        .set({
-          name: tokenName,
-          tokenGroup,
-          valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-          source: 'sync',
-          enabled: nextEnabled,
-          updatedAt: now,
-        })
-        .where(eq(schema.accountTokens.id, readyMaskedMatch.id))
-        .run();
-      readyMaskedMatch.name = tokenName;
-      readyMaskedMatch.tokenGroup = tokenGroup;
-      readyMaskedMatch.valueStatus = ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      readyMaskedMatch.enabled = nextEnabled;
-      readyMaskedMatch.source = 'sync';
-      readyMaskedMatch.updatedAt = now;
+      )) : [];
+      const updates = {
+        // 回退接口只返回一个 Key，保留名称与分组，供下次打码列表精确匹配。
+        ...(upstream.name?.trim() || upstream.tokenGroup?.trim() ? { name: tokenName, tokenGroup } : {}),
+        valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
+        ...syncedReadyTokenState(ready, upstream, upstreamTokens),
+        updatedAt: now,
+      };
+      await database.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, ready.id)).run();
+      Object.assign(ready, updates);
 
       if (staleMaskedPlaceholders.length > 0) {
         for (const placeholder of staleMaskedPlaceholders) {
@@ -467,7 +463,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
 
     if (matchingPlaceholder) {
       const isReady = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      const createdDisabled = matchingPlaceholder.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED;
+      const createdDisabled = matchingPlaceholder.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED || !enabled;
       const nextEnabled = isReady && enabled && !createdDisabled;
       const nextSource = !isReady && createdDisabled ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : 'sync';
       await database.update(schema.accountTokens)
@@ -507,7 +503,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
         token: tokenValue,
         tokenGroup,
         valueStatus: nextValueStatus,
-        source: 'sync',
+        source: enabled ? 'sync' : ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
         enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && enabled,
         isDefault: false,
         createdAt: now,

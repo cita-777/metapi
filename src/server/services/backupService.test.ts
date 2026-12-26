@@ -1585,6 +1585,21 @@ describe('backupService', () => {
     expect(queueRefreshSpy).not.toHaveBeenCalled();
   });
 
+  it('备份中的来源字段不能让手动停用的令牌获得自动恢复资格', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'sub2api', url: 'https://panel.example.test' }).returning().get();
+    const owner = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'sample' }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      name: 'key', token: 'fixture-key', accountId: owner.id, enabled: false, source: 'manual',
+    }).returning().get();
+    const data = await backupService.exportBackup('accounts');
+    if (!('accounts' in data)) throw new Error('缺少账号备份');
+    data.accounts.accountTokens[0].source = 'sync_unavailable';
+    await backupService.importBackup({ ...data });
+    const { syncTokensFromUpstream } = await import('./accountTokenService.js');
+    await syncTokensFromUpstream(owner.id, [{ key: token.token, enabled: true, name: token.name }]);
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ id: token.id, enabled: false, isDefault: false }]);
+  });
+
   it('拒绝使用保留站点夹带的旧 OAuth 身份，导出设置不携带清理标记', async () => {
     const accounts = {
       sites: [{ id: 1, name: 'fixture', url: 'https://site.example.test', platform: 'gemini' }],

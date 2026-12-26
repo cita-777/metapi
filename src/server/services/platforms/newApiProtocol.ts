@@ -105,7 +105,7 @@ export function readNewApiTokenPage(payload: unknown) {
   };
 }
 
-export function newApiTokenState(item: PanelKey): Pick<ApiTokenInfo, 'enabled' | 'unavailableReason'> {
+export function newApiTokenState(item: PanelKey): Pick<ApiTokenInfo, 'enabled' | 'unavailableReason' | 'availabilityInferred'> {
   const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : item.status;
   const expiry = parseFiniteNumber(item.expired_time);
   if (status === 3 || status === '3' || status === 'expired'
@@ -117,7 +117,8 @@ export function newApiTokenState(item: PanelKey): Pick<ApiTokenInfo, 'enabled' |
     || (item.unlimited_quota === false && remaining !== undefined && remaining <= 0)) {
     return { enabled: false, unavailableReason: 'quota_exhausted' };
   }
-  return { enabled: status == null || status === true || status === 1 || status === '1' || status === 'active' || status === 'enabled' };
+  if (status == null) return { enabled: true, availabilityInferred: true };
+  return { enabled: status === true || status === 1 || status === '1' || status === 'active' || status === 'enabled' };
 }
 
 export function normalizeNewApiTokens(items: PanelKey[], groupFields: readonly string[]): ApiTokenInfo[] {

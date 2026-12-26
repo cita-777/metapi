@@ -136,6 +136,147 @@ describe('account tokens sync routes with site status', () => {
       .toMatchObject({ apiToken: 'fixture-next' });
   });
 
+  it.each([
+    ['expired', false], ['expired', true], ['quota_exhausted', false], ['quota_exhausted', true],
+  ] as const)('上游 %s 恢复后仅重新启用原本可用的令牌，打码匹配 %s', async (unavailableReason, masked) => {
+    const { account } = await seedAccount({});
+    const previous = 'fixture-previous-0011';
+    const disabled = 'fixture-disabled-0022';
+    const added = 'fixture-added-0033';
+    await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'previous', token: previous, enabled: true, isDefault: true },
+      { accountId: account.id, name: 'disabled', token: disabled, enabled: false },
+    ]).run();
+    const sync = async (state: Record<string, unknown>) => {
+      getApiTokensMock.mockResolvedValue([
+        { name: 'previous', key: masked ? maskToken(previous) : previous, ...state },
+        { name: 'disabled', key: masked ? maskToken(disabled) : disabled, ...state },
+        { name: 'added', key: added, ...state },
+      ]);
+      const result = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+      expect(result.statusCode).toBe(200);
+      return db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all();
+    };
+    for (const state of [
+      { enabled: false, unavailableReason }, { enabled: false, unavailableReason },
+      {}, { enabled: true, availabilityInferred: true }, { enabled: false },
+    ]) {
+      const rows: Array<typeof schema.accountTokens.$inferSelect> = await sync(state);
+      expect(rows).toHaveLength(3);
+      expect(rows.every((row) => !row.enabled && !row.isDefault)).toBe(true);
+    }
+    // 账号刷新维护默认项时只得到一个 Key，没有确认其状态。
+    expect(await ensureDefaultTokenForAccount(account.id, previous, { source: 'legacy' })).toBeNull();
+    getApiTokensMock.mockResolvedValue([]);
+    getApiTokenMock.mockResolvedValue(previous);
+    await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+    expect(await sync({ enabled: true })).toMatchObject([
+      { token: previous, enabled: true, isDefault: true },
+      { token: disabled, enabled: false, isDefault: false },
+      { token: added, enabled: false, isDefault: false },
+    ]);
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBe(previous);
+  });
+
+  it.each(['single', 'batch', 'replace'])('暂停期间手动停用或换值会取消自动恢复（%s）', async (action) => {
+    const { account } = await seedAccount({});
+    const key = 'fixture-user-override';
+    const [row] = await db.insert(schema.accountTokens).values({
+      accountId: account.id, token: key, name: 'old', enabled: true,
+    }).returning().all();
+    const sync = async (value: string, enabled: boolean) => {
+      getApiTokensMock.mockResolvedValue([{ key: value, name: 'old', enabled, ...(!enabled && { unavailableReason: 'expired' }) }]);
+      expect((await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` })).statusCode).toBe(200);
+    };
+    await sync(key, false);
+    const changed = action === 'replace' ? 'fixture-different-credential' : key;
+    const result = action === 'batch'
+      ? await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [row.id], action: 'disable' } })
+      : await app.inject({ method: 'PUT', url: `/api/account-tokens/${row.id}`, payload: action === 'replace' ? { token: changed } : { enabled: false } });
+    expect(result.statusCode).toBe(200);
+    await sync(changed, true);
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: false, isDefault: false, token: changed }]);
+  });
+
+  it('不接受通过创建或编辑令牌声明自动恢复资格', async () => {
+    const { account } = await seedAccount({});
+    const token = 'fixture-manual-recovery';
+    const source = 'sync_unavailable';
+    const create = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, token, enabled: false, source },
+    });
+    expect(create.statusCode).toBe(200);
+    const id = create.json().id;
+    expect((await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get()).source).not.toBe(source);
+    const edit = await app.inject({ method: 'PUT', url: `/api/account-tokens/${id}`, payload: { source } });
+    expect(edit.statusCode).toBe(200);
+    getApiTokensMock.mockResolvedValue([{ key: token, name: 'manual', enabled: true }]);
+    await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ id, enabled: false, isDefault: false }]);
+  });
+
+  it('同名同组的打码值有多个上游候选时保留暂停状态，唯一匹配后再恢复', async () => {
+    const { account } = await seedAccount({});
+    const key = 'fixture-shared-0001';
+    const record = { key: maskToken(key), tokenGroup: 'pool', name: 'one' };
+    await db.insert(schema.accountTokens).values({ accountId: account.id, name: record.name, token: key, tokenGroup: record.tokenGroup, enabled: true }).run();
+    const url = `/api/account-tokens/sync/${account.id}`;
+    const unavailable = { ...record, enabled: false, unavailableReason: 'quota_exhausted' };
+    const active = { ...record, enabled: true };
+    for (const tokens of [[unavailable], [unavailable, active], [active]]) {
+      getApiTokensMock.mockResolvedValueOnce(tokens);
+      expect((await app.inject({ method: 'POST', url })).statusCode).toBe(200);
+      const expected = tokens.length === 1 && tokens[0] === active;
+      expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ token: key, enabled: expected, isDefault: expected }]);
+    }
+  });
+
+  it('恢复不替换其他默认令牌，旧身份或隔离令牌不能借当前身份恢复', async () => {
+    const { account } = await seedAccount({});
+    const { syncTokensFromUpstream } = await import('../../services/accountTokenService.js');
+    await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'main', token: 'fixture-main', enabled: true, isDefault: true },
+      { accountId: account.id, name: 'other', token: 'fixture-other', enabled: true },
+      { accountId: account.id, name: 'old', token: 'fixture-old', enabled: false, source: 'sync_unavailable', accountIdentityRevision: 2 },
+      { accountId: account.id, name: 'isolated', token: 'fixture-isolated', enabled: false, source: 'sync_unavailable', identityStatus: 'quarantined' },
+    ]).run();
+    const active = { name: 'other', key: 'fixture-other', enabled: true };
+    await syncTokensFromUpstream(account.id, [{ ...active, enabled: false, unavailableReason: 'quota_exhausted' }], 1);
+    await expect(syncTokensFromUpstream(account.id, [active], 2)).rejects.toThrow('账号身份已变更');
+    await syncTokensFromUpstream(account.id, [active], 1);
+    expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toMatchObject([
+      { enabled: true, isDefault: true }, { enabled: true, isDefault: false },
+      { enabled: false, isDefault: false }, { enabled: false, isDefault: false },
+    ]);
+  });
+
+  it.each([{ enabled: false }, { enabled: false, unavailableReason: 'expired' }])('首次同步时就不可用的打码记录 %o，后来补全也不能自动启用', async (initial) => {
+    const { account } = await seedAccount({});
+    const url = `/api/account-tokens/sync/${account.id}`;
+    const key = 'fixture-added-disabled';
+    getApiTokensMock.mockResolvedValueOnce([{ key: maskToken(key), name: 'first', ...initial }]);
+    await app.inject({ method: 'POST', url });
+    getApiTokensMock.mockResolvedValueOnce([{ key, name: 'first', enabled: true }]);
+    await app.inject({ method: 'POST', url });
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([
+      { token: key, enabled: false, isDefault: false, valueStatus: 'ready' },
+    ]);
+  });
+
+  it('上游新建回执不能把首次读取时已无额度的记录启用', async () => {
+    const { account } = await seedAccount({});
+    createApiTokenMock.mockResolvedValue(true);
+    getApiTokensMock.mockResolvedValue([{ key: 'fixture-new', name: 'new', enabled: false, unavailableReason: 'quota_exhausted' }]);
+    const create = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: account.id, name: 'new', enabled: true },
+    });
+    expect(create.statusCode).toBe(200);
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: false, isDefault: false }]);
+  });
+
   it('keeps a disabled token name and group while clearing its invalid default during account refresh', async () => {
     const { account } = await seedAccount({});
     const value = 'sk-preferred-token-1234';

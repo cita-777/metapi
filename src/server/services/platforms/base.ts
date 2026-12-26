@@ -96,6 +96,8 @@ export interface TokenVerifyResult {
 export interface ApiTokenInfo {
   /** 上游明确报告的失效状态。与用户选择停用分开处理。 */
   unavailableReason?: 'expired' | 'quota_exhausted';
+  /** 面板未提供状态时，旧版兼容默认值不能用来恢复曾失效的令牌。 */
+  availabilityInferred?: boolean;
   name: string;
   key: string;
   enabled?: boolean;

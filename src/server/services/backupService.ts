@@ -9,6 +9,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
+import { externalAccountTokenSource } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform } from '../../shared/platformIdentity.js';
@@ -1652,7 +1653,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         accountIdentityRevision,
         identityStatus: row.identityStatus ?? 'active',
         valueStatus: row.valueStatus ?? 'ready',
-        source: row.source,
+        // 外部备份不能赋予自动恢复资格。当前库中同一令牌未变时保留已有资格。
+        source: unchanged && current.source === row.source ? current.source : externalAccountTokenSource(row.source),
         enabled: row.enabled,
         isDefault: row.isDefault,
         createdAt: row.createdAt,

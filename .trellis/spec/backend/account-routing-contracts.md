@@ -31,7 +31,9 @@ AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platfo
 
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
 
-已有 ready 令牌的 `enabled` 是本地选择，同步不得用上游开关覆盖。新令牌按上游状态初始化；masked_pending 在取得完整凭据时按现有解析契约恢复。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。
+已有 ready 令牌的 `enabled` 是本地选择，普通同步保留该选择。当前身份原本启用的令牌被上游明确标为 `expired` 或 `quota_exhausted` 时，服务端记录 `source=sync_unavailable` 并暂停使用。后续同步明确确认同一令牌可用才恢复。接口默认值、单 Key 回退、打码匹配不唯一和未声明状态都不能确认恢复。原本停用、用户主动停用、首次读取即失效、已隔离或已换身份的令牌没有恢复资格。手动停用、替换凭据须清除旧资格，外部提交和备份不能自行赋予资格。保留其他仍可用的默认令牌。
+
+新令牌按上游状态初始化。首次读取即停用的打码令牌在补全后仍保持停用。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。验证见 `accountTokens.sync.test.ts` 的明文、打码、批量和状态回退场景。
 
 站点无法自动检测时，创建和检测端点返回 400 与 `{ error }`。前端添加成功须收到有效正整数站点 ID；检测过期响应不得覆盖新表单状态。
 

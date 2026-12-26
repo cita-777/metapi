@@ -12,8 +12,10 @@ import { db, runtimeDbDialect, schema } from '../../db/index.js';
 import { exactTextMatch } from '../../db/textComparison.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
+  ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
+  externalAccountTokenSource,
   isMaskedPendingAccountToken,
   isReadyAccountToken,
   isMaskedTokenValue,
@@ -325,7 +327,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
       );
       if (fallback) {
-        tokens = [{ name: 'default', key: fallback, enabled: true, tokenGroup: 'default' }];
+        tokens = [{ name: '', key: fallback, enabled: true, availabilityInferred: true }];
       }
     }
 
@@ -549,7 +551,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
           modelAllowlist: body.modelAllowlist === undefined ? null : serializeAccountTokenModelAllowlist(body.modelAllowlist),
           accountIdentityRevision: row.accounts.identityRevision,
           valueStatus,
-          source: body.source || 'manual',
+          source: valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && body.enabled === false
+            ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(body.source) || 'manual',
           enabled,
           isDefault: false,
           createdAt: now,
@@ -693,7 +696,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         });
       }
       createdToken = matches[0];
-      if (isReadyAccountToken(createdToken) && body.enabled !== false) {
+      if (isReadyAccountToken(createdToken) && createdToken.source !== ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED && body.enabled !== false) {
         const updated = await db.update(schema.accountTokens).set({ enabled: true }).where(tokenVersionWhere(createdToken)).run();
         if (updated.changes !== 1) {
           return reply.code(409).send({ success: false, committed: true, createdViaUpstream: true, message: staleTokenMessage });
@@ -834,6 +837,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
           const updated = await db.update(schema.accountTokens)
             .set({
               enabled: action === 'enable',
+              source: externalAccountTokenSource(existing.source),
               revision: existing.revision + 1,
               updatedAt: new Date().toISOString(),
             })
@@ -926,7 +930,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       if (body.enabled !== undefined) updates.enabled = body.enabled;
       if (body.isDefault === false || body.enabled === false) updates.isDefault = false;
     }
-    if (body.source !== undefined) updates.source = body.source;
+    if (body.enabled !== undefined || (updates.token !== undefined && updates.token !== existing.token)) {
+      updates.source = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && (body.enabled ?? existing.enabled) === false
+        ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED
+        : externalAccountTokenSource(body.source ?? existing.source);
+    } else if (body.source !== undefined) {
+      updates.source = externalAccountTokenSource(body.source, existing.source);
+    }
 
     if ((body.enabled === true || body.isDefault === true) && !isAccountTokenCurrentIdentity(existing, owner)) {
       return reply.code(409).send({ success: false, message: inactiveIdentityMessage });

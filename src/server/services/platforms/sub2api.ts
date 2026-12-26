@@ -307,6 +307,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       key,
       name: asTrimmedString(item.name) || `token-${id}`,
       enabled: validStatus && !unavailableReason,
+      ...(!unavailableReason && (status == null || status === '') ? { availabilityInferred: true } : {}),
       ...(unavailableReason ? { unavailableReason } : {}),
       ...(tokenGroup ? { tokenGroup } : {}),
     };
