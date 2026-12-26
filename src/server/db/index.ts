@@ -9,6 +9,7 @@ import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
 import * as schema from './schema.js';
+import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import {
   installPostgresJsonTextParsers,
   resetPostgresJsonTextParsersInstallStateForTests,
@@ -62,25 +63,17 @@ function buildMysqlPoolOptions(
   connectionString = config.dbUrl,
   sslEnabled = config.dbSsl,
 ): mysql.PoolOptions {
-  const poolOptions: mysql.PoolOptions = {
-    uri: connectionString,
+  return {
+    ...buildMysqlConnectionOptions(connectionString, sslEnabled),
     jsonStrings: true,
   };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
-  }
-  return poolOptions;
 }
 
 function buildPostgresPoolOptions(
   connectionString = config.dbUrl,
   sslEnabled = config.dbSsl,
 ): pg.PoolConfig {
-  const poolOptions: pg.PoolConfig = { connectionString };
-  if (sslEnabled) {
-    poolOptions.ssl = { rejectUnauthorized: false };
-  }
-  return poolOptions;
+  return buildPostgresConnectionOptions(connectionString, sslEnabled);
 }
 
 function resolveSqlitePath(): string {

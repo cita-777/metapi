@@ -133,10 +133,11 @@ runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化�
    - **Connection Type**: Public
    - **Database**: ⚠️ **必须改为 `test`**（默认是 `sys`，这是系统库，不允许建表！）
    - 点击 **Generate Password** 生成密码并妥善保存
-4. 使用面板中显示的参数拼接 `DB_URL`：
+4. 使用面板中的参数设置 `DB_URL`，并开启数据库 TLS。
 
-   ```
-   mysql://<USERNAME>:<PASSWORD>@<HOST>:4000/test?ssl={"rejectUnauthorized":true}
+   ```dotenv
+   DB_URL=mysql://<USERNAME>:<PASSWORD>@<HOST>:4000/test
+   DB_SSL=true
    ```
 
    > ⚠️ 注意：`<HOST>`、`<USERNAME>`、`<PASSWORD>` 从 Connect 面板中获取，**数据库名必须用 `test` 而非默认的 `sys`**。
@@ -170,8 +171,9 @@ runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化�
 | `AUTH_TOKEN` | 管理后台登录令牌（**必填**） | 你的强密码 |
 | `PROXY_TOKEN` | 代理接口 Bearer Token（**必填**） | 你的代理密钥 |
 | `DB_TYPE` | 数据库类型（**必填**） | `mysql` |
-| `DB_URL` | TiDB 连接串（**必填**） | `mysql://user:pass@host:4000/db?ssl=...` |
-| `DB_SSL` | 启用 SSL 连接 | `true` |
+| `DB_URL` | TiDB 连接串（**必填**），使用证书覆盖的主机名 | `mysql://user:pass@host:4000/test` |
+| `DB_SSL` | 连接云数据库时设为 `true`，启用 TLS 并校验服务器证书和主机名 | `true` |
+| `DB_SSL_CA_PATH` | 私有 CA 的 PEM 文件在服务端的路径，使用公共 CA 时留空 | `/run/secrets/db-ca.pem` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 | `PORT` | 服务端口（默认即可） | `4000` |
 

@@ -107,11 +107,18 @@ These settings either belong to process startup parameters or are deployment opt
 |--------|------|--------|
 | `PORT` | Service listening port | `4000` |
 | `DATA_DIR` | Data directory (SQLite database storage location) | `./data` |
+| `DB_SSL_CA_PATH` | Path to the CA bundle in PEM format for MySQL or PostgreSQL. Read only when database SSL is enabled. | Empty |
 | `UPDATE_CENTER_RUNTIME_DIR` | In-app upgrade runtime directory | `./runtime` |
 | `UPDATE_CENTER_RUNTIME_PERSISTENT` | Mark the runtime as persistent and enable upgrade capabilities | `false` |
 | `TZ` | Time zone | `Asia/Shanghai` |
 | `ACCOUNT_CREDENTIAL_SECRET` | Account credential encryption key (used to encrypt stored upstream account passwords) | Defaults to `AUTH_TOKEN` |
 | `TRUSTED_PROXIES` | Trusted reverse proxy addresses (comma-separated IPs / CIDRs). Only connections from these addresses will use `X-Forwarded-For`; this must be set when running behind a reverse proxy and relying on `ADMIN_IP_ALLOWLIST` or rate limiting by IP | Empty (no forwarded headers trusted) |
+
+#### Database TLS {#数据库-tls}
+
+Set `DB_SSL=true` or enable database SSL in the admin panel to verify the server certificate chain and hostname for MySQL and PostgreSQL. Connection tests, migrations, and the active database enforce the same checks. Connection string options cannot turn these checks off. With the setting off, the driver handles TLS according to the original connection string. SQLite is unaffected.
+
+For a private CA, mount its PEM bundle read-only in the container, set `DB_SSL_CA_PATH` to the path inside the container, and restart the backend. This bundle takes precedence over the CA in the connection string and replaces the default trust list for database connections. Before upgrading, check that the hostname in `DB_URL` matches the certificate and the service can read the file. The connection will fail if either check fails.
 
 #### Authentication Failure Rate Limiting {#鉴权失败限流}
 

@@ -105,6 +105,7 @@
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.10",
     "pg": "^8.23.1",
+    "pg-connection-string": "^2.14.1",
     "rate-limiter-flexible": "^11.8.0",
     "socks": "^2.8.11",
     "tar": "8.1.12",

@@ -67,6 +67,9 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      pg-connection-string:
+        specifier: ^2.14.1
+        version: 2.14.1
       rate-limiter-flexible:
         specifier: ^11.8.0
         version: 11.8.0
