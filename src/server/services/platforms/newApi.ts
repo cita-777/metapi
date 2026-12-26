@@ -57,6 +57,7 @@ import {
   normalizeNewApiTokenKey,
   normalizeNewApiTokens,
   parseNewApiBalance,
+  prefersNewApiSessionCookie,
   readNewApiGroupMapKeys,
   DEFAULT_QUOTA_PER_UNIT,
   newApiQuotaPerUnit,
@@ -113,19 +114,17 @@ export function newApiAccessTokenFailure(code: unknown): string | undefined {
   return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
 }
 
-function modelReadFailure(error: unknown): null {
-  if (error instanceof Error && error.message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
-  return null;
-}
+type ModelReadFailure = (error: unknown) => null;
 
 // null 表示没有读到有效目录。有效空列表仍允许后续路径补充模型。
 async function readModelCandidates<T>(
   candidates: readonly T[],
   read: (candidate: T) => Promise<string[] | null>,
+  onFailure: ModelReadFailure = () => null,
 ): Promise<string[] | null> {
   let empty: string[] | null = null;
   for (const candidate of candidates) {
-    const models = await read(candidate).catch(modelReadFailure);
+    const models = await read(candidate).catch(onFailure);
     if (models?.length) return models;
     if (models) empty = models;
   }
@@ -652,18 +651,21 @@ export class NewApiAdapter extends BasePlatformAdapter {
     throw new Error('站点未返回有效令牌列表，请检查会话和 API Key 读取权限（api_key:read）');
   }
 
-  private getSessionModelsByCookie(baseUrl: string, token: string, userId?: number | null) {
+  private getSessionModelsByCookie(baseUrl: string, token: string, userId: number | null, onFailure: ModelReadFailure) {
     return readModelCandidates(this.buildCookieCandidates(token), async (cookie) => {
       const headers: Record<string, string> = { Cookie: cookie };
       this.appendUserIdCompatibilityHeaders(headers, userId);
       return readPanelModelNames(await this.fetchJsonRaw(`${baseUrl}/api/user/models`, { headers }));
-    });
+    }, onFailure);
   }
 
-  private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[] | null> {
+  private async getOpenAiModels(
+    baseUrl: string, token: string, contextSourceScope?: string, onFailure?: ModelReadFailure,
+  ): Promise<string[] | null> {
     if (isNewApiAccessToken(token)) return null;
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
-    const cookies = isNewApiCookieCredential(token) ? this.buildCookieCandidates(token) : [];
+    const cookies = prefersNewApiSessionCookie(this.platformName) || isNewApiCookieCredential(token)
+      ? this.buildCookieCandidates(token) : [];
     const url = `${baseUrl}/v1/models`;
     return readModelCandidates([...cookies, null], async (cookie) => {
       const headers = { Authorization: `Bearer ${token}`, ...(cookie && { Cookie: cookie }) };
@@ -678,7 +680,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (payload.data.length && !ids.length) return null;
       setModelContextLengths(extractContextLengthsFromPayload(payload), sourceScope);
       return [...new Set(ids)];
-    });
+    }, onFailure);
   }
 
   private async discoverUserId(baseUrl: string, accessToken: string): Promise<number | null> {
@@ -937,6 +939,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
     const month = formatLocalDate(new Date()).slice(0, 7);
     let failure: string | undefined;
+    let statusAuth: CheckinAuthRejection | undefined;
     let legacyAuth: CheckinAuthRejection | undefined;
     for (const headers of candidates) {
       const read: ReadCheckin = () => fetchJsonWithShieldCookieRetry(`${baseUrl}${CHECKIN_PATH}?month=${month}`, {
@@ -960,7 +963,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           const { kind, message } = this.classifyCheckinFailure(reply);
           // 有状态接口时，只有读取遭到明确拒绝才换用同一 ID 的其他凭据形式。
           if (kind === 'auth') {
-            failure ??= message;
+            statusAuth ??= { authFailure: message, status };
             continue;
           }
           if (kind === 'unknown' && isAlreadyCheckedInMessage(message)) return { success: false, message: UNKNOWN_CHECKIN };
@@ -986,13 +989,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
         failure ??= isUnsupportedCheckinMessage(statusMessage) ? statusMessage : '站点不支持签到';
       }
     }
-    failure = legacyAuth?.authFailure || failure;
+    const auth = legacyAuth ?? statusAuth;
+    failure = auth?.authFailure || failure;
     if (legacyAuth?.authFailure === 'HTTP 401' || isUnsupportedCheckinMessage(failure)) {
       failure = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId) || failure;
     }
     // 保留 HTTP 401 供调度层按原有规则判断是否自动重登。
-    if (legacyAuth?.status === 401 && failure && !failure.startsWith('HTTP 401')) failure = `HTTP 401: ${failure}`;
-    return { success: false, message: failure || UNKNOWN_CHECKIN };
+    if (auth?.status === 401 && failure && !failure.startsWith('HTTP 401')) failure = `HTTP 401: ${failure}`;
+    return { success: false, message: failure || UNKNOWN_CHECKIN, claimState: 'not_accepted' };
   }
 
   private async cookieCheckinDiagnostic(baseUrl: string, token: string, id: number | null) {
@@ -1113,29 +1117,35 @@ export class NewApiAdapter extends BasePlatformAdapter {
     platformUserId?: number,
     contextSourceScope?: string,
   ): Promise<string[]> {
-    const openAiModels = await this.getOpenAiModels(baseUrl, token, contextSourceScope);
+    // 同一适配器可并发读取多个连接。只有本次所有目录都无效时才报告遇到的验证页。
+    let failure = '模型获取失败';
+    const onFailure: ModelReadFailure = (error) => {
+      if (error instanceof Error && error.message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) failure = error.message;
+      return null;
+    };
+    const openAiModels = await this.getOpenAiModels(baseUrl, token, contextSourceScope, onFailure);
     if (openAiModels?.length) return openAiModels;
 
     const userId = platformUserId || await this.discoverUserId(baseUrl, token);
     if (userId || isNewApiAccessToken(token)) {
       const models = await this.fetchPanelJson(token, `${baseUrl}/api/user/models`, {
         headers: this.authHeaders(token, userId || undefined),
-      }).then(readPanelModelNames).catch(modelReadFailure);
+      }).then(readPanelModelNames).catch(onFailure);
       if (models) return models;
     }
 
-    const cookieModels = await this.getSessionModelsByCookie(baseUrl, token, userId || platformUserId);
+    const cookieModels = await this.getSessionModelsByCookie(baseUrl, token, userId, onFailure);
     if (cookieModels?.length) return cookieModels;
 
     const alternateCookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, userId || platformUserId);
     if (alternateCookieUserId) {
-      const fallbackModels = await this.getSessionModelsByCookie(baseUrl, token, alternateCookieUserId);
+      const fallbackModels = await this.getSessionModelsByCookie(baseUrl, token, alternateCookieUserId, onFailure);
       if (fallbackModels) return fallbackModels;
     }
 
     if (openAiModels || cookieModels) return [];
     // 不向模型刷新或日志透传上游错误正文、账号信息和凭据。
-    throw new Error('模型获取失败');
+    throw new Error(failure);
   }
 
   async getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null> {

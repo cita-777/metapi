@@ -10,6 +10,11 @@ type FetchJson = <T>(url: string, options?: RequestInit) => Promise<T>;
 
 export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 
+/** 旧连接可只保存会话值。此类面板即使接受 Bearer，也可能只返回公开数据。 */
+export function prefersNewApiSessionCookie(platform: string): boolean {
+  return platform === 'anyrouter';
+}
+
 export type NewApiResponse = { status: number; data: unknown; invalidUrl?: string };
 
 export function newApiResponseMessage(payload: unknown): string {

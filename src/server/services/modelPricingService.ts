@@ -5,6 +5,7 @@ import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { withSiteProxyRequestInit } from './siteProxy.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
 import { readNewApiPanelJson } from './platforms/newApiShield.js';
 
 const PRICE_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -303,6 +304,7 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   if (platform === 'new-api' || platform === 'anyrouter') {
     const payload = await readNewApiPanelJson(`${baseUrl}/api/pricing`, token, {
       signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
+      preferSessionCookie: prefersNewApiSessionCookie(platform),
     });
     return normalizeCommonPricingPayload(payload);
   }

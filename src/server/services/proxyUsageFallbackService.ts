@@ -3,6 +3,7 @@ import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { resolvePlatformUserId } from './accountExtraConfig.js';
+import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
 import { readNewApiPanelJson } from './platforms/newApiShield.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 
@@ -370,6 +371,7 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
     const userId = PLATFORM_REQUIRES_USER_HEADER.has(platform) && resolveSelfLogUserId(input);
     return await readNewApiPanelJson(url, token, {
       signal: controller.signal,
+      preferSessionCookie: prefersNewApiSessionCookie(platform),
       headers: userId ? { 'New-Api-User': String(userId) } : {},
       prepare: (options) => withSiteRecordProxyRequestInit(input.site, options),
     });

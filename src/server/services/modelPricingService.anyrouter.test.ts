@@ -71,12 +71,37 @@ describe('modelPricingService anyrouter pricing', () => {
       cacheCreationPerMillion: 6.25,
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBeUndefined();
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBe(platform === 'anyrouter' ? 'session=challenge-seed' : undefined);
     expect(fetchMock.mock.calls.every(([url, init]) => new URL(url).pathname === '/api/pricing' && init.method === 'GET')).toBe(true);
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain('session=challenge-seed');
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain('cdn_sec_tc=challenge-seed');
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain(`acw_sc__v2=${ANYROUTER_CHALLENGE_ACW}`);
   });
+  it.each([
+    ['anyrouter', 'fixture', true],
+    ['new-api', 'fixture', false],
+    ['anyrouter', `nap_${'A'.repeat(43)}`, false],
+    ['new-api', `nap_${'A'.repeat(43)}`, false],
+  ] as const)('%s 按凭据选择首个请求并保留分组定价（%#）', async (platform, token, cookieFirst) => {
+    fetchMock.mockImplementation(async (_url, { headers }) => {
+      const group = headers.Cookie === 'session=fixture' ? 'member' : 'default';
+      return Response.json({
+        data: [{ model_name: 'fixture-model', enable_groups: [group] }],
+        group_ratio: { [group]: group === 'member' ? 0.5 : 1 },
+      });
+    });
+    const catalog = await fetchModelPricingCatalog({
+      site: { id: platform === 'anyrouter' ? 99004 : 99005, url: 'https://pricing.example.test', platform },
+      account: { id: token === 'fixture' ? 1 : 2, accessToken: token }, modelName: 'fixture-model',
+    });
+    expect(catalog?.models[0].groupPricing[cookieFirst ? 'member' : 'default']?.inputPerMillion).toBe(cookieFirst ? 1 : 2);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(url).pathname).toBe('/api/pricing');
+    expect(init.headers.Cookie).toBe(cookieFirst ? 'session=fixture' : undefined);
+    expect(init.headers.Authorization === (cookieFirst ? undefined : `Bearer ${token}`)).toBe(true);
+  });
+
   it('New API 普通 JSON 只请求一次，带等号的值不自动改为 Cookie', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({
       data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }],

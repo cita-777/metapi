@@ -159,9 +159,10 @@ describe('proxyUsageFallbackService sub2api', () => {
     expect(fetchMock.mock.calls.at(-1)?.[1].headers.Authorization).toBe('Bearer session=fixture');
   });
 
-  function usageReply(now: number) {
+  function usageReply(now: number, groupRatio = 1) {
     return Response.json({ data: { items: [{
       model_name: 'fixture-model', created_at: Math.floor(now / 1000), prompt_tokens: 3, completion_tokens: 1, quota: 4,
+      other: { group_ratio: groupRatio },
     }] } });
   }
 
@@ -172,6 +173,24 @@ describe('proxyUsageFallbackService sub2api', () => {
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     });
   }
+
+  it.each([
+    ['anyrouter', 'fixture', true],
+    ['new-api', 'fixture', false],
+    ['anyrouter', `nap_${'T'.repeat(43)}`, false],
+    ['new-api', `nap_${'T'.repeat(43)}`, false],
+  ] as const)('%s 自助日志读取只发一次请求并保留账号分组倍率（%#）', async (platform, token, cookieFirst) => {
+    const now = Date.now();
+    fetchMock.mockImplementation(async (_url, { headers }) => usageReply(now, headers.Cookie === 'session=fixture' ? 0.5 : 2));
+    const usage = await readUsage(now, platform, token);
+    expect(usage.selfLogBillingMeta?.groupRatio).toBe(cookieFirst ? 0.5 : 2);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(url).pathname).toBe('/api/log/self');
+    expect(init.headers['New-Api-User']).toBe('42');
+    expect(init.headers.Cookie).toBe(cookieFirst ? 'session=fixture' : undefined);
+    expect(init.headers.Authorization === (cookieFirst ? undefined : `Bearer ${token}`)).toBe(true);
+  });
 
   it.each(['new-api', 'anyrouter'])('%s 用量查询只对已知验证页重试，保留用户头与原分页参数', async (platform) => {
     const now = Date.now();

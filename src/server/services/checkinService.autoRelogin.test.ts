@@ -137,11 +137,7 @@ describe('checkinService auto relogin', () => {
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'fresh-token' }));
   });
 
-  it.each([
-    { legacy: true, success: true },
-    { legacy: true, success: false },
-    { legacy: false, success: false },
-  ])('New API 提交返回 401 时仅旧站可重登一次（旧站 $legacy，最终成功 $success）', async ({ legacy, success }) => {
+  function prepareNewApiRelogin() {
     selectAllMock.mockReturnValue([{
       accounts: { id: 23, username: 'demo', accessToken: 'session=expired', status: 'active',
         extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
@@ -151,6 +147,14 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockImplementation(adapter.checkin.bind(adapter));
     decryptPasswordMock.mockReturnValue('fixture-password');
     adapterMock.login.mockResolvedValue({ success: true, accessToken: 'session=fresh' });
+  }
+
+  it.each([
+    { legacy: true, success: true },
+    { legacy: true, success: false },
+    { legacy: false, success: false },
+  ])('New API 提交返回 401 时仅旧站可重登一次（旧站 $legacy，最终成功 $success）', async ({ legacy, success }) => {
+    prepareNewApiRelogin();
     const missing = () => Response.json({ message: 'Invalid URL' }, { status: 404 });
     const rejected = () => Response.json({
       success: false, message: legacy ? '无权进行此操作，未登录或登录已过期' : 'access token expired',
@@ -170,6 +174,34 @@ describe('checkinService auto relogin', () => {
     expect(adapterMock.checkin).toHaveBeenCalledTimes(legacy ? 2 : 1);
     if (legacy) expect(adapterMock.checkin).toHaveBeenLastCalledWith('https://new-api.example.com', 'session=fresh', 42);
     expect(fetchMock).toHaveBeenCalledTimes(legacy ? 6 : 2);
+  });
+
+  it.each(['denied', 'checked', 'unchecked'])('状态查询 401 后仅重登一次，重新查询再决定是否提交（%s）', async (state) => {
+    prepareNewApiRelogin();
+    const denied = () => Response.json({ success: false, message: 'not already checked in' }, { status: 401 });
+    fetchMock.mockResolvedValueOnce(denied()).mockResolvedValueOnce(state === 'denied' ? denied()
+      : Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: state === 'checked' } } }));
+    if (state === 'unchecked') fetchMock.mockResolvedValueOnce(Response.json({ success: true, message: '签到成功' }));
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    const status = state === 'denied' ? 'failed' : 'success';
+    expect(result).toMatchObject({ success: state !== 'denied', status });
+    expect(result).not.toHaveProperty('claimState');
+    expect(insertValuesMock.mock.calls[0][0].status).toBe(status);
+    expect(insertValuesMock.mock.calls.every(([entry]) => !('claimState' in entry))).toBe(true);
+    expect(adapterMock.login).toHaveBeenCalledOnce();
+    expect(adapterMock.checkin).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname, init.headers.Cookie, init.headers['New-API-User']]))
+      .toEqual([
+        ['GET', '/api/user/checkin', 'session=expired', '42'],
+        ['GET', '/api/user/checkin', 'session=fresh', '42'],
+        ...(state === 'unchecked' ? [['POST', '/api/user/checkin', 'session=fresh', '42']] : []),
+      ]);
+    if (state === 'denied') {
+      expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
+      expect(refreshBalanceMock).not.toHaveBeenCalled();
+    }
   });
 
   it('prefers the id reported by relogin over the guess, and never writes the guess back', async () => {

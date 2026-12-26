@@ -278,15 +278,15 @@ export async function fetchJsonWithShieldCookieRetry<T>(
   throw new NewApiShieldBlockedError();
 }
 
-/** 定价和用量读取共用凭据选择。显式 Cookie 保留旧面板的候选顺序，其他凭据先按 Bearer 读取。 */
+/** 定价和用量读取共用凭据选择。显式 Cookie 和指定的裸会话依次尝试 Cookie、Bearer。 */
 export async function readNewApiPanelJson(
   url: string,
   token: string | undefined,
-  options: { signal: AbortSignal; headers?: Record<string, string>; prepare?: ReadContext['prepare'] },
+  options: { signal: AbortSignal; headers?: Record<string, string>; prepare?: ReadContext['prepare']; preferSessionCookie?: boolean },
 ): Promise<unknown> {
   const { signal, headers, prepare } = options;
   const init = { method: 'GET', signal, redirect: 'error' } as const;
-  if (token && isNewApiCookieCredential(token)) {
+  if (token && (options.preferSessionCookie || isNewApiCookieCredential(token))) {
     for (const cookie of buildNewApiCookieCandidates(token)) {
       try {
         const result = await fetchJsonWithShieldCookieRetry(url, {

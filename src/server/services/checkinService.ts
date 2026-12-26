@@ -223,7 +223,7 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
   let result = await withAccountProxyOverride(accountProxyUrl,
     () => adapter.checkin(site.url, activeAccessToken, platformUserId));
 
-  if (!result.success && !result.claimState && shouldAttemptAutoRelogin(result.message)) {
+  if (!result.success && (!result.claimState || result.claimState === 'not_accepted') && shouldAttemptAutoRelogin(result.message)) {
     const relogin = await tryAutoRelogin(account, site, adapter);
     if (relogin) {
       activeAccessToken = relogin.accessToken;

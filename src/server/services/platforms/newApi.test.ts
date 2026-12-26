@@ -619,13 +619,13 @@ describe('NewApiAdapter', () => {
     ).toBe(true);
   });
 
-  it.each([NewApiAdapter, AnyRouterAdapter])('%s 只在 /v1/models 返回验证页后处理 Cookie', async (Adapter) => {
+  it.each([NewApiAdapter, AnyRouterAdapter])('%s 只在 /v1/models 返回验证页后添加验证 Cookie', async (Adapter) => {
     const adapter = new Adapter();
     const models = await adapter.getModels(baseUrl, OPENAI_MODELS_SHIELDED_TOKEN);
 
     expect(models).toEqual(['claude-sonnet-4-5-20250929', 'claude-opus-4-6']);
     expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', '/v1/models'], ['GET', '/v1/models']]);
-    expect(requests[0].headers.cookie).toBeUndefined();
+    expect(requests[0].headers.cookie).toBe(Adapter === AnyRouterAdapter ? `session=${OPENAI_MODELS_SHIELDED_TOKEN}` : undefined);
     expect(
       requests.some(
         (r) =>

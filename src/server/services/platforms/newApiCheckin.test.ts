@@ -156,7 +156,7 @@ describe('New API 签到先读状态', () => {
       reply({ success: false, message }, 401);
     }
     const result = await checkin('fixture');
-    expect(result).toEqual({ success: false, message: `HTTP 401: ${expired}` });
+    expect(result).toEqual({ success: false, message: `HTTP 401: ${expired}`, claimState: 'not_accepted' });
     expect(routes()).toEqual([get, post, get, legacy, get, legacy]);
     expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie))
       .toEqual([undefined, undefined, cookie, cookie, 'token=fixture', 'token=fixture']);
@@ -170,7 +170,7 @@ describe('New API 签到先读状态', () => {
     reply({ success: false, message: '未登录且未提供 access token' });
     const result = await checkin(cookie);
     expect(result.message).toContain('未登录且未提供 access token');
-    expect(result).not.toHaveProperty('claimState');
+    expect(result.claimState).toBe('not_accepted');
     expect(routes()).toEqual([get, legacy, post, 'GET /api/user/self']);
   });
 
@@ -214,6 +214,16 @@ describe('New API 签到先读状态', () => {
     expect(routes()).toEqual([get, get, post]);
     expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie)).toEqual([undefined, cookie, cookie]);
     expect(fetchMock.mock.calls.every(([, init]) => init.headers['New-API-User'] === '42')).toBe(true);
+  });
+
+  it('查询时所有凭据被拒，保留 HTTP 401 和未受理标记', async () => {
+    for (const message of ['not already checked in', 'unauthorized', 'denied']) {
+      reply({ success: false, message }, 401);
+    }
+    expect(await checkin('fixture')).toEqual({
+      success: false, message: 'HTTP 401: not already checked in', claimState: 'not_accepted',
+    });
+    expect(routes()).toEqual([get, get, get]);
   });
 
   it.each([
