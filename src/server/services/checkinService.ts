@@ -36,7 +36,7 @@ import {
 } from './accountExtraConfig.js';
 import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
-import { withAccountProxyOverride } from './siteProxy.js';
+import { normalizeSiteUrl, withAccountProxyOverride } from './siteProxy.js';
 
 type CheckinOutcome = {
   result: CheckinResult;
@@ -411,12 +411,12 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
 
   // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
   const userId = readBoundPlatformUserId(account.extraConfig) ?? undefined;
-  const key = `${account.id}:${account.identityRevision}:${site.id}:${userId}`;
+  const claimKey = JSON.stringify([site.id, userId, normalizeSiteUrl(site.url)]);
+  const key = `${account.id}:${account.identityRevision}:${claimKey}`;
   const pending = pendingCheckins.get(key);
   if (pending) return pending;
 
   // 换令牌也会递增代次。仅在原请求已核实上游身份并进入提交阶段后，才允许同账号跨代次合并。
-  const claimKey = `${site.id}:${userId}`;
   const group: ClaimGroup = pendingClaims.get(claimKey) ?? { participants: 0 };
   if (group.owner?.accountId === accountId) return group.owner.task;
   group.participants++;

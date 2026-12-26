@@ -205,6 +205,32 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toHaveLength(2);
   });
 
+  it.each(['同一连接', '同用户另一连接'])('提交期间变更站点地址，%s在新地址独立签到', async (mode) => {
+    const { db, schema } = database;
+    const account = await fixture();
+    const next = mode === '同一连接' ? account : await account.addConnection();
+    readyToClaim();
+    const pending = deferNextFetch();
+    const first = checkinAccount(account.id);
+    await pending.started;
+    const changed = url + '/other';
+    await db.update(schema.sites).set({ url: changed }).run();
+    readyToClaim();
+    ok({ reward: 2 });
+    ok(profile);
+    ok(profile);
+    const second = checkinAccount(next.id);
+    try {
+      await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')
+        .map(([target]) => target)).toEqual([url + '/api/user/checkin', changed + '/api/user/checkin']));
+    } finally {
+      pending.respond(Response.json({ success: true, data: { reward: 1 } }));
+      await Promise.all([first, second]);
+    }
+    expect(await first).toMatchObject({ status: 'success', reward: '1' });
+    expect(await second).toMatchObject({ status: 'success', reward: '2' });
+  });
+
   it.each([123, 456])('读取状态期间更换令牌绑定 %s，旧请求不再提交，新的签到也不复用旧请求', async (id) => {
     const account = await fixture();
     const { db, schema } = database;

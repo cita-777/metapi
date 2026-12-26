@@ -11,9 +11,9 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
   protected override loginUnsupportedMessage = 'CLIProxyAPI 不支持账号密码登录';
   protected override checkinUnsupportedMessage = 'CLIProxyAPI 不支持签到';
 
-  async detect(url: string): Promise<boolean> {
+  async detect(url: string, { allowPortHint = true } = {}): Promise<boolean> {
     // 远端端口仅作兜底，避免在站点标题识别前抢先命中。
-    if (detectPlatformByUrlHint(url, { allowRemoteCliProxyPort: true }) === this.platformName) {
+    if (detectPlatformByUrlHint(url, { allowRemoteCliProxyPort: allowPortHint }) === this.platformName) {
       return true;
     }
 

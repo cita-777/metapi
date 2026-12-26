@@ -58,7 +58,7 @@ export async function detectPlatform(url: string): Promise<PlatformDetection | u
     if (adapter.detectPrimaryUrl) {
       const primaryUrl = await adapter.detectPrimaryUrl(url);
       if (primaryUrl) return { adapter, primaryUrl };
-    } else if (await adapter.detect(url)) {
+    } else if (await adapter.detect(url, { allowPortHint: !titleHint })) {
       return { adapter };
     }
   }

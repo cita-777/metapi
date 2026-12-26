@@ -1,5 +1,6 @@
 import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { findCanonicalSite } from './sitePlatformAliases.js';
+import { findCanonicalSite, removeLegacyPayloadRegistration } from './sitePlatformAliases.js';
+import { forgetLegacyPayloadSite } from './payloadRules.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -338,13 +339,19 @@ export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{
   return { success: true, data: { id } };
 }
 
+async function deleteSiteRow(tx: typeof db, id: number) {
+  await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+  await removeLegacyPayloadRegistration(tx, id);
+}
+
 export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {
   const deleted = await writeSite(async (tx) => {
     if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
-    await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+    await deleteSiteRow(tx, id);
     return true;
   });
   if (!deleted) return false;
+  forgetLegacyPayloadSite(id);
   invalidateSiteCaches();
   // 通道随连接一起删除，重建后不会留下没有通道的路由。
   await rebuildRoutesBestEffort();
@@ -369,7 +376,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         if (!site) return undefined;
         if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) throw new Error(sharedOAuthSiteMessage);
         if (action === 'delete') {
-          await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+          await deleteSiteRow(tx, id);
         } else {
           const result = await tx.update(schema.sites)
             .set({ ...(status ? { status } : { useSystemProxy: action === 'enableSystemProxy' }), updatedAt: new Date().toISOString() })
@@ -383,6 +390,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         failedItems.push({ id, message: '站点不存在' });
         continue;
       }
+      if (action === 'delete') forgetLegacyPayloadSite(id);
       if (status) await logSiteStatusChange(id, name, status);
       successIds.push(id);
     } catch (error) {

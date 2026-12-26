@@ -96,6 +96,12 @@ function checkinAuthMessage({ status, authFailure }: CheckinAuthRejection, messa
   return status === 401 && !message.startsWith('HTTP 401') ? `HTTP 401: ${message}` : message;
 }
 
+function readMessageReward(message: string) {
+  // 只读奖励词后紧邻的数值，排除日期和连续签到天数。
+  const match = message.match(/(?:获得|奖励|\breward(?:ed)?\b|\breceived\b)\s*(?:[:：=为]\s*)?(?:[$¥￥]\s*)?(\+?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)(?![\d/-]|[.,]\d|\s*(?:[年月日天]|days?\b))/i);
+  return readCheckinRewardAmount(match?.[1])?.toString();
+}
+
 function checkinReadError(error: unknown): CheckinResult {
   const message = error instanceof Error ? error.message : '';
   if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE || message === NEW_API_TUNNEL_ERROR) {
@@ -212,7 +218,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
     const message = this.extractResponseMessage(reply);
     if (siteToken) {
-      return { success: true, message: '签到成功', reward: reward ?? readCheckinRewardAmount(message)?.toString() };
+      return { success: true, message: '签到成功', reward: reward ?? readMessageReward(message) };
     }
     return { success: true, message: message || '签到成功', reward };
   }

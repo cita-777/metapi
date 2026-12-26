@@ -10,8 +10,16 @@ export function setLegacyPayloadSites(ids: number[]) {
   legacySites = new Set(ids);
 }
 
+export function isLegacyPayloadSite(siteId: number) {
+  return legacySites.has(siteId);
+}
+
+export function forgetLegacyPayloadSite(siteId: number) {
+  legacySites.delete(siteId);
+}
+
 export function hasLegacyPayloadProtocol(site: { id: number; platform: string }) {
-  return normalizePlatformAlias(site.platform) === 'new-api' && legacySites.has(site.id);
+  return normalizePlatformAlias(site.platform) === 'new-api' && isLegacyPayloadSite(site.id);
 }
 
 export type PayloadRuleModel = {

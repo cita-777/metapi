@@ -134,6 +134,128 @@ describe('backupService', () => {
     }
   });
 
+  const origin = 'https://panel.example.test';
+  const legacy = { platform: 'anyrouter', url: origin };
+  const native = { platform: 'new-api', url: origin };
+  const migrated = { ...native, legacyPayloadProtocol: 'anyrouter' };
+  const pathA = { ...legacy, url: origin + '/a' };
+  const pathB = { ...native, url: origin + '/b' };
+  const root = { platform: 'sub2api', url: origin };
+  const deployment = { ...root, url: origin + '/v1' };
+  it.each([
+    { label: '同址只恢复旧站', current: [legacy, native], incoming: [legacy], sources: [1] },
+    { label: '同址只恢复原生站', current: [legacy, native], incoming: [native], sources: [2] },
+    { label: '已转换站恢复转换前备份', current: [legacy], incoming: [legacy], sources: [1] },
+    { label: '已转换站恢复同址双站', current: [legacy], incoming: [native, legacy], sources: [null, 1] },
+    { label: '无歧义时跨别名恢复', current: [native], incoming: [legacy], sources: [1] },
+    { label: '两侧同址双站顺序相反', current: [legacy, native], incoming: [native, legacy], sources: [2, 1] },
+    { label: '同址恢复带来源标记的单站', current: [legacy, native], incoming: [migrated], sources: [1] },
+    { label: '同域不同路径且尾斜杠不同', current: [pathA, pathB], incoming: [pathB, { ...pathA, url: origin + '/a///' }], sources: [2, 1] },
+    { label: '已保存的版本部署路径和根站点互相独立', current: [root, deployment], incoming: [deployment, root], sources: [2, 1] },
+    { label: '尾斜杠不影响冲突判断', current: [legacy, native], incoming: [{ ...legacy, url: origin + '/' }, native], sources: [1, 2] },
+    { label: '当前库有相同来源无法区分时不关联', current: [native, { ...native, url: origin + '/' }], incoming: [native], sources: [null] },
+    { label: '多个相同来源无法区分时不关联', current: [native], incoming: [native, { ...native, url: origin + '/' }], sources: [null, null] },
+  ])('备份运行记录按站点对应：$label', async ({ current, incoming, sources }) => {
+    const { migrateSitePlatformAliases } = await import('./sitePlatformAliases.js');
+    const route = { id: 1, modelPattern: 'fixture', routeMode: 'pattern' };
+    await db.insert(schema.tokenRoutes).values(route).run();
+    for (const [index, site] of current.entries()) {
+      const id = index + 1;
+      await db.insert(schema.sites).values({ ...site, id, name: 'fixture' }).run();
+      await db.insert(schema.accounts).values({ id, siteId: id, accessToken: 'same', balanceUsed: id }).run();
+      await db.insert(schema.routeChannels).values({ id, routeId: 1, accountId: id, successCount: id }).run();
+      await db.insert(schema.checkinLogs).values({ id, accountId: id, status: 'success' }).run();
+      await db.insert(schema.proxyLogs).values({ id, accountId: id, channelId: id, status: 'success' }).run();
+      await db.insert(schema.siteAnnouncements).values({
+        siteId: id, platform: site.platform, sourceKey: 'notice', title: String(id), content: 'fixture',
+      }).run();
+    }
+    await migrateSitePlatformAliases();
+    // 使用相同凭据和全新的 ID，只有归属正确才能保留每一条记录。
+    const sites = incoming.map((site, i) => ({ ...site, id: i + 101, name: 'fixture' }));
+    await backupService.importBackup({ timestamp: Date.now(), accounts: {
+      sites, accounts: sites.map(({ id }) => ({ id, siteId: id, accessToken: 'same' })),
+      accountTokens: [], tokenRoutes: [route], routeChannels: sites.map(({ id }) => ({ id, routeId: 1, accountId: id })),
+    } });
+    const target = (id: number) => sites[sources.indexOf(id)]?.id ?? null;
+    const logs = current.map((_, i) => ({ id: i + 1, accountId: target(i + 1) }));
+    expect(await db.select().from(schema.proxyLogs).orderBy(asc(schema.proxyLogs.id)).all())
+      .toMatchObject(logs.map((log) => ({ ...log, channelId: log.accountId })));
+    expect(await db.select().from(schema.checkinLogs).orderBy(asc(schema.checkinLogs.id)).all())
+      .toMatchObject(logs.filter((log) => log.accountId !== null));
+    expect(await db.select().from(schema.siteAnnouncements).orderBy(asc(schema.siteAnnouncements.siteId)).all())
+      .toMatchObject(sites.flatMap(({ id }, i) => sources[i] ? [{ siteId: id, title: String(sources[i]) }] : []));
+    expect(await db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all())
+      .toMatchObject(sources.map((source) => ({ balanceUsed: source ?? 0 })));
+    expect(await db.select().from(schema.routeChannels).orderBy(asc(schema.routeChannels.id)).all())
+      .toMatchObject(sources.map((source) => ({ successCount: source ?? 0 })));
+  });
+
+  it('同站同凭据连接没有唯一对应时不把历史归给最后一行', async () => {
+    const site = { ...native, id: 1, name: 'fixture' };
+    await db.insert(schema.sites).values(site).run();
+    const account = { id: 1, siteId: 1, accessToken: 'fixture' };
+    await db.insert(schema.accounts).values({ ...account, balanceUsed: 7 }).run();
+    await db.insert(schema.proxyLogs).values({ accountId: 1, status: 'success' }).run();
+    await backupService.importBackup({ timestamp: Date.now(), accounts: {
+      sites: [site], accounts: [{ ...account, id: 2 }, { ...account, id: 3 }],
+      accountTokens: [], tokenRoutes: [], routeChannels: [],
+    } });
+    expect(await db.select().from(schema.proxyLogs).all()).toMatchObject([{ accountId: null }]);
+    expect(await db.select().from(schema.accounts).all()).toMatchObject([{ balanceUsed: 0 }, { balanceUsed: 0 }]);
+  });
+
+  it.each(['1.0', '2.1'])('外部备份 %s 保留同域不同基础路径', async (version) => {
+    const sites = [{ ...native, url: pathA.url }, pathB, root, deployment];
+    const accounts = sites.map(({ platform, url }, i) => ({
+      id: String(i + 1), authType: 'access_token', site_type: platform, site_url: url,
+      account_info: { id: i + 1, access_token: 'fixture' },
+    }));
+    await backupService.importBackup({ version, timestamp: Date.now(), accounts: { accounts } });
+    expect(await db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all()).toMatchObject(sites);
+  });
+
+  it.each(['重启', '备份往返'])('旧规则归属在切换平台后经%s仍保留，仅对 New API 生效', async (mode) => {
+    const { migrateSitePlatformAliases } = await import('./sitePlatformAliases.js');
+    const { hasLegacyPayloadProtocol, setLegacyPayloadSites } = await import('./payloadRules.js');
+    await db.insert(schema.sites).values({ ...legacy, id: 81, name: 'fixture' }).run();
+    await migrateSitePlatformAliases();
+    await db.update(schema.sites).set({ platform: 'openai' }).run();
+    expect(hasLegacyPayloadProtocol({ id: 81, platform: 'openai' })).toBe(false);
+    if (mode === '备份往返') {
+      const backup = await backupService.exportBackup('accounts');
+      setLegacyPayloadSites([]);
+      await db.delete(schema.settings).run();
+      await backupService.importBackup(backup);
+    } else {
+      setLegacyPayloadSites([]);
+      await migrateSitePlatformAliases();
+    }
+    const restored = await db.select().from(schema.sites).where(eq(schema.sites.id, 81)).get();
+    expect(restored.platform).toBe('openai');
+    expect(hasLegacyPayloadProtocol(restored)).toBe(false);
+    await db.update(schema.sites).set({ platform: 'new-api' }).run();
+    expect(hasLegacyPayloadProtocol({ id: 81, platform: 'new-api' })).toBe(true);
+  });
+
+  it('单删和批量删除同步移除旧规则归属，SQLite 新站点不复用旧 ID', async () => {
+    const { migrateSitePlatformAliases, LEGACY_PAYLOAD_SITES_KEY } = await import('./sitePlatformAliases.js');
+    const { hasLegacyPayloadProtocol } = await import('./payloadRules.js');
+    const { deleteSiteConfiguration, batchUpdateSiteConfigurations } = await import('./siteConfigurationService.js');
+    const registry = async () => JSON.parse((await db.select().from(schema.settings)
+      .where(eq(schema.settings.key, LEGACY_PAYLOAD_SITES_KEY)).get())?.value ?? '[]');
+    await db.insert(schema.sites).values([91, 92, 93].map((id) => ({ id, name: 'fixture', ...legacy, url: origin + '/' + id }))).run();
+    await migrateSitePlatformAliases();
+    await deleteSiteConfiguration(91);
+    expect(await registry()).toEqual([92, 93]);
+    await batchUpdateSiteConfigurations([92, 93], 'delete');
+    expect(await registry()).toEqual([]);
+    for (const id of [91, 92, 93]) expect(hasLegacyPayloadProtocol({ id, platform: 'new-api' })).toBe(false);
+    const fresh = await db.insert(schema.sites).values({ ...native, name: 'fresh' }).returning().get();
+    expect(fresh.id).toBeGreaterThan(93);
+    expect(hasLegacyPayloadProtocol(fresh)).toBe(false);
+  });
+
   it.each(['anyrouter', 'wong-gongyi'])('原生备份往返转换 %s，保留同址站点与各自连接', async (alias) => {
     const rows = [
       { id: 1, name: 'single', url: 'https://single.example.test', platform: alias },

@@ -154,7 +154,7 @@ export interface PlatformAdapter {
   readonly platformName: string;
   readonly supportsCheckinPresets: boolean;
   readonly supportsCheckin?: boolean;
-  detect(url: string): Promise<boolean>;
+  detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   /** Returns the deployment base that answered a platform probe, if any. */
   detectPrimaryUrl?(url: string): Promise<string | undefined>;
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
@@ -180,7 +180,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   readonly supportsCheckinPresets: boolean = false;
   readonly supportsCheckin: boolean = false;
 
-  abstract detect(url: string): Promise<boolean>;
+  abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
   abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;

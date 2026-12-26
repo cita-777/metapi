@@ -1,17 +1,19 @@
-import { and, eq, inArray, ne, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, ne, sql, type SQLWrapper } from 'drizzle-orm';
 import { PLATFORM_ALIASES, normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import { LEGACY_PAYLOAD_PROTOCOL, setLegacyPayloadSites } from './payloadRules.js';
 
 export const LEGACY_PAYLOAD_SITES_KEY = 'legacy_payload_sites';
 
-const panelAliases = Object.keys(PLATFORM_ALIASES).filter((name) => normalizePlatformAlias(name) === 'new-api');
+const aliasCases = sql.join(Object.entries(PLATFORM_ALIASES)
+  .filter(([alias, platform]) => alias !== platform)
+  .map(([alias, platform]) => sql`when ${alias} then ${platform}`), sql` `);
 
-/** 旧快照和冲突行不改写，SQL 筛选与展示使用相同的平台。 */
+/** 公告按展示平台精确匹配，全局搜索另保留原值。 */
 export function platformForSearch(column: SQLWrapper) {
   const raw = sql`lower(trim(${column}))`;
-  return sql<string>`case when ${inArray(raw, panelAliases)} then 'new-api' else ${raw} end`;
+  return sql<string>`case ${raw} ${aliasCases} else ${raw} end`;
 }
 
 type AliasSite = { id: number; platform: string; url: string; legacyPayloadProtocol?: string };
@@ -34,11 +36,10 @@ export async function convertSitePlatformAliases(tx: typeof db, imported?: Alias
   let conflict = false;
   for (const row of rows) {
     const raw = row.platform.trim().toLowerCase();
-    if (normalizePlatformAlias(raw) !== 'new-api') continue;
     if (raw === LEGACY_PAYLOAD_PROTOCOL || known.has(row.id) || row.legacyPayloadProtocol === LEGACY_PAYLOAD_PROTOCOL) {
       ids.push(row.id);
     }
-    if (raw === 'new-api' || (!imported && raw !== LEGACY_PAYLOAD_PROTOCOL)) continue;
+    if (raw === 'new-api' || (imported ? normalizePlatformAlias(raw) !== 'new-api' : raw !== LEGACY_PAYLOAD_PROTOCOL)) continue;
     if (await findCanonicalSite(tx, row.id, row.url, 'new-api')) {
       conflict = true;
       continue;
@@ -49,6 +50,17 @@ export async function convertSitePlatformAliases(tx: typeof db, imported?: Alias
   ids.sort((a, b) => a - b);
   if ((ids.length || saved) && saved?.value !== JSON.stringify(ids)) await upsertSetting(LEGACY_PAYLOAD_SITES_KEY, ids, tx);
   return ids;
+}
+
+// 与站点删除共用事务，外部数据库串行修改登记。内存中的归属在提交后再移除。
+export async function removeLegacyPayloadRegistration(tx: typeof db, id: number) {
+  const { settings } = schema;
+  const query = tx.select({ value: settings.value }).from(settings).where(eq(settings.key, LEGACY_PAYLOAD_SITES_KEY));
+  const saved = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+  const ids = parseSettingValue(saved?.value ?? null);
+  if (Array.isArray(ids) && ids.includes(id)) {
+    await upsertSetting(LEGACY_PAYLOAD_SITES_KEY, ids.filter((siteId) => siteId !== id), tx);
+  }
 }
 
 export async function migrateSitePlatformAliases() {

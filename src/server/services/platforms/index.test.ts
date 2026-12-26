@@ -165,22 +165,34 @@ describe('getAdapter platform aliases', () => {
     });
   });
 
-  it('prefers the Sub2API title over a remote CLIProxyAPI port', async () => {
+  it.each([
+    ['Sub2API', 'sub2api'], ['AnyRouter', 'new-api'], ['未命名面板', 'cliproxyapi'],
+  ])('远端 8317 的标题 %s 识别为 %s', async (title, platform) => {
     const origin = 'https://gateway.invalid:8317';
     const previous = getGlobalDispatcher();
     const agent = new MockAgent();
     agent.disableNetConnect();
-    agent.get(origin).intercept({ path: '/', method: 'GET' }).reply(200, '<title>Sub2API</title>', {
+    agent.get(origin).intercept({ path: '/', method: 'GET' }).reply(200, '<title>' + title + '</title>', {
       headers: { 'content-type': 'text/html' },
     });
     setGlobalDispatcher(agent);
     try {
-      expect((await detectPlatform(origin))?.adapter.platformName).toBe('sub2api');
+      expect((await detectPlatform(origin))?.adapter.platformName).toBe(platform);
       agent.assertNoPendingInterceptors();
     } finally {
       setGlobalDispatcher(previous);
       await agent.close();
     }
+  });
+
+  it('New API 标题不覆盖适配器的实际探测结果', async () => {
+    await withHttpServer((req, res) => {
+      if (req.url === '/') res.writeHead(200, { 'content-type': 'text/html' }).end('<title>New API</title>');
+      else if (req.url === '/v0/management/openai-compatibility') res.writeHead(401, { 'x-cpa-version': 'fixture' }).end();
+      else res.writeHead(404).end();
+    }, async (baseUrl) => {
+      expect((await detectPlatform(baseUrl))?.adapter.platformName).toBe('cliproxyapi');
+    });
   });
 
   it.each(['One API', 'One-Hub Console', 'Done_Hub Panel', 'Veloera 管理台', 'Gemini CLI'])(

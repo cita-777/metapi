@@ -51,6 +51,8 @@ Metapi 当前支持三类上游接入方式：
 
 接入 AnyRouter 时选择 **New API**。原有站点和连接无需重新添加。新建 Payload 规则选择 `new-api` 会匹配所有 New API 站点，已保存的 `anyrouter` 规则仍只匹配原来的站点。
 
+如需降级，请同时恢复升级前的数据库、`data` 和 `runtime` 备份。只替换程序版本会让旧版将已转换的站点视为普通 New API 站点，导致原有 `anyrouter` Payload 规则（包括过滤规则）失效。
+
 #### 站点配置
 
 | 字段 | 说明 | 示例 |

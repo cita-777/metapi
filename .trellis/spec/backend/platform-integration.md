@@ -6,7 +6,7 @@
 
 ## 2. 接口
 
-- `getAdapter(platform)` 对标识归一化后查找适配器。探测先匹配 URL，再按标题优先级及各适配器的探测结果选择。明确的退出平台不继续套用 New API 通用特征。不确定时交给明确的站点选择。
+- `getAdapter(platform)` 对标识归一化后查找适配器。探测先匹配 URL，再按标题优先级及各适配器的探测结果选择。有效标题优先于远端端口推断，New API 标题不能覆盖派生平台的实际探测结果。明确的退出平台不继续套用 New API 通用特征。不确定时交给明确的站点选择。
 - `GET /api/sites?view=management` 和单站详情通过 `projectManagementSite()` 公开 `connectionModes`、`oauthProvider` 和 `oauthAccountCount`。普通连接方式通过 `src/shared/siteConnectionModes.js` 计算，空数组代表不接受普通凭据。授权匹配共用 `matchesOauthProviderSite()`。
 - `collectKeyPages()` 负责数字分页和完整性校验，`collectModelPages()` 负责模型游标。各适配器解析本平台响应，路由只使用领域结果。
 - 适配器通过验证选项或 `getApiTokens` 的可选第四个参数调用 `onApiTokens(tokens, canConfirmAbsence)`。完整性信息只供换绑核对，不写入验证结果、接口响应或日志。
@@ -22,8 +22,9 @@
 - New API 打码 Key 优先用 `POST /api/token/batch/keys`。仅在 404、405 或明确的 Invalid URL 回执时，依次试单条 `POST /api/token/{id}/key`、同路径 GET。本次同步跨页复用已选方式，逐条串行读取，沿用原凭据、截止时间和取消信号。批量缺项不得转单条。鉴权失败、需要二次验证、限流、超时或服务异常后停止补全，保留未读取的打码值，禁止记录完整 Key。任一项未读全时 `canConfirmAbsence` 为假。
 - New API 系模型、定价和用量读取根据实际响应识别已知防护页，正常 JSON 不多发请求，普通 HTML 不触发验证页重试。无法处理的验证页只给固定提示，不回显正文、不据此标记凭据过期。沿用各自的代理、取消信号和日志分页参数。
 - 模型、定价和用量共用 `prefersNewApiSessionCookie`。裸会话优先用 Cookie，长度不超过 64 且不含等号的旧系统令牌先用 Bearer。JWT、API Key 和显式 Cookie 保留原处理，站点级访问令牌只作 Bearer。New API 仅在缺少用量时回查，同时传 `page_size` 和 `size`。
-- `anyrouter` 是 `new-api` 的别名。启动在路由重建前调用 `migrateSitePlatformAliases()`，备份按原平台分配 ID 后共用事务转换。同址冲突保留原行和绑定，提示不含站点信息。读取、筛选和统计按归一化平台，历史快照不改写。端点按 New API 的模型声明和运行时记忆选择。
-- 旧 Payload 协议仅匹配原站点 ID，转发和探测都须传入 `siteId`。归属保存在 `settings.legacy_payload_sites`，随站点的 `legacyPayloadProtocol` 导出，导入提交后更新内存。偏好备份不得覆盖站点归属。两代编辑器仅在编辑旧规则时提供原选项。
+- `anyrouter` 是 `new-api` 的别名。启动在路由重建前调用 `migrateSitePlatformAliases()`，备份按原平台分配 ID 后共用事务转换。同址冲突保留原行和绑定，提示不含站点信息。读取、公告筛选和统计按归一化平台，全局搜索同时匹配原标识和展示标识，历史快照不改写。端点按 New API 的模型声明和运行时记忆选择。
+- 恢复运行记录时，当前库与备份按规范化的完整基础地址共同判断同址冲突。保留部署路径，忽略尾斜杠。导入 ALL-API-Hub 时保留面板的版本部署路径，直连 API 的版本后缀按主站点规范处理。任一侧同址并存时，两侧按原平台和站点来源区分。站点或连接无法唯一对应时不关联历史记录。
+- 旧 Payload 协议仅匹配当前平台为 New API 的原站点 ID，转发和探测都须传入 `siteId`。归属保存在 `settings.legacy_payload_sites`，随站点的 `legacyPayloadProtocol` 导出，切换平台或重启不移除登记。删除站点时同一事务清理登记，删除和导入提交后更新内存。偏好备份不得覆盖站点归属。两代编辑器仅在编辑旧规则时提供原选项。
 - 定价读取用 `normalizeCommonPricingPayload` 判断响应是否包含可用价格表。Cookie 返回的 JSON 无可用模型时，直接用同一凭据尝试 Bearer。价格表有效时不再请求。每份凭据的 Cookie 候选和验证页重试共用 8 秒，切换 Bearer 时另计 8 秒。Cookie 超时或网络失败时不再尝试同一凭据的 Bearer。自助日志各阶段仍共用调用方的时限和取消信号。
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。

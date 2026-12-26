@@ -187,6 +187,24 @@ describe('New API 站点级访问令牌', () => {
     expect(fetchMock).toHaveBeenCalledTimes(status === 503 ? 4 : 3);
   });
 
+  it.each([
+    ['签到成功，连续签到 7 天，获得 0.5', '0.5'],
+    ['奖励：$1.25', '1.25'],
+    ['连续 8 天，奖励 0', '0'],
+    ['Day 8, reward: 2.5 credits', '2.5'],
+    ['Received $0.75', '0.75'],
+    ['连续签到 7 天', undefined],
+    ['签到成功 2026-12-25', undefined],
+    ['奖励待确认，连续签到 5 天', undefined],
+    ['received on 2026-12-25', undefined],
+    ['Received 2026-12-25', undefined],
+    ['获得 7 天连续签到徽章', undefined],
+  ] as const)('只从明确的奖励文案读数：%s', async (message, reward) => {
+    readyToClaim();
+    reply({ success: true, message });
+    expect(await adapter.checkin(origin, token, 7)).toEqual({ success: true, message: '签到成功', reward });
+  });
+
   it('无法表示为有限数的额度不作为奖励返回', async () => {
     readyToClaim();
     fetchMock.mockResolvedValueOnce(new Response('{"success":true,"data":{"quota_awarded":1e309}}'));
