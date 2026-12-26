@@ -2,6 +2,7 @@ import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANUAL_CHECKIN_MESSAGES } from './alertRules.js';
 
 const relogin = vi.hoisted(() => vi.fn());
 vi.mock('./accountAutoRelogin.js', () => ({ tryAutoRelogin: relogin }));
@@ -372,6 +373,24 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(submitted()[0][1].redirect).toBe('error');
     expect(await account.current()).toMatchObject({ status: status === 401 ? 'expired' : 'active', lastCheckinAt: null });
     expect(await account.logs()).toMatchObject([{ status: 'failed', reward: null }]);
+  });
+
+  it('成功回执要求 Turnstile 时只提交一次，跳过签到且不记奖励或推进签到时间', async () => {
+    const account = await fixture();
+    readyToClaim();
+    fetchMock.mockResolvedValueOnce(Response.json({
+      success: true, message: 'Turnstile token is invalid', data: { reward: 2 },
+    }));
+    ok(profile);
+    const message = MANUAL_CHECKIN_MESSAGES.Turnstile;
+    expect(await checkinAccount(account.id)).toEqual({ success: true, status: 'skipped', skipped: true, message });
+    expect(await account.logs()).toMatchObject([{ status: 'skipped', message, reward: null }]);
+    const current = await account.current();
+    expect(current).toMatchObject({ status: 'active', balance: 1, lastCheckinAt: null });
+    expect(JSON.parse(current.extraConfig).runtimeHealth).toMatchObject({ state: 'degraded', source: 'checkin', reason: message });
+    expect(submitted()).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(relogin).not.toHaveBeenCalled();
   });
 
   it.each([

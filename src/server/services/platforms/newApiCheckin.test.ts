@@ -355,6 +355,14 @@ describe('New API 签到先读状态', () => {
 });
 
 describe('New API 人工签到', () => {
+  it('旧会话保留成功回执中的 Turnstile 提示和奖励', async () => {
+    const message = 'Turnstile token is invalid';
+    ok(standard);
+    reply({ success: true, message, data: { reward: 2 } });
+    expect(await checkin(cookie)).toEqual({ success: true, message, reward: '2' });
+    expect(routes()).toEqual([get, post]);
+  });
+
   it.each([
     ['Please complete PoW', 'PoW'], ['请完成工作量证明', 'PoW'], ['Turnstile token is invalid', 'Turnstile'],
     ['今日已签到', '今日已签到'], ['Check-in feature is not enabled', '站点未开启签到'],

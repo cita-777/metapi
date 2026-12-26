@@ -1103,12 +1103,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const { status, data } = reply;
     const body = asRecordOrEmpty(data);
     const ok = status >= 200 && status < 300 && !newApiAccessTokenFailure(body.code);
-    if (ok && typeof body.success === 'boolean' && isAlreadyCheckedInMessage(newApiResponseMessage(data), 'confirmed')) {
+    const success = ok && body.success === true;
+    const upstreamMessage = newApiResponseMessage(data);
+    // 站点令牌的成功提示会被替换，先保留调度层的人工验证和已签到判断。
+    const verification = checkinVerificationKind(upstreamMessage);
+    if (verification && (!success || (siteToken && verification === 'Turnstile'))) {
+      return { success: false, message: MANUAL_CHECKIN_MESSAGES[verification], claimState: 'rejected' };
+    }
+    const mode = siteToken && success ? 'legacy' : 'confirmed';
+    if (ok && typeof body.success === 'boolean' && isAlreadyCheckedInMessage(upstreamMessage, mode)) {
       return { success: true, message: '今日已签到', reward: '0' };
     }
-    if (ok && body.success === true) return this.successfulCheckin(baseUrl, body, flat, siteToken);
-    const verification = checkinVerificationKind(newApiResponseMessage(data));
-    if (verification) return { success: false, message: MANUAL_CHECKIN_MESSAGES[verification], claimState: 'rejected' };
+    if (success) return this.successfulCheckin(baseUrl, body, flat, siteToken);
     if ((ok && typeof body.success !== 'boolean') || status === 408) {
       return this.confirmNewApiCheckin(read);
     }

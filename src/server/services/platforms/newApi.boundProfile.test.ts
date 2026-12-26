@@ -1,6 +1,6 @@
 import { deferNextFetch, fetchMock } from '../../test-fixtures/undiciMock.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isTokenExpiredError } from '../alertRules.js';
+import { isTokenExpiredError, MANUAL_CHECKIN_MESSAGES } from '../alertRules.js';
 import { NewApiAdapter } from './newApi.js';
 
 vi.mock('../siteProxy.js', () => ({
@@ -211,9 +211,28 @@ describe('New API 站点级访问令牌', () => {
     expect((await adapter.checkin(origin, token, 7)).reward).toBeUndefined();
   });
 
-  it('站点把重复签到作为成功返回时不重复计算额度', async () => {
+  const manual = { success: false, message: MANUAL_CHECKIN_MESSAGES.Turnstile, claimState: 'rejected' };
+  const claimed = { success: true, message: '签到成功', reward: '2' };
+  it.each([
+    ['Turnstile token is invalid', manual],
+    ['今日已签到，请完成 Turnstile 验证', manual],
+    ['PoW required', claimed],
+    ['签到成功，感谢参与', claimed],
+    ['Cloudflare challenge passed', claimed],
+    ['invalid token', claimed],
+    ['签到成功，不支持签到补签', claimed],
+  ] as const)('成功回执先分类再隐藏原文（%s）', async (message, expected) => {
     readyToClaim();
-    reply({ success: true, message: '今日已签到', data: { quota_per_unit: 500_000, quota_awarded: 250_000 } });
+    reply({ success: true, message, data: { reward: 2 } });
+    expect(await adapter.checkin(origin, token, 7)).toEqual(expected);
+    expect(calls().map(({ route }) => route)).toEqual(['GET /api/user/self', 'GET /api/user/checkin', 'POST /api/user/checkin']);
+  });
+
+  it.each([
+    '今日已签到', '今天已经签到过啦，请明天再来', 'Already checked in today, try again tomorrow',
+  ])('站点把重复签到作为成功返回时不重复计算额度（%s）', async (message) => {
+    readyToClaim();
+    reply({ success: true, message, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } });
     expect(await adapter.checkin(origin, token, 7)).toEqual({ success: true, message: '今日已签到', reward: '0' });
   });
 
