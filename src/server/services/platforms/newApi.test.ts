@@ -33,7 +33,7 @@ const COOKIE_ONLY_LOGIN_PASSWORD = 'cookie-only-pass';
 const COOKIE_ONLY_LOGIN_SESSION = 'cookie-only-session';
 const OPENAI_MODELS_SHIELDED_TOKEN = 'openai-models-shielded-token';
 const COOKIE_SHIELDED_TOKEN = Buffer.from(
-  `1771864970|${Buffer.from('username=linuxdo_131936').toString('base64')}|sig`,
+  `1771864970|${Buffer.from('username=fixture_600123').toString('base64')}|sig`,
 ).toString('base64');
 const COOKIE_GOB_USER_TOKEN = Buffer.from(
   `1772806887|${Buffer.from(
@@ -212,7 +212,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -342,7 +342,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -350,7 +350,7 @@ describe('NewApiAdapter', () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             success: true,
-            data: { id: 131936, username: 'linuxdo_131936', quota: 3000000, used_quota: 1200000 },
+            data: { id: 600123, username: 'fixture_600123', quota: 3000000, used_quota: 1200000 },
           }));
           return;
         }
@@ -539,7 +539,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -751,8 +751,8 @@ describe('NewApiAdapter', () => {
     const result = await adapter.verifyToken(baseUrl, COOKIE_SHIELDED_TOKEN);
 
     expect(result.tokenType).toBe('session');
-    expect(result.userInfo?.username).toBe('linuxdo_131936');
-    expect(result.platformUserId).toBe(131936);
+    expect(result.userInfo?.username).toBe('fixture_600123');
+    expect(result.platformUserId).toBe(600123);
     expect(typeof result.apiToken === 'string' && result.apiToken.length > 0).toBe(true);
     expect(
       requests.some(
@@ -763,7 +763,7 @@ describe('NewApiAdapter', () => {
       ),
     ).toBe(true);
     expect(
-      requests.some((r) => r.url === '/api/user/self' && r.headers['new-api-user'] === '131936'),
+      requests.some((r) => r.url === '/api/user/self' && r.headers['new-api-user'] === '600123'),
     ).toBe(true);
   });
 
@@ -803,7 +803,7 @@ describe('NewApiAdapter', () => {
     });
     expect(checkin.success).toBe(true);
     expect(
-      requests.some((r) => r.url === '/api/user/checkin' && r.headers['new-api-user'] === '131936'),
+      requests.some((r) => r.url === '/api/user/checkin' && r.headers['new-api-user'] === '600123'),
     ).toBe(true);
   });
 
@@ -859,7 +859,7 @@ describe('NewApiAdapter', () => {
 
   it('prefers cookie session auth failure over invalid-url fallback when cookie session is expired', async () => {
     const adapter = new NewApiAdapter();
-    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_EXPIRED_SESSION_TOKEN, 131936);
+    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_EXPIRED_SESSION_TOKEN, 600123);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('access token');
@@ -868,7 +868,7 @@ describe('NewApiAdapter', () => {
 
   it('treats forbidden self probe responses as cookie session auth failures', async () => {
     const adapter = new NewApiAdapter();
-    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_FORBIDDEN_SESSION_TOKEN, 131936);
+    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_FORBIDDEN_SESSION_TOKEN, 600123);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('forbidden');

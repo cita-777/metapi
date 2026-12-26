@@ -21,20 +21,20 @@ import {
 
 describe('accountExtraConfig', () => {
   it('reads platformUserId from extra config when present', () => {
-    expect(getPlatformUserIdFromExtraConfig(JSON.stringify({ platformUserId: 11494 }))).toBe(11494);
-    expect(getPlatformUserIdFromExtraConfig(JSON.stringify({ platformUserId: '7659' }))).toBe(7659);
+    expect(getPlatformUserIdFromExtraConfig(JSON.stringify({ platformUserId: 40002 }))).toBe(40002);
+    expect(getPlatformUserIdFromExtraConfig(JSON.stringify({ platformUserId: '4001' }))).toBe(4001);
     expect(getPlatformUserIdFromExtraConfig({ platformUserId: 2233 })).toBe(2233);
   });
 
   it('guesses platformUserId from username suffix digits', () => {
-    expect(guessPlatformUserIdFromUsername('linuxdo_7659')).toBe(7659);
-    expect(guessPlatformUserIdFromUsername('user11494')).toBe(11494);
+    expect(guessPlatformUserIdFromUsername('fixture_4001')).toBe(4001);
+    expect(guessPlatformUserIdFromUsername('user40002')).toBe(40002);
     expect(guessPlatformUserIdFromUsername('abc')).toBeUndefined();
     expect(guessPlatformUserIdFromUsername('id_12')).toBeUndefined();
   });
 
   it('prefers configured user id over guessed user id', () => {
-    expect(resolvePlatformUserId(JSON.stringify({ platformUserId: 5001 }), 'linuxdo_7659')).toBe(5001);
+    expect(resolvePlatformUserId(JSON.stringify({ platformUserId: 5001 }), 'fixture_4001')).toBe(5001);
   });
 
   it('prefers the login-reported user id over the username fallback', () => {
@@ -48,14 +48,14 @@ describe('accountExtraConfig', () => {
         foo: 'bar',
         autoRelogin: { username: 'demo', passwordCipher: 'cipher' },
       }),
-      { platformUserId: 7659 },
+      { platformUserId: 4001 },
     );
 
     expect(merged).toBeTruthy();
     const parsed = JSON.parse(merged!);
     expect(parsed.foo).toBe('bar');
     expect(parsed.autoRelogin?.username).toBe('demo');
-    expect(parsed.platformUserId).toBe(7659);
+    expect(parsed.platformUserId).toBe(4001);
   });
 
   it('merges object extra config without dropping existing keys', () => {
