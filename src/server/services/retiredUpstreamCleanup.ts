@@ -6,24 +6,29 @@ import { isRecord, parseRecordOrEmpty } from '../shared/values.js';
 import { normalizeSupportedModelsInput, normalizeAllowedRouteIdsInput } from './downstreamApiKeyService.js';
 import { deleteRetiredRows, purgeRetiredHistory, purgeRetiredIdentityOperations } from './retiredUpstreamHistory.js';
 import {
-  isRetiredOAuthProvider, RETIRED_UPSTREAM_CLEANUP_KEY, retiredCredential, type RetirementIds,
+  isRetiredOAuthProvider, RETIRED_UPSTREAM_CLEANUP_KEY, retiredCredential, type HistoryOwners, type RetirementIds,
 } from './retiredUpstreamOwnership.js';
 import { runWithUsageAggregationMaintenance } from './usageAggregationService.js';
 
 type Tx = typeof db;
 
-async function collectOwners(tx: Tx): Promise<RetirementIds> {
+async function collectOwners(tx: Tx) {
   const ids: RetirementIds = {
     sites: new Set(), accounts: new Set(), tokens: new Set(), units: new Set(),
     channels: new Set(), routes: new Set(), affectedRoutes: new Set(), announcements: new Set(),
   };
   const { sites, accounts, accountTokens, oauthRouteUnits, siteAnnouncements } = schema;
+  const accountIndex: HistoryOwners['accounts'] = new Map();
+  const sitePlatforms = new Map<number, string>();
   for (const row of await tx.select({ id: sites.id, platform: sites.platform }).from(sites).all()) {
+    sitePlatforms.set(row.id, row.platform);
     if (isRetiredPlatform(row.platform)) ids.sites.add(row.id);
   }
   for (const row of await tx.select({
     id: accounts.id, siteId: accounts.siteId, extraConfig: accounts.extraConfig, oauthProvider: accounts.oauthProvider,
+    revision: accounts.identityRevision, createdAt: accounts.createdAt,
   }).from(accounts).all()) {
+    accountIndex.set(row.id, { siteId: row.siteId, revision: row.revision, createdAt: row.createdAt });
     if (ids.sites.has(row.siteId) || retiredCredential(row)) ids.accounts.add(row.id);
   }
   for (const row of await tx.select({ id: accountTokens.id, accountId: accountTokens.accountId }).from(accountTokens).all()) {
@@ -37,16 +42,18 @@ async function collectOwners(tx: Tx): Promise<RetirementIds> {
   }).from(siteAnnouncements).all()) {
     if (ids.sites.has(row.siteId) || isRetiredPlatform(row.platform)) ids.announcements.add(row.id);
   }
-  return ids;
+  return { ids, accountIndex, sitePlatforms };
 }
 
 async function collectRoutes(tx: Tx, ids: RetirementIds) {
   const channels = schema.routeChannels;
+  const channelAccounts = new Map<number, number>();
   const keptChannels = new Set<number>();
   for (const row of await tx.select({
     id: channels.id, accountId: channels.accountId, tokenId: channels.tokenId,
     routeId: channels.routeId, unitId: channels.oauthRouteUnitId,
   }).from(channels).all()) {
+    channelAccounts.set(row.id, row.accountId);
     if (ids.accounts.has(row.accountId) || ids.tokens.has(row.tokenId) || ids.units.has(row.unitId)) {
       ids.channels.add(row.id);
       ids.affectedRoutes.add(row.routeId);
@@ -78,6 +85,7 @@ async function collectRoutes(tx: Tx, ids: RetirementIds) {
       changed = true;
     }
   }
+  return channelAccounts;
 }
 
 function trimSiteMap(value: unknown, ids: Set<number>): boolean {
@@ -171,10 +179,10 @@ export async function removeRetiredUpstreams(): Promise<void> {
   if (await completed(db)) return;
   await runWithUsageAggregationMaintenance(() => db.transaction(async (tx: Tx) => {
     if (await completed(tx)) return;
-    const ids = await collectOwners(tx);
-    const identityChanges = await purgeRetiredIdentityOperations(tx, ids);
-    await collectRoutes(tx, ids);
-    const removedHistory = await purgeRetiredHistory(tx, ids, identityChanges);
+    const { ids, accountIndex, sitePlatforms } = await collectOwners(tx);
+    const changes = await purgeRetiredIdentityOperations(tx, ids);
+    const channelAccounts = await collectRoutes(tx, ids);
+    const removedHistory = await purgeRetiredHistory(tx, { ids, changes, sitePlatforms, accounts: accountIndex, channelAccounts });
     await pruneSettings(tx, ids);
     if (removedHistory || Object.values(ids).some((group) => group.size)) {
       await pruneDownstreamPolicies(tx, ids);

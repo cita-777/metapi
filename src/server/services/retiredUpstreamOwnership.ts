@@ -29,28 +29,33 @@ export interface RetirementIds {
 export function belongsToRetiredUpstream(
   ids: RetirementIds,
   snapshot: string | Record<string, unknown> | null | undefined,
-  accountId?: number | null,
-  channelId?: number | null,
 ): boolean {
   const identity = parseRecordOrEmpty(snapshot);
   if (isRetiredOAuthProvider(identity.provider)) return true;
   const platform = asTrimmedString(identity.platform);
   if (platform && platform !== 'unknown') return isRetiredPlatform(platform);
   if (typeof identity.siteId === 'number' && identity.siteId > 0) return ids.sites.has(identity.siteId);
-  if (typeof identity.accountId === 'number' && identity.accountId > 0) return ids.accounts.has(identity.accountId);
-  return ids.accounts.has(accountId ?? 0) || ids.channels.has(channelId ?? 0);
+  return false;
 }
 
-type VideoIdentity = { revision: number; siteId: number; retired: boolean };
-type IdentityChange = { at: number | undefined; before: VideoIdentity; after: VideoIdentity };
+type HistoricalIdentity = { revision: number; siteId: number; retired: boolean };
+type IdentityChange = { at: number | undefined; before: HistoricalIdentity; after: HistoricalIdentity };
 export type AccountChanges = Map<number, IdentityChange[]>;
+
+export type HistoryOwners = {
+  ids: RetirementIds;
+  changes: AccountChanges;
+  sitePlatforms: Map<number, string>;
+  accounts: Map<number, { siteId: number; revision: number; createdAt: string | null }>;
+  channelAccounts: Map<number, number>;
+};
 
 export function recordAccountChange(
   changes: AccountChanges,
   ids: RetirementIds,
   op: { resourceId: number; expectedRevision: number; createdAt: string; beforeIdentity: string; afterIdentity: string },
 ) {
-  const identity = (snapshot: string, revision: number): VideoIdentity => {
+  const identity = (snapshot: string, revision: number): HistoricalIdentity => {
     const data = parseRecordOrEmpty(snapshot);
     return {
       revision: typeof data.identityRevision === 'number' ? data.identityRevision : revision,
@@ -84,7 +89,7 @@ export type VideoSource = {
 // 视频映射没有平台快照。时间明确时按当时的身份判断，同秒或时间缺失时只接受唯一的凭据代次。
 export function videoSourceAtCreation(
   row: VideoSource, ids: RetirementIds, history: IdentityChange[], revisions: Set<number>,
-): VideoIdentity | undefined {
+): HistoricalIdentity | undefined {
   const created = parseStoredUtcDateTime(row.createdAt)?.getTime();
   const accountCreated = parseStoredUtcDateTime(row.accountCreatedAt)?.getTime();
   if (created !== undefined && accountCreated !== undefined && created < accountCreated) return undefined;
@@ -93,19 +98,30 @@ export function videoSourceAtCreation(
     if (row.revision !== 1 || matched !== row.revision || !row.siteId || !row.accountId) return undefined;
     return { revision: row.revision, siteId: row.siteId, retired: ids.accounts.has(row.accountId) };
   }
-  const byCredential = () => {
+  return identityAtTime(history, created, row.revision, matched, revisions);
+}
+
+function identityAtTime(
+  history: IdentityChange[], created: number | undefined, currentRevision: number | null,
+  matched?: number, revisions?: Set<number>,
+): HistoricalIdentity | undefined {
+  const byRevision = () => {
     if (matched === undefined) return undefined;
+    let result: HistoricalIdentity | undefined;
     for (const change of history) {
-      if (change.before.revision === matched) return change.before;
-      if (change.after.revision === matched) return change.after;
+      for (const candidate of [change.before, change.after]) {
+        if (candidate.revision !== matched) continue;
+        if (result && (result.siteId !== candidate.siteId || result.retired !== candidate.retired)) return undefined;
+        result = candidate;
+      }
     }
-    return undefined;
+    return result;
   };
-  if (created === undefined) return byCredential();
-  let prior: VideoIdentity | undefined;
-  let next: VideoIdentity | undefined;
+  if (created === undefined) return byRevision();
+  let prior: HistoricalIdentity | undefined;
+  let next: HistoricalIdentity | undefined;
   for (const change of history) {
-    if (change.at === undefined || change.at === created) return byCredential();
+    if (change.at === undefined || change.at === created) return byRevision();
     if (change.at > created) {
       next = change.before;
       break;
@@ -113,9 +129,51 @@ export function videoSourceAtCreation(
     prior = change.after;
   }
   // 缺失相邻变更时无法仅由时间倒推。附带的代次若与已知时间窗口矛盾，保留任务。
-  if (next && (next.revision !== (prior?.revision ?? 1) || (prior && prior.siteId !== next.siteId))) return byCredential();
-  if (!next && row.revision !== null && prior?.revision !== row.revision) return byCredential();
+  if (next && (next.revision !== (prior?.revision ?? 1) || (prior && prior.siteId !== next.siteId))) return byRevision();
+  if (!next && currentRevision !== null && prior?.revision !== currentRevision) return byRevision();
   const source = next ?? prior;
-  if (source && revisions.size && !revisions.has(source.revision)) return undefined;
+  if (source && (revisions?.size ? !revisions.has(source.revision) : matched !== undefined && matched !== source.revision)) return undefined;
   return source;
+}
+
+type HistoryRecord = {
+  accountId?: number | null;
+  channelId?: number | null;
+  createdAt: string | null;
+  snapshot?: string | Record<string, unknown> | null;
+};
+
+/** 站点快照是直接证据。缺失时，账号和通道只能用于查找历史，不能覆盖旧代次的归属。 */
+export function resolveHistoryOwner(owners: HistoryOwners, row: HistoryRecord) {
+  const { ids, changes, accounts, channelAccounts } = owners;
+  const snapshot = parseRecordOrEmpty(row.snapshot);
+  const channelAccount = channelAccounts.get(row.channelId ?? 0);
+  const recorded = typeof snapshot.accountId === 'number' && snapshot.accountId > 0 ? snapshot.accountId : null;
+  const accountId = recorded ?? row.accountId ?? channelAccount ?? 0;
+  const account = accounts.get(accountId);
+  const history = changes.get(accountId);
+  const siteId = typeof snapshot.siteId === 'number' && snapshot.siteId > 0 ? snapshot.siteId : null;
+  const platform = asTrimmedString(snapshot.platform);
+  const detached = ids.accounts.has(row.accountId ?? 0) || ids.accounts.has(accountId) || ids.channels.has(row.channelId ?? 0);
+  if (siteId || (platform && platform !== 'unknown') || isRetiredOAuthProvider(snapshot.provider)) {
+    return { retired: belongsToRetiredUpstream(ids, snapshot), detach: detached, siteId };
+  }
+  if (!history && !detached) return { retired: false, detach: false, siteId: account?.siteId ?? null };
+  const unknown = { retired: false, detach: true, siteId: null };
+  if ((row.accountId && row.accountId !== accountId) || (channelAccount && channelAccount !== accountId)) return unknown;
+  const created = parseStoredUtcDateTime(row.createdAt)?.getTime();
+  const started = parseStoredUtcDateTime(account?.createdAt)?.getTime();
+  if (created !== undefined && started !== undefined && created < started) return unknown;
+  const revision = typeof snapshot.accountIdentityRevision === 'number' ? snapshot.accountIdentityRevision : undefined;
+  if (!history) {
+    if (account?.revision !== 1 || (revision !== undefined && revision !== 1) || created === undefined || started === undefined) return unknown;
+    return { retired: ids.accounts.has(accountId), detach: detached, siteId: account.siteId };
+  }
+  const origin = identityAtTime(history, created, account?.revision ?? null, revision);
+  if (!origin?.siteId && !origin?.retired) return unknown;
+  return {
+    retired: origin.retired,
+    detach: detached || account?.revision !== origin.revision || account?.siteId !== origin.siteId,
+    siteId: origin.siteId || null,
+  };
 }

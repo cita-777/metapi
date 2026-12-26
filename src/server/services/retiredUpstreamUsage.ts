@@ -1,8 +1,10 @@
 import { and, eq, inArray, type Column } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import { belongsToRetiredUpstream, type RetirementIds } from './retiredUpstreamOwnership.js';
+import { parseRecordOrEmpty } from '../shared/values.js';
+import { resolveHistoryOwner, type HistoryOwners, type RetirementIds } from './retiredUpstreamOwnership.js';
 import { INSIGHT_PROJECTOR_KEY, removeProjectedInsightLogs, type InsightLog } from './insightDayProjection.js';
 import { toLocalDayKeyFromStoredUtc } from './localTimeService.js';
+import { serializeHistoricalSite } from './proxySourceSnapshot.js';
 import {
   accumulateUsageRows, createUsageBuckets, fetchProjectionBatch, modelUsageMetrics,
   siteUsageMetrics, USAGE_PROJECTOR_KEY,
@@ -14,20 +16,33 @@ type Totals = ReturnType<typeof createUsageBuckets>;
 const BATCH = 500;
 const EPSILON = 1e-9;
 
-function discardLog(ids: RetirementIds, row: UsageRow) {
-  return belongsToRetiredUpstream(ids, row.source ?? row.sourceSnapshot, row.accountId, row.channelId);
+function historicalUsage(owners: HistoryOwners, row: UsageRow) {
+  const owner = resolveHistoryOwner(owners, {
+    snapshot: row.source ?? row.sourceSnapshot, createdAt: row.createdAt,
+    accountId: row.accountId, channelId: row.channelId,
+  });
+  const siteId = row.source ? row.siteId : owner.siteId ?? (owner.detach ? null : row.siteId);
+  return { ...owner, siteId: siteId && owners.sitePlatforms.has(siteId) ? siteId : null };
+}
+
+function hasOnlyAccountReference(snapshot: string | null) {
+  if (!snapshot) return true;
+  const identity = parseRecordOrEmpty(snapshot);
+  return typeof identity.accountId === 'number' && Object.keys(identity).length === 1;
 }
 
 // 旧投影可能在重绑之前、之后或分批进行。先找出同时涉及保留站点的日期，避免缓存整个日志库的分桶。
-async function affectedDays(tx: typeof db, ids: RetirementIds, through: number) {
+async function affectedDays(tx: typeof db, owners: HistoryOwners, through: number) {
+  const { ids } = owners;
   const affected = new Map<string, Set<number>>();
   let after = 0;
   while (after < through) {
     const rows = await fetchProjectionBatch(after, BATCH, tx, through);
     for (const row of rows) {
-      const { siteId, currentSiteId } = row;
+      const { currentSiteId } = row;
       if (!currentSiteId) continue;
-      const crossing = discardLog(ids, row)
+      const { siteId, retired } = historicalUsage(owners, row);
+      const crossing = retired
         ? !ids.sites.has(currentSiteId)
         : ids.sites.has(currentSiteId) && siteId && !ids.sites.has(siteId);
       if (!crossing) continue;
@@ -73,21 +88,28 @@ async function reconcileBuckets<D extends string, M extends string>(
     const rows: Array<Row & { id: number }> = await tx.select().from(table).where(where).all();
     const stored = new Map(rows.map((row) => [row.siteId, row]));
     const entries = [...group].map(([siteId, key]) => ({ siteId, key, row: stored.get(siteId) }));
-    const complete = metrics.every((field) => Math.abs(entries.reduce((sum, { row, key }) =>
-      sum + (row?.[field] ?? 0) - (original.get(key)?.[field] ?? 0), 0)) <= EPSILON);
-    const covers = (values: typeof original) => entries.every(({ key, row }) =>
-      metrics.every((field) => (row?.[field] ?? 0) + EPSILON >= (values.get(key)?.[field] ?? 0)));
-    const baseline = complete || covers(original) ? original : covers(current) ? current : null;
-    if (!baseline) continue;
-    for (const { siteId, row, key } of entries) {
-      if (ids.sites.has(siteId)) continue;
+    const remaining = entries.filter(({ siteId }) => !ids.sites.has(siteId));
+    if (!remaining.length) continue;
+    // 汇总减去两侧仍有明细的部分，才是整个分组最多可能保留的历史余量。
+    const surplus = new Map(metrics.map((field) => [field, entries.reduce((sum, { row, key }) =>
+      sum + (row?.[field] ?? 0) - (original.get(key)?.[field] ?? 0), 0)]));
+    if (metrics.some((field) => surplus.get(field)! < -EPSILON)) continue;
+    const complete = metrics.every((field) => surplus.get(field)! <= EPSILON);
+    const coversOriginal = entries.every(({ key, row }) =>
+      metrics.every((field) => (row?.[field] ?? 0) + EPSILON >= (original.get(key)?.[field] ?? 0)));
+    // 多个保留站点都可能承接过旧请求时，不能把无法定位的余量分摊或重复加到每个站点。
+    if (!complete && !coversOriginal && remaining.length > 1) continue;
+    for (const { row, key } of remaining) {
       const kept = retained.get(key);
       if (!row) {
         if (kept) await tx.insert(table).values(kept).run();
         continue;
       }
       const values = Object.fromEntries(metrics.map((field) => {
-        const residual = complete ? 0 : Math.max(0, row[field] - (baseline.get(key)?.[field] ?? 0));
+        // 不能假设每条请求都在重绑后投影。两种归属中取可证明的下界，并以上述余量为上限。
+        const origin = original.get(key)?.[field] ?? 0;
+        const minimum = coversOriginal ? origin : Math.min(origin, current.get(key)?.[field] ?? 0);
+        const residual = complete ? 0 : Math.max(0, Math.min(surplus.get(field)!, row[field] - minimum));
         return [field, residual + (kept?.[field] ?? 0)];
       }));
       if (metrics.every((field) => Math.abs(values[field] - row[field]) <= EPSILON)) continue;
@@ -98,14 +120,14 @@ async function reconcileBuckets<D extends string, M extends string>(
 }
 
 /** 调用方持有维护租约。两个投影的游标可能不同，游标之后的保留记录由正常投影处理。 */
-export async function purgeRetiredProxyLogs(tx: typeof db, ids: RetirementIds) {
+export async function purgeRetiredProxyLogs(tx: typeof db, owners: HistoryOwners) {
   const checkpoint = schema.analyticsProjectionCheckpoints;
   const checkpoints = await tx.select({ key: checkpoint.projectorKey, id: checkpoint.lastProxyLogId })
     .from(checkpoint).where(inArray(checkpoint.projectorKey, [USAGE_PROJECTOR_KEY, INSIGHT_PROJECTOR_KEY])).all();
   const cursors = new Map<string, number>(checkpoints.map(({ key, id }: { key: string; id: number }) => [key, id]));
   const through = cursors.get(USAGE_PROJECTOR_KEY) ?? 0;
   const insightThrough = cursors.get(INSIGHT_PROJECTOR_KEY) ?? 0;
-  const affected = await affectedDays(tx, ids, through);
+  const affected = await affectedDays(tx, owners, through);
   const original = createUsageBuckets();
   const current = createUsageBuckets();
   const retained = createUsageBuckets();
@@ -114,19 +136,28 @@ export async function purgeRetiredProxyLogs(tx: typeof db, ids: RetirementIds) {
   for (;;) {
     const rows = await fetchProjectionBatch(after, BATCH, tx);
     const deletes: number[] = [];
+    const detach = new Map<number | null, number[]>();
     const mixedInsights: InsightLog[] = [];
     for (const row of rows) {
-      const discard = discardLog(ids, row);
+      const { retired: discard, detach: unlink, siteId } = historicalUsage(owners, row);
       if (discard) {
         deletes.push(row.id);
-        if (row.id <= insightThrough && (!row.source || !ids.sites.has(row.source.siteId))) mixedInsights.push(row);
+        if (row.id <= insightThrough && (!row.source || !owners.ids.sites.has(row.source.siteId))) mixedInsights.push(row);
+      } else if (unlink) {
+        // 解除账号关联之前，把能证实的站点留给尚未执行的投影。完整快照保持原样。
+        const preservedSite = hasOnlyAccountReference(row.sourceSnapshot) && siteId
+          && !owners.ids.sites.has(siteId) ? siteId : null;
+        const group = detach.get(preservedSite) ?? [];
+        group.push(row.id);
+        detach.set(preservedSite, group);
       }
       if (!affected.size || row.id > through) continue;
       const affectedSites = affected.get(toLocalDayKeyFromStoredUtc(row.createdAt) ?? '');
       if (!affectedSites) continue;
-      if (row.siteId && affectedSites.has(row.siteId)) {
-        accumulateUsageRows(original, [row]);
-        if (!discard) accumulateUsageRows(retained, [row]);
+      if (siteId && affectedSites.has(siteId)) {
+        const historical = { ...row, siteId };
+        accumulateUsageRows(original, [historical]);
+        if (!discard) accumulateUsageRows(retained, [historical]);
       }
       if (row.currentSiteId && affectedSites.has(row.currentSiteId)) {
         accumulateUsageRows(current, [{ ...row, siteId: row.currentSiteId }]);
@@ -134,6 +165,11 @@ export async function purgeRetiredProxyLogs(tx: typeof db, ids: RetirementIds) {
     }
     if (mixedInsights.length) await removeProjectedInsightLogs(tx, mixedInsights);
     if (deletes.length) await tx.delete(schema.proxyLogs).where(inArray(schema.proxyLogs.id, deletes)).run();
+    for (const [siteId, logIds] of detach) {
+      const sourceSnapshot = siteId ? serializeHistoricalSite(siteId, owners.sitePlatforms.get(siteId)!) : undefined;
+      await tx.update(schema.proxyLogs).set({ accountId: null, channelId: null, sourceSnapshot })
+        .where(inArray(schema.proxyLogs.id, logIds)).run();
+    }
     removed += deletes.length;
     if (rows.length < BATCH) break;
     after = rows[rows.length - 1].id;
@@ -142,7 +178,7 @@ export async function purgeRetiredProxyLogs(tx: typeof db, ids: RetirementIds) {
     const reconcile = <D extends string, M extends string>(
       table: UsageTable & Record<D, Column>, dimensions: D[], metrics: readonly M[],
       pick: (buckets: Totals) => Map<string, UsageValues<D, M>>,
-    ) => reconcileBuckets(tx, table, dimensions, metrics, ids, pick(original), pick(current), pick(retained));
+    ) => reconcileBuckets(tx, table, dimensions, metrics, owners.ids, pick(original), pick(current), pick(retained));
     await reconcile(schema.siteDayUsage, ['localDay'], siteUsageMetrics, (b) => b.siteDayMap);
     await reconcile(schema.siteHourUsage, ['bucketStartUtc'], siteUsageMetrics, (b) => b.siteHourMap);
     await reconcile(schema.modelDayUsage, ['localDay', 'model'], modelUsageMetrics, (b) => b.modelDayMap);

@@ -25,10 +25,122 @@ beforeEach(async () => {
 
 async function site(id: number, platform: string) {
   await db.insert(s.sites).values({ id, name: platform, url: 'https://shared.example.test', platform }).run();
-  await db.insert(s.accounts).values({ id, siteId: id, username: 'test', accessToken: 'fixture' }).run();
+  await db.insert(s.accounts).values({ id, siteId: id, username: 'test', accessToken: 'fixture', createdAt: '2025-01-01 00:00:00' }).run();
 }
 
 describe('退出上游一次性清理', () => {
+  it('缺少完整快照时按创建时的身份核对签到、调用、通道与调试记录，无法确认时保留并解除关联', async () => {
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    const changed = '2026-02-01 01:00:00';
+    const before = '2026-02-01 00:10:00';
+    const after = '2026-02-01 02:10:00';
+    await db.update(s.accounts).set({ identityRevision: 2 }).run();
+    await db.insert(s.tokenRoutes).values({ id: 1, modelPattern: 'demo' }).run();
+    for (const id of [1, 2]) {
+      await db.insert(s.routeChannels).values({ id, routeId: 1, accountId: id }).run();
+      await db.insert(s.resourceIdentityOperations).values({
+        operationKey: 'change-' + id, resourceType: 'account', resourceId: id, expectedRevision: 1,
+        beforeIdentity: JSON.stringify({ siteId: 3 - id, identityRevision: 1, credentialMode: 'session' }),
+        afterIdentity: JSON.stringify({ siteId: id, identityRevision: 2, credentialMode: 'session' }),
+        createdAt: changed, result: '{}',
+      }).run();
+    }
+    for (const [index, [accountId, createdAt]] of ([
+      [2, before], [2, changed], [2, after], [1, before], [1, changed], [1, after],
+    ] as const).entries()) {
+      const row = { id: index + 1, accountId, status: 'success', createdAt };
+      await db.insert(s.checkinLogs).values(row).run();
+      await db.insert(s.proxyLogs).values([
+        row,
+        { ...row, id: row.id + 10, accountId: null, channelId: accountId },
+        { ...row, id: row.id + 20, sourceSnapshot: JSON.stringify({ accountId }) },
+      ]).run();
+      await db.insert(s.proxyDebugTraces).values({
+        id: row.id, selectedAccountId: accountId, selectedChannelId: accountId, downstreamPath: '/test', createdAt,
+      }).run();
+    }
+    await cleanup();
+    const expected = [{ id: 1, accountId: null }, { id: 2, accountId: null }, { id: 5, accountId: null }, { id: 6, accountId: 1 }];
+    const checks = await db.select({ id: s.checkinLogs.id, accountId: s.checkinLogs.accountId }).from(s.checkinLogs).orderBy(s.checkinLogs.id).all();
+    expect(checks).toEqual(expected);
+    const traces = await db.select({ id: s.proxyDebugTraces.id, accountId: s.proxyDebugTraces.selectedAccountId })
+      .from(s.proxyDebugTraces).orderBy(s.proxyDebugTraces.id).all();
+    expect(traces).toEqual(expected);
+    const logs = await db.select({ id: s.proxyLogs.id, accountId: s.proxyLogs.accountId, channelId: s.proxyLogs.channelId })
+      .from(s.proxyLogs).orderBy(s.proxyLogs.id).all();
+    expect(logs).toEqual([0, 10, 20].flatMap((offset) => expected.map((row) => ({
+      id: offset + row.id, accountId: offset === 10 ? null : row.accountId,
+      channelId: offset === 10 && row.id === 6 ? 1 : null,
+    }))));
+  });
+
+  it('身份变更不完整时，不能按账号现状删除旧签到和旧调用', async () => {
+    await site(1, 'one-api');
+    await db.update(s.accounts).set({ identityRevision: 3 }).run();
+    await db.insert(s.checkinLogs).values({ id: 1, accountId: 1, status: 'success' }).run();
+    await db.insert(s.proxyLogs).values({ id: 1, accountId: 1, status: 'success' }).run();
+    await cleanup();
+    expect(await db.select().from(s.checkinLogs).all()).toMatchObject([{ accountId: null }]);
+    expect(await db.select().from(s.proxyLogs).all()).toMatchObject([{ accountId: null }]);
+  });
+
+  it.each(['account', 'channel', 'reference'] as const)('仅有 %s 的历史明细解除关联后，首次统计按已确认的原站点入账且不重复', async (kind) => {
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    await db.update(s.accounts).set({ identityRevision: 2 }).where(eq(s.accounts.id, 2)).run();
+    await db.insert(s.tokenRoutes).values({ id: 7, modelPattern: 'demo' }).run();
+    await db.insert(s.routeChannels).values({ id: 9, routeId: 7, accountId: 2 }).run();
+    await db.insert(s.resourceIdentityOperations).values({
+      operationKey: 'migrate', resourceType: 'account', resourceId: 2, expectedRevision: 1,
+      beforeIdentity: '{"siteId":1,"identityRevision":1}', afterIdentity: '{"siteId":2,"identityRevision":2}',
+      createdAt: '2026-02-01 01:00:00', result: '{}',
+    }).run();
+    const records = { account: { accountId: 2 }, channel: { channelId: 9 }, reference: { sourceSnapshot: '{"accountId":2}' } };
+    await db.insert(s.proxyLogs).values({
+      id: 1, ...records[kind],
+      status: 'success', modelActual: 'demo', totalTokens: 300, createdAt: '2026-01-31 10:00:00',
+    }).run();
+    await cleanup();
+    const log = await db.select().from(s.proxyLogs).get();
+    expect(log).toMatchObject({ channelId: null, accountId: null });
+    expect(JSON.parse(log.sourceSnapshot ?? 'null')).toEqual({ version: 1, kind: 'site', siteId: 1, platform: 'sub2api' });
+    expect((await project()).processedLogs).toBe(1);
+    expect((await project()).processedLogs).toBe(0);
+    for (const table of [s.siteDayUsage, s.siteHourUsage, s.modelDayUsage]) {
+      expect(await db.select().from(table).all()).toMatchObject([{ siteId: 1, totalCalls: 1, totalTokens: 300 }]);
+    }
+    expect(await db.select().from(s.insightDayUsage).all()).toMatchObject([
+      { siteIdSnapshot: 1, platformSnapshot: 'sub2api', successCount: 1, totalTokens: 300 },
+    ]);
+  });
+
+  it('明细已过期且在重绑前后分批统计时，只扣回能确认误记在保留站点的请求', async () => {
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    const item = (id: number, accountId: number) => ({
+      id, accountId, createdAt: '2026-01-10 00:10:00', status: 'success', totalTokens: 100, estimatedCost: 0.01,
+      latencyMs: 11, modelActual: 'shared',
+    });
+    await db.insert(s.proxyLogs).values([item(1, 1), item(2, 1), item(3, 1), item(4, 2)]).run();
+    await project();
+    await db.update(s.accounts).set({ siteId: 1, identityRevision: 2 }).where(eq(s.accounts.id, 2)).run();
+    await db.insert(s.proxyLogs).values(item(5, 2)).run();
+    await project();
+    const source = captureProxySourceSnapshot({ account: { id: 2 }, site: { id: 2, name: 'retired', platform: 'one-hub' }, token: null });
+    await db.update(s.proxyLogs).set({ sourceSnapshot: JSON.stringify(source) }).where(eq(s.proxyLogs.accountId, 2)).run();
+    for (const id of [1, 2]) await db.delete(s.proxyLogs).where(eq(s.proxyLogs.id, id)).run();
+    await cleanup();
+    await project();
+    for (const table of [s.siteDayUsage, s.siteHourUsage, s.modelDayUsage]) {
+      expect(await db.select().from(table).all()).toMatchObject([{
+        siteId: 1, totalCalls: 3, totalTokens: 300, successCalls: 3, totalLatencyMs: 33, latencyCount: 3,
+      }]);
+    }
+    expect(await db.select().from(s.siteDayUsage).get()).toMatchObject({ totalSummarySpend: expect.closeTo(0.03, 8) });
+  });
   it.each(['先投影且明细过期', '分批投影'])('%s 时核对原站点汇总，不把无关用量当成待删贡献', async (order) => {
     const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
     await site(1, 'sub2api');

@@ -4,7 +4,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import {
   belongsToRetiredUpstream, recordAccountChange, videoSourceAtCreation,
-  type AccountChanges, type RetirementIds, type VideoSource,
+  resolveHistoryOwner, type AccountChanges, type HistoryOwners, type RetirementIds, type VideoSource,
 } from './retiredUpstreamOwnership.js';
 import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { purgeRetiredProxyLogs } from './retiredUpstreamUsage.js';
@@ -28,14 +28,22 @@ async function purgeHistory<T extends { id: number }>(
   tx: Tx,
   table: { id: Column },
   columns: Record<keyof T, Column>,
-  shouldRemove: (row: T) => boolean,
+  classify: (row: T) => boolean | { retired: boolean; detach: boolean },
+  detach?: (ids: number[]) => Promise<void>,
 ): Promise<number> {
   let after = 0;
   let removed = 0;
   for (;;) {
     const rows: T[] = await tx.select(columns).from(table)
       .where(gt(table.id, after)).orderBy(asc(table.id)).limit(BATCH).all();
-    const matches = new Set(rows.filter(shouldRemove).map((row) => row.id));
+    const matches = new Set<number>();
+    const detached: number[] = [];
+    for (const row of rows) {
+      const decision = classify(row);
+      if (typeof decision === 'boolean' ? decision : decision.retired) matches.add(row.id);
+      else if (typeof decision !== 'boolean' && decision.detach) detached.push(row.id);
+    }
+    if (detached.length) await detach?.(detached);
     await deleteRetiredRows(tx, table, matches);
     removed += matches.size;
     if (rows.length < BATCH) return removed;
@@ -103,34 +111,35 @@ async function purgeRetiredVideos(tx: Tx, ids: RetirementIds, changes: AccountCh
   }
 }
 
-export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds, changes: AccountChanges): Promise<number> {
+export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promise<number> {
+  const { ids, changes } = owners;
   const { checkinLogs, proxyDebugTraces, insightDayUsage, events } = schema;
-  let removed = await purgeRetiredProxyLogs(tx, ids);
-  removed += await purgeHistory<Pick<typeof checkinLogs.$inferSelect, 'id' | 'identitySnapshot' | 'accountId'>>(
-    tx, checkinLogs, { id: checkinLogs.id, identitySnapshot: checkinLogs.identitySnapshot, accountId: checkinLogs.accountId },
-    (row) => belongsToRetiredUpstream(ids, row.identitySnapshot, row.accountId),
+  let removed = await purgeRetiredProxyLogs(tx, owners);
+  removed += await purgeHistory<Pick<typeof checkinLogs.$inferSelect, 'id' | 'identitySnapshot' | 'accountId' | 'createdAt'>>(
+    tx, checkinLogs, {
+      id: checkinLogs.id, identitySnapshot: checkinLogs.identitySnapshot,
+      accountId: checkinLogs.accountId, createdAt: checkinLogs.createdAt,
+    },
+    (row) => resolveHistoryOwner(owners, { ...row, snapshot: row.identitySnapshot }),
+    async (detached) => {
+      await tx.update(checkinLogs).set({ accountId: null }).where(inArray(checkinLogs.id, detached)).run();
+    },
   );
-  // 账号曾由保留站点迁入退出站点时，剩下的签到属于旧身份。先解除关联，避免被账号外键级联删除。
-  if (ids.accounts.size > 0) {
-    const owners = [...ids.accounts];
-    for (let start = 0; start < owners.length; start += BATCH) {
-      await tx.update(checkinLogs).set({ accountId: null })
-        .where(inArray(checkinLogs.accountId, owners.slice(start, start + BATCH))).run();
-    }
-  }
   removed += await purgeHistory<Pick<typeof proxyDebugTraces.$inferSelect,
-    'id' | 'selectedSiteId' | 'selectedSitePlatform' | 'selectedChannelId' | 'selectedAccountId' | 'stickyHitChannelId'>>(
+    'id' | 'createdAt' | 'selectedSiteId' | 'selectedSitePlatform' | 'selectedChannelId' | 'selectedAccountId' | 'stickyHitChannelId'>>(
     tx, proxyDebugTraces, {
-      id: proxyDebugTraces.id, selectedSiteId: proxyDebugTraces.selectedSiteId,
+      id: proxyDebugTraces.id, createdAt: proxyDebugTraces.createdAt, selectedSiteId: proxyDebugTraces.selectedSiteId,
       selectedSitePlatform: proxyDebugTraces.selectedSitePlatform,
       selectedAccountId: proxyDebugTraces.selectedAccountId, selectedChannelId: proxyDebugTraces.selectedChannelId,
       stickyHitChannelId: proxyDebugTraces.stickyHitChannelId,
     },
-    (row) => {
-      if (row.selectedSitePlatform) return isRetiredPlatform(row.selectedSitePlatform);
-      if (row.selectedSiteId) return ids.sites.has(row.selectedSiteId);
-      return ids.accounts.has(row.selectedAccountId ?? 0)
-        || ids.channels.has(row.selectedChannelId ?? row.stickyHitChannelId ?? 0);
+    (row) => resolveHistoryOwner(owners, {
+      snapshot: { platform: row.selectedSitePlatform, siteId: row.selectedSiteId }, createdAt: row.createdAt,
+      accountId: row.selectedAccountId, channelId: row.selectedChannelId ?? row.stickyHitChannelId,
+    }),
+    async (detached) => {
+      await tx.update(proxyDebugTraces).set({ selectedAccountId: null, selectedChannelId: null, stickyHitChannelId: null })
+        .where(inArray(proxyDebugTraces.id, detached)).run();
     },
   );
   removed += await purgeRetiredVideos(tx, ids, changes);
@@ -146,10 +155,17 @@ export async function purgeRetiredHistory(tx: Tx, ids: RetirementIds, changes: A
     ['site', ids.sites], ['account', ids.accounts], ['route', ids.routes], ['token', ids.tokens],
     ['channel', ids.channels], ['site_announcement', ids.announcements],
   ]);
-  if ([...eventOwners.values()].some((owners) => owners.size > 0)) {
-    removed += await purgeHistory<Pick<typeof events.$inferSelect, 'id' | 'relatedType' | 'relatedId'>>(
-      tx, events, { id: events.id, relatedType: events.relatedType, relatedId: events.relatedId },
-      (row) => eventOwners.get(row.relatedType ?? '')?.has(row.relatedId ?? 0) === true,
+  if (changes.size || [...eventOwners.values()].some((group) => group.size > 0)) {
+    removed += await purgeHistory<Pick<typeof events.$inferSelect, 'id' | 'createdAt' | 'relatedType' | 'relatedId'>>(
+      tx, events, { id: events.id, createdAt: events.createdAt, relatedType: events.relatedType, relatedId: events.relatedId },
+      (row) => {
+        if (row.relatedType === 'account') return resolveHistoryOwner(owners, { accountId: row.relatedId, createdAt: row.createdAt });
+        if (row.relatedType === 'channel') return resolveHistoryOwner(owners, { channelId: row.relatedId, createdAt: row.createdAt });
+        return eventOwners.get(row.relatedType ?? '')?.has(row.relatedId ?? 0) === true;
+      },
+      async (detached) => {
+        await tx.update(events).set({ relatedId: null, relatedType: null }).where(inArray(events.id, detached)).run();
+      },
     );
   }
   return removed;
