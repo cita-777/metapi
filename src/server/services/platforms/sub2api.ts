@@ -482,7 +482,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   private async listApiKeys(baseUrl: string, accessToken: string, target?: string) {
     const headers = this.buildAuthHeader(accessToken);
     let path = '/api/v1/keys';
-    const items = await collectKeyPages<Sub2ApiKey>({
+    const { items, completeInOnePage } = await collectKeyPages<Sub2ApiKey>({
       firstPage: 1,
       pageSize: KEYS_PAGE_SIZE,
       identity: (item) => item.id,
@@ -509,7 +509,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         };
       },
     });
-    return { items, path };
+    return { items, path, completeInOnePage };
   }
 
   private async fetchModelsByToken(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
@@ -1066,9 +1066,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (!targetKey || isMaskedTokenValue(targetKey)) return false;
     const base = stripTrailingSlashes(baseUrl);
     try {
-      const { items, path } = await this.listApiKeys(base, accessToken, targetKey);
+      const { items, path, completeInOnePage } = await this.listApiKeys(base, accessToken, targetKey);
       const match = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey);
-      if (!match) return !items.some((item) => isMaskedTokenValue(item.key));
+      if (!match) return completeInOnePage && !items.some((item) => isMaskedTokenValue(item.key));
       const endpoint = `${path}/${match.id}`;
       const response = await this.fetchJson<unknown>(base + endpoint, {
         method: 'DELETE', headers: this.buildAuthHeader(accessToken),

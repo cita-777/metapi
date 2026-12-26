@@ -8,7 +8,7 @@ import { AnyRouterAdapter } from './anyrouter.js';
 const ACCESS_TOKEN = `nap_${'0'.repeat(43)}`;
 const MASKED = 'abcd**********wxyz';
 type Reply = [status: number, body: unknown, headers?: Record<string, string>];
-type Handler = Reply | ((call: { cookie?: string; page: string | null; body: string }) => Reply);
+type Handler = Reply | ((call: { cookie?: string; page: string | null; body: string }) => Reply | Promise<Reply>);
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -22,13 +22,13 @@ async function site(replies: Record<string, Handler>) {
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const route = `${req.method} ${req.url?.split('?')[0]}`;
       const { authorization, cookie, 'content-type': contentType } = req.headers;
       calls.push({ route, authorization, cookie, contentType, body });
       const reply = handlers.get(route) ?? [404, { success: false, message: 'not found' }];
       const page = new URL(req.url ?? '/', 'http://localhost').searchParams.get('p');
-      const [status, payload, headers] = typeof reply === 'function' ? reply({ cookie, page, body }) : reply;
+      const [status, payload, headers] = typeof reply === 'function' ? await reply({ cookie, page, body }) : reply;
       res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(payload));
     });
   });
@@ -182,8 +182,23 @@ describe('New API 访问令牌', () => {
     const adapter = new NewApiAdapter();
     expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'last-key')).toBe(false);
     expect(routes()).toEqual(['GET /api/token/', 'GET /api/token/', 'DELETE /api/token/101']);
-    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'absent-key')).toBe(true);
+    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'absent-key')).toBe(false);
     expect(routes().slice(3)).toEqual(['GET /api/token/', 'GET /api/token/']);
+  });
+
+  it.each([NewApiAdapter, AnyRouterAdapter])('%s 单页可以确认缺失，多页未找到时不确认删除', async (Adapter) => {
+    let total = 1;
+    const { url, routes } = await site({
+      'GET /api/token/': ({ page }) => {
+        const id = page === '0' ? 1 : Number(page);
+        return [200, { success: true, data: { page: id, total, page_size: 1, items: [{ id, key: 'other-' + id }] } }];
+      },
+    });
+    const adapter = new Adapter();
+    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'target', 7)).toBe(true);
+    total = 2;
+    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'target', 7)).toBe(false);
+    expect(routes()).toEqual(['GET /api/token/', 'GET /api/token/', 'GET /api/token/']);
   });
 
   it.each<[string, Reply]>([
@@ -296,6 +311,63 @@ describe('New API 访问令牌', () => {
 });
 
 describe('New API 公开配置与登录', () => {
+  it.each<Reply>([
+    [503, { success: false }],
+    [200, { success: false }],
+    [200, { success: true, data: null }],
+    [200, { success: true, data: {} }],
+    [200, { success: true, data: { quota_per_unit: 0 } }],
+  ])('公开状态 %s %j 无效，恢复后余额和签到立即使用新单位', async (code, response) => {
+    let reads = 0;
+    const { url } = await site({
+      'GET /api/status': () => ++reads === 1
+        ? [code, response] : [200, { success: true, data: { quota_per_unit: 1_000_000 } }],
+      'GET /api/user/self': self,
+      'POST /api/user/checkin': [200, { success: true, data: { quota_awarded: 250_000 } }],
+    });
+    const adapter = new NewApiAdapter();
+    expect((await adapter.getBalance(url, ACCESS_TOKEN)).balance).toBe(1);
+    expect((await adapter.checkin(url, ACCESS_TOKEN)).reward).toBe('0.25');
+    expect((await adapter.getBalance(url, ACCESS_TOKEN)).balance).toBe(0.5);
+    expect(reads).toBe(2);
+  });
+
+  it('已识别的旧站未声明单位时继续复用公开状态', async () => {
+    const { url, routes } = await site({
+      'GET /api/status': [200, { success: true, data: { system_name: 'New API' } }],
+      'GET /api/user/self': self,
+    });
+    const adapter = new NewApiAdapter();
+    expect(await adapter.detect(url)).toBe(true);
+    expect((await adapter.getBalance(url, ACCESS_TOKEN)).balance).toBe(1);
+    expect(routes().filter((route) => route === 'GET /api/status')).toHaveLength(1);
+  });
+
+  it('迟到的失败状态不会清除较新探测成功的结果', async () => {
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<Reply>();
+    let reads = 0;
+    const { url } = await site({
+      'GET /api/status': () => {
+        if (++reads > 1) return [200, { success: true, data: { system_name: 'New API', quota_per_unit: 1_000_000 } }];
+        started.resolve();
+        return first.promise;
+      },
+      'GET /api/user/self': self,
+    });
+    const adapter = new NewApiAdapter();
+    const old = adapter.detect(url);
+    await started.promise;
+    try {
+      expect(await adapter.detect(url)).toBe(true);
+    } finally {
+      first.resolve([503, {}]);
+    }
+    expect(await old).toBe(false);
+    expect((await adapter.getBalance(url, ACCESS_TOKEN)).balance).toBe(0.5);
+    expect(reads).toBe(2);
+  });
+
   it('使用站点公开的额度单位并复用一次状态请求，站点令牌只发送至面板接口', async () => {
     const { url, calls } = await site({
       'GET /api/status': [200, { success: true, data: { system_name: 'New API', quota_per_unit: '1000000' } }],

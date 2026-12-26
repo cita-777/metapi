@@ -23,14 +23,14 @@ function keyPageInteger(value: unknown, min: number): number | undefined {
   return n;
 }
 
-/** 只有完整读取或命中明确的目标才返回。不能把读取失败或重复页解释成“已不存在”。 */
+/** 偏移分页期间记录可能跨页移动。只有单次响应覆盖整份清单，才能用未命中确认缺失。 */
 export async function collectKeyPages<T>(options: {
   firstPage: 0 | 1;
   pageSize: number;
   read(page: number): Promise<KeyPage<T>>;
   identity(item: T): string | number | undefined;
   stopAt?(item: T): boolean;
-}): Promise<T[]> {
+}): Promise<{ items: T[]; completeInOnePage: boolean }> {
   const values: T[] = [];
   const seen = new Set<string>();
   let requested: number = options.firstPage;
@@ -75,9 +75,9 @@ export async function collectKeyPages<T>(options: {
       throw new Error('上游令牌分页与总数不一致');
     }
     // 命中后可以省去下一页，但当前页仍可能有重复编号或与总数矛盾。
-    if (matchedAt !== undefined) return values.slice(0, matchedAt);
+    if (matchedAt !== undefined) return { items: values.slice(0, matchedAt), completeInOnePage: false };
     const more = hasMoreByTotal ?? hasMoreByPages ?? (data.totalIsLowerBound || data.items.length >= size);
-    if (!more) return values;
+    if (!more) return { items: values, completeInOnePage: index === 0 };
     if (!madeProgress) {
       throw new Error('上游令牌列表未能完整读取');
     }

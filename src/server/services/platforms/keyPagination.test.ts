@@ -11,7 +11,7 @@ describe('令牌分页完整性', () => {
         return { items: [page || 1], page: page || 1, total: '2', pageSize: 1 };
       },
     });
-    expect(result).toEqual([1, 2]);
+    expect(result).toEqual({ items: [1, 2], completeInOnePage: false });
     expect(calls).toEqual([0, 2]);
   });
 
@@ -21,7 +21,7 @@ describe('令牌分页完整性', () => {
       firstPage: 1, pageSize: 2, identity: (item: number) => item,
       read: async (page) => { calls.push(page); return { items: page === 1 ? [1, 2] : [] }; },
     });
-    expect(result).toEqual([1, 2]);
+    expect(result).toEqual({ items: [1, 2], completeInOnePage: false });
     expect(calls).toEqual([1, 2]);
   });
 
@@ -43,7 +43,15 @@ describe('令牌分页完整性', () => {
       read: async (page) => { calls.push(page); return { items: [1, 2], page, total: 3 }; },
     });
     expect(calls).toEqual([1]);
-    expect(result).toEqual([1]);
+    expect(result).toEqual({ items: [1], completeInOnePage: false });
+  });
+
+  it('单次响应能覆盖整份清单时允许确认缺失', async () => {
+    const result = await collectKeyPages({
+      firstPage: 1, pageSize: 1, identity: (item: number) => item, stopAt: (item) => item === 2,
+      read: async () => ({ items: [1], page: 1, total: 1 }),
+    });
+    expect(result).toEqual({ items: [1], completeInOnePage: true });
   });
 
   it.each([

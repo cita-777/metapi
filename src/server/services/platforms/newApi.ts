@@ -84,10 +84,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const oldest = this.statusCache.keys().next().value;
       if (oldest) this.statusCache.delete(oldest);
     }
-    const status = this.fetchJson<unknown>(url, {
+    const status: Promise<PublicStatus> = this.fetchJson<unknown>(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(3_000),
-    }).then(readNewApiStatus).catch(() => null);
+    }).catch(() => null).then((response) => {
+      const result = readNewApiStatus(response);
+      // 旧站可以不声明额度单位。失败或明确返回无效单位时允许重读，迟到的请求不能清掉新结果。
+      const legacy = result?.systemName && isRecord(response) && isRecord(response.data) && !('quota_per_unit' in response.data);
+      if (result?.quotaPerUnit === undefined && !legacy && this.statusCache.get(url)?.status === status) {
+        this.statusCache.delete(url);
+      }
+      return result;
+    });
     this.statusCache.set(url, { status, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
     return status;
   }

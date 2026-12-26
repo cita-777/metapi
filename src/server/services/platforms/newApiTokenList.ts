@@ -39,7 +39,7 @@ export async function readNewApiTokenList(request: NewApiPanelRequest, query: Ne
   let confirmed = true;
   let targetId: number | undefined;
   try {
-    const items = await collectKeyPages<PanelKey>({
+    const { items, completeInOnePage } = await collectKeyPages<PanelKey>({
       firstPage: 0,
       pageSize: TOKEN_PAGE_SIZE,
       async read(page) {
@@ -70,7 +70,7 @@ export async function readNewApiTokenList(request: NewApiPanelRequest, query: Ne
         return targetId !== undefined;
       },
     });
-    return { items, targetId, confirmedAbsent: confirmed && !targetId, request };
+    return { items, targetId, confirmedAbsent: completeInOnePage && confirmed && !targetId, request };
   } catch (error) {
     if (started) throw error;
     return null;

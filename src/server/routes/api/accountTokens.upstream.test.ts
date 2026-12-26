@@ -31,7 +31,7 @@ const upstream = createServer((req, res) => {
   }
   const items = page === 1
     ? Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: 'token-' + i, key: 'other-' + i }))
-    : [{ id: 101, name: 'target', key: scenario === 'masked' ? 'tar***get' : 'target' }];
+    : [{ id: 101, name: 'target', key: scenario === 'masked' ? 'tar***get' : scenario === 'moved' ? 'other-new' : 'target' }];
   const data = { page, page_size: 100, pages: 2, total: 101, items };
   res.end(JSON.stringify(sub ? { code: 0, data } : { success: true, data }));
 });
@@ -74,7 +74,8 @@ describe.each(['sub2api', 'new-api'])('%s 令牌删除与上游确认', (platfor
     expect(await database.db.select().from(database.schema.accountTokens).all()).toHaveLength(0);
   });
 
-  it.each(['offline', 'interrupted', 'masked'])('无法确认上游状态时保留本地 Key（%s）', async (scenario) => {
+  // 翻页之间目标移入已读页，总数未变、两页也没有重复 ID，仍然不能确认目标不存在。
+  it.each(['offline', 'interrupted', 'masked', 'moved'])('无法确认上游状态时保留本地 Key（%s）', async (scenario) => {
     await fixture(1, platform, scenario);
     const reply = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
     expect(reply.statusCode).toBe(502);
@@ -85,8 +86,10 @@ describe.each(['sub2api', 'new-api'])('%s 令牌删除与上游确认', (platfor
   it('批量删除只有上游确认的记录报告成功', async () => {
     await fixture(1, platform, 'interrupted');
     await fixture(2, platform, 'complete');
-    const reply = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2], action: 'delete' } });
-    expect(reply.json()).toMatchObject({ successIds: [2], failedItems: [{ id: 1 }] });
-    expect(await database.db.select().from(database.schema.accountTokens).all()).toMatchObject([{ id: 1 }]);
+    await fixture(3, platform, 'moved');
+    const reply = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2, 3], action: 'delete' } });
+    expect(reply.json()).toMatchObject({ successIds: [2], failedItems: [{ id: 1 }, { id: 3 }] });
+    const { db, schema: s } = database;
+    expect(await db.select().from(s.accountTokens).orderBy(s.accountTokens.id).all()).toMatchObject([{ id: 1 }, { id: 3 }]);
   });
 });
