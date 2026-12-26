@@ -10,6 +10,7 @@ const rebuildTokenRoutesFromAvailabilityMock = vi.fn();
 vi.mock('./accountTokenService.js', () => ({
   ensureDefaultTokenForAccount: (...args: unknown[]) => ensureDefaultTokenForAccountMock(...args),
   syncTokensFromUpstream: (...args: unknown[]) => syncTokensFromUpstreamMock(...args),
+  withAccountTokenSyncLock: (_accountId: number, operation: () => Promise<unknown>) => operation(),
 }));
 
 vi.mock('./balanceService.js', () => ({

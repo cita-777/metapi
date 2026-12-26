@@ -3,6 +3,7 @@ import { fetch } from 'undici';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
 import {
+  DEFAULT_API_TOKEN_NAME,
   requireBalanceNumber,
   ApiTokenInfo,
   selectApiTokenKey,
@@ -1066,7 +1067,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   ): Promise<boolean> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
     const payload: Record<string, unknown> = {
-      name: (options?.name || '').trim() || 'metapi',
+      name: (options?.name || '').trim() || DEFAULT_API_TOKEN_NAME,
     };
 
     const groupId = Number.parseInt((options?.group || '').trim(), 10);

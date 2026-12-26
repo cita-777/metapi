@@ -19,6 +19,7 @@ type AccountUpdateWorkflowInput = {
   verifiedPlatformUserId?: number;
   updates: Partial<typeof schema.accounts.$inferInsert>;
   preferredApiToken?: string | null;
+  preferredApiTokenChosenByUser?: boolean;
   refreshModels: boolean;
   preserveExpiredStatus?: boolean;
   allowInactiveModelRefresh?: boolean;
@@ -102,6 +103,7 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
     accountId: input.accountId,
     expectedIdentityRevision: identityRevision,
     preferredApiToken: input.preferredApiToken,
+    ...(input.preferredApiTokenChosenByUser ? { preferredApiTokenChosenByUser: true } : {}),
     defaultTokenSource: 'manual',
     refreshModels: input.refreshModels,
     allowInactiveModelRefresh: input.allowInactiveModelRefresh,

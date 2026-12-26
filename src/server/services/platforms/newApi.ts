@@ -1,5 +1,7 @@
 import { parseJsonSafe } from '../../shared/values.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
+import { isMaskedTokenValue } from '../../shared/maskedToken.js';
+import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { isUnsupportedCheckinMessage } from '../alertRules.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
@@ -38,6 +40,19 @@ import {
 } from './oneApiProtocol.js';
 
 const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
+
+/** 站点每页和每次批量读取 Key 的上限。 */
+const TOKEN_PAGE_SIZE = 100;
+
+type ApiTokenItem = { id?: number; key?: string };
+type PanelReply = { success?: boolean; data?: { items?: ApiTokenItem[]; keys?: Record<string, unknown> } | null };
+type PanelRequest = (path: string, options?: UndiciRequestInit) => Promise<PanelReply | null>;
+
+const ACCESS_TOKEN_FAILURES: Record<string, string> = {
+  ACCESS_TOKEN_EXPIRED: '访问令牌已过期，请在站点重新创建',
+  ACCESS_TOKEN_LEGACY_RETIRED: '旧版访问令牌已失效，请在站点的安全设置里创建新的访问令牌',
+  ACCESS_TOKEN_SCOPE_DENIED: '访问令牌缺少读取个人资料的权限（profile:read），请在站点修改令牌权限',
+};
 
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
@@ -90,7 +105,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private buildCookieCandidates(token: string): string[] {
     const trimmed = token.trim();
-    if (!trimmed) return [];
+    // 访问令牌只接受 Bearer，当成 Cookie 逐个试用户 ID 会发出几十次无效请求。
+    if (!trimmed || isNewApiAccessToken(trimmed)) return [];
 
     const raw = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
     if (this.isCookieHeaderCredential(raw)) {
@@ -459,6 +475,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return result.data;
   }
 
+  /** 访问令牌没有 Cookie 方式可以退回，读写都要能通过站点的防护验证。 */
+  private fetchPanelJson<T>(accessToken: string, url: string, options?: UndiciRequestInit): Promise<T | null> {
+    return isNewApiAccessToken(accessToken)
+      ? this.fetchJsonRaw<T>(url, options)
+      : this.fetchJson<T>(url, options);
+  }
+
   private async fetchUserSelfByCookie(
     baseUrl: string,
     token: string,
@@ -507,13 +530,38 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return probed;
   }
 
+  /** 新版站点的列表只返回打码的 Key，完整的要按 ID 另外读取。没有权限或接口时保留打码的值。 */
+  private async listApiTokenItems(request: PanelRequest): Promise<{ items?: ApiTokenItem[]; success: boolean }> {
+    const res = await request(`/api/token/?p=0&size=${TOKEN_PAGE_SIZE}`);
+    const items: ApiTokenItem[] | undefined = readOneApiTokenItems(res);
+    const ids = (items ?? [])
+      .filter((item) => isMaskedTokenValue(item?.key) && Number.isSafeInteger(item?.id))
+      .map((item) => item.id as number)
+      .slice(0, TOKEN_PAGE_SIZE);
+    if (!items || ids.length === 0) return { items, success: res?.success === true };
+
+    let keys: Record<string, unknown> = {};
+    try {
+      const revealed = await request('/api/token/batch/keys', { method: 'POST', body: JSON.stringify({ ids }) });
+      if (revealed?.success && revealed.data?.keys) keys = revealed.data.keys;
+    } catch {}
+    return {
+      items: items.map((item) => {
+        const key = keys[String(item?.id)];
+        return typeof key === 'string' && key.trim() ? { ...item, key: key.trim() } : item;
+      }),
+      success: true,
+    };
+  }
+
   private async getApiTokensByCookie(baseUrl: string, token: string, userId?: number | null): Promise<ApiTokenInfo[]> {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, userId);
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
-        const normalized = normalizeOneApiTokens(readOneApiTokenItems(res) ?? [], TOKEN_GROUP_FIELDS);
+        const { items } = await this.listApiTokenItems((path, options) =>
+          this.fetchJsonRaw(`${baseUrl}${path}`, { ...options, headers }));
+        const normalized = normalizeOneApiTokens(items ?? [], TOKEN_GROUP_FIELDS);
         if (normalized.length > 0) return normalized;
       } catch {}
     }
@@ -564,6 +612,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private async getOpenAiModels(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
+    if (isNewApiAccessToken(token)) return [];
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
     const shouldTryShieldCookie = this.platformName === 'anyrouter' || token.includes('=');
     if (shouldTryShieldCookie) {
@@ -699,16 +748,32 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
   }
 
+  describeApiKeyMisuse(token: string): string | null {
+    return isNewApiAccessToken(token)
+      ? '这是站点级访问令牌，不能用来调用模型。请把连接方式改成“站点级访问令牌”，或填写 sk- 开头的 API Key'
+      : null;
+  }
+
+  private async verifyAccessToken(baseUrl: string, token: string): Promise<TokenVerifyResult> {
+    const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers: this.authHeaders(token) });
+    if (res?.success && res?.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id);
+    throw new Error(ACCESS_TOKEN_FAILURES[res?.code] || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
+  }
+
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult> {
+    if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token);
+
     const openAiModels = await this.getOpenAiModels(baseUrl, token);
     if (openAiModels.length > 0) {
       return { tokenType: 'apikey', models: openAiModels };
     }
 
+    let retiredReason: string | undefined;
     try {
       const directRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      retiredReason = ACCESS_TOKEN_FAILURES[directRes?.code];
       if (directRes?.success && directRes?.data) {
         return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
       }
@@ -732,6 +797,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
         }
       }
     } catch {}
+    // 旧版令牌停用后，站点对 Cookie 也会这样回答。旧令牌只有 32 位左右，更长的或带等号的仍按 Cookie 试一次。
+    if (retiredReason && token.length <= 64 && !token.includes('=')) throw new Error(retiredReason);
 
     const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
     if (cookieRes?.success && cookieRes?.data) {
@@ -746,6 +813,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     }
 
+    if (retiredReason) throw new Error(retiredReason);
     return { tokenType: 'unknown' };
   }
 
@@ -789,7 +857,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       try {
         const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
 
-        const res = await this.fetchJson<any>(`${baseUrl}/api/user/checkin`, {
+        const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/user/checkin`, {
           method: 'POST',
           headers,
         });
@@ -895,7 +963,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user/self`, {
+      const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/user/self`, {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
       if (res?.success && res?.data) {
@@ -939,7 +1007,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const userId = platformUserId || await this.discoverUserId(baseUrl, token);
     if (userId) {
       try {
-        const res = await this.fetchJson<any>(`${baseUrl}/api/user/models`, {
+        const res = await this.fetchPanelJson<any>(token, `${baseUrl}/api/user/models`, {
           headers: this.authHeaders(token, userId),
         });
         if (Array.isArray(res?.data)) {
@@ -975,7 +1043,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<string | null> {
     const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId);
-    return selectApiTokenKey(tokens);
+    // 停用的 Key 不能调用模型，也不能当成可用的导入。
+    return selectApiTokenKey(tokens.filter((token) => token.enabled !== false && !isMaskedTokenValue(token.key)));
   }
 
   async createApiToken(
@@ -988,7 +1057,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
 
     try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/token/`, {
+      const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/token/`, {
         method: 'POST',
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
         body: payload,
@@ -1031,7 +1100,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
-    const groups = await fetchGroups((url) => this.fetchJson(url, { headers }));
+    const groups = await fetchGroups((url) => this.fetchPanelJson(accessToken, url, { headers }));
     if (groups.length > 0) return groups;
 
     const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
@@ -1071,16 +1140,24 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     let tokenId: number | null = null;
+    // 读到完整列表、里面确实没有这个 Key，才算上游已经删掉。读取失败、有打码的 Key 或可能还有下一页都不算。
+    let confirmedAbsent = false;
+    const findTokenId = async (request: PanelRequest) => {
+      const { items = [], success } = await this.listApiTokenItems(request);
+      const id = pickTokenId(items);
+      confirmedAbsent ||= success && !id && items.length < TOKEN_PAGE_SIZE
+        && !items.some((item) => isMaskedTokenValue(item?.key));
+      return id;
+    };
 
     try {
-      const list = await this.fetchJson<any>(`${baseUrl}/api/token/?p=0&size=100`, {
-        headers: this.authHeaders(accessToken, resolvedUserId || undefined),
-      });
-      tokenId = pickTokenId(readOneApiTokenItems(list) ?? []);
+      const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
+      tokenId = await findTokenId((path, options) =>
+        this.fetchPanelJson(accessToken, `${baseUrl}${path}`, { ...options, headers }));
       if (tokenId) {
-        const res = await this.fetchJson<any>(`${baseUrl}/api/token/${tokenId}`, {
+        const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/token/${tokenId}`, {
           method: 'DELETE',
-          headers: this.authHeaders(accessToken, resolvedUserId || undefined),
+          headers,
         });
         return !!res?.success;
       }
@@ -1093,8 +1170,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
       try {
         if (!tokenId) {
-          const list = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
-          tokenId = pickTokenId(readOneApiTokenItems(list) ?? []);
+          tokenId = await findTokenId((path, options) =>
+            this.fetchJsonRaw(`${baseUrl}${path}`, { ...options, headers }));
         }
 
         if (!tokenId) continue;
@@ -1108,18 +1185,16 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     // Upstream key already absent means local deletion is safe.
-    if (!tokenId) return true;
-    return false;
+    return !tokenId && confirmedAbsent;
   }
 
   private async getApiTokensWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<ApiTokenInfo[]> {
     try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/token/?p=0&size=100`, {
-        headers: this.authHeaders(accessToken, userId || undefined),
-      });
-      const items = readOneApiTokenItems(res);
+      const headers = this.authHeaders(accessToken, userId || undefined);
+      const { items, success } = await this.listApiTokenItems((path, options) =>
+        this.fetchPanelJson(accessToken, `${baseUrl}${path}`, { ...options, headers }));
       if (items) return normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
-      if (res?.success === true) return [];
+      if (success) return [];
     } catch {}
 
     const cookieTokens = await this.getApiTokensByCookie(baseUrl, accessToken, userId);

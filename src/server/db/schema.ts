@@ -102,7 +102,7 @@ export const accountTokens = sqliteTable('account_tokens', {
   accountIdentityRevision: integer('account_identity_revision').notNull().default(1),
   identityStatus: text('identity_status').notNull().default('active'),
   valueStatus: text('value_status').notNull().default('ready'),
-  source: text('source').default('manual'), // 'manual' | 'sync' | 'legacy'
+  source: text('source').default('manual'), // 'manual' | 'sync' | 'legacy' | 'created_disabled'
   enabled: integer('enabled', { mode: 'boolean' }).default(true),
   isDefault: integer('is_default', { mode: 'boolean' }).default(false),
   createdAt: text('created_at').default(sql`(datetime('now'))`),

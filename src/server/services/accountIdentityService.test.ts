@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAccountTokenModelAllowed, isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 
 const mocks = vi.hoisted(() => ({ models: vi.fn(), verify: vi.fn(), tokens: vi.fn() }));
-vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ getModels: mocks.models, verifyToken: mocks.verify, getApiTokens: mocks.tokens }) }));
+vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ getModels: mocks.models, verifyToken: mocks.verify, getApiTokens: mocks.tokens, describeApiKeyMisuse: (token: string) => (token === 'panel-token' ? '这是站点的访问令牌' : null) }) }));
 vi.mock('./siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn() }));
 let database: typeof import('../db/index.js');
 let identity: typeof import('./accountIdentityService.js');
@@ -103,6 +103,18 @@ describe('resource identity operations', () => {
     expect((await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).enabled).toBe(true);
   });
 
+  it('凭据不能用时返回站点给出的原因，原连接不变', async () => {
+    const { source, targetSite } = await fixture();
+    const input = { siteId: targetSite.id, expectedRevision: 1, operationKey: randomUUID() };
+    await expect(identity.changeAccountIdentity(source.id, { ...input, credentialMode: 'apikey', accessToken: 'panel-token' }))
+      .rejects.toMatchObject({ statusCode: 422, message: '这是站点的访问令牌' });
+    expect(mocks.models).not.toHaveBeenCalled();
+    mocks.verify.mockRejectedValue(new Error('访问令牌已过期'));
+    await expect(identity.changeAccountIdentity(source.id, { ...input, credentialMode: 'session', accessToken: 'expired-token' }))
+      .rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining('访问令牌已过期') });
+    expect((await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get()).accessToken).toBe('old-session-secret');
+  });
+
   it('requires full ownership proof and repairs both defaults when reassigning a token', async () => {
     const { source, targetSite, token, channel } = await fixture();
     const target = await database.db.insert(database.schema.accounts).values({ siteId: targetSite.id, accessToken: 'target-session', apiToken: 'sk-target-default', extraConfig: '{"credentialMode":"session"}' }).returning().get();
@@ -170,7 +182,7 @@ describe('resource identity operations', () => {
     const tokens = await database.db.select().from(database.schema.accountTokens).all();
     expect(tokens.find((entry) => entry.token === 'sk-new')).toMatchObject({ accountIdentityRevision: 2 });
     expect(tokens.some((entry) => entry.token === 'sk-stale')).toBe(false);
-    await tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-creating', name: 'creating' }], 2, { modelAllowlist: '["gpt-limited"]', enabled: false });
+    await tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-creating', name: 'creating' }], 2, { name: 'creating', modelAllowlist: '["gpt-limited"]', keepDisabled: false });
     const creating = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.token, 'sk-creating')).get();
     expect(creating).toMatchObject({ modelAllowlist: '["gpt-limited"]', enabled: false, isDefault: false });
   });

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { RequestInit } from 'undici';
-import { requireBalanceNumber } from './base.js';
+import { DEFAULT_API_TOKEN_NAME, requireBalanceNumber } from './base.js';
 import type { ApiTokenInfo, BalanceInfo, CheckinResult, CreateApiTokenOptions, SiteAnnouncement } from './base.js';
 import {
   buildEndpointModelContextLengthScope,
@@ -79,7 +79,7 @@ export function buildOneApiTokenPayload(options?: CreateApiTokenOptions) {
   const remainQuota = options?.remainQuota ?? 0;
   const expiredTime = options?.expiredTime ?? -1;
   return {
-    name: (options?.name || '').trim() || 'metapi',
+    name: (options?.name || '').trim() || DEFAULT_API_TOKEN_NAME,
     unlimited_quota: options?.unlimitedQuota ?? true,
     expired_time: Number.isFinite(expiredTime) ? Math.trunc(expiredTime) : -1,
     remain_quota: Number.isFinite(remainQuota) ? Math.max(0, Math.trunc(remainQuota)) : 0,

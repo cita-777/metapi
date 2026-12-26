@@ -147,7 +147,7 @@ it('过期连接默认开启，只改备注不提交状态或凭据', async () =
 
 it.each([
   { mode: 'apikey', label: /^API Key/, field: 'apiToken', value: 'sk-new' },
-  { mode: 'session', label: /^Session \/ Cookie/, field: 'accessToken', value: 'new-session' },
+  { mode: 'session', label: /^站点级访问令牌/, field: 'accessToken', value: 'new-session' },
 ] as const)('更换过期 $mode 凭据时一次保存且不指定状态', async ({ mode, label, field, value }) => {
   const { update, close } = await openEditor({ ...expired, credentialMode: mode });
   fireEvent.change(screen.getByLabelText(label), { target: { value } });

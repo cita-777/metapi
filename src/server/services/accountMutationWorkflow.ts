@@ -3,6 +3,8 @@ import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
   syncTokensFromUpstream,
+  withAccountTokenSyncLock,
+  type NewAccountTokenOptions,
 } from './accountTokenService.js';
 import {
   refreshModelsForAccount,
@@ -28,8 +30,12 @@ export async function rebuildRoutesBestEffort(): Promise<boolean> {
 export async function convergeAccountMutation(input: {
   accountId: number;
   expectedIdentityRevision?: number;
-  newTokenOptions?: { modelAllowlist: string | null; enabled: boolean };
+  newTokenOptions?: NewAccountTokenOptions;
+  /** 调用方已经持有 `withAccountTokenSyncLock`。 */
+  holdsTokenSyncLock?: boolean;
   preferredApiToken?: string | null;
+  /** `preferredApiToken` 是用户自己填写的，不是从站点读到的。 */
+  preferredApiTokenChosenByUser?: boolean;
   defaultTokenSource?: string;
   ensurePreferredTokenBeforeSync?: boolean;
   upstreamTokens?: UpstreamTokenLike[];
@@ -60,7 +66,7 @@ export async function convergeAccountMutation(input: {
   };
 
   const { preferredApiToken, upstreamTokens, expectedIdentityRevision } = input;
-  const defaultTokenOptions = { name: 'default', source: input.defaultTokenSource || 'manual', expectedIdentityRevision };
+  const defaultTokenOptions = { name: 'default', source: input.defaultTokenSource || 'manual', expectedIdentityRevision, ...(input.preferredApiTokenChosenByUser ? { chosenByUser: true } : {}) };
   const runStep = async <T>(step: string, fn: () => Promise<T>): Promise<T | null> => {
     if (!input.continueOnError) return fn();
     try {
@@ -71,47 +77,35 @@ export async function convergeAccountMutation(input: {
     }
   };
 
-  if (input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
+  const ensurePreferredToken = async () => {
+    if (!preferredApiToken?.trim()) return;
     const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
       input.accountId,
       preferredApiToken,
       defaultTokenOptions,
     ));
-    if (defaultTokenId != null) {
-      result.defaultTokenId = defaultTokenId;
-    }
-  }
-
-  if (upstreamTokens?.length) {
-    const tokenSync = await runStep('syncTokensFromUpstream', () => {
-      if (expectedIdentityRevision === undefined && !input.newTokenOptions) {
-        return syncTokensFromUpstream(input.accountId, upstreamTokens);
-      }
-      return syncTokensFromUpstream(input.accountId, upstreamTokens, expectedIdentityRevision, input.newTokenOptions);
-    });
-    if (tokenSync) {
-      result.tokenSync = tokenSync;
-      result.defaultTokenId = tokenSync.defaultTokenId ?? result.defaultTokenId;
-    }
-    if (!input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
-      const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
-        input.accountId,
-        preferredApiToken,
-        defaultTokenOptions,
-      ));
-      if (defaultTokenId != null) {
-        result.defaultTokenId = defaultTokenId;
+    if (defaultTokenId != null) result.defaultTokenId = defaultTokenId;
+  };
+  const importTokens = async () => {
+    if (input.ensurePreferredTokenBeforeSync) await ensurePreferredToken();
+    if (upstreamTokens?.length) {
+      const tokenSync = await runStep('syncTokensFromUpstream', () => {
+        if (expectedIdentityRevision === undefined && !input.newTokenOptions) {
+          return syncTokensFromUpstream(input.accountId, upstreamTokens);
+        }
+        return syncTokensFromUpstream(input.accountId, upstreamTokens, expectedIdentityRevision, input.newTokenOptions);
+      });
+      if (tokenSync) {
+        result.tokenSync = tokenSync;
+        result.defaultTokenId = tokenSync.defaultTokenId ?? result.defaultTokenId;
       }
     }
-  } else if (!input.ensurePreferredTokenBeforeSync && preferredApiToken?.trim()) {
-    const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
-      input.accountId,
-      preferredApiToken,
-      defaultTokenOptions,
-    ));
-    if (defaultTokenId != null) {
-      result.defaultTokenId = defaultTokenId;
-    }
+    if (!input.ensurePreferredTokenBeforeSync) await ensurePreferredToken();
+  };
+  if (upstreamTokens?.length || preferredApiToken?.trim()) {
+    // 只锁导入令牌这一步：后面的模型刷新自己也要用这把锁。用户自己填写的 Key 不用排队。
+    if (input.holdsTokenSyncLock || input.preferredApiTokenChosenByUser) await importTokens();
+    else await runStep('importTokens', () => withAccountTokenSyncLock(input.accountId, importTokens));
   }
 
   if (input.refreshBalance) {

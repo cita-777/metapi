@@ -11,6 +11,7 @@ import {
 } from './modelContextLengthCache.js';
 
 const getApiTokenMock = vi.fn();
+const getApiTokensMock = vi.fn();
 const getModelsMock = vi.fn();
 const undiciFetchMock = vi.fn();
 const proxyAgentCtorMock = vi.fn();
@@ -30,6 +31,7 @@ class MockAgent {}
 vi.mock('./platforms/index.js', () => ({
   getAdapter: () => ({
     getApiToken: (...args: unknown[]) => getApiTokenMock(...args),
+    getApiTokens: (...args: unknown[]) => getApiTokensMock(...args),
     getModels: (...args: unknown[]) => getModelsMock(...args),
   }),
 }));
@@ -65,6 +67,7 @@ describe('refreshModelsForAccount credential discovery', () => {
 
   beforeEach(async () => {
     getApiTokenMock.mockReset();
+    getApiTokensMock.mockReset();
     getModelsMock.mockReset();
     undiciFetchMock.mockReset();
     proxyAgentCtorMock.mockReset();
@@ -182,6 +185,35 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(credentials).not.toContain(disabledKey);
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
       .toMatchObject({ apiToken: source === 'upstream' ? 'sk-active' : null });
+  });
+
+  it('发现到的 Key 属于创建时停用的令牌时，不启用也不拿它读取模型', async () => {
+    getApiTokensMock.mockResolvedValue([
+      { name: 'Similar', key: 'sk-mask-next-tail', enabled: true },
+      { name: 'Later', key: 'sk-mask-full-tail', enabled: true },
+    ]);
+    getModelsMock.mockResolvedValue([]);
+    const site = await db.insert(schema.sites).values({
+      name: 'created-disabled', url: 'https://created-disabled.example.com', platform: 'new-api', status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'session-token', apiToken: null, status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'Later', token: 'sk-mask***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
+    }).returning().get();
+
+    await refreshModelsForAccount(account.id);
+
+    expect(await db.select().from(schema.accountTokens).all())
+      .toMatchObject([
+        { id: token.id, name: 'Later', token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: false, isDefault: false, modelAllowlist: '["chosen"]' },
+        { name: 'Similar', token: 'sk-mask-next-tail', enabled: true, isDefault: true, modelAllowlist: null },
+      ]);
+    expect((await db.select().from(schema.accounts).get())?.apiToken).toBe('sk-mask-next-tail');
+    expect(getModelsMock.mock.calls.some((call) => call[1] === 'sk-mask-next-tail')).toBe(true);
+    expect(getModelsMock.mock.calls.some((call) => call[1] === 'sk-mask-full-tail')).toBe(false);
   });
 
   it('preserves earlier context-length entries when later credential scans return only a subset', async () => {
