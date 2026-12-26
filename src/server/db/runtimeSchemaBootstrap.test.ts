@@ -6,6 +6,8 @@ import type { SchemaContract, SchemaContractColumn } from './schemaContract.js';
 import { describe, expect, it } from 'vitest';
 import {
   __runtimeSchemaBootstrapTestUtils,
+  createLegacySchemaInspector,
+  createRuntimeSchemaClient,
   ensureRuntimeDatabaseSchema,
   type RuntimeSchemaClient,
   type RuntimeSchemaDialect,
@@ -50,6 +52,20 @@ function makeColumn(overrides: Partial<SchemaContractColumn> = {}): SchemaContra
 }
 
 describe('runtime schema bootstrap', () => {
+  it('SQLite 检查表名和列名时忽略大小写，仍能识别缺失的表和列', async () => {
+    const client = await createRuntimeSchemaClient({ dialect: 'sqlite', connectionString: ':memory:' });
+    try {
+      await client.execute('CREATE TABLE "Settings" ("Value" TEXT)');
+      const inspector = createLegacySchemaInspector(client);
+      expect(await inspector.tableExists('settings')).toBe(true);
+      expect(await inspector.columnExists('settings', 'value')).toBe(true);
+      expect(await inspector.tableExists('missing')).toBe(false);
+      expect(await inspector.columnExists('settings', 'missing')).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it.each(['mysql', 'postgres'] as const)('executes live-schema upgrade statements for %s', async (dialect) => {
     const executedSql: string[] = [];
     const expectedUpgradeSql = __runtimeSchemaBootstrapTestUtils.splitSqlStatements(

@@ -58,6 +58,7 @@ function useRelease(databaseCompatibility = current) {
 
 it.each([
   ['settings', `${settings}; INSERT INTO settings VALUES ('existing', '1')`],
+  ['Settings', `CREATE TABLE "Settings" (key TEXT PRIMARY KEY, value TEXT); INSERT INTO "Settings" VALUES ('existing', '1')`],
   ['业务表', "CREATE TABLE analytics_projection_checkpoints (projector_key TEXT PRIMARY KEY); INSERT INTO analytics_projection_checkpoints VALUES ('existing')"],
 ])('%s 有数据且未勾选覆盖时，拒绝复制并保留目标文件和兼容记录', async (_, sql) => {
   const { input, env, floor } = createTarget(sql);
@@ -67,6 +68,26 @@ it.each([
   const before = files.map((file) => readFileSync(file));
   await expect(migrateCurrentDatabase(input)).rejects.toThrow('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   files.forEach((file, i) => expect(readFileSync(file).equals(before[i])).toBe(true));
+});
+
+it('结构准备后其他连接写入数据时回滚复制，保留新增行且不写入快照', async () => {
+  const { input } = createTarget();
+  const client = await bootstrap.createRuntimeSchemaClient(input);
+  vi.spyOn(bootstrap, 'createRuntimeSchemaClient').mockResolvedValueOnce(client);
+  const begin = client.begin;
+  const rollback = vi.spyOn(client, 'rollback');
+  const writer = new Database(input.connectionString);
+  try {
+    vi.spyOn(client, 'begin').mockImplementationOnce(async () => {
+      await begin();
+      writer.exec("INSERT INTO settings (key, value) VALUES ('concurrent', '1')");
+    });
+    await expect(migrateCurrentDatabase(input)).rejects.toThrow('目标数据库已包含数据');
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(writer.prepare('SELECT key, value FROM settings').all()).toEqual([{ key: 'concurrent', value: '1' }]);
+  } finally {
+    writer.close();
+  }
 });
 
 it.each(['空库', '部分旧表', '完整空表'])('非 Bundle 环境可以复制到%s，不写兼容记录', async (kind) => {

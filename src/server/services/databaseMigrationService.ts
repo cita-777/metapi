@@ -337,6 +337,8 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
 
     await client.begin();
     try {
+      // 结构准备期间，其他连接可能已向通过预检的空库写入数据。
+      await ensureTargetState(client, normalized.overwrite);
       if (normalized.overwrite) {
         await clearTargetData(client);
       }

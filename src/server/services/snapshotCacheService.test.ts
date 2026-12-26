@@ -40,28 +40,30 @@ describe("snapshotCacheService", () => {
     }
   });
 
-  it("degrades persistence read and write failures without breaking the read path", async () => {
+  it.each(["read", "write"])("degrades persistence %s failure without breaking the read path", async (operation) => {
+    const namespace = `persistence-${operation}`;
+    const fail = async () => { throw new Error(`${operation} failed`); };
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const result = await readSnapshotCache({
-      namespace: "test",
-      key: "persistence-failure",
-      ttlMs: 1000,
-      loader: async () => ({ ok: true }),
-      persistence: {
-        read: async () => {
-          throw new Error("read failed");
+    try {
+      const result = await readSnapshotCache({
+        namespace,
+        key: "persistence-failure",
+        ttlMs: 1000,
+        loader: async () => ({ ok: true }),
+        persistence: {
+          read: operation === "read" ? fail : async () => null,
+          write: operation === "write" ? fail : async () => {},
         },
-        write: async () => {
-          throw new Error("write failed");
-        },
-      },
-    });
+      });
 
-    expect(result.payload).toEqual({ ok: true });
-    expect(result.cacheStatus).toBe("miss");
-    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining("test"));
-    expect(consoleWarn.mock.calls.flat().join(" ")).not.toMatch(/persistence-failure|read failed|write failed/);
-    consoleWarn.mockRestore();
+      expect(result.payload).toEqual({ ok: true });
+      expect(result.cacheStatus).toBe("miss");
+      expect(consoleWarn).toHaveBeenCalledTimes(1);
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining(namespace));
+      expect(consoleWarn.mock.calls.flat().join(" ")).not.toMatch(/persistence-failure|read failed|write failed/);
+    } finally {
+      consoleWarn.mockRestore();
+    }
   });
 
   it("reuses an in-flight loader after async hydration misses", async () => {

@@ -82,14 +82,14 @@ export function createLegacySchemaInspector(client: RuntimeSchemaClient): Legacy
       tableExists: async (table) => {
         const normalizedTable = validateIdentifier(table);
         return (await client.queryScalar(
-          `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${normalizedTable}'`,
+          `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${normalizedTable}' COLLATE NOCASE`,
         )) > 0;
       },
       columnExists: async (table, column) => {
         const normalizedTable = validateIdentifier(table);
         const normalizedColumn = validateIdentifier(column);
         return (await client.queryScalar(
-          `SELECT COUNT(*) FROM pragma_table_info('${normalizedTable}') WHERE name = '${normalizedColumn}'`,
+          `SELECT COUNT(*) FROM pragma_table_info('${normalizedTable}') WHERE name = '${normalizedColumn}' COLLATE NOCASE`,
         )) > 0;
       },
       execute: async (sqlText) => {
