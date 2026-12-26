@@ -1,7 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { appendSessionTokenRebindHint, isManualVerificationRequiredMessage, isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { appendSessionTokenRebindHint, isAlreadyCheckedInMessage, isManualVerificationRequiredMessage, isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 describe('alertRules', () => {
+  it.each([
+    ['签到成功，已经签到 7 天，获得 0.5', false, false],
+    ['已签到7天', false, false],
+    ['已连续签到 7 天', false, false],
+    ['累计签到过 7 天', false, false],
+    ['已经签到过 7 天', false, false],
+    ['already checked in 7 days', false, false],
+    ['Already checked in for 7 days', false, false],
+    ['Already signed in for 1 day', false, false],
+    ['今日已签到，明天再来', true, false],
+    ['今日已签到，已连续签到 7 天', true, false],
+    ['已签到7天，今日已签到', true, false],
+    ['Already checked in today, try again tomorrow', true, false],
+    ['今天已经签到过啦', true, true],
+    ['重复签到', true, true],
+    ['Already checked in today', true, true],
+  ] as const)('区分签到天数与重复签到（%s）', (message, legacy, confirmed) => {
+    expect(isAlreadyCheckedInMessage(message)).toBe(legacy);
+    expect(isAlreadyCheckedInMessage(message, 'confirmed')).toBe(confirmed);
+  });
+
   it.each([
     ['PoW', true], ['complete pow first', true], ['工作量证明', true], ['请完成PoW验证', true],
     ['power', false], ['powered by', false], ['empower', false], ['Turnstile token is invalid', true],

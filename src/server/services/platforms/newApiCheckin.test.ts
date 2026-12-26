@@ -62,6 +62,17 @@ describe('New API 签到先读状态', () => {
   });
 
   it.each([
+    ['签到成功，已经签到 7 天，获得 0.5', '签到成功', '0.5'],
+    ['今日已签到，已连续签到 7 天', '今日已签到', '0'],
+  ])('站点令牌按领取结果记录奖励（%s）', async (message, expected, reward) => {
+    ok({ id: 42, status: 1 });
+    ok(standard);
+    reply({ success: true, message, data: { reward: 0.5 } });
+    expect(await checkin('nap_' + 'A'.repeat(43))).toEqual({ success: true, message: expected, reward });
+    expect(routes()).toEqual(['GET /api/user/self', get, post]);
+  });
+
+  it.each([
     [bearer, standard, '0.5'], [cookie, flat, '0.25'],
   ] as const)('按状态结构选择奖励字段，同一 ID 和凭据只提交一次（%#）', async (credential, state, reward) => {
     ok(state);

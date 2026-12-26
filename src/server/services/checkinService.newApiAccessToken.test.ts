@@ -104,6 +104,7 @@ describe('New API 站点级令牌的签到与余额', () => {
   it.each([
     ['零奖励', false, { success: true, data: { quota_awarded: 0 } }, '0'],
     ['本次领取', false, { success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }, '0.5'],
+    ['回执包含签到天数', false, { success: true, message: '签到成功，已经签到 7 天，获得 0.5', data: { reward: 0.5 } }, '0.5'],
     ['已签到', true, null, '0'],
     ['提交前已由其他客户端领取', false, { success: false, message: '今天已经签到过啦' }, '0'],
   ] as const)('%s 时以回执记账，余额差额不能覆盖奖励', async (_label, checked, claim, reward) => {
