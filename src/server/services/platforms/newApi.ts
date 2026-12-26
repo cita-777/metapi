@@ -1,4 +1,4 @@
-import { asRecord, asRecordOrEmpty, asTrimmedString, isRecord, parseJsonSafe } from '../../shared/values.js';
+import { asRecordOrEmpty, isRecord, parseJsonSafe } from '../../shared/values.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
@@ -42,7 +42,9 @@ import {
   readNewApiGroupMapKeys,
   DEFAULT_QUOTA_PER_UNIT,
   newApiQuotaPerUnit,
+  newApiResponseMessage,
   readNewApiStatus,
+  requiresNewApiVerification,
   resolveGroupFetchErrorMessage,
 } from './newApiProtocol.js';
 import { readNewApiTokenList, type NewApiPanelRequest, type NewApiTokenQuery } from './newApiTokenList.js';
@@ -440,10 +442,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   protected extractResponseMessage(payload: unknown): string {
-    const body = asRecord(payload);
-    return asTrimmedString(body?.message)
-      || asTrimmedString(asRecord(body?.error)?.message)
-      || asTrimmedString(body?.msg);
+    return newApiResponseMessage(payload);
   }
 
   private isHtmlJsonParseErrorMessage(message?: string | null): boolean {
@@ -622,9 +621,12 @@ export class NewApiAdapter extends BasePlatformAdapter {
   ) {
     const signal = verificationSignal ?? AbortSignal.timeout(12_000);
     signal.throwIfAborted();
-    const headers = this.authHeaders(accessToken, userId || undefined);
-    const direct = await readNewApiTokenList((path, options) =>
-      this.fetchPanelJson(accessToken, `${baseUrl}${path}`, { ...options, headers, signal }), query);
+    const readList = (headers: Record<string, string>) => {
+      const request: NewApiPanelRequest = (path, options) =>
+        fetchJsonWithShieldCookieRetry(`${baseUrl}${path}`, { ...options, headers, signal, redirect: 'error' });
+      return readNewApiTokenList(request, query);
+    };
+    const direct = await readList(this.authHeaders(accessToken, userId || undefined));
     signal.throwIfAborted();
     if (direct) return direct;
 
@@ -634,9 +636,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
         for (const cookie of cookies) {
           const cookieHeaders: Record<string, string> = { Cookie: cookie };
           this.appendUserIdCompatibilityHeaders(cookieHeaders, id);
-          const request: NewApiPanelRequest = (path, options) =>
-            this.fetchJsonRaw(`${baseUrl}${path}`, { ...options, headers: cookieHeaders, signal });
-          const result = await readNewApiTokenList(request, query);
+          const result = await readList(cookieHeaders);
+          signal.throwIfAborted();
           if (result) return result;
         }
         return null;
@@ -767,7 +768,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         return { success: false, message: this.extractResponseMessage(res) || '登录请求失败' };
       }
       const data = asRecordOrEmpty(res.data);
-      if (data.require_verification === true || data.require_2fa === true || data.requires_2fa === true) {
+      if (requiresNewApiVerification(data)) {
         return { success: false, message: '站点要求二次验证，请在站点完成登录后改用站点级访问令牌' };
       }
       const accessToken = this.extractLoginAccessToken(res);
@@ -1212,8 +1213,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
       const { targetId, canConfirmAbsence, request } = await this.queryTokenList(baseUrl, accessToken, userId, { targetKey });
       if (!targetId) return canConfirmAbsence;
-      const reply = await request(`/api/token/${targetId}`, { method: 'DELETE' });
-      return isRecord(reply) && reply.success === true;
+      const { status, data } = await request(`/api/token/${targetId}`, { method: 'DELETE' });
+      return status >= 200 && status < 300 && isRecord(data) && data.success === true;
     } catch {
       return false;
     }

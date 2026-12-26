@@ -10,6 +10,30 @@ type FetchJson = <T>(url: string, options?: RequestInit) => Promise<T>;
 
 export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 
+export type NewApiResponse = { status: number; data: unknown };
+
+export function newApiResponseMessage(payload: unknown): string {
+  const body = asRecordOrEmpty(payload);
+  return asTrimmedString(body.message)
+    || asTrimmedString(asRecordOrEmpty(body.error).message)
+    || asTrimmedString(body.msg);
+}
+
+/** 只允许明确缺少当前接口的回执触发协议回退。限流、鉴权或服务错误优先于正文。 */
+export function isMissingNewApiEndpoint({ status, data }: NewApiResponse, path: string): boolean {
+  if (status === 404 || status === 405) return true;
+  if (status !== 400 && (status < 200 || status >= 300)) return false;
+  if (isRecord(data) && data.success === true) return false;
+  const message = newApiResponseMessage(data) || asTrimmedString(data);
+  const match = /^invalid url(?:\s*\((?:GET|POST)\s+([^?)\s]+)(?:\?[^)]*)?\))?$/i.exec(message);
+  return !!match && (!match[1] || match[1] === path);
+}
+
+export function requiresNewApiVerification(data: unknown): boolean {
+  return isRecord(data) && (data.require_verification === true || data.verification_required === true
+    || data.require_2fa === true || data.requires_2fa === true);
+}
+
 export function newApiQuotaPerUnit(raw: unknown): number | undefined {
   const value = parseFiniteNumber(raw);
   return value !== undefined && value > 0 && Number.isFinite(Number.MAX_SAFE_INTEGER / value) ? value : undefined;
