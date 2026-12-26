@@ -21,6 +21,12 @@
 
 同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。
 
+通用 New API 先用当前凭据和用户 ID 请求 `GET /api/user/checkin?month=YYYY-MM`。共享的 `readNewApiCheckinStatus` 只接受布尔类型的 `data.stats.checked_in_today` 和 `data.checked_in`。两值冲突时停止。已签到按今日已签到处理，关闭签到按跳过处理。只有查询明确拒绝凭据时才可改用同一 ID 的其他凭据形式。用户 ID 不匹配、超时、网络异常、无法处理的验证页、429 和 5xx 均不提交。
+
+状态接口明确不存在（404、405 或对应接口的 Invalid URL）才走旧协议，保留 Cookie 的 `POST /api/user/sign_in`。成功的旧回执完全没有签到状态字段时，允许向标准接口提交一次。提交不跟随重定向，超时或回执不明最多回读一次。只有回读明确已签才记成功，奖励未知时不按余额差推算。适配器的 `claimState` 仅供调度层阻止重登重发和错误推算，不进入接口或日志。
+
+提交回执中的 `reward` 已按展示单位换算，`quota_awarded` 按站点额度单位换算。只有扁平 `checked_in` 状态才允许将 `data.quota` 作为奖励。忽略负数和非有限数，明确为零不得被余额变化或消息中的数字覆盖。PoW（独立单词）、工作量证明和 Turnstile 分别保留具体原因，按 `skipped` 记录和提醒。仅在提交失败且原因不明时读取一次公开状态，只有 `pow_enabled === true` 才提示 PoW。查询失败保留原错误。
+
 AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 
 使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。签到要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
@@ -82,6 +88,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
+- `platforms/newApiCheckin.test.ts`、`checkinService.autoRelogin.test.ts`、`manualCheckinReminderService.test.ts` 检查两种签到状态、旧协议、读写次数、凭据和 ID、奖励、人工验证与历史记录。
 - `accounts.anyrouter.test.ts`、`anyrouter.test.ts`、`checkinService.anyrouter.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
 - `accountCredentialUpdateService.test.ts`、`accounts.anyrouter.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
 - `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。

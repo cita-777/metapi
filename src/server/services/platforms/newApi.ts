@@ -1,11 +1,22 @@
 import { asRecordOrEmpty, isRecord, parseJsonSafe } from '../../shared/values.js';
-import { parseFiniteNumber } from '../../shared/numbers.js';
+import { isNonNegativeNumber, parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { assertModelResponseSuccess, collectModelPages } from './modelPages.js';
 import { hasRetiredPlatformBrand } from '../../../shared/platformIdentity.js';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
-import { isUnsupportedCheckinMessage } from '../alertRules.js';
+import {
+  checkinVerificationKind,
+  isAlreadyCheckedInMessage,
+  isCheckinUserMismatch,
+  isCloudflareChallenge,
+  isCloudflareTunnelError,
+  isTokenExpiredError,
+  isUnsupportedCheckinMessage,
+  MANUAL_CHECKIN_MESSAGES,
+} from '../alertRules.js';
+import { readCheckinRewardAmount } from '../checkinRewardParser.js';
+import { formatLocalDate } from '../localTimeService.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
   BasePlatformAdapter,
@@ -24,7 +35,9 @@ import {
 import {
   fetchJsonWithShieldCookieRetry,
   isAliyunEsaBrowserChallenge,
+  isShieldChallenge,
   NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
+  NEW_API_TUNNEL_ERROR,
   hasUsableSessionCookie,
   isNewApiCookieCredential,
   NewApiShieldBlockedError,
@@ -38,6 +51,9 @@ import {
 import {
   buildNewApiTokenPayload,
   fetchNewApiNotice,
+  isMissingNewApiEndpoint,
+  readNewApiCheckinStatus,
+  type NewApiResponse,
   normalizeNewApiTokenKey,
   normalizeNewApiTokens,
   parseNewApiBalance,
@@ -56,6 +72,28 @@ const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 type PublicStatus = ReturnType<typeof readNewApiStatus>;
 const STATUS_CACHE_TTL_MS = 60_000;
 const STATUS_CACHE_LIMIT = 128;
+const CHECKIN_PATH = '/api/user/checkin';
+const SIGN_IN_PATH = '/api/user/sign_in';
+const CHECKIN_TIMEOUT_MS = 12_000;
+const CHECKIN_DISABLED = '站点未开启签到';
+const CHECKIN_ID_MISMATCH = '用户 ID 与登录用户不匹配，请核对连接';
+const UNKNOWN_CHECKIN = '无法确认签到状态，未提交签到';
+const CHECKIN_READ_TIMEOUT = '查询签到状态超时，未提交签到';
+
+type CheckinHeaders = Record<string, string>;
+type ReadCheckin = () => Promise<NewApiResponse & { cookieHeader: string }>;
+
+type CheckinFailure = { kind: 'auth' | 'known' | 'unknown'; message: string };
+
+function checkinReadError(error: unknown): CheckinResult {
+  const message = error instanceof Error ? error.message : '';
+  if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE || message === NEW_API_TUNNEL_ERROR) {
+    return { success: false, message };
+  }
+  const timedOut = (error instanceof Error && /TimeoutError|AbortError/.test(error.name))
+    || /timeout|timed out|超时/i.test(message);
+  return { success: false, message: timedOut ? CHECKIN_READ_TIMEOUT : '查询签到状态时网络异常，未提交签到' };
+}
 
 type AccessTokenProfile = {
   success?: boolean;
@@ -119,7 +157,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const oldest = this.statusCache.keys().next().value;
       if (oldest) this.statusCache.delete(oldest);
     }
-    const status: Promise<PublicStatus> = this.fetchJson<unknown>(url, {
+    const status: Promise<PublicStatus> = this.fetchJsonRaw<unknown>(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(3_000),
     }).catch(() => null).then((response) => {
@@ -148,16 +186,21 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return parseNewApiBalance(data, await this.quotaPerUnit(baseUrl, data));
   }
 
-  private async successfulCheckin(baseUrl: string, payload: unknown): Promise<CheckinResult> {
+  private async successfulCheckin(baseUrl: string, payload: unknown, flat: boolean): Promise<CheckinResult> {
     const reply = asRecordOrEmpty(payload);
     const data = asRecordOrEmpty(reply.data);
-    const amount = parseFiniteNumber(data.quota_awarded);
-    // 旧 reward 已是展示值，仅新版 quota_awarded 需要按站点额度单位换算。
-    const reward = data.reward != null
-      ? String(data.reward)
-      : amount !== undefined && amount >= 0
-        ? String(amount / (await this.quotaPerUnit(baseUrl, data) ?? DEFAULT_QUOTA_PER_UNIT))
-        : undefined;
+    // 旧 reward 已是展示值。只有状态明确采用 checked_in 时，quota 才是本次领取额。
+    const display = readCheckinRewardAmount(data.reward);
+    let reward: string | undefined;
+    if (display !== undefined) {
+      reward = String(data.reward);
+    } else {
+      const amount = parseFiniteNumber(data.quota_awarded ?? (flat ? data.quota : undefined));
+      if (isNonNegativeNumber(amount)) {
+        const value = amount === 0 ? 0 : amount / (await this.quotaPerUnit(baseUrl, data) ?? DEFAULT_QUOTA_PER_UNIT);
+        if (Number.isFinite(value)) reward = String(value);
+      }
+    }
     return { success: true, message: this.extractResponseMessage(reply) || '签到成功', reward };
   }
 
@@ -457,26 +500,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
     );
   }
 
-  private shouldFallbackToCookieCheckin(message?: string | null): boolean {
-    if (!message) return true;
-    const text = message.toLowerCase();
-    return (
-      text.includes('unexpected token') ||
-      text.includes('not valid json') ||
-      text.includes('<html') ||
-      text.includes('new-api-user') ||
-      text.includes('access token') ||
-      text.includes('unauthorized') ||
-      text.includes('forbidden') ||
-      text.includes('not login') ||
-      text.includes('not logged') ||
-      text.includes('invalid url (post /api/user/checkin)') ||
-      (text.includes('http 404') && text.includes('/api/user/checkin')) ||
-      text.includes('未登录') ||
-      text.includes('未提供')
-    );
-  }
-
   private isCookieSessionFailureMessage(message?: string | null): boolean {
     if (!message) return false;
     const text = message.toLowerCase();
@@ -497,58 +520,27 @@ export class NewApiAdapter extends BasePlatformAdapter {
     );
   }
 
-  private shouldPreferCheckinFailureMessage(
-    currentMessage: string | undefined,
-    nextMessage: string | null | undefined,
-  ): boolean {
-    const next = typeof nextMessage === 'string' ? nextMessage.trim() : '';
-    if (!next) return false;
-    if (!currentMessage) return true;
-
-    if (this.isHtmlJsonParseErrorMessage(currentMessage) && !this.isHtmlJsonParseErrorMessage(next)) {
-      return true;
+  private classifyCheckinFailure({ status, data }: NewApiResponse): CheckinFailure {
+    const code = asRecordOrEmpty(data).code;
+    const message = newApiResponseMessage(data);
+    if (isCheckinUserMismatch(message)) return { kind: 'known', message: CHECKIN_ID_MISMATCH };
+    if (status === 408) return { kind: 'known', message: CHECKIN_READ_TIMEOUT };
+    if (status === 429) return { kind: 'known', message: '签到请求过于频繁（HTTP 429）' };
+    if (status >= 500) return { kind: 'known', message: `签到服务异常（HTTP ${status}）` };
+    if (code === 'ACCESS_TOKEN_SCOPE_DENIED') return { kind: 'known', message: '访问令牌缺少签到权限' };
+    const credentialError = newApiAccessTokenFailure(code);
+    if (credentialError) return { kind: 'auth', message: credentialError };
+    const verification = checkinVerificationKind(message);
+    if (verification) return { kind: 'known', message: MANUAL_CHECKIN_MESSAGES[verification] };
+    if (isCloudflareTunnelError(message)) return { kind: 'known', message };
+    if (isCloudflareChallenge(message)) return { kind: 'known', message: '需要 Cloudflare 验证' };
+    if (isUnsupportedCheckinMessage(message)) return { kind: 'known', message: CHECKIN_DISABLED };
+    if (status === 401 || status === 403 || this.isCookieSessionFailureMessage(message)
+      || isTokenExpiredError({ message, inferStatusFromMessage: false })) {
+      return { kind: 'auth', message: message || `HTTP ${status}` };
     }
-
-    const currentLooksLikeMissingEndpoint =
-      isUnsupportedCheckinMessage(currentMessage)
-      || /^HTTP\s+404:/i.test(currentMessage);
-    if (currentLooksLikeMissingEndpoint && this.isCookieSessionFailureMessage(next)) {
-      return true;
-    }
-
-    return false;
-  }
-
-  private async detectCookieSessionFailureMessage(
-    baseUrl: string,
-    accessToken: string,
-    candidateUserIds: Array<number | null | undefined>,
-  ): Promise<string | null> {
-    let failureMessage: string | null = null;
-    const rememberFailure = (message: string) => {
-      if (failureMessage) return;
-      const text = message.trim();
-      if (!this.isCookieSessionFailureMessage(text)) return;
-      failureMessage = text;
-    };
-
-    const uniqueCandidateUserIds = Array.from(new Set(
-      candidateUserIds.filter((value): value is number => typeof value === 'number' && value > 0),
-    ));
-
-    if (uniqueCandidateUserIds.length === 0) {
-      await this.fetchUserSelfByCookie(baseUrl, accessToken, undefined, rememberFailure);
-      return failureMessage;
-    }
-
-    for (const userId of uniqueCandidateUserIds) {
-      await this.fetchUserSelfByCookie(baseUrl, accessToken, userId, rememberFailure);
-      if (failureMessage) {
-        return failureMessage;
-      }
-    }
-
-    return failureMessage;
+    if (isAlreadyCheckedInMessage(message, 'confirmed')) return { kind: 'known', message };
+    return { kind: 'unknown', message };
   }
 
   private async fetchJsonRaw<T>(url: string, options?: UndiciRequestInit): Promise<T | null> {
@@ -630,8 +622,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
       return readNewApiTokenList(request, query);
     };
     const direct = await readList(this.authHeaders(accessToken, userId || undefined));
-    signal.throwIfAborted();
+    verificationSignal?.throwIfAborted();
     if (direct) return direct;
+    signal.throwIfAborted();
 
     const cookies = this.buildCookieCandidates(accessToken);
     if (cookies.length && !signal.aborted) {
@@ -640,8 +633,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
           const cookieHeaders: Record<string, string> = { Cookie: cookie };
           this.appendUserIdCompatibilityHeaders(cookieHeaders, id);
           const result = await readList(cookieHeaders);
-          signal.throwIfAborted();
+          verificationSignal?.throwIfAborted();
           if (result) return result;
+          signal.throwIfAborted();
         }
         return null;
       };
@@ -929,103 +923,133 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   async checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult> {
-    const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-    let firstFailureMessage: string | undefined;
-    const rememberFailure = (message?: string | null) => {
-      if (this.shouldPreferCheckinFailureMessage(firstFailureMessage, message)) {
-        firstFailureMessage = String(message).trim();
-      }
-    };
+    const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
+    const candidates: CheckinHeaders[] = [];
+    if (!isNewApiCookieCredential(normalizeNewApiTokenKey(accessToken))) {
+      candidates.push(this.authHeaders(accessToken, userId || undefined));
+    }
+    for (const cookie of this.buildCookieCandidates(accessToken)) {
+      const headers: CheckinHeaders = { Cookie: cookie };
+      this.appendUserIdCompatibilityHeaders(headers, userId);
+      candidates.push(headers);
+    }
 
-    const rawCredential = normalizeNewApiTokenKey(accessToken);
-    if (!isNewApiCookieCredential(rawCredential)) {
+    const month = formatLocalDate(new Date()).slice(0, 7);
+    let failure: string | undefined;
+    for (const headers of candidates) {
+      const read: ReadCheckin = () => fetchJsonWithShieldCookieRetry(`${baseUrl}${CHECKIN_PATH}?month=${month}`, {
+        method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(CHECKIN_TIMEOUT_MS),
+      });
+      let reply: Awaited<ReturnType<ReadCheckin>>;
       try {
-        const headers = this.authHeaders(accessToken, resolvedUserId || undefined);
-
-        const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/user/checkin`, {
-          method: 'POST',
-          headers,
-        });
-        if (res?.success) {
-          return this.successfulCheckin(baseUrl, res);
-        }
-        const directMessage = this.extractResponseMessage(res);
-        rememberFailure(directMessage);
-      } catch (err) {
-        const parsed = this.formatRequestErrorMessage(err);
-        rememberFailure(parsed);
+        reply = await read();
+      } catch (error) {
+        return checkinReadError(error);
       }
-    }
-
-    if (firstFailureMessage && firstFailureMessage !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE && !this.shouldFallbackToCookieCheckin(firstFailureMessage)) {
-      return { success: false, message: firstFailureMessage };
-    }
-
-    const tryCookieCheckin = async (cookieUserId?: number | null): Promise<CheckinResult | null> => {
-      for (const cookie of this.buildCookieCandidates(accessToken)) {
-        try {
-          const headers: Record<string, string> = {
-            Cookie: cookie,
-            'X-Requested-With': 'XMLHttpRequest',
-          };
-          this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
-          const signInRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/sign_in`, {
-            method: 'POST',
-            body: '{}',
-            headers,
-          });
-          if (signInRes?.success) {
-            return this.successfulCheckin(baseUrl, signInRes);
+      const { data, status, cookieHeader } = reply;
+      const body = asRecordOrEmpty(data);
+      const statusMessage = newApiResponseMessage(data);
+      if (isCheckinUserMismatch(statusMessage)) return { success: false, message: CHECKIN_ID_MISMATCH };
+      const legacy = isMissingNewApiEndpoint(reply, CHECKIN_PATH);
+      const state = readNewApiCheckinStatus(body.data);
+      if (!legacy) {
+        if (status >= 200 && status < 300 && state.enabled === false) return { success: false, message: CHECKIN_DISABLED };
+        if (status < 200 || status >= 300 || body.success !== true) {
+          const { kind, message } = this.classifyCheckinFailure(reply);
+          // 只有读操作遭到明确拒绝时，才换用同一 ID 的其他凭据形式。
+          if (kind === 'auth') {
+            failure ??= message;
+            continue;
           }
-          const signInMessage = this.extractResponseMessage(signInRes);
-          rememberFailure(signInMessage);
-        } catch (err) {
-          const parsed = this.formatRequestErrorMessage(err);
-          rememberFailure(parsed);
+          if (kind === 'unknown' && isAlreadyCheckedInMessage(message)) return { success: false, message: UNKNOWN_CHECKIN };
+          return { success: false, message: message || UNKNOWN_CHECKIN };
         }
+        if (state.format === 'unknown') return { success: false, message: UNKNOWN_CHECKIN };
+        if (state.checked) return { success: true, message: '今日已签到', reward: '0' };
+      }
 
-        try {
-          const headers: Record<string, string> = { Cookie: cookie };
-          this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/checkin`, {
-            method: 'POST',
-            headers,
-          });
-          if (res?.success) {
-            return this.successfulCheckin(baseUrl, res);
+      // 兼容只有 POST 的旧面板。只有明确缺少接口才继续下一条路径。
+      const paths = legacy && headers.Cookie ? [SIGN_IN_PATH, CHECKIN_PATH] : [CHECKIN_PATH];
+      if (cookieHeader) headers.Cookie = cookieHeader;
+      for (const path of paths) {
+        const result = await this.submitNewApiCheckin(baseUrl, path, headers, read, !legacy && state.format === 'checked_in');
+        if (result) {
+          if (legacy && headers.Cookie && result.message === 'HTTP 401') {
+            const diagnostic = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId);
+            if (diagnostic) result.message = diagnostic;
           }
-          const cookieMessage = this.extractResponseMessage(res);
-          rememberFailure(cookieMessage);
-        } catch (err) {
-          const parsed = this.formatRequestErrorMessage(err);
-          rememberFailure(parsed);
+          return result;
         }
-      }
-
-      return null;
-    };
-
-    const initialCookieResult = await tryCookieCheckin(resolvedUserId);
-    if (initialCookieResult) return initialCookieResult;
-
-    const alternateCookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, resolvedUserId);
-    if (alternateCookieUserId) {
-      const retriedCookieResult = await tryCookieCheckin(alternateCookieUserId);
-      if (retriedCookieResult) return retriedCookieResult;
-    }
-
-    if (isUnsupportedCheckinMessage(firstFailureMessage)) {
-      const cookieSessionFailureMessage = await this.detectCookieSessionFailureMessage(
-        baseUrl,
-        accessToken,
-        [resolvedUserId, alternateCookieUserId],
-      );
-      if (cookieSessionFailureMessage) {
-        return { success: false, message: cookieSessionFailureMessage };
+        if (!legacy) return { success: false, message: '站点不支持签到', claimState: 'rejected' };
+        failure ??= isUnsupportedCheckinMessage(statusMessage) ? statusMessage : '站点不支持签到';
       }
     }
+    if (isUnsupportedCheckinMessage(failure)) {
+      failure = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId) || failure;
+    }
+    return { success: false, message: failure || UNKNOWN_CHECKIN };
+  }
 
-    return { success: false, message: firstFailureMessage || '签到失败' };
+  private async cookieCheckinDiagnostic(baseUrl: string, token: string, id: number | null) {
+    let failure: string | undefined;
+    await this.fetchUserSelfByCookie(baseUrl, token, id || undefined, (message) => {
+      if (this.isCookieSessionFailureMessage(message)) failure ??= message;
+    });
+    return failure;
+  }
+
+  // null 仅表示接口明确不存在。提交不用带重试的读取函数，不跟随重定向。
+  private async submitNewApiCheckin(
+    baseUrl: string, path: string, headers: CheckinHeaders, read: ReadCheckin, flat: boolean,
+  ): Promise<CheckinResult | null> {
+    let reply: NewApiResponse;
+    try {
+      const response = await this.fetchJsonResponse(baseUrl + path, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(CHECKIN_TIMEOUT_MS),
+        ...(path === SIGN_IN_PATH
+          ? { body: '{}', headers: { ...headers, 'X-Requested-With': 'XMLHttpRequest' } }
+          : { headers }),
+      });
+      const text = await response.text();
+      const data = parseJsonSafe<unknown>(text);
+      if (!data && (isAliyunEsaBrowserChallenge(text) || isShieldChallenge(response.headers.get('content-type') || '', text))) {
+        return { success: false, message: NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE, claimState: 'rejected' };
+      }
+      reply = { status: response.status, data: data ?? text };
+    } catch {
+      return this.confirmNewApiCheckin(read);
+    }
+    if (isMissingNewApiEndpoint(reply, path)) return null;
+    const { status, data } = reply;
+    const body = asRecordOrEmpty(data);
+    const ok = status >= 200 && status < 300;
+    if (ok && typeof body.success === 'boolean' && isAlreadyCheckedInMessage(newApiResponseMessage(data), 'confirmed')) {
+      return { success: true, message: '今日已签到', reward: '0' };
+    }
+    if (ok && body.success === true) return this.successfulCheckin(baseUrl, body, flat);
+    const verification = checkinVerificationKind(newApiResponseMessage(data));
+    if (verification) return { success: false, message: MANUAL_CHECKIN_MESSAGES[verification], claimState: 'rejected' };
+    if ((ok && typeof body.success !== 'boolean') || status === 408 || status === 504
+      || (status >= 500 && !isRecord(data))) {
+      return this.confirmNewApiCheckin(read);
+    }
+
+    const { kind, message } = this.classifyCheckinFailure(reply);
+    if (kind === 'unknown' && (await this.readPublicStatus(baseUrl))?.powEnabled) {
+      return { success: false, message: MANUAL_CHECKIN_MESSAGES.PoW, claimState: 'rejected' };
+    }
+    return { success: false, message: message || '签到失败', claimState: 'rejected' };
+  }
+
+  private async confirmNewApiCheckin(read: ReadCheckin): Promise<CheckinResult> {
+    const reply = await read().catch(() => null);
+    if (reply && reply.status >= 200 && reply.status < 300 && isRecord(reply.data) && reply.data.success === true) {
+      const state = readNewApiCheckinStatus(reply.data.data);
+      if (state.enabled !== false && state.checked) {
+        return { success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' };
+      }
+    }
+    return { success: false, message: '未确认签到成功', claimState: 'unconfirmed' };
   }
 
   async getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo> {

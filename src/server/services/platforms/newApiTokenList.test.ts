@@ -81,6 +81,27 @@ describe('New API 打码 Key 补全', () => {
       }
     });
 
+  it('批量接口以纯文本表示不存在，单条响应的 ID 不符时保留占位', async () => {
+    reply({ success: true, data: { items } });
+    fetchMock.mockResolvedValueOnce(new Response('Invalid URL (POST /api/token/batch/keys)'));
+    reply({ success: true, data: { id: 2, key: 'unrelated-fixture' } });
+    expect(await sync()).toEqual({ masked: [true, true, true], complete: false });
+    expect(routes()).toEqual([list, batch, 'POST /api/token/1/key']);
+  });
+
+  it('单条读取在第二页失败，第三页保留打码值，不再探测补全接口', async () => {
+    const page = (index: number) => reply({ success: true, data: { page: index, page_size: 1, total: 3, items: [items[index - 1]] } });
+    page(1);
+    reply(missing, 404);
+    reply(revealed(1));
+    page(2);
+    reply(missing, 429);
+    page(3);
+    expect(await sync()).toEqual({ masked: [false, true, true], complete: false });
+    expect(routes()).toEqual([list, batch, 'POST /api/token/1/key', 'GET /api/token/?p=2&size=100',
+      'POST /api/token/2/key', 'GET /api/token/?p=3&size=100']);
+  });
+
   it('取消后不读取下一条，不把迟到的明文交给换绑操作', async () => {
     const controller = new AbortController();
     const onApiTokens = vi.fn();

@@ -7,6 +7,8 @@ export interface CheckinResult {
   success: boolean;
   message: string;
   reward?: string;
+  /** 调度层内部使用。提交后不能因重登重发，仅由状态回读确认的成功也不能推算奖励。 */
+  claimState?: 'rejected' | 'unconfirmed' | 'confirmed_by_status';
 }
 
 export interface SubscriptionPlanSummary {

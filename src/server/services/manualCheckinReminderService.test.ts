@@ -53,6 +53,8 @@ describe('daily Manual check-in reminder', () => {
     await log((await addAccount(sub2api.id, 'manual-a')).id);
     await log((await addAccount(sub2api.id, 'manual-b')).id, '签到需要人工验证');
     await log((await addAccount(newApi.id, 'legacy-turnstile')).id, legacyTurnstileMessage);
+    await log((await addAccount(newApi.id, 'daily-pow')).id, '人工签到：需要 PoW 工作量证明');
+    await log((await addAccount(newApi.id, 'excluded-powered')).id, 'powered by example');
     await log((await addAccount(disabledSite.id, 'excluded-site')).id);
     await log((await addAccount(optedOut.id, 'excluded-opted-out-site')).id);
     await log((await addAccount(sub2api.id, 'excluded-opted-out', { checkinEnabled: false })).id);
@@ -79,7 +81,8 @@ describe('daily Manual check-in reminder', () => {
     expect(level).toBe('info');
     expect(message).toContain('manual-a');
     expect(message).toContain('manual-b');
-    expect(message).toContain('legacy-turnstile');
+    expect(message).toContain('legacy-turnstile（Turnstile）');
+    expect(message).toContain('daily-pow（PoW）');
     expect(message).toContain('health-manual');
     expect(message).toContain('https://new-api.example.invalid');
     expect(message.match(/https:\/\/sub2api\.example\.invalid\/human/g)).toHaveLength(1);

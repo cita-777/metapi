@@ -477,7 +477,7 @@ describe('NewApiAdapter', () => {
         return;
       }
 
-      if (req.url === '/api/user/checkin') {
+      if (req.url?.split('?')[0] === '/api/user/checkin') {
         if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer ${CHECKIN_CLOUDFLARE_530_TOKEN}`) {
           res.writeHead(530, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(CLOUDFLARE_530_HTML);
@@ -651,11 +651,13 @@ describe('NewApiAdapter', () => {
     expect(token).toBe('api-key-from-token-list');
   });
 
-  it('continues cookie check-in after an ESA challenge on sign_in', async () => {
+  it('uses standard cookie check-in without touching a protected sign_in when status is available', async () => {
+    const paths: string[] = [];
     const upstream = createServer((req, res) => {
+      paths.push(`${req.method} ${req.url?.split('?')[0]}`);
       if (req.url === '/api/user/sign_in') {
         res.writeHead(403, { 'content-type': 'text/html' }).end('<html><meta name="aliyun_waf_aa" content="fixture"></html>');
-      } else if (req.url === '/api/user/checkin') {
+      } else if (req.url?.split('?')[0] === '/api/user/checkin') {
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ success: true, message: 'claimed', data: { reward: 2 } }));
       } else res.writeHead(404).end();
     });
@@ -663,6 +665,7 @@ describe('NewApiAdapter', () => {
     try {
       const address = upstream.address() as AddressInfo;
       expect(await new NewApiAdapter().checkin(`http://127.0.0.1:${address.port}`, 'session=fixture', 42)).toMatchObject({ success: true });
+      expect(paths).toEqual(['GET /api/user/checkin', 'POST /api/user/checkin']);
     } finally { await new Promise<void>((resolve) => upstream.close(() => resolve())); }
   });
 

@@ -5,6 +5,7 @@ import { withSiteProxyRequestInit } from '../siteProxy.js';
 
 const SHIELD_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
 
+export const NEW_API_TUNNEL_ERROR = 'HTTP 530: Cloudflare Tunnel error (Error 1033)';
 export const NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE =
   '站点返回了阿里云 ESA 浏览器验证页面，需要在浏览器中完成验证';
 
@@ -217,7 +218,7 @@ export async function fetchJsonWithShieldCookieRetry<T>(
   url: string,
   options?: UndiciRequestInit,
   read?: ReadContext,
-): Promise<{ data: T | null; cookieHeader: string; status: number }> {
+): Promise<{ data: T | null; cookieHeader: string; status: number; invalidUrl?: string }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(!read && { 'User-Agent': SHIELD_USER_AGENT }),
@@ -253,7 +254,12 @@ export async function fetchJsonWithShieldCookieRetry<T>(
 
     if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
     if (!isShieldChallenge(response.headers.get('content-type') || '', text)) {
-      return { data: null, cookieHeader, status };
+      if (status === 530 && /Cloudflare Tunnel error/i.test(text) && /\b1033\b/.test(text)) {
+        throw new Error(NEW_API_TUNNEL_ERROR);
+      }
+      // 旧面板也可能用纯文本返回路由缺失。其他非 JSON 正文不向上传递。
+      const invalidUrl = /^invalid url\b/i.test(text.trim()) ? text.trim() : undefined;
+      return { data: null, cookieHeader, status, invalidUrl };
     }
     // 普通读取沿用原请求头。仅已识别的验证页可以进入已有的 Cookie 处理流程。
     if (attempt === 0 && read?.token && !headers.Cookie) {

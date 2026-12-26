@@ -3,11 +3,11 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
 import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
+import { checkinVerificationKind } from './alertRules.js';
 import { getAdapter } from './platforms/index.js';
 
 const reminderSettingKey = 'manual_checkin_last_reminder_date';
 const manualReasonPrefix = '人工签到：';
-const legacyManualMessages = new Set(['站点开启了 Turnstile 校验，需要人工签到', '签到需要人工验证']);
 // Leave headroom for the title and timestamps on shorter text channels such as WeCom.
 const reminderBodyMaxBytes = 1700;
 const siteNameMaxBytes = 120;
@@ -26,14 +26,18 @@ type CheckinCandidate = {
   latestMessage: string | null;
 };
 
+function isManualReason(message: string): boolean {
+  return message.startsWith(manualReasonPrefix) || message === '签到需要人工验证' || !!checkinVerificationKind(message);
+}
+
 function isWaiting(row: CheckinCandidate, day: string): boolean {
   if (row.checkinPreset === 'none' && getAdapter(row.platform)?.supportsCheckinPresets) return false;
   if (row.latestStatus !== null) {
     return row.latestStatus === 'skipped' && !!row.latestMessage
-      && (row.latestMessage.startsWith(manualReasonPrefix) || legacyManualMessages.has(row.latestMessage));
+      && isManualReason(row.latestMessage);
   }
   const health = extractRuntimeHealth(row.extraConfig);
-  return health?.source === 'checkin' && health.reason.startsWith(manualReasonPrefix)
+  return health?.source === 'checkin' && isManualReason(health.reason)
     && toLocalDayKeyFromStoredUtc(health.checkedAt) === day;
 }
 
@@ -116,7 +120,9 @@ function buildReminderBody(waiting: CheckinCandidate[]): string {
       };
       bySite.set(row.siteId, site);
     }
-    site.accounts.push(singleLine(row.username ?? '') || `ID:${row.accountId}`);
+    const name = singleLine(row.username ?? '') || `ID:${row.accountId}`;
+    const verification = checkinVerificationKind(row.latestMessage ?? extractRuntimeHealth(row.extraConfig)?.reason);
+    site.accounts.push(verification ? `${name}（${verification}）` : name);
   }
 
   const heading = '以下账号需要人工签到：';

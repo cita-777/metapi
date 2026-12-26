@@ -38,7 +38,7 @@ describe('resolveProxyLogBilling', () => {
     const result = await resolveProxyLogBilling({
       site: {
         id: 1,
-        url: 'https://anyrouter.top',
+        url: 'https://anyrouter.example.com',
         platform: 'anyrouter',
       },
       account: {

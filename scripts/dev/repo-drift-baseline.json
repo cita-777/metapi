@@ -324,7 +324,7 @@
       "any": 4
     },
     "src/server/services/platforms/newApi.ts": {
-      "any": 22
+      "any": 19
     },
     "src/server/services/platforms/sub2api.test.ts": {
       "any": 1

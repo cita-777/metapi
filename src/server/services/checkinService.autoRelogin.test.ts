@@ -315,6 +315,53 @@ describe('checkinService auto relogin', () => {
     expect(firstInsertPayload?.status).toBe('success');
   });
 
+  it.each([
+    [{ success: true, message: '签到成功', reward: '0' }, '0'],
+    [{ success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' }, undefined],
+  ])('明确零奖励或仅回读确认时，余额上涨也不推算奖励（%#）', async (reply, expected) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'reward-user', accessToken: 'token', status: 'active',
+        balance: 10, lastBalanceRefresh: new Date().toISOString(), extraConfig: null },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue(reply);
+    refreshBalanceMock.mockResolvedValue({ balance: 12.5 });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    expect(result).toMatchObject({ success: true, status: 'success' });
+    expect(result).not.toHaveProperty('claimState');
+    expect(refreshBalanceMock).toHaveBeenCalledOnce();
+    expect(insertValuesMock.mock.calls[0][0].reward).toBe(expected);
+  });
+
+  it.each([
+    [{ message: 'PoW required' }, 'skipped', 'PoW'],
+    [{ message: '站点未开启签到' }, 'skipped', '站点未开启签到'],
+    [{ message: 'New-Api-User 与登录用户不匹配' }, 'failed', '不匹配'],
+    [{ message: 'access token expired', claimState: 'rejected' }, 'failed', 'expired'],
+    [{ message: '未确认签到成功', claimState: 'unconfirmed' }, 'failed', '未确认'],
+  ])('人工验证、关闭签到、身份不符和提交后的失败都不能自动重登再提交（%#）', async (reply, status, reason) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'demo', accessToken: 'token', status: 'active',
+        extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    decryptPasswordMock.mockReturnValue('fixture-password');
+    adapterMock.login.mockResolvedValue({ success: true, accessToken: 'replacement', platformUserId: 43 });
+    adapterMock.checkin.mockResolvedValue({ success: false, ...reply });
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    expect(result.status).toBe(status);
+    expect(result).not.toHaveProperty('claimState');
+    expect(insertValuesMock.mock.calls[0][0].message).toContain(reason);
+    expect(adapterMock.checkin).toHaveBeenCalledOnce();
+    expect(adapterMock.login).not.toHaveBeenCalled();
+    expect(refreshBalanceMock).not.toHaveBeenCalled();
+    if (status === 'skipped') expect(notifyMock).not.toHaveBeenCalled();
+    if (reason !== 'expired') expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+  });
+
   it('preserves an explicit checkin reward', async () => {
     selectAllMock.mockReturnValue([
       {

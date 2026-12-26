@@ -1,4 +1,4 @@
-import { isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError } from './alertRules.js';
+import { checkinVerificationKind, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -12,6 +12,7 @@ type FailureReasonCode =
   | 'site_disabled'
   | 'checkin_not_supported'
   | 'manual_turnstile_required'
+  | 'manual_pow_required'
   | 'cloudflare_tunnel_unavailable'
   | 'cloudflare_challenge'
   | 'token_expired'
@@ -64,33 +65,26 @@ export function classifyFailureReason(
 
   const tokenExpired = isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage });
   const tunnelError = isCloudflareTunnelError(rawMessage);
-  if (!tokenExpired && !tunnelError && !isCloudflareChallenge(rawMessage) && includesAny(text, [
-    'checkin endpoint not found',
-    '签到端点不存在',
-    '签到接口不存在',
-    '站点不支持签到',
-    '不支持签到',
-    'not support checkin',
-    'check-in is not supported',
-    'checkin is not supported',
-    'does not support checkin',
-  ])) {
+  if (!tokenExpired && !tunnelError && !isCloudflareChallenge(rawMessage) && isUnsupportedCheckinMessage(text)) {
     return {
       code: 'checkin_not_supported',
       category: 'site',
       title: '站点未开启签到',
       actionHint: '无需重试（非故障）',
-      detailHint: '该站点未提供签到端点，账号会被自动跳过。',
+      detailHint: '站点未开启签到或未提供签到接口，已自动跳过。',
     };
   }
 
-  if (includesAny(text, ['turnstile token 为空', 'turnstile']) && includesAny(text, ['校验', 'token', '验证', 'manual'])) {
+  const verification = checkinVerificationKind(rawMessage);
+  if (verification) {
     return {
-      code: 'manual_turnstile_required',
+      code: verification === 'PoW' ? 'manual_pow_required' : 'manual_turnstile_required',
       category: 'verification',
       title: '需要人工验证',
       actionHint: '浏览器先人工签到一次',
-      detailHint: '站点开启了 Turnstile 人机验证，自动签到无法直接通过。',
+      detailHint: verification === 'PoW'
+        ? '站点要求完成 PoW 工作量证明，请在浏览器中人工签到。'
+        : '站点开启了 Turnstile 人机验证，自动签到无法直接通过。',
     };
   }
 
