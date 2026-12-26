@@ -35,6 +35,23 @@ describe('search routes', () => {
     await db.delete(schema.sites).run();
   });
 
+  it.each([
+    [' AnyRouter ', 'new-api'], ['cpa', 'cliproxyapi'], ['anthropic', 'claude'],
+  ])('站点、连接和令牌都支持搜索原标识 %s 和展示标识 %s', async (platform, canonical) => {
+    const url = 'https://panel.example.test';
+    const site = await db.insert(schema.sites).values({ name: 'fixture', url, platform }).returning().get();
+    const other = await db.insert(schema.sites).values({ name: 'sibling', url, platform: canonical }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture' }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'primary', token: 'fixture' }).returning().get();
+    for (const query of [platform.trim().toLowerCase(), canonical]) {
+      const result = await searchService.searchManagementRecords({ query });
+      const expectedSites = query === canonical ? [site.id, other.id] : [site.id];
+      expect(result.sites.map((item) => item.id).sort((a, b) => a - b)).toEqual(expectedSites);
+      expect(result.accounts.map((item) => item.id)).toEqual([account.id]);
+      expect(result.accountTokens.map((item) => item.id)).toEqual([token.id]);
+    }
+  });
+
   it('returns apikey connections and account tokens for global search', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'searchable key site',

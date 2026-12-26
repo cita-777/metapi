@@ -1,5 +1,5 @@
 import { withTimeout } from '../shared/async.js';
-import { ANYROUTER_REQUEST_TIMEOUT_MS, isAnyRouterAccessToken } from './platforms/anyrouter.js';
+import { NEW_API_ACCESS_TOKEN_TIMEOUT_MS, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import type { PlatformAdapter, TokenVerificationOptions } from './platforms/base.js';
 
 export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
@@ -15,12 +15,12 @@ export function prepareAccountTokenVerification(
   token: string,
   platformUserId?: number,
 ) {
-  const anyRouterToken = isAnyRouterAccessToken(site.platform, site.url, token);
-  const timeoutMs = anyRouterToken ? ANYROUTER_REQUEST_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
+  const siteAccessToken = usesNewApiAccessToken(site.platform, token);
+  const timeoutMs = siteAccessToken ? NEW_API_ACCESS_TOKEN_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
   const verify = () => adapter.verifyToken(site.url, token, platformUserId);
   const verifyWithTimeout = async (onApiTokens?: TokenVerificationOptions['onApiTokens']) => {
     // 验证资料和发现 Key 共用本次截止时间，迟到的结果不能继续发起补全请求。
-    const controller = anyRouterToken ? new AbortController() : undefined;
+    const controller = siteAccessToken ? new AbortController() : undefined;
     const run = controller
       ? () => adapter.verifyToken(site.url, token, platformUserId, { signal: controller.signal, onApiTokens })
       : verify;
@@ -32,9 +32,9 @@ export function prepareAccountTokenVerification(
     }
   };
   return {
-    skipDiagnostics: anyRouterToken,
+    skipDiagnostics: siteAccessToken,
     verify: verifyWithTimeout,
     // 其他平台更换凭据时沿用适配器原有的超时设置。
-    verifyReplacement: anyRouterToken ? verifyWithTimeout : verify,
+    verifyReplacement: siteAccessToken ? verifyWithTimeout : verify,
   };
 }

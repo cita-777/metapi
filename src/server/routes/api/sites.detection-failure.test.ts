@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -29,5 +30,21 @@ describe('unrecognized site errors', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ name: 'Explicit site', platform: 'openai' });
     expect(await database.db.select().from(database.schema.sites).all()).toHaveLength(1);
+  });
+
+  it('创建与修改接受旧平台标识，保存 New API', async () => {
+    const { db, schema } = database;
+    const created = await app.inject({
+      method: 'POST', url: '/api/sites',
+      payload: { name: 'alias', url: 'https://panel.example.test', platform: ' AnyRouter ' },
+    });
+    expect(created.json()).toMatchObject({ platform: 'new-api' });
+    const id = created.json().id;
+    const stored = () => db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
+    expect(await stored()).toMatchObject({ platform: 'new-api' });
+    await db.update(schema.sites).set({ platform: 'anyrouter' }).where(eq(schema.sites.id, id)).run();
+    const saved = await app.inject({ method: 'PUT', url: '/api/sites/' + id, payload: { platform: 'anyrouter' } });
+    expect(saved.json()).toMatchObject({ platform: 'new-api' });
+    expect(await stored()).toMatchObject({ platform: 'new-api' });
   });
 });

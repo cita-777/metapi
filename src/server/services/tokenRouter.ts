@@ -1,4 +1,5 @@
 ﻿import assert from 'node:assert/strict';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
@@ -1169,7 +1170,7 @@ async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], n
           || null,
       },
       account: row.accounts,
-      site: row.sites,
+      site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
       token: row.route_channels.tokenId === null ? (fallbackByAccountId.get(row.accounts.id) ?? null) : row.account_tokens,
       routeUnit: row.route_channels.oauthRouteUnitId
         ? (routeUnitSummaries.get(row.route_channels.oauthRouteUnitId) || null)

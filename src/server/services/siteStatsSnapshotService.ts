@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { eq, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import { getLocalRangeStartDayKey } from "./localTimeService.js";
@@ -81,7 +82,7 @@ async function loadSiteStatsSnapshotPayload(
   const distribution = accountDistributionRows.map((row) => ({
     siteId: row.siteId,
     siteName: row.siteName,
-    platform: row.platform,
+    platform: row.platform ? normalizePlatformAlias(row.platform) : null,
     totalBalance: toRoundedMicroNumber(Number(row.totalBalance || 0)),
     totalSpend: toRoundedMicroNumber(spendBySiteId.get(row.siteId) || 0),
     accountCount: Number(row.accountCount || 0),
@@ -126,7 +127,7 @@ async function loadSiteStatsSnapshotPayload(
   return {
     distribution,
     trend,
-    sites,
+    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, platform: normalizePlatformAlias(site.platform) })),
   };
 }
 

@@ -1,3 +1,4 @@
+import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
 import {
@@ -116,6 +117,13 @@ export function buildApiKeyConnectionCondition(dialect: RuntimeDbDialect = runti
   return sql`(${credentialMode} = 'apikey' or (${credentialMode} <> 'session' and trim(coalesce(${schema.accounts.accessToken}, '')) = ''))`;
 }
 
+function matchSitePlatform(query: string) {
+  return or(
+    buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+    buildContainsIgnoreCaseCondition(platformForSearch(schema.sites.platform), query),
+  );
+}
+
 function matchesApiKeyDisplayLabel(query: string): boolean {
   const normalized = query.toLowerCase().replace(/\s+/g, ' ');
   return ['apikey', 'api key', 'api-key'].some((keyword) => normalized.includes(keyword));
@@ -141,7 +149,7 @@ async function searchAccounts(query: string, limit: number) {
   const matched = await selectAccounts(or(
     buildContainsIgnoreCaseCondition(schema.accounts.username, query),
     buildContainsIgnoreCaseCondition(schema.sites.name, query),
-    buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+    matchSitePlatform(query),
   ), limit);
 
   const apiKeyLabelled = matchesApiKeyDisplayLabel(query)
@@ -158,7 +166,7 @@ function searchSites(query: string, limit: number): Promise<Pick<Site, keyof typ
     .where(or(
       buildContainsIgnoreCaseCondition(schema.sites.name, query),
       buildContainsIgnoreCaseCondition(schema.sites.url, query),
-      buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+      matchSitePlatform(query),
     ))
     .limit(limit)
     .all();
@@ -181,7 +189,7 @@ async function searchAccountTokens(query: string, limit: number) {
       buildContainsIgnoreCaseCondition(schema.accountTokens.tokenGroup, query),
       buildContainsIgnoreCaseCondition(schema.accounts.username, query),
       buildContainsIgnoreCaseCondition(schema.sites.name, query),
-      buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+      matchSitePlatform(query),
     ))
     .orderBy(desc(schema.accountTokens.updatedAt))
     .limit(limit)

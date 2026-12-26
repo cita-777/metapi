@@ -126,7 +126,7 @@ npm run dev
 
 - 填写站点名称（自己想怎么取就怎么取）和 URL
 - 按你手上的上游形态选择：
-  - 有后台面板：`new-api` / `anyrouter` / `sub2api`
+  - 有后台面板：`new-api`（含 AnyRouter） / `sub2api`
   - 通用兼容接口：`openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
   - 官方入口：直接在下拉里选对应**官方预设**，例如阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference，Nodecode
 - 平台通常可自动检测；如果因为防护页、反向代理或特殊路径导致检测失败，再手动选择。
@@ -163,8 +163,7 @@ npm run dev
 
 适合这一分支的平台：
 
-- `new-api`
-- `anyrouter`
+- `new-api`（含 AnyRouter）
 - `sub2api`
 
 #### 2B. 兼容接口 / 官方预设 / CPA：添加 API Key

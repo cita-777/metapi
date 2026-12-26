@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
@@ -599,7 +600,7 @@ export async function listTokensWithRelations(accountId?: number) {
         id: row.sites.id,
         name: row.sites.name,
         url: row.sites.url,
-        platform: row.sites.platform,
+        platform: normalizePlatformAlias(row.sites.platform),
       },
     };
     });

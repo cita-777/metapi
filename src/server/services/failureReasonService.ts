@@ -1,4 +1,4 @@
-import { checkinVerificationKind, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { checkinVerificationKind, isAlreadyCheckedInMessage, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -51,7 +51,9 @@ export function classifyFailureReason(
     };
   }
 
-  const alreadyCheckedIn = includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到']);
+  const alreadyCheckedIn = status === 'success'
+    ? isAlreadyCheckedInMessage(rawMessage)
+    : includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到']);
   // 成功的消息里也可能出现“超时未领取”之类的字样，不能按失败归类。
   if (status === 'success' && !alreadyCheckedIn) {
     return {

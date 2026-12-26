@@ -477,6 +477,7 @@ async function forwardCodexWebsocketTurn(input: {
     const result = await runWithSiteApiEndpointPool(selected.site, async (target) => {
       const prepared = buildUpstreamEndpointRequest({
         endpoint: 'responses', modelName: modelActual, stream: true, tokenValue: selected.tokenValue,
+        siteId: selected.site.id,
         sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: input.body,
         downstreamFormat: 'responses', responsesOriginalBody: input.body, downstreamHeaders,
         providerHeaders, codexExplicitSessionId: input.sessionId,

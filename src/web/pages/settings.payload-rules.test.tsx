@@ -222,7 +222,7 @@ describe('Settings payload rules', () => {
     }
   });
 
-  it('saves a rule created from the visual builder', async () => {
+  it.each(['', 'anyrouter'])('可视化编辑器保存规则并保留平台 %s', async (protocol) => {
     apiMock.getRuntimeSettings.mockResolvedValueOnce({
       checkinCron: '0 8 * * *',
       checkinScheduleMode: 'interval',
@@ -238,7 +238,7 @@ describe('Settings payload rules', () => {
       tokenRouterFailureCooldownMaxSec: 30 * 24 * 60 * 60,
       adminIpAllowlist: [],
       systemProxyUrl: '',
-      payloadRules: {},
+      payloadRules: protocol ? { default: [{ models: [{ name: 'existing', protocol }], params: { previous: 'value' } }] } : {},
     });
 
     let root!: ReactTestRenderer;
@@ -260,9 +260,16 @@ describe('Settings payload rules', () => {
         && collectText(node).trim() === '新增规则'
       ));
 
-      await act(async () => {
-        addButton.props.onClick();
-      });
+      if (!protocol) {
+        await act(async () => {
+          addButton.props.onClick();
+        });
+      }
+      const select = root.root.find((node) => node.props['data-testid'] === 'payload-rule-protocol-1');
+      const values = select.props.options.map((option: { value: string }) => option.value);
+      expect(values).toEqual(expect.arrayContaining(['', 'sub2api', 'new-api']));
+      if (protocol) expect(select.props.options).toContainEqual(expect.objectContaining({ value: protocol, label: 'AnyRouter' }));
+      else expect(values).not.toContain('anyrouter');
 
       const modelInput = root.root.find((node) => (
         node.type === 'input'
@@ -297,7 +304,7 @@ describe('Settings payload rules', () => {
         payloadRules: {
           default: [
             {
-              models: [{ name: 'gpt-*' }],
+              models: [{ name: 'gpt-*', ...(protocol ? { protocol } : {}) }],
               params: {
                 'reasoning.effort': 'high',
               },
@@ -309,67 +316,6 @@ describe('Settings payload rules', () => {
           filter: [],
         },
       });
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it('keeps the full payload-rule protocol option set in the visual editor', async () => {
-    apiMock.getRuntimeSettings.mockResolvedValueOnce({
-      checkinCron: '0 8 * * *',
-      checkinScheduleMode: 'interval',
-      checkinIntervalHours: 6,
-      balanceRefreshCron: '0 * * * *',
-      logCleanupCron: '15 4 * * *',
-      logCleanupUsageLogsEnabled: true,
-      logCleanupProgramLogsEnabled: true,
-      logCleanupRetentionDays: 14,
-      routingFallbackUnitCost: 1,
-      proxyFirstByteTimeoutSec: 0,
-      routingWeights: {},
-      tokenRouterFailureCooldownMaxSec: 30 * 24 * 60 * 60,
-      adminIpAllowlist: [],
-      systemProxyUrl: '',
-      payloadRules: {},
-    });
-
-    let root!: ReactTestRenderer;
-    try {
-      await act(async () => {
-        root = create(
-          <MemoryRouter>
-            <ToastProvider>
-              <Settings />
-            </ToastProvider>
-          </MemoryRouter>,
-        );
-      });
-      await flushMicrotasks();
-
-      const addButton = root.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && collectText(node).trim() === '新增规则'
-      ));
-
-      await act(async () => {
-        addButton.props.onClick();
-      });
-
-      const protocolSelect = root.root.find((node) => (
-        node.props['data-testid'] === 'payload-rule-protocol-1'
-      ));
-      const options = Array.isArray(protocolSelect.props.options)
-        ? protocolSelect.props.options
-        : [];
-      const values = options.map((option: { value: string }) => option.value);
-
-      expect(values).toEqual(expect.arrayContaining([
-        '',
-        'sub2api',
-        'new-api',
-        'anyrouter',
-      ]));
     } finally {
       root?.unmount();
     }

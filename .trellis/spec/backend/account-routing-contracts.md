@@ -27,15 +27,17 @@
 
 查询成功但完全没有签到状态字段时，允许向标准接口提交一次。提交不跟随重定向。超时、回执不明或收到 5xx（含 JSON 错误，已识别的人工验证除外）时只回读一次状态，不重发。回读明确已签才记成功，奖励未知时不按余额差推算。收到 5xx 响应头后即使正文中断，回读仍无法确认时也返回 `unconfirmed` 并保留原 HTTP 状态码。
 
-凭据被拒时保留首个有效原因，HTTP 401 保留状态码供调度层识别凭据过期。状态查询或旧协议提交明确拒绝凭据时返回 `claimState: 'not_accepted'`，有状态接口的面板提交被拒时返回 `rejected`。调度层严格匹配已签到回执，不能把 `not already checked in` 等否定文案记成成功或更新 `lastCheckinAt`。带 `claimState` 的结果中仅 `not_accepted` 可自动重登。此字段不进入接口或日志。
+凭据被拒时保留首个有效原因，HTTP 401 保留状态码供调度层识别凭据过期。状态查询或旧协议提交明确拒绝凭据时返回 `claimState: 'not_accepted'`，有状态接口的面板提交被拒时返回 `rejected`。提交失败时严格匹配已签到回执，不能把 `not already checked in` 等否定文案记成成功或更新 `lastCheckinAt`。带 `claimState` 的结果中仅 `not_accepted` 可自动重登。此字段不进入接口或日志。
 
-提交回执中的 `reward` 已按展示单位换算，`quota_awarded` 按站点额度单位换算。只有扁平 `checked_in` 状态才允许将 `data.quota` 作为奖励。忽略负数和非有限数，奖励字段优先于消息中的数字。仅直接签到成功且奖励字段和消息均无有效数值时，才允许按近期余额差推算。任一处明确为零都不推算。PoW（独立单词）、工作量证明和 Turnstile 分别保留具体原因，按 `skipped` 记录和提醒。仅在提交失败且原因不明时读取一次公开状态，只有 `pow_enabled === true` 才提示 PoW。查询失败保留原错误。
+提交回执中的 `reward` 已按展示单位换算，`quota_awarded` 按站点额度单位换算。只有扁平 `checked_in` 状态才允许将 `data.quota` 作为奖励。忽略负数和非有限数，奖励字段优先于消息中的数字。站点级访问令牌仅从“获得”“奖励”“reward”“received”等明确提示后读取金额，不能把天数或日期作为奖励。仅直接签到成功且奖励字段和消息均无有效数值时，才允许按近期余额差推算。任一处明确为零都不推算。失败回执中的 PoW（独立单词）、工作量证明和 Turnstile 分别保留具体原因，按 `skipped` 记录和提醒。仅在提交失败且原因不明时读取一次公开状态，只有 `pow_enabled === true` 才提示 PoW。查询失败保留原错误。
 
-AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
+New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归一化平台和 `isNewApiAccessToken` 判断。预览、新建、PUT 更换凭据和 `rebind-session` 各用 Bearer 读取一次资料，以返回的用户 ID 为准，不探测 ID 或追加诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。
 
-使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。签到要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
+使用该令牌查余额和签到时，先用不带本地 ID 的 `/api/user/self` 核对身份。上游提供 `status` 时必须为数字 `1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。绑定签到要求显式保存正整数 ID，不能从用户名推测。核对后走上文的通用状态查询和单次提交流程。Cookie 仅在本次签到内传递，提交后不跟随重定向、不重放。
 
-同一进程内，同一连接和身份代次共享签到过程。提交前仍须核对代次、凭据和设置。按站点和已核实的上游用户 ID 合并重叠的领取，同用户换令牌不重复提交，切换用户独立执行。并发查询中迟到的未签状态不能再次提交。
+站点级访问令牌的提交回执即使标记成功，也要在替换上游提示前识别 Turnstile 校验。需要人工验证时记为 `skipped`，不记奖励、不更新最近签到时间。成功回执仅提到 PoW 时仍算成功。已签到提示沿用调度层的宽松匹配，紧跟天数的中英文短语只表示签到统计，保留本次奖励。同一回执另有“今日已签到”等重复提示时，奖励仍为零。
+
+同一进程内，同一连接、身份代次和规范化目标地址共享签到过程。提交前仍须核对代次、凭据和设置。按站点 ID、规范化目标地址和已核实的上游用户 ID 合并重叠的领取。同用户换令牌不重复提交，切换地址或用户独立执行。并发查询中迟到的未签状态不能再次提交。
 
 同一连接的重叠触发只记录一次。不同连接核实为同一用户时，各自记录结果，按各自身份代次更新状态和余额。奖励只归提交方，其他连接成功时记录今日已签到、奖励为零。提交方凭据失效时，其他连接保留自身凭据状态，按未确认签到记录失败以便重试。
 
@@ -74,10 +76,10 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | 更新 API Key 或 Session 时明确要求 `disabled` | 保存为停用，不发现模型 |
 | 过期连接的新 Session 验证失败 / 新 API Key 模型发现失败 | 前者保留原凭据，后者保留新 Key；均保持 `expired` |
 | New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
-| AnyRouter 已签到或明确回复重复签到 | 成功，奖励为 `0`，不按余额差额推断 |
-| AnyRouter 身份不符、状态不明确或回执含糊 | 不记成功，保留人工验证、接口不支持和凭据失效的独立分类 |
-| AnyRouter 签到接口返回非 2xx | 只读取一次正文，保留 HTTP 状态和已知令牌错误码。明确过期或已失效时标为 `expired`，普通 403、请求编号 401 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。ESA 页面使用固定浏览器验证提示，不回显上游正文 |
-| AnyRouter 成功回执含有限非负数 `quota_awarded` | 除以 `500000` 记账，`250000` 记为 `0.5`，明确的零值不被余额变化覆盖 |
+| New API 已签到或明确回复重复签到 | 成功，奖励为 `0`，不按余额差额推断 |
+| New API 绑定身份不符或状态字段冲突 | 不提交，保留人工验证、接口不支持和凭据失效的独立分类 |
+| New API 站点级访问令牌签到被拒 | 明确过期或已失效时标为 `expired`，普通 403、请求编号 401 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。只记录固定提示，不回显上游正文 |
+| 提交已收到 HTTP 401 响应头但正文中断 | 保留 401，不回读状态。有状态接口返回 `rejected`，旧面板按既有规则换用凭据 |
 | 本地禁用 Key、上游启用 | 同步后保持本地禁用 |
 | 无下游会话 ID | 不建立粘性绑定 |
 
@@ -93,8 +95,8 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
 - `platforms/newApiCheckin.test.ts`、`checkinService.autoRelogin.test.ts`、`manualCheckinReminderService.test.ts` 检查两种签到状态、旧协议、读写次数、凭据和 ID、奖励、人工验证与历史记录。
-- `accounts.anyrouter.test.ts`、`anyrouter.test.ts`、`checkinService.anyrouter.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
-- `accountCredentialUpdateService.test.ts`、`accounts.anyrouter.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
+- `accounts.newApiAccessToken.test.ts`、`newApi.boundProfile.test.ts`、`checkinService.newApiAccessToken.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
+- `accountCredentialUpdateService.test.ts`、`accounts.newApiAccessToken.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
 - `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。
 - `alertRules.test.ts`：已知非鉴权错误反例与明确凭据错误正例。
 - `sites.detection-failure.test.ts`：400、无入库、显式指定平台后成功。

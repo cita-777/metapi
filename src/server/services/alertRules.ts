@@ -113,20 +113,10 @@ export function isAlreadyCheckedInMessage(message?: string | null, mode: 'legacy
     return /^(?:重复签到|(?:您|你)?(?:今日|今天)?已(?:经)?签到(?:过)?(?:啦|了)?)[。.!！]?$/.test(text)
       || /^(?:you (?:have )?)?already (?:checked in(?: today)?|signed in today)[.!]?$/i.test(text);
   }
-  const normalized = text.toLowerCase();
-  return (
-    normalized.includes('already checked in') ||
-    normalized.includes('already signed') ||
-    normalized.includes('already sign in') ||
-    text.includes('今日已签到') ||
-    text.includes('今天已签到') ||
-    text.includes('今天已经签到') ||
-    text.includes('今日已经签到') ||
-    text.includes('已经签到') ||
-    text.includes('已签到') ||
-    text.includes('重复签到') ||
-    text.includes('签到过')
-  );
+  // 天数只修饰紧邻的签到短语，同一句里仍可能另有“今日已签到”。
+  return text.includes('重复签到')
+    || /(?:已(?:经)?签到|签到过)(?!过?\s*\d+\s*天)/.test(text)
+    || /already (?:checked in|signed|sign in)(?!\s+(?:in\s+)?(?:for\s+)?\d+\s+days?\b)/i.test(text);
 }
 
 export function checkinVerificationKind(message?: string | null): 'PoW' | 'Turnstile' | undefined {

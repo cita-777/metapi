@@ -15,8 +15,8 @@ const matrix = downstreamFormats.flatMap((downstream) => [
 ]);
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
-].map((platform) => ({ downstream: 'chat' as const, platform, upstream: platform === 'anyrouter' ? 'messages' : 'chat' }));
+  'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
+].map((platform) => ({ downstream: 'chat' as const, platform, upstream: 'chat' }));
 const NOT_COVERED = {
   codex: '多轮 Responses 用例覆盖 HTTP 转发，未覆盖 OAuth 会话和令牌刷新。',
   antigravity: '需要 Google OAuth、项目绑定及 Cloud Code 内部端点。',

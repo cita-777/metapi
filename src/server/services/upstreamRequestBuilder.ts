@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
 import { headerValueToString, getInputHeader } from '../shared/headers.js';
@@ -34,10 +35,6 @@ function resolveRequestedModelForPayloadRules(input: {
     || asTrimmedString(input.openaiBody.model)
     || input.modelName.trim()
   );
-}
-
-function normalizePlatformName(platform?: string): string {
-  return platform?.trim().toLowerCase() ?? '';
 }
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -255,7 +252,7 @@ function ensureResponsesAcceptHeader(
       accept: 'text/event-stream',
     };
   }
-  if (normalizePlatformName(input.sitePlatform) === 'sub2api') {
+  if (normalizePlatformAlias(input.sitePlatform) === 'sub2api') {
     return {
       ...nextHeaders,
       accept: 'application/json',
@@ -382,6 +379,7 @@ export function buildUpstreamEndpointRequest(input: {
   tokenValue: string;
   oauthProvider?: string;
   oauthProjectId?: string;
+  siteId?: number;
   sitePlatform?: string;
   siteUrl?: string;
   openaiBody: Record<string, unknown>;
@@ -399,7 +397,7 @@ export function buildUpstreamEndpointRequest(input: {
   body: Record<string, unknown>;
   runtime?: ProviderRuntimeDescriptor;
 } {
-  const sitePlatform = normalizePlatformName(input.sitePlatform);
+  const sitePlatform = normalizePlatformAlias(input.sitePlatform);
   const providerProfile = resolveProviderProfile(sitePlatform);
   const isClaudeUpstream = sitePlatform === 'claude';
   const isGeminiUpstream = sitePlatform === 'gemini';
@@ -527,7 +525,8 @@ export function buildUpstreamEndpointRequest(input: {
       payload: body,
       modelName: input.modelName,
       requestedModel: requestedModelForPayloadRules,
-      protocol: sitePlatform,
+      protocol: input.sitePlatform,
+      siteId: input.siteId,
     }) as T
   );
 
@@ -767,7 +766,7 @@ export function buildClaudeCountTokensUpstreamRequest(input: {
     action: 'countTokens';
   };
 } {
-  const sitePlatform = normalizePlatformName(input.sitePlatform);
+  const sitePlatform = normalizePlatformAlias(input.sitePlatform);
   const claudeHeaders = extractClaudePassthroughHeaders(input.downstreamHeaders);
   const { body: bodyWithoutBetas, betas } = extractClaudeBetasFromBody({
     ...stripClaudeMessagesContinuationFields(input.claudeBody),

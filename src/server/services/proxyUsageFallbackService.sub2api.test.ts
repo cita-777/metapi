@@ -175,20 +175,22 @@ describe('proxyUsageFallbackService sub2api', () => {
   }
 
   it.each([
-    ['anyrouter', 'fixture', true],
-    ['new-api', 'fixture', false],
+    ['anyrouter', 's'.repeat(80), true],
+    ['new-api', 's'.repeat(80), true],
+    ['anyrouter', 't'.repeat(32), false],
+    ['new-api', 't'.repeat(32), false],
     ['anyrouter', `nap_${'T'.repeat(43)}`, false],
     ['new-api', `nap_${'T'.repeat(43)}`, false],
   ] as const)('%s 自助日志读取只发一次请求并保留账号分组倍率（%#）', async (platform, token, cookieFirst) => {
     const now = Date.now();
-    fetchMock.mockImplementation(async (_url, { headers }) => usageReply(now, headers.Cookie === 'session=fixture' ? 0.5 : 2));
+    fetchMock.mockImplementation(async (_url, { headers }) => usageReply(now, headers.Cookie === 'session=' + token ? 0.5 : 2));
     const usage = await readUsage(now, platform, token);
     expect(usage.selfLogBillingMeta?.groupRatio).toBe(cookieFirst ? 0.5 : 2);
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
     expect(new URL(url).pathname).toBe('/api/log/self');
     expect(init.headers['New-Api-User']).toBe('42');
-    expect(init.headers.Cookie).toBe(cookieFirst ? 'session=fixture' : undefined);
+    expect(init.headers.Cookie).toBe(cookieFirst ? 'session=' + token : undefined);
     expect(init.headers.Authorization === (cookieFirst ? undefined : `Bearer ${token}`)).toBe(true);
   });
 
@@ -203,7 +205,8 @@ describe('proxyUsageFallbackService sub2api', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(new URL(url).pathname).toBe('/api/log/self');
-      expect(new URL(url).searchParams.has(platform === 'anyrouter' ? 'page_size' : 'size')).toBe(true);
+      expect(new URL(url).searchParams.get('page_size')).toBe('20');
+      expect(new URL(url).searchParams.get('size')).toBe('20');
       expect(init.method).toBe('GET');
       expect(init.headers['New-Api-User']).toBe('42');
       expect(init.headers.Authorization === `Bearer ${token}`).toBe(true);

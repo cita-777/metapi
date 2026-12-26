@@ -506,6 +506,7 @@ export async function handleChatSurfaceRequest(
           tokenValue: selected.tokenValue,
           oauthProvider: oauth?.provider,
           oauthProjectId: oauth?.projectId,
+          siteId: selected.site.id,
           sitePlatform: selected.site.platform,
           siteUrl: siteApiBaseUrl,
           openaiBody: bodyForEndpoint,
