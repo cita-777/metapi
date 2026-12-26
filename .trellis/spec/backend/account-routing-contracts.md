@@ -21,6 +21,10 @@
 
 OpenRouter 粘贴、替换模型 Key 和轮换管理 Key 时在事务外验证凭据，在写入事务内通过 `siteWriteScope` 复核站点。编辑连接时仅非空 `apiToken` 触发模型 Key 验证和站点复核，传 `null` 或空字符串清空时跳过这两步。手填模型 Key 与账号默认项必须一致，选中停用的 Key 返回 409 并回滚，先在令牌管理中启用才能选择。
 
+OpenRouter 新增连接自动创建和令牌页新建模型 Key 共用创建前检查。验证管理 Key 前拒绝无法落实的面板限制、分组和非 `manual` 来源，返回 400 并指出字段。空白文本、`expiredTime: -1`、`unlimitedQuota: true` 和 `modelLimitsEnabled: false` 不表示限制。美元限额使用 `limitUsd`，令牌的 `modelAllowlist` 仅在本地生效。
+
+验证通过后在短事务中先插入创建登记，再用 `requireUnchangedSite(tx, site, 'active')` 复核站点仍启用且平台、地址未变。冲突返回 409 并回滚登记，可重用原 `creationId`。提交事务后才发起 `POST /keys`。保存一次性回执时仍先锁登记再核对站点，若仅变为停用则保留 Key，平台或地址变化则提示用户核对上游已创建的 Key。
+
 实现 `getModelPricing` 的平台按实际转发通道或路由单元成员的 Key 刷新参考价。按连接合并请求，第一个 Key 失败后允许其他 Key 补查，保留仍有效的目录和参考价。其他平台仍按连接去重。
 
 账号备份在同一只读查询事务中顺序读取账号、令牌、创建登记和通道。SQLite 复用顶层事务队列，MySQL 和 PostgreSQL 使用 `repeatable read`。

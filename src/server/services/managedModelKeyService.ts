@@ -5,7 +5,7 @@ import { exactTextMatch } from '../db/textComparison.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { lockAccountIdentity } from './accountIdentityTransaction.js';
+import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
 import { verifyTypedKey } from './accountTokenVerification.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type CreateApiTokenResult, type PlatformAdapter } from './platforms/base.js';
@@ -26,6 +26,23 @@ type CreateInput = {
 
 const pending = new Set<string>();
 const duplicateMessage = '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交';
+
+// 只允许未设置或等同于未设置的面板选项。New API 用 -1 表示永不过期，0 表示已过期。
+const inactiveCreationOptions: Record<string, readonly unknown[]> = {
+  remainQuota: [], unlimitedQuota: [true], expiredTime: [-1, '-1'],
+  allowIps: [], modelLimitsEnabled: [false], modelLimits: [], group: [],
+  source: ['manual'], // 本地创建记录固定使用 manual。
+};
+
+export function assertSupportedModelKeyOptions(body: Record<string, unknown>) {
+  for (const [field, defaults] of Object.entries(inactiveCreationOptions)) {
+    const raw = body[field];
+    const value = typeof raw === 'string' ? raw.trim() : raw;
+    if (value === undefined || value === '' || defaults.includes(value)) continue;
+    const hint = field === 'remainQuota' || field === 'unlimitedQuota' ? '，请使用美元消费限额（USD）' : '';
+    throw new Error(`OpenRouter 新建模型 Key 不支持字段 ${field}${hint}`);
+  }
+}
 
 export function assertModelKeyCreationAllowed(site: Site) {
   if (isSiteDisabled(site.status)) throw new Error('站点已禁用，无法创建令牌');
@@ -81,8 +98,13 @@ export async function createManagedModelKey(input: CreateInput) {
       exactTextMatch(operations.createdAt, registration.createdAt, runtimeDbDialect),
     );
     try {
-      await db.insert(operations).values(registration).run();
-    } catch {
+      await db.transaction(async (tx: typeof db) => {
+        // 与回执写入保持相同的加锁顺序。验证期间站点变更时一并回滚登记。
+        await tx.insert(operations).values(registration).run();
+        await requireUnchangedSite(tx, site, 'active');
+      });
+    } catch (error) {
+      if (error instanceof AccountUpdateConflictError) throw error;
       if (await db.select({ key: operations.operationKey }).from(operations).where(eq(operations.operationKey, operationKey)).get()) {
         throw new Error(duplicateMessage);
       }
@@ -107,6 +129,7 @@ export async function createManagedModelKey(input: CreateInput) {
         // 与账号恢复一样先写登记，再触碰站点、账号和令牌。后续任一步失败都会回滚这次状态变更。
         const claimed = await tx.update(operations).set({ result: JSON.stringify({ committed: true }) }).where(submitted).run();
         if (claimed.changes !== 1) throw new Error();
+        // 完整 Key 只返回一次。提交后仅停用站点仍须保存，平台或地址变化则要求人工核对。
         await requireUnchangedSite(tx, site);
         const owner = 'insertAccount' in input ? await input.insertAccount(tx)
           : await lockAccountIdentity(tx, input.account.id, input.account.identityRevision);

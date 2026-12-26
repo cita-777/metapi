@@ -1,6 +1,6 @@
 ﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
 import { verifyModelKey } from '../../services/accountTokenVerification.js';
-import { createManagedModelKey } from '../../services/managedModelKeyService.js';
+import { assertSupportedModelKeyOptions, createManagedModelKey } from '../../services/managedModelKeyService.js';
 import { isSiteDisabled } from '../../shared/siteStatus.js';
 import { withTimeout } from '../../shared/async.js';
 import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
@@ -591,11 +591,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     if (managed) {
-      if (body.remainQuota !== undefined || body.unlimitedQuota === false) {
-        return reply.code(400).send({ success: false, message: '请使用美元消费限额（USD）' });
-      }
       let created;
       try {
+        assertSupportedModelKeyOptions(body);
         created = await withAccountProxyOverride(getProxyUrlFromExtraConfig(account.extraConfig), () =>
           createManagedModelKey({
             account, site, adapter, managementKey: account.accessToken, name: body.name,
@@ -603,6 +601,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
           }));
       } catch (error) {
+        if (error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
+        }
         return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '可能已创建，请先到 OpenRouter 核对，勿重复提交' });
       }
       invalidateTokenRouterCache();

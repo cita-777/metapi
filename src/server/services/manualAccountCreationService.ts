@@ -1,7 +1,7 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
-import { assertModelKeyCreationAllowed, createManagedModelKey, withModelKeyCreationLock } from './managedModelKeyService.js';
+import { assertModelKeyCreationAllowed, assertSupportedModelKeyOptions, createManagedModelKey, withModelKeyCreationLock } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
@@ -146,6 +146,7 @@ export async function createManualAccount(input: CreateManualAccountParams): Pro
   const run = () => withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
   if (!usesManagementKey(input.site.platform) || input.body.autoCreateModelKey !== true) return run();
   // 新连接在进入创建服务前就会请求上游验证管理 Key。
+  assertSupportedModelKeyOptions(input.body);
   assertModelKeyCreationAllowed(input.site);
   return withModelKeyCreationLock(input.rawAccessToken, run);
 }

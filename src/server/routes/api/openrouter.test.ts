@@ -435,18 +435,59 @@ describe('OpenRouter', () => {
     }
   });
 
-  async function disableSite() {
+  async function changeSite(change: '禁用' | '平台变更' | '地址变更') {
     const { db, schema } = database;
-    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    const fields = change === '禁用' ? { status: 'disabled' }
+      : change === '平台变更' ? { platform: 'openai' } : { url: url + '/other' };
+    await db.update(schema.sites).set(fields).where(eq(schema.sites.id, 1)).run();
   }
 
   it('停用站点仍可只登记管理 Key', async () => {
-    await disableSite();
+    await changeSite('禁用');
     const id = await finish(await create({ autoCreateModelKey: false }));
     expect((await account(id))?.accessToken === management).toBe(true);
     expect(calls).toContain('management GET /key');
     expect(calls).not.toContain('management POST /keys');
     expect(await tokens()).toHaveLength(0);
+  });
+
+  it.each([
+    ['remainQuota', 10], ['unlimitedQuota', false], ['expiredTime', 2_000_000_000],
+    ['expiredTime', '2032-01-01T00:00:00Z'], ['expiredTime', 0], ['expiredTime', 'invalid'],
+    ['allowIps', '127.0.0.1'], ['modelLimitsEnabled', true], ['modelLimits', model],
+    ['group', 'vip'], ['source', 'sync'],
+  ] as const)('新建模型 Key 在验证前拒绝不支持的 %s=%s', async (field, value) => {
+    const accountId = await finish(await create());
+    calls.length = 0;
+    const response = await post('/api/account-tokens', { accountId, creationId: randomUUID(), [field]: value });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().message).toContain(field);
+    expect(calls).toHaveLength(0);
+    expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
+    expect(await tokens()).toHaveLength(0);
+  });
+
+  it.each([-1, ' -1 ', '  '])('新建模型 Key 接受无限制选项（expiredTime=%s），保留本地模型范围和美元限额', async (expiredTime) => {
+    const accountId = await finish(await create());
+    const response = await post('/api/account-tokens', {
+      accountId, creationId: randomUUID(), limitUsd: 0.5, modelAllowlist: [model], source: 'manual',
+      unlimitedQuota: true, remainQuota: '', expiredTime, allowIps: ' ', modelLimitsEnabled: false, modelLimits: '', group: '',
+    });
+    expect(response.statusCode).toBe(200);
+    expect(creationBody).toEqual({ name: 'metapi', limit: 0.5 });
+    expect((await tokens())[0].modelAllowlist).toBe(JSON.stringify([model]));
+  });
+
+  it('自动创建模型 Key 同样在验证前拒绝额外传入的限制，修正后可用同一提交 ID 创建', async () => {
+    const input = { autoCreateModelKey: true, creationId: randomUUID() };
+    verificationStatus = 401;
+    const rejected = await create({ ...input, allowIps: '127.0.0.1' });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().message).toContain('allowIps');
+    expect(calls).toHaveLength(0);
+    verificationStatus = 200;
+    await finish(await create(input));
+    expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
   });
 
   describe.each(['新建连接', '令牌页新建'])('%s', (entry) => {
@@ -460,7 +501,7 @@ describe('OpenRouter', () => {
     it('停用站点不登记创建操作、不请求上游，启用后可继续提交原表单', async () => {
       const { db, schema } = database;
       const submit = await prepareSubmit();
-      await disableSite();
+      await changeSite('禁用');
       calls.length = 0;
       const rejected = await submit();
       expect(rejected.statusCode).toBe(400);
@@ -475,13 +516,47 @@ describe('OpenRouter', () => {
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
     });
 
+    it.each(['禁用', '平台变更', '地址变更'] as const)('验证期间站点%s，撤销创建登记且恢复后可重用提交 ID', async (change) => {
+      const { db, schema } = database;
+      const submit = await prepareSubmit();
+      calls.length = 0;
+      onVerify = () => changeSite(change);
+      const rejected = await submit();
+      expect(rejected.statusCode).toBe(409);
+      expect(rejected.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(calls).toEqual(['management GET /key']);
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
+      expect(await tokens()).toHaveLength(0);
+      expect(await db.select({ id: schema.accounts.id }).from(schema.accounts).all()).toHaveLength(entry === '新建连接' ? 0 : 1);
+      onVerify = undefined;
+      await db.update(schema.sites).set({ status: 'active', platform: 'openrouter', url }).where(eq(schema.sites.id, 1)).run();
+      const created = await submit();
+      if (entry === '新建连接') await finish(created);
+      else expect(created.json().committed).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    });
+
     it('上游创建过程中停用站点仍按原身份保存已创建的模型 Key', async () => {
       const submit = await prepareSubmit();
-      onCreate = disableSite;
+      onCreate = () => changeSite('禁用');
       const response = await submit();
       if (entry === '新建连接') await finish(response);
       else expect(response.json().committed).toBe(true);
       expect((await tokens()).some((token) => token.token === modelKey)).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    });
+
+    it.each(['平台变更', '地址变更'] as const)('上游创建过程中站点%s，保留登记并提示核对已创建的 Key', async (change) => {
+      const { db, schema } = database;
+      const submit = await prepareSubmit();
+      onCreate = () => changeSite(change);
+      const response = await submit();
+      expect(response.json().message).toContain('OpenRouter 已创建模型 Key「metapi」');
+      expect(response.json().message).toContain('核对并移除');
+      expect(response.body.includes(modelKey)).toBe(false);
+      expect(await tokens()).toHaveLength(0);
+      await db.update(schema.sites).set({ platform: 'openrouter', url }).where(eq(schema.sites.id, 1)).run();
+      expect((await submit()).json().message).toContain('已提交过本次操作');
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
     });
 
