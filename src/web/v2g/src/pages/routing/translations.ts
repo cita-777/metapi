@@ -1,4 +1,7 @@
 export const routingTranslations: Record<string, string> = {
+  '同协议通道': 'Channels by client protocol',
+  '支持': 'Yes',
+  '不支持': 'No',
   '{greeting} · 站点：{sites} · 模型：{models} · 服务端真实数据': '{greeting} · Sites: {sites} · Models: {models} · Live server data',
   '模型：{models} · 余额：{balance}': 'Models: {models} · Balance: {balance}',
 

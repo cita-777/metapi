@@ -1,6 +1,6 @@
 import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { fetch } from 'undici';
+import { ProxyDispatchTrace } from '../../proxy-core/proxyDispatchTrace.js';
 import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
@@ -89,6 +89,7 @@ export async function completionsProxyRoute(app: FastifyInstance) {
       const forwardBody = { ...body, model: upstreamModel };
       const startTime = Date.now();
       const attempt = {
+        dispatchTrace: new ProxyDispatchTrace(),
         surface: 'completions' as const,
         request,
         selected,
@@ -100,9 +101,9 @@ export async function completionsProxyRoute(app: FastifyInstance) {
       try {
         const { upstream, firstByteLatencyMs } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
           const attemptStartedAtMs = Date.now();
-          const targetUrl = buildUpstreamUrl(target.baseUrl, '/v1/completions');
+          const targetUrl = buildUpstreamUrl(target.baseUrl, downstreamPath);
           const response = await fetchWithObservedFirstByte(
-            async (signal) => fetch(targetUrl, withSiteRecordProxyRequestInit(selected.site, {
+            async (signal) => attempt.dispatchTrace.fetch(downstreamPath, targetUrl, withSiteRecordProxyRequestInit(selected.site, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

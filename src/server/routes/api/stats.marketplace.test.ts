@@ -107,6 +107,7 @@ describe('/api/models/marketplace', () => {
     expect(response.statusCode).toBe(200);
     const model = response.json().models[0];
     expect(model).toMatchObject({ name: 'gpt-known', availability: 'disabled', sources: ['manual'], routeIds: [route.id], contextLength: null, pricingSources: [] });
+    expect(model.protocolCounts.responses).toEqual({ supported: 0, unknown: 0, unsupported: 0 });
     expect(model.accounts[0]).toMatchObject({ id: account.id, status: 'disabled', siteId: site.id, credentialMode: 'apikey' });
     expect(JSON.stringify(response.json())).not.toContain('secret');
   });

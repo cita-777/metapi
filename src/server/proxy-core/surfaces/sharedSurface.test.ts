@@ -375,6 +375,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
 
     expect(composeProxyLogMessageMock).toHaveBeenCalledWith({
+      protocol: { downstreamProtocol: 'chat', downstreamTransport: 'http', dispatches: [], streamEndReason: null },
       clientKind: 'codex',
       sessionId: 'sess-1',
       traceHint: 'trace-1',

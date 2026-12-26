@@ -325,6 +325,7 @@ export async function handleChatSurfaceRequest(
   const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
   const maxRetries = getProxyMaxChannelRetries();
   const failureToolkit = createSurfaceFailureToolkit({
+    isStream,
     warningScope: 'chat',
     downstreamPath,
     maxRetries,
@@ -443,6 +444,7 @@ export async function handleChatSurfaceRequest(
       ),
     ];
     const endpointRuntimeContext = {
+      accountId: selected.account.id,
       siteId: selected.site.id,
       modelName,
       downstreamFormat,
@@ -526,6 +528,7 @@ export async function handleChatSurfaceRequest(
         };
       };
       const dispatchRequest = createSurfaceDispatchRequest({
+        dispatchTrace: failureToolkit.dispatchTrace,
         site: selected.site,
         siteUrl: siteApiBaseUrl,
         accountExtraConfig: selected.account.extraConfig,
@@ -574,6 +577,7 @@ export async function handleChatSurfaceRequest(
         onAttemptFailure: async (ctx) => {
           const memoryWrite = recordUpstreamEndpointFailure({
             ...endpointRuntimeContext,
+            requestPath: ctx.request.path,
             endpoint: ctx.request.endpoint,
             status: ctx.response.status,
             errorText: ctx.rawErrText,
@@ -599,6 +603,7 @@ export async function handleChatSurfaceRequest(
         onAttemptSuccess: async (ctx) => {
           const memoryWrite = recordUpstreamEndpointSuccess({
             ...endpointRuntimeContext,
+            requestPath: ctx.request.path,
             endpoint: ctx.request.endpoint,
           });
           const responseBody = await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
@@ -839,6 +844,7 @@ export async function handleChatSurfaceRequest(
           const fallbackText = await readRuntimeResponseText(upstream);
           rawText = fallbackText;
           if (looksLikeResponsesSseText(fallbackText)) {
+            failureToolkit.dispatchTrace.markSse();
             const streamResult = await streamSession.run(
               createSingleChunkStreamReader(fallbackText),
               streamResponse,
@@ -1058,6 +1064,7 @@ export async function handleChatSurfaceRequest(
       } else {
         rawText = await readRuntimeResponseText(upstream);
         if (looksLikeResponsesSseText(rawText)) {
+          failureToolkit.dispatchTrace.markSse();
           collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
           upstreamData = collected.payload;
         } else {
@@ -1526,6 +1533,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
       const countTokensResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
         let upstreamRequest = buildRequest();
         const dispatch = createSurfaceDispatchRequest({
+          dispatchTrace: failureToolkit.dispatchTrace,
           site: selected.site,
           siteUrl: target.baseUrl,
           accountExtraConfig: selected.account.extraConfig,

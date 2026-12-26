@@ -226,7 +226,10 @@ export const antigravityExecutor: RuntimeExecutor = {
         try {
           response = await performFetch(
             input,
-            withRequestBody(input.request, runtimeBody, minimalHeaders),
+            withRequestBody({
+              ...input.request,
+              retryReason: lastResponse ? 'capacity' : input.request.retryReason,
+            }, runtimeBody, minimalHeaders),
             requestUrl,
           );
         } catch (error) {

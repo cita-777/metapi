@@ -259,6 +259,9 @@ describe('routing insights persisted facts', () => {
       .values(
         Array.from({ length: 1002 }, (_, index) => ({
           status: 'failed',
+          errorMessage: index === 0
+            ? '[wire:1|chat|sse|upstream_error|/v1/messages,http,|/v1/messages,sse,body] [downstream:/v1/chat/completions]'
+            : '[downstream:/v1/chat/completions]',
           modelRequested: index === 0 ? ' =HYPERLINK("bad")' : 'matched',
           createdAt: '2026-12-07 04:00:00',
           totalTokens: 10,
@@ -281,6 +284,9 @@ describe('routing insights persisted facts', () => {
     for await (const part of prepared.csv) parts.push(part);
     expect(prepared.count).toBe(1002);
     expect(parts).toHaveLength(1003);
+    expect(parts[0]).toContain('downstreamProtocol,upstreamProtocol,upstreamEndpoint');
+    expect(parts[1]).toContain('"chat","messages","/v1/messages","sse","sse","true","2","body","upstream_error"');
+    expect(parts[2].trim()).toMatch(/(?:,""){9}$/);
     expect(parts.join('')).toContain('\' =HYPERLINK(""bad"")');
     expect(parts.join('')).not.toContain('late-backdated');
     await expect(

@@ -631,6 +631,30 @@ describe("stats proxy logs routes", () => {
     expect(detailBody.clientFamily).toBe("codex");
     expect(detailBody.clientAppId).toBe(null);
     expect(detailBody.clientAppName).toBe(null);
+    expect(listBody.items[0]).not.toHaveProperty("protocol");
+    expect(detailBody).not.toHaveProperty("protocol");
+  });
+
+  it("exposes dispatches separately from the existing message in both log views", async () => {
+    const errorMessage = "[downstream:/v1/responses] [upstream:/v1/messages] [usage:upstream]";
+    const row = await db.insert(schema.proxyLogs).values({
+      modelRequested: "observed-model",
+      status: "success",
+      errorMessage: `[wire:1|responses|http|completed|/v1/messages,http,|/v1/messages,sse,body] ${errorMessage}`,
+    }).returning().get();
+    const root = "/api/stats/proxy-logs";
+    for (const url of [`${root}?view=query`, `${root}?summaryScope=filtered`, `${root}/${row.id}`, `${root}/${row.id}?view=insights`]) {
+      const response = await app.inject({ method: "GET", url });
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body.items?.[0] ?? body).toMatchObject({
+        id: row.id, errorMessage, usageSource: "upstream",
+        protocol: {
+          downstreamProtocol: "responses", upstreamProtocol: "messages", converted: true,
+          dispatchCount: 2, retryReasons: ["body"], streamEndReason: "completed",
+        },
+      });
+    }
   });
 
   it("returns unknown usage source and nullable token fields for logs without recovered usage", async () => {

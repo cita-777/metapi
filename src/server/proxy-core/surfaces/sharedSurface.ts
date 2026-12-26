@@ -1,4 +1,5 @@
 import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
+import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { errorMessage as getErrorMessage } from '../../shared/errors.js';
 import { getCurrentRequestLifecycle, requestCanRetry, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { FastifyRequest } from 'fastify';
@@ -235,6 +236,7 @@ export function getSurfaceRequestFailure(error: unknown): {
 }
 
 export function createSurfaceDispatchRequest(input: {
+  dispatchTrace?: ProxyDispatchTrace;
   site: SiteProxyConfigLike & { url: string };
   accountExtraConfig?: string | null;
   siteUrl?: string;
@@ -246,6 +248,7 @@ export function createSurfaceDispatchRequest(input: {
     signal?: AbortSignal,
   ) => (
     dispatchRuntimeRequest({
+      dispatchTrace: input.dispatchTrace,
       siteUrl: input.siteUrl ?? input.site.url,
       targetUrl,
       signal,
@@ -290,7 +293,7 @@ export async function trySurfaceOauthRefreshRecovery<TRequest extends BuiltEndpo
 
     const refreshedRequest = input.buildRequest(input.ctx.request.endpoint);
     const refreshedTargetUrl = buildUpstreamUrl(input.siteUrl, refreshedRequest.path);
-    const refreshedResponse = await input.dispatchRequest(refreshedRequest, refreshedTargetUrl);
+    const refreshedResponse = await input.dispatchRequest({ ...refreshedRequest, retryReason: 'oauth_refresh' }, refreshedTargetUrl);
     if (input.ctx.response !== refreshedResponse && !input.ctx.response.bodyUsed) {
       await input.ctx.response.body?.cancel().catch(() => undefined);
     }
@@ -333,6 +336,7 @@ type RouteAttempt = {
   | { surface: 'videos' }
   | {
     surface: 'completions' | 'embeddings' | 'images' | 'search';
+    dispatchTrace: ProxyDispatchTrace;
     downstreamPath: string;
     clientContext: DownstreamClientContext;
     downstreamApiKeyId: number | null;
@@ -349,6 +353,7 @@ function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, 
   // 这些接口在发起日志写入后即可响应；Gemini 单独等待日志落库。
   void writeSurfaceProxyLog({
     warningScope: attempt.surface,
+    dispatchTrace: attempt.dispatchTrace,
     selected: attempt.selected,
     modelRequested: attempt.requestedModel,
     modelActual: attempt.modelName,
@@ -567,14 +572,18 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
 }
 
 export function createSurfaceFailureToolkit(input: {
+  isStream?: boolean;
   warningScope: SurfaceWarningScope;
   downstreamPath: string;
   maxRetries: number;
   clientContext?: DownstreamClientContext | null;
   downstreamApiKeyId?: number | null;
 }) {
+  const dispatchTrace = getCurrentRequestLifecycle()?.websocketTrace ?? new ProxyDispatchTrace();
   const log = (args: SurfaceLogEntry) => writeSurfaceProxyLog({
     ...args,
+    dispatchTrace,
+    downstreamTransport: input.isStream || args.isStream ? 'sse' : 'http',
     modelActual: args.selected.actualModel ?? null,
     warningScope: input.warningScope,
     downstreamPath: input.downstreamPath,
@@ -593,6 +602,7 @@ export function createSurfaceFailureToolkit(input: {
 
   return {
     log,
+    dispatchTrace,
     async handleUpstreamFailure(args: {
       selected: SurfaceSelectedChannel;
       requestedModel: string;
@@ -764,6 +774,7 @@ export function createSurfaceFailureToolkit(input: {
         }, args.selected.account.id, args.selected.sourceSnapshot));
       await recordMeteredSurfaceOutcome({
         ...args,
+        dispatchTrace,
         warningScope: input.warningScope,
         downstreamPath: input.downstreamPath,
         clientContext: input.clientContext,

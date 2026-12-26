@@ -9,7 +9,7 @@ import type {
 } from '../shared/routingInsights.js';
 import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { parseProxyLogBillingDetails } from './proxyLogStore.js';
-import { parseProxyLogMessageMeta } from './proxyLogMessage.js';
+import { projectProxyLogMessage } from './proxyLogMessage.js';
 import {
   formatUtcSqlDateTime,
   getResolvedTimeZone,
@@ -103,7 +103,7 @@ export function projectInsightLog(
   username: string | null,
   detail = false,
 ): InsightLog {
-  const metadata = parseProxyLogMessageMeta(log.errorMessage ?? '');
+  const metadata = projectProxyLogMessage(log.errorMessage);
   return {
     id: log.id,
     createdAt: log.createdAt,
@@ -126,7 +126,8 @@ export function projectInsightLog(
     accessType: log.accessTypeSnapshot ?? 'unknown',
     terminationReason: log.terminationReason ?? 'unknown',
     username,
-    errorMessage: log.errorMessage,
+    protocol: metadata.protocol,
+    errorMessage: metadata.errorMessage,
     usageSource: metadata.usageSource ?? null,
     clientFamily: log.clientFamily,
     ...(detail ? { billingDetails: parseProxyLogBillingDetails(log.billingDetails) } : {}),
@@ -223,6 +224,10 @@ const csvFields = [
   'estimatedCost',
   'usageSource',
 ] as const;
+const protocolCsvFields = [
+  'downstreamProtocol', 'upstreamProtocol', 'upstreamEndpoint', 'downstreamTransport',
+  'upstreamTransport', 'converted', 'dispatchCount', 'retryReasons', 'streamEndReason',
+] as const;
 function csvCell(value: unknown): string {
   const text = String(value ?? '').replace(/^[\t\r\n ]*[=+@-]/, "'$&");
   return `"${text.replaceAll('"', '""')}"`;
@@ -261,7 +266,7 @@ export async function prepareInsightLogExport(query: InsightLogQuery, nowMs = Da
       `筛选结果超过 ${INSIGHT_LOG_EXPORT_LIMIT} 条，请缩小日期范围后导出`,
     );
   async function* csv() {
-    yield `\ufeff${csvFields.join(',')}\r\n`;
+    yield `\ufeff${[...csvFields, ...protocolCsvFields].join(',')}\r\n`;
     const cursor = { createdAt: from, id: 0 };
     for (;;) {
       const rows: Array<{ log: typeof schema.proxyLogs.$inferSelect; username: string | null }> =
@@ -288,7 +293,11 @@ export async function prepareInsightLogExport(query: InsightLogQuery, nowMs = Da
       if (!rows.length) return;
       for (const row of rows) {
         const projected = projectInsightLog(row.log, row.username);
-        yield `${csvFields.map((field) => csvCell(projected[field])).join(',')}\r\n`;
+        const values = [
+          ...csvFields.map((field) => projected[field]),
+          ...protocolCsvFields.map((field) => projected.protocol?.[field]),
+        ];
+        yield `${values.map(csvCell).join(',')}\r\n`;
       }
       const last = rows.at(-1);
       if (!last?.log.createdAt || rows.length < 1000) return;

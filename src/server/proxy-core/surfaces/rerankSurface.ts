@@ -108,6 +108,7 @@ export async function handleRerankSurfaceRequest(
             body: forwardBody,
           }),
           dispatchRequest: createSurfaceDispatchRequest({
+            dispatchTrace: failureToolkit.dispatchTrace,
             site: selected.site,
             siteUrl: siteBaseUrl,
             accountExtraConfig: selected.account.extraConfig,

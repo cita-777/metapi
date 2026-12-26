@@ -10,6 +10,8 @@ import { queryInsightLogs, getInsightLogDetail, prepareInsightLogExport, Insight
 import { db, schema } from "../../db/index.js";
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { config } from "../../config.js";
+import { getDownstreamRoutingPolicy } from "../../services/downstreamPolicyService.js";
+import { tokenRouter } from "../../services/tokenRouter.js";
 import { getKnownModelsMarketplace } from "../../services/knownModelsMarketplaceService.js";
 import { refreshModelsForAccount } from "../../services/modelService.js";
 import * as routeRefreshWorkflow from "../../services/routeRefreshWorkflow.js";
@@ -36,7 +38,7 @@ import {
   getProxyDebugTraceDetail,
   listProxyDebugTraces,
 } from "../../services/proxyDebugTraceStore.js";
-import { parseProxyLogMessageMeta } from "../../services/proxyLogMessage.js";
+import { projectProxyLogMessage } from "../../services/proxyLogMessage.js";
 import { requiresManagedAccountTokens } from "../../services/accountExtraConfig.js";
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from "../../services/accountTokenService.js";
 import {
@@ -283,7 +285,7 @@ function displayProxyLogClientFamily(value: string | null): string | null {
   return PROXY_LOG_CLIENT_FAMILY_LABELS[value] || value;
 }
 
-function resolveProxyLogClientMeta(proxyLog: Record<string, unknown>) {
+function resolveProxyLogClientMeta(proxyLog: Record<string, unknown>, legacyClientKind: string | null) {
   const clientFamily =
     normalizeNullableText(proxyLog.clientFamily)?.toLowerCase() || null;
   const clientAppId =
@@ -300,12 +302,9 @@ function resolveProxyLogClientMeta(proxyLog: Record<string, unknown>) {
     };
   }
 
-  const legacyMeta = parseProxyLogMessageMeta(
-    typeof proxyLog.errorMessage === "string" ? proxyLog.errorMessage : "",
-  );
   return {
     clientFamily:
-      normalizeNullableText(legacyMeta.clientKind)?.toLowerCase() || null,
+      normalizeNullableText(legacyClientKind)?.toLowerCase() || null,
     clientAppId: null,
     clientAppName: null,
     clientConfidence: null,
@@ -391,12 +390,12 @@ function mapProxyLogRow(
   },
   options?: { includeBillingDetails?: boolean },
 ) {
-  const clientMeta = resolveProxyLogClientMeta(row.proxy_logs);
-  const legacyMeta = parseProxyLogMessageMeta(
+  const metadata = projectProxyLogMessage(
     typeof row.proxy_logs.errorMessage === "string"
       ? row.proxy_logs.errorMessage
-      : "",
+      : null,
   );
+  const clientMeta = resolveProxyLogClientMeta(row.proxy_logs, metadata.clientKind);
   return {
     ...row.proxy_logs,
     isStream:
@@ -416,7 +415,9 @@ function mapProxyLogRow(
     clientAppId: clientMeta.clientAppId,
     clientAppName: clientMeta.clientAppName,
     clientConfidence: clientMeta.clientConfidence,
-    usageSource: normalizeProxyLogUsageSource(legacyMeta.usageSource),
+    errorMessage: metadata.errorMessage,
+    protocol: metadata.protocol,
+    usageSource: normalizeProxyLogUsageSource(metadata.usageSource),
     username: row.accounts?.username || null,
     siteId: row.sites?.id || null,
     siteName: row.sites?.name || null,
@@ -919,8 +920,12 @@ export async function statsRoutes(app: FastifyInstance) {
         refreshJobId = runningRefreshTask.id;
 
       if (request.query.scope === "known") {
+        const models = await getKnownModelsMarketplace(includePricing);
+        const counts = await tokenRouter.countModelProtocolChannels(
+          models.map(({ name }) => name), getDownstreamRoutingPolicy(request),
+        );
         return {
-          models: await getKnownModelsMarketplace(includePricing),
+          models: models.map((model) => ({ ...model, protocolCounts: counts[model.name] })),
           meta: {
             scope: "known", generatedAt: new Date().toISOString(),
             refreshRequested, refreshQueued, refreshReused,

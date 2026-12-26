@@ -1,4 +1,6 @@
+import { isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { TextDecoder } from 'node:util';
 import { fetch } from 'undici';
 import { and, eq } from 'drizzle-orm';
@@ -78,11 +80,6 @@ const GEMINI_MODEL_PROBES = [
 
 function isAntigravityPlatform(platform: string): boolean {
   return platform.trim().toLowerCase() === 'antigravity';
-}
-
-function isDirectGeminiFamilyPlatform(platform: string): boolean {
-  const normalized = platform.trim().toLowerCase();
-  return normalized === 'gemini' || normalized === 'antigravity';
 }
 
 async function selectGeminiChannel(request: FastifyRequest) {
@@ -476,7 +473,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
       const actualModel = selected.actualModel || requestedModel;
       const startTime = Date.now();
+      const dispatchTrace = new ProxyDispatchTrace();
       const attemptLog = {
+        dispatchTrace, downstreamTransport: wantsSseEnvelope ? 'sse' as const : 'http' as const,
         warningScope: 'gemini', selected, modelRequested: requestedModel, modelActual: actualModel,
         retryCount, downstreamPath, clientContext, isStream: isStreamAction,
         downstreamApiKeyId,
@@ -520,7 +519,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const query = new URLSearchParams(request.query as Record<string, string>);
           if (isGeminiCliDownstream && isStreamAction) query.set('alt', 'sse');
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
-          const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url) => {
+          const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url, retryReason?: 'oauth_refresh') => {
             const requestBody = isInternalGemini
               ? (
                 isCountTokensAction
@@ -561,10 +560,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               dispatch: (signal?: AbortSignal) => (
                 isInternalGemini
                   ? dispatchRuntimeRequest({
+                    dispatchTrace,
                     siteUrl: selected.site.url,
                     targetUrl,
                     signal,
                     request: {
+                      retryReason,
                       endpoint: 'chat',
                       path: upstreamPath,
                       headers: requestHeaders,
@@ -583,12 +584,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                       body: JSON.stringify(requestForFetch.body),
                     }, channelProxyUrl),
                   })
-                  : fetch(targetUrl, {
+                  : dispatchTrace.fetch(upstreamPath, targetUrl, {
                     method: 'POST',
                     headers: requestHeaders,
                     body: JSON.stringify(requestBody),
                     signal,
-                  })
+                  }, retryReason)
               ),
             };
           };
@@ -620,7 +621,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   extraConfig: refreshed.extraConfig,
                 };
                 oauth = getOauthInfoFromAccount(selected.account);
-                directDispatchState = buildDirectDispatchState(siteBaseUrl);
+                directDispatchState = buildDirectDispatchState(siteBaseUrl, 'oauth_refresh');
                 response = await dispatchWithObservedFirstByte();
                 recoverApplied = true;
               } catch (error) {
@@ -977,6 +978,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           },
         );
         const endpointRuntimeContext = {
+          accountId: selected.account.id,
           siteId: selected.site.id,
           modelName: actualModel,
           downstreamFormat: 'openai' as const,
@@ -1034,6 +1036,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             siteUrl: selected.site.url,
             targetUrl,
             signal,
+            dispatchTrace,
             request: compatibilityRequest,
             buildInit: async (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(selected.site, {
               method: 'POST',
@@ -1071,6 +1074,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           onAttemptFailure: async (ctx) => {
             const memoryWrite = recordUpstreamEndpointFailure({
               ...endpointRuntimeContext,
+              requestPath: ctx.request.path,
               endpoint: ctx.request.endpoint,
               status: ctx.response.status,
               errorText: ctx.rawErrText,
@@ -1096,6 +1100,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           onAttemptSuccess: async (ctx) => {
             const memoryWrite = recordUpstreamEndpointSuccess({
               ...endpointRuntimeContext,
+              requestPath: ctx.request.path,
               endpoint: ctx.request.endpoint,
             });
             const responseBody = await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);

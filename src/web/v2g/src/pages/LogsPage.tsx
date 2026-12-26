@@ -1,3 +1,5 @@
+import { protocolMarkers } from '../../../domain/proxyProtocolPresentation';
+import { Badge } from '@/components/ui/primitives';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, Download } from 'lucide-react';
@@ -51,6 +53,7 @@ function LogRow({
   const connection = resolveLogConnectionLabel(log, accounts);
   const failure = failureOf(log);
   const lamp = logLamp(log);
+  const markers = protocolMarkers(log.protocol);
   const time = (
     <time title={formatDateTimeLocal(log.createdAt)} className="tabular-nums">{formatTimeLocal(log.createdAt)}</time>
   );
@@ -58,6 +61,12 @@ function LogRow({
     <LedgerRow
       line={{
         name: log.modelRequested ?? '未知模型',
+        title: markers.length > 0 ? (
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="truncate" translate="no">{log.modelRequested ?? '未知模型'}</span>
+            {markers.map((marker) => <Badge key={marker} variant="secondary">{marker}</Badge>)}
+          </span>
+        ) : undefined,
         avatar: <BrandAvatar model={log.modelRequested ?? 'unknown'} size={26} />,
         subtitle: (
           <span className="flex min-w-0 gap-2.5">

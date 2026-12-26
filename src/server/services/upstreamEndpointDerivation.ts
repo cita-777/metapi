@@ -1,3 +1,4 @@
+import { concreteEndpoint, getPlatformEndpointOrder } from './channelProtocolSupport.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   rankConversationFileEndpoints,
@@ -87,25 +88,8 @@ function preferredEndpointOrder(
     return ['responses'];
   }
 
-  if (platform === 'codex') {
-    return ['responses'];
-  }
-
-  if (platform === 'gemini') {
-    return ['chat'];
-  }
-
-  if (platform === 'openai') {
-    return ['responses', 'chat', 'messages'];
-  }
-
-  if (platform === 'antigravity') {
-    return ['messages'];
-  }
-
-  if (platform === 'claude') {
-    return ['messages'];
-  }
+  const declared = getPlatformEndpointOrder(platform);
+  if (declared) return declared;
 
   if (downstreamFormat === 'responses') {
     if (preferMessagesForClaudeModel) {
@@ -257,17 +241,7 @@ export async function resolveUpstreamEndpointCandidates(
   }
 
   const supportedRaw = matched.supportedEndpointTypes;
-  const normalizedSupportedRaw = supportedRaw.map((item) => item.toLowerCase());
-  const hasConcreteEndpointHint = normalizedSupportedRaw.some((raw) => (
-    raw.includes('/v1/messages')
-    || raw.includes('/v1/chat/completions')
-    || raw.includes('/v1/responses')
-    || raw === 'messages'
-    || raw === 'chat'
-    || raw === 'chat_completions'
-    || raw === 'completions'
-    || raw === 'responses'
-  ));
+  const hasConcreteEndpointHint = supportedRaw.some((raw) => concreteEndpoint(raw) !== undefined);
   if (forceMessagesFirstForClaudeModel && !hasConcreteEndpointHint) {
     return finalizeCandidates(prioritizedPreferredEndpoints);
   }

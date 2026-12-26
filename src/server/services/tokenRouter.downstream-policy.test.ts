@@ -31,6 +31,41 @@ describe('TokenRouter downstream policy', () => {
     invalidateTokenRouterCache();
   });
 
+  it('counts only distinct eligible channels per actual model and downstream policy', async () => {
+    const { recordUpstreamEndpointSuccess, resetUpstreamEndpointRuntimeState } = await import('./upstreamEndpointRuntimeMemory.js');
+    const site = await db.insert(schema.sites).values({
+      name: 'gateway', url: 'https://gateway.example', platform: 'new-api', status: 'active',
+    }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-*', enabled: true }).returning().get();
+    for (const username of ['first', 'second', 'disabled', 'restricted']) {
+      const account = await db.insert(schema.accounts).values({
+        username, siteId: site.id, accessToken: 'synthetic', apiToken: 'sample', status: 'active',
+      }).returning().get();
+      const token = await db.insert(schema.accountTokens).values({
+        accountId: account.id, name: username, token: 'synthetic',
+        modelAllowlist: username === 'restricted' ? JSON.stringify(['other']) : null,
+      }).returning().get();
+      await db.insert(schema.routeChannels).values({
+        routeId: route.id, accountId: account.id, tokenId: token.id, enabled: username !== 'disabled',
+      }).run();
+      if (username === 'first') recordUpstreamEndpointSuccess({
+        siteId: site.id, accountId: account.id, modelName: 'model-a', downstreamFormat: 'responses', endpoint: 'responses',
+      });
+    }
+    const router = new TokenRouter();
+    const counts = await router.countModelProtocolChannels(['model-a', 'model-b', 'model-a'], {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY, supportedModels: ['model-a'],
+    });
+    resetUpstreamEndpointRuntimeState();
+    expect(counts['model-a'].responses).toEqual({ supported: 1, unknown: 1, unsupported: 0 });
+    expect(counts['model-a'].chat).toEqual({ supported: 0, unknown: 2, unsupported: 0 });
+    expect(counts['model-b'].responses).toEqual({ supported: 0, unknown: 0, unsupported: 0 });
+    const blocked = await router.countModelProtocolChannels(['model-a'], {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY, excludedSiteIds: [site.id],
+    });
+    expect(blocked['model-a'].chat.unknown).toBe(0);
+  });
+
   it('respects allowedRouteIds when selecting channels', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-a',

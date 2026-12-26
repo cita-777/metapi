@@ -1,3 +1,4 @@
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
@@ -233,6 +234,56 @@ describe('responses proxy codex oauth refresh', () => {
     }
   });
 
+  const readProtocol = (index = -1) =>
+    parseProxyLogMetadata(String(insertedProxyLogs.at(index)?.errorMessage ?? '')).protocol;
+
+  it('keeps seven model sends in three endpoint results and accounts for usage once', async () => {
+    selectChannelMock.mockReturnValue({
+      channel: { id: 11, routeId: 22 },
+      site: { id: 219, name: 'gateway', url: 'https://gateway.example', platform: 'new-api' },
+      account: { id: 33, username: 'example' },
+      tokenValue: 'synthetic-key',
+      actualModel: 'gpt-example',
+    });
+    fetchMock.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/chat/completions')) return new Response('not found', { status: 404 });
+      if (String(url).endsWith('/responses')) {
+        expect(String(init?.body)).toContain('content_token_count');
+        return Response.json({ error: {
+          type: 'invalid_request_error',
+          message: "Unknown parameter: 'input[0].internal_chat_message_metadata_passthrough.content_token_count'",
+        } }, { status: 400 });
+      }
+      return Response.json({
+        id: 'msg_1', type: 'message', role: 'assistant', model: 'gpt-example',
+        content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 13, output_tokens: 5 },
+      });
+    });
+    const res = await app.inject({
+      method: 'POST', url: '/v1/responses', headers: { 'user-agent': 'synthetic-client' },
+      payload: {
+        model: 'gpt-example', store: false, stream: false, metadata: { label: 'example' },
+        input: [{ role: 'user', content: 'hi', internal_chat_message_metadata_passthrough: { content_token_count: 8 } }],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      ...Array(5).fill('/v1/responses'), '/v1/chat/completions', '/v1/messages',
+    ]);
+    expect(insertedProxyLogs.map((log) => log.httpStatus)).toEqual([400, 404, 200]);
+    expect(recordSuccessMock).toHaveBeenCalledTimes(1);
+    expect(recordFailureMock).not.toHaveBeenCalled();
+    expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(1);
+    expect(insertedProxyLogs.at(-1)).toMatchObject({ totalTokens: 18, estimatedCost: 0 });
+    expect(readProtocol(0)).toMatchObject({
+      downstreamProtocol: 'responses', upstreamProtocol: 'responses', converted: false, dispatchCount: 5,
+      retryReasons: expect.arrayContaining(['body']),
+    });
+    expect(readProtocol(1)).toMatchObject({ upstreamProtocol: 'chat', converted: true, dispatchCount: 1 });
+    expect(readProtocol(2)).toMatchObject({ upstreamProtocol: 'messages', converted: true, dispatchCount: 1 });
+  });
+
   it('refreshes codex oauth token and retries the same responses request on 401', async () => {
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -284,6 +335,7 @@ describe('responses proxy codex oauth refresh', () => {
     expect(secondOptions.headers['User-Agent'] || secondOptions.headers['user-agent']).toBe('CodexClient/1.0');
     expect(secondOptions.headers.Accept || secondOptions.headers.accept).toBe('text/event-stream');
     expect(secondOptions.headers.Connection || secondOptions.headers.connection).toBe('Keep-Alive');
+    expect(readProtocol()).toMatchObject({ dispatchCount: 2, retryReasons: ['oauth_refresh'] });
     expect(response.json()?.output_text).toContain('ok after codex token refresh');
   });
 
@@ -1318,6 +1370,7 @@ describe('responses proxy codex oauth refresh', () => {
         total_tokens: 4,
       },
     });
+    expect(readProtocol()).toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse', converted: false, streamEndReason: 'completed' });
   });
 
   it('rebinds sticky channels after websocket transport fast-path successes', async () => {
@@ -1519,6 +1572,7 @@ describe('responses proxy codex oauth refresh', () => {
       httpStatus: 200,
     });
     expect(String(insertedProxyLogs.at(-1)?.errorMessage || '')).toContain('stream closed before response.completed');
+    expect(readProtocol()).toMatchObject({ streamEndReason: 'upstream_error', dispatchCount: 1 });
   });
 
   it('does not record success when a native responses stream completes with empty content and empty usage while empty-content failure is enabled', async () => {
@@ -1631,6 +1685,7 @@ describe('responses proxy codex oauth refresh', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(recordFailureMock).not.toHaveBeenCalled();
     expect(recordSuccessMock).toHaveBeenCalledTimes(1);
+    expect(readProtocol()).toMatchObject({ downstreamTransport: 'sse', upstreamTransport: 'http' });
   });
 
   it('does not retry or mark failure after streaming SSE success when post-stream usage accounting fails', async () => {
