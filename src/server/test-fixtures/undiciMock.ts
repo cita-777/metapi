@@ -8,3 +8,16 @@ vi.mock('undici', async (importOriginal) => ({
 }));
 
 export const fetchMock = mocks.fetch;
+
+/** 等到指定请求真正发出，再由测试决定返回时机。 */
+export function deferNextFetch() {
+  let respond: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => { respond = resolve; });
+  const started = new Promise<void>((resolve) => {
+    fetchMock.mockImplementationOnce(() => {
+      resolve();
+      return pending;
+    });
+  });
+  return { started, respond: (value: Response) => respond(value) };
+}

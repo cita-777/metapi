@@ -47,6 +47,12 @@ const TOKEN_PAGE_SIZE = 100;
 type ApiTokenItem = { id?: number; key?: string };
 type PanelReply = { success?: boolean; data?: { items?: ApiTokenItem[]; keys?: Record<string, unknown> } | null };
 type PanelRequest = (path: string, options?: UndiciRequestInit) => Promise<PanelReply | null>;
+type AccessTokenProfile = {
+  success?: boolean;
+  code?: string;
+  message?: string;
+  data?: { id?: number; status?: number; quota?: number };
+};
 
 const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_EXPIRED: '访问令牌已过期，请在站点重新创建',
@@ -54,9 +60,14 @@ const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_SCOPE_DENIED: '访问令牌缺少读取个人资料的权限（profile:read），请在站点修改令牌权限',
 };
 
+export function newApiAccessTokenFailure(code: unknown): string | undefined {
+  return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
+}
+
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
+  protected readonly unitsPerCredit = 500_000;
 
   async detect(url: string): Promise<boolean> {
     try {
@@ -85,7 +96,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return null;
   }
 
-  private authHeaders(accessToken: string, userId?: number): Record<string, string> {
+  protected authHeaders(accessToken: string, userId?: number): Record<string, string> {
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     this.appendUserIdCompatibilityHeaders(headers, userId);
     return headers;
@@ -333,7 +344,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return code ? `${title} (Error ${code})` : title;
   }
 
-  private formatRequestErrorMessage(err: unknown): string | null {
+  protected formatRequestErrorMessage(err: unknown): string | null {
     if (err instanceof Error && isAliyunEsaBrowserChallenge(err.message)) {
       return NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE;
     }
@@ -743,7 +754,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       userInfo: this.parseUserInfo(payload.data),
       balance: parseFiniteNumber(payload.data.quota) === undefined
         ? null
-        : parseOneApiBalance(payload.data, 500_000, 'remaining'),
+        : parseOneApiBalance(payload.data, this.unitsPerCredit, 'remaining'),
       apiToken: await this.getApiTokenWithUser(baseUrl, token, userId),
     };
   }
@@ -754,10 +765,16 @@ export class NewApiAdapter extends BasePlatformAdapter {
       : null;
   }
 
+  protected async readAccessTokenProfile(baseUrl: string, token: string, options?: UndiciRequestInit) {
+    return fetchJsonWithShieldCookieRetry<AccessTokenProfile>(`${baseUrl}/api/user/self`, {
+      ...options, headers: this.authHeaders(token),
+    });
+  }
+
   private async verifyAccessToken(baseUrl: string, token: string): Promise<TokenVerifyResult> {
-    const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers: this.authHeaders(token) });
-    if (res?.success && res?.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id);
-    throw new Error(ACCESS_TOKEN_FAILURES[res?.code] || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
+    const { data: res } = await this.readAccessTokenProfile(baseUrl, token);
+    if (res?.success && res?.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id ?? null);
+    throw new Error(newApiAccessTokenFailure(res?.code) || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
   }
 
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult> {
@@ -773,7 +790,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const directRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      retiredReason = ACCESS_TOKEN_FAILURES[directRes?.code];
+      retiredReason = newApiAccessTokenFailure(directRes?.code);
       if (directRes?.success && directRes?.data) {
         return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
       }
@@ -967,7 +984,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
       if (res?.success && res?.data) {
-        return parseOneApiBalance(res.data, 500_000, 'remaining');
+        return parseOneApiBalance(res.data, this.unitsPerCredit, 'remaining');
       }
       rememberFailure(typeof res?.message === 'string' ? res.message : null);
     } catch (err) {
@@ -981,14 +998,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
       rememberFailure,
     );
     if (cookieRes?.success && cookieRes?.data) {
-      return parseOneApiBalance(cookieRes.data, 500_000, 'remaining');
+      return parseOneApiBalance(cookieRes.data, this.unitsPerCredit, 'remaining');
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, resolvedUserId);
     if (cookieUserId) {
       const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, cookieUserId, rememberFailure);
       if (cookieRetry?.success && cookieRetry?.data) {
-        return parseOneApiBalance(cookieRetry.data, 500_000, 'remaining');
+        return parseOneApiBalance(cookieRetry.data, this.unitsPerCredit, 'remaining');
       }
     }
 

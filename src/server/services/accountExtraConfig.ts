@@ -96,8 +96,14 @@ export function resolveProxyUrlFromExtraConfig(
   return systemProxyUrl.trim() || null;
 }
 
-export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput): number | undefined {
+export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput, options?: { strict?: boolean }): number | undefined {
   const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
+  if (options?.strict) {
+    // 核对已绑定的身份时，不能把小数或带后缀的值截成另一个有效用户 ID。
+    const raw = parsed.platformUserId;
+    const id = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  }
   return parsePositiveInteger(parsed.platformUserId);
 }
 

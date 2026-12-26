@@ -1,4 +1,5 @@
 import { withTimeout } from '../shared/async.js';
+import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -16,8 +17,6 @@ import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { projectCoverageRefresh } from './managementResourceProjection.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
-
-export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
 type AccountInitializationParams = {
   accountId: number;
@@ -50,10 +49,6 @@ export type CreateManualAccountResult = {
   jobId?: string;
   message?: string;
 };
-
-export function buildAccountVerifyTimeoutMessage(): string {
-  return `令牌验证超时（${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s）`;
-}
 
 export async function getModelsWithSiteApiEndpointPool(
   site: typeof schema.sites.$inferSelect,
@@ -191,11 +186,7 @@ async function createManualAccountWithProxy({
       if (!apiToken) apiToken = rawAccessToken;
     }
   } else {
-    const verifyResult = await withTimeout(
-      () => adapter.verifyToken(site.url, rawAccessToken, body.platformUserId),
-      ACCOUNT_VERIFY_TIMEOUT_MS,
-      buildAccountVerifyTimeoutMessage(),
-    );
+    const verifyResult = await prepareAccountTokenVerification(site, adapter, rawAccessToken, body.platformUserId).verify();
     tokenType = verifyResult.tokenType;
     verifiedPlatformUserId = verifyResult.platformUserId;
     if (tokenType === 'unknown') {

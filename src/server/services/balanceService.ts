@@ -6,11 +6,13 @@ import { AccountUpdateConflictError, withAccountIdentityTransaction } from './ac
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
+import { isAnyRouterAccessToken } from './platforms/anyrouter.js';
 import { eq } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import {
   buildStoredSub2ApiSubscriptionSummary,
+  getPlatformUserIdFromExtraConfig,
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
@@ -247,7 +249,9 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     };
   }
 
-  let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
+  let platformUserId = isAnyRouterAccessToken(site.platform, site.url, account.accessToken)
+    ? getPlatformUserIdFromExtraConfig(account.extraConfig, { strict: true })
+    : resolvePlatformUserId(account.extraConfig, account.username);
   let activeAccessToken = account.accessToken;
   let activeExtraConfig = account.extraConfig;
   let balanceInfo: BalanceInfo | null = null;

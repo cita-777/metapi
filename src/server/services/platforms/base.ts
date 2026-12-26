@@ -143,7 +143,8 @@ export interface PlatformAdapter {
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
   /** 凭据明显不是模型 API Key 时返回原因，保存前就能说明，不必请求站点。 */
   describeApiKeyMisuse?(token: string): string | null;
-  checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
+  /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */
+  checkin(baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;

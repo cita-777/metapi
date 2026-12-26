@@ -6,6 +6,7 @@ import { commitVerifiedAccountIdentity, ResourceIdentityError } from './accountI
 import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
+import { prepareAccountTokenVerification } from './accountTokenVerification.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { normalizeTokenForDisplay } from './accountTokenService.js';
@@ -33,9 +34,10 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   if (!adapter) throw new ResourceIdentityError(400, `不支持的平台：${site.platform}`);
   const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
-  const verified = await withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(
-    site.url, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
-  )).catch((error: unknown) => {
+  const verification = prepareAccountTokenVerification(
+    site, adapter, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
+  );
+  const verified = await withAccountProxyOverride(proxyUrl, verification.verifyReplacement).catch((error: unknown) => {
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');

@@ -94,3 +94,37 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
     text.includes('不支持签到')
   );
 }
+
+export function isAlreadyCheckedInMessage(message?: string | null, mode: 'legacy' | 'confirmed' = 'legacy'): boolean {
+  if (!message) return false;
+  const text = message.trim();
+  if (!text) return false;
+  // 有状态接口的站点只接受明确的重复签到回执，不能把“无法确认是否已签到”计作成功。
+  if (mode === 'confirmed') {
+    return /^(?:您|你)?(?:今日|今天)?已(?:经)?签到(?:过)?(?:啦|了)?[。.!！]?$/.test(text)
+      || /^(?:you (?:have )?)?already (?:checked in(?: today)?|signed in today)[.!]?$/i.test(text);
+  }
+  const normalized = text.toLowerCase();
+  return (
+    normalized.includes('already checked in') ||
+    normalized.includes('already signed') ||
+    normalized.includes('already sign in') ||
+    text.includes('今日已签到') ||
+    text.includes('今天已签到') ||
+    text.includes('今天已经签到') ||
+    text.includes('今日已经签到') ||
+    text.includes('已经签到') ||
+    text.includes('已签到') ||
+    text.includes('重复签到') ||
+    text.includes('签到过')
+  );
+}
+
+export function isManualVerificationRequiredMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.toLowerCase();
+  return (
+    text.includes('turnstile token 为空') ||
+    (text.includes('turnstile') && (text.includes('token') || text.includes('校验') || text.includes('验证')))
+  );
+}
