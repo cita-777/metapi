@@ -20,6 +20,7 @@ const standard = { enabled: true, stats: { checked_in_today: false } };
 const flat = { enabled: true, checked_in: false, checked_at: null, quota: 777 };
 const already = { enabled: true, checked_in: true };
 const missing = { success: false, message: 'not found' };
+const expired = '无权进行此操作，未登录或登录已过期';
 
 function reply(body: unknown, code = 200) {
   fetchMock.mockResolvedValueOnce(Response.json(body, { status: code }));
@@ -136,6 +137,66 @@ describe('New API 签到先读状态', () => {
     expect((await checkin('fixture')).success).toBe(true);
     expect(routes()).toEqual([get, post, get, legacy]);
     expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie)).toEqual([undefined, undefined, cookie, cookie]);
+  });
+
+  it('旧站 Bearer 提交被明确拒绝后，改用同一 ID 的 Cookie 签到', async () => {
+    reply(missing, 404);
+    reply({ success: false, message: expired }, 401);
+    reply(missing, 404);
+    ok({ reward: 1 });
+    expect(await checkin('fixture')).toMatchObject({ success: true, reward: '1' });
+    expect(routes()).toEqual([get, post, get, legacy]);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie)).toEqual([undefined, undefined, cookie, cookie]);
+    expect(fetchMock.mock.calls.every(([, init]) => init.headers['New-API-User'] === '42')).toBe(true);
+  });
+
+  it('旧站所有凭据提交均返回 401，保留首个站点文案并允许调度层重登', async () => {
+    for (const message of [expired, 'unauthorized', 'denied']) {
+      reply({ error: { message: 'Invalid URL (GET /api/user/checkin)' } }, 404);
+      reply({ success: false, message }, 401);
+    }
+    const result = await checkin('fixture');
+    expect(result).toEqual({ success: false, message: `HTTP 401: ${expired}` });
+    expect(routes()).toEqual([get, post, get, legacy, get, legacy]);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie))
+      .toEqual([undefined, undefined, cookie, cookie, 'token=fixture', 'token=fixture']);
+    expect(fetchMock.mock.calls.every(([, init]) => init.headers['New-API-User'] === '42')).toBe(true);
+  });
+
+  it('旧站 Cookie 提交返回空 401，保留会话诊断提供的具体原因', async () => {
+    reply(missing, 404);
+    reply(missing, 405);
+    reply({}, 401);
+    reply({ success: false, message: '未登录且未提供 access token' });
+    const result = await checkin(cookie);
+    expect(result.message).toContain('未登录且未提供 access token');
+    expect(result).not.toHaveProperty('claimState');
+    expect(routes()).toEqual([get, legacy, post, 'GET /api/user/self']);
+  });
+
+  it.each([
+    [403, { code: 'ACCESS_TOKEN_SCOPE_DENIED' }, '权限'],
+    [429, { message: 'unauthorized' }, '429'],
+    [503, { message: 'unauthorized' }, '503'],
+    [401, { message: 'New-Api-User 与登录用户不匹配' }, '用户 ID'],
+    [403, { message: 'PoW required' }, 'PoW'],
+    [401, { message: 'Turnstile required' }, 'Turnstile'],
+  ] as const)('旧站提交返回 %i（%j）不换凭据、不重登', async (code, error, reason) => {
+    reply(missing, 404);
+    reply({ success: false, ...error }, code);
+    expect(await checkin('fixture')).toMatchObject({
+      success: false, claimState: 'rejected', message: expect.stringContaining(reason),
+    });
+    expect(routes()).toEqual([get, post]);
+  });
+
+  it.each(['timeout', 'invalid'])('旧站提交结果不明（%s）只回读一次，不重发', async (failure) => {
+    reply(missing, 404);
+    if (failure === 'timeout') fetchMock.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    else fetchMock.mockResolvedValueOnce(new Response('invalid'));
+    reply(missing, 404);
+    expect(await checkin('fixture')).toMatchObject({ success: false, claimState: 'unconfirmed' });
+    expect(routes()).toEqual([get, post, get]);
   });
 
   it('成功但无状态字段，仅向标准接口提交一次，即使提交返回 404', async () => {

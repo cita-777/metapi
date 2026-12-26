@@ -84,6 +84,7 @@ type CheckinHeaders = Record<string, string>;
 type ReadCheckin = () => Promise<NewApiResponse & { cookieHeader: string }>;
 
 type CheckinFailure = { kind: 'auth' | 'known' | 'unknown'; message: string };
+type CheckinAuthRejection = { authFailure: string; status: number };
 
 function checkinReadError(error: unknown): CheckinResult {
   const message = error instanceof Error ? error.message : '';
@@ -936,6 +937,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
     const month = formatLocalDate(new Date()).slice(0, 7);
     let failure: string | undefined;
+    let legacyAuth: CheckinAuthRejection | undefined;
     for (const headers of candidates) {
       const read: ReadCheckin = () => fetchJsonWithShieldCookieRetry(`${baseUrl}${CHECKIN_PATH}?month=${month}`, {
         method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(CHECKIN_TIMEOUT_MS),
@@ -956,7 +958,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         if (status >= 200 && status < 300 && state.enabled === false) return { success: false, message: CHECKIN_DISABLED };
         if (status < 200 || status >= 300 || body.success !== true) {
           const { kind, message } = this.classifyCheckinFailure(reply);
-          // 只有读操作遭到明确拒绝时，才换用同一 ID 的其他凭据形式。
+          // 有状态接口时，只有读取遭到明确拒绝才换用同一 ID 的其他凭据形式。
           if (kind === 'auth') {
             failure ??= message;
             continue;
@@ -973,20 +975,23 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (cookieHeader) headers.Cookie = cookieHeader;
       for (const path of paths) {
         const result = await this.submitNewApiCheckin(baseUrl, path, headers, read, !legacy && state.format === 'checked_in');
-        if (result) {
-          if (legacy && headers.Cookie && result.message === 'HTTP 401') {
-            const diagnostic = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId);
-            if (diagnostic) result.message = diagnostic;
-          }
-          return result;
+        if (result && 'authFailure' in result) {
+          if (!legacy) return { success: false, message: result.authFailure, claimState: 'rejected' };
+          // 旧面板可能直到提交才校验凭据。明确拒绝后换凭据，不用同一凭据再试其他路径。
+          if (!legacyAuth || legacyAuth.authFailure === `HTTP ${legacyAuth.status}`) legacyAuth = result;
+          break;
         }
+        if (result) return result;
         if (!legacy) return { success: false, message: '站点不支持签到', claimState: 'rejected' };
         failure ??= isUnsupportedCheckinMessage(statusMessage) ? statusMessage : '站点不支持签到';
       }
     }
-    if (isUnsupportedCheckinMessage(failure)) {
+    failure = legacyAuth?.authFailure || failure;
+    if (legacyAuth?.authFailure === 'HTTP 401' || isUnsupportedCheckinMessage(failure)) {
       failure = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId) || failure;
     }
+    // 保留 HTTP 401 供调度层按原有规则判断是否自动重登。
+    if (legacyAuth?.status === 401 && failure && !failure.startsWith('HTTP 401')) failure = `HTTP 401: ${failure}`;
     return { success: false, message: failure || UNKNOWN_CHECKIN };
   }
 
@@ -1001,7 +1006,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   // null 仅表示接口明确不存在。提交不用带重试的读取函数，不跟随重定向。
   private async submitNewApiCheckin(
     baseUrl: string, path: string, headers: CheckinHeaders, read: ReadCheckin, flat: boolean,
-  ): Promise<CheckinResult | null> {
+  ): Promise<CheckinResult | CheckinAuthRejection | null> {
     let reply: NewApiResponse;
     try {
       const response = await this.fetchJsonResponse(baseUrl + path, {
@@ -1035,6 +1040,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     const { kind, message } = this.classifyCheckinFailure(reply);
+    if (kind === 'auth') return { authFailure: message, status };
     if (kind === 'unknown' && (await this.readPublicStatus(baseUrl))?.powEnabled) {
       return { success: false, message: MANUAL_CHECKIN_MESSAGES.PoW, claimState: 'rejected' };
     }

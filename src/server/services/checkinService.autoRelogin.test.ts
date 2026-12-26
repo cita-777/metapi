@@ -1,4 +1,6 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NewApiAdapter } from './platforms/newApi.js';
 
 const adapterMock = {
   checkin: vi.fn(),
@@ -83,6 +85,7 @@ vi.mock('./accountCredentialService.js', () => ({
 
 describe('checkinService auto relogin', () => {
   beforeEach(() => {
+    fetchMock.mockReset();
     adapterMock.checkin.mockReset();
     adapterMock.login.mockReset();
     notifyMock.mockReset();
@@ -132,6 +135,41 @@ describe('checkinService auto relogin', () => {
     expect(adapterMock.checkin.mock.calls[1][1]).toBe('fresh-token');
     expect(adapterMock.checkin.mock.calls[0][2]).toBe(4001);
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'fresh-token' }));
+  });
+
+  it.each([
+    { legacy: true, success: true },
+    { legacy: true, success: false },
+    { legacy: false, success: false },
+  ])('New API 提交返回 401 时仅旧站可重登一次（旧站 $legacy，最终成功 $success）', async ({ legacy, success }) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'demo', accessToken: 'session=expired', status: 'active',
+        extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    const adapter = new NewApiAdapter();
+    adapterMock.checkin.mockImplementation(adapter.checkin.bind(adapter));
+    decryptPasswordMock.mockReturnValue('fixture-password');
+    adapterMock.login.mockResolvedValue({ success: true, accessToken: 'session=fresh' });
+    const missing = () => Response.json({ message: 'Invalid URL' }, { status: 404 });
+    const rejected = () => Response.json({
+      success: false, message: legacy ? '无权进行此操作，未登录或登录已过期' : 'access token expired',
+    }, { status: 401 });
+    if (legacy) {
+      fetchMock.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing()).mockResolvedValueOnce(rejected())
+        .mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing())
+        .mockResolvedValueOnce(success ? Response.json({ success: true }) : rejected());
+    } else {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { checked_in: false } }))
+        .mockResolvedValueOnce(rejected());
+    }
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(23)).success).toBe(success);
+    expect(adapterMock.login).toHaveBeenCalledTimes(legacy ? 1 : 0);
+    expect(adapterMock.checkin).toHaveBeenCalledTimes(legacy ? 2 : 1);
+    if (legacy) expect(adapterMock.checkin).toHaveBeenLastCalledWith('https://new-api.example.com', 'session=fresh', 42);
+    expect(fetchMock).toHaveBeenCalledTimes(legacy ? 6 : 2);
   });
 
   it('prefers the id reported by relogin over the guess, and never writes the guess back', async () => {
