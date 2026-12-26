@@ -4,6 +4,7 @@ import { parseSettingValue } from '../db/upsertSetting.js';
 import currentSchemaContract from '../db/generated/schemaContract.json' with { type: 'json' };
 import { db, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
+import { usageInteger } from '../db/usageInteger.js';
 import {
   createRuntimeSchemaClient,
   ensureRuntimeDatabaseSchema,
@@ -110,6 +111,7 @@ function serializeColumnValue(
   switch (getColumnLogicalType(table, column, contract)) {
     case 'json': return serializeJsonColumnValue(value);
     case 'boolean': return asBoolean(value, false);
+    case 'bigint': return usageInteger(value);
     case 'integer':
     case 'real': return Number(value);
     default: return String(value);

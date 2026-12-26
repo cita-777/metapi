@@ -1,3 +1,5 @@
+import { createBackgroundErrorReporter } from '../shared/errors.js';
+
 export type SnapshotCacheStatus =
   | "disabled"
   | "miss"
@@ -42,6 +44,7 @@ type ReadSnapshotOptions<T> = {
 };
 
 const SNAPSHOT_CACHE_MAX_ENTRIES = 64;
+const reportRefreshFailure = createBackgroundErrorReporter('SnapshotCache');
 const snapshotCache = new Map<string, SnapshotCacheEntry<unknown>>();
 
 function getSnapshotCacheEntry<T>(cacheKey: string) {
@@ -183,12 +186,7 @@ export async function readSnapshotCache<T>(
           const next = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
           if (next) delete next.inFlight;
         });
-      void cached.inFlight.catch((error) => {
-        console.error(
-          `[snapshotCache] background refresh failed for ${cacheKey}:`,
-          error,
-        );
-      });
+      void cached.inFlight.catch(reportRefreshFailure);
       setSnapshotCacheEntry(cacheKey, cached);
     }
 

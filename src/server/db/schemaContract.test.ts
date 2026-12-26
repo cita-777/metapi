@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { getTableColumns, getTableName } from 'drizzle-orm';
+import * as schema from './schema.js';
 import {
   buildSchemaContractFromSqliteMigrations,
   resolveGeneratedSchemaContractPath,
@@ -6,6 +8,23 @@ import {
 } from './schemaContract.js';
 
 describe('schema contract generation', () => {
+  it('Drizzle 与方言契约在相同列上执行安全整数校验', () => {
+    const contract = buildSchemaContractFromSqliteMigrations();
+    for (const table of Object.values(schema)) {
+      const columns = contract.tables[getTableName(table)].columns;
+      for (const column of Object.values(getTableColumns(table))) {
+        const bigint = columns[column.name].logicalType === 'bigint';
+        if (bigint) {
+          expect(column.getSQLType()).toBe('integer');
+          expect(column.mapFromDriverValue('4000000000')).toBe(4_000_000_000);
+          expect(() => column.mapFromDriverValue('9007199254740992')).toThrow(RangeError);
+          expect(() => column.mapToDriverValue(Number.MAX_SAFE_INTEGER + 1)).toThrow(RangeError);
+        }
+        if (column.getSQLType() === 'integer' && column.dataType === 'custom') expect(bigint).toBe(true);
+      }
+    }
+  });
+
   it('captures the current schema shape from sqlite migrations', () => {
     const contract = buildSchemaContractFromSqliteMigrations();
 

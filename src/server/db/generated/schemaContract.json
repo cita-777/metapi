@@ -709,7 +709,7 @@
           "primaryKey": false
         },
         "prompt_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -721,7 +721,7 @@
           "primaryKey": false
         },
         "completion_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -733,7 +733,7 @@
           "primaryKey": false
         },
         "total_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -757,7 +757,7 @@
           "primaryKey": false
         },
         "latency_sum": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -867,7 +867,7 @@
           "primaryKey": false
         },
         "total_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -879,7 +879,7 @@
           "primaryKey": false
         },
         "total_latency_ms": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -943,7 +943,7 @@
           "primaryKey": false
         },
         "total_latency_ms": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": false,
           "defaultValue": "0",
           "primaryKey": false
@@ -1467,19 +1467,19 @@
           "primaryKey": false
         },
         "prompt_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "completion_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "total_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
@@ -1803,7 +1803,7 @@
           "primaryKey": false
         },
         "total_latency_ms": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": false,
           "defaultValue": "0",
           "primaryKey": false
@@ -2117,7 +2117,7 @@
           "primaryKey": false
         },
         "total_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -2135,7 +2135,7 @@
           "primaryKey": false
         },
         "total_latency_ms": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -2227,7 +2227,7 @@
           "primaryKey": false
         },
         "total_tokens": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false
@@ -2245,7 +2245,7 @@
           "primaryKey": false
         },
         "total_latency_ms": {
-          "logicalType": "integer",
+          "logicalType": "bigint",
           "notNull": true,
           "defaultValue": "0",
           "primaryKey": false

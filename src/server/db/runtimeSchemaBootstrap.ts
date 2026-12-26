@@ -17,6 +17,7 @@ import {
 import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import { introspectLiveSchema } from './schemaIntrospection.js';
+import { decodeSqliteIntegers } from './usageInteger.js';
 import { resolveGeneratedSchemaContractPath, type SchemaContract } from './schemaContract.js';
 
 export type RuntimeSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
@@ -194,6 +195,8 @@ function buildCompatibleRuntimeBaseline(
       Object.entries(liveTable.columns)
         .filter(([columnName, liveColumn]) => {
           const currentColumn = currentTable.columns[columnName];
+          // 已有用量列必须经过契约差异校验，不能回落到 ADD COLUMN 并忽略重名错误。
+          if (currentColumn?.logicalType === 'bigint') return true;
           return currentColumn && (serializeColumn(currentColumn) === serializeColumn(liveColumn)
             || allowsDetachedCheckinOwner(tableName, columnName, liveColumn, currentColumn));
         }),
@@ -368,12 +371,17 @@ async function createSqliteClient(connectionString: string): Promise<RuntimeSche
     execute: async (sqlText, params = []) => {
       const lowered = sqlText.trim().toLowerCase();
       const statement = sqlite.prepare(sqlText);
-      if (lowered.startsWith('select')) return statement.all(...params);
+      if (lowered.startsWith('select')) {
+        const rows = statement.safeIntegers().all(...params) as Record<string, unknown>[];
+        for (const row of rows) decodeSqliteIntegers(row);
+        return rows;
+      }
       return statement.run(...params);
     },
     queryScalar: async (sqlText, params = []) => {
-      const row = sqlite.prepare(sqlText).get(...params) as Record<string, unknown> | undefined;
+      const row = sqlite.prepare(sqlText).safeIntegers().get(...params) as Record<string, unknown> | undefined;
       if (!row) return 0;
+      decodeSqliteIntegers(row);
       return Number(Object.values(row)[0]) || 0;
     },
     close: async () => { sqlite.close(); },

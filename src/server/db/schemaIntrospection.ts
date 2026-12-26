@@ -144,11 +144,13 @@ export function normalizeSqlType(
   declaredType: string,
   columnName: string,
   rawDefaultValue: string | null = null,
+  tableName?: string,
 ): LogicalColumnType {
   return normalizeLogicalColumnType({
     dialect,
     declaredType,
     columnName,
+    tableName,
     defaultValue: normalizeDefaultValue(rawDefaultValue),
   });
 }
@@ -216,7 +218,7 @@ function buildSqliteTables(sqlite: Database.Database): Record<string, SchemaCont
   for (const { name: tableName } of tableRows) {
     const rows = sqlite.prepare(`PRAGMA table_info("${tableName}")`).all() as SqliteTableInfoRow[];
     const columns = Object.fromEntries(rows.map((row) => {
-      const logicalType = normalizeSqlType('sqlite', row.type, row.name, row.dflt_value);
+      const logicalType = normalizeSqlType('sqlite', row.type, row.name, row.dflt_value, tableName);
       return [row.name, {
         logicalType,
         notNull: row.notnull === 1,

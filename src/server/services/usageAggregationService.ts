@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { errorMessage } from '../shared/errors.js';
+import { backgroundErrorSummary, createBackgroundErrorReporter } from '../shared/errors.js';
 import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql, type Column } from 'drizzle-orm';
 import {
   INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay,
@@ -230,7 +230,7 @@ async function releaseProjectionLease(token: string, options?: { error?: unknown
       leaseOwner: null,
       leaseToken: null,
       leaseExpiresAt: null,
-      lastError: options?.error ? errorMessage(options.error) : null,
+      lastError: options ? backgroundErrorSummary(options.error) : null,
       updatedAt: new Date().toISOString(),
     })
     .where(ownedProjectionLease(token))
@@ -443,7 +443,14 @@ async function upsertUsageRows<Key extends string, Metric extends string>(
   for (const row of rows) {
     const insert = tx.insert(table).values({ ...row, updatedAt });
     const set = {
-      ...Object.fromEntries(metrics.map((field) => [field, sql`${table[field]} + ${row[field]}`])),
+      ...Object.fromEntries(metrics.map((field) => {
+        const column = table[field];
+        const sum = sql`${column} + ${row[field]}`;
+        if (field !== 'totalTokens' && field !== 'totalLatencyMs') return [field, sum];
+        // 增量非负。冲突更新不经过 Drizzle 的写入转换，越界时用 NOT NULL 拒绝整批和检查点。
+        const limit = Number.MAX_SAFE_INTEGER - row[field];
+        return [field, sql`case when ${column} between ${Number.MIN_SAFE_INTEGER} and ${limit} then ${sum} end`];
+      })),
       updatedAt,
     };
     if (runtimeDbDialect === 'mysql') {
@@ -666,10 +673,10 @@ export async function clearUsageAggregationData(database: typeof db) {
 
 export function startUsageAggregationProjectorScheduler() {
   if (projectionTimer) return;
-  void runUsageAggregationProjectionPass();
-  projectionTimer = setInterval(() => {
-    void runUsageAggregationProjectionPass();
-  }, PROJECTION_INTERVAL_MS);
+  const report = createBackgroundErrorReporter('UsageAggregation');
+  const tick = () => { void runUsageAggregationProjectionPass().catch(report); };
+  tick();
+  projectionTimer = setInterval(tick, PROJECTION_INTERVAL_MS);
 }
 
 export async function stopUsageAggregationProjectorScheduler() {
@@ -678,7 +685,7 @@ export async function stopUsageAggregationProjectorScheduler() {
     projectionTimer = null;
   }
   if (projectionInFlight) {
-    await projectionInFlight;
+    await Promise.allSettled([projectionInFlight]);
   }
 }
 

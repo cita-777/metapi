@@ -1,5 +1,5 @@
 import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
-import currentContract from './generated/schemaContract.json' with { type: 'json' };
+import currentContractJson from './generated/schemaContract.json' with { type: 'json' };
 import { classifyLegacyCompatMutation } from './legacySchemaCompat.js';
 import { generateUpgradeSql } from './schemaArtifactGenerator.js';
 import type { SchemaContract, SchemaContractColumn } from './schemaContract.js';
@@ -10,6 +10,8 @@ import {
   type RuntimeSchemaClient,
   type RuntimeSchemaDialect,
 } from './runtimeSchemaBootstrap.js';
+
+const currentContract = currentContractJson as SchemaContract;
 
 function createStubClient(dialect: RuntimeSchemaDialect, executedSql: string[]): RuntimeSchemaClient {
   return {
@@ -77,6 +79,14 @@ describe('runtime schema bootstrap', () => {
 
     expect(expectedUpgradeSql).toEqual([]);
     expect(executedSql.every((sqlText) => classifyLegacyCompatMutation(sqlText) === 'legacy')).toBe(true);
+  });
+
+  it('已有用量列若还存在约束差异，不能用重复加列掩盖扩容失败', () => {
+    const live = __runtimeSchemaBootstrapTestUtils.cloneContract(currentContract);
+    live.tables.site_day_usage.columns.total_tokens.logicalType = 'integer';
+    live.tables.site_day_usage.columns.total_tokens.notNull = false;
+    expect(() => __runtimeSchemaBootstrapTestUtils.buildExternalUpgradeStatements('mysql', currentContract, live))
+      .toThrow(/site_day_usage.total_tokens/);
   });
 
   it('tolerates non-additive live-schema drift and still emits additive runtime patch statements', () => {
