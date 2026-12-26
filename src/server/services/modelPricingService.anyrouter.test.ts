@@ -115,6 +115,28 @@ describe('modelPricingService anyrouter pricing', () => {
     expect(fetchMock.mock.calls[0][1].headers.Cookie).toBeUndefined();
   });
 
+  it.each([
+    { id: 99006, payload: { success: false } },
+    { id: 99007, payload: { data: [] } },
+    { id: 99008, payload: { data: [{ model_name: ' ' }] } },
+  ])('AnyRouter 的 Cookie 返回 200 但价格表不可用时用同一凭据尝试 Bearer（%#）', async ({ id, payload }) => {
+    fetchMock.mockImplementation(async (_url, { headers }) => Response.json(
+      headers.Authorization === 'Bearer fixture'
+        ? { data: [{ model_name: 'fixture-model', model_ratio: 3 }] }
+        : payload,
+    ));
+    const catalog = await fetchModelPricingCatalog({
+      site: { id, url: 'https://pricing.example.test', platform: 'anyrouter' },
+      account: { id: 1, accessToken: 'fixture' }, modelName: 'fixture-model',
+    });
+    expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
+    expect(fetchMock.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname, init.headers.Cookie, init.headers.Authorization]))
+      .toEqual([
+        ['GET', '/api/pricing', 'session=fixture', undefined],
+        ['GET', '/api/pricing', undefined, 'Bearer fixture'],
+      ]);
+  });
+
   it('continues pricing lookup after a cookie candidate hits an ESA challenge', async () => {
     fetchMock.mockImplementation(async (_url: string, init: { headers?: Record<string, string> }) => {
       const headers = init?.headers || {};

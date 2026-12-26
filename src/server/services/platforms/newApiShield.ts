@@ -278,11 +278,23 @@ export async function fetchJsonWithShieldCookieRetry<T>(
   throw new NewApiShieldBlockedError();
 }
 
-/** 定价和用量读取共用凭据选择。显式 Cookie 和指定的裸会话依次尝试 Cookie、Bearer。 */
+type PanelReadOptions = {
+  signal: AbortSignal;
+  headers?: Record<string, string>;
+  prepare?: ReadContext['prepare'];
+  preferSessionCookie?: boolean;
+};
+
+/** 调用方可在解析时返回 null，表示 Cookie 的 JSON 无法使用，需要尝试同一凭据的 Bearer。 */
+export function readNewApiPanelJson<T>(
+  url: string, token: string | undefined, options: PanelReadOptions, parse: (data: unknown) => T | null,
+): Promise<T | null>;
+export function readNewApiPanelJson(url: string, token: string | undefined, options: PanelReadOptions): Promise<unknown>;
 export async function readNewApiPanelJson(
   url: string,
   token: string | undefined,
-  options: { signal: AbortSignal; headers?: Record<string, string>; prepare?: ReadContext['prepare']; preferSessionCookie?: boolean },
+  options: PanelReadOptions,
+  parse: (data: unknown) => unknown = (data) => data,
 ): Promise<unknown> {
   const { signal, headers, prepare } = options;
   const init = { method: 'GET', signal, redirect: 'error' } as const;
@@ -292,7 +304,11 @@ export async function readNewApiPanelJson(
         const result = await fetchJsonWithShieldCookieRetry(url, {
           ...init, headers: { ...headers, Cookie: cookie },
         }, { prepare });
-        if (result.status >= 200 && result.status < 300 && result.data) return result.data;
+        if (result.status >= 200 && result.status < 300 && result.data) {
+          const parsed = parse(result.data);
+          if (parsed !== null) return parsed;
+          break;
+        }
       } catch (error) {
         if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
       }
@@ -302,5 +318,5 @@ export async function readNewApiPanelJson(
     ...init, headers: { ...headers, ...(token && { Authorization: `Bearer ${token}` }) },
   }, { token, prepare });
   if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
-  return result.data;
+  return parse(result.data);
 }

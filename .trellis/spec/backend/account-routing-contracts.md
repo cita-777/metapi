@@ -25,11 +25,11 @@
 
 状态接口明确不存在（404、405 或对应接口的 Invalid URL）才走旧协议，保留 Cookie 的 `POST /api/user/sign_in`。仅旧协议提交明确拒绝凭据时可换用同一 ID 的其他凭据形式。全部被拒后由调度层按原规则最多重登并重试一次。身份不匹配、权限范围不足、人工验证、限流、服务异常或回执不明均不触发此回退。
 
-查询成功但完全没有签到状态字段时，允许向标准接口提交一次。提交不跟随重定向，超时或回执不明最多回读一次。只有回读明确已签才记成功，奖励未知时不按余额差推算。
+查询成功但完全没有签到状态字段时，允许向标准接口提交一次。提交不跟随重定向。超时、回执不明或收到 5xx（含 JSON 错误，已识别的人工验证除外）时只回读一次状态，不重发。回读明确已签才记成功，奖励未知时不按余额差推算。5xx 后仍无法确认时返回 `unconfirmed`，保留原 HTTP 状态码。
 
-状态查询或旧协议提交明确拒绝凭据时，保留首个有效原因及 HTTP 401 标记，返回 `claimState: 'not_accepted'`。调度层严格匹配已签到回执，不能把 `not already checked in` 等否定文案记成成功或更新 `lastCheckinAt`。带 `claimState` 的结果中仅 `not_accepted` 可自动重登。此字段不进入接口或日志。
+凭据被拒时保留首个有效原因，HTTP 401 保留状态码供调度层识别凭据过期。状态查询或旧协议提交明确拒绝凭据时返回 `claimState: 'not_accepted'`，有状态接口的面板提交被拒时返回 `rejected`。调度层严格匹配已签到回执，不能把 `not already checked in` 等否定文案记成成功或更新 `lastCheckinAt`。带 `claimState` 的结果中仅 `not_accepted` 可自动重登。此字段不进入接口或日志。
 
-提交回执中的 `reward` 已按展示单位换算，`quota_awarded` 按站点额度单位换算。只有扁平 `checked_in` 状态才允许将 `data.quota` 作为奖励。忽略负数和非有限数，明确为零不得被余额变化或消息中的数字覆盖。PoW（独立单词）、工作量证明和 Turnstile 分别保留具体原因，按 `skipped` 记录和提醒。仅在提交失败且原因不明时读取一次公开状态，只有 `pow_enabled === true` 才提示 PoW。查询失败保留原错误。
+提交回执中的 `reward` 已按展示单位换算，`quota_awarded` 按站点额度单位换算。只有扁平 `checked_in` 状态才允许将 `data.quota` 作为奖励。忽略负数和非有限数，奖励字段优先于消息中的数字。仅直接签到成功且奖励字段和消息均无有效数值时，才允许按近期余额差推算。任一处明确为零都不推算。PoW（独立单词）、工作量证明和 Turnstile 分别保留具体原因，按 `skipped` 记录和提醒。仅在提交失败且原因不明时读取一次公开状态，只有 `pow_enabled === true` 才提示 PoW。查询失败保留原错误。
 
 AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 

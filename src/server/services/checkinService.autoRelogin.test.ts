@@ -204,6 +204,26 @@ describe('checkinService auto relogin', () => {
     }
   });
 
+  it.each([
+    [401, 'HTTP 401: unauthorized', true],
+    [403, 'unauthorized', false],
+    [500, '签到服务异常（HTTP 500）', false],
+  ] as const)('状态已确认未签，提交返回 %i 后只上报明确的凭据过期，不重登或重发', async (code, message, expired) => {
+    prepareNewApiRelogin();
+    const unchecked = () => Response.json({ success: true, data: { checked_in: false } });
+    fetchMock.mockResolvedValueOnce(unchecked())
+      .mockResolvedValueOnce(Response.json({ success: false, message: 'unauthorized' }, { status: code }));
+    if (code === 500) fetchMock.mockResolvedValueOnce(unchecked());
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect(await checkinAccount(23)).toMatchObject({ success: false, status: 'failed', message });
+    expect(reportTokenExpiredMock).toHaveBeenCalledTimes(expired ? 1 : 0);
+    if (expired) expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 23, detail: message }));
+    expect(adapterMock.login).not.toHaveBeenCalled();
+    expect(adapterMock.checkin).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(code === 500 ? ['GET', 'POST', 'GET'] : ['GET', 'POST']);
+  });
+
   it('prefers the id reported by relogin over the guess, and never writes the guess back', async () => {
     // `alice_1999` ends in digits that are not the account id — precisely the case
     // guessPlatformUserIdFromUsername() gets wrong, since its /(\d{3,8})$/ only
@@ -387,8 +407,10 @@ describe('checkinService auto relogin', () => {
 
   it.each([
     [{ success: true, message: '签到成功', reward: '0' }, '0'],
+    [{ success: true, message: '今日奖励 0' }, undefined],
+    [{ success: true, message: '签到成功' }, '2.5'],
     [{ success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' }, undefined],
-  ])('明确零奖励或仅回读确认时，余额上涨也不推算奖励（%#）', async (reply, expected) => {
+  ])('仅直接签到成功且奖励字段和消息都没有数值时按余额涨幅推算（%#）', async (reply, expected) => {
     selectAllMock.mockReturnValue([{
       accounts: { id: 23, username: 'reward-user', accessToken: 'token', status: 'active',
         balance: 10, lastBalanceRefresh: new Date().toISOString(), extraConfig: null },

@@ -24,7 +24,7 @@ import {
 } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
-import { parseCheckinRewardAmount, readCheckinRewardAmount } from './checkinRewardParser.js';
+import { readCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getSub2ApiAuthFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
@@ -533,7 +533,8 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       }
     }
 
-    if (outcome.inferReward && readCheckinRewardAmount(logReward) === undefined && !parseCheckinRewardAmount(result.message)) {
+    if (outcome.inferReward && readCheckinRewardAmount(logReward) === undefined
+      && readCheckinRewardAmount(result.message) === undefined) {
       const balanceAge = Date.now() - Date.parse(account.lastBalanceRefresh ?? '');
       const inferredReward = balanceAge >= 0 && balanceAge <= REWARD_BALANCE_MAX_AGE_MS
         ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance)

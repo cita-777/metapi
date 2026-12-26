@@ -87,6 +87,11 @@ type ReadCheckin = () => Promise<NewApiResponse & { cookieHeader: string }>;
 type CheckinFailure = { kind: 'auth' | 'known' | 'unknown'; message: string };
 type CheckinAuthRejection = { authFailure: string; status: number };
 
+/** 调度层通过 HTTP 401 识别凭据过期，是否可重登另由 claimState 决定。 */
+function checkinAuthMessage({ status, authFailure }: CheckinAuthRejection, message = authFailure): string {
+  return status === 401 && !message.startsWith('HTTP 401') ? `HTTP 401: ${message}` : message;
+}
+
 function checkinReadError(error: unknown): CheckinResult {
   const message = error instanceof Error ? error.message : '';
   if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE || message === NEW_API_TUNNEL_ERROR) {
@@ -523,10 +528,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
   private classifyCheckinFailure({ status, data }: NewApiResponse): CheckinFailure {
     const code = asRecordOrEmpty(data).code;
     const message = newApiResponseMessage(data);
+    if (status >= 500) return { kind: 'known', message: `签到服务异常（HTTP ${status}）` };
     if (isCheckinUserMismatch(message)) return { kind: 'known', message: CHECKIN_ID_MISMATCH };
     if (status === 408) return { kind: 'known', message: CHECKIN_READ_TIMEOUT };
     if (status === 429) return { kind: 'known', message: '签到请求过于频繁（HTTP 429）' };
-    if (status >= 500) return { kind: 'known', message: `签到服务异常（HTTP ${status}）` };
     if (code === 'ACCESS_TOKEN_SCOPE_DENIED') return { kind: 'known', message: '访问令牌缺少签到权限' };
     const credentialError = newApiAccessTokenFailure(code);
     if (credentialError) return { kind: 'auth', message: credentialError };
@@ -979,7 +984,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       for (const path of paths) {
         const result = await this.submitNewApiCheckin(baseUrl, path, headers, read, !legacy && state.format === 'checked_in');
         if (result && 'authFailure' in result) {
-          if (!legacy) return { success: false, message: result.authFailure, claimState: 'rejected' };
+          if (!legacy) return { success: false, message: checkinAuthMessage(result), claimState: 'rejected' };
           // 旧面板可能直到提交才校验凭据。明确拒绝后换凭据，不用同一凭据再试其他路径。
           if (!legacyAuth || legacyAuth.authFailure === `HTTP ${legacyAuth.status}`) legacyAuth = result;
           break;
@@ -994,8 +999,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (legacyAuth?.authFailure === 'HTTP 401' || isUnsupportedCheckinMessage(failure)) {
       failure = await this.cookieCheckinDiagnostic(baseUrl, accessToken, userId) || failure;
     }
-    // 保留 HTTP 401 供调度层按原有规则判断是否自动重登。
-    if (auth?.status === 401 && failure && !failure.startsWith('HTTP 401')) failure = `HTTP 401: ${failure}`;
+    if (auth) failure = checkinAuthMessage(auth, failure);
     return { success: false, message: failure || UNKNOWN_CHECKIN, claimState: 'not_accepted' };
   }
 
@@ -1038,12 +1042,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (ok && body.success === true) return this.successfulCheckin(baseUrl, body, flat);
     const verification = checkinVerificationKind(newApiResponseMessage(data));
     if (verification) return { success: false, message: MANUAL_CHECKIN_MESSAGES[verification], claimState: 'rejected' };
-    if ((ok && typeof body.success !== 'boolean') || status === 408 || status === 504
-      || (status >= 500 && !isRecord(data))) {
+    if ((ok && typeof body.success !== 'boolean') || status === 408) {
       return this.confirmNewApiCheckin(read);
     }
 
     const { kind, message } = this.classifyCheckinFailure(reply);
+    // 5xx 即使带 JSON 错误也无法确定写入结果，只允许回读状态。
+    if (status >= 500) return this.confirmNewApiCheckin(read, message);
     if (kind === 'auth') return { authFailure: message, status };
     if (kind === 'unknown' && (await this.readPublicStatus(baseUrl))?.powEnabled) {
       return { success: false, message: MANUAL_CHECKIN_MESSAGES.PoW, claimState: 'rejected' };
@@ -1051,7 +1056,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return { success: false, message: message || '签到失败', claimState: 'rejected' };
   }
 
-  private async confirmNewApiCheckin(read: ReadCheckin): Promise<CheckinResult> {
+  private async confirmNewApiCheckin(read: ReadCheckin, failure = '未确认签到成功'): Promise<CheckinResult> {
     const reply = await read().catch(() => null);
     if (reply && reply.status >= 200 && reply.status < 300 && isRecord(reply.data) && reply.data.success === true) {
       const state = readNewApiCheckinStatus(reply.data.data);
@@ -1059,7 +1064,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         return { success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' };
       }
     }
-    return { success: false, message: '未确认签到成功', claimState: 'unconfirmed' };
+    return { success: false, message: failure, claimState: 'unconfirmed' };
   }
 
   async getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo> {

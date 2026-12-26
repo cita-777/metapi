@@ -177,7 +177,7 @@ describe('New API 签到先读状态', () => {
   it.each([
     [403, { code: 'ACCESS_TOKEN_SCOPE_DENIED' }, '权限'],
     [429, { message: 'unauthorized' }, '429'],
-    [503, { message: 'unauthorized' }, '503'],
+    [503, { message: 'PoW required' }, 'PoW'],
     [401, { message: 'New-Api-User 与登录用户不匹配' }, '用户 ID'],
     [403, { message: 'PoW required' }, 'PoW'],
     [401, { message: 'Turnstile required' }, 'Turnstile'],
@@ -275,10 +275,39 @@ describe('New API 签到先读状态', () => {
       expect(fetchMock.mock.calls.every(([, init]) => init.headers.Cookie === cookie && init.headers['New-API-User'] === '42')).toBe(true);
     });
 
-  it.each([401, 403, 429, 503])('提交返回 HTTP %i 后不换凭据、不改走旧接口', async (code) => {
+  it.each([
+    [500, true, false], [500, false, false], [502, false, false],
+    [503, false, false], [503, false, true], [504, false, false],
+  ] as const)('提交返回 JSON %i，仅读回一次（已签 %s，旧协议 %s）', async (code, checked, old) => {
+    if (old) reply(missing, 404);
+    else ok(standard);
+    reply({ success: false, message: 'unauthorized' }, code);
+    if (old) reply(missing, 404);
+    else ok(checked ? already : standard);
+    expect(await checkin('fixture')).toEqual(checked
+      ? { success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' }
+      : { success: false, message: `签到服务异常（HTTP ${code}）`, claimState: 'unconfirmed' });
+    expect(routes()).toEqual([get, post, get]);
+    expect(fetchMock.mock.calls.every(([, init]) =>
+      init.headers.Authorization === 'Bearer fixture' && init.headers['New-API-User'] === '42')).toBe(true);
+  });
+
+  it('非 JSON 5xx 后回读失败，仍保留原状态码', async () => {
+    ok(flat);
+    fetchMock.mockResolvedValueOnce(new Response('private', { status: 502 }));
+    fetchMock.mockRejectedValueOnce(new Error('network'));
+    expect(await checkin(cookie)).toEqual({
+      success: false, message: '签到服务异常（HTTP 502）', claimState: 'unconfirmed',
+    });
+    expect(routes()).toEqual([get, post, get]);
+  });
+
+  it.each([401, 403, 429])('提交返回 HTTP %i 后不换凭据、不改走旧接口', async (code) => {
     ok(standard);
     reply({ success: false, message: 'denied' }, code);
-    expect((await checkin('fixture')).success).toBe(false);
+    const result = await checkin('fixture');
+    expect(result).toMatchObject({ success: false, claimState: 'rejected' });
+    expect(result.message.includes('HTTP 401')).toBe(code === 401);
     expect(routes()).toEqual([get, post]);
   });
 
