@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { asTrimmedString } from '../../shared/values.js';
 import { headerValueToString } from '../../shared/headers.js';
 import { isClaudeFamilyModel } from '../../shared/modelBrand.js';
@@ -22,10 +23,6 @@ type PreferResponsesAfterLegacyChatErrorInput = {
   requestedModelHint?: string | null;
   currentEndpoint?: CompatibilityEndpoint | null;
 };
-
-function normalizePlatformName(platform: unknown): string {
-  return asTrimmedString(platform).toLowerCase();
-}
 
 function normalizeHeaderMap(headers: Record<string, string>): Record<string, string> {
   const normalized: Record<string, string> = {};
@@ -200,8 +197,8 @@ export function shouldPreferResponsesAfterLegacyChatError(
   if (input.downstreamFormat !== 'openai') return false;
   if (input.currentEndpoint !== 'chat') return false;
 
-  const sitePlatform = normalizePlatformName(input.sitePlatform);
-  if (sitePlatform === 'openai' || sitePlatform === 'claude' || sitePlatform === 'gemini' || sitePlatform === 'anyrouter') {
+  const sitePlatform = normalizePlatformAlias(input.sitePlatform);
+  if (sitePlatform === 'openai' || sitePlatform === 'claude' || sitePlatform === 'gemini') {
     return false;
   }
 

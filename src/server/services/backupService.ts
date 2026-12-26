@@ -1,4 +1,4 @@
-import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord, maskSecret } from '../shared/values.js';
@@ -12,7 +12,9 @@ import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { externalAccountTokenSource } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
-import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform } from '../../shared/platformIdentity.js';
+import { convertSitePlatformAliases, LEGACY_PAYLOAD_SITES_KEY } from './sitePlatformAliases.js';
+import { LEGACY_PAYLOAD_PROTOCOL, setLegacyPayloadSites } from './payloadRules.js';
+import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
 import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
 import { validateBackupAccountsSection } from './backupValidation.js';
@@ -67,6 +69,7 @@ type DownstreamApiKeyRow = typeof schema.downstreamApiKeys.$inferSelect;
 type SiteAnnouncementRow = typeof schema.siteAnnouncements.$inferSelect;
 type SettingRow = typeof schema.settings.$inferSelect;
 
+type BackupSiteRow = SiteRow & { legacyPayloadProtocol?: string };
 type BackupAccountRow = Omit<AccountRow, 'balanceUsed' | 'lastCheckinAt' | 'lastBalanceRefresh'>
   & Partial<Pick<AccountRow, 'balanceUsed' | 'lastCheckinAt' | 'lastBalanceRefresh'>>;
 
@@ -120,7 +123,7 @@ interface AccountsBackupSection {
   identityOperations?: Array<typeof schema.resourceIdentityOperations.$inferSelect>;
   oauthRouteUnits?: Array<typeof schema.oauthRouteUnits.$inferSelect>;
   oauthRouteUnitMembers?: Array<typeof schema.oauthRouteUnitMembers.$inferSelect>;
-  sites: SiteRow[];
+  sites: BackupSiteRow[];
   siteApiEndpoints?: SiteApiEndpointRow[];
   accounts: BackupAccountRow[];
   accountTokens: AccountTokenRow[];
@@ -256,6 +259,7 @@ export interface BackupImportResult {
 
 const EXCLUDED_SETTING_KEYS = new Set<string>([
   RETIRED_UPSTREAM_CLEANUP_KEY,
+  LEGACY_PAYLOAD_SITES_KEY,
   // Keep current admin login credential unchanged to avoid accidental lock-out.
   'auth_token',
   // Runtime database selection is environment-bound and must not be propagated by backups.
@@ -328,8 +332,55 @@ function resolveImportedOauthColumns(row: Pick<AccountRow, 'oauthProvider' | 'oa
   };
 }
 
-function buildSiteIdentityKey(row: Pick<SiteRow, 'platform' | 'url'>): string {
-  return `${asString(row.platform).toLowerCase()}::${normalizeOriginUrl(asString(row.url))}`;
+// 导出和恢复都按事务内的登记判断来源，不能混用转发进程的内存缓存。
+async function readBackupSites(tx: typeof db): Promise<BackupSiteRow[]> {
+  const sites: SiteRow[] = await tx.select().from(schema.sites).orderBy(asc(schema.sites.id)).all();
+  const ids = await readSettingValue(LEGACY_PAYLOAD_SITES_KEY, tx);
+  const legacy = new Set(Array.isArray(ids) ? ids : []);
+  return sites.map((site) => legacy.has(site.id) ? { ...site, legacyPayloadProtocol: LEGACY_PAYLOAD_PROTOCOL } : site);
+}
+
+// 身份有歧义时不迁移运行记录，不能按遍历顺序选中最后一条。
+function uniqueIdentityKeys<T extends { id: number }>(rows: T[], keyOf: (row: T) => string | undefined) {
+  const ids = new Map<string, number | null>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key) ids.set(key, ids.has(key) ? null : row.id);
+  }
+  const keys = new Map<number, string>();
+  for (const [key, id] of ids) if (id !== null) keys.set(id, key);
+  return keys;
+}
+
+function buildSiteIdentityKeys(current: BackupSiteRow[], incoming: BackupSiteRow[]) {
+  const conflicts = new Set<string>();
+  const describe = (rows: BackupSiteRow[]) => {
+    const seen = new Set<string>();
+    return rows.map((site) => {
+      const raw = asString(site.platform).toLowerCase();
+      const panel = normalizePlatformAlias(raw) === 'new-api';
+      // 已保存的 /v1 也可能是部署路径，不能再次按 API 后缀剥离。
+      const key = JSON.stringify([panel ? 'new-api' : raw, analyzePrimarySiteUrl(site.url).canonicalUrl]);
+      if (seen.has(key)) conflicts.add(key);
+      seen.add(key);
+      const source = panel && site.legacyPayloadProtocol === LEGACY_PAYLOAD_PROTOCOL ? LEGACY_PAYLOAD_PROTOCOL : raw;
+      return { id: site.id, key, source };
+    });
+  };
+  // 任一侧同址并存时，两侧都按原平台区分。单站仍允许旧平台与 New API 互相恢复。
+  const before = describe(current);
+  const after = describe(incoming);
+  const index = (rows: typeof before) => uniqueIdentityKeys(rows, ({ key, source }) =>
+    conflicts.has(key) ? JSON.stringify([key, source]) : key);
+  return { current: index(before), incoming: index(after) };
+}
+
+function buildAccountIdentityKeys(accounts: BackupAccountRow[], siteKeyById: Map<number, string>) {
+  return uniqueIdentityKeys(accounts, (row) => {
+    const siteKey = siteKeyById.get(row.siteId);
+    if (!siteKey) return undefined;
+    return buildAccountIdentityKey({ ...row, ...resolveImportedOauthColumns(row), siteKey });
+  });
 }
 
 function buildAccountIdentityKey(input: {
@@ -400,40 +451,16 @@ function buildRouteChannelIdentityKey(
   return [routeKey, accountKey, tokenKey, asString(row.sourceModel)].join('::');
 }
 
-function buildRuntimeIdentityIndexesFromSection(section: AccountsBackupSection): RuntimeIdentityIndexes {
-  const siteKeyById = new Map<number, string>();
-  const siteIdByKey = new Map<string, number>();
-  const accountKeyById = new Map<number, string>();
-  const accountIdByKey = new Map<string, number>();
+function buildRuntimeIdentityIndexesFromSection(section: AccountsBackupSection, siteKeyById: Map<number, string>): RuntimeIdentityIndexes {
+  const siteIdByKey = new Map(Array.from(siteKeyById, ([id, key]) => [key, id]));
+  const accountKeyById = buildAccountIdentityKeys(section.accounts, siteKeyById);
+  const accountIdByKey = new Map(Array.from(accountKeyById, ([id, key]) => [key, id]));
   const tokenKeyById = new Map<number, string>();
   const tokenIdByKey = new Map<string, number>();
   const routeKeyById = new Map<number, string>();
   const routeIdByKey = new Map<string, number>();
   const channelKeyById = new Map<number, string>();
   const channelIdByKey = new Map<string, number>();
-
-  for (const row of section.sites) {
-    const siteKey = buildSiteIdentityKey(row);
-    siteKeyById.set(row.id, siteKey);
-    siteIdByKey.set(siteKey, row.id);
-  }
-
-  for (const row of section.accounts) {
-    const siteKey = siteKeyById.get(row.siteId);
-    if (!siteKey) continue;
-    const oauthColumns = resolveImportedOauthColumns(row);
-    const accountKey = buildAccountIdentityKey({
-      siteKey,
-      username: row.username,
-      accessToken: row.accessToken,
-      apiToken: row.apiToken,
-      oauthProvider: oauthColumns.oauthProvider,
-      oauthAccountKey: oauthColumns.oauthAccountKey,
-      oauthProjectId: oauthColumns.oauthProjectId,
-    });
-    accountKeyById.set(row.id, accountKey);
-    accountIdByKey.set(accountKey, row.id);
-  }
 
   for (const row of section.accountTokens) {
     const accountKey = accountKeyById.get(row.accountId);
@@ -474,9 +501,8 @@ function buildRuntimeIdentityIndexesFromSection(section: AccountsBackupSection):
   };
 }
 
-async function collectCurrentRuntimeStateSnapshot(database = db): Promise<RuntimeStateSnapshot> {
+async function collectCurrentRuntimeStateSnapshot(database: typeof db, siteKeyById: Map<number, string>): Promise<RuntimeStateSnapshot> {
   const [
-    sites,
     accounts,
     accountTokens,
     tokenRoutes,
@@ -488,7 +514,6 @@ async function collectCurrentRuntimeStateSnapshot(database = db): Promise<Runtim
     tokenModelAvailability,
     downstreamApiKeys,
   ] = await Promise.all([
-    database.select().from(schema.sites).all() as Promise<SiteRow[]>,
     database.select().from(schema.accounts).all() as Promise<AccountRow[]>,
     database.select().from(schema.accountTokens).all() as Promise<AccountTokenRow[]>,
     database.select().from(schema.tokenRoutes).all() as Promise<TokenRouteRow[]>,
@@ -501,27 +526,11 @@ async function collectCurrentRuntimeStateSnapshot(database = db): Promise<Runtim
     database.select().from(schema.downstreamApiKeys).all() as Promise<DownstreamApiKeyRow[]>,
   ]);
 
-  const siteKeyById = new Map<number, string>();
-  for (const row of sites) {
-    siteKeyById.set(row.id, buildSiteIdentityKey(row));
-  }
-
-  const accountKeyById = new Map<number, string>();
+  const accountKeyById = buildAccountIdentityKeys(accounts, siteKeyById);
   const accountRuntimeByKey = new Map<string, AccountRuntimeSnapshot>();
   for (const row of accounts) {
-    const siteKey = siteKeyById.get(row.siteId);
-    if (!siteKey) continue;
-    const oauthColumns = resolveImportedOauthColumns(row);
-    const accountKey = buildAccountIdentityKey({
-      siteKey,
-      username: row.username,
-      accessToken: row.accessToken,
-      apiToken: row.apiToken,
-      oauthProvider: oauthColumns.oauthProvider,
-      oauthAccountKey: oauthColumns.oauthAccountKey,
-      oauthProjectId: oauthColumns.oauthProjectId,
-    });
-    accountKeyById.set(row.id, accountKey);
+    const accountKey = accountKeyById.get(row.id);
+    if (!accountKey) continue;
     accountRuntimeByKey.set(accountKey, {
       balanceUsed: row.balanceUsed ?? 0,
       lastCheckinAt: row.lastCheckinAt ?? null,
@@ -622,23 +631,14 @@ function normalizeLegacyPlatform(raw: string): string {
   const value = raw.trim().toLowerCase();
   if (!value) return 'new-api';
 
-  if (Object.hasOwn(PLATFORM_ALIASES, value)) return PLATFORM_ALIASES[value];
+  // 按原平台与地址分配站点 ID，避免同址的两个面板在转换前被合并。
+  if (Object.hasOwn(PLATFORM_ALIASES, value)) return PLATFORM_ALIASES[value] === 'new-api' ? value : PLATFORM_ALIASES[value];
   if (value.includes('wong')) return 'new-api';
-  if (value.includes('anyrouter')) return 'anyrouter';
+  if (value.includes(LEGACY_PAYLOAD_PROTOCOL)) return LEGACY_PAYLOAD_PROTOCOL;
   throw new Error('备份包含无法识别的上游平台');
 }
 
-function normalizeOriginUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    return new URL(trimmed).origin;
-  } catch {
-    return stripTrailingSlashes(trimmed);
-  }
-}
-
-// 在提取 origin 之前检查原始字段，防止长路径在校验站点时已被丢弃。
+// 先验证原始字段，再处理已知 API 后缀，避免截断超长路径后才校验。
 function parseImportedUrl(raw: unknown): string {
   const parsed = configUrlText.safeParse(asString(raw));
   if (!parsed.success) throw new Error(`备份校验失败：${parsed.error.issues[0].message}`);
@@ -753,9 +753,9 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     createdAt: string;
     updatedAt: string;
   }) => {
-    const normalizedUrl = normalizeOriginUrl(input.url);
-    if (!normalizedUrl) return null;
-    const key = `${input.platform}::${normalizedUrl}`;
+    const { url } = input;
+    if (!url) return null;
+    const key = `${input.platform}::${url}`;
     const existingId = siteIdByKey.get(key);
     if (existingId) return existingId;
 
@@ -763,8 +763,8 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     siteIdByKey.set(key, siteId);
     section.sites.push({
       id: siteId,
-      name: asString(input.name) || normalizedUrl,
-      url: normalizedUrl,
+      name: asString(input.name) || url,
+      url,
       externalCheckinUrl: null,
       checkinPreset: 'auto',
       checkinDetection: null,
@@ -802,9 +802,12 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
 
     const createdAt = toIsoString(row.created_at);
     const updatedAt = toIsoString(row.updated_at);
-    const siteUrl = normalizeOriginUrl(parseImportedUrl(row.site_url));
+    const rawUrl = parseImportedUrl(row.site_url);
+    const platform = resolveImportedPlatform(row.site_type, rawUrl);
+    const isDirectApiPlatform = DIRECT_API_PLATFORMS.has(platform);
+    // 面板可能部署在 /v1，直连 API 的版本后缀仍按主站点规范处理。
+    const siteUrl = analyzePrimarySiteUrl(rawUrl, { preservePath: !isDirectApiPlatform }).persistedUrl;
     const siteName = asString(row.site_name) || siteUrl;
-    const platform = resolveImportedPlatform(row.site_type, siteUrl);
     const authType = asString(row.authType).toLowerCase();
     const accountInfo = isRecord(row.account_info) ? row.account_info : {};
     const cookieAuth = isRecord(row.cookieAuth) ? row.cookieAuth : {};
@@ -815,7 +818,6 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     const checkin = isRecord(row.checkIn) ? row.checkIn : {};
     const accessTokenCandidate = asString(accountInfo.access_token) || asString(row.access_token);
     const cookieSession = asString(cookieAuth.sessionCookie);
-    const isDirectApiPlatform = DIRECT_API_PLATFORMS.has(platform);
 
     let accessToken = '';
     let apiToken: string | null = null;
@@ -917,7 +919,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     if (!isRecord(profile)) continue;
 
     const rawBaseUrl = parseImportedUrl(profile.baseUrl);
-    const baseUrl = normalizeOriginUrl(rawBaseUrl);
+    const baseUrl = analyzePrimarySiteUrl(rawBaseUrl).persistedUrl;
     const apiKey = asString(profile.apiKey);
     if (!baseUrl || !apiKey) {
       warnings.push(`跳过 ALL-API-Hub API 凭据 ${asString(profile.id) || asString(profile.name) || 'unknown'}：baseUrl 或 apiKey 缺失`);
@@ -1203,8 +1205,8 @@ function toBackupWebdavConfigView(config: BackupWebdavConfig): BackupWebdavConfi
   };
 }
 
-async function readSettingValue(key: string): Promise<unknown> {
-  const row = await db.select({ value: schema.settings.value }).from(schema.settings).where(eq(schema.settings.key, key)).get();
+async function readSettingValue(key: string, database: typeof db = db): Promise<unknown> {
+  const row = await database.select({ value: schema.settings.value }).from(schema.settings).where(eq(schema.settings.key, key)).get();
   return parseSettingValue(row?.value ?? null);
 }
 
@@ -1279,7 +1281,7 @@ function exportAccountsSection(): Promise<AccountsBackupSection> {
 
 // 同一连接顺序读取，避免令牌、创建登记和通道分属一次提交前后的两个快照。
 async function readAccountsSection(tx: typeof db): Promise<AccountsBackupSection> {
-  const sites: SiteRow[] = await tx.select().from(schema.sites).orderBy(asc(schema.sites.id)).all();
+  const sites = await readBackupSites(tx);
   const siteApiEndpoints: SiteApiEndpointRow[] = await tx.select().from(schema.siteApiEndpoints)
     .orderBy(asc(schema.siteApiEndpoints.siteId), asc(schema.siteApiEndpoints.sortOrder), asc(schema.siteApiEndpoints.id)).all();
   const accounts: AccountRow[] = await tx.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all();
@@ -1381,7 +1383,7 @@ export async function exportBackup(type: BackupExportType): Promise<BackupV2> {
 function coerceAccountsSection(input: unknown): AccountsBackupSection | null {
   if (!isRecord(input)) return null;
 
-  const sites = Array.isArray(input.sites) ? input.sites as SiteRow[] : null;
+  const sites = Array.isArray(input.sites) ? input.sites as BackupSiteRow[] : null;
   const siteApiEndpoints = Array.isArray(input.siteApiEndpoints)
     ? input.siteApiEndpoints as SiteApiEndpointRow[]
     : undefined;
@@ -1498,16 +1500,17 @@ function detectImportMetadata(data: RawBackupData): {
 }
 
 async function importAccountsSection(section: AccountsBackupSection): Promise<void> {
-  const importedIndexes = buildRuntimeIdentityIndexesFromSection(section);
   const shouldReplaceSiteDisabledModels = Array.isArray(section.siteDisabledModels);
   const shouldReplaceManualModels = Array.isArray(section.manualModels);
   const shouldReplaceDownstreamApiKeys = Array.isArray(section.downstreamApiKeys);
 
-  await db.transaction(async (tx: typeof db) => {
-    const runtimeState = await collectCurrentRuntimeStateSnapshot(tx);
+  const legacySites = await db.transaction(async (tx: typeof db) => {
     const currentAccounts: AccountRow[] = await tx.select().from(schema.accounts).all();
     const currentTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).all();
-    const currentSites: SiteRow[] = await tx.select().from(schema.sites).all();
+    const currentSites = await readBackupSites(tx);
+    const siteKeys = buildSiteIdentityKeys(currentSites, section.sites);
+    const importedIndexes = buildRuntimeIdentityIndexesFromSection(section, siteKeys.incoming);
+    const runtimeState = await collectCurrentRuntimeStateSnapshot(tx, siteKeys.current);
     const currentAccountById = new Map(currentAccounts.map((row) => [row.id, row]));
     const currentTokenById = new Map(currentTokens.map((row) => [row.id, row]));
     const currentSiteById = new Map(currentSites.map((row) => [row.id, row]));
@@ -1520,7 +1523,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
       const sourceSite = currentSiteById.get(current.siteId);
       const targetSite = importedSiteById.get(row.siteId);
       const columns = resolveImportedOauthColumns(row);
-      const unchanged = current.siteId === row.siteId && sourceSite?.url === targetSite?.url && sourceSite?.platform === targetSite?.platform
+      const unchanged = current.siteId === row.siteId && sourceSite?.url === targetSite?.url && normalizePlatformAlias(sourceSite?.platform) === normalizePlatformAlias(targetSite?.platform)
         && current.accessToken === row.accessToken && current.apiToken === (row.apiToken ?? null)
         && current.extraConfig === (row.extraConfig ?? null) && current.oauthProvider === columns.oauthProvider
         && current.oauthAccountKey === columns.oauthAccountKey && current.oauthProjectId === columns.oauthProjectId
@@ -1892,7 +1895,9 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         schema.routeChannels, schema.proxyLogs, schema.checkinLogs,
       ], (statement) => tx.execute(sql.raw(statement)));
     }
+    return convertSitePlatformAliases(tx, section.sites);
   });
+  setLegacyPayloadSites(legacySites);
   invalidateSiteCaches();
   clearModelContextLengthCache();
 }

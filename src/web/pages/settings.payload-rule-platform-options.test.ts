@@ -19,7 +19,6 @@ describe('payload rule platform options', () => {
       'claude',
       'gemini',
       'antigravity',
-      'anyrouter',
     ]);
   });
 });

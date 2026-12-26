@@ -1007,6 +1007,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             tokenValue: selected.tokenValue,
             oauthProvider: oauth?.provider,
             oauthProjectId: oauth?.projectId,
+            siteId: selected.site.id,
             sitePlatform: selected.site.platform,
             siteUrl: selected.site.url,
             openaiBody: openAiBody,

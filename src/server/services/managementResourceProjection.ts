@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
@@ -24,7 +25,7 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     id: site.id,
     name: site.name,
     url: site.url,
-    platform: site.platform,
+    platform: normalizePlatformAlias(site.platform),
     status: site.status,
     isPinned: site.isPinned === true,
     sortOrder: site.sortOrder ?? 0,
@@ -76,7 +77,7 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     lastBalanceRefresh: account.lastBalanceRefresh,
     capabilities: account.capabilities,
     runtimeHealth: { state: account.runtimeHealth.state, reason: account.runtimeHealth.reason, checkedAt: account.runtimeHealth.checkedAt },
-    site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: account.site.platform, status: account.site.status },
+    site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: normalizePlatformAlias(account.site.platform), status: account.site.status },
     hasProxy: Boolean(getProxyUrlFromExtraConfig(account.extraConfig)),
     platformUserId: getPlatformUserIdFromExtraConfig(account.extraConfig) ?? null,
   };

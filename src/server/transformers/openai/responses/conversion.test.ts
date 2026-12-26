@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { convertOpenAiBodyToAnthropicMessagesBody } from '../../anthropic/messages/conversion.js';
 import {
   convertOpenAiBodyToResponsesBody,
   convertResponsesBodyToOpenAiBody,
@@ -503,6 +504,17 @@ describe('sanitizeResponsesBodyForProxy', () => {
 });
 
 describe('convertOpenAiBodyToResponsesBody', () => {
+  it('emits an empty summary when only a reasoning signature is available', () => {
+    const result = convertOpenAiBodyToResponsesBody({
+      messages: [{ role: 'assistant', content: 'done', reasoning_signature: 'synthetic' }],
+    }, 'gpt-5', false);
+
+    expect(result.input).toEqual([
+      { type: 'reasoning', encrypted_content: 'synthetic', summary: [] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] },
+    ]);
+  });
+
   it('maps OpenAI chat file blocks into Responses input_file blocks', () => {
     const result = convertOpenAiBodyToResponsesBody(
       {
@@ -1191,6 +1203,35 @@ describe('convertOpenAiBodyToResponsesBody', () => {
 });
 
 describe('convertResponsesBodyToOpenAiBody', () => {
+  it.each([
+    { role: 'assistant', content: '' },
+    { role: 'assistant', content: ' ' },
+    { role: 'assistant', content: [] },
+    { role: 'assistant', type: 'message' },
+  ])('skips empty assistant placeholders without breaking Chat or Messages tool pairs: %j', (placeholder) => {
+    const chat = convertResponsesBodyToOpenAiBody({
+      input: [
+        { role: 'user', content: 'Check the sample' },
+        { type: 'reasoning', id: 'rs_test', summary: [], encrypted_content: 'synthetic' },
+        placeholder,
+        { type: 'function_call', call_id: 'call_1', name: 'inspect_sample', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ],
+    }, 'gpt-5', false);
+
+    expect(chat.messages).toMatchObject([
+      { role: 'user' },
+      { role: 'assistant', reasoning_signature: 'synthetic' },
+      { role: 'assistant', tool_calls: [{ id: 'call_1', function: { name: 'inspect_sample' } }] },
+      { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+    ]);
+    expect(convertOpenAiBodyToAnthropicMessagesBody(chat, 'claude', false).messages).toMatchObject([
+      { role: 'user' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'inspect_sample' }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'ok' }] },
+    ]);
+  });
+
   it('maps Responses input_file blocks back into OpenAI chat file blocks', () => {
     const result = convertResponsesBodyToOpenAiBody(
       {

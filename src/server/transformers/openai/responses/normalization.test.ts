@@ -3,7 +3,30 @@ import { describe, expect, it } from 'vitest';
 import {
   normalizeResponsesInputForCompatibility,
   normalizeResponsesMessageContent,
+  normalizeResponsesMessageItem,
 } from './normalization.js';
+
+it('preserves explicit empty assistant content after reasoning on the wire (issue #538)', () => {
+  const input = normalizeResponsesInputForCompatibility([
+    { role: 'user', content: 'Check the sample' },
+    { type: 'reasoning', id: 'rs_test', encrypted_content: 'synthetic', summary: [] },
+    { role: 'assistant', content: '' },
+    { type: 'function_call', call_id: 'call_1', name: 'inspect_sample', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+  ]);
+
+  const sent = JSON.parse(JSON.stringify(input));
+  expect(sent[2]).toEqual({ type: 'message', role: 'assistant', content: '' });
+});
+
+it.each(['user', 'developer', 'system', 'assistant'])('distinguishes empty and omitted %s content', (role) => {
+  const message = { type: 'message', role };
+  expect(normalizeResponsesMessageItem({ role, content: '' })).toStrictEqual({ ...message, content: '' });
+  expect(normalizeResponsesMessageItem({ ...message, content: ' \t' })).toStrictEqual({ ...message, content: ' \t' });
+  expect(normalizeResponsesMessageItem({ ...message, content: [] })).toStrictEqual({ ...message, content: [] });
+  expect(normalizeResponsesMessageItem({ role })).toStrictEqual(message);
+  expect(normalizeResponsesMessageItem(message)).toStrictEqual(message);
+});
 
 describe('responses input image normalization (issue #598)', () => {
   it('strips file_id when an input_image block also carries image_url', () => {

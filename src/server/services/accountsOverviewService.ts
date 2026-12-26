@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { getAdapter } from './platforms/index.js';
 import { isNonEmptyString } from "../shared/values.js";
@@ -203,7 +204,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
           accessToken: '', apiToken: null, hasModelKey: !!row.accounts.apiToken,
           extraConfig: mergeAccountExtraConfig(row.accounts.extraConfig, { managementPrincipal: undefined }),
         } : {}),
-        site: row.sites,
+        site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
         credentialMode,
         capabilities,
         modelCount: modelCountByAccount[row.accounts.id] || 0,
@@ -230,7 +231,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         }),
       };
     }),
-    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, oauthAccountCount: oauthCounts.get(site.id) ?? 0 })),
+    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, platform: normalizePlatformAlias(site.platform), oauthAccountCount: oauthCounts.get(site.id) ?? 0 })),
   };
 }
 

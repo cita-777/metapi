@@ -45,7 +45,7 @@ beforeEach(() => {
   });
 });
 
-async function fixture(bindings: Key[], options: { platform?: string; proxy?: boolean; siteProxy?: boolean } = {}) {
+async function fixture(bindings: Key[], options: { platform?: string; proxy?: boolean; siteProxy?: boolean; accessToken?: string } = {}) {
   const { db, schema: s } = database;
   const site = await db.insert(s.sites).values({
     name: 'example', platform: options.platform ?? 'openrouter', url: 'https://example.org/' + randomUUID(),
@@ -53,7 +53,7 @@ async function fixture(bindings: Key[], options: { platform?: string; proxy?: bo
   }).returning().get();
   (await import('./siteProxy.js')).invalidateSiteProxyCache();
   const account = await db.insert(s.accounts).values({
-    siteId: site.id, accessToken: keys.session, apiToken: keys.default,
+    siteId: site.id, accessToken: options.accessToken ?? keys.session, apiToken: keys.default,
     extraConfig: options.proxy ? JSON.stringify({ proxyUrl: accountProxy }) : null,
   }).returning().get();
   const route = await db.insert(s.tokenRoutes).values({ modelPattern: modelName }).returning().get();
@@ -173,6 +173,26 @@ it.each([false, true])('普通平台仍按原有顺序只刷新一次，连接�
   } finally {
     warning.mockRestore();
   }
+});
+
+it.each([
+  ['new-api', true], ['new-api', false], ['anyrouter', true], ['anyrouter', false],
+] as const)('%s 多通道按连接刷新，取价全程使用连接代理，使用会话=%s', async (platform, session) => {
+  const accessToken = session ? 's'.repeat(80) : 'nap_' + 'A'.repeat(43);
+  const { refresh, cost } = await fixture(['first', 'second'], { platform, accessToken, proxy: true, siteProxy: true });
+  fetchMock.mockImplementation(async (url: string, init) => {
+    const headers = new Headers(init.headers);
+    const cookie = headers.get('cookie') === 'session=' + accessToken && !headers.has('authorization');
+    const bearer = headers.get('authorization') === 'Bearer ' + accessToken && !headers.has('cookie');
+    const via = init.dispatcher?.url === accountProxy && url.endsWith('/api/pricing');
+    reads.push(via && cookie ? 'cookie' : via && bearer ? 'bearer' : 'unexpected');
+    // Cookie 返回空目录时，使用同一凭据补查一次。站点访问令牌直接用 Bearer。
+    return Response.json({ data: bearer ? [{ model_name: modelName, model_ratio: 1, completion_ratio: 3 }] : [] });
+  });
+  await refresh();
+  await refresh();
+  expect(reads).toEqual(session ? ['cookie', 'bearer'] : ['bearer']);
+  expect(cost()).toBe(4);
 });
 
 it('代理错误不把地址或凭据写入取价日志', async () => {

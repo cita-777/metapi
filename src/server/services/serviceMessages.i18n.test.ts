@@ -52,13 +52,7 @@ const ALLOWED_UNTRANSLATED_MESSAGES: Readonly<Record<string, string>> = {
     '用于匹配上游或适配器返回的不支持签到关键词',
   'src/server/services/balanceService.ts::签到端点不存在':
     '用于匹配签到健康原因中的不支持签到关键词',
-  'src/server/services/alertRules.ts::今天已签到':
-    '用于匹配上游返回的已签到中文关键词',
-  'src/server/services/alertRules.ts::今日已经签到':
-    '用于匹配上游返回的已签到中文关键词',
   'src/server/services/alertRules.ts::重复签到':
-    '用于匹配上游返回的已签到中文关键词',
-  'src/server/services/alertRules.ts::签到过':
     '用于匹配上游返回的已签到中文关键词',
   'src/server/services/manualCheckinReminderService.ts::人工签到：':
     '用于 startsWith 匹配签到日志与健康原因中的人工签到前缀',

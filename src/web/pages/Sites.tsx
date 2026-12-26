@@ -237,7 +237,6 @@ function SiteBalanceDisplay(props: {
 
 const platformColors: Record<string, string> = {
   'new-api': 'badge-info',
-  anyrouter: 'badge-warning',
   sub2api: 'badge-muted',
   openrouter: 'badge-info',
   orcarouter: 'badge-warning',
@@ -253,7 +252,6 @@ const platformColors: Record<string, string> = {
 const SITE_PLATFORM_OPTIONS = [
   { value: '', label: '平台类型（可自动检测）' },
   { value: 'new-api', label: 'new-api', description: '聚合面板，适合多渠道统一管理' },
-  { value: 'anyrouter', label: 'anyrouter', description: 'any大善人今天还能用吗' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
   { value: 'openrouter', label: 'OpenRouter', description: 'API Key / 管理 Key' },
   { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },

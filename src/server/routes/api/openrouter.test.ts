@@ -78,7 +78,11 @@ beforeAll(async () => {
   ({ fetchModelPricingCatalog } = await import('../../services/modelPricingService.js'));
   ({ detectSite } = await import('../../services/siteDetector.js'));
   typed = getAdapter('openrouter')!;
-  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./accountTokens.js')).accountTokensRoutes);
+  app = await createRouteApp(
+    (await import('./accounts.js')).accountsRoutes,
+    (await import('./accountTokens.js')).accountTokensRoutes,
+    (await import('./sites.js')).sitesRoutes,
+  );
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const address = upstream.address();
   if (!address || typeof address === 'string') throw new Error('测试地址无效');
@@ -260,6 +264,38 @@ describe('OpenRouter', () => {
     }
     expect((await app.inject({ method: 'PUT', url: '/api/accounts/' + id, payload: { apiToken: management } })).statusCode).toBe(400);
     expect((await account(id)).apiToken === modelKey).toBe(true);
+  });
+
+  it('同址旧站点按 New API 展示，保留连接能力和 OpenRouter 的管理 Key 限制', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.sites).values([
+      { id: 2, name: 'old', url, platform: 'anyrouter' },
+      { id: 3, name: 'panel', url, platform: 'new-api' },
+    ]).run();
+    await db.insert(schema.accounts).values([
+      { siteId: 1, accessToken: management, apiToken: modelKey },
+      { siteId: 2, accessToken: 'fixture-session' },
+    ]).run();
+    const sites = await app.inject({ url: '/api/sites?view=management' });
+    expect(sites.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 1, platform: 'openrouter', connectionModes: ['apikey', 'session'] }),
+      expect.objectContaining({ id: 2, platform: 'new-api', connectionModes: ['apikey', 'session', 'password'] }),
+    ]));
+    const list = await app.inject({ url: '/api/accounts?view=management' });
+    expect(list.body.includes(management) || list.body.includes(modelKey)).toBe(false);
+    const accounts = list.json().accounts;
+    expect(accounts.find((row: { siteId: number }) => row.siteId === 1)).toMatchObject({
+      site: { platform: 'openrouter' }, hasModelKey: true, capabilities: { canCheckin: false, canRefreshBalance: true, proxyOnly: false },
+    });
+    expect(accounts.find((row: { siteId: number }) => row.siteId === 2)).toMatchObject({
+      site: { platform: 'new-api' }, capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+    });
+    const edit = (platform: string) => app.inject({ method: 'PUT', url: '/api/sites/2', payload: { platform } });
+    expect((await edit('new-api')).statusCode).toBe(200);
+    const blocked = await edit('openrouter');
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json()).toMatchObject({ reason: 'conflict', error: '已有连接的站点不能直接切换管理 Key 类型，请新建站点' });
+    expect((await db.select().from(schema.sites).where(eq(schema.sites.id, 2)).get()).platform).toBe('anyrouter');
   });
 
   it('其他 API Key 连接不新增余额请求', async () => {

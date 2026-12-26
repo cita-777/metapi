@@ -11,7 +11,7 @@
 | 方式 | 特点 | 适用场景 |
 |------|------|----------|
 | **Access Token（系统访问令牌）** | 稳定、适合长期使用、适合多账号 | 标准 New API 等面板站 |
-| **Cookie（浏览器登录态）** | 兼容性强，但更容易过期 | Access Token 不可用、AnyRouter 一类魔改站点、特殊兜底场景 |
+| **Cookie（浏览器登录态）** | 兼容性强，但更容易过期 | 站点未提供 Access Token 或需要浏览器登录态 |
 | **API Key** | 最简单，适合代理调用 | OpenAI / Claude / Gemini 兼容入口、CPA、各类官方预设 |
 | **OAuth** | 浏览器授权 | [支持的 provider](./oauth.md#当前支持的-provider) |
 
@@ -42,13 +42,9 @@
 
 **A:** 见 [OAuth 管理 → 和普通站点 / API Key 的区别](./oauth.md#和普通站点-api-key-的区别)。
 
-### Q: AnyRouter 这类魔改站点为什么更容易报错？
+### Q: 添加 AnyRouter 站点应该选什么平台？
 
-**A:** AnyRouter 在 Metapi 中按 NewAPI 兼容站点处理，但不少实例会隐藏 Access Token 入口，或额外加登录盾。建议：
-
-1. 如果站点后台能生成系统访问令牌，优先选「站点级访问令牌」
-2. 如果没有 Access Token 入口，或验证时被盾/认证页拦截，再改用 Cookie 导入
-3. 若返回 HTML 盾页错误，先在浏览器完成验证后再重新绑定
+**A:** 选择 **New API**，优先使用站点后台生成的站点级访问令牌。已有连接可以继续使用，无需重新绑定。如果站点没有令牌入口，可以使用 Cookie。遇到浏览器验证提示时，先在浏览器中完成验证。
 
 ### Q: CPA / CLIProxyAPI 应该怎么接？
 

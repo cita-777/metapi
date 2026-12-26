@@ -1,4 +1,4 @@
-import { verifyTypedKey } from './accountTokenVerification.js';
+import { prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -71,7 +71,9 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
       if (models.length === 0) throw new ResourceIdentityError(422, '目标 API Key 未返回可用模型，身份未变更');
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };
     }
-    const result = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.verifyToken(endpoint.baseUrl, input.accessToken, input.platformUserId))
+    const result = await runWithSiteApiEndpointPool(target, (endpoint) =>
+      prepareAccountTokenVerification({ platform: target.platform, url: endpoint.baseUrl }, adapter, input.accessToken, input.platformUserId)
+        .verifyReplacement())
       .catch((error: unknown) => {
         throw new ResourceIdentityError(422, error instanceof Error ? error.message : '目标凭据未通过 Session 验证，身份未变更');
       });

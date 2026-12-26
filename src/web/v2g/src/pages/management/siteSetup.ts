@@ -7,7 +7,6 @@ export { requiresOAuth } from '../../../../domain/siteConnection';
 
 const PLATFORM_LABELS: Record<string, string> = {
   'new-api': 'New API',
-  anyrouter: 'AnyRouter',
   sub2api: 'Sub2API',
   openai: 'OpenAI 兼容接口',
   claude: 'Claude 兼容接口',

@@ -208,6 +208,15 @@ function importsMatching(pattern: RegExp) {
 function createRules(cssTokens: Set<string>, controlVariants: Set<string>): RuleSpec[] {
   return [
     {
+      id: 'merged-platform-alias',
+      description: '旧平台标识只用于旧规则、数据转换与兼容性介绍',
+      fileFilter: (file) => /^src\/(?:server|web)\//.test(file) && isNonTestSource(file)
+        && !['src/server/services/payloadRules.ts', 'src/server/services/sitePlatformAliases.ts',
+          'src/web/domain/payloadRuleProtocolOptions.ts'].includes(file),
+      sourceMatches: patternMatches(/(?<!New API \/ )anyrouter/gi),
+      message: '平台判断应使用归一化后的 New API',
+    },
+    {
       id: 'transformers-route-blind',
       description: 'Transformers must not depend on routes',
       fileFilter: (file) => file.startsWith('src/server/transformers/') && isNonTestSource(file),

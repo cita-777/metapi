@@ -234,7 +234,7 @@
       "any": 9
     },
     "src/server/routes/proxy/chat.stream.test.ts": {
-      "any": 118
+      "any": 117
     },
     "src/server/routes/proxy/completions.ts": {
       "any": 3

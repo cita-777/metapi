@@ -49,6 +49,10 @@ Metapi 当前支持三类上游接入方式：
 
 **适用平台：** New API 及其衍生版本（AnyRouter、VO-API、Super-API、RIX-API、Neo-API 等）
 
+接入 AnyRouter 时选择 **New API**。原有站点和连接无需重新添加。新建 Payload 规则选择 `new-api` 会匹配所有 New API 站点，已保存的 `anyrouter` 规则仍只匹配原来的站点。
+
+如需降级，请同时恢复升级前的数据库、`data` 和 `runtime` 备份。只替换程序版本会让旧版将已转换的站点视为普通 New API 站点，导致原有 `anyrouter` Payload 规则（包括过滤规则）失效。
+
 #### 站点配置
 
 | 字段 | 说明 | 示例 |
@@ -490,7 +494,7 @@ Metapi 支持自动识别站点类型，当前检测优先级如下：
 | `generativelanguage.googleapis.com` | Gemini |
 | `chatgpt.com/backend-api/codex` | Codex |
 | `127.0.0.1:8317` / `localhost:8317` / `cliproxy` | CLIProxyAPI / CPA |
-| `anyrouter` | AnyRouter |
+| `anyrouter` | New API |
 | `sub2api` | Sub2API |
 
 ### 3. 页面标题检测

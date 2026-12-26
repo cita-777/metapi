@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   rankConversationFileEndpoints,
   type ConversationFileInputSummary,
@@ -27,10 +28,6 @@ type ChannelContext = {
   };
   account: EstimateProxyCostInput['account'];
 };
-
-function normalizePlatformName(platform?: string): string {
-  return platform?.trim().toLowerCase() ?? '';
-}
 
 function normalizeEndpointTypes(value: string): UpstreamEndpoint[] {
   const raw = value.trim().toLowerCase();
@@ -80,7 +77,7 @@ function preferredEndpointOrder(
   preferMessagesForClaudeModel = false,
   hints?: EndpointDerivationHints,
 ): UpstreamEndpoint[] {
-  const platform = normalizePlatformName(sitePlatform);
+  const platform = normalizePlatformAlias(sitePlatform);
   const oauthProvider = hints?.oauthProvider?.trim().toLowerCase();
 
   if (hints?.requestKind === 'responses-compact') {
@@ -143,17 +140,11 @@ export async function resolveUpstreamEndpointCandidates(
   },
   hints?: EndpointDerivationHints,
 ): Promise<UpstreamEndpoint[]> {
-  const sitePlatform = normalizePlatformName(context.site.platform);
+  const sitePlatform = normalizePlatformAlias(context.site.platform);
   if (hints?.requestKind === 'responses-compact') {
     return ['responses'];
   }
-  if (
-    hints?.requiresNativeResponsesFileUrl
-    && sitePlatform !== 'claude'
-    && sitePlatform !== 'anyrouter'
-  ) {
-    return ['responses'];
-  }
+  if (hints?.requiresNativeResponsesFileUrl && sitePlatform !== 'claude') return ['responses'];
 
   const capabilityProfile = buildEndpointCapabilityProfile({
     modelName,
@@ -185,22 +176,10 @@ export async function resolveUpstreamEndpointCandidates(
     hasRemoteDocumentUrl: false,
   };
 
-  if (sitePlatform === 'anyrouter') {
-    if (hasNonImageFileInput) {
-      return finalizeCandidates(downstreamFormat === 'responses'
-        ? ['responses', 'messages', 'chat']
-        : ['messages', 'responses', 'chat']);
-    }
-    if (downstreamFormat === 'responses') {
-      return finalizeCandidates(['responses', 'messages', 'chat']);
-    }
-    return finalizeCandidates(['messages', 'chat', 'responses']);
-  }
-
   const prefersNativeEndpoints = getAdapter(sitePlatform)?.prefersNativeEndpoints;
   const preferred = preferredEndpointOrder(
     downstreamFormat,
-    context.site.platform,
+    sitePlatform,
     !prefersNativeEndpoints && preferMessagesForClaudeModel,
     hints,
   );
@@ -246,7 +225,7 @@ export async function resolveUpstreamEndpointCandidates(
     site: {
       id: context.site.id,
       url: context.site.url,
-      platform: context.site.platform,
+      platform: sitePlatform,
     },
     account: {
       id: context.account.id,

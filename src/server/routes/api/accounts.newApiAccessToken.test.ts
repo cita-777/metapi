@@ -12,9 +12,9 @@ vi.mock('../../services/accountMutationWorkflow.js', () => ({
 vi.mock('../../services/accountVerificationDiagnostics.js', () => ({ diagnoseAccountVerificationFailure: mocks.diagnose }));
 vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() }));
 
-const origin = 'https://anyrouter.top';
+const origin = 'https://panel.example.test';
 const accessToken = `nap_${'C'.repeat(43)}`;
-const profile = { id: 7, username: 'test_456', status: 1, quota: 500_000 };
+const profile = { id: 7, username: 'test_456', status: 1, quota_per_unit: 500_000, quota: 500_000 };
 const preview = '/api/accounts/verify-token';
 let app: FastifyInstance;
 let database: typeof import('../../db/index.js');
@@ -38,7 +38,7 @@ beforeEach(async () => {
   await db.delete(schema.checkinLogs).run();
   await db.delete(schema.events).run();
   await db.delete(schema.sites).run();
-  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'anyrouter', url: origin }).returning().get();
+  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: origin }).returning().get();
   siteId = site.id;
 });
 
@@ -59,7 +59,7 @@ function verifyReplies(keys: string[] = []) {
   fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { items: keys.map((key) => ({ key, status: 1 })) } }));
 }
 
-describe('AnyRouter 站点级访问令牌验证和保存', () => {
+describe('New API 站点级访问令牌验证和保存', () => {
   it('预览与新建各自验证一次，跳过额外诊断，保存认证 ID 并继续发现模型', async () => {
     verifyReplies(['sk-first']);
     expect((await request(preview)).json()).toMatchObject({
@@ -155,7 +155,7 @@ describe('AnyRouter 站点级访问令牌验证和保存', () => {
       await vi.waitFor(() => expect(checkin).toHaveBeenCalled());
       if (changed) await vi.waitFor(() => expect(claims()).toHaveLength(2));
     } finally {
-      claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+      claim.respond(Response.json({ success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }));
     }
     expect((await first).json()).toMatchObject({ status: 'success', reward: '0.5' });
     expect((await second).json()).toMatchObject({ status: 'success', reward: changed ? '0' : '0.5' });
@@ -196,68 +196,45 @@ describe('AnyRouter 站点级访问令牌验证和保存', () => {
     expect(current.apiToken).toBe(expected);
   });
 
-  it.each([
-    ['preview', 25], ['create', 25], ['update', 25], ['rebind', 25], ['other-site', 10],
-  ] as const)('%s 使用 %s 秒验证上限，超时后不重复诊断或写入凭据', async (operation, seconds) => {
-    const { db, schema } = database;
-    if (operation === 'other-site') {
-      await db.update(schema.sites).set({ url: 'https://anyrouter.example.test' }).where(eq(schema.sites.id, siteId)).run();
-    }
-    const existing = operation === 'update' || operation === 'rebind'
-      ? await db.insert(schema.accounts).values({ siteId, accessToken: 'original' }).returning().get()
-      : null;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const pending = deferNextFetch();
-    const response = existing ? app.inject({
-      method: operation === 'update' ? 'PUT' : 'POST',
-      url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
-    }) : request(operation === 'preview' ? preview : '/api/accounts');
-    await pending.started;
-    await vi.advanceTimersByTimeAsync(seconds * 1000);
-    expect((await response).json()).toMatchObject({ message: `令牌验证超时（${seconds}s）` });
-    pending.respond(Response.json({ success: false }));
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(mocks.diagnose).not.toHaveBeenCalled();
-    expect(mocks.background).not.toHaveBeenCalled();
-    expect(await db.select({ accessToken: schema.accounts.accessToken }).from(schema.accounts).all())
-      .toEqual(existing ? [{ accessToken: 'original' }] : []);
+  describe.each(['profile', 'list'])('%s 阶段超时', (stage) => {
+    it.each(['preview', 'create', 'update', 'rebind', 'other-site'])('%s 验证上限 25 秒，取消请求且不诊断或写入', async (operation) => {
+      const { db, schema } = database;
+      if (operation === 'other-site') {
+        await db.update(schema.sites).set({ platform: ' AnyRouter ', url: 'https://alias.example.test' }).where(eq(schema.sites.id, siteId)).run();
+      }
+      const existing = operation === 'update' || operation === 'rebind'
+        ? await db.insert(schema.accounts).values({ siteId, accessToken: 'original' }).returning().get()
+        : null;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      if (stage === 'list') fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
+      const pending = deferNextFetch();
+      const response = existing ? app.inject({
+        method: operation === 'update' ? 'PUT' : 'POST',
+        url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
+      }) : request(operation === 'create' ? '/api/accounts' : preview);
+      await pending.started;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect((await response).json()).toMatchObject({ message: '令牌验证超时（25s）' });
+      pending.respond(Response.json({ success: true, data: { items: [{ id: 5, key: 'main********test', status: 1 }] } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(stage === 'list' ? 2 : 1);
+      for (const [, init] of fetchMock.mock.calls) expect(init.signal.aborted).toBe(true);
+      expect(mocks.background).not.toHaveBeenCalled();
+      expect(mocks.diagnose).not.toHaveBeenCalled();
+      expect(mocks.converge).not.toHaveBeenCalled();
+      expect(await db.select({ accessToken: schema.accounts.accessToken }).from(schema.accounts).all())
+        .toEqual(existing ? [{ accessToken: 'original' }] : []);
+    });
   });
 
   it.each([
-    ['anyrouter', origin, 'nap_fixture'], ['anyrouter', origin + '.example.test', accessToken], ['new-api', origin, accessToken],
-  ])('保留其他凭据和地址的用户 ID 诊断（%s %s）', async (platform, url, credential) => {
+    ['anyrouter', origin, 'nap_fixture'], ['new-api', origin, 'old-access-token'],
+  ])('保留旧凭据的用户 ID 诊断（%s %s）', async (platform, url, credential) => {
     const { db, schema } = database;
     await db.update(schema.sites).set({ platform, url }).where(eq(schema.sites.id, siteId)).run();
     expect((await request(preview, { accessToken: credential })).json()).toMatchObject({ success: false, needsUserId: true });
     expect(mocks.diagnose).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it.each(['preview', 'create', 'update', 'rebind'] as const)('%s 验证超时要取消 Key 读取，迟到的掩码列表不再触发补全', async (operation) => {
-    const { db, schema } = database;
-    const existing = operation === 'update' || operation === 'rebind'
-      ? await db.insert(schema.accounts).values({ siteId, accessToken: 'original' }).returning().get()
-      : null;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
-    const pending = deferNextFetch();
-    const response = existing ? app.inject({
-      method: operation === 'update' ? 'PUT' : 'POST',
-      url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
-    }) : request(operation === 'preview' ? preview : '/api/accounts');
-    await pending.started;
-    const [profileCall, listCall] = fetchMock.mock.calls;
-    await vi.advanceTimersByTimeAsync(25_000);
-    expect((await response).json()).toMatchObject({ message: '令牌验证超时（25s）' });
-    pending.respond(Response.json({ success: true, data: { items: [{ id: 5, key: 'main********test', status: 1 }] } }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(profileCall[1].signal.aborted).toBe(true);
-    expect(listCall[1].signal.aborted).toBe(true);
-    expect(mocks.diagnose).not.toHaveBeenCalled();
-    expect(mocks.converge).not.toHaveBeenCalled();
-    expect(await db.select({ accessToken: schema.accounts.accessToken }).from(schema.accounts).all())
-      .toEqual(existing ? [{ accessToken: 'original' }] : []);
   });
 
   it('保留独立 API Key 的模型发现，站点令牌误填时不发请求', async () => {

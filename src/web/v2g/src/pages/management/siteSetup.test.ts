@@ -11,6 +11,7 @@ import {
   officialBrand,
   platformLabel,
   requiresOAuth,
+  SITE_PLATFORMS,
   siteNameFromUrl,
 } from './siteSetup';
 
@@ -76,6 +77,13 @@ it.each([
 
 it('没有指定站点时在表单里再选', () => {
   expect(addConnectionPath()).toBe('/sites?connect=any');
+});
+
+it('可选平台保留 OpenRouter，原 AnyRouter 站点使用 New API', () => {
+  expect(SITE_PLATFORMS).toContain('openrouter');
+  expect(platformLabel('openrouter')).toBe('OpenRouter');
+  expect(SITE_PLATFORMS).toContain('new-api');
+  expect(SITE_PLATFORMS).not.toContain('anyrouter');
 });
 
 it('没有收录的平台和地址原样处理', () => {

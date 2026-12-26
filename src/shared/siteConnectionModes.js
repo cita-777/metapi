@@ -10,7 +10,6 @@ export function getSiteConnectionModes(platform, providerSite) {
   if (usesManagementKey(platform)) return ['apikey', 'session'];
   switch (normalizePlatformAlias(platform)) {
     case 'new-api':
-    case 'anyrouter':
     case 'sub2api':
       return ['apikey', 'session', 'password'];
     case 'codex':

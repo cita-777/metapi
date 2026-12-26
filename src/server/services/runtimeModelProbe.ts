@@ -140,6 +140,7 @@ export async function probeRuntimeModel(input: {
         tokenValue,
         oauthProvider: oauth?.provider,
         oauthProjectId: oauth?.projectId,
+        siteId: input.site.id,
         sitePlatform: input.site.platform,
         siteUrl,
         openaiBody,

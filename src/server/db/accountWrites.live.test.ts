@@ -80,6 +80,10 @@ for (const [dialect, url] of [
     it('导出期间提交创建结果，令牌和登记不能跨越两个快照', async () => {
       const { db, schema: s } = database;
       const { exportBackup } = await import('../services/backupService.js');
+      const { LEGACY_PAYLOAD_SITES_KEY } = await import('../services/sitePlatformAliases.js');
+      const { setLegacyPayloadSites } = await import('../services/payloadRules.js');
+      await db.delete(s.settings).where(eq(s.settings.key, LEGACY_PAYLOAD_SITES_KEY)).run();
+      setLegacyPayloadSites([]);
       const operation = {
         operationKey: 'model-key:' + randomUUID(), resourceType: 'model-key', resourceId: 1,
         expectedRevision: 1, beforeIdentity: '{}', afterIdentity: '{}', result: JSON.stringify({ submitted: true }),
@@ -95,20 +99,28 @@ for (const [dialect, url] of [
         beforeQuery = undefined;
         await tokensRead.promise;
         await db.transaction(async (tx: typeof db) => {
+          await tx.update(s.sites).set({ platform: 'new-api' }).where(eq(s.sites.id, 2)).run();
+          await tx.insert(s.settings).values({ key: LEGACY_PAYLOAD_SITES_KEY, value: '[2]' }).run();
           await tx.update(s.accounts).set({ apiToken: 'example-model' }).run();
           await tx.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'example', token: 'example-model', isDefault: true }).run();
           await tx.insert(s.routeChannels).values({ routeId: 1, accountId: 1, tokenId: 1 }).run();
           await tx.update(s.resourceIdentityOperations).set({ result: JSON.stringify({ committed: true, tokenId: 1 }) }).run();
         });
+        setLegacyPayloadSites([2]);
       };
       const snapshot = async () => {
         const backup = await exportBackup('accounts');
         if (!('accounts' in backup)) throw new Error('缺少账号备份');
-        const { accounts, accountTokens, routeChannels, identityOperations } = backup.accounts;
-        return [Boolean(accounts[0].apiToken), accountTokens.length, routeChannels.length, JSON.parse(identityOperations![0].result)];
+        const { sites, accounts, accountTokens, routeChannels, identityOperations } = backup.accounts;
+        return [sites[1].legacyPayloadProtocol, Boolean(accounts[0].apiToken), accountTokens.length, routeChannels.length,
+          JSON.parse(identityOperations![0].result)];
       };
-      expect(await snapshot()).toEqual([false, 0, 0, { submitted: true }]);
-      expect(await snapshot()).toEqual([true, 1, 1, { committed: true, tokenId: 1 }]);
+      try {
+        expect(await snapshot()).toEqual([undefined, false, 0, 0, { submitted: true }]);
+        expect(await snapshot()).toEqual(['anyrouter', true, 1, 1, { committed: true, tokenId: 1 }]);
+      } finally {
+        setLegacyPayloadSites([]);
+      }
     });
   });
 }

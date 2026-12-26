@@ -1,5 +1,5 @@
 export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
-  anyrouter: 'anyrouter',
+  anyrouter: 'new-api',
   'wong-gongyi': 'new-api',
   'vo-api': 'new-api',
   'super-api': 'new-api',
@@ -109,7 +109,7 @@ export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false }
   if (host === 'api.cheaperinference.com' || host.endsWith('.cheaperinference.com')) return 'cheaperinference';
   if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
 
-  if (host.includes('anyrouter')) return 'anyrouter';
+  if (host.includes('anyrouter')) return 'new-api';
   if (host.includes('sub2api')) return 'sub2api';
   if (host.includes('cliproxy')) return 'cliproxyapi';
   if (host.includes('antigravity')) return 'antigravity';

@@ -171,7 +171,7 @@ export interface PlatformAdapter {
   readonly prefersNativeEndpoints?: boolean;
   /** 从模型 Key 专属的目录读取定价，不再尝试通用面板接口。 */
   getModelPricing?(baseUrl: string, modelKey: string): Promise<PricingData>;
-  detect(url: string): Promise<boolean>;
+  detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   /** Returns the deployment base that answered a platform probe, if any. */
   detectPrimaryUrl?(url: string): Promise<string | undefined>;
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
@@ -197,7 +197,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   readonly supportsCheckinPresets: boolean = false;
   readonly supportsCheckin: boolean = false;
 
-  abstract detect(url: string): Promise<boolean>;
+  abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
   abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;

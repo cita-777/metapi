@@ -324,10 +324,10 @@ function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
 
 async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?: string): Promise<PricingData | null> {
   const platform = normalizePlatformAlias(sitePlatform);
-  if (platform === 'new-api' || platform === 'anyrouter') {
+  if (platform === 'new-api') {
     return readNewApiPanelJson(`${baseUrl}/api/pricing`, token, {
       phaseTimeoutMs: PRICING_FETCH_TIMEOUT_MS,
-      preferSessionCookie: prefersNewApiSessionCookie(platform),
+      preferSessionCookie: prefersNewApiSessionCookie(token),
     }, normalizeCommonPricingPayload);
   }
 

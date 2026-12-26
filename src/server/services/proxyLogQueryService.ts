@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import type {
@@ -93,7 +94,7 @@ export function projectInsightSource(log: Pick<typeof schema.proxyLogs.$inferSel
     accountId: source?.accountId ?? log.accountId,
     siteId: source?.siteId ?? null,
     siteName: source?.siteName ?? null,
-    platform: source?.platform ?? null,
+    platform: source ? normalizePlatformAlias(source.platform) : null,
   };
 }
 

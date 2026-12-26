@@ -6,7 +6,7 @@
 | --- | --- |
 | [目录结构](directory-structure.md) | Fastify 路由、服务和代理层的职责 |
 | [代理编排](proxy-runtime.md) | 通道、端点回退、恢复、响应读取 |
-| [协议转换](transformers.md) | 请求契约、归一化响应与依赖限制 |
+| [协议转换](transformers.md) | 请求契约、Responses 多轮工具调用、归一化响应与依赖限制 |
 | [错误处理](error-handling.md) | 超时、流中断、重试和健康分类 |
 | [日志与计费](logging-guidelines.md) | 单次尝试、终止原因、用量与估价 |
 | [平台接入](platform-integration.md) | 平台别名、探测顺序、能力与模型发现 |

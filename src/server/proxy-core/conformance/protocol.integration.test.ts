@@ -2,6 +2,7 @@ import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
+import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
@@ -15,10 +16,10 @@ const matrix = downstreamFormats.flatMap((downstream) => [
 const openRouterProtocols = ['chat', 'messages', 'responses'] as const;
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
-].map((platform) => ({ downstream: 'chat' as const, platform, upstream: platform === 'anyrouter' ? 'messages' : 'chat' }));
+  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
+].map((platform) => ({ downstream: 'chat' as const, platform, upstream: 'chat' }));
 const NOT_COVERED = {
-  codex: '需要 OAuth 账户与 Codex 专用 Responses 传输、会话和令牌刷新。',
+  codex: '多轮 Responses 用例覆盖 HTTP 转发，未覆盖 OAuth 会话和令牌刷新。',
   antigravity: '需要 Google OAuth、项目绑定及 Cloud Code 内部端点。',
 };
 
@@ -113,7 +114,7 @@ it('OpenRouter 转发日志按整次请求的阶梯价计费，目录和路由�
     const { siteId, accountId } = JSON.parse(log.sourceSnapshot);
     expect(getCachedModelRoutingReferenceCost({ siteId, accountId, modelName: sourceModel })).toBe(5);
     const catalog = getCachedModelPricingCatalog({
-      site: { id: siteId, url, platform: 'openrouter' }, account: { id: accountId }, modelName: sourceModel,
+      site: { id: siteId, url, platform: 'openrouter' }, account: { id: accountId, extraConfig: null }, modelName: sourceModel,
     });
     expect(catalog?.models[0].groupPricing.default).toMatchObject({ inputPerMillion: 2, outputPerMillion: 8 });
   } finally {
@@ -139,7 +140,7 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
   it('propagates a client abort to the upstream socket', async () => {
     const { model, key, first, logs } = await fixture(row.platform, 'mock-slow');
     const controller = new AbortController();
-    const response = await send(row.downstream, model, key.key, true, controller.signal);
+    const response = await send(row.downstream, model, key.key, true, { signal: controller.signal });
     expect(response.status).toBe(200);
     const reader = response.body!.getReader();
     expect((await reader.read()).done).toBe(false);
@@ -212,6 +213,69 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(primary.requests).toEqual([]);
     expect(backup.requests).toEqual([]);
     expect(await logs()).toEqual([]);
+  });
+});
+
+describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %s 转发', (platform) => {
+  it.each([false, true])('保留 reasoning、空消息与工具调用历史 (stream=%s)', async (stream) => {
+    const upstream = Fastify({ forceCloseConnections: true });
+    const path = platform === 'codex' ? '/responses' : '/v1/responses';
+    const reasoning = { type: 'reasoning', id: 'rs_test', encrypted_content: 'synthetic', summary: [] };
+    const calls = [1, 2].map((n) => ({
+      type: 'function_call', call_id: 'call_' + n, name: 'inspect', arguments: JSON.stringify({ n }),
+    }));
+    type Input = Record<string, unknown>[];
+    const seen: Input[] = [];
+    upstream.get('/api/pricing', async () => ({ data: [] }));
+    upstream.post<{ Body: { model: string; stream: boolean; input: Input } }>(path, async (request, reply) => {
+      const { model, input, stream: upstreamStream } = request.body;
+      seen.push(input);
+      for (const [index, item] of input.entries()) {
+        if (item.type === 'message' && !('content' in item)) {
+          return reply.code(400).send({ error: { message: `Missing required parameter: 'input[${index}].content'` } });
+        }
+        if (item.type === 'reasoning' && (!item.id || !Array.isArray(item.summary))) {
+          return reply.code(400).send({ error: { message: 'reasoning requires id and summary' } });
+        }
+      }
+      const output = seen.length === 1 ? [reasoning, ...calls] : [
+        { type: 'message', id: 'msg_done', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok' }] },
+      ];
+      const response = {
+        object: 'response', id: 'resp_' + seen.length, model, status: 'completed', output,
+        usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      };
+      if (!upstreamStream) return response;
+      const event = { type: 'response.completed', response };
+      return reply.type('text/event-stream').send(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+
+    try {
+      const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+      const { model, key } = await harness.fixture(platform, [{ url, sourceModel: 'gpt-5.4' }]);
+      const turn = async (input: Input): Promise<{ output: Input }> => {
+        const response = await send('responses', model, key.key, stream, {
+          body: {
+            input, store: false, include: ['reasoning.encrypted_content'],
+            tools: [{ type: 'function', name: 'inspect', parameters: { type: 'object', properties: { n: { type: 'integer' } } } }],
+          },
+        });
+        const raw = await response.text();
+        expect(response.status, raw).toBe(200);
+        return stream ? sseData(raw).find((event) => event.type === 'response.completed')?.response : JSON.parse(raw);
+      };
+      const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check both samples' }] };
+      const first = await turn([user]);
+      expect(first.output).toMatchObject([reasoning, ...calls]);
+      const [previousReasoning, ...previousCalls] = first.output;
+      const assistant = { role: 'assistant', content: '' };
+      const results = previousCalls.map(({ call_id }) => ({ type: 'function_call_output', call_id, output: 'ok' }));
+      const second = await turn([user, previousReasoning, assistant, ...previousCalls, ...results]);
+      expect(second.output).toMatchObject([{ role: 'assistant', content: [{ text: 'ok' }] }]);
+      expect(seen).toEqual([[user], [user, previousReasoning, { ...assistant, type: 'message' }, ...previousCalls, ...results]]);
+    } finally {
+      await upstream.close();
+    }
   });
 });
 

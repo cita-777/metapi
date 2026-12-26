@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { fetch } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
@@ -6,7 +7,7 @@ import { AccountUpdateConflictError, withAccountIdentityTransaction } from './ac
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
-import { ANYROUTER_INVALID_PROFILE, isAnyRouterAccessToken } from './platforms/anyrouter.js';
+import { NEW_API_INVALID_PROFILE, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import { eq } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
@@ -69,8 +70,7 @@ const LOG_PAGE_SIZE = 100;
 const LOG_MAX_PAGES = 6;
 
 function supportsTodayIncomeLogFallback(platform?: string | null): boolean {
-  const normalized = (platform || '').toLowerCase();
-  return normalized === 'new-api' || normalized === 'anyrouter';
+  return normalizePlatformAlias(platform) === 'new-api';
 }
 
 function getTodayUnixSecondsRange(now = new Date()): { start: number; end: number } {
@@ -241,7 +241,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     };
   }
 
-  const storedUserId = isAnyRouterAccessToken(site.platform, site.url, account.accessToken)
+  const storedUserId = usesNewApiAccessToken(site.platform, account.accessToken)
     ? readBoundPlatformUserId(account.extraConfig)
     : resolvePlatformUserId(account.extraConfig, account.username);
   let platformUserId = storedUserId ?? undefined;
@@ -291,7 +291,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     throw new Error(message);
   };
 
-  if (storedUserId === null) return handleBalanceError(new Error(ANYROUTER_INVALID_PROFILE));
+  if (storedUserId === null) return handleBalanceError(new Error(NEW_API_INVALID_PROFILE));
   try {
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {
