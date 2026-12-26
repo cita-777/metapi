@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
+import { invalidateDomains } from '@/app/domainResources';
 import type { DashboardInsightResponse, DashboardInsightSample } from '../../../../shared/routingInsights';
 // 图表按需加载，提前引入，测试里展开时不用等模块首次编译。
 import './dashboard/DashboardCharts';
@@ -61,12 +62,15 @@ function insights(
   };
 }
 
+const summary = (hasCalls = true) =>
+  ({ totalModels: 3, siteModelCounts: {}, totalRoutes: 4, readyRoutes: 3, hasCalls });
+
 function serve(routes: Record<string, unknown> = {}) {
   server.on({
     'GET /api/stats/routing-insights': () => insights(),
     'GET /api/accounts': { accounts: [account({ balance: 12 })] },
     'GET /api/sites': [site()],
-    'GET /api/stats/dashboard-resources': { totalModels: 3, siteModelCounts: {}, totalRoutes: 4, readyRoutes: 3 },
+    'GET /api/stats/dashboard-resources': summary(),
     'GET /api/downstream-keys': { success: true, items: [downstreamKey()] },
     'GET /api/stats/dashboard': { siteAvailability: [], modelAnalysis: { callRanking: [] } },
     'GET /api/stats/site-trend': { trend: [] },
@@ -75,13 +79,18 @@ function serve(routes: Record<string, unknown> = {}) {
 }
 
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
+const pi = () => screen.getByRole('button', { name: '和 π 打个招呼' });
+const mood = () => pi().querySelector('[data-pi-state]')?.getAttribute('data-pi-state');
 
 describe('快速开始', () => {
-  const fresh = () => insights([]);
+  const fresh = {
+    'GET /api/stats/routing-insights': () => insights([]),
+    'GET /api/stats/dashboard-resources': summary(false),
+  };
 
   it('还没有连接时给出三种接入方式', async () => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/accounts': { accounts: [] },
       'GET /api/sites': [],
       'GET /api/downstream-keys': { success: true, items: [] },
@@ -101,7 +110,7 @@ describe('快速开始', () => {
     ['有密钥、没有调用过', [downstreamKey()], '打开操练场', '/playground'],
   ])('%s时，只给出下一步的按钮', async (_name, items, label, to) => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/downstream-keys': { success: true, items },
     });
     renderPage(<DashboardPage />);
@@ -113,7 +122,7 @@ describe('快速开始', () => {
 
   it('连接读不到模型时说明原因', async () => {
     serve({
-      'GET /api/stats/routing-insights': fresh,
+      ...fresh,
       'GET /api/accounts': { accounts: [account({ modelCount: 0 })] },
     });
     renderPage(<DashboardPage />);
@@ -134,9 +143,187 @@ describe('快速开始', () => {
     await waitFor(() => expect(server.requests('GET /api/downstream-keys')).toHaveLength(1));
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
+
+  it('概况还是旧结果，但密钥已有用量时，也算调用过', async () => {
+    serve({
+      ...fresh,
+      'GET /api/accounts': { accounts: [account({ status: 'disabled' })] },
+      'GET /api/downstream-keys': { success: true, items: [downstreamKey({ usedRequests: 1 })] },
+    });
+    renderPage(<DashboardPage />);
+    await card('没有可用的连接');
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
 });
 
 describe('概况', () => {
+  it('以前用过、最近没有调用时，图表照常显示', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    renderPage(<DashboardPage />);
+    await card('核心指标');
+    expect((await card('24h 趋势')).getByText('近 24 小时没有调用')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '更多图表' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
+
+  it('概况比调用统计先读完时，第一次调用后照常显示图表', async () => {
+    serve({ 'GET /api/stats/dashboard-resources': summary(false) });
+    renderPage(<DashboardPage />);
+    await card('核心指标');
+    expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
+  });
+
+  it('有调用但没有费用记录时，趋势不会说成没有调用', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([sample({ estimatedCost: null })]) });
+    renderPage(<DashboardPage />);
+    const trend = await card('24h 趋势');
+    expect(trend.getByText('近 24 小时的调用没有费用记录')).toBeTruthy();
+    fireEvent.click(trend.getByRole('button', { name: '调用' }));
+    expect(trend.queryByText(/^近 24 小时(没有调用|的调用没有费用记录)$/)).toBeNull();
+  });
+
+  it('近期没有调用时，健康评分不说路由畅通', async () => {
+    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    expect(mood()).toBe('unknown');
+    fireEvent.click(pi());
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+    expect(health.queryByText(/畅通/)).toBeNull();
+  });
+
+  it('刷新失败时，不用上一次的评分说路由畅通，恢复后再说', async () => {
+    serve();
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    expect(mood()).toBe('success');
+    expect(health.getByText('运行平稳')).toBeTruthy();
+
+    server.on({ 'GET /api/stats/dashboard-resources': reply(500, { message: '概况暂时不可用' }) });
+    act(() => invalidateDomains(['usage']));
+    expect((await screen.findByRole('alert')).textContent).toContain('概况暂时不可用');
+    expect(mood()).toBe('unknown');
+    expect(health.queryByText('运行平稳')).toBeNull();
+    expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
+    fireEvent.click(pi());
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+
+    // 重试还没有结果时，仍然不知道现在是否正常。
+    let finish = () => {};
+    server.on({
+      'GET /api/stats/dashboard-resources': () =>
+        new Promise((resolve) => { finish = () => resolve(summary()); }),
+    });
+    const before = server.requests('GET /api/stats/dashboard-resources').length;
+    act(() => invalidateDomains(['usage']));
+    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+    expect(health.queryByText(/畅通/)).toBeNull();
+    expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
+    fireEvent.click(pi());
+    expect(health.getByText('3 条路由可用')).toBeTruthy();
+
+    finish();
+    // 气泡只停留片刻，等新数据时重复点开。
+    await waitFor(() => {
+      fireEvent.click(pi());
+      expect(health.getByText('3 条路由畅通！')).toBeTruthy();
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(health.getByText('运行平稳')).toBeTruthy();
+  });
+
+  it('隔了一分钟以上再回到页面，读到新数据前不把旧评分当成现在的状态', async () => {
+    serve();
+    renderPage(<DashboardPage />);
+    const health = await card('健康评分');
+    expect(mood()).toBe('success');
+
+    let finish = () => {};
+    server.on({
+      'GET /api/stats/dashboard-resources': () =>
+        new Promise((resolve) => { finish = () => resolve(summary()); }),
+    });
+    const refresh = async (event: () => void) => {
+      const before = server.requests('GET /api/stats/dashboard-resources').length;
+      act(event);
+      await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+    };
+
+    // 数据还新时，正常刷新不改变状态。
+    await refresh(() => invalidateDomains(['usage']));
+    expect(mood()).toBe('success');
+    await act(async () => finish());
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 71_000);
+    try {
+      await refresh(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(await health.findByText('上次的评分，还没有更新')).toBeTruthy();
+      expect(mood()).toBe('unknown');
+
+      finish();
+      expect(await health.findByText('运行平稳')).toBeTruthy();
+      expect(mood()).toBe('success');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('刷新一直没有结果，超过时限后不再把旧评分当成现在的状态', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve();
+      renderPage(<DashboardPage />);
+      const health = await card('健康评分');
+      server.on({ 'GET /api/stats/dashboard-resources': () => new Promise(() => {}) });
+
+      // 每分钟的刷新刚发出时，数据还不算过期。
+      await act(() => vi.advanceTimersByTimeAsync(62_000));
+      expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2);
+      expect(mood()).toBe('success');
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
+      expect(mood()).toBe('unknown');
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('只看一个渠道时调用记录被清空，仍然可以切回全部', async () => {
+    serve({
+      'GET /api/accounts': { accounts: [account(), account({ id: 2, oauthProvider: 'codex' })] },
+    });
+    renderPage(<DashboardPage />);
+    const tabs = async () => within(await screen.findByRole('tablist', { name: '接入渠道筛选' }));
+    fireEvent.click((await tabs()).getByRole('tab', { name: 'OAuth 接入' }));
+    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2));
+    await card('健康评分');
+
+    serve({
+      'GET /api/stats/routing-insights': () => insights([]),
+      'GET /api/stats/dashboard-resources': summary(false),
+      'GET /api/downstream-keys': { success: true, items: [] },
+    });
+    act(() => invalidateDomains(['usage']));
+    await waitFor(() => expect(screen.queryByRole('region', { name: '健康评分' })).toBeNull());
+    fireEvent.click((await tabs()).getByRole('tab', { name: '全部渠道' }));
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: '接入渠道筛选' })).toBeNull());
+  });
+
+  it('只读到一部分时段时，趋势不会说成没有调用', async () => {
+    const base = insights([]);
+    serve({
+      'GET /api/stats/routing-insights': {
+        ...base,
+        coverage: { ...base.coverage, from: ago(120), complete: false },
+      },
+    });
+    renderPage(<DashboardPage />);
+    expect((await card('24h 趋势')).getByText('统计不完整，无法确认近 24 小时有没有调用')).toBeTruthy();
+  });
+
   it('读不到余额时，第一格显示可用的连接', async () => {
     serve({ 'GET /api/accounts': { accounts: [account(), account({ id: 2, status: 'disabled' })] } });
     renderPage(<DashboardPage />);

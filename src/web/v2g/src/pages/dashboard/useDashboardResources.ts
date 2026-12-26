@@ -1,25 +1,46 @@
-import { useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { api } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
 import { useOperationsAction } from '@/pages/operations/useOperations';
 import { commandResult, commandWarnings, discoverMissingModels } from '../management/resourceQueries';
 import { projectDashboard, type DashboardChannelScope } from './dashboardPresentation';
 
+const POLL_INTERVAL_MS = 60_000;
+/** 每分钟刷新一次，再留 10 秒给请求本身，免得正常刷新时状态来回跳。 */
+const STALE_AFTER_MS = POLL_INTERVAL_MS + 10_000;
+
 export function useDashboardResources(scope: DashboardChannelScope) {
   const resource = useDomainResource(
     ['usage', 'accounts', 'sites', 'models', 'routes', 'tokens', 'oauth'],
     async (signal) => {
+      let loadedAt = 0;
       const [insights, accounts, sites, summary] = await Promise.all([
-        api.getRoutingInsights(scope, { signal }),
+        // 评分来自这一项，从它读到时算起，不等其他几项。
+        api.getRoutingInsights(scope, { signal }).then((value) => {
+          loadedAt = Date.now();
+          return value;
+        }),
         api.getManagementAccounts(false, { signal }),
         api.getManagementSites({ signal }),
         api.getDashboardResourceSummary(scope, { signal }),
       ]);
-      return { insights, accounts: accounts.accounts, sites, summary };
-
+      return { insights, accounts: accounts.accounts, sites, summary, loadedAt };
     },
-    { resourceKey: scope, pollIntervalMs: 60_000 },
+    { resourceKey: scope, pollIntervalMs: POLL_INTERVAL_MS },
   );
+  // 重新读取时 error 会先清空，所以记住刷新失败时留下的是哪份数据，换成新数据才算恢复。
+  const [failedData, setFailedData] = useState<typeof resource.data>(null);
+  if (resource.error && resource.data !== failedData) setFailedData(resource.data);
+  // 页面隐藏时不刷新，请求也可能迟迟没有结果，到时间就算过期，读到新数据才恢复。
+  const loadedAt = resource.data?.loadedAt;
+  const [, recheck] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    if (loadedAt === undefined) return;
+    const timer = setTimeout(recheck, Math.max(0, loadedAt + STALE_AFTER_MS - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [loadedAt]);
+  const stale = resource.data !== null
+    && (resource.data === failedData || Date.now() - resource.data.loadedAt >= STALE_AFTER_MS);
   const action = useOperationsAction();
   const [siteSpeeds, setSiteSpeeds] = useState<Record<number, number | null>>({});
   const toggleAccounts = (ids: number[], enabled: boolean) =>
@@ -91,5 +112,5 @@ export function useDashboardResources(scope: DashboardChannelScope) {
       ['sites', 'accounts', 'models', 'routes'],
       '站点探测已完成',
     );
-  return { resource, action, siteSpeeds, toggleAccounts, checkinAccounts, probeSites };
+  return { resource, stale, action, siteSpeeds, toggleAccounts, checkinAccounts, probeSites };
 }

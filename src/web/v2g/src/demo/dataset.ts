@@ -220,7 +220,7 @@ export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeForm
     const scopedRoutes = routes.filter(route => scope === 'all' || route.channels.some(channel => accountIds.has(channel.accountId)));
     const readyRoutes = scopedRoutes.filter(route => route.enabled && decisions[String(route.id)].candidates.some(candidate =>
       candidate.eligible && candidate.probability > 0 && accountIds.has(candidate.accountId))).length;
-    return { totalModels: scopedModels.length, siteModelCounts, totalRoutes: scopedRoutes.length, readyRoutes };
+    return { totalModels: scopedModels.length, siteModelCounts, totalRoutes: scopedRoutes.length, readyRoutes, hasCalls: true };
   }
 
   const routeSummaries: RouteSummary[] = routes.map(route => ({

@@ -51,7 +51,7 @@ Stop decorative motion offscreen, pause while the document is hidden, and remove
 | User stops generation | idle with a stopped label |
 | Explicit request failure | error with the reason |
 | Dashboard failures in the past 24 hours | warning describing that historical window |
-| No calls, missing snapshot, failed read, or snapshot older than 60 seconds | unknown without inferring gateway health |
+| No calls, missing snapshot, failed read, or snapshot older than 60 seconds (plus 10 seconds for the refresh itself) | unknown without inferring gateway health |
 | Update failure, rollback, or unreadable status | error, warning, or unknown |
 | Persisted healthy update result | idle without replaying success |
 | No WebGL or renderer initialization failure | simplified material or static SVG, with status text |

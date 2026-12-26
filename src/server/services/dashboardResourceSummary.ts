@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import type { DashboardResourceSummary, ResourceCounts } from '../shared/routingInsights.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
@@ -47,10 +47,29 @@ export async function readResourceCounts(): Promise<ResourceCounts> {
   };
 }
 
+/** 日志会被清理，站点历史统计随站点删除，所以每日用量和密钥用量有记录也算调用过。 */
+async function hasRecordedCalls(): Promise<boolean> {
+  const found = await Promise.all([
+    db.select({ id: schema.proxyLogs.id }).from(schema.proxyLogs).limit(1).all(),
+    db.select({ id: schema.siteDayUsage.id }).from(schema.siteDayUsage)
+      .where(gt(schema.siteDayUsage.totalCalls, 0)).limit(1).all(),
+    // 与日历的调用次数口径一致。
+    db.select({ id: schema.insightDayUsage.id }).from(schema.insightDayUsage)
+      .where(or(
+        gt(schema.insightDayUsage.successCount, 0),
+        gt(schema.insightDayUsage.failedCount, 0),
+        gt(schema.insightDayUsage.retriedCount, 0),
+      )).limit(1).all(),
+    db.select({ id: schema.downstreamApiKeys.id }).from(schema.downstreamApiKeys)
+      .where(gt(schema.downstreamApiKeys.usedRequests, 0)).limit(1).all(),
+  ]);
+  return found.some((rows) => rows.length > 0);
+}
+
 export async function readDashboardResourceSummary(
   scope: 'all' | 'account' | 'oauth',
 ): Promise<DashboardResourceSummary> {
-  const [accounts, models, routes, sources, channels] = await Promise.all([
+  const [accounts, models, routes, sources, channels, hasCalls] = await Promise.all([
     db.select().from(schema.accounts)
       .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id)).all(),
     getKnownModelsMarketplace(false),
@@ -68,6 +87,7 @@ export async function readDashboardResourceSummary(
     }).from(schema.routeChannels)
       .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
       .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id)).all(),
+    hasRecordedCalls(),
   ]);
   const accountIds = new Set(
     accounts.filter(({ accounts: account }) =>
@@ -116,5 +136,5 @@ export async function readDashboardResourceSummary(
       candidate.eligible && candidate.probability > 0 && scopedChannels.has(candidate.channelId),
     );
   }).length;
-  return { totalModels: scopedModels.length, siteModelCounts, totalRoutes: scopedRoutes.length, readyRoutes };
+  return { totalModels: scopedModels.length, siteModelCounts, totalRoutes: scopedRoutes.length, readyRoutes, hasCalls };
 }

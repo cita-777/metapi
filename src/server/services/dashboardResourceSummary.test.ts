@@ -21,7 +21,7 @@ beforeAll(async () => {
   await app.register((await import('../routes/api/stats.js')).statsRoutes);
 });
 beforeEach(async () => {
-  for (const table of [schema.routeGroupSources, schema.routeChannels, schema.tokenRoutes, schema.tokenModelAvailability, schema.modelAvailability, schema.accountTokens, schema.accounts, schema.sites]) await db.delete(table).run();
+  for (const table of [schema.proxyLogs, schema.siteDayUsage, schema.insightDayUsage, schema.downstreamApiKeys, schema.routeGroupSources, schema.routeChannels, schema.tokenRoutes, schema.tokenModelAvailability, schema.modelAvailability, schema.accountTokens, schema.accounts, schema.sites]) await db.delete(table).run();
   routing.invalidateTokenRouterCache();
 });
 afterAll(async () => { await app.close(); delete process.env.DATA_DIR; });
@@ -90,4 +90,31 @@ it('keeps route availability and model/site counts equivalent across all/account
     expect(summary.siteModelCounts[String(site.id)]).toBe(scope === 'all' ? 2 : 1);
   }
   expect((await app.inject({ method: 'GET', url: '/api/stats/dashboard-resources?scope=invalid' })).statusCode).toBe(400);
+});
+
+it('日志、站点历史统计、每日用量或密钥用量任一有记录，就算调用过', async () => {
+  const hasCalls = async () => (await service.readDashboardResourceSummary('all')).hasCalls;
+  const site = await db.insert(schema.sites).values({ name: 'Used site', url: 'https://used.invalid', platform: 'new-api', status: 'active' }).returning().get();
+  await db.insert(schema.downstreamApiKeys).values({ name: 'unused', key: 'sk-unused' }).run();
+  await db.insert(schema.siteDayUsage).values({ localDay: '2026-01-01', siteId: site.id }).run();
+  expect(await hasCalls()).toBe(false);
+
+  await db.insert(schema.proxyLogs).values({ status: 'success', createdAt: '2026-01-01 00:00:00' }).run();
+  expect(await hasCalls()).toBe(true);
+  await db.delete(schema.proxyLogs).run();
+  expect(await hasCalls()).toBe(false);
+
+  await db.update(schema.siteDayUsage).set({ totalCalls: 3 }).run();
+  expect(await hasCalls()).toBe(true);
+  // 站点删除后历史统计跟着删除，每日用量保留。
+  await db.delete(schema.sites).run();
+  expect(await hasCalls()).toBe(false);
+  await db.insert(schema.insightDayUsage).values({ localDay: '2026-01-01', model: 'demo-model' }).run();
+  expect(await hasCalls()).toBe(false);
+  await db.update(schema.insightDayUsage).set({ failedCount: 1 }).run();
+  expect(await hasCalls()).toBe(true);
+  await db.delete(schema.insightDayUsage).run();
+
+  await db.update(schema.downstreamApiKeys).set({ usedRequests: 2 }).run();
+  expect(await hasCalls()).toBe(true);
 });

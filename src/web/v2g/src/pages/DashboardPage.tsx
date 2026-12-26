@@ -141,7 +141,9 @@ function DashboardContent({
   channelTabsRef: RefObject<HTMLDivElement | null>;
 }) {
   const { t, language } = useI18n();
-  const { insights, accounts } = resources.resource.data!;
+  const { insights, accounts, summary } = resources.resource.data!;
+  // 两项数据分开读取，第一次调用可能只赶上其中一项。
+  const called = summary.hasCalls || insights.scopeCounts.all > 0;
   const projection = useMemo(() => projectDashboard(resources.resource.data!), [resources.resource.data]);
   const { corbel, scopedConnections } = projection;
   const { action } = resources;
@@ -150,10 +152,6 @@ function DashboardContent({
     saveDashboardChartsOpen(!chartsOpen);
     setChartsOpen(!chartsOpen);
   };
-  // 只切换到一个渠道后看不到其他渠道的调用，按已经用过处理。
-  const called = scope !== 'all'
-    || insights.scopeCounts.all > 0
-    || insights.calendar.days.some((day) => (day.calls ?? 0) > 0);
   const hasBothChannels = accounts.some((account) => account.oauthProvider)
     && accounts.some((account) => !account.oauthProvider);
   const checkinConnections = scopedConnections.filter((connection) => connection.checkin);
@@ -199,7 +197,8 @@ function DashboardContent({
               />
             </span>
           )}
-          {called && (hasBothChannels || scope !== 'all') && (
+          {/* 已经选了某个渠道时始终保留，否则没有调用记录后就切不回全部。 */}
+          {(scope !== 'all' || (called && hasBothChannels)) && (
             <div ref={channelTabsRef} className="max-w-full overflow-x-auto">
               <CorbelSegmented
                 tabs
@@ -235,7 +234,7 @@ function DashboardContent({
             {called && (
               <>
                 <KpiTiles corbel={corbel} scope={scope} />
-                <HealthCard corbel={corbel} scope={scope} busy={action.busy} />
+                <HealthCard corbel={corbel} scope={scope} busy={action.busy} stale={resources.stale} />
                 <TrendCard corbel={corbel} scope={scope} />
               </>
             )}
@@ -394,10 +393,12 @@ function KpiTiles({ corbel, scope }: {
   );
 }
 
-function HealthCard({ corbel, scope, busy }: {
+function HealthCard({ corbel, scope, busy, stale }: {
   corbel: DashboardProjection['corbel'];
   scope: DashboardChannelScope;
   busy: boolean;
+  /** 数据已经过期或上次刷新失败，还没有读到新数据。 */
+  stale: boolean;
 }) {
   const palette = useCorbelPalette();
   // .cb-ocean 始终为深色卡，用高亮度色阶。
@@ -408,15 +409,20 @@ function HealthCard({ corbel, scope, busy }: {
       { label, colors: { dark: [colours[index]!], light: [colours[index]!] } },
     ]));
   }, [palette]);
+  const scored = Number.isFinite(corbel.healthScore);
+  // 没有评分或评分过期时不知道现在是否正常，路由可用不等于调用正常。
+  const known = scored && !stale;
   const mood: PiState = busy
     ? 'working'
-    : corbel.healthScore < 40
-      ? 'error'
-      : corbel.readyRoutes > 0
-        ? 'success'
-        : corbel.activeConnections > 0
-          ? 'warning'
-          : 'idle';
+    : !known
+      ? 'unknown'
+      : corbel.healthScore < 40
+        ? 'error'
+        : corbel.readyRoutes > 0
+          ? 'success'
+          : corbel.activeConnections > 0
+            ? 'warning'
+            : 'idle';
   return (
     <CorbelLand
       index={1}
@@ -433,11 +439,13 @@ function HealthCard({ corbel, scope, busy }: {
           size={44}
           bubbleSide="bottom"
           label="和 π 打个招呼"
-          greeting={corbel.readyRoutes > 0 ? `${corbel.readyRoutes} 条路由畅通！` : '还没有可用的路由'}
+          greeting={corbel.readyRoutes === 0
+            ? '还没有可用的路由'
+            : known ? `${corbel.readyRoutes} 条路由畅通！` : `${corbel.readyRoutes} 条路由可用`}
         />
       </header>
       <div className="grid flex-1 content-center">
-        {Number.isFinite(corbel.healthScore) && (
+        {scored && (
           <Gauge
             key={`gauge-${scope}-${palette}`}
             value={corbel.healthScore}
@@ -455,11 +463,11 @@ function HealthCard({ corbel, scope, busy }: {
             labels="none"
             caption={false}
             format={{ kind: 'number', decimals: 0 }}
-            label="健康评分"
+            label={known ? '健康评分' : '上次的健康评分'}
           />
         )}
         <p className="cb-muted py-1 text-center text-sm font-medium" aria-live="polite">
-          {corbel.healthHeadline}
+          {scored && stale ? '上次的评分，还没有更新' : corbel.healthHeadline}
         </p>
         {corbel.totalRoutes > 0 && (
           <Link
@@ -488,6 +496,8 @@ function TrendCard({ corbel, scope }: {
       spend: bucket.spend,
       calls: bucket.calls,
     }));
+  // 有调用的时段都没有数据时写明原因，不画一排 0。
+  const data = rows.some((row) => row.calls > 0) ? rows : [];
   const config = useMemo(
     () => buildLiquidChartConfig(palette, [{
       key: metric,
@@ -515,7 +525,7 @@ function TrendCard({ corbel, scope }: {
     >
       <BarChart
         key={`trend-${scope}-${metric}-${palette}`}
-        data={rows}
+        data={data}
         categoryKey="label"
         categoryTitle={(row) => String(row.fullLabel)}
         series={[metric]}
@@ -531,7 +541,11 @@ function TrendCard({ corbel, scope }: {
             ? { kind: 'currency', decimals: spendDecimals(rows.map((row) => row.spend)) }
             : { kind: 'number', decimals: 0 }
         }
-        empty="近 24 小时没有调用"
+        empty={corbel.hourlyBuckets.some((bucket) => bucket.calls > 0)
+          ? '近 24 小时的调用没有费用记录'
+          : corbel.hourlyBuckets.some((bucket) => !Number.isFinite(bucket.calls))
+            ? '统计不完整，无法确认近 24 小时有没有调用'
+            : '近 24 小时没有调用'}
         label={metric === 'spend' ? '近 24 小时每小时消耗' : '近 24 小时每小时调用次数'}
       />
     </ChartCard>
