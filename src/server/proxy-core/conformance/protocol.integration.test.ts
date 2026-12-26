@@ -2,8 +2,12 @@ import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { once } from 'node:events';
+import type { ClientRequest } from 'node:http';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
 const matrix = downstreamFormats.flatMap((downstream) => [
@@ -54,6 +58,15 @@ async function fixture(platform: string, sourceModel: string, failover = false) 
 }
 
 const send = harness.send;
+
+async function completedTrace(model: string) {
+  const { listProxyDebugTraces, getProxyDebugTraceDetail } = await import('../../services/proxyDebugTraceStore.js');
+  return vi.waitFor(async () => {
+    const trace = (await listProxyDebugTraces({})).find((item) => item.requestedModel === model);
+    expect(trace?.finalHttpStatus).toBe(200);
+    return (await getProxyDebugTraceDetail(trace!.id))!;
+  });
+}
 
 type Combination = typeof matrix[number];
 
@@ -159,6 +172,59 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(backup.requests).toEqual([]);
     expect(await logs()).toEqual([]);
   });
+});
+
+it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由策略并只计费一次', async () => {
+  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
+  const { getManagedDownstreamApiKeyByToken } = await import('../../services/downstreamApiKeyService.js');
+  const upstream = Fastify({ forceCloseConnections: true });
+  const sourceModel = 'matrix-answer';
+  const seen: Array<{ model: string; upstreamAuthOnly: boolean }> = [];
+  upstream.get('/api/pricing', async () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] }));
+  upstream.post<{ Body: { model: string } }>('/v1/responses', async ({ body, headers }, reply) => {
+    seen.push({
+      model: body.model,
+      upstreamAuthOnly: headers.authorization === 'Bearer fake' && !headers['x-api-key'] && !headers['x-goog-api-key'],
+    });
+    const response = {
+      id: 'resp_test', object: 'response', model: body.model, status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    };
+    return reply.type('text/event-stream').send(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`);
+  });
+  const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+  const other = await harness.fixture('openai', [{ url, sourceModel }]);
+  const current = await harness.fixture('openai', [{ url, sourceModel }]);
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key },
+    finishRequest(request: ClientRequest) {
+      request.setHeader('Connection', 'Upgrade, Authorization');
+      request.end();
+    },
+  });
+  try {
+    const events: string[] = [];
+    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'response.create', model: current.model, input: [{ role: 'user', content: 'ping' }] }));
+    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
+    expect(events.at(-1)).toBe('response.completed');
+    expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true }]);
+    await harness.expectBilledOnce(current, {
+      channelId: current.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+    });
+    expect(await getManagedDownstreamApiKeyByToken(other.key.key)).toMatchObject({
+      supportedModels: [other.model], usedRequests: 0, usedCost: 0,
+    });
+    const detail = await completedTrace(current.model);
+    const logs = JSON.stringify([await current.logs(), detail]);
+    expect(JSON.parse(detail.trace.requestHeadersJson!)).toHaveProperty('x-metapi-responses-websocket-transport', '1');
+    for (const token of [current.key.key, other.key.key]) expect(logs.includes(token)).toBe(false);
+  } finally {
+    socket.close();
+    await upstream.close();
+  }
 });
 
 describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %s 转发', (platform) => {
@@ -334,5 +400,115 @@ describe('端点回退保留主端点真实错误', () => {
         totalTokens: 4,
       });
     }, { interval: 10 });
+  });
+});
+
+describe('Chat 流式用量', () => {
+  it('未完成的 Responses 整包不补发 Chat 用量，仍按已收到的用量结算', async () => {
+    const sourceModel = 'matrix-answer';
+    const upstream = await startMockUpstream({ replay: [{
+      request: { method: 'POST', path: '/v1/responses', body: { model: sourceModel, stream: true, input: 'ping' } },
+      response: { status: 200, body: {
+        object: 'response', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'partial' }] }],
+        usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      } },
+    }] });
+    try {
+      const created = await harness.fixture('openai', [{ url: upstream.url, sourceModel }]);
+      const response = await send('chat', created.model, created.key.key, true, {
+        body: { stream_options: { include_usage: true } },
+      });
+      const events = sseData(await response.text());
+      await harness.expectBilledOnce(created, {
+        channelId: created.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+      });
+      expect(events).toMatchObject([
+        { choices: [{ delta: { content: 'partial' } }] }, { choices: [{ finish_reason: 'length' }] }, '[DONE]',
+      ]);
+      expect(events.some((event) => event.usage)).toBe(false);
+    } finally { await upstream.close(); }
+  });
+
+  it.each([
+    {
+      platform: 'new-api', path: '/v1/chat/completions', index: 1,
+      frames: [
+        { choices: [{ index: 1, delta: { content: 'x<' } }] },
+        { choices: [{ index: 1, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+      ],
+    },
+    {
+      platform: 'claude', path: '/v1/messages', index: 0,
+      frames: [
+        { type: 'message_start', message: { usage: { input_tokens: 3, output_tokens: 1 } } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } },
+      ],
+    },
+  ])('经 $path 保留上游记录中的文本和计费，转换流直接 EOF 不补用量', async ({ platform, path, index, frames }) => {
+    withConfig({
+      proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: false,
+      proxyDebugCaptureBodies: true, proxyDebugCaptureStreamChunks: true,
+    });
+    const sourceModel = 'matrix-answer';
+    const upstream = await startMockUpstream({ replay: [{
+      request: { method: 'POST', path, body: { model: sourceModel, stream: true, messages: [{ role: 'user' }] } },
+      response: { status: 200, stream: frames.map((data) => ({ t: 0, data })) },
+    }] });
+    try {
+      const created = await harness.fixture(platform, [{ url: upstream.url, sourceModel }]);
+      const response = await send('chat', created.model, created.key.key, true, {
+        body: { stream_options: { include_usage: true } },
+      });
+      const events = sseData(await response.text());
+      expect(events.at(-1)).toBe('[DONE]');
+      expect(events.at(-2).choices).toMatchObject([{ index, finish_reason: 'stop' }]);
+      expect(events.filter((item) => item.usage)).toHaveLength(platform === 'new-api' ? 1 : 0);
+      await harness.expectBilledOnce(created, {
+        channelId: created.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+      });
+      const { trace } = await completedTrace(created.model);
+      const recorded = sseData(trace.finalResponseBodyJson!);
+      expect(recorded).toEqual(frames);
+      expect(events.map((item) => item.choices?.[0].delta.content).join('')).toBe(
+        recorded.map((item) => item.choices?.[0].delta?.content ?? item.delta?.text).join(''),
+      );
+    } finally { await upstream.close(); }
+  });
+
+  it.each([
+    ['new-api', '/v1/chat/completions'], ['openai', '/v1/responses'], ['claude', '/v1/messages'],
+  ])('经 %s 返回一次独立用量块，和日志、计费一致', async (platform, path) => {
+    const created = await fixture(platform, 'matrix-answer');
+    const response = await send('chat', created.model, created.key.key, true, {
+      body: { stream_options: { include_usage: true } },
+    });
+    const events = sseData(await response.text());
+    expect(primary.requests).toMatchObject([{ path, stream: true, status: 200 }]);
+    expect(events.slice(-3)).toMatchObject([
+      { choices: [{ finish_reason: 'stop' }] },
+      { object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+      '[DONE]',
+    ]);
+    expect(events.filter((event) => event.usage)).toHaveLength(1);
+    expect(events.filter((event) => event.choices?.some((choice: { finish_reason?: string }) => choice.finish_reason))).toHaveLength(1);
+    const usage = events.at(-2).usage;
+    expect(usage).toEqual({ prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 });
+    await harness.expectBilledOnce(created, {
+      channelId: created.first, stream: true,
+      usage: { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, totalTokens: usage.total_tokens },
+    });
+  });
+
+  it.each([
+    ['openai', 'matrix-answer', false], ['claude', 'matrix-answer', false], ['openai', 'mock-no-usage', true],
+  ] as const)('经 %s 转换 %s 时按请求和上游用量决定是否发送 (include_usage=%s)', async (platform, source, include) => {
+    const { model, key } = await fixture(platform, source);
+    const response = await send('chat', model, key.key, true, {
+      body: include ? { stream_options: { include_usage: true } } : {},
+    });
+    const events = sseData(await response.text());
+    expect(events.at(-1)).toBe('[DONE]');
+    for (const event of events.slice(0, -1)) expect(event).not.toHaveProperty('usage');
   });
 });

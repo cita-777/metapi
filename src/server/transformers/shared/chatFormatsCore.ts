@@ -8,6 +8,7 @@ import {
   decodeAnthropicReasoningSignature,
 } from './reasoningTransport.js';
 import { toOpenAiChatFileBlock } from './inputFile.js';
+import type { MessageTextFormat } from './messageText.js';
 import {
   consumeThinkTaggedText,
   createThinkTagParserState,
@@ -59,6 +60,7 @@ export type NormalizedStreamEvent = {
   redactedReasoningContent?: string;
   toolCallDeltas?: Array<{
     index: number;
+    source?: Record<string, unknown>;
     id?: string;
     name?: string;
     argumentsDelta?: string;
@@ -113,11 +115,22 @@ function joinIndexedResponsesText(partsByIndex: Record<number, string>): string 
   return partsByIndex[-1] ?? '';
 }
 
+// 推理字段单独读取，不能把整条消息交给正文的跨块标签解析器。
+export function getChatMessageContent(message: unknown): unknown {
+  if (!isNonNullObject(message)) return '';
+  return message.content ?? message.text ?? message.output_text ?? (Array.isArray(message.parts) ? message.parts : '');
+}
+
 function extractStreamingTextAndReasoning(
   value: unknown,
   thinkTagParser: ThinkTagParserState,
+  format: MessageTextFormat = 'mixed',
 ): { content: string; reasoning: string } {
-  const parsed = extractTextAndReasoning(value);
+  // 原生 Chat 的正文只经过当前 choice 的流式解析器，避免逐块预解析丢失未闭合标签的状态。
+  if (format === 'openai-chat') {
+    return extractTextAndReasoning(value, format, (text) => consumeThinkTaggedText(thinkTagParser, text));
+  }
+  const parsed = extractTextAndReasoning(value, format);
   if (!parsed.content) {
     return parsed;
   }
@@ -1244,22 +1257,25 @@ export function normalizeUpstreamFinalResponse(
   };
 }
 
-export function normalizeUpstreamStreamEvent(
-  payload: unknown,
+export function updateChatStreamIdentity(payload: Record<string, unknown>, context: StreamTransformContext) {
+  if (isNonEmptyString(payload.id)) context.id = payload.id;
+  if (isNonEmptyString(payload.model)) context.model = payload.model;
+  context.created = ensureIntegerTimestamp(payload.created, context.created);
+}
+
+export function normalizeChatStreamChoice(
+  choice: unknown,
   context: StreamTransformContext,
-  fallbackModel: string,
+  chatFormat: MessageTextFormat,
 ): NormalizedStreamEvent {
-  if (!isNonNullObject(payload)) return {};
-
-  if (Array.isArray(payload.choices)) {
-    if (isNonEmptyString(payload.id)) context.id = payload.id;
-    if (isNonEmptyString(payload.model)) context.model = payload.model;
-    context.created = ensureIntegerTimestamp(payload.created, context.created);
-
-    const choice = payload.choices[0] ?? {};
-    const delta = isNonNullObject(choice?.delta) ? choice.delta : {};
-    const deltaParsed = extractStreamingTextAndReasoning(delta.content ?? delta, context.thinkTagParser);
-    const messageParsed = extractStreamingTextAndReasoning(choice?.message?.content ?? '', context.thinkTagParser);
+  if (isNonNullObject(choice)) {
+    const delta = isNonNullObject(choice.delta) ? choice.delta : {};
+    const message = isNonNullObject(choice.message) ? choice.message : null;
+    const nativeChat = chatFormat === 'openai-chat';
+    const deltaContent = nativeChat ? getChatMessageContent(delta) : delta.content ?? delta;
+    const messageContent = nativeChat ? getChatMessageContent(message) : message?.content ?? '';
+    const deltaParsed = extractStreamingTextAndReasoning(deltaContent, context.thinkTagParser, chatFormat);
+    const messageParsed = extractStreamingTextAndReasoning(messageContent, context.thinkTagParser, chatFormat);
 
     const rawContentDelta = deltaParsed.content || messageParsed.content;
 
@@ -1308,6 +1324,7 @@ export function normalizeUpstreamStreamEvent(
           id,
           name,
           argumentsDelta,
+          ...(nativeChat ? { source: item } : {}),
         };
       })
       .filter((item): item is NonNullable<typeof item> => !!item);
@@ -1318,8 +1335,23 @@ export function normalizeUpstreamStreamEvent(
       reasoningDelta: reasoningDelta || undefined,
       reasoningSignature,
       toolCallDeltas: toolCallDeltas.length > 0 ? toolCallDeltas : undefined,
-      finishReason: normalizeStopReason(choice?.finish_reason),
+      finishReason: normalizeStopReason(choice.finish_reason),
     };
+  }
+  return {};
+}
+
+export function normalizeUpstreamStreamEvent(
+  payload: unknown,
+  context: StreamTransformContext,
+  fallbackModel: string,
+  chatFormat: MessageTextFormat = 'mixed',
+): NormalizedStreamEvent {
+  if (!isNonNullObject(payload)) return {};
+
+  if (Array.isArray(payload.choices)) {
+    updateChatStreamIdentity(payload, context);
+    return normalizeChatStreamChoice(payload.choices[0] ?? {}, context, chatFormat);
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';
@@ -1688,7 +1720,7 @@ export function normalizeUpstreamStreamEvent(
 function buildOpenAiStreamChunk(
   context: StreamTransformContext,
   event: NormalizedStreamEvent,
-): Record<string, unknown> | null {
+) {
   const normalizedContentDelta = event.contentDelta || '';
   const normalizedReasoningDelta = event.reasoningDelta || '';
   const delta: Record<string, unknown> = {};
@@ -1738,7 +1770,7 @@ function buildOpenAiStreamChunk(
       if (toolDelta.id) serializedToolCall.id = toolDelta.id;
       if (toolDelta.id || toolDelta.name) serializedToolCall.type = 'function';
       if (Object.keys(fn).length > 0) serializedToolCall.function = fn;
-      return serializedToolCall;
+      return mergeOpenAiToolCall(toolDelta.source, serializedToolCall);
     });
 
     if (toolCalls.length > 0) {
@@ -1765,6 +1797,20 @@ function buildOpenAiStreamChunk(
       delta,
       finish_reason: finishReason,
     }],
+  };
+}
+
+export { buildOpenAiStreamChunk };
+
+// 工具下标可能缺省或重复，扩展只能来自归一化时保留的同一项。
+export function mergeOpenAiToolCall(source: Record<string, unknown> | undefined, call: Record<string, unknown>) {
+  if (!source) return call;
+  return {
+    ...source,
+    ...call,
+    ...(isNonNullObject(source.function) && isNonNullObject(call.function)
+      ? { function: { ...source.function, ...call.function } }
+      : {}),
   };
 }
 

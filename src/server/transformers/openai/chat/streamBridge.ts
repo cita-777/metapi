@@ -1,183 +1,127 @@
 import { serializeSse } from '../../shared/streamEvents.js';
+import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
 import { isRecord } from '../../../shared/values.js';
 import {
+  buildOpenAiStreamChunk,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  normalizeChatStreamChoice,
   normalizeUpstreamStreamEvent,
   pullSseEventsWithDone,
-  serializeNormalizedStreamEvent,
   serializeStreamDone,
+  updateChatStreamIdentity,
   type ClaudeDownstreamContext,
   type StreamTransformContext,
 } from '../../shared/normalized.js';
-import { extractChatChoiceEvents, extractChatResponseExtras } from './helpers.js';
-import type { OpenAiChatNormalizedStreamEvent } from './model.js';
+import { extractChatChoiceEvents, extractChatResponseExtras, mergeChatMessageFields } from './helpers.js';
+import type { OpenAiChatChoiceDelta, OpenAiChatNormalizedStreamEvent } from './model.js';
 
-const multiChoiceToolCallState = new WeakMap<
-  StreamTransformContext,
-  Record<string, { id?: string; name?: string; arguments?: string }>
->();
+const choiceContexts = new WeakMap<StreamTransformContext, Map<number, StreamTransformContext>>();
 
-function getMultiChoiceToolState(
-  context: StreamTransformContext,
-): Record<string, { id?: string; name?: string; arguments?: string }> {
-  const existing = multiChoiceToolCallState.get(context);
-  if (existing) return existing;
-  const created: Record<string, { id?: string; name?: string; arguments?: string }> = {};
-  multiChoiceToolCallState.set(context, created);
-  return created;
+function choiceContext(context: StreamTransformContext, index: number) {
+  if (index === 0) return context;
+  let contexts = choiceContexts.get(context);
+  if (!contexts) {
+    contexts = new Map();
+    choiceContexts.set(context, contexts);
+  }
+  let choice = contexts.get(index);
+  if (!choice) {
+    choice = createStreamTransformContext(context.model);
+    contexts.set(index, choice);
+  }
+  return choice;
+}
+
+// 真实结束和补发结束共用同一个出口。先把尾部计入归一化事件，聚合和序列化才能看到相同的文本。
+function flushFinishingChoices(choices: OpenAiChatChoiceDelta[], context: StreamTransformContext) {
+  for (const choice of choices) {
+    if (!choice.finishReason) continue;
+    const tail = flushThinkTaggedText(choiceContext(context, choice.index).thinkTagParser);
+    if (!tail.content && !tail.reasoning) continue;
+    if (tail.content) choice.contentDelta = (choice.contentDelta ?? '') + tail.content;
+    if (tail.reasoning) choice.reasoningDelta = (choice.reasoningDelta ?? '') + tail.reasoning;
+    choice.flushBeforeFinish = true;
+  }
 }
 
 export const openAiChatStream = {
+  flushFinishingChoices,
   createContext(modelName: string): StreamTransformContext {
     return createStreamTransformContext(modelName);
   },
-  normalizeEvent(payload: unknown, context: StreamTransformContext, modelName: string): OpenAiChatNormalizedStreamEvent {
-    const normalized = normalizeUpstreamStreamEvent(payload, context, modelName);
-    const choiceEvents = extractChatChoiceEvents(payload);
-    const primaryChoice = choiceEvents[0];
-    const normalizedChoiceEvents = choiceEvents.map((choiceEvent, index) => (
-      index === 0
-        ? {
-          ...choiceEvent,
-          role: normalized.role !== undefined ? normalized.role : choiceEvent.role,
-          contentDelta: normalized.contentDelta,
-          reasoningDelta: normalized.reasoningDelta,
-          toolCallDeltas: normalized.toolCallDeltas !== undefined
-            ? normalized.toolCallDeltas
-            : choiceEvent.toolCallDeltas,
-          finishReason: normalized.finishReason !== undefined
-            ? normalized.finishReason
-            : choiceEvent.finishReason,
-        }
-        : choiceEvent
+  normalizeEvent(
+    payload: unknown,
+    context: StreamTransformContext,
+    modelName: string,
+    nativeChat = isRecord(payload) && Array.isArray(payload.choices),
+  ): OpenAiChatNormalizedStreamEvent {
+    const extras = extractChatResponseExtras(payload);
+    if (!nativeChat || !isRecord(payload) || (!Array.isArray(payload.choices) && typeof payload.type === 'string')) {
+      return { ...normalizeUpstreamStreamEvent(payload, context, modelName), ...extras };
+    }
+
+    // 空 choices 也能提供流标识。标签和工具调用仍由各 choice 独立维护。
+    updateChatStreamIdentity(payload, context);
+    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => (
+      normalizeChatStreamChoice(choice, choiceContext(context, index), 'openai-chat')
     ));
-    return {
-      ...normalized,
-      ...(primaryChoice
-        ? {
-          choiceIndex: primaryChoice.index,
-          annotations: primaryChoice.annotations,
-          citations: primaryChoice.citations,
-        }
-        : {}),
-      ...(normalizedChoiceEvents.length > 0 ? { choiceEvents: normalizedChoiceEvents } : {}),
-      ...extractChatResponseExtras(payload),
-    };
+    flushFinishingChoices(choiceEvents, context);
+    const { index: choiceIndex, source: _source, ...primary } = choiceEvents[0] ?? {};
+    return { ...primary, choiceIndex, choiceEvents, ...extras, chatPayload: payload };
   },
   serializeEvent(
     event: OpenAiChatNormalizedStreamEvent,
     context: StreamTransformContext,
-    downstreamContext?: ClaudeDownstreamContext,
+    _downstreamContext?: ClaudeDownstreamContext,
   ): string[] {
-    if (
-      event.choiceEvents?.length
-      && (event.choiceEvents.length > 1 || event.choiceEvents[0].index !== 0)
-    ) {
-      const usagePayload = event.usagePayload
-        ? {
-          ...event.usagePayload,
-          ...(event.usageDetails?.prompt_tokens_details
-            ? { prompt_tokens_details: event.usageDetails.prompt_tokens_details }
-            : {}),
-          ...(event.usageDetails?.completion_tokens_details
-            ? { completion_tokens_details: event.usageDetails.completion_tokens_details }
-            : {}),
-        }
-        : undefined;
-      return [`data: ${JSON.stringify({
-        id: context.id || `chatcmpl-${Date.now()}`,
-        object: 'chat.completion.chunk',
-        created: context.created,
-        model: context.model,
-        choices: event.choiceEvents
-          .map((choiceEvent) => {
-            const delta: Record<string, unknown> = {};
-            if (choiceEvent.role) delta.role = choiceEvent.role;
-            if (choiceEvent.contentDelta !== undefined) delta.content = choiceEvent.contentDelta;
-            if (choiceEvent.reasoningDelta) delta.reasoning_content = choiceEvent.reasoningDelta;
-            if (choiceEvent.toolCallDeltas?.length) {
-              const toolState = getMultiChoiceToolState(context);
-              delta.tool_calls = choiceEvent.toolCallDeltas.map((toolCall) => {
-                const toolIndex = Number.isFinite(toolCall.index) ? Math.max(0, Math.trunc(toolCall.index)) : 0;
-                const stateKey = `${choiceEvent.index}:${toolIndex}`;
-                const existing = toolState[stateKey] || {};
-                toolState[stateKey] = {
-                  ...(toolCall.id || existing.id ? { id: toolCall.id || existing.id } : {}),
-                  ...(toolCall.name || existing.name ? { name: toolCall.name || existing.name } : {}),
-                  arguments: `${existing.arguments || ''}${toolCall.argumentsDelta ?? ''}`,
-                };
-
-                const functionPayload: Record<string, unknown> = {};
-                if (toolCall.name) functionPayload.name = toolCall.name;
-                if (toolCall.argumentsDelta !== undefined) functionPayload.arguments = toolCall.argumentsDelta;
-
-                return {
-                  index: toolIndex,
-                  ...(toolCall.id ? { id: toolCall.id } : {}),
-                  ...(toolCall.id || toolCall.name ? { type: 'function' } : {}),
-                  ...(Object.keys(functionPayload).length > 0 ? { function: functionPayload } : {}),
-                };
-              });
-            }
-            if (choiceEvent.annotations?.length) {
-              delta.annotations = choiceEvent.annotations;
-            }
-
-            return {
-              index: choiceEvent.index,
-              delta,
-              finish_reason: choiceEvent.finishReason ?? null,
-            };
-          })
-          .sort((left, right) => left.index - right.index),
-        ...(event.citations?.length ? { citations: event.citations } : {}),
-        ...(usagePayload && Object.keys(usagePayload).length > 0 ? { usage: usagePayload } : {}),
-      })}\n\n`];
+    const source = event.chatPayload;
+    if (source && event.choiceEvents?.length === 0) {
+      return [serializeSse('', source.model === undefined ? source : { ...source, model: context.model })];
     }
 
-    const lines = serializeNormalizedStreamEvent(
-      'openai',
-      event,
-      context,
-      downstreamContext ?? createClaudeDownstreamContext(),
-    );
-
-    if (
-      !event.annotations?.length
-      && !event.citations?.length
-      && !event.usagePayload
-      && !event.usageDetails
-    ) {
-      return lines;
+    const deltas: OpenAiChatChoiceDelta[] = event.choiceEvents ?? [{ ...event, index: event.choiceIndex ?? 0 }];
+    const beforeFinish: Array<{ index: number; delta: Record<string, unknown> }> = [];
+    const choices = deltas.flatMap((choice) => {
+      const chunk = buildOpenAiStreamChunk(choiceContext(context, choice.index), choice);
+      if (!chunk && !choice.source) return [];
+      const { message, delta: sourceDelta, ...original } = choice.source ?? {};
+      let delta = chunk?.choices[0].delta ?? {};
+      if (choice.flushBeforeFinish) {
+        const { role, content, reasoning_content, ...rest } = delta;
+        beforeFinish.push({ index: choice.index, delta: { role, content, reasoning_content } });
+        delta = rest;
+      }
+      if (choice.annotations?.length) delta.annotations = choice.annotations;
+      const finish = choice.finishReason ?? original.finish_reason;
+      return [{
+        ...original,
+        index: choice.index,
+        ...(sourceDelta !== undefined || message !== undefined || chunk
+          ? { delta: mergeChatMessageFields(sourceDelta ?? message, delta) }
+          : {}),
+        ...(!choice.source || finish !== undefined ? { finish_reason: finish ?? null } : {}),
+      }];
+    }).sort((left, right) => left.index - right.index);
+    const usage = event.choiceEvents?.length === 0 ? event.usagePayload : undefined;
+    if (!choices.length && !usage) return [];
+    const base = {
+      id: context.id,
+      object: 'chat.completion.chunk',
+      created: context.created,
+      model: context.model,
+    };
+    const lines: string[] = [];
+    if (beforeFinish.length) {
+      lines.push(serializeSse('', { ...base, choices: beforeFinish.sort((a, b) => a.index - b.index) }));
     }
-
-    for (const [index, line] of lines.entries()) {
-      const payload: Record<string, unknown> = JSON.parse(line.slice('data: '.length));
-      if (event.citations?.length) {
-        payload.citations = event.citations;
-      }
-
-      const firstChoice = Array.isArray(payload.choices) ? payload.choices[0] : null;
-      if (event.annotations?.length && isRecord(firstChoice) && isRecord(firstChoice.delta)) {
-        firstChoice.delta.annotations = event.annotations;
-      }
-
-      if (event.usagePayload || event.usageDetails) {
-        payload.usage = {
-          ...event.usagePayload,
-          ...(event.usageDetails?.prompt_tokens_details
-            ? { prompt_tokens_details: event.usageDetails.prompt_tokens_details }
-            : {}),
-          ...(event.usageDetails?.completion_tokens_details
-            ? { completion_tokens_details: event.usageDetails.completion_tokens_details }
-            : {}),
-        };
-      }
-
-      lines[index] = `data: ${JSON.stringify(payload)}\n\n`;
-    }
-
+    lines.push(serializeSse('', {
+      ...source,
+      ...base,
+      choices,
+      ...(usage ? { usage } : {}),
+      ...(event.citations?.length ? { citations: event.citations } : {}),
+    }));
     return lines;
   },
   serializeError(message: string): string {

@@ -14,7 +14,7 @@ const data = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
 const event = (type, payload = {}) => `event: ${type}\n${data({ type, ...payload })}`;
 const error = { type: 'server_error', code: 'server_error', message: 'mock stream interrupted' };
 
-function chat({ model, text, parts, usage, failed, hold }) {
+function chat({ model, text, parts, usage, failed, hold, includeUsage }) {
   const base = { id: 'chatcmpl-mock', model, created: 1706000000 };
   const chunk = (delta, finish_reason = null, tokens) => data({
     ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }], usage: tokens,
@@ -30,7 +30,13 @@ function chat({ model, text, parts, usage, failed, hold }) {
       : [
         chunk({ role: 'assistant' }),
         ...parts.map((content) => chunk({ content })),
-        ...(failed ? [data(model === 'mock-500-midstream-untyped' ? { error } : { type: 'error', error })] : [chunk({}, 'stop', usage), 'data: [DONE]\n\n']),
+        ...(failed
+          ? [data(model === 'mock-500-midstream-untyped' ? { error } : { type: 'error', error })]
+          : [
+            chunk({}, 'stop', includeUsage ? undefined : usage),
+            ...(includeUsage && usage ? [data({ ...base, object: 'chat.completion.chunk', choices: [], usage })] : []),
+            'data: [DONE]\n\n',
+          ]),
       ],
   };
 }
@@ -122,12 +128,12 @@ function gemini({ model, text, parts, usage, failed, hold }) {
   };
 }
 
-function scenario(protocol, model) {
+function scenario(protocol, model, includeUsage = false) {
   const failed = model === 'mock-500-midstream' || model === 'mock-500-midstream-untyped';
   const hold = model === 'mock-hold';
   const parts = failed ? ['partial', ' answer'] : ['ok ', model];
   return protocol({
-    model, text: parts.join(''), parts, failed, hold,
+    model, text: parts.join(''), parts, failed, hold, includeUsage,
     usage: model === 'mock-no-usage' ? undefined : { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
   });
 }
@@ -254,9 +260,10 @@ export function startMockUpstream({
     }[path.replace(/^\/(?:v1|v1beta\/openai)(?=\/)/, '')];
     if (request.method !== 'POST' || !protocol) return json(404, { error: 'not found' });
 
-    let model, stream;
+    let model, stream, includeUsage;
     try {
       const body = JSON.parse((await readText(request)) || '{}');
+      includeUsage = body.stream_options?.include_usage === true;
       model = native ? decodeURIComponent(native[1]) : body.model || MOCK_MODEL;
       stream = native ? native[2] === 'streamGenerateContent' : body.stream === true;
       if (typeof model !== 'string') return json(400, { error: 'invalid model' });
@@ -284,7 +291,7 @@ export function startMockUpstream({
     const entry = { path, model, stream, status, aborted: false };
     requests.push(entry);
     if (status !== 200) return json(status, { error: { message: `mock HTTP ${status}` } });
-    const { body, frames } = scenario(protocol, model);
+    const { body, frames } = scenario(protocol, model, includeUsage);
     if (!stream) return json(200, body);
 
     const controller = new AbortController();

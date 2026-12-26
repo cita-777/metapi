@@ -1,8 +1,12 @@
 import { isRecord, cloneJsonValue } from '../../shared/values.js';
 export {
   buildSyntheticOpenAiChunks,
+  buildOpenAiStreamChunk,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  getChatMessageContent,
+  mergeOpenAiToolCall,
+  normalizeChatStreamChoice,
   normalizeStopReason,
   normalizeUpstreamFinalResponse,
   normalizeUpstreamStreamEvent,
@@ -12,6 +16,7 @@ export {
   serializeNormalizedStreamEvent,
   serializeStreamDone,
   toClaudeStopReason,
+  updateChatStreamIdentity,
   type ClaudeDownstreamContext,
   type DownstreamFormat,
   type NormalizedFinalResponse,

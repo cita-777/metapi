@@ -1,6 +1,7 @@
 import { asRecord, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { parseFiniteNumber } from '../../../shared/numbers.js';
 import { extractTextAndReasoning } from '../../shared/messageText.js';
+import { getChatMessageContent, type NormalizedStreamEvent } from '../../shared/normalized.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -67,10 +68,11 @@ function collectToolCalls(value: unknown): OpenAiChatToolCall[] {
   if (!Array.isArray(value)) return [];
   const toolCalls: OpenAiChatToolCall[] = [];
 
-  for (const item of value) {
+  for (const [position, item] of value.entries()) {
     if (!isRecord(item)) continue;
     const functionPart = isRecord(item.function) ? item.function : null;
     if (!functionPart) continue;
+    const index = parseFiniteNumber(item.index);
     const name = typeof functionPart.name === 'string' ? functionPart.name : '';
     const id = typeof item.id === 'string' ? item.id : '';
     const args = typeof functionPart.arguments === 'string' ? functionPart.arguments : '';
@@ -79,6 +81,8 @@ function collectToolCalls(value: unknown): OpenAiChatToolCall[] {
       id,
       name,
       arguments: args,
+      source: item,
+      index: index !== undefined ? Math.max(0, Math.trunc(index)) : position,
     });
   }
 
@@ -93,6 +97,7 @@ function collectToolCallDeltas(value: unknown): OpenAiChatChoiceDelta['toolCallD
       const functionPart = isRecord(item.function) ? item.function : {};
       const index = parseFiniteNumber(item.index);
       const delta = {
+        source: item,
         index: index !== undefined ? Math.max(0, Math.trunc(index)) : itemIndex,
         id: typeof item.id === 'string' && item.id.trim() ? item.id : undefined,
         name: typeof functionPart.name === 'string' && functionPart.name.trim() ? functionPart.name : undefined,
@@ -166,6 +171,24 @@ export function extractChoiceCitations(
   return Array.from(citations);
 }
 
+// 只合并附加字段。文本、角色和工具列表由归一化结果决定，不能补回被过滤的项。
+export function mergeChatMessageFields(source: unknown, normalized: Record<string, unknown>) {
+  if (!isRecord(source)) return normalized;
+  const { content, reasoning, reasoning_content, role: _role, tool_calls: _toolCalls, ...fields } = source;
+  const message: Record<string, unknown> = { ...fields, ...normalized };
+  if (!normalized.content && (content === null || content === '')) message.content = content;
+  if (normalized.content === '' && content === undefined) delete message.content;
+  if (reasoning_content === null && !normalized.reasoning_content) message.reasoning_content = null;
+  if (reasoning !== undefined && typeof reasoning !== 'string') message.reasoning = reasoning;
+  return message;
+}
+
+function chatReasoning(message: Record<string, unknown>, fallback: string) {
+  return (typeof message.reasoning_content === 'string' && message.reasoning_content)
+    || (typeof message.reasoning === 'string' && message.reasoning)
+    || fallback;
+}
+
 export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
@@ -177,7 +200,7 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
     const message = asRecord(choiceRecord.message) ?? asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(message.content ?? message, 'openai-chat');
+    const parsed = extractTextAndReasoning(getChatMessageContent(message), 'openai-chat');
     const toolCalls = collectToolCalls(message.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
@@ -187,12 +210,11 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
 
     const choiceIndex = parseFiniteNumber(choiceRecord.index);
     choices.push({
+      source: choiceRecord,
       index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
       ...(message.role === 'assistant' ? { role: 'assistant' as const } : {}),
       content: parsed.content,
-      reasoningContent: typeof message.reasoning_content === 'string'
-        ? message.reasoning_content
-        : parsed.reasoning,
+      reasoningContent: chatReasoning(message, parsed.reasoning),
       toolCalls,
       finishReason,
       ...(annotations.length > 0 ? { annotations } : {}),
@@ -203,7 +225,10 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   return choices.sort((left, right) => left.index - right.index);
 }
 
-export function extractChatChoiceEvents(payload: unknown): OpenAiChatChoiceDelta[] {
+export function extractChatChoiceEvents(
+  payload: unknown,
+  normalize: (choice: Record<string, unknown>, index: number) => NormalizedStreamEvent,
+): OpenAiChatChoiceDelta[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
 
@@ -213,21 +238,23 @@ export function extractChatChoiceEvents(payload: unknown): OpenAiChatChoiceDelta
   for (const [index, choice] of record.choices.entries()) {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
-    const delta = asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(delta.content ?? delta, 'openai-chat');
-    const toolCallDeltas = collectToolCallDeltas(delta.tool_calls);
+    const rawIndex = parseFiniteNumber(choiceRecord.index);
+    const choiceIndex = rawIndex !== undefined ? Math.max(0, Math.trunc(rawIndex)) : index;
+    const event = normalize(choiceRecord, choiceIndex);
+    const message = asRecord(choiceRecord.message);
+    const toolCallDeltas = event.toolCallDeltas ?? collectToolCallDeltas(message?.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
-    const choiceIndex = parseFiniteNumber(choiceRecord.index);
-    const reasoningDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : parsed.reasoning;
-
     choiceEvents.push({
-      index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
-      ...(delta.role === 'assistant' ? { role: 'assistant' as const } : {}),
-      ...(parsed.content ? { contentDelta: parsed.content } : {}),
-      ...(reasoningDelta ? { reasoningDelta } : {}),
+      ...event,
+      source: choiceRecord,
+      index: choiceIndex,
+      ...(message?.role === 'assistant' ? { role: 'assistant' as const } : {}),
+      ...(message && !event.reasoningDelta ? { reasoningDelta: chatReasoning(message, '') || undefined } : {}),
+      ...(typeof choiceRecord.finish_reason === 'string' && choiceRecord.finish_reason.trim()
+        ? { finishReason: event.finishReason || choiceRecord.finish_reason }
+        : {}),
       ...(toolCallDeltas ? { toolCallDeltas } : {}),
-      finishReason: typeof choiceRecord.finish_reason === 'string' ? choiceRecord.finish_reason : null,
       ...(annotations.length > 0 ? { annotations } : {}),
       ...(citations.length > 0 ? { citations } : {}),
     });
