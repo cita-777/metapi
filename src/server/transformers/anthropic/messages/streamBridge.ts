@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isRecord, cloneJsonValue, parseJsonSafe } from '../../../shared/values.js';
 import { ensureClaudeStartEvents, serializeSse } from '../../shared/streamEvents.js';
 import {
+  accumulateToolCallDelta,
   createClaudeDownstreamContext,
   toClaudeStopReason,
   createStreamTransformContext,
@@ -23,16 +24,7 @@ type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
 
 type AnthropicBlockKind = 'thinking' | 'text' | 'tool_use' | 'redacted_thinking';
 
-type ExtendedToolBlockState = {
-  contentIndex: number;
-  id: string;
-  name: string;
-  open: boolean;
-  sourceIndex: number | null;
-};
-
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
-  toolBlocks: Record<number, ExtendedToolBlockState>;
   thinkingBlockIndex?: number | null;
   thinkingSourceIndex?: number | null;
   redactedBlockIndex?: number | null;
@@ -40,6 +32,7 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   textSourceIndex?: number | null;
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
+  pendingToolSlots?: Set<number>;
 };
 
 export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
@@ -249,23 +242,16 @@ function closeRedactedBlock(context: ExtendedClaudeDownstreamContext): string[] 
   ];
 }
 
-function closeToolBlocks(context: ExtendedClaudeDownstreamContext): string[] {
-  const openBlocks = Object.values(context.toolBlocks)
-    .filter((item) => item.open)
-    .sort((a, b) => a.contentIndex - b.contentIndex);
-
-  if (openBlocks.length <= 0) return [];
-
-  const events: string[] = [];
-  for (const block of openBlocks) {
-    block.open = false;
-    events.push(serializeSse('content_block_stop', {
-      type: 'content_block_stop',
-      index: block.contentIndex,
-    }));
-  }
+function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext): string[] {
+  if (context.activeToolSlot == null) return [];
+  const block = context.toolBlocks[context.activeToolSlot];
+  assert(block);
+  block.open = false;
   context.activeToolSlot = null;
-  return events;
+  return [serializeSse('content_block_stop', {
+    type: 'content_block_stop',
+    index: block.contentIndex,
+  })];
 }
 
 function emitPendingSignatureAsThinkingBlock(
@@ -276,15 +262,6 @@ function emitPendingSignatureAsThinkingBlock(
   events.push(...emitPendingSignature(context));
   events.push(...closeThinkingBlock(context));
   return events;
-}
-
-function closeAllBlocks(context: ExtendedClaudeDownstreamContext): string[] {
-  return [
-    ...closeTextBlock(context),
-    ...closeThinkingBlock(context),
-    ...closeRedactedBlock(context),
-    ...closeToolBlocks(context),
-  ];
 }
 
 function normalizeBlockIndex(value: unknown): number | null {
@@ -370,54 +347,92 @@ function ensureRedactedBlockStart(
   ];
 }
 
-function ensureToolBlockStart(
-  context: ExtendedClaudeDownstreamContext,
-  toolDelta: NonNullable<AnthropicExtendedStreamEvent['toolCallDeltas']>[number],
-): { events: string[]; contentIndex: number } {
-  const toolSlot = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
-  let state = context.toolBlocks[toolSlot];
-  if (!state) {
-    state = {
-      contentIndex: allocateContentIndex(context),
-      id: toolDelta.id || `toolu_${toolSlot}`,
-      name: toolDelta.name || `tool_${toolSlot}`,
-      open: false,
-      sourceIndex: toolSlot,
-    };
-    context.toolBlocks[toolSlot] = state;
-  } else {
-    if (toolDelta.id) state.id = toolDelta.id;
-    if (toolDelta.name) state.name = toolDelta.name;
-  }
-
-  const events: string[] = [];
-  if (!state.open) {
-    state.open = true;
-    events.push(serializeSse('content_block_start', {
-      type: 'content_block_start',
-      index: state.contentIndex,
-      content_block: {
-        type: 'tool_use',
-        id: state.id,
-        name: state.name,
-        input: {},
-      },
-    }));
-  }
-
-  context.activeToolSlot = toolSlot;
-  return { events, contentIndex: state.contentIndex };
+function emitToolInput(index: number, partialJson?: string): string[] {
+  if (!partialJson) return [];
+  return [serializeSse('content_block_delta', {
+    type: 'content_block_delta',
+    index,
+    delta: { type: 'input_json_delta', partial_json: partialJson },
+  })];
 }
 
-function closePreviousToolBlockIfNeeded(
+function startToolBlock(
+  stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
-  toolSlot: number,
+  slot: number,
+  preferredIndex?: number | null,
 ): string[] {
-  const activeToolSlot = context.activeToolSlot;
-  if (activeToolSlot === null || activeToolSlot === undefined || activeToolSlot === toolSlot) {
-    return [];
+  const call = stream.toolCalls[slot];
+  assert(call);
+  const block = {
+    contentIndex: allocateContentIndex(context, preferredIndex),
+    id: call.id || `toolu_${slot}`,
+    name: call.name || `tool_${slot}`,
+    open: true,
+  };
+  context.toolBlocks[slot] = block;
+  context.activeToolSlot = slot;
+  return [
+    serializeSse('content_block_start', {
+      type: 'content_block_start',
+      index: block.contentIndex,
+      content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+    }),
+    ...emitToolInput(block.contentIndex, call.arguments),
+  ];
+}
+
+function drainPendingTools(
+  stream: StreamTransformContext,
+  context: ExtendedClaudeDownstreamContext,
+  finishing = false,
+): string[] {
+  const pending = context.pendingToolSlots;
+  if (!pending?.size) return finishing ? closeActiveToolBlock(context) : [];
+  const events: string[] = [];
+  for (const slot of pending) {
+    // Chat 没有单次调用的结束事件。仅在有其他调用等待，且当前参数已组成完整对象时切换。
+    if (!finishing && context.activeToolSlot != null) {
+      const args = stream.toolCalls[context.activeToolSlot]?.arguments;
+      if (!args?.trimEnd().endsWith('}') || !isRecord(parseJsonSafe(args))) break;
+    }
+    events.push(...closeActiveToolBlock(context));
+    pending.delete(slot);
+    events.push(...startToolBlock(stream, context, slot));
   }
-  return closeToolBlocks(context);
+  if (finishing) events.push(...closeActiveToolBlock(context));
+  return events;
+}
+
+function emitToolDeltas(
+  stream: StreamTransformContext,
+  context: ExtendedClaudeDownstreamContext,
+  deltas: NonNullable<NormalizedStreamEvent['toolCallDeltas']>,
+  preferredIndex: number | null,
+): string[] {
+  const events = [
+    ...closeRedactedBlock(context),
+    ...closeTextBlock(context),
+    ...closeThinkingBlock(context),
+  ];
+  for (const delta of deltas) {
+    const slot = accumulateToolCallDelta(stream, delta);
+    const block = context.toolBlocks[slot];
+    if (block) {
+      if (!block.open) continue;
+      events.push(...emitToolInput(block.contentIndex, delta.argumentsDelta));
+    } else if (context.activeToolSlot == null) {
+      events.push(...startToolBlock(stream, context, slot, preferredIndex));
+    } else {
+      // 参数已在 stream.toolCalls 中，队列只记录尚未开始的调用顺序。
+      const pending = context.pendingToolSlots ??= new Set();
+      const alreadyWaiting = pending.size > 0;
+      pending.add(slot);
+      if (alreadyWaiting) continue;
+    }
+    if (context.pendingToolSlots?.size) events.push(...drainPendingTools(stream, context));
+  }
+  return events;
 }
 
 function isMatchingBlockIndex(
@@ -436,7 +451,7 @@ function handleExplicitBlockStart(
   if (kind === 'thinking') {
     return [
       ...closeRedactedBlock(context),
-      ...closeToolBlocks(context),
+      ...closeActiveToolBlock(context),
       ...closeTextBlock(context),
       ...ensureThinkingBlockStart(context, sourceIndex),
     ];
@@ -445,20 +460,9 @@ function handleExplicitBlockStart(
   if (kind === 'text') {
     return [
       ...closeRedactedBlock(context),
-      ...closeToolBlocks(context),
+      ...closeActiveToolBlock(context),
       ...closeThinkingBlock(context),
       ...ensureTextBlockStart(context, sourceIndex),
-    ];
-  }
-
-  if (kind === 'tool_use') {
-    const toolSlot = sourceIndex ?? 0;
-    return [
-      ...closeRedactedBlock(context),
-      ...closeTextBlock(context),
-      ...closeThinkingBlock(context),
-      ...closePreviousToolBlockIfNeeded(context, toolSlot),
-      ...ensureToolBlockStart(context, { index: toolSlot }).events,
     ];
   }
 
@@ -474,7 +478,10 @@ function buildDoneEvents(
 
   const events = [
     ...ensureClaudeStartEvents(streamContext, context),
-    ...closeAllBlocks(context),
+    ...closeTextBlock(context),
+    ...closeThinkingBlock(context),
+    ...closeRedactedBlock(context),
+    ...drainPendingTools(streamContext, context, true),
     ...emitPendingSignatureAsThinkingBlock(context),
     serializeSse('message_delta', {
       type: 'message_delta',
@@ -896,8 +903,14 @@ export const anthropicMessagesStream = {
       bufferPendingSignature(context, cleanSignatureDelta);
     }
 
+    // 完成快照可能同时补上推理摘要和工具参数，先续写已经开始的调用。
+    const continuingTools = context.activeToolSlot != null;
+    if (continuingTools && event.toolCallDeltas?.length) {
+      events.push(...emitToolDeltas(streamContext, context, event.toolCallDeltas, normalizedStartIndex));
+    }
+
     if (anthropicEvent.anthropic?.redactedThinkingData) {
-      events.push(...closeToolBlocks(context));
+      events.push(...drainPendingTools(streamContext, context, true));
       events.push(...closeTextBlock(context));
       events.push(...closeThinkingBlock(context));
       events.push(...ensureRedactedBlockStart(
@@ -909,7 +922,7 @@ export const anthropicMessagesStream = {
 
     if (event.reasoningDelta) {
       events.push(...closeRedactedBlock(context));
-      events.push(...closeToolBlocks(context));
+      events.push(...drainPendingTools(streamContext, context, true));
       events.push(...closeTextBlock(context));
       events.push(...ensureThinkingBlockStart(context, normalizedStartIndex));
       assert(context.thinkingBlockIndex != null);
@@ -923,33 +936,13 @@ export const anthropicMessagesStream = {
       }));
     }
 
-    if (event.toolCallDeltas?.length) {
-      events.push(...closeRedactedBlock(context));
-      events.push(...closeTextBlock(context));
-      events.push(...closeThinkingBlock(context));
-      for (const toolDelta of event.toolCallDeltas) {
-        events.push(...closePreviousToolBlockIfNeeded(
-          context,
-          Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0,
-        ));
-        const toolBlock = ensureToolBlockStart(context, toolDelta);
-        events.push(...toolBlock.events);
-        if (toolDelta.argumentsDelta) {
-          events.push(serializeSse('content_block_delta', {
-            type: 'content_block_delta',
-            index: toolBlock.contentIndex,
-            delta: {
-              type: 'input_json_delta',
-              partial_json: toolDelta.argumentsDelta,
-            },
-          }));
-        }
-      }
+    if (!continuingTools && event.toolCallDeltas?.length) {
+      events.push(...emitToolDeltas(streamContext, context, event.toolCallDeltas, normalizedStartIndex));
     }
 
     if (event.contentDelta) {
       events.push(...closeRedactedBlock(context));
-      events.push(...closeToolBlocks(context));
+      events.push(...drainPendingTools(streamContext, context, true));
       events.push(...closeThinkingBlock(context));
       events.push(...ensureTextBlockStart(context, normalizedStartIndex));
       assert(context.textBlockIndex !== null);
@@ -977,23 +970,8 @@ export const anthropicMessagesStream = {
       if (isMatchingBlockIndex(targetIndex, context.redactedBlockIndex, context.redactedSourceIndex)) {
         events.push(...closeRedactedBlock(context));
       }
-      const matchingToolBlock = Object.values(context.toolBlocks).find((item) => (
-        item.open
-        && isMatchingBlockIndex(targetIndex, item.contentIndex, item.sourceIndex)
-      ));
-      if (matchingToolBlock) {
-        matchingToolBlock.open = false;
-        if (typeof context.activeToolSlot === 'number') {
-          const activeState = context.toolBlocks[context.activeToolSlot];
-          assert(activeState);
-          if (activeState.contentIndex === matchingToolBlock.contentIndex) {
-            context.activeToolSlot = null;
-          }
-        }
-        events.push(serializeSse('content_block_stop', {
-          type: 'content_block_stop',
-          index: matchingToolBlock.contentIndex,
-        }));
+      if (context.activeToolSlot === targetIndex) {
+        events.push(...closeActiveToolBlock(context));
       }
     }
 

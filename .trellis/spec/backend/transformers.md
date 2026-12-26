@@ -7,6 +7,8 @@
 
 需要请求上下文时，由调用方提供转换所需的数据。跨层类型先移到中立模块，转换器不导入路由、Fastify、OAuth 服务、通道路由器或运行时分发模块（`AGENTS.md:29`）。
 
+流式工具调用由各下游在接受增量时用 `accumulateToolCallDelta` 累计一次。Responses 的完成快照只补尚未输出的后缀，归一化时不再累计。Messages 每次只打开一个内容块，每个调用只开始和结束一次。交错调用按首次出现顺序等待，当前参数已组成完整 JSON 对象时可以切换。原生 Anthropic 事件保留显式索引。回归测试见 `src/server/transformers/anthropic/messages/toolArguments.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
+
 对非测试源码，检查 `transformers-route-blind` 和 `transformers-runtime-import`（`scripts/dev/repo-drift-check.ts:227`、`scripts/dev/repo-drift-check.ts:234`）。新增转换用例直接传入协议数据；端点是否重试由 [编排层](proxy-runtime.md) 的测试验证。
 
 ## Responses 多轮工具调用

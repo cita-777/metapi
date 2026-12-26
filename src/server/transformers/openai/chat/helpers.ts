@@ -10,7 +10,7 @@ import type {
   OpenAiChatToolCall,
   OpenAiChatUsageDetails,
 } from './model.js';
-import { fromTransformerMetadataRecord } from '../../shared/normalized.js';
+import { fromTransformerMetadataRecord, stringifyToolInput } from '../../shared/normalized.js';
 
 function toStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -73,7 +73,7 @@ function collectToolCalls(value: unknown): OpenAiChatToolCall[] {
     if (!functionPart) continue;
     const name = typeof functionPart.name === 'string' ? functionPart.name : '';
     const id = typeof item.id === 'string' ? item.id : '';
-    const args = typeof functionPart.arguments === 'string' ? functionPart.arguments : '';
+    const args = stringifyToolInput(functionPart.arguments) ?? '';
     if (!id && !name && !args) continue;
     toolCalls.push({
       id,
@@ -96,7 +96,7 @@ function collectToolCallDeltas(value: unknown): OpenAiChatChoiceDelta['toolCallD
         index: index !== undefined ? Math.max(0, Math.trunc(index)) : itemIndex,
         id: typeof item.id === 'string' && item.id.trim() ? item.id : undefined,
         name: typeof functionPart.name === 'string' && functionPart.name.trim() ? functionPart.name : undefined,
-        argumentsDelta: typeof functionPart.arguments === 'string' ? functionPart.arguments : undefined,
+        argumentsDelta: stringifyToolInput(functionPart.arguments),
       };
       if (!delta.id && !delta.name && !delta.argumentsDelta) return null;
       return delta;

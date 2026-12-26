@@ -115,13 +115,14 @@ function extractAnthropicContentFromResponsesPayload(payload: unknown): Anthropi
       continue;
     }
 
-    if (itemType === 'function_call') {
+    if (itemType === 'function_call' || itemType === 'custom_tool_call') {
+      const input = itemType === 'custom_tool_call' ? outputItem.input : outputItem.arguments;
       const toolUseId = asTrimmedString(outputItem.call_id) || asTrimmedString(outputItem.id) || `toolu_${contentBlocks.length}`;
       contentBlocks.push({
         type: 'tool_use',
         id: toolUseId,
         name: asTrimmedString(outputItem.name) || 'tool',
-        input: parseJsonOrValue(typeof outputItem.arguments === 'string' ? outputItem.arguments : ''),
+        input: isRecord(input) ? cloneJsonValue(input) : parseJsonOrValue(typeof input === 'string' ? input : ''),
       });
       continue;
     }

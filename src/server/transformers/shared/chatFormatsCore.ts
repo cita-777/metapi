@@ -351,12 +351,14 @@ function unwrapTerminalResponsesEnvelope(
   };
 }
 
-function stringifyUnknownValue(value: unknown): string {
+export function stringifyToolInput(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
-  if (value === undefined || value === null) return '';
+  return isNonNullObject(value) ? JSON.stringify(value) : undefined;
+}
+
+function stringifyUnknownValue(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (isNonNullObject(value)) return JSON.stringify(value);
-  return '';
+  return stringifyToolInput(value) ?? '';
 }
 
 function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name: string; arguments: string }> {
@@ -1298,9 +1300,7 @@ export function normalizeUpstreamStreamEvent(
         const name = typeof functionPart.name === 'string' && functionPart.name.trim().length > 0
           ? functionPart.name
           : undefined;
-        const argumentsDelta = typeof functionPart.arguments === 'string'
-          ? functionPart.arguments
-          : undefined;
+        const argumentsDelta = stringifyToolInput(functionPart.arguments);
 
         if (!id && !name && argumentsDelta === undefined) return null;
         return {
@@ -1416,91 +1416,33 @@ export function normalizeUpstreamStreamEvent(
     }
   }
 
-  if (type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done') {
-    const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
+  if (
+    type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done'
+    || type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done'
+  ) {
     const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex,
-      itemId: (payload as any).item_id,
-      callId: (payload as any).call_id,
+      outputIndex: extractResponsesOutputIndex(payload),
+      itemId: payload.item_id,
+      callId: payload.call_id,
     });
-    const toolCallId = (
-      isNonEmptyString((payload as any).call_id) ? (payload as any).call_id
-        : (isNonEmptyString((payload as any).item_id) ? (payload as any).item_id : undefined)
-    );
-    const toolName = isNonEmptyString((payload as any).name) ? (payload as any).name : undefined;
-    const rawArguments = (
-      type === 'response.function_call_arguments.done'
-        ? (typeof (payload as any).arguments === 'string' ? (payload as any).arguments : undefined)
-        : (
-          typeof payload.delta === 'string'
-            ? payload.delta
-            : (typeof (payload as any).arguments === 'string' ? (payload as any).arguments : undefined)
-        )
-    );
-    let argumentsDelta = rawArguments;
-    if (type === 'response.function_call_arguments.done' && typeof rawArguments === 'string') {
-      const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-      if (existingArguments && rawArguments.startsWith(existingArguments)) {
-        const missingSuffix = rawArguments.slice(existingArguments.length);
-        argumentsDelta = missingSuffix.length > 0 ? missingSuffix : undefined;
-      } else if (existingArguments === rawArguments) {
-        argumentsDelta = undefined;
-      }
-    }
-
     const knownTool = context.toolCalls[canonicalIndex] || {};
-    const shouldBackfillId = !!toolCallId && !knownTool.id;
-    const shouldBackfillName = !!toolName && !knownTool.name;
-    if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) {
-      return {};
-    }
+    const toolCallId = isNonEmptyString(payload.call_id) ? payload.call_id : payload.item_id;
+    const toolName = payload.name;
+    const snapshot = type.startsWith('response.custom_tool_call_input.') ? payload.input : payload.arguments;
+    // delta 是逐字节追加的片段，即使和上一片完全相同也不能去重。只有完成快照才补差。
+    const argumentsDelta = type.endsWith('.done')
+      ? computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot)) || undefined
+      : stringifyToolInput(payload.delta ?? snapshot);
+    const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
+    const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
+    if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) return {};
 
     return {
       toolCallDeltas: [{
         index: canonicalIndex,
-        ...(shouldBackfillId && toolCallId ? { id: toolCallId } : {}),
-        ...(shouldBackfillName && toolName ? { name: toolName } : {}),
+        ...(shouldBackfillId ? { id: toolCallId } : {}),
+        ...(shouldBackfillName ? { name: toolName } : {}),
         ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
-      }],
-    };
-  }
-
-  if (type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done') {
-    const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
-    const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex,
-      itemId: (payload as any).item_id,
-      callId: (payload as any).call_id,
-    });
-    const toolCallId = (
-      isNonEmptyString((payload as any).call_id) ? (payload as any).call_id
-        : (isNonEmptyString((payload as any).item_id) ? (payload as any).item_id : undefined)
-    );
-    const toolName = isNonEmptyString((payload as any).name) ? (payload as any).name : undefined;
-    const rawArguments = (
-      type === 'response.custom_tool_call_input.done'
-        ? (typeof (payload as any).input === 'string' ? (payload as any).input : stringifyUnknownValue((payload as any).input))
-        : (
-          typeof payload.delta === 'string'
-            ? payload.delta
-            : stringifyUnknownValue((payload as any).input)
-        )
-    );
-    const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-    const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments);
-    const knownTool = context.toolCalls[canonicalIndex] || {};
-    const shouldBackfillId = !!toolCallId && !knownTool.id;
-    const shouldBackfillName = !!toolName && !knownTool.name;
-    if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {
-      return {};
-    }
-
-    return {
-      toolCallDeltas: [{
-        index: canonicalIndex,
-        ...(shouldBackfillId && toolCallId ? { id: toolCallId } : {}),
-        ...(shouldBackfillName && toolName ? { name: toolName } : {}),
-        ...(argumentsDelta ? { argumentsDelta } : {}),
       }],
     };
   }
@@ -1685,6 +1627,20 @@ export function normalizeUpstreamStreamEvent(
   };
 }
 
+// 各下游只在接受增量时累计一次，归一化完成快照时只读取这里的进度。
+export function accumulateToolCallDelta(
+  context: StreamTransformContext,
+  delta: NonNullable<NormalizedStreamEvent['toolCallDeltas']>[number],
+): number {
+  const index = normalizeToolContentIndex(delta.index);
+  const call = context.toolCalls[index] ??= {};
+  // 生成的占位 ID 仅用于序列化，给上游后续补充真实 ID 留出空间。
+  if (delta.id) call.id = delta.id;
+  if (delta.name) call.name = delta.name;
+  call.arguments = (call.arguments ?? '') + (delta.argumentsDelta ?? '');
+  return index;
+}
+
 function buildOpenAiStreamChunk(
   context: StreamTransformContext,
   event: NormalizedStreamEvent,
@@ -1717,18 +1673,7 @@ function buildOpenAiStreamChunk(
 
   if (event.toolCallDeltas?.length) {
     const toolCalls = event.toolCallDeltas.map((toolDelta) => {
-      const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
-      const existing = context.toolCalls[index] || {};
-      const id = toolDelta.id || existing.id;
-      const name = toolDelta.name || existing.name;
-      const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
-      // Keep synthetic call_meta_* ids as serialization-only fallbacks so later real ids can still backfill.
-      context.toolCalls[index] = {
-        ...(id ? { id } : {}),
-        ...(name ? { name } : {}),
-        arguments: nextArguments,
-      };
-
+      const index = accumulateToolCallDelta(context, toolDelta);
       const fn: Record<string, unknown> = {};
       if (toolDelta.name) fn.name = toolDelta.name;
       if (toolDelta.argumentsDelta !== undefined) fn.arguments = toolDelta.argumentsDelta;

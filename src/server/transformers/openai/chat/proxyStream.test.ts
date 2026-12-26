@@ -20,6 +20,38 @@ async function streamToClaude(sse: string, successfulUpstreamPath: string) {
 }
 
 describe('createChatProxyStreamSession with a Claude downstream', () => {
+  it.each(['eof', 'failure'])('交错工具在 %s 中断时保留已发片段和心跳，不伪造完整工具块', async (mode) => {
+    const { result, text } = await streamToClaude([
+      ...[0, 1].map((index) => frame('response.output_item.added', {
+        output_index: index,
+        item: { type: 'function_call', id: 'fc_' + index, call_id: 'call_' + index, name: 'Skill', arguments: '' },
+      })),
+      frame('response.function_call_arguments.delta', { output_index: 0, item_id: 'fc_0', delta: '{"skill":' }),
+      frame('response.function_call_arguments.delta', { output_index: 1, item_id: 'fc_1', delta: '{"skill":"later"}' }),
+      frame('ping', {}),
+      mode === 'failure' ? frame('response.failed', { response: { error: { message: 'interrupted' } } }) : '',
+    ].join(''), '/v1/responses');
+    expect(text).toContain('input_json_delta');
+    expect(text).toContain(frame('ping', {}));
+    expect(text).not.toMatch(/call_1|later|content_block_stop|message_delta|message_stop/);
+    if (mode === 'failure') {
+      expect(result).toEqual({ status: 'failed', errorMessage: 'interrupted' });
+      expect(text).toContain('event: error');
+    }
+  });
+
+  it('保留原生 Anthropic 工具块的显式索引、增量、用量和结束事件', async () => {
+    const sse = [
+      frame('message_start', { message: { id: 'msg_test', type: 'message', role: 'assistant', content: [] } }),
+      frame('content_block_start', { index: 2, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Skill', input: {} } }),
+      frame('content_block_delta', { index: 2, delta: { type: 'input_json_delta', partial_json: '{ "skill": "demo" }' } }),
+      frame('content_block_stop', { index: 2 }),
+      frame('message_delta', { delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 42 } }),
+      frame('message_stop', {}),
+    ].join('');
+    expect((await streamToClaude(sse, '/v1/messages')).text).toBe(sse);
+  });
+
   it('ends with an Anthropic error event when a Responses upstream fails mid-stream', async () => {
     const { result, text } = await streamToClaude([
       frame('response.created', { response: { id: 'resp_1', model: 'upstream', status: 'in_progress', output: [] } }),

@@ -1,7 +1,7 @@
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
-import { type StreamTransformContext } from '../../shared/normalized.js';
+import { stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
@@ -437,7 +437,7 @@ function ensureFunctionCallItem(
   }));
   if (callId) item.call_id = ensureOutputItemId(callId, 'call', index);
   if (name) item.name = name;
-  if (typeof item.arguments !== 'string') item.arguments = '';
+  item.arguments = stringifyToolInput(item.arguments) ?? '';
   return { index, item, created };
 }
 
@@ -468,7 +468,7 @@ function ensureCustomToolItem(
   }));
   if (callId || itemId) item.call_id = ensureOutputItemId(callId || itemId, 'call', index);
   if (name) item.name = name;
-  if (typeof item.input !== 'string') item.input = '';
+  item.input = stringifyToolInput(item.input) ?? '';
   return { index, item, created };
 }
 
@@ -813,7 +813,7 @@ function applyOriginalResponsesPayload(
         lines.push(serializeOutputItemAdded(entry.index, entry.item));
       }
       if (eventType === 'response.function_call_arguments.done') {
-        entry.item.arguments = typeof payload.arguments === 'string' ? payload.arguments : String(payload.arguments ?? '');
+        entry.item.arguments = stringifyToolInput(payload.arguments) ?? '';
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
       } else {
         entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
@@ -843,7 +843,7 @@ function applyOriginalResponsesPayload(
         lines.push(serializeOutputItemAdded(entry.index, entry.item));
       }
       if (eventType === 'response.custom_tool_call_input.done') {
-        entry.item.input = typeof payload.input === 'string' ? payload.input : String(payload.input ?? '');
+        entry.item.input = stringifyToolInput(payload.input) ?? '';
         markTerminalMarker(entry.item, customToolInputDoneMarker);
       } else {
         entry.item.input = `${typeof entry.item.input === 'string' ? entry.item.input : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
@@ -1166,7 +1166,7 @@ function buildMissingSubordinateDoneEventsForItem(
   } else if (itemType === 'function_call') {
     const callId = asTrimmedString(item.call_id) || itemId;
     const name = asTrimmedString(item.name);
-    const argumentsText = typeof item.arguments === 'string' ? item.arguments : String(item.arguments ?? '');
+    const argumentsText = stringifyToolInput(item.arguments) ?? '';
     if (!hasTerminalMarker(item, functionCallArgumentsDoneMarker)) {
       lines.push(serializeSse('response.function_call_arguments.done', {
         type: 'response.function_call_arguments.done',
@@ -1181,7 +1181,7 @@ function buildMissingSubordinateDoneEventsForItem(
   } else if (itemType === 'custom_tool_call') {
     const callId = asTrimmedString(item.call_id) || itemId;
     const name = asTrimmedString(item.name);
-    const inputText = typeof item.input === 'string' ? item.input : String(item.input ?? '');
+    const inputText = stringifyToolInput(item.input) ?? '';
     if (!hasTerminalMarker(item, customToolInputDoneMarker)) {
       lines.push(serializeSse('response.custom_tool_call_input.done', {
         type: 'response.custom_tool_call_input.done',

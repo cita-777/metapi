@@ -53,9 +53,31 @@ function responses({ model, text, parts, usage, failed, hold }) {
   const prefix = [
     frame('response.created', { response: start }),
     frame('response.in_progress', { response: start }),
+  ];
+  if (model === 'mock-skill') {
+    const call = { type: 'function_call', id: 'fc_skill', call_id: 'call_skill', name: 'Skill' };
+    const position = { item_id: call.id, output_index: 0 };
+    const fragments = ['{"skill":', '"demo:review"}'];
+    const completed = { ...call, status: 'completed', arguments: fragments.join('') };
+    const result = { ...body, output: [completed] };
+    return {
+      body: result,
+      frames: [
+        ...prefix,
+        frame('response.output_item.added', {
+          output_index: 0, item: { ...call, status: 'in_progress', arguments: '' },
+        }),
+        ...fragments.map((delta) => frame('response.function_call_arguments.delta', { ...position, delta })),
+        frame('response.function_call_arguments.done', { ...position, name: call.name, arguments: completed.arguments }),
+        frame('response.output_item.done', { output_index: 0, item: completed }),
+        frame('response.completed', { response: result }),
+      ],
+    };
+  }
+  prefix.push(
     frame('response.output_item.added', { output_index: 0, item: active }),
     frame('response.content_part.added', { ...index, part: { ...part, text: '' } }),
-  ];
+  );
   return {
     body,
     frames: hold

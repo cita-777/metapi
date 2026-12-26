@@ -1,5 +1,6 @@
 import { isRecord, cloneJsonValue } from '../../shared/values.js';
 export {
+  accumulateToolCallDelta,
   buildSyntheticOpenAiChunks,
   createClaudeDownstreamContext,
   createStreamTransformContext,
@@ -11,6 +12,7 @@ export {
   serializeFinalResponse,
   serializeNormalizedStreamEvent,
   serializeStreamDone,
+  stringifyToolInput,
   toClaudeStopReason,
   type ClaudeDownstreamContext,
   type DownstreamFormat,
