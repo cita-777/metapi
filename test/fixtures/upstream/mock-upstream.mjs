@@ -210,7 +210,7 @@ function createReplayHandler({ exchanges, replaySpeed, requests }) {
 }
 
 export function startMockUpstream({
-  host = '127.0.0.1', port = 0, delayMs = 100, models, replay, replaySpeed = 0,
+  host = '127.0.0.1', port = 0, delayMs = 100, models, replay, replaySpeed = 0, onJsonBody,
 } = {}) {
   if (!LOOPBACK_HOSTS.has(host)) throw new Error('mock upstream only binds to loopback');
   const requests = [];
@@ -256,7 +256,9 @@ export function startMockUpstream({
 
     let model, stream;
     try {
-      const body = JSON.parse((await readText(request)) || '{}');
+      const text = await readText(request);
+      onJsonBody?.(text, request.headers);
+      const body = JSON.parse(text || '{}');
       model = native ? decodeURIComponent(native[1]) : body.model || MOCK_MODEL;
       stream = native ? native[2] === 'streamGenerateContent' : body.stream === true;
       if (typeof model !== 'string') return json(400, { error: 'invalid model' });

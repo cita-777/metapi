@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
-import { getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
+import { consumeDeferredProxyRequest, getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
 import { registerLogicalRequestLifecycle } from '../../proxy-core/logicalRequestLifecycle.js';
+import { getProxyJsonEncoding, registerProxyRequestDecompression } from '../../proxy-core/requestDecompression.js';
 import { chatProxyRoute, claudeMessagesProxyRoute } from './chat.js';
 import { modelsProxyRoute } from './models.js';
 import { embeddingsProxyRoute } from './embeddings.js';
@@ -15,10 +16,10 @@ import { rerankProxyRoute } from './rerank.js';
 
 export async function proxyRoutes(app: FastifyInstance) {
   registerLogicalRequestLifecycle(app, getProxyAuthContext);
-  // Auth middleware for all /v1 routes
   app.addHook('onRequest', async (request, reply) => {
-    await proxyAuthMiddleware(request, reply);
+    await proxyAuthMiddleware(request, reply, { deferRequestCount: !!getProxyJsonEncoding(request) });
   });
+  registerProxyRequestDecompression(app, consumeDeferredProxyRequest);
 
   await app.register(chatProxyRoute);
   await app.register(claudeMessagesProxyRoute);

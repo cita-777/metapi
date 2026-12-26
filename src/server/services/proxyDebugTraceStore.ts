@@ -116,6 +116,18 @@ function serializeHeaders(value: HeadersLike, maxBytes: number): string | null {
   return stringifyDebugValue(normalizeHeadersValue(value), maxBytes);
 }
 
+const privateRequestHeaders = new Set(['authorization', 'proxy-authorization', 'x-api-key', 'x-goog-api-key', 'cookie']);
+
+function downstreamTraceHeaders(value: HeadersLike) {
+  const headers = normalizeHeadersValue(value);
+  if (!headers) return null;
+  for (const name of Object.keys(headers)) {
+    const key = name.toLowerCase();
+    if (privateRequestHeaders.has(key) || key.startsWith('x-metapi-')) delete headers[name];
+  }
+  return headers;
+}
+
 export function normalizeProxyDebugResponseHeaders(value: HeadersLike): Record<string, unknown> | null {
   return normalizeHeadersValue(value);
 }
@@ -221,7 +233,7 @@ export async function startProxyDebugTraceSession(input: {
     traceHint: input.traceHint ?? null,
     requestedModel: input.requestedModel ?? null,
     downstreamApiKeyId: input.downstreamApiKeyId ?? null,
-    requestHeaders: options.captureHeaders ? input.requestHeaders : null,
+    requestHeaders: options.captureHeaders ? downstreamTraceHeaders(input.requestHeaders) : null,
     requestBody: options.captureBodies ? input.requestBody : null,
     maxBodyBytes: options.maxBodyBytes,
   });

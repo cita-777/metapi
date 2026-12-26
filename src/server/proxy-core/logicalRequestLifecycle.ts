@@ -126,18 +126,24 @@ export async function awaitRequestOperation<T>(operation: () => Promise<T>, sign
   });
 }
 
-function errorPayload(request: FastifyRequest, error: LogicalRequestError) {
-  const type = error.cause === 'rejected' ? 'rate_limit_error' : 'timeout_error';
-  if (request.url.includes('/messages')) return { type: 'error', error: { type, message: error.message } };
-  if (/^\/(?:v1beta|gemini|v1internal)/.test(request.url)) {
-    return { error: { code: error.statusCode, message: error.message, status: error.cause === 'rejected' ? 'RESOURCE_EXHAUSTED' : 'DEADLINE_EXCEEDED' } };
+export function proxyErrorPayload(request: FastifyRequest, error: {
+  statusCode: number; message: string; type: string; code: string; geminiStatus: string;
+}) {
+  const path = request.routeOptions.url ?? '';
+  if (path.startsWith('/v1/messages')) return { type: 'error', error: { type: error.type, message: error.message } };
+  if (/^\/(?:v1beta|gemini|v1internal)/.test(path)) {
+    return { error: { code: error.statusCode, message: error.message, status: error.geminiStatus } };
   }
-  return { error: { type, code: error.cause, message: error.message } };
+  return { error: { type: error.type, code: error.code, message: error.message } };
 }
 
 function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error: LogicalRequestError) {
   if (reply.raw.writableEnded || reply.raw.destroyed || error.cause === 'client_abort') return;
-  const payload = errorPayload(request, error);
+  const payload = proxyErrorPayload(request, {
+    statusCode: error.statusCode, message: error.message, code: error.cause,
+    type: error.cause === 'rejected' ? 'rate_limit_error' : 'timeout_error',
+    geminiStatus: error.cause === 'rejected' ? 'RESOURCE_EXHAUSTED' : 'DEADLINE_EXCEEDED',
+  });
   if (!reply.raw.headersSent) {
     void reply.code(error.statusCode).send(payload);
     return;
