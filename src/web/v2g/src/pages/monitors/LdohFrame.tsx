@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useDomainResource } from '@/app/domainResources';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Waiting } from '@/components/shared/Lamps';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { api } from '../../../../api';
 
-function Notice({ role, text, children }: { role: 'alert' | 'status'; text: string; children: ReactNode }) {
+function Notice({ role, text, children }: { role: 'alert' | 'status'; text: ReactNode; children: ReactNode }) {
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div role={role} className="flex flex-col items-center gap-4 text-center text-sm">
@@ -37,7 +38,7 @@ export function LdohFrame({ onReload, onUpdateCookie }: { onReload: () => void; 
   }, [session.data]);
 
   if (session.error || expired) return (
-    <Notice role="alert" text={expired ? '页面已过期' : (session.error?.message ?? '')}>
+    <Notice role="alert" text={expired ? '页面已过期' : <ErrorText error={session.error} expandable />}>
       <Button size="sm" disabled={session.loading || session.refreshing} onClick={() => void session.reload()}>
         重新打开
       </Button>

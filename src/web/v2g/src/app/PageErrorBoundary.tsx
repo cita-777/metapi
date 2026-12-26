@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/primitives';
 import { EmptyMessage } from '@/components/shared/ManagementUi';
+import { ErrorText } from '@/components/shared/ErrorText';
 
 // 动态 import 失败时，各浏览器给出的英文提示不同；多见于刚升级过版本、旧页面还开着。
 const LOAD_FAILURE =
@@ -53,7 +54,7 @@ export class PageErrorBoundary extends Component<
           ) : (
             <>
               可以重试，或先去其他页面。错误信息：
-              <span translate="no">{error.message}</span>
+              <ErrorText error={error} expandable />
             </>
           )}
         </EmptyMessage>

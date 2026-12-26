@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/combobox';
 import { useRecordSearch } from './useRecordSearch';
 import { NAVIGATION } from './navigation';
+import { formatRecordMessage } from '../../../../domain/errorMessage';
 import { formatMessage, useI18n } from '../../../../i18n';
 import { THEME_PALETTES, type ThemePaletteId } from '@/state/theme';
 
@@ -56,7 +57,7 @@ export function GlobalCommandPalette({
   onPaletteChange: (value: ThemePaletteId) => void;
   onRefresh: () => void;
 }) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const records = useRecordSearch(open ? query : '');
@@ -109,14 +110,15 @@ export function GlobalCommandPalette({
           run: () => onPaletteChange(p.id),
         })),
       ].filter((c) => c.label.toLowerCase().includes(q)),
-      ...records.items.map(({ path, ...item }) => ({
+      ...records.items.map(({ path, failed, ...item }) => ({
         ...item,
+        label: failed === undefined ? item.label : formatRecordMessage(item.label, { language, translate: t, failed }),
         id: `record:${path}`,
         record: true,
         run: () => navigate(path),
       })),
     ];
-  }, [query, records.items, navigate, dark, onToggleDark, onRefresh, onPaletteChange, t]);
+  }, [query, records.items, navigate, dark, onToggleDark, onRefresh, onPaletteChange, language, t]);
 
   return (
     <Dialog

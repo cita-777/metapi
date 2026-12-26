@@ -548,7 +548,7 @@ describe('downstream api keys routes', () => {
     expect(invalidBatchRes.statusCode).toBe(400);
     expect(invalidBatchRes.json()).toMatchObject({
       success: false,
-      message: 'Invalid action',
+      message: '不支持的批量操作类型',
     });
   });
 
@@ -603,7 +603,7 @@ describe('downstream api keys routes', () => {
     expect(invalidCreateRes.statusCode).toBe(400);
     expect(invalidCreateRes.json()).toMatchObject({
       success: false,
-      message: 'Invalid enabled. Expected boolean.',
+      message: '启用状态无效，应为布尔值',
     });
 
     const createRes = await app.inject({
@@ -627,7 +627,7 @@ describe('downstream api keys routes', () => {
     expect(invalidUpdateRes.statusCode).toBe(400);
     expect(invalidUpdateRes.json()).toMatchObject({
       success: false,
-      message: 'Invalid tags. Expected string or string[].',
+      message: '标签格式无效，应为字符串或字符串数组',
     });
 
     const invalidBatchRes = await app.inject({
@@ -641,7 +641,7 @@ describe('downstream api keys routes', () => {
     expect(invalidBatchRes.statusCode).toBe(400);
     expect(invalidBatchRes.json()).toMatchObject({
       success: false,
-      message: 'Invalid ids. Expected number[].',
+      message: '密钥 ID 列表无效，应为正整数数组',
     });
   });
 

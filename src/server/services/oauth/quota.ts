@@ -63,8 +63,8 @@ function buildUnsupportedWindow(message: string): OauthQuotaWindowSnapshot {
 
 function buildCodexUnsupportedWindows(): OauthQuotaSnapshot['windows'] {
   return {
-    fiveHour: buildUnsupportedWindow('official 5h quota window is not exposed by current codex oauth artifacts'),
-    sevenDay: buildUnsupportedWindow('official 7d quota window is not exposed by current codex oauth artifacts'),
+    fiveHour: buildUnsupportedWindow('当前 Codex OAuth 未提供官方 5h 额度窗口'),
+    sevenDay: buildUnsupportedWindow('当前 Codex OAuth 未提供官方 7d 额度窗口'),
   };
 }
 
@@ -72,10 +72,10 @@ function buildProviderUnsupportedSnapshot(provider: string): OauthQuotaSnapshot 
   return {
     status: 'unsupported',
     source: 'official',
-    providerMessage: `official quota windows are not exposed for ${provider} oauth`,
+    providerMessage: `当前 ${provider} OAuth 未提供官方额度窗口`,
     windows: {
-      fiveHour: buildUnsupportedWindow('official 5h quota window is unavailable for this provider'),
-      sevenDay: buildUnsupportedWindow('official 7d quota window is unavailable for this provider'),
+      fiveHour: buildUnsupportedWindow('该提供方不支持官方 5h 额度窗口'),
+      sevenDay: buildUnsupportedWindow('该提供方不支持官方 7d 额度窗口'),
     },
   };
 }
@@ -208,8 +208,8 @@ function buildCodexWindowFromNormalized(input: {
       : {}),
     ...(resetAt ? { resetAt } : {}),
     message: typeof input.windowMinutes === 'number' && Number.isFinite(input.windowMinutes)
-      ? `codex ${Math.max(0, Math.trunc(input.windowMinutes))}m window inferred from rate limit headers`
-      : 'codex window inferred from rate limit headers',
+      ? `Codex ${Math.max(0, Math.trunc(input.windowMinutes))} 分钟窗口已从限流响应头推断`
+      : 'Codex 额度窗口已从限流响应头推断',
   };
 }
 
@@ -332,7 +332,7 @@ export function buildCodexQuotaSnapshotFromHeaders(
     source: 'reverse_engineered',
     lastSyncAt: parsedHeaders.capturedAt,
     lastError: undefined,
-    providerMessage: 'codex usage windows inferred from rate limit response headers',
+    providerMessage: 'Codex 用量窗口已从限流响应头推断',
     windows: {
       fiveHour: fiveHour || baseSnapshot.windows.fiveHour,
       sevenDay: sevenDay || baseSnapshot.windows.sevenDay,
@@ -356,7 +356,7 @@ function buildStoredCodexSnapshot(oauth: Pick<OauthInfo, 'planType' | 'idToken' 
     source: storedQuota?.source || 'reverse_engineered',
     ...(storedQuota?.lastSyncAt ? { lastSyncAt: storedQuota.lastSyncAt } : {}),
     ...(storedQuota?.lastError ? { lastError: storedQuota.lastError } : {}),
-    providerMessage: storedQuota?.providerMessage || 'current codex oauth signals do not expose stable 5h/7d remaining values',
+    providerMessage: storedQuota?.providerMessage || '当前 Codex OAuth 未提供稳定的 5h/7d 剩余额度',
     ...((subscription.planType || subscription.activeStart || subscription.activeUntil) ? { subscription } : {}),
     windows: storedQuota?.windows || buildCodexUnsupportedWindows(),
     ...(storedQuota?.lastLimitResetAt ? { lastLimitResetAt: storedQuota.lastLimitResetAt } : {}),
@@ -385,13 +385,13 @@ export function parseCodexQuotaResetHint(
     if (typeof error.resets_at === 'number' && Number.isFinite(error.resets_at) && error.resets_at > 0) {
       return {
         resetAt: new Date(error.resets_at * 1000).toISOString(),
-        message: 'codex usage_limit_reached reset hint observed from upstream',
+        message: '已从上游获取 Codex 限额重置时间提示',
       };
     }
     if (typeof error.resets_in_seconds === 'number' && Number.isFinite(error.resets_in_seconds) && error.resets_in_seconds > 0) {
       return {
         resetAt: new Date(nowMs + error.resets_in_seconds * 1000).toISOString(),
-        message: 'codex usage_limit_reached reset hint observed from upstream',
+        message: '已从上游获取 Codex 限额重置时间提示',
       };
     }
   } catch {
@@ -402,7 +402,7 @@ export function parseCodexQuotaResetHint(
 
 async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot, expectedIdentityRevision: number) {
   return withAccountIdentityTransaction(accountId, expectedIdentityRevision, async (database, account) => {
-    if (!getOauthInfoFromAccount(account)) throw new Error('account is not managed by oauth');
+    if (!getOauthInfoFromAccount(account)) throw new Error('该连接不是 OAuth 管理账号');
     const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
       oauth: buildStoredOauthStateFromAccount(account, { quota: snapshot }),
     });
@@ -507,11 +507,11 @@ async function probeCodexQuotaSnapshot(input: {
 }): Promise<OauthQuotaSnapshot> {
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, input.account.siteId)).get();
   if (!site) {
-    throw new Error('oauth site not found');
+    throw new Error('没有找到对应的 OAuth 站点');
   }
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
-    throw new Error('codex oauth access token missing');
+    throw new Error('Codex OAuth 缺少访问令牌，请重新授权');
   }
   const proxyUrl = await resolveOauthAccountProxyUrl({
     siteId: input.account.siteId,
@@ -538,7 +538,7 @@ async function probeCodexQuotaSnapshot(input: {
       );
     } catch (error) {
       if (controller.signal.aborted) {
-        throw new Error(`codex quota probe timeout (${Math.round(CODEX_QUOTA_PROBE_TIMEOUT_MS / 1000)}s)`);
+        throw new Error(`Codex 额度探测超时（${Math.round(CODEX_QUOTA_PROBE_TIMEOUT_MS / 1000)}s）`);
       }
       throw error;
     } finally {
@@ -558,7 +558,7 @@ async function probeCodexQuotaSnapshot(input: {
       const resetHint = parseCodexQuotaResetHint(response.status, errorText, Date.now());
       return buildQuotaErrorSnapshot({
         oauth: input.oauth,
-        message: errorText || `codex quota probe failed with status ${response.status}`,
+        message: errorText || `Codex 额度探测失败（HTTP ${response.status}）`,
         syncedAt: input.syncedAt,
         ...(resetHint ? { lastLimitResetAt: resetHint.resetAt } : {}),
       });
@@ -566,7 +566,7 @@ async function probeCodexQuotaSnapshot(input: {
 
     return buildQuotaErrorSnapshot({
       oauth: input.oauth,
-      message: 'codex quota probe response did not expose x-codex rate limit headers',
+      message: 'Codex 额度探测响应未返回 x-codex 限流头',
       syncedAt: input.syncedAt,
     });
   });
@@ -575,11 +575,11 @@ async function probeCodexQuotaSnapshot(input: {
 export async function refreshOauthQuotaSnapshot(accountId: number): Promise<OauthQuotaSnapshot> {
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
   if (!account) {
-    throw new Error('oauth account not found');
+    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth) {
-    throw new Error('account is not managed by oauth');
+    throw new Error('该连接不是 OAuth 管理账号');
   }
   if (oauth.provider === 'codex') {
     const syncedAt = new Date().toISOString();
@@ -593,7 +593,7 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
     } catch (error) {
       const message = error instanceof Error
         ? (error.message || error.name)
-        : String(error || 'codex quota probe failed');
+        : String(error || 'Codex 额度探测失败');
       return persistQuotaSnapshot(accountId, buildQuotaErrorSnapshot({
         oauth,
         message,
@@ -631,7 +631,7 @@ export async function recordOauthQuotaResetHint(input: {
       status: 'supported',
       source: 'reverse_engineered',
       lastLimitResetAt: resetHint.resetAt,
-      providerMessage: 'current codex oauth signals do not expose stable 5h/7d remaining values',
+      providerMessage: '当前 Codex OAuth 未提供稳定的 5h/7d 剩余额度',
       windows: normalizeStoredQuotaSnapshot(oauth.quota)?.windows || buildCodexUnsupportedWindows(),
     },
   });

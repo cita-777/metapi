@@ -1,6 +1,6 @@
-import { escapeHtml } from '../../shared/html.js';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
+import { renderOauthCallbackPage } from './callbackPage.js';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
 import { handleOauthCallback } from './service.js';
 
@@ -28,27 +28,12 @@ const servers = new Map<string, Server>();
 const states = new Map<string, OAuthLoopbackCallbackServerState>();
 const startPromises = new Map<string, Promise<OAuthLoopbackCallbackServerState>>();
 
-function renderCompletionPage(message: string): string {
-  const safeMessage = escapeHtml(message);
-  return `<!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <title>OAuth Callback</title>
-  </head>
-  <body>
-    <script>window.close();</script>
-    ${safeMessage}
-  </body>
-</html>`;
-}
-
-function respondHtml(response: ServerResponse, statusCode: number, message: string) {
+function respondHtml(request: IncomingMessage, response: ServerResponse, statusCode: number) {
   response.writeHead(statusCode, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  response.end(renderCompletionPage(message));
+  response.end(renderOauthCallbackPage(statusCode === 200, request.headers['accept-language']));
 }
 
 function normalizeOrigin(host: string | undefined, port: number): string {
@@ -64,7 +49,7 @@ function normalizeOrigin(host: string | undefined, port: number): string {
 function createDefaultState(provider: string): OAuthLoopbackCallbackServerState {
   const definition = getOAuthProviderDefinition(provider);
   if (!definition) {
-    throw new Error(`unsupported oauth provider: ${provider}`);
+    throw new Error(`不支持的 OAuth 提供方：${provider}`);
   }
   return {
     provider,
@@ -111,9 +96,9 @@ async function handleCallbackRequest(
       code: requestUrl.searchParams.get('code') || undefined,
       error: requestUrl.searchParams.get('error') || undefined,
     });
-    respondHtml(response, 200, 'OAuth authorization succeeded. You can close this window.');
+    respondHtml(request, response, 200);
   } catch {
-    respondHtml(response, 500, 'OAuth authorization failed. Return to metapi and review the server logs.');
+    respondHtml(request, response, 500);
   }
 }
 
@@ -127,7 +112,7 @@ export async function startOAuthLoopbackCallbackServer(
 ): Promise<OAuthLoopbackCallbackServerState> {
   const definition = getOAuthProviderDefinition(provider);
   if (!definition) {
-    throw new Error(`unsupported oauth provider: ${provider}`);
+    throw new Error(`不支持的 OAuth 提供方：${provider}`);
   }
   if (servers.has(provider)) {
     return getOAuthLoopbackCallbackServerState(provider);
@@ -156,7 +141,7 @@ export async function startOAuthLoopbackCallbackServer(
         path,
         origin: normalizeOrigin(host, port),
         redirectUri,
-        error: error.message || `failed to start ${provider} oauth callback server`,
+        error: error.message || `启动 ${provider} OAuth 回调监听服务失败`,
       };
       states.set(provider, failedState);
       servers.delete(provider);

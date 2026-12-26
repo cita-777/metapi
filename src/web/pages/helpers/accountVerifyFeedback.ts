@@ -1,3 +1,5 @@
+import { NETWORK_ERROR_MESSAGE } from '../../domain/errorMessage.js';
+
 type VerifyResultLike = {
   success?: boolean;
   needsUserId?: boolean;
@@ -10,8 +12,10 @@ function normalizeMessageText(message: unknown): string {
 }
 
 export function isNetworkFailureMessage(message: unknown): boolean {
-  const lowered = normalizeMessageText(message).toLowerCase();
-  return lowered.includes('failed to fetch')
+  const text = normalizeMessageText(message);
+  const lowered = text.toLowerCase();
+  return text === NETWORK_ERROR_MESSAGE
+    || lowered.includes('failed to fetch')
     || lowered.includes('fetch failed')
     || lowered.includes('networkerror')
     || lowered.includes('load failed');
@@ -21,7 +25,7 @@ export function isTimeoutFailureMessage(message: unknown): boolean {
   const lowered = normalizeMessageText(message).toLowerCase();
   return lowered.includes('timed out')
     || lowered.includes('timeout')
-    || lowered.includes('请求超时');
+    || /(?:请求|验证)超时/.test(lowered);
 }
 
 export function normalizeVerifyFailureMessage(message: unknown): string {

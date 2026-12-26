@@ -10,7 +10,7 @@ const sourceRoot = fileURLToPath(new URL('.', import.meta.url));
 const repositoryRoot = resolve(sourceRoot, '../../../..');
 const HAN = /[\u3400-\u9fff]/;
 /** 词条自身和只在演示、测试里出现的数据不属于界面文案。 */
-const IGNORED_FILE = /(?:translations|enumTranslations|i18n|i18n\.supplement)\.tsx?$|\/(?:demo|testing)\//;
+const IGNORED_FILE = /(?:translations|enumTranslations|serverTranslations|i18n|i18n\.supplement)\.tsx?$|\/(?:demo|testing)\//;
 
 /** 含中文但不会作为界面文案显示的字面量。 */
 const NOT_COPY = new Set<string>([

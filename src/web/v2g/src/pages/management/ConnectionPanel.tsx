@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { useErrorText } from '@/components/shared/ErrorText';
 import { LampBoard, LampPanel, LampStatus, type LampItem } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
-import { connectionLamp, connectionStatus, isUsable } from './connectionState';
+import { useI18n } from '@/i18n';
+import { connectionLamp, connectionProblem, connectionStatus, isUsable } from './connectionState';
 import type { ManagementAccount } from './resourceQueries';
 
 /** 不到这个数量时，列表本身就能看完，不需要总览。 */
@@ -12,18 +14,25 @@ interface ConnectionLamp extends LampItem {
 }
 
 /** 余额相差几个数量级，用对数高度才能同时看清大户和小户。都没有余额信息时高度没有意义，画成一样高。 */
-function lampsOf(accounts: readonly ManagementAccount[]): ConnectionLamp[] {
+function lampsOf(
+  accounts: readonly ManagementAccount[],
+  formatProblem: (value: unknown) => string,
+  t: (text: string) => string,
+): ConnectionLamp[] {
   const peak = Math.log10(Math.max(0, ...accounts.map((account) => account.balance ?? 0)) + 1);
   return [...accounts]
     .sort((left, right) => (right.balance ?? -1) - (left.balance ?? -1))
-    .map((account) => ({
-      id: String(account.id),
-      name: account.displayName,
-      state: connectionLamp(account),
-      status: connectionStatus(account),
-      level: peak > 0 ? Math.log10(Math.max(0, account.balance ?? 0) + 1) / peak : 0.7,
-      account,
-    }));
+    .map((account) => {
+      const problem = connectionProblem(account);
+      return {
+        id: String(account.id),
+        name: account.displayName,
+        state: connectionLamp(account),
+        status: problem ? formatProblem(problem) : t(connectionStatus(account)),
+        level: peak > 0 ? Math.log10(Math.max(0, account.balance ?? 0) + 1) / peak : 0.7,
+        account,
+      };
+    });
 }
 
 /** 连接总览：一根灯柱是一个连接，高度是余额，颜色是状态。指到哪根，左侧就读出哪个。 */
@@ -34,9 +43,11 @@ export function ConnectionPanel({
   accounts: readonly ManagementAccount[];
   onOpen: (account: ManagementAccount) => void;
 }) {
+  const { t } = useI18n();
+  const errorText = useErrorText();
   const [active, setActive] = useState<ConnectionLamp | null>(null);
   if (accounts.length < MIN_CONNECTIONS) return null;
-  const lamps = lampsOf(accounts);
+  const lamps = lampsOf(accounts, errorText, t);
   const known = accounts.filter((account) => account.balance !== null);
   const usable = accounts.filter(isUsable).length;
   const balance = active ? active.account.balance : known.length > 0 ? known.reduce((sum, account) => sum + (account.balance ?? 0), 0) : null;
@@ -63,7 +74,9 @@ export function ConnectionPanel({
       }
       note={
         active ? (
-          <LampStatus state={active.state}>{active.status}</LampStatus>
+          <LampStatus state={active.state}>
+            <span translate="no">{active.status}</span>
+          </LampStatus>
         ) : (
           known.length > 0 && `${usable} / ${accounts.length} 个连接可用`
         )

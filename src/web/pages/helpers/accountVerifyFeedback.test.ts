@@ -1,3 +1,4 @@
+import { NETWORK_ERROR_MESSAGE } from '../../domain/errorMessage.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildAddAccountPrereqHint,
@@ -12,11 +13,17 @@ describe('account verify feedback', () => {
     expect(buildAddAccountPrereqHint({ success: false, message: 'Failed to fetch' })).toMatch(/metapi|站点|代理/i);
   });
 
-  it('treats timeout failures as reachability issues instead of token mistakes', () => {
-    const timeoutMessage = 'Token verification timed out (10s)';
+  it('treats the shared network error as a reachability issue', () => {
+    const result = { success: false, message: NETWORK_ERROR_MESSAGE };
+    expect(buildVerifyFailureHint(result)).toBe(buildVerifyFailureHint({ success: false, message: 'Failed to fetch' }));
+    expect(buildAddAccountPrereqHint(result)).toBe(buildAddAccountPrereqHint({ success: false, message: 'Failed to fetch' }));
+  });
+
+  it.each(['Token verification timed out (10s)', '令牌验证超时（10s）'])('treats “%s” as a reachability issue instead of a token mistake', (timeoutMessage) => {
     expect(normalizeVerifyFailureMessage(timeoutMessage)).toBe(timeoutMessage);
     expect(buildVerifyFailureHint({ success: false, message: timeoutMessage })).toMatch(/Token|站点|代理|超时/i);
     expect(buildAddAccountPrereqHint({ success: false, message: timeoutMessage })).toMatch(/站点|代理|超时/i);
+    expect(buildVerifyFailureHint({ success: false, message: timeoutMessage })).not.toEqual(buildVerifyFailureHint({ success: false, message: 'Token invalid' }));
   });
 
   it('keeps token guidance for actual credential failures', () => {

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { CalendarClock } from 'lucide-react';
 import { useDomainResource } from '@/app/domainResources';
 import { DateTimeRange } from '@/components/shared/DateTimeRange';
+import { useErrorText } from '@/components/shared/ErrorText';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed, useFeedState } from '@/components/shared/Feed';
 import { LineLamp } from '@/components/shared/Lamps';
@@ -78,13 +79,14 @@ function CheckinRow({
   busy: boolean;
 }) {
   const { isNarrow } = useSidebar();
+  const errorText = useErrorText();
   const lamp = checkinLamp(item.status);
   const name = item.accountName ?? `#${item.accountId}`;
   const time = item.createdAt && (
     <time title={formatDateTimeLocal(item.createdAt)} className="tabular-nums">{formatTimeLocal(item.createdAt)}</time>
   );
   // 成功时灯和奖励已经说明结果，只写没有签到的原因。
-  const reason = lamp !== 'on' && item.message;
+  const reason = lamp !== 'on' && item.message ? errorText(item.message) : '';
   return (
     <LedgerRow
       line={{

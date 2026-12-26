@@ -8,6 +8,7 @@ import { Input, Switch } from '@/components/ui/controls';
 import { useDomainResource } from '@/app/domainResources';
 import { formatInteger } from '../../../../domain/displayFormat';
 import { enumLabelText, enumOptions, resolveEnumLabel } from '../../../../domain/enumLabels';
+import { parseContract } from '../../../../domain/operationsContracts';
 import { useI18n } from '../../../../i18n';
 import { isRecord } from '../../../../valueHelpers';
 import { ResourceFeedback } from '../management/ResourceFeedback';
@@ -59,7 +60,11 @@ export function DatabasePanel() {
   const { t } = useI18n();
   const id = useId();
   const resource = useDomainResource(['settings'], async (signal) =>
-    databaseStateSchema.parse(await api.getRuntimeDatabaseConfig({ signal })),
+    parseContract(
+      databaseStateSchema,
+      await api.getRuntimeDatabaseConfig({ signal }),
+      '服务器返回的数据库配置格式不正确，请刷新页面',
+    ),
   );
   const action = useOperationsAction();
   const [form, setForm] = useState({

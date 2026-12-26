@@ -157,7 +157,7 @@ function throwWithRefreshedOauthAccount(error: unknown, account: ModelDiscoveryA
     throw error;
   }
 
-  const wrapped = new Error(String(error || 'oauth model discovery failed'));
+  const wrapped = new Error(String(error || 'OAuth 模型发现失败'));
   Object.defineProperty(wrapped, REFRESHED_OAUTH_ACCOUNT, {
     value: account,
     configurable: true,
@@ -195,9 +195,10 @@ function looksLikeShieldChallenge(message: string): boolean {
 
 function classifyModelDiscoveryError(message: string): ModelRefreshErrorCode {
   const lowered = message.toLowerCase();
-  if (lowered.includes('timeout') || lowered.includes('timed out') || lowered.includes('请求超时')) return 'timeout';
-  if (lowered.includes('http 401') || lowered.includes('http 403')
-    || lowered.includes('unauthorized') || lowered.includes('invalid')
+  // 状态码最可靠，先看它：“HTTP 403: 登录超时”是凭据问题。只认第一个，后面的可能是响应正文里提到的。
+  if (/^40[13]$/.test(/http (\d{3})/.exec(lowered)?.[1] ?? '')) return 'unauthorized';
+  if (lowered.includes('timeout') || lowered.includes('timed out') || /(?:请求|发现|验证)超时/.test(lowered)) return 'timeout';
+  if (lowered.includes('unauthorized') || lowered.includes('invalid')
     || lowered.includes('无权') || lowered.includes('未提供令牌')) return 'unauthorized';
   return 'unknown';
 }
@@ -766,7 +767,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => discoverCodexModelsFromCloud({ site, account: candidateAccount })),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `codex model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `Codex 模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
         ),
       });
       discoveryAccount = refreshedAccount;
@@ -804,7 +805,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = getErrorMessage(err, 'codex model discovery failed');
+      const rawMessage = getErrorMessage(err, 'Codex 模型发现失败');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Codex 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -844,7 +845,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => discoverClaudeModelsFromCloud({ site, account: candidateAccount })),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `claude oauth model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `Claude OAuth 模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
         ),
       });
       discoveryAccount = refreshedAccount;
@@ -881,7 +882,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = getErrorMessage(err, 'claude oauth model discovery failed');
+      const rawMessage = getErrorMessage(err, 'Claude OAuth 模型发现失败');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Claude OAuth 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -920,7 +921,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => validateGeminiCliOauthConnection({ site, account: discoveryAccount })),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `gemini cli oauth validation timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `Gemini CLI OAuth 验证超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
         );
       } catch (error) {
         if (!shouldRetryModelDiscoveryWithOauthRefresh(error)) {
@@ -939,7 +940,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => validateGeminiCliOauthConnection({ site, account: discoveryAccount })),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `gemini cli oauth validation timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `Gemini CLI OAuth 验证超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
         );
       }
       await saveDiscoveredModels(GEMINI_CLI_STATIC_MODELS, checkedAt, () => Date.now() - startedAt);
@@ -971,7 +972,7 @@ async function refreshAccountModelAvailability(
         postProbeResult: geminiPostProbeResult,
       });
     } catch (err) {
-      const rawMessage = getErrorMessage(err, 'gemini cli oauth validation failed');
+      const rawMessage = getErrorMessage(err, 'Gemini CLI OAuth 验证失败');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Gemini CLI 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -1011,7 +1012,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => discoverAntigravityModelsFromCloud({ site, account: candidateAccount })),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `antigravity model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `Antigravity 模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
         ),
       });
       discoveryAccount = refreshedAccount;
@@ -1049,7 +1050,7 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = getErrorMessage(err, 'antigravity model discovery failed');
+      const rawMessage = getErrorMessage(err, 'Antigravity 模型发现失败');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Antigravity 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
@@ -1090,7 +1091,7 @@ async function refreshAccountModelAvailability(
       const readUpstream = <T>(read: () => Promise<T>) => withTimeout(
         () => withAccountProxyOverride(accountProxyUrl, read),
         API_TOKEN_DISCOVERY_TIMEOUT_MS,
-        `api token discovery timeout (${Math.round(API_TOKEN_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+        `API 令牌发现超时（${Math.round(API_TOKEN_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
       );
       discoveredApiToken = await withAccountTokenSyncLock(account.id, async () => {
         const localTokens: (typeof schema.accountTokens.$inferSelect)[] = await db.select().from(schema.accountTokens).where(ownedTokens).all();
@@ -1211,7 +1212,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope)),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
           { onLateSettlement: () => clearModelContextLengthCache(credentialContextScope) },
         ),
       );
@@ -1242,7 +1243,7 @@ async function refreshAccountModelAvailability(
           () => withAccountProxyOverride(accountProxyUrl,
             () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope)),
           MODEL_DISCOVERY_TIMEOUT_MS,
-          `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
+          `模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
           { onLateSettlement: () => clearModelContextLengthCache(tokenContextScope) },
         ),
       );

@@ -862,7 +862,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           headers,
         });
         if (res?.success) {
-          return { success: true, message: res.message || 'checkin success', reward: res.data?.reward?.toString() };
+          return { success: true, message: res.message || '签到成功', reward: res.data?.reward?.toString() };
         }
         const directMessage = this.extractResponseMessage(res);
         rememberFailure(directMessage);
@@ -892,7 +892,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           if (signInRes?.success) {
             return {
               success: true,
-              message: signInRes.message || 'checked in',
+              message: signInRes.message || '签到成功',
               reward: signInRes.data?.reward?.toString(),
             };
           }
@@ -911,7 +911,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             headers,
           });
           if (res?.success) {
-            return { success: true, message: res.message || 'checkin success', reward: res.data?.reward?.toString() };
+            return { success: true, message: res.message || '签到成功', reward: res.data?.reward?.toString() };
           }
           const cookieMessage = this.extractResponseMessage(res);
           rememberFailure(cookieMessage);
@@ -944,7 +944,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     }
 
-    return { success: false, message: firstFailureMessage || 'checkin failed' };
+    return { success: false, message: firstFailureMessage || '签到失败' };
   }
 
   async getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo> {
@@ -992,7 +992,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     }
 
-    throw new Error(failureMessage || 'failed to fetch balance');
+    throw new Error(failureMessage || '获取余额失败');
   }
 
   async getModels(

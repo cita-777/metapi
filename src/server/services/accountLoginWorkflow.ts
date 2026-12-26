@@ -34,13 +34,13 @@ function normalizeLoginFailure(
     return {
       shieldBlocked: true,
       message:
-        "This site is shielded by anti-bot challenge. Account/password login is blocked. Create an API key on the target site and import that key.",
+        "该站点开启了反爬验证，无法使用账号密码登录，请在目标站点创建 API Key 后导入",
     };
   }
 
   return {
     shieldBlocked: false,
-    message: raw || "login failed",
+    message: raw || "登录失败",
   };
 }
 
@@ -48,7 +48,7 @@ function normalizeLoginFailure(
 export async function loginAndPersistAccount(input: AccountLoginPayload) {
   const { siteId, username, password, accountId: targetAccountId } = input;
   const parsedProxy = parseSiteProxyUrlInput(input.proxyUrl);
-  if (!parsedProxy.valid) throw new AccountLoginError(400, 'Invalid proxyUrl');
+  if (!parsedProxy.valid) throw new AccountLoginError(400, '代理地址无效');
 
   // Get site info
   const site = await db
@@ -56,7 +56,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     .from(schema.sites)
     .where(eq(schema.sites.id, siteId))
     .get();
-  if (!site) return { success: false, message: "site not found" };
+  if (!site) return { success: false, message: "没有找到这个站点，请刷新页面" };
 
   const target = targetAccountId === undefined ? undefined : await db.select().from(schema.accounts)
     .where(and(eq(schema.accounts.id, targetAccountId), eq(schema.accounts.siteId, siteId))).get();
@@ -228,8 +228,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         sortOrder: input.sortOrder ?? await getNextAccountSortOrder(),
         unitCost: input.unitCost,
       },
-      insertErrorMessage: "account create failed",
-      loadErrorMessage: "account create failed",
+      insertErrorMessage: "创建连接失败",
+      loadErrorMessage: "创建连接失败",
     });
     accountId = created.id;
     identityRevision = created.identityRevision;

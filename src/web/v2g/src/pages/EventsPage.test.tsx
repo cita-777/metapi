@@ -130,4 +130,20 @@ describe('程序日志', () => {
     });
     expect(JSON.parse(text)).toMatchObject({ level: 'all', read: 'all', items: [{ id: 7 }] });
   });
+
+  it('成功事件的英文说明原样显示，失败和跳过的才按报错转换', async () => {
+    serve([
+      event({ id: 1, title: '签到成功', message: 'alice @ demo: Check-in successful' }),
+      event({ id: 2, title: '签到失败', level: 'error', message: 'alice @ demo: fetch failed' }),
+      event({ id: 3, title: 'checkin skipped', message: 'alice @ demo: fetch failed' }),
+    ]);
+    renderPage(<EventsPage />);
+    const row = await screen.findByRole('button', { name: /签到成功/ });
+    expect(row.textContent).toContain('alice @ demo: Check-in successful');
+    fireEvent.click(row);
+    expect(screen.getByText('alice @ demo: Check-in successful')).toBeTruthy();
+    for (const name of [/签到失败/, /跳过签到/]) {
+      expect(screen.getByRole('button', { name }).textContent).toContain('网络连接失败');
+    }
+  });
 });

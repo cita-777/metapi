@@ -36,7 +36,7 @@ describe('/api/test proxy tester routes', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       error: {
-        message: 'path is not allowed: /admin/secret',
+        message: '不支持测试此请求路径：/admin/secret',
         type: 'validation_error',
       },
     });
@@ -94,7 +94,7 @@ describe('/api/test proxy tester routes', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       error: {
-        message: 'multipart requests require multipartFields or multipartFiles',
+        message: 'multipart 请求必须至少包含表单字段或上传文件',
         type: 'validation_error',
       },
     });
@@ -190,7 +190,7 @@ describe('/api/test proxy tester routes', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
-      error: 'targetFormat=gemini is not supported on legacy /api/test/chat routes; use the proxy tester Gemini path instead',
+      error: '旧版 /api/test/chat 接口不支持 Gemini 格式，请改用代理测试的 Gemini 路径',
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });

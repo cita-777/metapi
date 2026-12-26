@@ -30,7 +30,8 @@ function toStoredPayload(rawPayload: unknown): string | null {
 function buildAnnouncementMessage(row: SiteAnnouncement): string {
   const title = row.title.trim();
   const content = row.content.trim();
-  if (title && content && title !== content && title.toLowerCase() !== 'site notice') {
+  // 自动起的标题没有信息，写进原文后也没法按界面语言翻译。
+  if (title && content && title !== content && !row.titleGenerated) {
     return `${title}\n${content}`;
   }
   return content || title;
@@ -135,7 +136,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
         }).run();
         const announcementId = requireInsertedRowId(
           inserted,
-          `failed to create site announcement for site ${site.id}`,
+          `保存站点 #${site.id} 的公告失败`,
         );
         result.inserted += 1;
 
@@ -160,7 +161,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
       result.failedSites.push({
         siteId: site.id,
         siteName: site.name,
-        message: error instanceof Error && error.message ? error.message : 'unknown error',
+        message: error instanceof Error && error.message ? error.message : '未知错误',
       });
     }
   }

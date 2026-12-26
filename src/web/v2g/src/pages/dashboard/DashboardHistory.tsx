@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useDomainResource } from '@/app/domainResources';
 import { LineChart } from '@/components/liquid-charts/liquid/charts/line';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LampRow, type LampState } from '@/components/shared/Lamps';
 import { Button } from '@/components/ui/button';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
@@ -82,7 +83,9 @@ function Status({ error, onRetry }: { error: Error | null; onRetry: () => void }
   if (!error) return <p role="status" className="cb-muted text-sm">正在读取…</p>;
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <p role="alert" className="cb-muted text-sm">{error.message}</p>
+      <p role="alert" className="cb-muted text-sm">
+        <ErrorText error={error} expandable />
+      </p>
       <Button size="sm" variant="secondary" onClick={onRetry}>重试</Button>
     </div>
   );

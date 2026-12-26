@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { formatDurationMs } from '../../../../domain/displayFormat';
 import { useDomainResource } from '@/app/domainResources';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Choice, Editor, Field } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -198,7 +199,11 @@ export function ModelTest({
                           isDisabledBy(detail) ? 'text-xs break-words text-[var(--cb-down)]' : 'cb-faint text-xs'
                         }
                       >
-                        {isDisabledBy(detail) ? (detail.reason ?? '没有响应') : '不是对话模型，没有测试'}
+                        {isDisabledBy(detail) ? (
+                          <ErrorText error={detail.reason ?? '没有响应'} expandable />
+                        ) : (
+                          '不是对话模型，没有测试'
+                        )}
                       </p>
                     )}
                   </div>

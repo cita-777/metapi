@@ -91,8 +91,18 @@ it.each(["success", "error"] as const)(
     });
     const output = JSON.stringify(root.toJSON());
     expect(output).toContain(
-      status === "success" ? "授权已完成。" : "provider rejected authorization",
+      status === "success" ? "授权已完成。" : "站点返回了无法识别的错误",
     );
+    if (status === "error") {
+      const expand = root.root
+        .findAllByType("button")
+        .find((button) => button.props.children === "查看原文");
+      expect(expand).toBeTruthy();
+      await act(async () => expand!.props.onClick({ stopPropagation() {} }));
+      expect(JSON.stringify(root.toJSON())).toContain(
+        "provider rejected authorization",
+      );
+    }
     expect(authorized).toHaveBeenCalledTimes(status === "success" ? 1 : 0);
     if (status === "success")
       expect(authorized).toHaveBeenCalledWith({

@@ -137,6 +137,6 @@ describe('settings database migration api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('overwrite');
+    expect((response.json() as { message?: string }).message).toContain('覆盖模式');
   });
 });

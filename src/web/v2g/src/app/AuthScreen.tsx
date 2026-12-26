@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Languages, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Waiting } from '@/components/shared/Lamps';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { PiCapsule, SecretCapsule } from '@/components/shared/PiCapsule';
 import { SITE_DOCS_URL } from '../../../docsLink';
 import { useI18n } from '../../../i18n';
@@ -54,7 +55,7 @@ export function AuthScreen({ auth }: { auth: ReturnType<typeof useAdminSession> 
             busyLabel={t('正在验证…')}
             busy={auth.submitting}
             editableWhileBusy
-            error={auth.error && t(auth.error)}
+            error={auth.error}
           >
             <a
               className={QUIET_LINK}
@@ -76,7 +77,7 @@ export function AuthScreen({ auth }: { auth: ReturnType<typeof useAdminSession> 
             }
           >
             <p role="alert" className="min-w-0 flex-1 py-2 text-sm font-medium">
-              {t(auth.error ?? '无法连接到服务器')}
+              <ErrorText error={auth.error ?? '无法连接到服务器'} expandable />
             </p>
             <Button size="icon" className="size-13" aria-label={t('重试')} title={t('重试')} onClick={auth.retry}>
               <RotateCw className="size-5" />

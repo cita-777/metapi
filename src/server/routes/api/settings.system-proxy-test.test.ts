@@ -91,7 +91,7 @@ describe('settings system proxy test route', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('settings payload');
+    expect((response.json() as { message?: string }).message).toBe('系统设置请求参数无效');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

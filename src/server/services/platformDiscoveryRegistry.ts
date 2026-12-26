@@ -101,7 +101,7 @@ export async function discoverCodexModelsFromCloud(input: {
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
-    throw new Error('codex oauth access token missing');
+    throw new Error('Codex OAuth 缺少访问令牌，请重新授权');
   }
   const oauth = getOauthInfoFromAccount(input.account);
   const headers: Record<string, string> = {
@@ -120,7 +120,7 @@ export async function discoverCodexModelsFromCloud(input: {
     );
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${text || 'codex model discovery failed'}`);
+      throw new Error(`HTTP ${response.status}: ${text || 'Codex 模型发现失败'}`);
     }
     return response.json();
   });
@@ -133,7 +133,7 @@ export async function discoverClaudeModelsFromCloud(input: {
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
-    throw new Error('claude oauth access token missing');
+    throw new Error('Claude OAuth 缺少访问令牌，请重新授权');
   }
   const payload = await runWithSiteApiEndpointPool(input.site, async (target) => {
     const response = await fetch(
@@ -149,7 +149,7 @@ export async function discoverClaudeModelsFromCloud(input: {
     );
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${text || 'claude oauth model discovery failed'}`);
+      throw new Error(`HTTP ${response.status}: ${text || 'Claude OAuth 模型发现失败'}`);
     }
     return response.json();
   });
@@ -162,12 +162,12 @@ export async function validateGeminiCliOauthConnection(input: {
 }): Promise<void> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
-    throw new Error('gemini cli oauth access token missing');
+    throw new Error('Gemini CLI OAuth 缺少访问令牌，请重新授权');
   }
   const oauth = getOauthInfoFromAccount(input.account);
   const projectId = (oauth?.projectId || '').trim();
   if (!projectId) {
-    throw new Error('gemini cli oauth project id missing');
+    throw new Error('Gemini CLI OAuth 缺少 Google Cloud 项目 ID');
   }
   const response = await fetch(
     `https://serviceusage.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(GEMINI_CLI_REQUIRED_SERVICE)}`,
@@ -183,11 +183,11 @@ export async function validateGeminiCliOauthConnection(input: {
   );
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(`HTTP ${response.status}: ${text || 'gemini cli oauth validation failed'}`);
+    throw new Error(`HTTP ${response.status}: ${text || 'Gemini CLI OAuth 验证失败'}`);
   }
   const payload = await response.json() as { state?: unknown };
   if (String(payload.state || '').trim().toUpperCase() !== 'ENABLED') {
-    throw new Error(`Cloud AI API not enabled for project ${projectId}`);
+    throw new Error(`项目 ${projectId} 尚未启用 Cloud AI API`);
   }
 }
 
@@ -197,7 +197,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
-    throw new Error('antigravity oauth access token missing');
+    throw new Error('Antigravity OAuth 缺少访问令牌，请重新授权');
   }
 
   const oauth = getOauthInfoFromAccount(input.account);

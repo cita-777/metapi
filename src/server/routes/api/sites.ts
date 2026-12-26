@@ -156,11 +156,11 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) {
-      return reply.code(400).send({ error: 'Invalid site id' });
+      return reply.code(400).send({ error: '站点 ID 无效' });
     }
     const site = await loadSiteWithApiEndpoints(id);
     if (!site) {
-      return reply.code(404).send({ error: 'Site not found' });
+      return reply.code(404).send({ error: '没有找到这个站点，请刷新页面' });
     }
     if (request.query.view === 'management') {
       const summary = (await readSiteAccountSummaries(id)).get(id);
@@ -187,8 +187,8 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Update a site
   app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
-    if (Number.isNaN(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
+    if (Number.isNaN(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     const parsed = parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const result = await updateSiteConfiguration(id, parsed.data);
@@ -200,7 +200,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Delete a site
   app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     await deleteSiteConfiguration(id);
     return { success: true };
   });
@@ -214,10 +214,10 @@ export async function sitesRoutes(app: FastifyInstance) {
     const ids = parsedBody.data.ids ?? [];
     const action = (parsedBody.data.action ?? '').trim();
     if (ids.length === 0) {
-      return reply.code(400).send({ message: 'ids is required' });
+      return reply.code(400).send({ message: '请先选择要操作的站点' });
     }
     if (!isSiteBatchAction(action)) {
-      return reply.code(400).send({ message: 'Invalid action' });
+      return reply.code(400).send({ message: '不支持的批量操作类型' });
     }
     return batchUpdateSiteConfigurations(ids, action);
   });
@@ -225,13 +225,13 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Get disabled models for a site
   app.get<{ Params: { id: string } }>('/api/sites/:id/disabled-models', async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     if (Number.isNaN(id)) {
-      return reply.code(400).send({ error: 'Invalid site id' });
+      return reply.code(400).send({ error: '站点 ID 无效' });
     }
     const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!existingSite) {
-      return reply.code(404).send({ error: 'Site not found' });
+      return reply.code(404).send({ error: '没有找到这个站点，请刷新页面' });
     }
     const rows = await db.select({ modelName: schema.siteDisabledModels.modelName })
       .from(schema.siteDisabledModels)
@@ -248,17 +248,17 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     if (Number.isNaN(id)) {
-      return reply.code(400).send({ error: 'Invalid site id' });
+      return reply.code(400).send({ error: '站点 ID 无效' });
     }
     const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!existingSite) {
-      return reply.code(404).send({ error: 'Site not found' });
+      return reply.code(404).send({ error: '没有找到这个站点，请刷新页面' });
     }
     const rawModels = parsedBody.data.models;
     if (!Array.isArray(rawModels)) {
-      return reply.code(400).send({ error: 'models must be an array of strings' });
+      return reply.code(400).send({ error: '模型列表必须是字符串数组' });
     }
     const models = rawModels
       .filter((m): m is string => typeof m === 'string')
@@ -293,13 +293,13 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Get all discovered models for a site (from model_availability and token_model_availability)
   app.get<{ Params: { id: string } }>('/api/sites/:id/available-models', async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     if (Number.isNaN(id)) {
-      return reply.code(400).send({ error: 'Invalid site id' });
+      return reply.code(400).send({ error: '站点 ID 无效' });
     }
     const existingSite = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     if (!existingSite) {
-      return reply.code(404).send({ error: 'Site not found' });
+      return reply.code(404).send({ error: '没有找到这个站点，请刷新页面' });
     }
 
     // Get models from model_availability (account-level)
@@ -338,13 +338,13 @@ export async function sitesRoutes(app: FastifyInstance) {
   // Manually probe site models now (one-shot JSON)
   app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     if (Number.isNaN(id)) {
-      return reply.code(400).send({ error: 'Invalid site id' });
+      return reply.code(400).send({ error: '站点 ID 无效' });
     }
     const body = request.body as Record<string, unknown> | null;
     const accountId = typeof body?.accountId === 'number' && Number.isSafeInteger(body.accountId) && body.accountId > 0 ? body.accountId : undefined;
-    if (body?.accountId !== undefined && accountId === undefined) return reply.code(400).send({ error: 'Invalid account id' });
+    if (body?.accountId !== undefined && accountId === undefined) return reply.code(400).send({ error: '连接 ID 无效' });
     const scope = body?.scope === 'all' ? 'all' : body?.scope === 'single' ? 'single' : undefined;
     const modelName = typeof body?.modelName === 'string' ? body.modelName.trim() : undefined;
     const parsedThresholdBody = Number(body?.latencyThresholdMs ?? 0);
@@ -361,7 +361,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
     const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
+    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -402,7 +402,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
 
     const result = await detectSite(parsedBody.data.url);
-    if (!result) return reply.code(400).send({ error: 'Could not detect platform. Please specify manually.', reason: 'undetected' });
+    if (!result) return reply.code(400).send({ error: '无法自动识别平台类型，请手动选择', reason: 'undetected' });
     return result;
   });
 }

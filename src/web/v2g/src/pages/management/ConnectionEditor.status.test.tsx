@@ -195,3 +195,12 @@ it('过期 OAuth 连接重新授权后保存表单沿用新代次且不覆盖状
   expect(update.mock.calls[0][1]).toMatchObject({ expectedIdentityRevision: 2 });
   expect(update.mock.calls[0][1]).not.toHaveProperty('status');
 });
+
+it('连接异常时写明原因，不认识的英文可以查看原文', async () => {
+  const reason = 'upstream edge proxy rejected handshake';
+  await openEditor({ ...expired, status: 'active', runtimeHealth: { state: 'unhealthy', reason, checkedAt: null } });
+  expect(screen.getByText('站点返回了无法识别的错误')).toBeTruthy();
+  expect(screen.queryByText(reason)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '查看原文' }));
+  expect(screen.getByText(reason)).toBeTruthy();
+});

@@ -122,7 +122,7 @@ class UpstreamProxyError extends Error {
   responsePayload: unknown;
 
   constructor(statusCode: number, responsePayload: unknown) {
-    super(`Upstream request failed with status ${statusCode}`);
+    super(`上游请求失败（HTTP ${statusCode}）`);
     this.name = 'UpstreamProxyError';
     this.statusCode = statusCode;
     this.responsePayload = responsePayload;
@@ -161,18 +161,18 @@ export function validateLegacyPayload(
   reply: FastifyReply,
 ): ValidatedTestChatPayload | null {
   if (!body.model || body.model.trim().length === 0) {
-    reply.code(400).send({ error: 'model is required' });
+    reply.code(400).send({ error: '请先选择模型' });
     return null;
   }
 
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
-    reply.code(400).send({ error: 'messages is required' });
+    reply.code(400).send({ error: '消息列表不能为空' });
     return null;
   }
 
   if (body.targetFormat === 'gemini') {
     reply.code(400).send({
-      error: 'targetFormat=gemini is not supported on legacy /api/test/chat routes; use the proxy tester Gemini path instead',
+      error: '旧版 /api/test/chat 接口不支持 Gemini 格式，请改用代理测试的 Gemini 路径',
     });
     return null;
   }
@@ -360,21 +360,21 @@ export function validateProxyEnvelope(
   reply: FastifyReply,
 ): ValidatedProxyTestEnvelope | null {
   if (body.downstreamKeyId !== undefined && (!Number.isSafeInteger(body.downstreamKeyId) || body.downstreamKeyId <= 0)) {
-    reply.code(400).send({ error: { message: 'downstreamKeyId must be a positive integer', type: 'validation_error' } }); return null;
+    reply.code(400).send({ error: { message: '下游密钥 ID 必须是正整数', type: 'validation_error' } }); return null;
   }
   if (body.downstreamKeyId !== undefined && body.forcedChannelId != null) {
-    reply.code(400).send({ error: { message: 'downstreamKeyId and forcedChannelId are mutually exclusive', type: 'validation_error' } }); return null;
+    reply.code(400).send({ error: { message: '下游密钥和指定通道不能同时选择', type: 'validation_error' } }); return null;
   }
   const method = body.method === 'GET' || body.method === 'DELETE' ? body.method : 'POST';
   const path = normalizeProxyPath(body.path);
 
   if (!path) {
-    reply.code(400).send({ error: { message: 'path is required', type: 'validation_error' } });
+    reply.code(400).send({ error: { message: '请求路径不能为空', type: 'validation_error' } });
     return null;
   }
 
   if (!isAllowedProxyPath(path)) {
-    reply.code(400).send({ error: { message: `path is not allowed: ${path}`, type: 'validation_error' } });
+    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path}`, type: 'validation_error' } });
     return null;
   }
 
@@ -386,7 +386,7 @@ export function validateProxyEnvelope(
 
   if (method !== 'POST' && requestKind !== 'empty') {
     reply.code(400).send({
-      error: { message: `${method} only supports requestKind=empty in tester`, type: 'validation_error' },
+      error: { message: `请求方式 ${method} 在测试器中仅支持空请求体`, type: 'validation_error' },
     });
     return null;
   }
@@ -411,7 +411,7 @@ export function validateProxyEnvelope(
     }
     if (envelope.rawMode && typeof envelope.rawJsonText !== 'string') {
       reply.code(400).send({
-        error: { message: 'rawJsonText is required when rawMode is enabled', type: 'validation_error' },
+        error: { message: '开启原始 JSON 模式时必须填写请求正文', type: 'validation_error' },
       });
       return null;
     }
@@ -440,7 +440,7 @@ export function validateProxyEnvelope(
       : [];
     if ((envelope.multipartFiles?.length || 0) === 0 && Object.keys(envelope.multipartFields || {}).length === 0) {
       reply.code(400).send({
-        error: { message: 'multipart requests require multipartFields or multipartFiles', type: 'validation_error' },
+        error: { message: 'multipart 请求必须至少包含表单字段或上传文件', type: 'validation_error' },
       });
       return null;
     }
@@ -456,7 +456,7 @@ export function validateProxyEnvelope(
 function decodeDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer } {
   const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl.trim());
   if (!match) {
-    throw new Error('multipartFiles[].dataUrl must be a base64 data URL');
+    throw new Error('上传文件的 dataUrl 必须是 Base64 Data URL');
   }
   return {
     mimeType: match[1] || 'application/octet-stream',
@@ -636,7 +636,7 @@ export async function runJob(jobId: string) {
 
     if (controller.signal.aborted) {
       current.status = 'cancelled';
-      current.error = { error: { message: 'job cancelled', type: 'cancelled' } };
+      current.error = { error: { message: '测试任务已取消', type: 'cancelled' } };
       current.updatedAt = Date.now();
       current.expiresAt = current.updatedAt + 30_000;
       return;
@@ -645,7 +645,7 @@ export async function runJob(jobId: string) {
     current.status = 'failed';
     current.error = error instanceof UpstreamProxyError
       ? error.responsePayload
-      : { error: { message: error instanceof Error ? error.message : 'proxy request failed', type: 'server_error' } };
+      : { error: { message: error instanceof Error ? error.message : '代理请求失败', type: 'server_error' } };
     current.updatedAt = Date.now();
     current.expiresAt = current.updatedAt + JOB_TTL_MS;
   }
@@ -670,7 +670,7 @@ export async function sendBufferedEnvelope(
     }
     return reply.code(502).send({
       error: {
-        message: error instanceof Error ? error.message : 'proxy request failed',
+        message: error instanceof Error ? error.message : '代理请求失败',
         type: 'server_error',
       },
     });
@@ -719,7 +719,7 @@ export async function sendStreamingEnvelope(
     if (error instanceof UpstreamProxyError) return reply.code(error.statusCode).send(error.responsePayload);
     return reply.code(502).send({
       error: {
-        message: error instanceof Error ? error.message : 'proxy request failed',
+        message: error instanceof Error ? error.message : '代理请求失败',
         type: 'server_error',
       },
     });
@@ -737,7 +737,7 @@ export async function sendStreamingEnvelope(
     cleanupClientListeners();
     return reply.code(502).send({
       error: {
-        message: 'upstream stream body missing',
+        message: '上游流式响应缺少正文',
         type: 'server_error',
       },
     });
@@ -781,7 +781,7 @@ export async function sendStreamingEnvelope(
   } catch (error) {
     if (!reply.raw.writableEnded) {
       const message = JSON.stringify({
-        error: { message: error instanceof Error ? error.message : 'stream interrupted', type: 'stream_error' },
+        error: { message: error instanceof Error ? error.message : '流式响应已中断', type: 'stream_error' },
       });
       reply.raw.write(`event: error\ndata: ${message}\n\n`);
     }

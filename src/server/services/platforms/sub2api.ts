@@ -676,19 +676,19 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
    */
   private parseSub2ApiEnvelope<T>(body: any, endpoint: string): T {
     if (!body || typeof body !== 'object') {
-      throw new Error(`Invalid response from ${endpoint}`);
+      throw new Error(`接口 ${endpoint} 返回了无效响应`);
     }
     if (typeof body.code !== 'number') {
-      throw new Error(`Invalid response format from ${endpoint}`);
+      throw new Error(`接口 ${endpoint} 返回的响应格式无效`);
     }
     if (body.code !== 0) {
       const message = typeof body.message === 'string' && body.message.trim()
         ? body.message.trim()
-        : `Error code ${body.code} from ${endpoint}`;
+        : `接口 ${endpoint} 返回错误码 ${body.code}`;
       throw new Error(message);
     }
     if (body.data === undefined) {
-      throw new Error(`Missing data in response from ${endpoint}`);
+      throw new Error(`接口 ${endpoint} 的响应缺少数据`);
     }
     return body.data as T;
   }
@@ -724,7 +724,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       : typeof data.id === 'string' ? Number.parseInt(data.id, 10)
       : NaN;
     if (!Number.isFinite(id) || id <= 0) {
-      throw new Error(`Invalid user ID in response from ${endpoint}`);
+      throw new Error(`接口 ${endpoint} 返回的用户 ID 无效`);
     }
 
     return {
@@ -948,7 +948,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     _baseUrl: string,
     _accessToken: string,
   ): Promise<CheckinResult> {
-    return { success: false, message: 'Check-in is not supported by Sub2API' };
+    return { success: false, message: 'Sub2API 不支持签到' };
   }
 
   // --- Balance ---
@@ -1014,7 +1014,8 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         if (!title && !content) continue;
         rows.push({
           sourceKey: `announcement:${id}`,
-          title: title || `Announcement ${id}`,
+          title: title || `公告 ${id}`,
+          ...(title ? {} : { titleGenerated: true }),
           content: content || title,
           level: 'info',
           startsAt: typeof item?.starts_at === 'string' ? item.starts_at : undefined,

@@ -75,8 +75,8 @@ function buildSub2ApiRefreshFailureMessage(input: {
   payload?: unknown;
 }): string {
   const prefix = typeof input.status === 'number' && Number.isFinite(input.status) && input.status > 0
-    ? `sub2api token refresh failed: HTTP ${Math.trunc(input.status)}`
-    : 'sub2api token refresh failed';
+    ? `Sub2API 令牌刷新失败（HTTP ${Math.trunc(input.status)}）`
+    : 'Sub2API 令牌刷新失败';
 
   if (isRecord(input.payload)) {
     const message = normalizeNonEmptyString(
@@ -86,19 +86,19 @@ function buildSub2ApiRefreshFailureMessage(input: {
     );
     const reason = normalizeNonEmptyString(input.payload.reason);
     if (message && reason && reason.toLowerCase() !== message.toLowerCase()) {
-      return `${prefix}: ${message} (${reason})`;
+      return `${prefix}：${message}（${reason}）`;
     }
     if (message) {
-      return `${prefix}: ${message}`;
+      return `${prefix}：${message}`;
     }
     if (reason) {
-      return `${prefix}: ${reason}`;
+      return `${prefix}：${reason}`;
     }
   }
 
   const fallbackSnippet = normalizeErrorSnippet(input.rawText || '');
   if (fallbackSnippet) {
-    return `${prefix}: ${fallbackSnippet}`;
+    return `${prefix}：${fallbackSnippet}`;
   }
 
   return prefix;
@@ -126,10 +126,10 @@ export async function refreshSub2ApiManagedSession(params: {
 }): Promise<{ accessToken: string; extraConfig: string }> {
   const managedAuth = getSub2ApiAuthFromExtraConfig(params.currentExtraConfig);
   const refreshToken = managedAuth?.refreshToken || '';
-  if (!refreshToken) throw new Error('sub2api managed refresh token missing');
+  if (!refreshToken) throw new Error('Sub2API 缺少托管刷新令牌，请重新登录');
 
   const siteUrl = parseSiteUrl(params.site.url);
-  if (!siteUrl) throw new Error('Invalid Sub2API site URL');
+  if (!siteUrl) throw new Error('Sub2API 站点地址无效');
   siteUrl.pathname = `${stripTrailingSlashes(siteUrl.pathname)}/api/v1/auth/refresh`;
   let status = 0;
   let rawText = '';
@@ -149,7 +149,7 @@ export async function refreshSub2ApiManagedSession(params: {
     rawText = await response.text().catch(() => '');
     payload = parseJsonPayload(rawText);
   } catch (err) {
-    throw new Error(errorMessage(err, 'sub2api token refresh request failed'));
+    throw new Error(errorMessage(err, 'Sub2API 令牌刷新请求失败'));
   }
 
   const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;
@@ -167,7 +167,7 @@ export async function refreshSub2ApiManagedSession(params: {
     if (!current || current.identityRevision !== params.account.identityRevision
       || current.accessToken !== params.currentAccessToken
       || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
-      throw new Error('sub2api credentials changed during refresh');
+      throw new Error('刷新期间 Sub2API 凭据已变更');
     }
     const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
       sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
@@ -186,5 +186,5 @@ export async function refreshSub2ApiManagedSession(params: {
     )).run();
     if (result.changes === 1) return { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig };
   }
-  throw new Error('sub2api account changed during refresh');
+  throw new Error('刷新期间 Sub2API 连接已变更');
 }

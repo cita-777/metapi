@@ -94,7 +94,7 @@ describe('One API 系列适配器的协议差异', () => {
     const adapter: PlatformAdapter = new VeloeraAdapter();
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { reward: 5 } }));
     await expect(adapter.checkin(baseUrl, 'session', 17)).resolves.toEqual({
-      success: true, message: 'Check-in successful', reward: '5',
+      success: true, message: '签到成功', reward: '5',
     });
     expect(fetchMock.mock.lastCall?.[1].headers).toEqual({
       'Content-Type': 'application/json', Authorization: 'Bearer session',

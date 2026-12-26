@@ -198,7 +198,7 @@ describe('使用日志', () => {
     const view = renderPage(<LogsPage />, { path: '/logs?detail=9' });
     const drawer = await screen.findByRole('dialog', { name: 'gpt-test' });
     expect(within(drawer).getByText('额度用完或限流')).toBeTruthy();
-    expect(within(drawer).getByText('quota exceeded')).toBeTruthy();
+    expect(within(drawer).getByText('账户余额或额度不足，请检查站点余额')).toBeTruthy();
     expect((await within(drawer).findByText('命令行')).closest('a')?.getAttribute('href')).toBe('/downstream-keys?edit=1');
     expect(within(drawer).getByText('Codex')).toBeTruthy();
     expect(within(drawer).getByText('流式')).toBeTruthy();

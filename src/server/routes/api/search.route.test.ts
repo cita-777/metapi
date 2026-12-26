@@ -293,7 +293,7 @@ describe('search routes', () => {
         account: { username: 'narrow user', segment: 'session' }, site: { name: 'narrow site' },
       }],
       checkinLogs: [{
-        id: checkinLog.id, accountId: account.id, message: 'narrow checkin',
+        id: checkinLog.id, accountId: account.id, status: 'success', message: 'narrow checkin',
         createdAt: '2026-12-01 08:00:00', account: { username: 'narrow user' },
       }],
       proxyLogs: [{

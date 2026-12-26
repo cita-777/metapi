@@ -80,7 +80,7 @@ describe('DoneHubAdapter', () => {
     const adapter = new DoneHubAdapter();
     const result = await adapter.checkin(baseUrl, 'token');
     expect(result.success).toBe(false);
-    expect(result.message).toBe('checkin endpoint not found');
+    expect(result.message).toBe('站点不支持签到，未找到签到接口');
   });
 
   it('falls back to /api/available_model when /v1/models is unavailable', async () => {
@@ -112,7 +112,8 @@ describe('DoneHubAdapter', () => {
     expect(rows).toEqual([
       {
         sourceKey: `notice:${createHash('sha1').update('Scheduled maintenance tonight').digest('hex')}`,
-        title: 'Site notice',
+        title: '站点公告',
+        titleGenerated: true,
         content: 'Scheduled maintenance tonight',
         level: 'info',
         sourceUrl: '/api/notice',

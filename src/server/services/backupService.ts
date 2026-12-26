@@ -1849,7 +1849,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         }).run();
         const downstreamApiKeyId = existingId ?? requireInsertedRowId(
           insertedKey,
-          `failed to import downstream api key: ${maskSecret(normalizedKey, 2)}`,
+          `导入下游密钥失败：${maskSecret(normalizedKey, 2)}`,
         );
         downstreamApiKeyIdByKey.set(normalizedKey, downstreamApiKeyId);
       }

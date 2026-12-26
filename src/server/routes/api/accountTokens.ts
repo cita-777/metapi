@@ -220,7 +220,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       ...base,
       status: 'skipped',
       reason: 'site_disabled',
-      message: 'site disabled',
+      message: '站点已禁用',
       synced: false,
       created: 0,
       updated: 0,
@@ -234,7 +234,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       ...base,
       status: 'skipped',
       reason: 'apikey_connection',
-      message: 'apikey connection does not support account tokens',
+      message: 'API Key 连接不支持账号令牌',
       synced: false,
       created: 0,
       updated: 0,
@@ -258,7 +258,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
             ...base,
             status: 'synced',
             reason: 'legacy_default_token_restored',
-            message: 'restored local default token from legacy api token',
+            message: '已从旧版 API 令牌恢复本地默认令牌',
             synced: true,
             created: 0,
             updated: 0,
@@ -271,7 +271,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
           ...base,
           status: 'failed',
           reason: 'sync_error',
-          message: error?.message || 'sync failed',
+          message: error?.message || '令牌同步失败',
           synced: false,
           created: 0,
           updated: 0,
@@ -314,7 +314,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       () => withAccountProxyOverride(accountProxyUrl,
         () => adapter.getApiTokens(row.sites.url, row.accounts.accessToken, platformUserId)),
       TOKEN_SYNC_TIMEOUT_MS,
-      `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+      `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
     );
 
     if (tokens.length === 0) {
@@ -322,7 +322,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiToken(row.sites.url, row.accounts.accessToken, platformUserId)),
         TOKEN_SYNC_TIMEOUT_MS,
-        `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+        `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
       );
       if (fallback) {
         tokens = [{ name: 'default', key: fallback, enabled: true, tokenGroup: 'default' }];
@@ -334,7 +334,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         ...base,
         status: 'skipped',
         reason: 'no_upstream_tokens',
-        message: 'upstream returned no api tokens',
+        message: '上游未返回任何 API 令牌',
         synced: false,
         created: 0,
         updated: 0,
@@ -372,7 +372,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       ...base,
       status: 'failed',
       reason: 'sync_error',
-      message: error?.message || 'sync failed',
+      message: error?.message || '令牌同步失败',
       synced: false,
       created: 0,
       updated: 0,
@@ -391,7 +391,7 @@ async function appendTokenSyncEvent(result: SyncExecutionResult) {
     : (result.status === 'skipped' ? 'warning' : 'error');
   const detail = result.status === 'synced'
     ? `新增 ${result.created}，更新 ${result.updated}，待补全 ${result.maskedPending || 0}，总数 ${result.total}`
-    : (result.message || result.reason || 'sync skipped');
+    : (result.message || result.reason || '已跳过同步');
 
   try {
     await db.insert(schema.events).values({
@@ -789,10 +789,10 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || '').trim();
     if (ids.length === 0) {
-      return reply.code(400).send({ message: 'ids is required' });
+      return reply.code(400).send({ message: '请先选择要操作的令牌' });
     }
     if (!['enable', 'disable', 'delete'].includes(action)) {
-      return reply.code(400).send({ message: 'Invalid action' });
+      return reply.code(400).send({ message: '不支持的批量操作类型' });
     }
 
     const successIds: number[] = [];
@@ -802,13 +802,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       try {
         const existing = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get();
         if (!existing) {
-          failedItems.push({ id, message: 'Token not found' });
+          failedItems.push({ id, message: '令牌不存在' });
           continue;
         }
 
         const owner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.accountId)).get();
         if (!owner) {
-          failedItems.push({ id, message: 'Account not found' });
+          failedItems.push({ id, message: '连接不存在' });
           continue;
         }
         if (isApiKeyConnection(owner)) {
@@ -819,7 +819,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         if (action === 'delete') {
           const result = await deleteAccountTokenById(id);
           if (!result.success) {
-            failedItems.push({ id, message: result.message || 'Batch operation failed' });
+            failedItems.push({ id, message: result.message || '批量操作失败' });
             continue;
           }
         } else {
@@ -848,7 +848,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
 
         successIds.push(id);
       } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
+        failedItems.push({ id, message: error?.message || '批量操作失败' });
       }
     }
 
@@ -1148,7 +1148,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             ? `全部账号令牌同步完成：成功 ${summary.synced}，跳过 ${summary.skipped}，失败 ${summary.failed}\n${detail}`
             : `全部账号令牌同步完成：成功 ${summary.synced}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
         },
-        failureMessage: (currentTask) => `全部账号令牌同步失败：${currentTask.error || 'unknown error'}`,
+        failureMessage: (currentTask) => `全部账号令牌同步失败：${currentTask.error || '未知错误'}`,
       },
       async () => executeSyncAllAccountTokens(),
     );

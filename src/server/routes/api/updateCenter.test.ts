@@ -249,7 +249,7 @@ describe('update center routes', () => {
       payload: { targetVersion: '1.3.0' },
     });
     expect(disabled.statusCode).toBe(400);
-    expect(disabled.json()).toMatchObject({ success: false, message: 'update center is disabled' });
+    expect(disabled.json()).toMatchObject({ success: false, message: '更新中心未启用，请先在设置中开启' });
     expect(mocks.getLocalStatus).not.toHaveBeenCalled();
 
     mocks.config.enabled = true;
@@ -393,7 +393,7 @@ describe('update center routes', () => {
       payload: { targetVersion: '1.3.0' },
     });
     expect(response.statusCode).toBe(409);
-    expect(response.json()).toMatchObject({ success: false, message: 'an update restart is already pending' });
+    expect(response.json()).toMatchObject({ success: false, message: '已有更新待重启生效，请先等待重启完成' });
   });
 
   it('starts a local rollback task through targetVersion and targetRevision aliases', async () => {
@@ -457,7 +457,7 @@ describe('update center routes', () => {
       payload: { targetVersion: '1.3.0-rc.1' },
     });
     expect(invalidVersion.statusCode).toBe(400);
-    expect(invalidVersion.json()).toMatchObject({ success: false, message: 'targetVersion must be a release SemVer.' });
+    expect(invalidVersion.json()).toMatchObject({ success: false, message: '目标版本格式无效，必须是发布版 SemVer' });
 
     const invalidType = await app.inject({
       method: 'POST',
@@ -465,7 +465,7 @@ describe('update center routes', () => {
       payload: { targetRevision: 11 },
     });
     expect(invalidType.statusCode).toBe(400);
-    expect(invalidType.json()).toMatchObject({ success: false, message: 'Invalid targetRevision. Expected string.' });
+    expect(invalidType.json()).toMatchObject({ success: false, message: '目标修订版本格式无效，应为字符串' });
   });
 
   it('persists development selection and forwards the complete tag to the install task', async () => {
@@ -488,7 +488,7 @@ describe('update center routes', () => {
       url: '/api/update-center/tasks/missing/stream',
     });
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toMatchObject({ success: false, message: 'task not found' });
+    expect(response.json()).toMatchObject({ success: false, message: '没有找到这个后台任务，可能已过期' });
   });
 
   it('does not write an SSE event after the response has closed', () => {

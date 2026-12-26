@@ -33,7 +33,7 @@ describe('monitor routes', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid ldohCookie. Expected string or null.',
+      message: 'LDOH Cookie 格式无效，应为字符串或空值',
     });
   });
 

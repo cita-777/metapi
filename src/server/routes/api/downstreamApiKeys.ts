@@ -693,10 +693,10 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     const ids = parseDistinctBatchIds(body.ids);
     const action = String(body.action || '').trim();
     if (ids.length === 0) {
-      return reply.code(400).send({ success: false, message: 'ids is required' });
+      return reply.code(400).send({ success: false, message: '请先选择要操作的下游密钥' });
     }
     if (!['enable', 'disable', 'delete', 'resetUsage', 'updateMetadata'].includes(action)) {
-      return reply.code(400).send({ success: false, message: 'Invalid action' });
+      return reply.code(400).send({ success: false, message: '不支持的批量操作类型' });
     }
 
     const groupOperation = String(body.groupOperation || 'keep').trim();
@@ -706,16 +706,16 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
 
     if (action === 'updateMetadata') {
       if (!['keep', 'set', 'clear'].includes(groupOperation)) {
-        return reply.code(400).send({ success: false, message: 'Invalid groupOperation' });
+        return reply.code(400).send({ success: false, message: '分组操作类型无效' });
       }
       if (!['keep', 'append'].includes(tagOperation)) {
-        return reply.code(400).send({ success: false, message: 'Invalid tagOperation' });
+        return reply.code(400).send({ success: false, message: '标签操作类型无效' });
       }
       if (groupOperation === 'set' && !normalizedGroupName) {
-        return reply.code(400).send({ success: false, message: 'groupName is required when groupOperation=set' });
+        return reply.code(400).send({ success: false, message: '设置分组时必须填写分组名称' });
       }
       if (tagOperation === 'append' && normalizedTags.length === 0) {
-        return reply.code(400).send({ success: false, message: 'tags is required when tagOperation=append' });
+        return reply.code(400).send({ success: false, message: '追加标签时至少填写一个标签' });
       }
     }
 
@@ -761,7 +761,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
 
         successIds.push(id);
       } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
+        failedItems.push({ id, message: error?.message || '批量操作失败' });
       }
     }
 

@@ -784,12 +784,12 @@ export async function statsRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const id = Number.parseInt(request.params.id, 10);
       if (!Number.isFinite(id) || id <= 0) {
-        return reply.code(400).send({ message: "proxy log id is invalid" });
+        return reply.code(400).send({ message: "代理日志 ID 无效" });
       }
 
       if (request.query.view === 'insights') {
         const detail = await getInsightLogDetail(id);
-        if (!detail) return reply.code(404).send({ message: 'proxy log not found' });
+        if (!detail) return reply.code(404).send({ message: '没有找到这条使用日志，请刷新页面' });
         return detail;
       }
       const row = (await withProxyLogSelectFields(
@@ -843,7 +843,7 @@ export async function statsRoutes(app: FastifyInstance) {
         | undefined;
 
       if (!row) {
-        return reply.code(404).send({ message: "proxy log not found" });
+        return reply.code(404).send({ message: "没有找到这条使用日志，请刷新页面" });
       }
 
       return mapProxyLogRow(row, { includeBillingDetails: true });
@@ -866,12 +866,12 @@ export async function statsRoutes(app: FastifyInstance) {
       if (!Number.isFinite(id) || id <= 0) {
         return reply
           .code(400)
-          .send({ message: "proxy debug trace id is invalid" });
+          .send({ message: "调试追踪 ID 无效" });
       }
 
       const detail = await getProxyDebugTraceDetail(id);
       if (!detail) {
-        return reply.code(404).send({ message: "proxy debug trace not found" });
+        return reply.code(404).send({ message: "没有找到这条调试追踪记录，请刷新页面" });
       }
 
       return detail;
@@ -903,7 +903,7 @@ export async function statsRoutes(app: FastifyInstance) {
               return `模型广场刷新完成：新增路由 ${rebuild.createdRoutes}，移除旧路由 ${rebuild.removedRoutes ?? 0}，新增通道 ${rebuild.createdChannels}，移除通道 ${rebuild.removedChannels}`;
             },
             failureMessage: (currentTask) =>
-              `模型广场刷新失败：${currentTask.error || "unknown error"}`,
+              `模型广场刷新失败：${currentTask.error || "未知错误"}`,
           },
           async () => routeRefreshWorkflow.refreshModelsAndRebuildRoutes(),
         );
@@ -1652,7 +1652,7 @@ export async function statsRoutes(app: FastifyInstance) {
     async (request) => {
       const accountId = Number.parseInt(request.params.accountId, 10);
       if (Number.isNaN(accountId)) {
-        return { success: false, error: "Invalid account id" };
+        return { success: false, error: "连接 ID 无效" };
       }
 
       const refresh = await refreshModelsForAccount(accountId);

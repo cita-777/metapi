@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Button } from '@/components/ui/button';
 
 /** 读取失败（Error）可以重试；操作失败的原因是字符串，重新读取解决不了，不给重试。 */
@@ -19,7 +20,7 @@ export function ResourceFeedback({ loading, error, notice, retry }: {
     {loading && <p role="status" className="cb-muted text-sm">正在读取…</p>}
     {notice && <p role="status" className="cb-pane p-3 text-sm">{notice}</p>}
     {error && <div ref={alert} role="alert" className="scroll-my-24 rounded-control bg-[var(--cb-down-soft)] px-4 py-3 text-sm break-words text-[var(--cb-down)]">
-      {error instanceof Error ? error.message : error}
+      <ErrorText error={error} expandable />
       {retry && error instanceof Error && <Button variant="ghost" size="sm" onClick={retry}>重试</Button>}
     </div>}
   </>;

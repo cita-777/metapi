@@ -137,14 +137,14 @@ function parseManualCallbackUrl(input: {
 }) {
   const raw = asNonEmptyString(input.callbackUrl);
   if (!raw) {
-    throw new Error('invalid oauth callback url');
+    throw new Error('OAuth 回调地址无效');
   }
 
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error('invalid oauth callback url');
+    throw new Error('OAuth 回调地址无效');
   }
 
   const state = asNonEmptyString(parsed.searchParams.get('state'));
@@ -152,7 +152,7 @@ function parseManualCallbackUrl(input: {
   const error = asNonEmptyString(parsed.searchParams.get('error'));
   const errorDescription = asNonEmptyString(parsed.searchParams.get('error_description'));
   if (!state || (!code && !error)) {
-    throw new Error('invalid oauth callback url');
+    throw new Error('OAuth 回调地址无效');
   }
 
   return {
@@ -195,7 +195,7 @@ function resolveImportedOauthIdentity(
   const accessToken = asNonEmptyString(credentials.access_token)
     || asNonEmptyString(credentials.session_token);
   if (!accessToken) {
-    throwOauthImportValidationError('oauth credentials missing access_token/session_token');
+    throwOauthImportValidationError('OAuth 凭据缺少 access_token 或 session_token');
   }
 
   const email = asNonEmptyString(credentials.email)
@@ -234,7 +234,7 @@ function parseImportedOauthExpiry(value: unknown): number | undefined {
     return Math.trunc(value);
   }
   if (typeof value !== 'string') {
-    throwOauthImportValidationError('invalid oauth expired timestamp');
+    throwOauthImportValidationError('OAuth 过期时间格式无效');
   }
   const trimmed = value.trim();
   if (!trimmed) return undefined;
@@ -246,7 +246,7 @@ function parseImportedOauthExpiry(value: unknown): number | undefined {
   }
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
-    throwOauthImportValidationError('invalid oauth expired timestamp');
+    throwOauthImportValidationError('OAuth 过期时间格式无效');
   }
   return parsed;
 }
@@ -272,19 +272,19 @@ function resolveImportedNativeOauthIdentity(
   const rawType = asNonEmptyString(payload.type);
   const payloadRecord = payload as Record<string, unknown>;
   if (rawType === 'sub2api-data' || rawType === 'sub2api-bundle' || Array.isArray(payloadRecord.accounts)) {
-    throwOauthImportValidationError('native oauth json expected; sub2api envelopes are no longer supported');
+    throwOauthImportValidationError('请提供原生 OAuth JSON，不再支持 Sub2API 导出格式');
   }
   if ('accounts' in payloadRecord || 'proxies' in payloadRecord || 'version' in payloadRecord || 'exported_at' in payloadRecord) {
-    throwOauthImportValidationError('native oauth json expected; sub2api envelopes are no longer supported');
+    throwOauthImportValidationError('请提供原生 OAuth JSON，不再支持 Sub2API 导出格式');
   }
   const provider = rawType ? mapImportedOauthProvider(rawType) : null;
   if (!provider) {
-    throwOauthImportValidationError(`unsupported oauth import type: ${rawType || 'unknown'}`);
+    throwOauthImportValidationError(`不支持的 OAuth 导入类型：${rawType || '未知'}`);
   }
 
   const accessToken = asNonEmptyString(payload.access_token);
   if (!accessToken) {
-    throwOauthImportValidationError('oauth credentials missing access_token');
+    throwOauthImportValidationError('OAuth 凭据缺少 access_token');
   }
 
   const derived = resolveImportedOauthIdentity(provider, payload as Record<string, unknown>);
@@ -451,7 +451,7 @@ async function activatePersistedOauthAccount(input: {
   });
 
   if (!persisted.account) {
-    throw new Error('failed to persist oauth account');
+    throw new Error('保存 OAuth 连接失败');
   }
 
   const previousModelAvailability = rollbackSnapshotByRebindAccountId.length > 0
@@ -480,7 +480,7 @@ async function activatePersistedOauthAccount(input: {
         previousModelAvailability,
       });
       await routeRefreshWorkflow.rebuildRoutesOnly();
-      throw new Error(refreshResult.errorMessage || `${input.definition.metadata.provider} model discovery failed`);
+      throw new Error(refreshResult.errorMessage || `OAuth 模型发现失败（${input.definition.metadata.provider}）`);
     }
   }
 
@@ -683,8 +683,8 @@ async function upsertOauthAccount(input: {
       isPinned: false,
       sortOrder: await getNextAccountSortOrder(),
     },
-    insertErrorMessage: `failed to create oauth account: ${input.definition.metadata.provider}`,
-    loadErrorMessage: `failed to load created oauth account: ${input.definition.metadata.provider}`,
+    insertErrorMessage: `创建 OAuth 连接失败：${input.definition.metadata.provider}`,
+    loadErrorMessage: `读取已创建的 OAuth 连接失败：${input.definition.metadata.provider}`,
   });
   return { account: created, identityRevision: created.identityRevision, previousTokensRevision: null, site, created: true, previousAccount: null };
 }
@@ -723,7 +723,7 @@ export async function startOauthProviderFlow(input: {
 }) {
   const definition = getOAuthProviderDefinition(input.provider);
   if (!definition) {
-    throw new Error(`unsupported oauth provider: ${input.provider}`);
+    throw new Error(`不支持的 OAuth 提供方：${input.provider}`);
   }
   if (input.identityChange) {
     const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.identityChange.accountId)).get();
@@ -734,7 +734,7 @@ export async function startOauthProviderFlow(input: {
   const redirectUri = definition.loopback.redirectUri;
   const callbackServerState = getOAuthLoopbackCallbackServerState(input.provider);
   if (callbackServerState.attempted && !callbackServerState.ready) {
-    throw new Error(`${input.provider} oauth callback listener is unavailable: ${callbackServerState.error || 'unknown error'}`);
+    throw new Error(`OAuth 回调监听服务不可用（${input.provider}）：${callbackServerState.error || '未知错误'}`);
   }
   const session = createOauthSession({
     provider: input.provider,
@@ -790,12 +790,12 @@ export async function handleOauthCallback(input: {
 }) {
   const session = getOauthSession(input.state);
   if (!session || session.provider !== input.provider) {
-    throw new Error('oauth session not found or provider mismatch');
+    throw new Error('OAuth 会话不存在或提供方不匹配');
   }
   const definition = getOAuthProviderDefinition(input.provider);
   if (!definition) {
-    markOauthSessionError(input.state, `unsupported oauth provider: ${input.provider}`);
-    throw new Error(`unsupported oauth provider: ${input.provider}`);
+    markOauthSessionError(input.state, `不支持的 OAuth 提供方：${input.provider}`);
+    throw new Error(`不支持的 OAuth 提供方：${input.provider}`);
   }
   if (session.status !== 'pending' || session.exchangeInFlight) throw new ResourceIdentityError(409, 'OAuth 会话已处理或正在交换凭据');
   if (input.error) {
@@ -804,8 +804,8 @@ export async function handleOauthCallback(input: {
   }
   const code = asNonEmptyString(input.code);
   if (!code) {
-    markOauthSessionError(input.state, 'missing oauth code');
-    throw new Error('missing oauth code');
+    markOauthSessionError(input.state, '缺少 OAuth 授权码 code');
+    throw new Error('缺少 OAuth 授权码 code');
   }
 
   session.exchangeInFlight = true;
@@ -842,8 +842,8 @@ export async function handleOauthCallback(input: {
       activateExistingAfterRefresh: session.initialStatus !== 'disabled',
     });
     if (!account) {
-      markOauthSessionError(input.state, 'failed to persist oauth account');
-      throw new Error('failed to persist oauth account');
+      markOauthSessionError(input.state, '保存 OAuth 连接失败');
+      throw new Error('保存 OAuth 连接失败');
     }
     markOauthSessionSuccess(input.state, {
       accountId: account.id,
@@ -855,8 +855,8 @@ export async function handleOauthCallback(input: {
     const message = (
       error instanceof Error
         ? (error.message || error.name)
-        : String(error || 'OAuth failed')
-    ).trim() || 'OAuth failed';
+        : String(error || 'OAuth 授权失败')
+    ).trim() || 'OAuth 授权失败';
     markOauthSessionError(input.state, message);
     throw error;
   } finally {
@@ -870,14 +870,14 @@ export async function submitOauthManualCallback(input: {
 }) {
   const session = getOauthSession(input.state);
   if (!session) {
-    throw new Error('oauth session not found');
+    throw new Error('OAuth 会话不存在或已过期');
   }
   const parsed = parseManualCallbackUrl({
     callbackUrl: input.callbackUrl,
     provider: session.provider,
   });
   if (parsed.state !== input.state) {
-    throw new Error('oauth callback state mismatch');
+    throw new Error('OAuth 回调 state 不匹配');
   }
 
   await handleOauthCallback({
@@ -1035,11 +1035,11 @@ export async function deleteOauthConnection(accountId: number) {
     .where(eq(schema.accounts.id, accountId))
     .get();
   if (!account) {
-    throw new Error('oauth account not found');
+    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   const normalizedOauth = getOauthInfoFromAccount(account);
   if (!normalizedOauth) {
-    throw new Error('account is not managed by oauth');
+    throw new Error('该连接不是 OAuth 管理账号');
   }
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
   await routeRefreshWorkflow.rebuildRoutesOnly();
@@ -1065,7 +1065,7 @@ export async function refreshOauthConnectionQuotaBatch(accountIds: number[]) {
       return {
         accountId,
         success: false,
-        error: error?.message || 'oauth quota refresh failed',
+        error: error?.message || '刷新 OAuth 额度失败',
       };
     }
   }) satisfies Array<{
@@ -1094,10 +1094,10 @@ export async function importOauthConnectionsFromNativeJson(input: {
   const payloadItems = normalizeImportedOauthJsonItems(input);
   const continueOnItemFailure = Array.isArray(input.items);
   if (payloadItems.length <= 0) {
-    throwOauthImportValidationError('data must be a native oauth json object');
+    throwOauthImportValidationError('导入内容必须是原生 OAuth JSON 对象');
   }
   if (payloadItems.length > MAX_OAUTH_IMPORT_BATCH_SIZE) {
-    throwOauthImportValidationError(`oauth import supports at most ${MAX_OAUTH_IMPORT_BATCH_SIZE} items`);
+    throwOauthImportValidationError(`OAuth 批量导入单次最多支持 ${MAX_OAUTH_IMPORT_BATCH_SIZE} 条`);
   }
   const items: Array<{
     name: string;
@@ -1110,7 +1110,7 @@ export async function importOauthConnectionsFromNativeJson(input: {
 
   for (const rawPayload of payloadItems) {
     if (!isRecord(rawPayload)) {
-      throwOauthImportValidationError('data must be a native oauth json object');
+      throwOauthImportValidationError('导入内容必须是原生 OAuth JSON 对象');
     }
     const payload = rawPayload as ImportedNativeOauthJson;
     let resolvedIdentity: ReturnType<typeof resolveImportedNativeOauthIdentity> | null = null;
@@ -1118,7 +1118,7 @@ export async function importOauthConnectionsFromNativeJson(input: {
       resolvedIdentity = resolveImportedNativeOauthIdentity(payload);
       const definition = getOAuthProviderDefinition(resolvedIdentity.provider);
       if (!definition) {
-        throw new Error(`unsupported oauth provider: ${resolvedIdentity.provider}`);
+        throw new Error(`不支持的 OAuth 提供方：${resolvedIdentity.provider}`);
       }
       const persisted = await activatePersistedOauthAccount({
         definition,
@@ -1144,7 +1144,7 @@ export async function importOauthConnectionsFromNativeJson(input: {
           || 'unknown',
         status: 'failed',
         provider: resolvedIdentity?.provider || asNonEmptyString(payload.type) || undefined,
-        message: error?.message || 'oauth import failed',
+        message: error?.message || 'OAuth 导入失败',
       });
       if (!continueOnItemFailure) {
         throw error;
@@ -1172,11 +1172,11 @@ export async function updateOauthConnectionProxySettings(input: {
     .where(eq(schema.accounts.id, input.accountId))
     .get();
   if (!account) {
-    throw new Error('oauth account not found');
+    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth) {
-    throw new Error('account is not managed by oauth');
+    throw new Error('该连接不是 OAuth 管理账号');
   }
 
   const extraConfig = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
@@ -1217,11 +1217,11 @@ export async function startOauthRebindFlow(
     .where(eq(schema.accounts.id, accountId))
     .get();
   if (!account) {
-    throw new Error('oauth account not found');
+    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth) {
-    throw new Error('account is not managed by oauth');
+    throw new Error('该连接不是 OAuth 管理账号');
   }
   return startOauthProviderFlow({
     provider: oauth.provider,
@@ -1259,16 +1259,16 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
     .where(eq(schema.accounts.id, accountId))
     .get();
   if (!account) {
-    throw new Error('oauth account not found');
+    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更，取消旧请求刷新');
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth?.refreshToken) {
-    throw new Error('oauth refresh token missing');
+    throw new Error('OAuth 缺少刷新令牌，请重新授权');
   }
   const definition = getOAuthProviderDefinition(oauth.provider);
   if (!definition) {
-    throw new Error(`unsupported oauth provider: ${oauth.provider}`);
+    throw new Error(`不支持的 OAuth 提供方：${oauth.provider}`);
   }
 
   const refreshed = await definition.refreshAccessToken({

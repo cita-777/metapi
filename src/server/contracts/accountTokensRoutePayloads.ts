@@ -43,42 +43,42 @@ export type AccountTokenUpdatePayload = z.output<typeof accountTokenUpdatePayloa
 function formatAccountTokenPayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
   if (firstPath === 'accountId') {
-    return 'Invalid accountId. Expected positive number.';
+    return '连接 ID 无效，应为正整数';
   }
   if (firstPath === 'token') {
-    return 'Invalid token. Expected string.';
+    return '令牌内容无效，应为字符串';
   }
   if (firstPath === 'name') {
-    return 'Invalid name. Expected string.';
+    return '令牌名称无效，应为字符串';
   }
   if (firstPath === 'enabled') {
-    return 'Invalid enabled. Expected boolean.';
+    return '启用状态无效，应为布尔值';
   }
   if (firstPath === 'isDefault') {
-    return 'Invalid isDefault. Expected boolean.';
+    return '默认令牌设置无效，应为布尔值';
   }
   if (firstPath === 'source') {
-    return 'Invalid source. Expected string.';
+    return '令牌来源无效，应为字符串';
   }
   if (firstPath === 'group') {
-    return 'Invalid group. Expected string.';
+    return '令牌分组无效，应为字符串';
   }
   if (firstPath === 'unlimitedQuota') {
-    return 'Invalid unlimitedQuota. Expected boolean.';
+    return '不限额度设置无效，应为布尔值';
   }
   if (firstPath === 'modelLimitsEnabled') {
-    return 'Invalid modelLimitsEnabled. Expected boolean.';
+    return '模型限制开关无效，应为布尔值';
   }
   if (firstPath === 'ids') {
-    return 'Invalid ids. Expected number[].';
+    return '令牌 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'action') {
-    return 'Invalid action. Expected string.';
+    return '批量操作类型无效，应为字符串';
   }
   if (firstPath === 'wait') {
-    return 'Invalid wait. Expected boolean.';
+    return '等待参数无效，应为布尔值';
   }
-  return 'Invalid account token payload.';
+  return '账号令牌请求参数无效';
 }
 
 const parserOptions = { formatError: formatAccountTokenPayloadError };

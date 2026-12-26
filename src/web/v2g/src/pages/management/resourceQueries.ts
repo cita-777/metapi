@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from '@/components/ui/toast';
 import { ApiError, api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import { isRecord } from '../../../../valueHelpers';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
@@ -148,8 +149,8 @@ function completedMessage(result: Record<string, unknown>, message: CompletedMes
 
 function taskDelay(signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
-    const abort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+    if (signal.aborted) { reject(new DOMException('请求已取消', 'AbortError')); return; }
+    const abort = () => { clearTimeout(timer); reject(new DOMException('请求已取消', 'AbortError')); };
     const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1500);
     signal.addEventListener('abort', abort, { once: true });
   });
@@ -204,7 +205,7 @@ export function useResourceAction() {
       if (failure instanceof ApiError && failure.payload && typeof failure.payload === 'object' && 'committed' in failure.payload && failure.payload.committed === true) invalidateDomains(domains, session);
       // 批量操作全部失败时，只有总数没法定位问题，把每一项的原因一起列出来。
       const details = failure instanceof ApiError && isRecord(failure.payload) ? commandWarnings(failure.payload) : [];
-      if (!controller.signal.aborted && isCurrentAuthSession(session)) setError([failure instanceof Error ? failure.message : '操作失败', ...details].join('；'));
+      if (!controller.signal.aborted && isCurrentAuthSession(session) && !isAbortError(failure)) setError([failure instanceof Error ? failure.message : '操作失败', ...details].join('；'));
       return undefined;
     } finally {
       pending.current = null;

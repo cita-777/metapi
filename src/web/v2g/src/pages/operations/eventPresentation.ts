@@ -2,18 +2,15 @@ import type { LampState } from '@/components/shared/Lamps';
 import { announcementPreview } from '../../../../domain/announcementText';
 import { buildEventNavigationPath } from '../../../../domain/navigationFocus';
 import type { EventItem } from '../../../../domain/operationsContracts';
-
-/** 签到事件在数据库里的标题是英文。 */
-const TITLES: Record<string, string> = {
-  'checkin success': '签到成功',
-  'checkin failed': '签到失败',
-  'checkin failed (cloudflare challenge)': '签到失败，被 Cloudflare 验证拦下',
-  'checkin skipped': '跳过签到',
-  'checkin summary': '签到汇总',
-};
+import { CHECKIN_EVENT_TITLES } from '../../../../../shared/checkinEventTitles.js';
 
 export function eventTitle(event: Pick<EventItem, 'title'>): string {
-  return Object.hasOwn(TITLES, event.title) ? TITLES[event.title]! : event.title;
+  return Object.hasOwn(CHECKIN_EVENT_TITLES, event.title) ? CHECKIN_EVENT_TITLES[event.title]! : event.title;
+}
+
+/** 说明写的是不是失败或跳过的原因。跳过签到也按普通级别记录，只能看标题。 */
+export function isProblemEvent(event: Pick<EventItem, 'level' | 'title'>): boolean {
+  return event.level !== 'info' || eventTitle(event) === CHECKIN_EVENT_TITLES['checkin skipped'];
 }
 
 export function eventMessage(event: Pick<EventItem, 'message' | 'relatedType' | 'type'>): string {

@@ -1,3 +1,4 @@
+import { NOTICE_TITLE } from '../../../shared/generatedAnnouncementTitle.js';
 import { createHash } from 'node:crypto';
 import type { RequestInit } from 'undici';
 import { DEFAULT_API_TOKEN_NAME, requireBalanceNumber } from './base.js';
@@ -32,9 +33,9 @@ export async function checkinOneApi(
   try {
     const res = await fetchJson<any>(`${baseUrl}/api/user/checkin`, { method: 'POST', headers });
     if (res?.success) {
-      return { success: true, message: res.message || 'Check-in successful', reward: res.data?.reward?.toString() };
+      return { success: true, message: res.message || '签到成功', reward: res.data?.reward?.toString() };
     }
-    return { success: false, message: res?.message || 'Check-in failed' };
+    return { success: false, message: res?.message || '签到失败' };
   } catch (err: any) {
     return { success: false, message: err.message };
   }
@@ -67,7 +68,8 @@ export async function fetchOneApiNotice(fetchJson: FetchJson, baseUrl: string): 
   if (!content) return [];
   return [{
     sourceKey: `notice:${createHash('sha1').update(content).digest('hex')}`,
-    title: 'Site notice',
+    title: NOTICE_TITLE.zh,
+    titleGenerated: true,
     content,
     level: 'info',
     sourceUrl: '/api/notice',

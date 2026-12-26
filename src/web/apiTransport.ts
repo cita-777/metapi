@@ -1,4 +1,5 @@
 import { isObject } from './valueHelpers.js';
+import { httpStatusErrorMessage, NETWORK_ERROR_MESSAGE } from './domain/errorMessage.js';
 import {
   clearAuthSessionIfCurrent,
   getAuthSession,
@@ -35,7 +36,7 @@ export async function responseError(response: Response): Promise<ApiError> {
   }
   const data = isObject(payload) ? payload : null;
   const nested = isObject(data?.error) ? data.error : null;
-  const detail =
+  const rawDetail =
     typeof data?.message === 'string'
       ? data.message
       : typeof data?.error === 'string'
@@ -43,15 +44,16 @@ export async function responseError(response: Response): Promise<ApiError> {
         : typeof nested?.message === 'string'
           ? nested.message
           : null;
+  const detail = rawDetail?.trim() || null;
   return new ApiError(
     response.status,
-    detail || `HTTP ${response.status}${text ? `: ${text.slice(0, 120)}` : ''}`,
+    detail || httpStatusErrorMessage(response.status),
     payload,
   );
 }
 
 function abortError(): DOMException {
-  return new DOMException('Request cancelled', 'AbortError');
+  return new DOMException('请求已取消', 'AbortError');
 }
 
 type ResponseContext = {
@@ -71,7 +73,7 @@ async function openResponse(
 ): Promise<ResponseContext> {
   const session = getAuthSession();
   const token = candidateToken ?? session.token;
-  if (!token) throw new ApiError(401, 'Session expired');
+  if (!token) throw new ApiError(401, '登录已失效，请重新登录');
   const {
     timeoutMs = 30_000,
     signal: externalSignal,
@@ -156,11 +158,20 @@ async function openResponse(
     if (fetchOptions.body && !headers.has('Content-Type'))
       headers.set('Content-Type', 'application/json');
     const response = await run(
-      () => fetch(url, { ...fetchOptions, headers, signal }).then((result) => {
-        receivedResponse = result;
-        if (signal.aborted) void result.body?.cancel().catch(() => {});
-        return result;
-      }),
+      () => fetch(url, { ...fetchOptions, headers, signal }).then(
+        (result) => {
+          receivedResponse = result;
+          if (signal.aborted) void result.body?.cancel().catch(() => {});
+          return result;
+        },
+        (cause) => {
+          if (signal.aborted) throw signal.reason;
+          if (cause instanceof TypeError) {
+            throw new Error(NETWORK_ERROR_MESSAGE, { cause });
+          }
+          throw cause;
+        },
+      ),
     );
     const context = { response, run, cleanup, stopTimeout, signal, onAbort };
     if (response.status === 401 || response.status === 403) {
@@ -248,9 +259,13 @@ function bindResponseBody(context: ResponseContext): Response {
         }
         controller.enqueue(value);
       } catch (error) {
+        const failure =
+          !context.signal.aborted && error instanceof TypeError
+            ? new Error(NETWORK_ERROR_MESSAGE, { cause: error })
+            : error;
         if (!finished) {
-          controller.error(error);
-          release(error);
+          controller.error(failure);
+          release(failure);
         }
       }
     },

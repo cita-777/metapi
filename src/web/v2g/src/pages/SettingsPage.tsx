@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { LineLamp } from '@/components/shared/Lamps';
 import { PageHeading } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
@@ -181,7 +182,11 @@ function PendingSettings({ fields }: { fields: string[] }) {
       <div className="min-w-0 flex-1 basis-56">
         <p className="text-control font-semibold">有设置还没有生效</p>
         <p className={cn('mt-0.5 text-xs', action.error ? 'text-[var(--cb-down)]' : 'cb-faint')}>
-          {action.error || fields.map((key) => LABELS.get(key) ?? key).join('、')}
+          {action.error ? (
+            <ErrorText error={action.error} expandable />
+          ) : (
+            fields.map((key) => LABELS.get(key) ?? key).join('、')
+          )}
         </p>
       </div>
       <Button

@@ -8,8 +8,8 @@ import {
 
 export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'cliproxyapi';
-  protected override loginUnsupportedMessage = 'CLIProxyAPI does not support login';
-  protected override checkinUnsupportedMessage = 'CLIProxyAPI does not support checkin';
+  protected override loginUnsupportedMessage = 'CLIProxyAPI 不支持账号密码登录';
+  protected override checkinUnsupportedMessage = 'CLIProxyAPI 不支持签到';
 
   async detect(url: string): Promise<boolean> {
     // 远端端口仅作兜底，避免在站点标题识别前抢先命中。

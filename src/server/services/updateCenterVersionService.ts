@@ -100,7 +100,7 @@ export function getCurrentUpdateCenterArchitecture(value: string = process.arch)
 
 export function buildServerReleaseAssetName(version: string, architecture: 'amd64' | 'arm64'): string {
   const semver = parseReleaseVersion(version);
-  if (!semver) throw new Error(`invalid release version: ${version}`);
+  if (!semver) throw new Error(`无效的发布版本号：${version}`);
   return `${UPDATE_CENTER_SERVER_ARCHIVE_PREFIX}${semver.normalized}-linux-${architecture}.tar.gz`;
 }
 
@@ -122,15 +122,15 @@ export function selectLatestGitHubRelease(
 
 function normalizeFetchError(error: unknown, label: string): Error {
   if (error instanceof Error && error.name === 'AbortError') {
-    return new Error(`${label} timeout (${Math.round(UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS / 1000)}s)`);
+    return new Error(`${label}超时（${Math.round(UPDATE_CENTER_RELEASE_FETCH_TIMEOUT_MS / 1000)}s）`);
   }
   if (error instanceof Error && error.message) return error;
-  return new Error(`${label} failed`);
+  return new Error(`${label}失败`);
 }
 
 let githubRetryAt = 0;
 export class UpdateCenterGitHubRateLimitError extends Error {
-  constructor(public readonly retryAt: number) { super(`GitHub release requests deferred until ${new Date(retryAt).toISOString()}`); }
+  constructor(public readonly retryAt: number) { super(`GitHub Release 请求触发限流，将于 ${new Date(retryAt).toISOString()} 后重试`); }
 }
 
 async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label: string): Promise<unknown> {
@@ -155,7 +155,7 @@ async function fetchJsonWithTimeout(url: string, init: UndiciRequestInit, label:
         throw new UpdateCenterGitHubRateLimitError(githubRetryAt);
       }
       await response.body?.cancel().catch(() => undefined);
-      throw new Error(`${label} failed with HTTP ${response.status}`);
+      throw new Error(`${label}失败（HTTP ${response.status}）`);
     }
     return await response.json();
   } catch (error) {
@@ -179,13 +179,13 @@ export async function fetchLatestGitHubRelease(channel: ReleaseChannel = 'stable
   for (let page = 1; page <= 100; page += 1) {
     const payload = await fetchJsonWithTimeout(
       `${UPDATE_CENTER_GITHUB_RELEASES_URL}?per_page=100&page=${page}`,
-      { headers: githubHeaders() }, 'GitHub releases lookup',
+      { headers: githubHeaders() }, '查询 GitHub Release 列表',
     );
-    if (!Array.isArray(payload)) throw new Error('GitHub releases returned an invalid list');
+    if (!Array.isArray(payload)) throw new Error('GitHub Releases 返回的列表格式无效');
     releases.push(...payload as GitHubReleaseRecord[]);
     if (payload.length < 100) return selectLatestGitHubRelease(releases, channel);
   }
-  throw new Error('GitHub releases exceeded the discovery page limit');
+  throw new Error('GitHub Releases 分页数量超过上限');
 }
 
 export async function fetchGitHubRelease(version: string, channel: ReleaseChannel = 'development'): Promise<UpdateCenterVersionCandidate | null> {
@@ -193,7 +193,7 @@ export async function fetchGitHubRelease(version: string, channel: ReleaseChanne
   if (!semver || (channel === 'stable' && semver.channel !== 'stable')) return null;
   const payload = await fetchJsonWithTimeout(
     UPDATE_CENTER_GITHUB_RELEASE_BY_TAG_URL(`v${semver.normalized}`),
-    { headers: githubHeaders() }, `GitHub release ${semver.normalized} lookup`,
+    { headers: githubHeaders() }, `查询 GitHub Release ${semver.normalized}`,
   ) as GitHubReleaseRecord;
   const candidate = selectLatestGitHubRelease([payload], channel);
   return candidate?.normalizedVersion === semver.normalized ? candidate : null;

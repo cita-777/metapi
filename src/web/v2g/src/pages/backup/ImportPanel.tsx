@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileJson2, X } from 'lucide-react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { FileDrop } from '@/components/shared/FilePicker';
 import { SpecTiles } from '@/components/shared/Specs';
 import { Button } from '@/components/ui/button';
@@ -175,7 +176,7 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
               {name}：
             </span>
           )}
-          {error || action.error}
+          <ErrorText error={error || action.error} expandable />
         </p>
       )}
     </section>

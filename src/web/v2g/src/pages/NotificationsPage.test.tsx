@@ -140,7 +140,9 @@ describe('通知渠道', () => {
     renderPage(<NotificationsPage />);
     const editor = await openChannel('Telegram');
     fireEvent.click(editor.getByRole('button', { name: '发送测试' }));
-    expect(await editor.findByText('没有发送成功：chat not found')).toBeTruthy();
+    expect(await editor.findByText('没有发送成功：站点返回了无法识别的错误')).toBeTruthy();
+    fireEvent.click(editor.getByRole('button', { name: '查看原文' }));
+    expect(editor.getByText('没有发送成功：chat not found')).toBeTruthy();
   });
 
   it('移除渠道要确认，确认后清空内容和密钥，变回未设置', async () => {

@@ -587,6 +587,25 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(getModelContextLength('stale-model', contextScope)).toBe(1_000_000);
   });
 
+  it.each([
+    ['HTTP 403: 登录超时，请重新登录', 'unauthorized'],
+    ['模型发现超时（12s）', 'timeout'],
+    ['HTTP 504: request timed out; previous attempt returned HTTP 403', 'timeout'],
+    ['HTTP 504: previous attempt returned HTTP 403', 'unknown'],
+    ['gemini-3 validation failed: HTTP 403: request timeout', 'unauthorized'],
+    ['请求超时', 'timeout'],
+  ])('模型读取失败“%s”归类为 %s', async (message, errorCode) => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockRejectedValue(new Error(message));
+    const site = await db.insert(schema.sites).values({
+      name: 'classify', url: 'https://classify.example.com', platform: 'new-api', status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'session-token', apiToken: null, status: 'active',
+    }).returning().get();
+    expect(await refreshModelsForAccount(account.id)).toMatchObject({ status: 'failed', errorCode });
+  });
+
   it('normalizes anyrouter html challenge parse errors during model discovery', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error("Unexpected token '<', \"<html><scr\"... is not valid JSON"));

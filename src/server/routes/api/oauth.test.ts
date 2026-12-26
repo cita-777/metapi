@@ -209,7 +209,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(invalidStartResponse.statusCode).toBe(400);
     expect(invalidStartResponse.json()).toMatchObject({
-      message: 'Invalid accountId. Expected positive number.',
+      message: '连接 ID 无效，应为正整数',
     });
 
     const startResponse = await app.inject({
@@ -232,7 +232,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(invalidCallbackResponse.statusCode).toBe(400);
     expect(invalidCallbackResponse.json()).toMatchObject({
-      message: 'Invalid callbackUrl. Expected string.',
+      message: '回调地址格式无效，应为字符串',
     });
 
     const invalidRebindResponse = await app.inject({
@@ -244,7 +244,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(invalidRebindResponse.statusCode).toBe(400);
     expect(invalidRebindResponse.json()).toMatchObject({
-      message: 'Invalid proxyUrl. Expected string or null.',
+      message: '代理地址无效，应为字符串或空值',
     });
 
     const invalidUseSystemProxyResponse = await app.inject({
@@ -256,7 +256,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(invalidUseSystemProxyResponse.statusCode).toBe(400);
     expect(invalidUseSystemProxyResponse.json()).toMatchObject({
-      message: 'Invalid useSystemProxy. Expected boolean.',
+      message: '使用系统代理开关无效，应为布尔值',
     });
 
     const invalidProxyPatchResponse = await app.inject({
@@ -268,7 +268,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(invalidProxyPatchResponse.statusCode).toBe(400);
     expect(invalidProxyPatchResponse.json()).toMatchObject({
-      message: 'Invalid useSystemProxy. Expected boolean.',
+      message: '使用系统代理开关无效，应为布尔值',
     });
   });
 
@@ -1963,7 +1963,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(callbackResponse.statusCode).toBe(500);
     expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('project activation required'),
+      message: expect.stringContaining('需要启用 Google Cloud 项目服务'),
     });
 
     const sessionResponse = await app.inject({
@@ -2024,7 +2024,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(callbackResponse.statusCode).toBe(500);
     expect(callbackResponse.json()).toMatchObject({
-      message: 'no Google Cloud projects available for this account',
+      message: '当前账号下没有可用的 Google Cloud 项目，请先在控制台创建或指定项目 ID',
     });
 
     const sessionResponse = await app.inject({
@@ -2035,7 +2035,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(sessionResponse.json()).toMatchObject({
       provider: 'gemini-cli',
       status: 'error',
-      error: 'no Google Cloud projects available for this account',
+      error: '当前账号下没有可用的 Google Cloud 项目，请先在控制台创建或指定项目 ID',
     });
 
     const accounts = await db.select().from(schema.accounts).all();
@@ -2241,7 +2241,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       success: true,
       quota: expect.objectContaining({
         status: 'supported',
-        providerMessage: 'codex usage windows inferred from rate limit response headers',
+        providerMessage: 'Codex 用量窗口已从限流响应头推断',
         subscription: expect.objectContaining({
           planType: 'plus',
           activeStart: '2026-03-01T00:00:00.000Z',
@@ -2285,7 +2285,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       success: true,
       quota: expect.objectContaining({
         status: 'unsupported',
-        providerMessage: 'official quota windows are not exposed for antigravity oauth',
+        providerMessage: '当前 antigravity OAuth 未提供官方额度窗口',
       }),
     });
   });
@@ -2444,7 +2444,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'accountIds must contain at most 100 items',
+      message: '单次最多选择 100 个连接',
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -2762,7 +2762,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'oauth credentials missing access_token',
+      message: 'OAuth 凭据缺少 access_token',
     });
   });
 
@@ -2781,7 +2781,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'invalid oauth expired timestamp',
+      message: 'OAuth 过期时间格式无效',
     });
   });
 
@@ -2801,7 +2801,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'native oauth json expected; sub2api envelopes are no longer supported',
+      message: '请提供原生 OAuth JSON，不再支持 Sub2API 导出格式',
     });
   });
 
@@ -2821,7 +2821,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'data must be a native oauth json object',
+      message: '导入内容必须是原生 OAuth JSON 对象',
     });
   });
 
@@ -4162,7 +4162,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(callbackResponse.statusCode).toBe(400);
     expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('invalid oauth callback url'),
+      message: expect.stringContaining('OAuth 回调地址无效'),
     });
   });
 

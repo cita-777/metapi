@@ -43,7 +43,7 @@ describe('testRoutes proxy tester transport', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
       error: {
-        message: 'path is not allowed: /api/accounts',
+        message: '不支持测试此请求路径：/api/accounts',
         type: 'validation_error',
       },
     });

@@ -107,6 +107,8 @@ export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
 export interface SiteAnnouncement {
   sourceKey: string;
   title: string;
+  /** 站点没有给标题，`title` 是适配器自动起的。 */
+  titleGenerated?: boolean;
   content: string;
   level: 'info' | 'warning' | 'error';
   sourceUrl?: string | null;

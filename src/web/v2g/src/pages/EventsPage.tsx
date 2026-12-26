@@ -2,17 +2,20 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCheck, Download, Trash2 } from 'lucide-react';
 import { EnumLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed, useFeedState } from '@/components/shared/Feed';
 import { LampNote, LineLamp } from '@/components/shared/Lamps';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
 import { RowMenu } from '@/components/shared/RowMenu';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/i18n';
 import { formatDateTimeLocal, formatTimeLocal } from '../../../domain/displayFormat';
 import { enumOptions } from '../../../domain/enumLabels';
+import { formatRecordMessage } from '../../../domain/errorMessage';
 import type { EventItem } from '../../../domain/operationsContracts';
 import { ResourceFeedback } from './management/ResourceFeedback';
-import { eventLamp, eventMessage, eventTarget, eventTitle } from './operations/eventPresentation';
+import { eventLamp, eventMessage, eventTarget, eventTitle, isProblemEvent } from './operations/eventPresentation';
 import { downloadOperationsJson } from './operations/OperationsUi';
 import { api, markRead, useEvents, useOperationsAction } from './operations/useOperations';
 
@@ -34,7 +37,13 @@ const TYPES = enumOptions('eventType', [
 /** 时间线上的一条：左侧的线把同一天的灯串起来。点开看全文，同时标为已读。 */
 function EventRow({ event }: { event: EventItem }) {
   const [open, setOpen] = useState(false);
-  const message = eventMessage(event);
+  const { language, t } = useI18n();
+  const problem = isProblemEvent(event);
+  const rawMessage = eventMessage(event);
+  const isAnnouncement = event.relatedType === 'site_announcement' || event.type === 'site_notice';
+  const message = problem || isAnnouncement
+    ? rawMessage
+    : formatRecordMessage(rawMessage, { language, translate: t, failed: false });
   const target = eventTarget(event);
   const read = () => {
     if (!event.read) void markRead('events', event.id);
@@ -60,18 +69,30 @@ function EventRow({ event }: { event: EventItem }) {
           <LampNote state={eventLamp(event)} />
           {!event.read && <span className="sr-only">，未读</span>}
           {!open && message && (
-            <span translate="no" className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
-              {message}
-            </span>
+            isAnnouncement ? (
+              <span translate="no" className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
+                {message}
+              </span>
+            ) : (
+              <span className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
+                {problem ? <ErrorText error={message} /> : <span translate="no">{message}</span>}
+              </span>
+            )
           )}
         </button>
         {open && message && (
-          <p
-            translate="no"
-            className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap"
-          >
-            {message}
-          </p>
+          isAnnouncement ? (
+            <p
+              translate="no"
+              className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap"
+            >
+              {message}
+            </p>
+          ) : (
+            <p className="relative z-[1] mt-0.5 cursor-text text-xs leading-relaxed break-words whitespace-pre-wrap">
+              {problem ? <ErrorText error={message} expandable /> : <span translate="no">{message}</span>}
+            </p>
+          )
         )}
         {open && (
           <div className="mt-2.5 flex items-center gap-3">

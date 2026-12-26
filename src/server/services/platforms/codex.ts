@@ -9,7 +9,7 @@ export class CodexAdapter extends BasePlatformAdapter {
   }
 
   override async login(_baseUrl: string, _username: string, _password: string) {
-    return { success: false as const, message: 'codex oauth login is managed via OAuth flow' };
+    return { success: false as const, message: 'Codex 请使用 OAuth 授权登录' };
   }
 
   override async getUserInfo(_baseUrl: string, _accessToken: string): Promise<UserInfo | null> {
@@ -17,7 +17,7 @@ export class CodexAdapter extends BasePlatformAdapter {
   }
 
   async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
-    return { success: false, message: 'codex oauth connections do not support checkin' };
+    return { success: false, message: 'Codex OAuth 连接不支持签到' };
   }
 
   async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {

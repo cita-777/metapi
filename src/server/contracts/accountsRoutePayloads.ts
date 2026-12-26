@@ -102,75 +102,78 @@ export type AccountVerifyTokenPayload = z.output<typeof accountVerifyTokenPayloa
 function formatAccountsPayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
   if (firstPath === 'siteId') {
-    return 'Invalid siteId. Expected positive number.';
+    return '站点 ID 无效，应为正整数';
   }
   if (firstPath === 'accessToken') {
-    return 'Invalid accessToken. Expected string.';
+    return '访问令牌无效，应为字符串';
   }
   if (firstPath === 'username') {
-    return 'Invalid username. Expected string.';
+    return '用户名无效，应为字符串';
   }
   if (firstPath === 'password') {
-    return 'Invalid password. Expected string.';
+    return '密码无效，应为字符串';
   }
   if (firstPath === 'apiToken') {
-    return 'Invalid apiToken. Expected string or null.';
+    return 'API Key 无效，应为字符串或空值';
   }
   if (firstPath === 'accessTokens') {
-    return 'Invalid accessTokens. Expected string[].';
+    return '批量令牌列表无效，应为字符串数组';
   }
   if (firstPath === 'checkinEnabled') {
-    return 'Invalid checkinEnabled. Expected boolean.';
+    return '自动签到开关无效，应为布尔值';
   }
   if (firstPath === 'unitCost') {
-    return 'Invalid unitCost. Expected number or null.';
+    return '单价配置无效，应为数字或空值';
   }
   if (firstPath === 'credentialMode') {
-    return 'Invalid credentialMode. Expected auto/session/apikey.';
+    return '凭据模式无效，仅支持 auto、session 或 apikey';
   }
   if (firstPath === 'skipModelFetch') {
-    return 'Invalid skipModelFetch. Expected boolean.';
+    return '跳过模型拉取开关无效，应为布尔值';
   }
   if (firstPath === 'isPinned') {
-    return 'Invalid isPinned. Expected boolean.';
+    return '置顶设置无效，应为布尔值';
   }
   if (firstPath === 'sortOrder') {
-    return 'Invalid sortOrder. Expected non-negative integer.';
+    return '显示顺序无效，应为非负整数';
   }
   if (firstPath === 'proxyUrl') {
-    return 'Invalid proxyUrl. Expected string or null.';
+    return '代理地址无效，应为字符串或空值';
   }
   if (firstPath === 'ids') {
-    return 'Invalid ids. Expected number[].';
+    return '连接 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'action') {
-    return 'Invalid action. Expected string.';
+    return '批量操作类型无效，应为字符串';
   }
   if (firstPath === 'platformUserId') {
-    return 'Invalid platformUserId. Expected positive number.';
+    return '站点用户 ID 无效，应为正整数';
   }
   if (firstPath === 'refreshToken') {
-    return 'Invalid refreshToken. Expected string or null.';
+    return '刷新令牌无效，应为字符串或空值';
   }
   if (firstPath === 'tokenExpiresAt') {
-    return 'Invalid tokenExpiresAt. Expected number, string, or null.';
+    return '令牌过期时间无效，应为数字、字符串或空值';
   }
   if (firstPath === 'accountId') {
     return '账号 ID 无效';
   }
   if (firstPath === 'wait') {
-    return 'Invalid wait. Expected boolean.';
+    return '等待参数无效，应为布尔值';
   }
   if (firstPath === 'models') {
-    return 'Invalid models. Expected string[].';
+    return '模型列表无效，应为字符串数组';
   }
-  return 'Invalid account payload.';
+  return '连接请求参数无效';
 }
 
 const parserOptions = { formatError: formatAccountsPayloadError };
 
 export const parseAccountListQuery = createPayloadParser(accountListQuerySchema, {
-  formatError: (error) => `Invalid ${String(error.issues[0]?.path[0] ?? 'account query')}`,
+  formatError: (error) => {
+    const field = error.issues[0]?.path[0];
+    return field ? `连接查询参数 ${String(field)} 无效` : '连接查询参数无效';
+  },
 });
 export const parseAccountCreatePayload = createPayloadParser(accountCreatePayloadSchema, parserOptions);
 export const parseAccountUpdatePayload = createPayloadParser(accountUpdatePayloadSchema, parserOptions);

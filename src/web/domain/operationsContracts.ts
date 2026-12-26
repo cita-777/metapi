@@ -26,7 +26,7 @@ export const checkinItemSchema = z.object({ id: num, accountId: num, accountName
 export const checkinQuerySchema = z.object({ items: z.array(checkinItemSchema), total: num, limit: num, offset: num, summary: z.object({ success: num, failed: num, skipped: num }), retryAccountIds: z.array(num), retryLimitReached: flag.default(false) });
 export const eventItemSchema = z.object({ id: num, type: str, relatedId: num.nullable(), relatedType: str.nullable(), title: str, message: str.nullable(), level: str.nullable(), read: flag.nullable(), createdAt: str.nullable() });
 export const eventsQuerySchema = z.object({ items: z.array(eventItemSchema), total: num, globalUnread: num, limit: num, offset: num });
-export const announcementItemSchema = z.object({ id: num, siteId: num, title: str, content: str, platform: str, level: str, sourceUrl: str.nullable(), upstreamCreatedAt: str.nullable(), firstSeenAt: str.nullable(), readAt: str.nullable(), endsAt: str.nullable() });
+export const announcementItemSchema = z.object({ id: num, siteId: num, sourceKey: str.optional(), title: str, content: str, platform: str, level: str, sourceUrl: str.nullable(), upstreamCreatedAt: str.nullable(), firstSeenAt: str.nullable(), readAt: str.nullable(), endsAt: str.nullable() });
 export const announcementsQuerySchema = z.object({ items: z.array(announcementItemSchema), total: num, globalUnread: num, limit: num, offset: num });
 export type CheckinItem = z.infer<typeof checkinItemSchema>;
 export type EventItem = z.infer<typeof eventItemSchema>;
@@ -37,3 +37,10 @@ export const importResultSchema = z.object({ success: flag, allImported: flag.op
 export type ImportResult = z.infer<typeof importResultSchema>;
 export const notificationResultSchema = z.object({ success: flag, message: str, attempted: num, succeeded: num, failed: num, channels: z.array(z.object({ channel: str, attempted: flag, succeeded: flag, error: str.nullable() })) });
 export const runtimeSettingsPatchSchema = runtimeSettingsSchema.omit({ serverChanKeyMasked: true, telegramBotTokenMasked: true, smtpPassMasked: true, proxyTokenMasked: true, currentAdminIp: true, serverTimeZone: true, pendingFields: true, restartRequired: true }).partial().extend({ serverChanKey: str.optional(), telegramBotToken: str.optional(), smtpPass: str.optional(), proxyToken: str.optional(), clearSecrets: z.array(str).optional() });
+
+/** 校验契约失败时抛出可读中文错误，避免把 Zod 默认英文 JSON 暴露到界面。 */
+export function parseContract<T>(schema: z.ZodType<T>, value: unknown, message: string): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new Error(message, { cause: result.error });
+  return result.data;
+}

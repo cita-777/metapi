@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type ProxyTestRequestEnvelope } from './api.js';
+import { ApiError, api, type ProxyTestRequestEnvelope } from './api.js';
 import { clearAuthSession, getAuthToken, persistAuthSession } from './authSession.js';
+import { NETWORK_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { resolveLoginErrorMessage } from './loginError.js';
 
 function createMemoryStorage() {
   const store = new Map<string, string>();
@@ -512,5 +514,77 @@ describe('api proxy test timeout handling', () => {
     finish(Response.json({ error: 'invalid token' }, { status: 401 }));
     await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
     expect(getAuthToken()).toBe('token-b');
+  });
+
+  it.each([
+    ['Chrome', 'Failed to fetch'],
+    ['Firefox', 'NetworkError when attempting to fetch resource.'],
+    ['Safari', 'Load failed'],
+  ])('normalizes %s offline fetch TypeError into Chinese network guidance', async (_browser, raw) => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError(raw)));
+    const failure = await api.getSites().catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.message).toBe(NETWORK_ERROR_MESSAGE);
+    expect(failure.message).not.toContain(raw);
+  });
+
+  it('maps non-JSON 502 HTML responses to a Chinese status error and retains raw HTML in payload', async () => {
+    const html = '<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(html, {
+          status: 502,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        }),
+      ),
+    );
+    const failure = await api.getSites().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({
+      status: 502,
+      message: '服务暂时不可用（HTTP 502），请稍后重试',
+      payload: html,
+    });
+    expect((failure as ApiError).message).not.toContain('<html');
+  });
+
+  it('throws a Chinese 401 ApiError when no auth token is present', async () => {
+    clearAuthSession();
+    const failure = await api.getSites().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({
+      status: 401,
+      message: '登录已失效，请重新登录',
+    });
+  });
+
+  it('keeps AbortError name with a Chinese cancellation message instead of a network error', async () => {
+    installPendingFetch();
+    const controller = new AbortController();
+    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+    controller.abort();
+    const failure = await pending;
+    expect(failure).toMatchObject({ name: 'AbortError', message: '请求已取消' });
+    expect(failure.message).not.toBe(NETWORK_ERROR_MESSAGE);
+  });
+
+  it('preserves login error classification for 403 IP allowlist and 401 invalid token responses', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(Response.json({ error: 'IP not allowed', clientIp: '203.0.113.5' }, { status: 403 }))
+        .mockResolvedValueOnce(Response.json({ error: 'Invalid token' }, { status: 401 })),
+    );
+    const ipFailure = await api.validateAuthToken('bad-token').catch((error: unknown) => error);
+    expect(ipFailure).toBeInstanceOf(ApiError);
+    expect(
+      resolveLoginErrorMessage((ipFailure as ApiError).status, (ipFailure as ApiError).message),
+    ).toBe('当前 IP 不在管理白名单中');
+    const tokenFailure = await api.validateAuthToken('bad-token').catch((error: unknown) => error);
+    expect(tokenFailure).toBeInstanceOf(ApiError);
+    expect(
+      resolveLoginErrorMessage((tokenFailure as ApiError).status, (tokenFailure as ApiError).message),
+    ).toBe('登录令牌无效');
   });
 });

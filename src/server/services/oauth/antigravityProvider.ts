@@ -87,12 +87,12 @@ async function postAntigravityToken(
   }));
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `antigravity token exchange failed with status ${response.status}`);
+    throw new Error(text || `Antigravity 令牌交换失败（HTTP ${response.status}）`);
   }
   const payload = await response.json() as GoogleOAuthTokenPayload;
   const accessToken = asNonEmptyString(payload.access_token);
   if (!accessToken) {
-    throw new Error('antigravity token exchange response missing access token');
+    throw new Error('Antigravity 令牌交换响应缺少 access_token');
   }
   return {
     accessToken,

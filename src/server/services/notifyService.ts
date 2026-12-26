@@ -246,7 +246,7 @@ export async function sendNotification(
               throw new Error('企业微信 Webhook 返回了无效 JSON');
             }
             if (typeof payload?.errcode === 'number' && payload.errcode !== 0) {
-              throw new Error(`企业微信 Webhook 返回错误 ${payload.errcode}: ${payload.errmsg || 'unknown error'}`);
+              throw new Error(`企业微信 Webhook 返回错误 ${payload.errcode}: ${payload.errmsg || '未知错误'}`);
             }
           }
           if (isFeishuWebhook) {
@@ -257,7 +257,7 @@ export async function sendNotification(
               throw new Error('飞书 Webhook 返回了无效 JSON');
             }
             if (typeof payload?.code === 'number' && payload.code !== 0) {
-              throw new Error(`飞书 Webhook 返回错误 ${payload.code}: ${payload.msg || 'unknown error'}`);
+              throw new Error(`飞书 Webhook 返回错误 ${payload.code}: ${payload.msg || '未知错误'}`);
             }
           }
         },

@@ -9,6 +9,7 @@ import {
   FormSection,
   Toggle,
 } from "@/components/shared/ManagementUi";
+import { ErrorText } from "@/components/shared/ErrorText";
 import { invalidateDomains, useDomainResource } from "@/app/domainResources";
 import { ApiError, type ApiRequestOptions } from "../../../../api";
 import { createUuid } from "../../../../browser";
@@ -36,7 +37,7 @@ import {
   useSites,
   type ManagementAccount,
 } from "./resourceQueries";
-import { connectionLabel, needsCredentialRepair } from "./connectionState";
+import { connectionLabel, connectionProblem, needsCredentialRepair } from "./connectionState";
 import { requiresOAuth } from "./siteSetup";
 
 const CREATE_SITE_OPTION = "__create_site__";
@@ -777,6 +778,15 @@ export function ConnectionEditor({
           {value.oauthProvider
             ? "授权已失效，重新授权后恢复"
             : "凭据已失效，填写新的凭据并保存后恢复"}
+        </p>
+      )}
+      {/* 卡片上只放得下简短的原因，完整内容和站点的原文在这里看。 */}
+      {value?.status === "active" && value.site.status === "active" && connectionProblem(value) && (
+        <p
+          role="status"
+          className="rounded-control bg-[var(--cb-warn-soft)] px-4 py-3 text-sm break-words text-[var(--cb-warn)]"
+        >
+          <ErrorText error={connectionProblem(value)} expandable />
         </p>
       )}
       {(value || draft.mode !== "oauth") &&

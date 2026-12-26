@@ -153,7 +153,7 @@ describe('sites api endpoints', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('Duplicate apiEndpoints url');
+    expect((response.json() as { error?: string }).error).toContain('备用地址重复');
   });
 
   it('includes apiEndpoints in GET /api/sites using stable endpoint order', async () => {
@@ -239,7 +239,7 @@ describe('sites api endpoints', () => {
       payload: { maxConcurrency: 100_001 },
     });
     expect(invalid.statusCode).toBe(400);
-    expect((invalid.json() as { error?: string }).error).toContain('0 to 100000');
+    expect((invalid.json() as { error?: string }).error).toContain('0 到 100000');
   });
 
   it('rejects oversized apiEndpoints urls on create and update', async () => {
