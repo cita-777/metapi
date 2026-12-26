@@ -1,6 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { proxyLogSearchText } from '../db/proxyLogSearch.js';
 import type {
   InsightLog,
   InsightLogQuery,
@@ -79,7 +80,11 @@ export function buildInsightLogFilter(query: InsightLogQuery): SQL | undefined {
     const match = or(
       like(schema.proxyLogs.modelRequested, pattern),
       like(schema.proxyLogs.modelActual, pattern),
-      like(schema.proxyLogs.errorMessage, pattern),
+      // 去掉前缀只会缩小匹配范围。先用原列排除无关行，再校验用户能看到的内容。
+      and(
+        like(schema.proxyLogs.errorMessage, pattern),
+        like(proxyLogSearchText(schema.proxyLogs.errorMessage, runtimeDbDialect), pattern),
+      ),
       like(schema.accounts.username, pattern),
       like(schema.proxyLogs.clientFamily, pattern),
     );

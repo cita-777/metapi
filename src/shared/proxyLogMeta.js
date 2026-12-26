@@ -14,6 +14,16 @@ const retryReasons = new Set(['body', 'headers', 'media_type', 'oauth_refresh', 
   'compact', 'transport', 'endpoint', 'address', 'capacity']);
 const streamEndReasons = new Set(['completed', 'upstream_error', 'client_abort', 'timeout']);
 
+// 展示与数据库搜索共用同一条规则。只识别开头的一段完整记录，正文里的方括号不参与匹配。
+function alternatives(values) {
+  return `(?:${Array.from(values, (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`;
+}
+const transportPattern = alternatives(transports);
+const dispatchPattern = `${alternatives(endpoints.keys())},${transportPattern},${alternatives(retryReasons)}?`;
+export const proxyProtocolPrefix = new RegExp(
+  String.raw`^\s*\[wire:(1\|${alternatives(protocols)}\|${transportPattern}\|${alternatives(streamEndReasons)}?(?:\|${dispatchPattern})*)\]\s*`,
+);
+
 export function classifyProxyEndpoint(path) {
   const pathname = path.split('?', 1)[0];
   const endpoint = pathname.match(/:(?:streamGenerateContent|generateContent|countTokens)$/)?.[0] ?? pathname;
@@ -34,16 +44,11 @@ export function serializeProxyProtocol({ downstreamProtocol, downstreamTransport
 }
 
 function parseProxyProtocol(raw) {
-  if (!raw) return;
-  const [version, downstreamProtocol, downstreamTransport, end, ...entries] = raw.split('|');
-  if (version !== '1' || !protocols.has(downstreamProtocol) || !transports.has(downstreamTransport)
-    || (end !== '' && !streamEndReasons.has(end))) return;
+  const [, downstreamProtocol, downstreamTransport, end, ...entries] = raw.split('|');
   const dispatches = [];
   const reasons = new Set();
   for (const entry of entries) {
-    const [endpoint, transport, retryReason, extra] = entry.split(',');
-    if (!endpoints.has(endpoint) || !transports.has(transport) || extra !== undefined
-      || (retryReason !== '' && !retryReasons.has(retryReason))) return;
+    const [endpoint, transport, retryReason] = entry.split(',');
     dispatches.push({ endpoint, transport, ...(retryReason ? { retryReason } : {}) });
     if (retryReason) reasons.add(retryReason);
   }
@@ -57,14 +62,15 @@ function parseProxyProtocol(raw) {
 }
 
 export function parseProxyLogMetadata(rawMessage) {
-  const protocol = parseProxyProtocol(rawMessage.match(/^\s*\[wire:([^\]]+)\]/)?.[1]);
+  const prefix = rawMessage.match(proxyProtocolPrefix);
+  const protocol = prefix && parseProxyProtocol(prefix[1]);
   const clientMatch = rawMessage.match(/\[client:([^\]]+)\]/i);
   const sessionMatch = rawMessage.match(/\[session:([^\]]+)\]/i);
   const downstreamMatch = rawMessage.match(/\[downstream:([^\]]+)\]/i);
   const upstreamMatch = rawMessage.match(/\[upstream:([^\]]+)\]/i);
   const usageMatch = rawMessage.match(/\[usage:([^\]]+)\]/i);
-  const messageText = rawMessage.replace(
-    /^\s*(?:\[(?:wire|client|session|downstream|upstream|usage):[^\]]+\]\s*)+/i,
+  const messageText = rawMessage.slice(prefix?.[0].length ?? 0).replace(
+    /^\s*(?:\[(?:client|session|downstream|upstream|usage):[^\]]+\]\s*)+/i,
     '',
   ).trim();
 

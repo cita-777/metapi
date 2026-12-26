@@ -655,6 +655,13 @@ describe("stats proxy logs routes", () => {
         },
       });
     }
+    // 原版按模型和密钥信息搜索。新版还匹配原有接口路径，但两者都不匹配派发元信息。
+    for (const [search, legacy, filtered] of [["completed", 0, 0], ["responses", 0, 1], ["observed-model", 1, 1]] as const) {
+      for (const [scope, count] of [["", legacy], ["&summaryScope=filtered", filtered]] as const) {
+        const response = await app.inject({ method: "GET", url: `${root}?search=${search}${scope}` });
+        expect(response.json()).toMatchObject({ total: count, summary: { totalCount: count } });
+      }
+    }
   });
 
   it("returns unknown usage source and nullable token fields for logs without recovered usage", async () => {

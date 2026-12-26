@@ -27,6 +27,15 @@ describe('proxyLogMeta', () => {
     });
   });
 
+  it('只移除开头一段有效的派发信息，保留正文中的方括号与相似文本', () => {
+    const valid = '[wire:1|responses|sse|completed|/v1/responses,sse,]';
+    for (const body of ['[wire:invalid] HTTP 502 ]', '[wire:1|wrong|http|] error', '[wire:unfinished']) {
+      expect(parseProxyLogMetadata(body).messageText).toBe(body);
+      expect(parseProxyLogMetadata(`${valid} [client:codex] ${body}`).messageText).toBe(body);
+    }
+    expect(parseProxyLogMetadata(`${valid} [downstream:/chat] ${valid} error`).messageText).toBe(`${valid} error`);
+  });
+
   it('handles mixed-case, partial, reordered, and empty metadata safely', () => {
     expect(parseProxyLogMetadata('[CLIENT:codex] [SESSION:turn-1] boom')).toEqual({
       clientKind: 'codex',
