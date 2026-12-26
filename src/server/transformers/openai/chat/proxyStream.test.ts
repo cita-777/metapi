@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createChatProxyStreamSession } from './proxyStream.js';
 import { config } from '../../../config.js';
+import { withConfig } from '../../../test-fixtures/withConfig.js';
 
 const frame = (type: string, payload: Record<string, unknown>) => (
   `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
@@ -103,6 +104,51 @@ async function replayChat(frames: unknown[]) {
 
 describe('Chat 同协议流', () => {
   const usage = { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, provider_detail: { unit: 'tokens' } };
+
+  it.each([
+    { kind: 'refusal', fields: { refusal: 'declined' } },
+    { kind: 'audio.data', fields: { audio: { data: 'AQI=' } } },
+    { kind: 'audio.transcript', fields: { audio: { transcript: 'hello' } } },
+  ])('整包回退保留仅含 $kind 的有效输出', ({ fields }) => {
+    withConfig({ proxyEmptyContentFailEnabled: true });
+    const writes: string[] = [];
+    const session = createChatProxyStreamSession({
+      downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+      writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+    });
+    const message = { role: 'assistant', content: null, ...fields };
+    const payload = { choices: [{ index: 2, message }] };
+    expect(session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload)).status).toBe('completed');
+    expect(JSON.parse(writes[0].slice(6)).choices).toMatchObject([{ index: 2, delta: message }]);
+    expect(writes.at(-1)?.trim()).toBe('data: [DONE]');
+  });
+
+  it.each([
+    { refusal: 'declined' }, { audio: { data: 'AQI=' } }, { audio: { transcript: 'hello' } },
+  ])('流式增量保留非文本输出并在后续结束块后正常结束 %#', async (fields) => {
+    withConfig({ proxyEmptyContentFailEnabled: true });
+    const { result, output } = await replayChat([
+      { choices: [{ index: 2, delta: { content: null, ...fields } }] },
+      { choices: [{ index: 2, delta: {}, finish_reason: 'stop' }] },
+      { choices: [], usage },
+    ]);
+    expect(result.status).toBe('completed');
+    expect(output).toMatchObject([
+      { choices: [{ index: 2, delta: fields }] },
+      { choices: [{ index: 2, finish_reason: 'stop' }] },
+      { choices: [], usage }, '[DONE]',
+    ]);
+  });
+
+  it('空拒答文本和音频元数据不能单独触发有效输出', async () => {
+    withConfig({ proxyEmptyContentFailEnabled: true });
+    const { result, output } = await replayChat([
+      { choices: [{ delta: { refusal: ' ', audio: { id: 'a', data: '', transcript: ' ' } } }] },
+      { choices: [], usage },
+    ]);
+    expect(result.status).toBe('failed');
+    expect(output).toEqual([]);
+  });
 
   it('用量尾块保留空 choices，不清空已经收到的结束原因', async () => {
     const tail = { id: 'x', choices: [], usage, vendor: 'last' };

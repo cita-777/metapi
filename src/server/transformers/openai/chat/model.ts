@@ -40,6 +40,8 @@ export type OpenAiChatRequestEnvelope = ProtocolRequestEnvelope<
 >;
 
 export type OpenAiChatToolCall = {
+  index?: number;
+  source?: Record<string, unknown>;
   id: string;
   name: string;
   arguments: string;
@@ -72,12 +74,7 @@ export type OpenAiChatChoiceDelta = {
   role?: 'assistant';
   contentDelta?: string;
   reasoningDelta?: string;
-  toolCallDeltas?: Array<{
-    index: number;
-    id?: string;
-    name?: string;
-    argumentsDelta?: string;
-  }>;
+  toolCallDeltas?: NormalizedStreamEvent['toolCallDeltas'];
   finishReason?: string | null;
   annotations?: Array<Record<string, unknown>>;
   citations?: string[];

@@ -327,6 +327,27 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.json()?.output_text).toContain('ok after codex forbidden refresh');
   });
 
+  it('不会用 Connection 点名的会话和客户端标识构造 Codex OAuth 请求头', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({
+      id: 'resp_hop', object: 'response', status: 'completed', output_text: 'ok',
+    }));
+    const response = await app.inject({
+      method: 'POST', url: '/v1/responses',
+      headers: {
+        connection: 'session-id, thread-id, user-agent, originator',
+        'session-id': 'one-hop', 'thread-id': 'one-hop',
+        'user-agent': 'codex_chatgpt_desktop/1.2.3', originator: 'Codex Desktop',
+      },
+      payload: { model: 'gpt-5.2-codex', input: 'hello' },
+    });
+    expect(response.statusCode).toBe(200);
+    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers);
+    expect(headers.get('originator')).toBe('codex_cli_rs');
+    expect(headers.get('session_id')).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(headers.has('conversation_id')).toBe(false);
+    expect(headers.has('thread-id')).toBe(false);
+  });
+
   it('infers official codex originator from desktop user-agent when downstream originator is absent', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
       id: 'resp_codex_desktop_originator',

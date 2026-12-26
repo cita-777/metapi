@@ -57,6 +57,7 @@ export const openAiChatStream = {
         Array.isArray(payload.choices) && payload.choices.length === 1 ? payload : { ...payload, choices: [choice] },
         state,
         modelName,
+        'openai-chat',
       );
       if (state !== context) {
         context.id = state.id;

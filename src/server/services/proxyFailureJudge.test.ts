@@ -5,6 +5,16 @@ import { detectProxyFailure } from './proxyFailureJudge.js';
 describe('detectProxyFailure (empty content)', () => {
   beforeEach(() => withConfig({ proxyEmptyContentFailEnabled: true }));
 
+  it.each(['message', 'delta'])('识别 %s 中的拒答、音频和转录，不把空值当作内容', (key) => {
+    const judge = (fields: object) => detectProxyFailure({
+      rawText: JSON.stringify({ choices: [{ [key]: { content: null, ...fields } }] }),
+    });
+    expect(judge({ refusal: 'declined' })).toBeNull();
+    expect(judge({ audio: { data: 'AQI=' } })).toBeNull();
+    expect(judge({ audio: { transcript: 'hi' } })).toBeNull();
+    expect(judge({ refusal: ' ', audio: { id: 'a', data: '', transcript: ' ' } })).toMatchObject({ status: 502 });
+  });
+
   it('flags empty assistant content even when total tokens > 0', () => {
     const rawText = JSON.stringify({
       id: 'chatcmpl_empty',

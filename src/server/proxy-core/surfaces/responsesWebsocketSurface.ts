@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import WebSocket, { type RawData } from 'ws';
 import { on } from 'node:events';
 import { text as readStreamText } from 'node:stream/consumers';
-import { headerValueToString } from '../../shared/headers.js';
+import { headerValueToString, withoutConnectionHeaders } from '../../shared/headers.js';
 import { type createCodexWebsocketRuntime, CodexWebsocketRuntimeError } from '../runtime/codexWebsocketRuntime.js';
 import { buildCodexSessionResponseStoreKey } from '../runtime/codexSessionResponseStore.js';
 import { authorizeProxyRequest } from '../../middleware/auth.js';
@@ -319,13 +319,13 @@ function createOutputCollector() {
 async function forwardResponsesRequestViaHttp(input: {
   app: FastifyInstance;
   socket: WebSocket;
-  request: IncomingMessage;
+  headers: IncomingMessage['headers'];
   payload: Record<string, unknown>;
   preserveIncrementalMode: boolean;
   authToken: string;
 }): Promise<unknown[] | null> {
   const injectHeaders: Record<string, string | string[]> = {
-    ...buildInjectHeaders(input.request),
+    ...buildInjectHeaders(input.headers),
     [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
     ...(input.preserveIncrementalMode ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
   };
@@ -399,9 +399,9 @@ async function forwardResponsesRequestViaHttp(input: {
   return output.output();
 }
 
-function buildInjectHeaders(request: IncomingMessage): Record<string, string | string[]> {
+function buildInjectHeaders(source: IncomingMessage['headers']): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {};
-  for (const [rawKey, rawValue] of Object.entries(request.headers)) {
+  for (const [rawKey, rawValue] of Object.entries(source)) {
     const key = rawKey.toLowerCase();
     if (!rawValue) continue;
     if (
@@ -552,10 +552,11 @@ export async function handleResponsesWebsocketConnection(
   authContext: ResponsesWebsocketAuthContext,
   codexWebsocketRuntime: ResponsesRuntime,
 ) {
-  const websocketSessionId = headerValueToString(request.headers['session-id'])
-    || headerValueToString(request.headers['session_id'])
-    || headerValueToString(request.headers['conversation-id'])
-    || headerValueToString(request.headers['conversation_id'])
+  const headers = withoutConnectionHeaders(request.headers);
+  const websocketSessionId = headerValueToString(headers['session-id'])
+    || headerValueToString(headers['session_id'])
+    || headerValueToString(headers['conversation-id'])
+    || headerValueToString(headers['conversation_id'])
     || randomUUID();
   const runtimeSessionKeys = new Set<string>();
   let lastRequest: Record<string, unknown> | null = null;
@@ -700,7 +701,7 @@ export async function handleResponsesWebsocketConnection(
 
           if (codexWebsocketChannel) {
             const downstreamHeaders: Record<string, unknown> = {
-              ...(request.headers as Record<string, unknown>),
+              ...headers,
               [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
               ...(supportsIncrementalInput ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
             };
@@ -725,7 +726,7 @@ export async function handleResponsesWebsocketConnection(
           const forwarded = await forwardResponsesRequestViaHttp({
             app,
             socket,
-            request,
+            headers,
             payload: normalized.request,
             preserveIncrementalMode: supportsIncrementalInput,
             authToken: authContext.token,

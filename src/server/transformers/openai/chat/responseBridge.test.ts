@@ -115,6 +115,37 @@ describe('openai chat response bridge', () => {
     expect(JSON.stringify(payload)).not.toContain('"reasoning":');
   });
 
+  it('缺省 content 的 Chat 消息保留 parts 中的正文，独立的推理字段不回填正文', () => {
+    const normalized = normalizeOpenAiChatFinalToNormalized({
+      choices: [
+        { message: { parts: [{ type: 'text', text: 'visible' }] } },
+        { message: { reasoning: 'plan' } },
+      ],
+    }, 'test');
+    expect(normalized.choices).toMatchObject([
+      { content: 'visible' }, { content: '', reasoningContent: 'plan' },
+    ]);
+  });
+
+  it('整包和流式回退过滤无效工具后按原始项保留扩展和下标', () => {
+    const tool_calls = [
+      { index: 0, tag: 'A' },
+      { index: 1, tag: 'B', function: { arguments: 'x', extra: 'first' } },
+      { tag: 'C', function: { name: 'second', extra: 'second' } },
+      { index: 1, tag: 'D', function: { arguments: 'y', extra: 'third' } },
+      { index: 0, tag: 'E', function: { arguments: 'z', extra: 'last' } },
+    ];
+    const normalized = normalizeOpenAiChatFinalToNormalized({ choices: [{ message: { tool_calls } }] }, 'test');
+    expect(buildNormalizedFinalToOpenAiChatPayload(normalized)).toMatchObject({
+      choices: [{ message: { tool_calls: tool_calls.slice(1) } }],
+    });
+    expect(buildNormalizedFinalToOpenAiChatChunks(normalized)[0]).toMatchObject({
+      choices: [{ delta: { tool_calls: [
+        tool_calls[1], { ...tool_calls[2], index: 2 }, tool_calls[3], tool_calls[4],
+      ] } }],
+    });
+  });
+
   it('消息只有工具时保留显式空值和函数扩展，补齐缺失的 id', () => {
     const normalized = normalizeOpenAiChatFinalToNormalized({
       choices: [{ message: { content: null, tool_calls: [{ function: { name: 'find', arguments: '{}', extra: 1 } }] } }],

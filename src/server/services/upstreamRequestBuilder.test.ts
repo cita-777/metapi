@@ -6,6 +6,69 @@ import {
 } from './upstreamRequestBuilder.js';
 
 describe('upstreamRequestBuilder', () => {
+  it.each(['openai', 'codex'])('Responses 在 %s 过滤 Connection 指定的所有下游头，保留上游生成值', (sitePlatform) => {
+    const downstreamHeaders = {
+      CoNnEcTion: [' keep-alive, Thread-ID, version , SESSION-id, ', 'x-codex-turn-state, X-OpenAI-Subagent, OpenAI-Beta'],
+      connection: ' X-ResponsesAPI-Include-Timing-Metrics, Authorization, Content-Type, X-Stainless-Os ',
+      'Thread-Id': 'one-hop', Version: 'one-hop', 'session-id': 'one-hop', 'x-codex-turn-state': 'one-hop',
+      'x-openai-subagent': 'one-hop', 'OpenAI-Beta': 'one-hop', 'x-stainless-os': 'one-hop',
+      'x-responsesapi-include-timing-metrics': 'one-hop', 'x-codex-window-id': 'window',
+    };
+    const { headers } = buildUpstreamEndpointRequest({
+      endpoint: 'responses', modelName: 'test', stream: true, sitePlatform, tokenValue: 'fixture',
+      downstreamFormat: 'responses', openaiBody: {}, responsesOriginalBody: { input: 'hello' }, downstreamHeaders,
+    });
+    expect(Object.values(headers)).not.toContain('one-hop');
+    expect(headers).toMatchObject({
+      Authorization: 'Bearer fixture', 'Content-Type': 'application/json', 'x-codex-window-id': 'window',
+    });
+    if (sitePlatform === 'codex') {
+      expect(headers.Version).toBeTruthy();
+      expect(headers.Session_id).toBeTruthy();
+      expect(headers.Connection).toBe('Keep-Alive');
+    }
+    expect(downstreamHeaders['Thread-Id']).toBe('one-hop');
+  });
+
+  it('Chat 过滤 Connection 点名的普通透传字段，未点名的字段不变', () => {
+    const { headers } = buildUpstreamEndpointRequest({
+      endpoint: 'chat', modelName: 'test', stream: true, tokenValue: 'fixture', downstreamFormat: 'openai',
+      openaiBody: {}, downstreamHeaders: { connection: 'accept-language', 'Accept-Language': 'one-hop', 'user-agent': 'client' },
+    });
+    expect(headers).not.toHaveProperty('accept-language');
+    expect(headers['user-agent']).toBe('client');
+  });
+
+  it.each(['messages', 'count_tokens'])('%s 在判断 Claude Code 标识前排除 Connection 指定的字段', (endpoint) => {
+    const input = {
+      modelName: 'test', sitePlatform: 'claude', tokenValue: 'fixture',
+      downstreamHeaders: {
+        Connection: ['User-Agent, x-app, X-Claude-Feature, x-stainless-os', 'anthropic-version, x-api-key, content-type'],
+        'User-Agent': 'claude-cli/9.9.9', 'X-App': 'one-hop', 'X-Claude-Feature': 'one-hop',
+        'X-Stainless-Os': 'one-hop', 'Anthropic-Version': 'one-hop', 'X-Stainless-Lang': 'keep',
+      },
+    };
+    const { headers } = endpoint === 'messages'
+      ? buildUpstreamEndpointRequest({ ...input, endpoint, stream: false, downstreamFormat: 'claude', openaiBody: {} })
+      : buildClaudeCountTokensUpstreamRequest({ ...input, claudeBody: {} });
+    expect(headers).toMatchObject({
+      'User-Agent': 'claude-cli/2.1.63 (external, cli)', 'X-App': 'cli', 'X-Stainless-Lang': 'keep',
+      'anthropic-version': '2023-06-01', 'x-api-key': 'fixture',
+    });
+    expect(new Headers(headers).get('content-type')).toBe('application/json');
+    expect(Object.values(headers)).not.toContain('one-hop');
+  });
+
+  it.each(['keep-alive', 'Upgrade'])('Connection 为 %s 时保留客户端标识', (connection) => {
+    const { headers } = buildUpstreamEndpointRequest({
+      endpoint: 'responses', modelName: 'test', stream: true, sitePlatform: 'codex', tokenValue: 'fixture',
+      downstreamFormat: 'responses', openaiBody: {}, responsesOriginalBody: { input: 'hello' },
+      downstreamHeaders: { connection, upgrade: 'websocket', 'Thread-Id': 'keep', 'Session-Id': 'client' },
+    });
+    expect(headers).toMatchObject({ 'thread-id': 'keep', Session_id: 'client', Connection: 'Keep-Alive' });
+    expect(headers).not.toHaveProperty('upgrade');
+  });
+
   const privateHeaders = {
     Authorization: 'Bearer downstream-only', 'X-Api-Key': 'downstream-only', 'X-Goog-Api-Key': 'downstream-only',
     Cookie: 'downstream-only', 'Proxy-Authorization': 'downstream-only', 'X-Forwarded-For': 'downstream-only',

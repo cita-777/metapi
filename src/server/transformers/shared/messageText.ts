@@ -1,4 +1,4 @@
-import { isNonNullObject, isRecord } from '../../shared/values.js';
+import { isNonEmptyString, isNonNullObject, isRecord } from '../../shared/values.js';
 import { extractInlineThinkTags } from './thinkTagParser.js';
 
 export function joinNonEmpty(parts: string[]): string {
@@ -8,7 +8,15 @@ export function joinNonEmpty(parts: string[]): string {
     .join('\n\n');
 }
 
-type MessageTextFormat = 'mixed' | 'openai-chat';
+// Chat 的拒答和音频可以独立于 content 返回。音频标识和过期时间本身不代表输出。
+export function hasChatRefusalOrAudio(message: unknown): boolean {
+  if (!isRecord(message)) return false;
+  if (isNonEmptyString(message.refusal)) return true;
+  const audio = message.audio;
+  return isRecord(audio) && (isNonEmptyString(audio.data) || isNonEmptyString(audio.transcript));
+}
+
+export type MessageTextFormat = 'mixed' | 'openai-chat';
 
 function reasoningPart(item: Record<string, unknown>, format: MessageTextFormat): string | undefined {
   if (format === 'openai-chat') {

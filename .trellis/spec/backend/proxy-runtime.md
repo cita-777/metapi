@@ -15,6 +15,7 @@
 
 ## 客户端标识与用量
 
+- 在选择透传字段、推导 OAuth 客户端标识和会话之前，使用 `shared/headers.ts` 的 `withoutConnectionHeaders` 移除下游 `Connection` 及其声明的逐跳字段。按逗号拆分所有值，忽略大小写和两侧空白。WebSocket 直连和回退到 HTTP 共享过滤结果。代理随后生成的鉴权、版本、内容类型和连接头不受下游声明影响。回归见 `services/upstreamRequestBuilder.test.ts`、`responses.codex-oauth.test.ts` 和 `responsesWebsocketSurface.test.ts`。
 - `buildUpstreamEndpointRequest` 和 `buildClaudeCountTokensUpstreamRequest` 只在下游 `User-Agent` 以 `claude-cli/` 开头时采用该值和非空的 `x-app`。未提供应用名时保留 `cli`，其他客户端沿用默认标识。Claude OAuth 和 API Key 分别使用账户生成的 `Authorization` 和 `x-api-key`。协议前缀不能放行凭据、Cookie 或网络来源。
 - `extractCodexResponsesIdentity` 只为 Responses 选取线程、请求、窗口、父线程及子任务标识。不能放行整个 `x-codex-*`。客户端显式提供 `session-id` 时，Codex 运行时同时保留该拼写和已有的 `Session_id`，仍按原会话优先级取值。用 `services/upstreamRequestBuilder.test.ts` 验证普通 Responses 和 Codex 两条路径。
 - 站点请求头在 `withSiteRecordProxyRequestInit` 或 `withSiteProxyRequestInit` 合并。默认请求值优先，仅 `customHeadersOverrideRequestHeaders` 开启时站点值优先。见 `services/siteProxy.test.ts`。

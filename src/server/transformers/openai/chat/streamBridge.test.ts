@@ -10,6 +10,64 @@ function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
 }
 
 describe('openai chat stream bridge', () => {
+  it.each(['delta', 'message'])('从 %s 过滤无效工具后仍按原始项合并扩展', (key) => {
+    const context = openAiChatStream.createContext('test');
+    const tool_calls = [
+      { index: 0, tag: 'A', function: { extra: 'ignore' } },
+      { index: 1, tag: 'B', function: { arguments: 'x', extra: 'first' } },
+      { tag: 'C', function: { name: 'second', extra: 'second' } },
+      { index: 1, tag: 'D', function: { arguments: 'y', extra: 'third' } },
+      { index: 0, tag: 'E', function: { arguments: 'z', extra: 'last' } },
+    ];
+    const event = openAiChatStream.normalizeEvent({ choices: [{ [key]: { tool_calls } }] }, context, 'test');
+    const [chunk] = parseSsePayloads(openAiChatStream.serializeEvent(event, context));
+    expect(chunk.choices).toMatchObject([{ delta: { tool_calls: [
+      tool_calls[1], { ...tool_calls[2], index: 2 }, tool_calls[3], tool_calls[4],
+    ] } }]);
+  });
+
+  it('主次 choice 按 Chat 规则区分分段推理和正文并独立处理跨块标签', () => {
+    const context = openAiChatStream.createContext('test');
+    const emit = (choices: unknown[]) => parseSsePayloads(openAiChatStream.serializeEvent(
+      openAiChatStream.normalizeEvent({ choices }, context, 'test'), context,
+    ))[0].choices;
+    const first = emit([
+      { index: 0, delta: { content: [{ type: 'reasoning', text: 'first' }, { type: 'text', text: 'one' }] } },
+      { index: 4, delta: { content: [{ type: 'reasoning', text: 'plan' }] } },
+    ]);
+    expect(first).toEqual([
+      { index: 0, delta: { role: 'assistant', content: 'one', reasoning_content: 'first' } },
+      { index: 4, delta: { role: 'assistant', reasoning_content: 'plan' } },
+    ]);
+    emit([{ index: 4, delta: { content: '<thi' } }]);
+    expect(emit([
+      { index: 4, delta: { content: 'nk>hidden</think>two' } },
+      { index: 0, delta: { content: 'plain' } },
+    ])).toMatchObject([
+      { index: 0, delta: { content: 'plain' } },
+      { index: 4, delta: { content: 'two', reasoning_content: 'hidden' } },
+    ]);
+  });
+
+  it('非原生 Chat 的流式内容继续按混合协议解析', () => {
+    const context = openAiChatStream.createContext('test');
+    const event = openAiChatStream.normalizeEvent({
+      choices: [{ delta: { content: [{ thought: true, text: 'hidden' }, { text: 'ok' }] } }],
+    }, context, 'test', false);
+    expect(event).toMatchObject({ contentDelta: 'ok', reasoningDelta: 'hidden' });
+    expect(event).not.toHaveProperty('chatPayload');
+  });
+
+  it('独立的推理字段不能改变后续正文的跨块标签状态', () => {
+    const context = openAiChatStream.createContext('test');
+    const events = [{ reasoning_content: '<thi' }, { content: 'next' }].map((delta) => (
+      openAiChatStream.normalizeEvent({ choices: [{ delta }] }, context, 'test')
+    ));
+    expect(events[0].reasoningDelta).toBe('<thi');
+    expect(events[0].contentDelta).toBeUndefined();
+    expect(events[1].contentDelta).toBe('next');
+  });
+
   it('保留各层流式字段，并优先输出归一化的内容和工具下标', () => {
     const context = openAiChatStream.createContext('test');
     const logprobs = { content: [{ token: 'a', logprob: -0.2 }] };

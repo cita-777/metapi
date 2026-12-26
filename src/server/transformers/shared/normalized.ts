@@ -4,6 +4,8 @@ export {
   buildOpenAiStreamChunk,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  getChatMessageContent,
+  mergeOpenAiToolCall,
   normalizeStopReason,
   normalizeUpstreamFinalResponse,
   normalizeUpstreamStreamEvent,

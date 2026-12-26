@@ -68,7 +68,7 @@ const selected = {
 const turn = { type: 'response.create', model: 'test-model', input: [] };
 const usage = { input_tokens: 4, output_tokens: 2, total_tokens: 6 };
 
-async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
+async function setup(platform = 'codex', afterHttpResponse?: Promise<void>, headers: Record<string, string> = {}) {
   withConfig({ proxyRequestTimeoutSec: 0, proxyGlobalConcurrencyLimit: 1, codexUpstreamWebsocketEnabled: true });
   const auth = { ok: true as const, token: 'managed-key', source: 'managed' as const, key: { id: 7, name: 'key' },
     policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} } };
@@ -78,9 +78,11 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   const upstream = new ControlledSocket();
   const app = Fastify();
   let httpTurns = 0;
+  let forwardedHeaders: IncomingMessage['headers'] | undefined;
   registerLogicalRequestLifecycle(app);
   app.post('/v1/responses', async (_request, reply) => {
     httpTurns++;
+    forwardedHeaders = _request.headers;
     expect(getCurrentRequestLifecycle()?.auth?.keyId).toBe(7);
     reply.hijack();
     reply.raw.setHeader('content-type', 'text/event-stream');
@@ -94,9 +96,9 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   };
   const runtime = createCodexWebsocketRuntime({ sessionStore: { getOrCreate: () => session, take: () => session, list: () => [session] } });
   const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket,
-    { headers: { 'session-id': 'ws-test' }, socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage,
+    { headers: { 'session-id': 'ws-test', ...headers }, socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage,
     auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
-  return { downstream, upstream, httpTurns: () => httpTurns, close: async () => {
+  return { downstream, upstream, httpHeaders: () => forwardedHeaders, httpTurns: () => httpTurns, close: async () => {
     downstream.close();
     for (const complete of downstream.pendingWrites.splice(0)) complete();
     await connected;
@@ -106,6 +108,18 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
 
 describe('Responses WebSocket 调度与背压', () => {
   afterEach(() => vi.clearAllMocks());
+
+  it('WebSocket 转 HTTP 时先排除 Connection 指定的头，保留其余标识', async () => {
+    const { downstream, httpHeaders, close } = await setup('openai', undefined, {
+      connection: 'Upgrade, Thread-ID', upgrade: 'websocket', 'thread-id': 'one-hop',
+    });
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      expect(httpHeaders()).toMatchObject({ 'session-id': 'ws-test', 'x-metapi-responses-websocket-transport': '1' });
+      expect(httpHeaders()).not.toHaveProperty('thread-id');
+    } finally { await close(); }
+  });
 
   it('首个增量帧立即交付，慢读端阻止后续写入，终态只结算一次', async () => {
     const { downstream, upstream, httpTurns, close } = await setup();

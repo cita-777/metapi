@@ -1,5 +1,6 @@
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
@@ -264,6 +265,7 @@ export async function handleChatSurfaceRequest(
     ? anthropicMessagesTransformer
     : openAiChatTransformer;
   const downstreamPath = downstreamFormat === 'claude' ? '/v1/messages' : '/v1/chat/completions';
+  const downstreamHeaders = withoutConnectionHeaders(request.headers);
   const clientContext = detectDownstreamClientContext({
     downstreamPath,
     headers: request.headers as Record<string, unknown>,
@@ -513,8 +515,8 @@ export async function handleChatSurfaceRequest(
           downstreamFormat,
           claudeOriginalBody,
           forceNormalizeClaudeBody: options.forceNormalizeClaudeBody,
-          downstreamHeaders: request.headers as Record<string, unknown>,
-          providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
+          downstreamHeaders,
+          providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
           codexSessionCacheKey,
         });
         return {

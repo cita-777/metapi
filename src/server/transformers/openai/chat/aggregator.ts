@@ -1,4 +1,5 @@
 import { isNonNullObject } from '../../../shared/values.js';
+import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -25,6 +26,7 @@ type ChoiceAggregate = {
   role?: 'assistant';
   content: string[];
   reasoning: string[];
+  hasRefusalOrAudio: boolean;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   finishReason: string | null;
   annotations: Array<Record<string, unknown>>;
@@ -44,6 +46,7 @@ function createChoiceAggregate(index: number): ChoiceAggregate {
     role: undefined,
     content: [],
     reasoning: [],
+    hasRefusalOrAudio: false,
     toolCalls: [],
     finishReason: null,
     annotations: [],
@@ -64,6 +67,7 @@ function applyChoiceDelta(choice: ChoiceAggregate, event: OpenAiChatChoiceDelta)
   if (event.role) choice.role = event.role;
   if (event.contentDelta) choice.content.push(event.contentDelta);
   if (event.reasoningDelta) choice.reasoning.push(event.reasoningDelta);
+  choice.hasRefusalOrAudio ||= hasChatRefusalOrAudio(event.source?.delta ?? event.source?.message);
   if (event.finishReason) choice.finishReason = event.finishReason;
   if (event.toolCallDeltas) {
     for (const delta of event.toolCallDeltas) {

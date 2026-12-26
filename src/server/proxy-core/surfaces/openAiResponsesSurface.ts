@@ -1,5 +1,6 @@
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { isNonNullObject } from '../../shared/values.js';
+import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
 import { TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
@@ -208,6 +209,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
   downstreamPath: '/v1/responses' | '/v1/responses/compact',
 ) {
     const requestStartedAtMs = Date.now();
+    const downstreamHeaders = withoutConnectionHeaders(request.headers);
     const body = request.body as Record<string, unknown>;
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -360,7 +362,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const oauth = getOauthInfoFromAccount(selected.account);
       const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
       const codexSessionId = isCodexSite
-        ? getCodexSessionHeaderValue(request.headers)
+        ? getCodexSessionHeaderValue(downstreamHeaders)
         : '';
       const codexSessionStoreKey = (
         isCodexSite
@@ -514,8 +516,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
             openaiBody: openAiBody,
             downstreamFormat: 'responses',
             responsesOriginalBody,
-            downstreamHeaders: request.headers as Record<string, unknown>,
-            providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
+            downstreamHeaders,
+            providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
             codexExplicitSessionId: codexSessionId || null,
           });
           const upstreamPath = (

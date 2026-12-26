@@ -1,6 +1,7 @@
 import { isRecord } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
+import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import { type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
 import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, unfinishedChatChoices } from './aggregator.js';
 import {
@@ -92,6 +93,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     for (const choice of chatAggregateState.choices.values()) {
       if (choice.content.length > 0) return true;
       if (choice.reasoning.length > 0) return true;
+      if (choice.hasRefusalOrAudio) return true;
       if (choice.toolCalls.some((item) => item.id || item.name || item.arguments)) return true;
     }
     return false;
@@ -103,6 +105,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       return terminalNormalizedFinal.choices.some((choice) => (
         choice.content.length > 0
         || choice.reasoningContent.length > 0
+        || hasChatRefusalOrAudio(choice.source?.message ?? choice.source?.delta)
         || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
       ));
     }

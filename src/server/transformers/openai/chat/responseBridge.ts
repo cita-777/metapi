@@ -1,6 +1,7 @@
 import { asRecord, isRecord } from '../../../shared/values.js';
 import {
   buildSyntheticOpenAiChunks,
+  mergeOpenAiToolCall,
   normalizeUpstreamFinalResponse,
   serializeFinalResponse,
   type NormalizedFinalResponse,
@@ -45,8 +46,8 @@ function serializeChatChoice(choice: OpenAiChatChoice, stream: boolean) {
     message.reasoning_content = choice.reasoningContent;
   }
   if (Array.isArray(choice.toolCalls) && choice.toolCalls.length > 0) {
-    message.tool_calls = choice.toolCalls.map((toolCall, index) => ({
-      ...(stream ? { index } : {}),
+    message.tool_calls = choice.toolCalls.map((toolCall, index) => mergeOpenAiToolCall(toolCall.source, {
+      ...(stream ? { index: toolCall.index ?? index } : {}),
       id: toolCall.id || `call_${index}`,
       type: 'function',
       function: {
