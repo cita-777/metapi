@@ -27,9 +27,10 @@ import {
 } from '../../transformers/gemini/generate-content/index.js';
 import { createChatEndpointStrategy } from '../../transformers/shared/chatEndpointStrategy.js';
 import { normalizeUpstreamFinalResponse } from '../../transformers/shared/normalized.js';
+import { googleInternalPath } from '../providers/googleInternalPath.js';
 import { resolveAntigravityProviderAction } from '../providers/antigravityRuntime.js';
 import {
-  createGeminiCliStreamReader,
+  unwrapGeminiCliRequest,
   unwrapGeminiCliPayload,
   wrapGeminiCliRequest,
 } from '../../transformers/gemini/generate-content/cliBridge.js';
@@ -74,45 +75,14 @@ const GEMINI_MODEL_PROBES = [
   'gemini-1.5-flash',
   'gemini-pro',
 ];
-const GEMINI_CLI_STATIC_MODELS = [
-  { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
-  { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
-  { name: 'models/gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash Lite' },
-  { name: 'models/gemini-3-pro-preview', displayName: 'Gemini 3 Pro Preview' },
-  { name: 'models/gemini-3.1-pro-preview', displayName: 'Gemini 3.1 Pro Preview' },
-  { name: 'models/gemini-3-flash-preview', displayName: 'Gemini 3 Flash Preview' },
-  { name: 'models/gemini-3.1-flash-lite-preview', displayName: 'Gemini 3.1 Flash Lite Preview' },
-];
-
-function isGeminiCliPlatform(platform: string): boolean {
-  return platform.trim().toLowerCase() === 'gemini-cli';
-}
 
 function isAntigravityPlatform(platform: string): boolean {
   return platform.trim().toLowerCase() === 'antigravity';
 }
 
-function isInternalGeminiPlatform(platform: string): boolean {
-  return isGeminiCliPlatform(platform) || isAntigravityPlatform(platform);
-}
-
-function buildGeminiCliActionPath(input: {
-  action: 'generateContent' | 'streamGenerateContent' | 'countTokens';
-}) {
-  if (input.action === 'countTokens') return '/v1internal:countTokens';
-  if (input.action === 'streamGenerateContent') return '/v1internal:streamGenerateContent?alt=sse';
-  return '/v1internal:generateContent';
-}
-
 function isDirectGeminiFamilyPlatform(platform: string): boolean {
   const normalized = platform.trim().toLowerCase();
-  return normalized === 'gemini' || normalized === 'gemini-cli' || normalized === 'antigravity';
-}
-
-function omitGeminiCliModelField(body: unknown): Record<string, unknown> {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
-  const { model: _model, ...rest } = body as Record<string, unknown>;
-  return rest;
+  return normalized === 'gemini' || normalized === 'antigravity';
 }
 
 async function selectGeminiChannel(request: FastifyRequest) {
@@ -309,21 +279,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           });
           await finalizeDebugSuccess(200, null, { 'content-type': 'application/json' }, { models });
           return reply.code(200).send({ models });
-        }
-
-        if (isGeminiCliPlatform(selected.site.platform)) {
-          const filtered = await filterGeminiListedModelsForPolicy(
-            { models: GEMINI_CLI_STATIC_MODELS },
-            request,
-          );
-          await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
-            decisionSummary: {
-              retryCount,
-              pathKind: 'gemini-cli-static-models',
-            },
-          });
-          await finalizeDebugSuccess(200, null, { 'content-type': 'application/json' }, filtered);
-          return reply.code(200).send(filtered);
         }
 
         let targetUrl = '';
@@ -529,12 +484,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
       };
       const normalizedBody = geminiGenerateContentTransformer.inbound.normalizeRequest(
-        isGeminiCliDownstream ? omitGeminiCliModelField(request.body) : (request.body || {}),
+        isGeminiCliDownstream ? unwrapGeminiCliRequest(request.body) : (request.body || {}),
         actualModel,
       );
       let oauth = getOauthInfoFromAccount(selected.account);
-      const isGeminiCli = isGeminiCliPlatform(selected.site.platform);
-      const isInternalGemini = isInternalGeminiPlatform(selected.site.platform);
+      const isInternalGemini = isAntigravityPlatform(selected.site.platform);
       const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';
@@ -545,58 +499,26 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             decisionSummary: {
               retryCount,
               pathKind: 'direct-gemini-family',
-              isGeminiCli,
               isInternalGemini,
               isCountTokensAction,
               isStreamAction,
             },
           });
-          if (isGeminiCli && !oauth?.projectId) {
-            lastStatus = 500;
-            lastContentType = 'application/json';
-            lastText = JSON.stringify({
-              error: {
-                message: 'Gemini CLI OAuth project is missing',
-                type: 'server_error',
-              },
-            });
-            await tokenRouter.recordFailure(selected.channel.id, {
-              status: 500,
-              errorText: 'Gemini CLI OAuth project is missing',
-            }, selected.account.id, selected.sourceSnapshot);
-            await writeSurfaceProxyLog({
-              ...attemptLog,
-              status: 'failed', errorMessage: 'Gemini CLI OAuth project is missing', usageSource: 'unknown',
-              httpStatus: lastStatus, latencyMs: Date.now() - startTime,
-              upstreamPath: null, firstByteLatencyMs: null,
-            });
-            if (canRetryChannelSelection(retryCount, forcedChannelId)) {
-              retryCount += 1;
-              continue;
-            }
-            await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), upstreamPath || null);
-            return reply.code(lastStatus).type(lastContentType).send(lastText);
-          }
 
           const actualModelAction = modelActionPath.replace(
             /^models\/[^:]+/,
             `models/${actualModel}`,
           );
-          const internalGeminiAction = isCountTokensAction
-            ? 'countTokens'
-            : (
-              isGeminiCli
-                ? (isStreamAction ? 'streamGenerateContent' : 'generateContent')
-                : resolveAntigravityProviderAction(
-                  isStreamAction ? 'streamGenerateContent' : 'generateContent',
-                  isStreamAction,
-                  actualModel,
-                )
-            );
+          const internalGeminiAction = resolveAntigravityProviderAction(
+            isCountTokensAction ? 'countTokens' : undefined,
+            isStreamAction,
+            actualModel,
+          );
           upstreamPath = isInternalGemini
-            ? buildGeminiCliActionPath({ action: internalGeminiAction })
+            ? googleInternalPath(internalGeminiAction)
             : resolveUpstreamPath(apiVersion, actualModelAction);
-          const query = new URLSearchParams(request.query as Record<string, string>).toString();
+          const query = new URLSearchParams(request.query as Record<string, string>);
+          if (isGeminiCliDownstream && isStreamAction) query.set('alt', 'sse');
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
           const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url) => {
             const requestBody = isInternalGemini
@@ -627,11 +549,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 apiVersion,
                 actualModelAction,
                 selected.tokenValue,
-                query,
+                query.toString(),
               );
-            const runtimeExecutor = isInternalGemini
-              ? (isGeminiCli ? 'gemini-cli' : 'antigravity')
-              : 'default';
+            const runtimeExecutor = isInternalGemini ? 'antigravity' : 'default';
 
             return {
               requestBody,
@@ -650,7 +570,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                       headers: requestHeaders,
                       body: requestBody as Record<string, unknown>,
                       runtime: {
-                        executor: isGeminiCli ? 'gemini-cli' : 'antigravity',
+                        executor: 'antigravity',
                         modelName: actualModel,
                         stream: isStreamAction,
                         oauthProjectId: oauth?.projectId || null,
@@ -760,10 +680,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           }
 
           if (geminiGenerateContentTransformer.stream.isSseContentType(contentType)) {
-            const upstreamReader = getRuntimeResponseReader(upstream);
-            const reader = isInternalGemini && !isGeminiCliDownstream && upstreamReader
-              ? createGeminiCliStreamReader(upstreamReader)
-              : upstreamReader;
+            const reader = getRuntimeResponseReader(upstream);
+            const envelope = { upstream: isInternalGemini, downstream: isGeminiCliDownstream };
             const captureStreamChunks = debugTrace?.options.captureStreamChunks === true;
             if (!reader) {
               const latency = Date.now() - startTime;
@@ -821,6 +739,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 const consumed = geminiGenerateContentTransformer.stream.consumeUpstreamSseBuffer(
                   aggregateState,
                   rest + chunkText,
+                  envelope,
                 );
                 rest = consumed.rest;
                 for (const line of consumed.lines) {
@@ -830,13 +749,15 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 if (failure) throw new Error(failure);
               }
               const tail = decoder.decode();
-              if (tail) {
+              // EOF 可能紧跟最后一条 JSON。解码器已读完字节时，未以空行结尾的用量仍在 rest 里。
+              if (rest.trim() || tail) {
                 if (captureStreamChunks) {
                   rawStreamText += tail;
                 }
                 const consumed = geminiGenerateContentTransformer.stream.consumeUpstreamSseBuffer(
                   aggregateState,
-                  rest + tail,
+                  rest + tail + '\n\n',
+                  envelope,
                 );
                 for (const line of consumed.lines) {
                   reply.raw.write(line);
@@ -965,7 +886,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             return reply.code(upstream.status).type(contentType || 'application/json').send(text);
           }
           const aggregateState = geminiGenerateContentTransformer.stream.createAggregateState();
-          const unwrappedPayload = isInternalGemini && !isGeminiCliDownstream
+          const unwrappedPayload = isInternalGemini
             ? unwrapGeminiCliPayload(parsed)
             : parsed;
           const responsePayload = isCountTokensAction

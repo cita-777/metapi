@@ -1,5 +1,4 @@
 import { isRecord } from '../../../shared/values.js';
-import { TextDecoder, TextEncoder } from 'node:util';
 
 export function wrapGeminiCliRequest(input: {
   modelName: string;
@@ -22,70 +21,9 @@ export function unwrapGeminiCliPayload<T>(payload: T): unknown {
   return payload;
 }
 
-function rewriteGeminiCliSseEventBlock(block: string): string {
-  const lines = block.split(/\r?\n/g);
-  return lines.map((line) => {
-    if (!line.startsWith('data:')) return line;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return line;
-    try {
-      const parsed = JSON.parse(data);
-      return `data: ${JSON.stringify(unwrapGeminiCliPayload(parsed))}`;
-    } catch {
-      return line;
-    }
-  }).join('\n');
-}
-
-export function createGeminiCliStreamReader(reader: {
-  read(): Promise<{ done: boolean; value?: Uint8Array }>;
-  cancel(reason?: unknown): Promise<unknown>;
-  releaseLock(): void;
-}) {
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-  const outputQueue: Uint8Array[] = [];
-  let buffer = '';
-  let done = false;
-
-  async function fillQueue() {
-    while (outputQueue.length <= 0 && !done) {
-      const result = await reader.read();
-      if (result.done) {
-        done = true;
-        const tail = decoder.decode();
-        if (tail) buffer += tail;
-        if (buffer.trim()) {
-          outputQueue.push(encoder.encode(`${rewriteGeminiCliSseEventBlock(buffer)}\n\n`));
-          buffer = '';
-        }
-        break;
-      }
-      if (!result.value) continue;
-      buffer += decoder.decode(result.value, { stream: true });
-      let separatorIndex = buffer.indexOf('\n\n');
-      while (separatorIndex >= 0) {
-        const block = buffer.slice(0, separatorIndex);
-        buffer = buffer.slice(separatorIndex + 2);
-        outputQueue.push(encoder.encode(`${rewriteGeminiCliSseEventBlock(block)}\n\n`));
-        separatorIndex = buffer.indexOf('\n\n');
-      }
-    }
-  }
-
-  return {
-    async read() {
-      await fillQueue();
-      if (outputQueue.length > 0) {
-        return { done: false, value: outputQueue.shift() };
-      }
-      return { done: true, value: undefined };
-    },
-    cancel(reason?: unknown) {
-      return reader.cancel(reason);
-    },
-    releaseLock() {
-      reader.releaseLock();
-    },
-  };
+// 兼容直接请求和客户端的 { model, project, request } 外层结构。
+export function unwrapGeminiCliRequest(body: unknown): Record<string, unknown> {
+  if (!isRecord(body)) return {};
+  const { model: _model, ...request } = isRecord(body.request) ? body.request : body;
+  return request;
 }

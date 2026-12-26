@@ -116,6 +116,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(response.json().providers).toHaveLength(3);
     expect(response.json()).toMatchObject({
       defaults: {
         systemProxyConfigured: false,
@@ -132,13 +133,6 @@ describe('oauth routes', { timeout: 15_000 }, () => {
           platform: 'claude',
           enabled: true,
           loginType: 'oauth',
-        }),
-        expect.objectContaining({
-          provider: 'gemini-cli',
-          platform: 'gemini-cli',
-          enabled: true,
-          loginType: 'oauth',
-          requiresProjectId: true,
         }),
         expect.objectContaining({
           provider: 'antigravity',
@@ -197,6 +191,53 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         systemProxyConfigured: true,
       },
     });
+  });
+
+  it('普通连接切换到订阅或更换提供商必须显式准备身份变更', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Claude', url: 'https://api.anthropic.com', platform: 'claude',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'ordinary', accessToken: 'local-fixture',
+    }).returning().get();
+    const subscription = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'subscription', accessToken: 'subscription-fixture', oauthProvider: 'claude',
+    }).returning().get();
+    const prepare = { accountId: account.id, expectedRevision: account.identityRevision, siteId: site.id };
+    const ordinary = await app.inject({
+      method: 'POST', url: '/api/oauth/providers/claude/start', payload: { accountId: account.id },
+    });
+    const wrongProvider = await app.inject({
+      method: 'POST', url: '/api/oauth/providers/codex/start', payload: { accountId: subscription.id },
+    });
+    const ambiguous = await app.inject({
+      method: 'POST', url: '/api/oauth/providers/claude/start',
+      payload: { accountId: subscription.id, identityChange: prepare },
+    });
+    const explicit = await app.inject({
+      method: 'POST', url: '/api/oauth/providers/claude/start', payload: { identityChange: prepare },
+    });
+    expect(ordinary.statusCode).toBe(422);
+    expect(wrongProvider.statusCode).toBe(422);
+    expect(ambiguous.statusCode).toBe(400);
+    expect(explicit.statusCode).toBe(200);
+    expect(explicit.json()).toMatchObject({ provider: 'claude' });
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ identityRevision: 1, oauthProvider: null, accessToken: 'local-fixture' });
+  });
+
+  it('相同平台的自建站不能作为提供方的订阅重绑目标', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Custom Claude', url: 'https://relay.example.test', platform: 'claude',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'claude',
+    }).returning().get();
+    const result = await app.inject({
+      method: 'POST', url: `/api/oauth/connections/${account.id}/rebind`, payload: {},
+    });
+    expect(result.statusCode).toBe(422);
+    expect(await db.select().from(schema.sites).all()).toHaveLength(1);
   });
 
   it('rejects malformed oauth payloads at the route boundary', async () => {
@@ -1590,456 +1631,29 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(accounts).toEqual([]);
   });
 
-  it('marks gemini oauth session as error when token exchange fails before account persistence', async () => {
-    fetchMock.mockResolvedValueOnce({
-      ok: false,
-      status: 400,
-      json: async () => ({
-        error: 'invalid_grant',
-        error_description: 'Bad Request',
-      }),
-      text: async () => '{"error":"invalid_grant","error_description":"Bad Request"}',
-    });
-
-    const startResponse = await app.inject({
-      method: 'POST',
-      url: '/api/oauth/providers/gemini-cli/start',
-      payload: {
-        projectId: 'demo-project',
-      },
-      headers: {
-        host: 'metapi.example',
-        'x-forwarded-proto': 'https',
-      },
-    });
-    const startBody = startResponse.json() as { state: string };
-
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
-      payload: {
-        callbackUrl: `http://localhost:8085/oauth2callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-gemini-123`,
-      },
-    });
-    expect(callbackResponse.statusCode).toBe(500);
-    expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('invalid_grant'),
-    });
-
-    const sessionResponse = await app.inject({
-      method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
-    });
-    expect(sessionResponse.statusCode).toBe(200);
-    expect(sessionResponse.json()).toMatchObject({
-      provider: 'gemini-cli',
-      status: 'error',
-      error: expect.stringContaining('invalid_grant'),
-    });
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toEqual([]);
+  it('移除的上游不能启动授权', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/oauth/providers/gemini-cli/start', payload: {} });
+    expect(response.statusCode).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('defaults Gemini CLI oauth to the first available Google Cloud project when projectId is omitted', async () => {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: 'gemini-access-token',
-          refresh_token: 'gemini-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: 'cloud-platform',
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          projects: [
-            { projectId: 'first-project-id' },
-            { projectId: 'second-project-id' },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          cloudaicompanionProject: {
-            id: 'first-project-id',
-          },
-          allowedTiers: [
-            { id: 'legacy-tier', isDefault: true },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          done: true,
-          response: {
-            cloudaicompanionProject: {
-              id: 'first-project-id',
-            },
-          },
-        }),
-        text: async () => JSON.stringify({ done: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ state: 'ENABLED' }),
-        text: async () => JSON.stringify({ state: 'ENABLED' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ email: 'gemini-user@example.com' }),
-        text: async () => JSON.stringify({ email: 'gemini-user@example.com' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ state: 'ENABLED' }),
-        text: async () => JSON.stringify({ state: 'ENABLED' }),
-      });
-
-    const startResponse = await app.inject({
+  it.each(['gemini-cli', 'gemini'])('导入中包含不再支持的 %s 时先失败，不写入其他账号', async (type) => {
+    const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/gemini-cli/start',
-      headers: {
-        host: 'metapi.example',
-        'x-forwarded-proto': 'https',
-      },
-    });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
-
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: '/api/oauth/import',
       payload: {
-        callbackUrl: `http://localhost:8085/oauth2callback?state=${encodeURIComponent(startBody.state)}&code=gemini-oauth-code-123`,
+        items: [
+          { type: 'codex', email: 'fixture@example.test', access_token: 'fixture', disabled: true },
+          { type, access_token: 'fixture' },
+        ],
       },
     });
-    expect(callbackResponse.statusCode).toBe(200);
-    expect(callbackResponse.json()).toEqual({ success: true });
 
-    const sessionResponse = await app.inject({
-      method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
-    });
-    expect(sessionResponse.statusCode).toBe(200);
-    expect(sessionResponse.json()).toMatchObject({
-      provider: 'gemini-cli',
-      status: 'success',
-    });
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toHaveLength(1);
-    expect(accounts[0]).toMatchObject({
-      oauthProvider: 'gemini-cli',
-      oauthProjectId: 'first-project-id',
-      username: 'gemini-user@example.com',
-      accessToken: 'gemini-access-token',
-    });
-
-    const parsed = JSON.parse(accounts[0]?.extraConfig || '{}');
-    expect(parsed.oauth).toMatchObject({
-      email: 'gemini-user@example.com',
-      refreshToken: 'gemini-refresh-token',
-    });
-    expect(parsed.oauth).not.toHaveProperty('provider');
-    expect(parsed.oauth).not.toHaveProperty('projectId');
-
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).toContain('cloudresourcemanager.googleapis.com/v1/projects');
-    expect(String(fetchMock.mock.calls[2]?.[0] || '')).toContain('/v1internal:loadCodeAssist');
-    expect(String(fetchMock.mock.calls[3]?.[0] || '')).toContain('/v1internal:onboardUser');
-    expect(String(fetchMock.mock.calls[4]?.[0] || '')).toContain('/projects/first-project-id/services/cloudaicompanion.googleapis.com');
-    expect(String(fetchMock.mock.calls[6]?.[0] || '')).toContain('/projects/first-project-id/services/cloudaicompanion.googleapis.com');
-  });
-
-  it('onboards Gemini CLI into the backend project and auto-enables Cloud AI API when Google returns a free-tier project remap', async () => {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: 'gemini-access-token',
-          refresh_token: 'gemini-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: 'cloud-platform',
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          projects: [
-            { projectId: 'gen-lang-client-source-project' },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          allowedTiers: [
-            { id: 'legacy-tier', isDefault: true },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          done: true,
-          response: {
-            cloudaicompanionProject: {
-              id: 'gen-lang-client-0123456789',
-            },
-          },
-        }),
-        text: async () => JSON.stringify({ done: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ state: 'DISABLED' }),
-        text: async () => JSON.stringify({ state: 'DISABLED' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ ok: true }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ email: 'gemini-free-user@example.com' }),
-        text: async () => JSON.stringify({ email: 'gemini-free-user@example.com' }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ state: 'ENABLED' }),
-        text: async () => JSON.stringify({ state: 'ENABLED' }),
-      });
-
-    const startResponse = await app.inject({
-      method: 'POST',
-      url: '/api/oauth/providers/gemini-cli/start',
-      headers: {
-        host: 'metapi.example',
-        'x-forwarded-proto': 'https',
-      },
-    });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
-
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
-      payload: {
-        callbackUrl: `http://localhost:8085/oauth2callback?state=${encodeURIComponent(startBody.state)}&code=gemini-oauth-code-free-tier`,
-      },
-    });
-    expect(callbackResponse.statusCode).toBe(200);
-    expect(callbackResponse.json()).toEqual({ success: true });
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toHaveLength(1);
-    expect(accounts[0]).toMatchObject({
-      oauthProvider: 'gemini-cli',
-      oauthProjectId: 'gen-lang-client-0123456789',
-      username: 'gemini-free-user@example.com',
-    });
-
-    const parsed = JSON.parse(accounts[0]?.extraConfig || '{}');
-    expect(parsed.oauth).toMatchObject({
-      refreshToken: 'gemini-refresh-token',
-    });
-    expect(parsed.oauth).not.toHaveProperty('projectId');
-
-    expect(String(fetchMock.mock.calls[2]?.[0] || '')).toContain('/v1internal:loadCodeAssist');
-    expect(String(fetchMock.mock.calls[3]?.[0] || '')).toContain('/v1internal:onboardUser');
-    expect(String(fetchMock.mock.calls[4]?.[0] || '')).toContain('/projects/gen-lang-client-0123456789/services/cloudaicompanion.googleapis.com');
-    expect(String(fetchMock.mock.calls[5]?.[0] || '')).toContain('/projects/gen-lang-client-0123456789/services/cloudaicompanion.googleapis.com:enable');
-    expect(String(fetchMock.mock.calls[7]?.[0] || '')).toContain('/projects/gen-lang-client-0123456789/services/cloudaicompanion.googleapis.com');
-  });
-
-  it('surfaces Cloud AI API enable failures during Gemini CLI oauth setup and keeps the account rolled back', async () => {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: 'gemini-access-token',
-          refresh_token: 'gemini-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: 'cloud-platform',
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          projects: [
-            { projectId: 'project-enable-failure' },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          cloudaicompanionProject: {
-            id: 'project-enable-failure',
-          },
-          allowedTiers: [
-            { id: 'legacy-tier', isDefault: true },
-          ],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          done: true,
-          response: {
-            cloudaicompanionProject: {
-              id: 'project-enable-failure',
-            },
-          },
-        }),
-        text: async () => JSON.stringify({ done: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ state: 'DISABLED' }),
-        text: async () => JSON.stringify({ state: 'DISABLED' }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        json: async () => ({ error: { message: 'Permission denied for project-enable-failure' } }),
-        text: async () => JSON.stringify({ error: { message: 'Permission denied for project-enable-failure' } }),
-      });
-
-    const startResponse = await app.inject({
-      method: 'POST',
-      url: '/api/oauth/providers/gemini-cli/start',
-      headers: {
-        host: 'metapi.example',
-        'x-forwarded-proto': 'https',
-      },
-    });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
-
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
-      payload: {
-        callbackUrl: `http://localhost:8085/oauth2callback?state=${encodeURIComponent(startBody.state)}&code=gemini-oauth-code-enable-failure`,
-      },
-    });
-    expect(callbackResponse.statusCode).toBe(500);
-    expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('需要启用 Google Cloud 项目服务'),
-    });
-
-    const sessionResponse = await app.inject({
-      method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
-    });
-    expect(sessionResponse.statusCode).toBe(200);
-    expect(sessionResponse.json()).toMatchObject({
-      provider: 'gemini-cli',
-      status: 'error',
-      error: expect.stringContaining('Permission denied for project-enable-failure'),
-    });
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toEqual([]);
-  });
-
-  it('fails Gemini CLI oauth setup when the Google account has no available Cloud projects', async () => {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: 'gemini-access-token',
-          refresh_token: 'gemini-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: 'cloud-platform',
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          projects: [],
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      });
-
-    const startResponse = await app.inject({
-      method: 'POST',
-      url: '/api/oauth/providers/gemini-cli/start',
-      headers: {
-        host: 'metapi.example',
-        'x-forwarded-proto': 'https',
-      },
-    });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
-
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
-      payload: {
-        callbackUrl: `http://localhost:8085/oauth2callback?state=${encodeURIComponent(startBody.state)}&code=gemini-oauth-code-no-projects`,
-      },
-    });
-    expect(callbackResponse.statusCode).toBe(500);
-    expect(callbackResponse.json()).toMatchObject({
-      message: '当前账号下没有可用的 Google Cloud 项目，请先在控制台创建或指定项目 ID',
-    });
-
-    const sessionResponse = await app.inject({
-      method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
-    });
-    expect(sessionResponse.statusCode).toBe(200);
-    expect(sessionResponse.json()).toMatchObject({
-      provider: 'gemini-cli',
-      status: 'error',
-      error: '当前账号下没有可用的 Google Cloud 项目，请先在控制台创建或指定项目 ID',
-    });
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toEqual([]);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().message).toContain('不支持的 OAuth 导入类型');
+    expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    expect(await db.select().from(schema.sites).all()).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('lists oauth connection health metadata and supports deleting the connection', async () => {
@@ -4164,6 +3778,25 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(callbackResponse.json()).toMatchObject({
       message: expect.stringContaining('OAuth 回调地址无效'),
     });
+  });
+
+  it('先按站点筛选再计算 OAuth 分页总数和偏移', async () => {
+    const target = await db.insert(schema.sites).values({
+      name: 'first', url: 'https://first.example.test', platform: 'claude',
+    }).returning().get();
+    const other = await db.insert(schema.sites).values({
+      name: 'other', url: 'https://other.example.test', platform: 'codex',
+    }).returning().get();
+    for (const [siteId, username, oauthProvider] of [
+      [target.id, 'chosen', 'claude'], [target.id, 'key', null], [other.id, 'other', 'codex'],
+    ]) {
+      await db.insert(schema.accounts).values({ siteId, username, oauthProvider, accessToken: 'sample' }).run();
+    }
+    const result = await app.inject({ method: 'GET', url: `/api/oauth/connections?view=management&siteId=${target.id}&limit=1` });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ total: 1, items: [{ siteId: target.id, provider: 'claude' }] });
+    const invalid = await app.inject({ method: 'GET', url: '/api/oauth/connections?siteId=1abc' });
+    expect(invalid.statusCode).toBe(400);
   });
 
   it('supports beforeId cursor pagination and accountId lookup on GET /api/oauth/connections', async () => {

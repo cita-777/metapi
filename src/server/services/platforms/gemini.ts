@@ -1,3 +1,5 @@
+import { isRecord, asTrimmedString } from '../../shared/values.js';
+import { collectModelPages } from './modelPages.js';
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { StandardApiProviderAdapterBase, normalizePlatformBaseUrl } from './standardApiProvider.js';
 
@@ -63,17 +65,19 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
       if (openAiModels.length > 0) return normalizeModelList(openAiModels);
     }
 
-    try {
-      const res = await this.fetchJson<any>(resolveGeminiNativeModelsUrl(normalizedBase, apiToken));
-      const nativeModels = (res?.models || [])
-        .map((m: any) => String(m?.name || '').trim())
-        .filter(Boolean);
-      if (nativeModels.length > 0) return normalizeModelList(nativeModels);
-    } catch {}
+    const nativeUrl = resolveGeminiNativeModelsUrl(normalizedBase, apiToken);
+    const read = (url: string) => this.fetchJson<unknown>(url);
+    const first = await read(nativeUrl).catch(() => null);
+    const payload = await collectModelPages(nativeUrl, first, 'pageToken', read);
+    if (isRecord(payload) && Array.isArray(payload.models)) {
+      const models = payload.models.map((row) => isRecord(row) ? asTrimmedString(row.name) : '').filter(Boolean);
+      if (models.length > 0) return normalizeModelList(models);
+    }
 
     if (!isOpenAiCompatGeminiBase(normalizedBase)) {
       const openAiModels = await this.fetchModelsFromStandardEndpoint({
-        baseUrl: `${normalizedBase}/v1beta/openai`,
+        baseUrl: /\/v\d+(?:beta)?$/i.test(normalizedBase) ? `${normalizedBase}/openai` : `${normalizedBase}/v1beta/openai`,
+        resolveUrl: resolveGeminiOpenAiModelsUrl,
         headers: { Authorization: `Bearer ${apiToken}` },
         contextSourceScope,
       });

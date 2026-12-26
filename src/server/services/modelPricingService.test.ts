@@ -77,29 +77,6 @@ describe('modelPricingService', () => {
     expect(cost).toBe(0.45);
   });
 
-  it('calculates times-based per-call cost from input ratio only', () => {
-    const model: PricingModel = {
-      modelName: 'flux-kontext-pro',
-      quotaType: 1,
-      modelRatio: 1,
-      completionRatio: 1,
-      modelPrice: { input: 1, output: 3 },
-      enableGroups: ['vip'],
-    };
-
-    const cost = calculateModelUsageCost(
-      model,
-      {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-      },
-      { default: 1, vip: 2 },
-    );
-
-    expect(cost).toBe(0.004);
-  });
-
   it('splits cache read and cache creation costs from prompt cost', () => {
     const model: PricingModel = {
       modelName: 'gpt-4o',
@@ -180,8 +157,8 @@ describe('modelPricingService', () => {
     expect(cost).toBe(0.00372);
   });
 
-  it('uses platform-specific fallback token divisor', () => {
-    expect(fallbackTokenCost(1500, 'new-api')).toBe(0.003);
-    expect(fallbackTokenCost(1500, 'veloera')).toBe(0.0015);
+  it('uses a fixed estimate for usage without pricing', () => {
+    expect(fallbackTokenCost(1500)).toBe(0.003);
+    expect(fallbackTokenCost(0)).toBe(0);
   });
 });

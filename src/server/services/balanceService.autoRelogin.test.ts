@@ -568,9 +568,9 @@ describe('balanceService auto relogin', () => {
         },
         sites: {
           id: 5,
-          name: 'Wind Hub',
-          url: 'https://windhub.cc',
-          platform: 'done-hub',
+          name: 'API',
+          url: 'https://synthetic.example.test',
+          platform: 'openai',
         },
       },
     ]);
@@ -641,6 +641,22 @@ describe('balanceService auto relogin', () => {
     expect(updateWithSnapshot).toBeDefined();
     const parsedExtra = JSON.parse(String(updateWithSnapshot?.extraConfig));
     expect(parsedExtra.todayIncomeSnapshot?.latest).toBeCloseTo(2.08365, 6);
+  });
+
+  it.each([
+    [1_000_000, 0.5], [500_000, 1], [undefined, 1], [0, 1], [-1, 1], [Number.POSITIVE_INFINITY, 1],
+  ])('今日收入按本次余额的额度单位 %s 计算', async (quotaPerUnit, expected) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 8, username: 'test', accessToken: 'session', status: 'active', extraConfig: null },
+      sites: { id: 10, name: 'panel', url: 'https://example.test', platform: 'new-api' },
+    }]);
+    adapterMock.getBalance.mockResolvedValueOnce({ balance: 12, used: 1, quota: 13, quotaPerUnit });
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ data: { items: [{ quota: 500_000 }], total: 1 } }))
+      .mockResolvedValueOnce(Response.json({ data: { items: [], total: 0 } }));
+
+    const { refreshBalance } = await import('./balanceService.js');
+    expect(await refreshBalance(8)).toMatchObject({ todayIncome: expected });
   });
 
   it('does not send low balance reminder notification when balance is below threshold', async () => {

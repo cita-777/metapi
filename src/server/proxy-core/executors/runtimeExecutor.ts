@@ -1,7 +1,6 @@
 import { antigravityExecutor } from './antigravityExecutor.js';
 import { claudeExecutor } from './claudeExecutor.js';
 import { codexExecutor } from './codexExecutor.js';
-import { geminiCliExecutor } from './geminiCliExecutor.js';
 import type { RuntimeDispatchInput, RuntimeResponse } from './types.js';
 
 export async function dispatchRuntimeRequest(
@@ -13,9 +12,6 @@ export async function dispatchRuntimeRequest(
   }
   if (executor === 'claude') {
     return claudeExecutor.dispatch(input);
-  }
-  if (executor === 'gemini-cli') {
-    return geminiCliExecutor.dispatch(input);
   }
   if (executor === 'antigravity') {
     return antigravityExecutor.dispatch(input);

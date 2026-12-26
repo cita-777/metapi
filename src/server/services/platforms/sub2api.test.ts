@@ -919,6 +919,86 @@ describe('Sub2ApiAdapter', () => {
     expect(deleted).toBe(true);
   });
 
+  it('读取第二页并使用实际目标编号，过期或额度耗尽的凭据不参与首选', async () => {
+    const calls: string[] = [];
+    await startServer((req, res) => {
+      calls.push(req.method + ' ' + req.url);
+      const page = Number(new URL(req.url!, baseUrl).searchParams.get('page'));
+      const items = page === 1 ? [
+        { id: 1, key: 'first', status: 'expired', group_id: 1 },
+        { id: 2, key: 'second', status: 'quota_exhausted' },
+        { id: 3, key: 'third', status: 'active', expires_at: '2021-01-01T00:00:00Z' },
+        { id: 4, key: 'fourth', status: 'active', quota: 4, quota_used: 4 },
+      ] : [{ id: 5, key: 'target', status: 'active', group_id: 9 }];
+      if (req.method === 'DELETE' && req.url === '/api/v1/keys/5') {
+        res.end(JSON.stringify({ code: 0, data: { message: 'ok' } }));
+      } else if (req.url?.startsWith('/api/v1/keys?')) {
+        res.end(JSON.stringify({ code: 0, data: { items, page, total: 5, page_size: 4, pages: 2 } }));
+      } else res.writeHead(404).end();
+    });
+    const keys = await adapter.getApiTokens(baseUrl, 'session');
+    expect(keys.map((key) => key.enabled)).toEqual([false, false, false, false, true]);
+    expect(await adapter.getApiToken(baseUrl, 'session')).toBe('target');
+    expect(await adapter.getUserGroups(baseUrl, 'session')).toEqual(['1', '9']);
+    calls.length = 0;
+    expect(await adapter.deleteApiToken(baseUrl, 'session', 'target')).toBe(true);
+    expect(calls).toEqual(['GET /api/v1/keys?page=1&page_size=100', 'GET /api/v1/keys?page=2&page_size=100', 'DELETE /api/v1/keys/5']);
+  });
+
+  it.each(['offline', 'forbidden', 'unknown', 'bad-row', 'incomplete', 'masked', 'repeated', 'empty-page'])(
+    '无法确认 Key 不存在时删除失败，未发出删除请求（%s）', async (scenario) => {
+      const calls: string[] = [];
+      await startServer((req, res) => {
+        calls.push(req.method + ' ' + req.url);
+        const page = Number(new URL(req.url!, baseUrl).searchParams.get('page'));
+        if (scenario === 'offline' || (page === 2 && scenario === 'incomplete')) return void res.writeHead(503).end();
+        if (scenario === 'forbidden') return void res.writeHead(403).end();
+        const item = { id: 7, key: scenario === 'masked' ? 'sk-***' : 'other' };
+        const items = scenario === 'bad-row' ? [{ id: 7 }] : scenario === 'empty-page' ? [] : [item];
+        const data = scenario === 'unknown' ? {} : { page, pages: scenario === 'masked' ? 1 : 2, items };
+        res.end(JSON.stringify({ code: 0, data }));
+      });
+      expect(await adapter.deleteApiToken(baseUrl, 'session', 'target')).toBe(false);
+      expect(calls.every((call) => call.startsWith('GET /api/v1/keys?'))).toBe(true);
+      expect(calls.length).toBeLessThanOrEqual(2);
+    },
+  );
+
+  it('分页面板直接返回 data 数组时也需检查外层页数，第二页失败不能确认令牌缺失', async () => {
+    const calls: string[] = [];
+    await startServer((req, res) => {
+      calls.push(req.method + ' ' + req.url);
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.end(JSON.stringify({ code: 0, page: 1, page_size: 1, total: 2, pages: 2, data: [{ id: 1, key: 'other' }] }));
+      } else {
+        res.writeHead(503).end();
+      }
+    });
+    expect(await adapter.deleteApiToken(baseUrl, 'session', 'target')).toBe(false);
+    expect(calls).toEqual(['GET /api/v1/keys?page=1&page_size=100', 'GET /api/v1/keys?page=2&page_size=100']);
+  });
+
+  it.each(['0x10', '1e2', '1.0'])('不把非十进制整数编号 %s 重新解释为另一个编号后删除', async (id) => {
+    const calls: string[] = [];
+    await startServer((req, res) => {
+      calls.push(req.method + ' ' + req.url);
+      res.end(JSON.stringify({ code: 0, data: { items: [{ id, key: 'target' }] } }));
+    });
+    expect(await adapter.deleteApiToken(baseUrl, 'session', 'target')).toBe(false);
+    expect(calls).toEqual(['GET /api/v1/keys?page=1&page_size=100']);
+  });
+
+  it('完整空列表允许幂等删除，全部停用或打码时无默认 Key', async () => {
+    let empty = false;
+    await startServer((_req, res) => {
+      const items = empty ? [] : [{ id: 1, status: 'disabled', key: 'first' }, { id: 2, status: 'active', key: 'sk-***' }];
+      res.end(JSON.stringify({ code: 0, data: { items, page: 1, pages: 1, total: items.length } }));
+    });
+    expect(await adapter.getApiToken(baseUrl, 'session')).toBeNull();
+    empty = true;
+    expect(await adapter.deleteApiToken(baseUrl, 'session', 'missing')).toBe(true);
+  });
+
   it('normalizes announcements from /api/v1/announcements', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/announcements?page=1&page_size=100') {

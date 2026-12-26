@@ -2,7 +2,7 @@ import type { RequestInit as UndiciRequestInit } from 'undici';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { detectPlatformByUrlHint, normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { isNonNegativeNumber } from '../../shared/numbers.js';
-import { asTrimmedString, parseJsonSafe } from '../../shared/values.js';
+import { asRecordOrEmpty, asTrimmedString, parseJsonSafe } from '../../shared/values.js';
 import {
   isAlreadyCheckedInMessage,
   isCloudflareChallenge,
@@ -13,7 +13,7 @@ import {
 import type { CheckinResult } from './base.js';
 import { NewApiAdapter, newApiAccessTokenFailure } from './newApi.js';
 import { fetchJsonWithShieldCookieRetry, isAliyunEsaBrowserChallenge, NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
-import { parseOneApiBalance } from './oneApiProtocol.js';
+import { DEFAULT_QUOTA_PER_UNIT, newApiQuotaPerUnit, parseNewApiBalance } from './newApiProtocol.js';
 
 const ORIGIN = 'https://anyrouter.top';
 const CHECKIN_URL = ORIGIN + '/api/user/checkin';
@@ -110,10 +110,16 @@ export class AnyRouterAdapter extends NewApiAdapter {
     return { user, cookieHeader };
   }
 
+  protected override async readBalance(baseUrl: string, data: unknown) {
+    // 官方账号已返回有效资料，不再为验证额外请求状态接口。
+    if (baseUrl !== ORIGIN && baseUrl !== ORIGIN + '/') return super.readBalance(baseUrl, data);
+    return parseNewApiBalance(data, newApiQuotaPerUnit(asRecordOrEmpty(data).quota_per_unit));
+  }
+
   override async getBalance(url: string, token: string, id?: number) {
     if (!isAnyRouterAccessToken(this.platformName, url, token)) return super.getBalance(url, token, id);
     const { user } = await this.readBoundProfile(token, id);
-    return parseOneApiBalance(user, this.unitsPerCredit, 'remaining');
+    return this.readBalance(url, user);
   }
 
   override async checkin(url: string, token: string, id?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult> {
@@ -165,7 +171,7 @@ export class AnyRouterAdapter extends NewApiAdapter {
       }
       if (claim?.success !== true) return checkinFailure(this.extractResponseMessage(claim), UNKNOWN_CLAIM, response.status);
       const amount = claim.data?.quota_awarded;
-      return { success: true, message: '签到成功', reward: isNonNegativeNumber(amount) ? String(amount / this.unitsPerCredit) : undefined };
+      return { success: true, message: '签到成功', reward: isNonNegativeNumber(amount) ? String(amount / DEFAULT_QUOTA_PER_UNIT) : undefined };
     } catch (error) {
       return checkinFailure(this.formatRequestErrorMessage(error), UNKNOWN_CLAIM);
     }

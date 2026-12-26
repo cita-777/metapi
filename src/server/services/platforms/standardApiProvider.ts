@@ -1,3 +1,5 @@
+import { collectModelPages, type ModelPageCursor } from './modelPages.js';
+import { isRecord } from '../../shared/values.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
   BasePlatformAdapter,
@@ -16,7 +18,8 @@ type FetchModelsOptions = {
   baseUrl: string;
   headers?: Record<string, string>;
   resolveUrl?: (normalizedBaseUrl: string) => string;
-  mapResponse?: (payload: any) => unknown[];
+  cursor?: ModelPageCursor;
+  mapResponse?: (payload: unknown) => unknown[];
   contextSourceScope?: string;
 };
 
@@ -62,19 +65,19 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
       ? options.resolveUrl(normalizedBaseUrl)
       : resolveVersionedModelsUrl(normalizedBaseUrl);
 
-    let payload: any;
+    const read = (endpoint: string) => this.fetchJson<unknown>(endpoint, { headers: options.headers });
+    let first: unknown;
     try {
-      payload = await this.fetchJson<any>(url, {
-        headers: options.headers,
-      });
+      first = await read(url);
     } catch {
       return [];
     }
 
+    const payload = await collectModelPages(url, first, options.cursor ?? 'after', read);
     const rows = options.mapResponse
       ? options.mapResponse(payload)
-      : Array.isArray(payload?.data)
-        ? payload.data.map((item: any) => item?.id)
+      : isRecord(payload) && Array.isArray(payload.data)
+        ? payload.data.map((item) => isRecord(item) ? item.id : undefined)
         : null;
     if (!Array.isArray(rows)) {
       throw new Error('上游返回的模型列表格式无效');
@@ -87,8 +90,8 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
       options.contextSourceScope || buildEndpointModelContextLengthScope(normalizedBaseUrl),
     );
 
-    return rows
+    return [...new Set(rows
       .map((item) => (typeof item === 'string' ? item.trim() : ''))
-      .filter((item) => item.length > 0);
+      .filter((item) => item.length > 0))];
   }
 }

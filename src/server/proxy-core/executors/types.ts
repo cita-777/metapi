@@ -1,3 +1,4 @@
+import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
   brotliDecompressSync,
@@ -25,13 +26,7 @@ export type ProxyRuntimeRequest = {
   path: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
-  runtime?: {
-    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
-    modelName?: string;
-    stream?: boolean;
-    oauthProjectId?: string | null;
-    action?: 'generateContent' | 'streamGenerateContent' | 'countTokens';
-  };
+  runtime?: ProviderRuntimeDescriptor;
 };
 
 export type RuntimeDispatchInput = {

@@ -138,61 +138,8 @@ describe('resolveProviderProfile', () => {
     expect(result.headers['anthropic-beta']).toContain('token-counting-2024-11-01');
   });
 
-  it('builds gemini-cli provider requests with wrapped runtime envelope and project validation', () => {
-    const profile = resolveProviderProfile('gemini-cli');
-    expect(profile?.id).toBe('gemini-cli');
-
-    const protocolBody = {
-      contents: [{ role: 'user', parts: [{ text: 'hello gemini cli' }] }],
-    };
-
-    const result = profile!.prepareRequest({
-      endpoint: 'chat',
-      modelName: 'gemini-2.5-pro',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      oauthProvider: 'gemini-cli',
-      oauthProjectId: 'project-demo',
-      sitePlatform: 'gemini-cli',
-      baseHeaders: {
-        Authorization: 'Bearer oauth-access-token',
-      },
-      providerHeaders: {
-        'User-Agent': 'GeminiCLI/0.31.0/unknown (win32; x64)',
-        'X-Goog-Api-Client': 'google-genai-sdk/1.41.0 gl-node/v22.19.0',
-      },
-      body: protocolBody,
-    });
-
-    expect(result.path).toBe('/v1internal:generateContent');
-    expect(result.headers.Authorization).toBe('Bearer oauth-access-token');
-    expect(result.headers['User-Agent']).toBe('GeminiCLI/0.31.0/gemini-2.5-pro (win32; x64)');
-    expect(result.headers['X-Goog-Api-Client']).toContain('google-genai-sdk/');
-    expect(result.runtime).toMatchObject({
-      executor: 'gemini-cli',
-      modelName: 'gemini-2.5-pro',
-      oauthProjectId: 'project-demo',
-      action: 'generateContent',
-    });
-    expect(result.body).toEqual({
-      project: 'project-demo',
-      model: 'gemini-2.5-pro',
-      request: protocolBody,
-    });
-    expect((result.body as Record<string, unknown>).request).toBe(protocolBody);
-
-    expect(() => profile!.prepareRequest({
-      endpoint: 'chat',
-      modelName: 'gemini-2.5-pro',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      oauthProvider: 'gemini-cli',
-      sitePlatform: 'gemini-cli',
-      baseHeaders: {
-        Authorization: 'Bearer oauth-access-token',
-      },
-      body: protocolBody,
-    })).toThrow(/project id missing/i);
+  it('不再向已移除的上游分派专用请求', () => {
+    expect(resolveProviderProfile('gemini-cli')).toBeNull();
   });
 
   it('builds antigravity provider requests without leaking gemini-cli client headers', () => {

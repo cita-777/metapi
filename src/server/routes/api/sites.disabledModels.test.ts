@@ -1,7 +1,7 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
@@ -39,6 +39,27 @@ describe('sites disabled models API', () => {
         const body = resp.json();
         expect(body.siteId).toBe(site.id);
         expect(body.models).toEqual([]);
+    });
+
+    it('整站模型名单写入失败时，保留原名单与可用状态', async () => {
+        const site = await db.insert(schema.sites).values({
+            name: 'fixture', url: 'https://site.example.test', platform: 'new-api',
+        }).returning().get();
+        const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture' }).returning().get();
+        await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'old', available: false }).run();
+        await db.insert(schema.siteDisabledModels).values({ siteId: site.id, modelName: 'old' }).run();
+        await db.run(sql`CREATE TRIGGER stop_model_insert BEFORE INSERT ON site_disabled_models
+            BEGIN SELECT RAISE(FAIL, 'fixture insert failed'); END`);
+        try {
+            const response = await app.inject({
+                method: 'PUT', url: `/api/sites/${site.id}/disabled-models?scope=ordinary`, payload: { models: ['new'] },
+            });
+            expect(response.statusCode).toBe(500);
+            expect(await db.select().from(schema.siteDisabledModels).all()).toMatchObject([{ modelName: 'old' }]);
+            expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'old', available: false }]);
+        } finally {
+            await db.run(sql`DROP TRIGGER stop_model_insert`);
+        }
     });
 
     it('sets and retrieves disabled models', async () => {

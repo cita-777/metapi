@@ -1,19 +1,27 @@
+import { matchesOauthProviderSite } from './oauth/oauthSiteRegistry.js';
+import { listOAuthProviderDefinitions } from './oauth/providers.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import type { AccountOverviewRow } from './accountsOverviewService.js';
 import type { ModelRefreshResult } from './modelService.js';
-import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getAccountDisplayMetadata, getOauthProvider, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getSiteConnectionModes } from '../../shared/siteConnectionModes.js';
 
 type SiteProjectionInput = Omit<typeof schema.sites.$inferSelect, 'checkinDetection'> & {
   checkinDetection: CheckinDetection | null;
   apiEndpoints: Array<typeof schema.siteApiEndpoints.$inferSelect>;
   totalBalance: number;
   accountCount: number;
+  oauthAccountCount?: number;
 };
 
 export function projectManagementSite(site: SiteProjectionInput): ManagementSite {
+  const provider = listOAuthProviderDefinitions().find((definition) => matchesOauthProviderSite(site, definition));
   return {
+    connectionModes: getSiteConnectionModes(site.platform, Boolean(provider)),
+    oauthProvider: provider?.metadata.provider ?? null,
+    oauthAccountCount: site.oauthAccountCount ?? 0,
     id: site.id,
     name: site.name,
     url: site.url,
@@ -61,7 +69,7 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     isPinned: account.isPinned === true,
     sortOrder: account.sortOrder ?? 0,
     unitCost: account.unitCost,
-    oauthProvider: account.oauthProvider,
+    oauthProvider: getOauthProvider(account) ?? null,
     checkinEnabled: account.checkinEnabled === true,
     balance: account.capabilities.canRefreshBalance && account.lastBalanceRefresh ? account.balance : null,
     modelCount: account.modelCount,

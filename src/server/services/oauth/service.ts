@@ -31,7 +31,7 @@ import {
   type OAuthProviderId,
   type OAuthProviderDefinition,
 } from './providers.js';
-import { ensureOauthProviderSite } from './oauthSiteRegistry.js';
+import { ensureOauthProviderSite, matchesOauthProviderSite } from './oauthSiteRegistry.js';
 import {
   buildOauthInfo,
   buildOauthInfoFromAccount,
@@ -168,7 +168,6 @@ function mapImportedOauthProvider(platform: string): OAuthProviderId | null {
   const normalized = platform.trim().toLowerCase();
   if (normalized === 'codex' || normalized === 'openai') return 'codex';
   if (normalized === 'claude' || normalized === 'anthropic') return 'claude';
-  if (normalized === 'gemini-cli' || normalized === 'gemini') return 'gemini-cli';
   if (normalized === 'antigravity') return 'antigravity';
   return null;
 }
@@ -526,14 +525,7 @@ async function findExistingOauthAccount(input: {
   accountKey?: string;
   email?: string;
   projectId?: string;
-  rebindAccountId?: number;
 }) {
-  if (typeof input.rebindAccountId === 'number' && input.rebindAccountId > 0) {
-    return db.select().from(schema.accounts)
-      .where(eq(schema.accounts.id, input.rebindAccountId))
-      .get();
-  }
-
   const accountKey = asNonEmptyString(input.accountKey);
   const email = asNonEmptyString(input.email);
   const projectId = asNonEmptyString(input.projectId);
@@ -580,13 +572,14 @@ async function upsertOauthAccount(input: {
   useSystemProxy?: boolean;
   persistedStatus?: 'active' | 'disabled';
 }) {
-  const site = await ensureOauthSite(input.definition);
-  const existing = await findExistingOauthAccount({
+  const rebind = input.rebindAccountId === undefined
+    ? undefined : await loadOauthRebindTarget(input.rebindAccountId, input.definition);
+  const site = rebind?.sites ?? await ensureOauthSite(input.definition);
+  const existing = rebind?.accounts ?? await findExistingOauthAccount({
     provider: input.definition.metadata.provider,
     accountKey: input.exchange.accountKey || input.exchange.accountId,
     email: input.exchange.email,
     projectId: input.exchange.projectId,
-    rebindAccountId: input.rebindAccountId,
   });
   if (input.expectedIdentityRevision !== undefined && existing?.identityRevision !== input.expectedIdentityRevision) {
     throw new ResourceIdentityError(409, 'OAuth 授权期间连接身份已变更');
@@ -706,9 +699,24 @@ export function getOauthProviderDefaults() {
 }
 
 function assertOauthProviderSite(target: typeof schema.sites.$inferSelect | undefined, definition: OAuthProviderDefinition) {
-  if (!target || target.platform !== definition.site.platform || target.url.replace(/\/$/, '') !== definition.site.url.replace(/\/$/, '')) {
+  if (!target || !matchesOauthProviderSite(target, definition)) {
     throw new ResourceIdentityError(422, 'OAuth provider 与目标站点不匹配，请选择对应的官方站点');
   }
+}
+
+/** 直接重绑只更新同一提供方的订阅连接，改变连接类型或提供方必须先准备并显式提交。 */
+async function loadOauthRebindTarget(accountId: number, definition: OAuthProviderDefinition) {
+  const row = await db.select().from(schema.accounts)
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(eq(schema.accounts.id, accountId)).get();
+  if (!row) throw new ResourceIdentityError(404, '没有找到这个 OAuth 连接，请刷新页面');
+  const oauth = getOauthInfoFromAccount(row.accounts);
+  if (!oauth) throw new ResourceIdentityError(422, '该连接不是 OAuth 管理账号');
+  if (oauth.provider !== definition.metadata.provider) {
+    throw new ResourceIdentityError(422, 'OAuth provider 与目标站点不匹配，请选择对应的官方站点');
+  }
+  assertOauthProviderSite(row.sites, definition);
+  return row;
 }
 
 export async function startOauthProviderFlow(input: {
@@ -725,6 +733,11 @@ export async function startOauthProviderFlow(input: {
   if (!definition) {
     throw new Error(`不支持的 OAuth 提供方：${input.provider}`);
   }
+  if (input.identityChange && input.rebindAccountId !== undefined) {
+    throw new ResourceIdentityError(400, '连接请求参数无效');
+  }
+  const rebind = input.rebindAccountId === undefined
+    ? undefined : await loadOauthRebindTarget(input.rebindAccountId, definition);
   if (input.identityChange) {
     const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.identityChange.accountId)).get();
     const target = await db.select().from(schema.sites).where(eq(schema.sites.id, input.identityChange.siteId)).get();
@@ -745,11 +758,7 @@ export async function startOauthProviderFlow(input: {
     useSystemProxy: input.useSystemProxy,
   });
   session.initialStatus = input.initialStatus;
-  if (input.rebindAccountId !== undefined) {
-    const source = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.rebindAccountId)).get();
-    if (!source) throw new ResourceIdentityError(404, 'OAuth 连接不存在');
-    session.rebindIdentityRevision = source.identityRevision;
-  }
+  if (rebind) session.rebindIdentityRevision = rebind.accounts.identityRevision;
   if (input.identityChange) {
     session.identityChange = { accountId: input.identityChange.accountId, siteId: input.identityChange.siteId, expectedRevision: input.identityChange.expectedRevision, adminFingerprint: createHash('sha256').update(input.identityChange.adminToken).digest('hex') };
   }
@@ -895,19 +904,22 @@ export async function listOauthConnections(options: {
   offset?: number;
   beforeId?: number;
   accountId?: number;
+  siteId?: number;
 } = {}) {
   await ensureOauthIdentityBackfill();
   const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 50)));
   const offset = options.beforeId !== undefined ? 0 : Math.max(0, Math.trunc(options.offset ?? 0));
 
+  // 站点先过滤再分页，旧站点链接不能只在当前批次内查找。
+  const conditions = [sql`${schema.accounts.oauthProvider} IS NOT NULL`];
+  if (options.siteId !== undefined) conditions.push(eq(schema.accounts.siteId, options.siteId));
   const totalRow = await db.select({
     count: sql<number>`COUNT(*)`,
   }).from(schema.accounts)
-    .where(sql`${schema.accounts.oauthProvider} IS NOT NULL`)
+    .where(and(...conditions))
     .get();
   const total = totalRow?.count ?? 0;
 
-  const conditions = [sql`${schema.accounts.oauthProvider} IS NOT NULL`];
   if (options.beforeId !== undefined) {
     conditions.push(lt(schema.accounts.id, Math.trunc(options.beforeId)));
   }
@@ -1108,14 +1120,16 @@ export async function importOauthConnectionsFromNativeJson(input: {
   }> = [];
   let imported = 0;
 
-  for (const rawPayload of payloadItems) {
+  // 先验证整批的格式和提供方，避免读到不支持的旧类型时已有部分账号落库。
+  const identities = payloadItems.map((rawPayload) => {
     if (!isRecord(rawPayload)) {
       throwOauthImportValidationError('导入内容必须是原生 OAuth JSON 对象');
     }
-    const payload = rawPayload as ImportedNativeOauthJson;
-    let resolvedIdentity: ReturnType<typeof resolveImportedNativeOauthIdentity> | null = null;
+    return resolveImportedNativeOauthIdentity(rawPayload);
+  });
+
+  for (const resolvedIdentity of identities) {
     try {
-      resolvedIdentity = resolveImportedNativeOauthIdentity(payload);
       const definition = getOAuthProviderDefinition(resolvedIdentity.provider);
       if (!definition) {
         throw new Error(`不支持的 OAuth 提供方：${resolvedIdentity.provider}`);
@@ -1136,14 +1150,9 @@ export async function importOauthConnectionsFromNativeJson(input: {
       });
     } catch (error: any) {
       items.push({
-        name: resolvedIdentity?.name
-          || asNonEmptyString(payload.email)
-          || asNonEmptyString(payload.account_key)
-          || asNonEmptyString(payload.account_id)
-          || asNonEmptyString(payload.type)
-          || 'unknown',
+        name: resolvedIdentity.name,
         status: 'failed',
-        provider: resolvedIdentity?.provider || asNonEmptyString(payload.type) || undefined,
+        provider: resolvedIdentity.provider,
         message: error?.message || 'OAuth 导入失败',
       });
       if (!continueOnItemFailure) {

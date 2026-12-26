@@ -1,3 +1,5 @@
+import { extractCodexModelIds } from './platforms/codex.js';
+import { collectModelPages } from './platforms/modelPages.js';
 import { extractAntigravityModelIds } from './platforms/antigravity.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
@@ -12,11 +14,6 @@ import {
   ANTIGRAVITY_SANDBOX_DAILY_UPSTREAM_BASE_URL,
   ANTIGRAVITY_UPSTREAM_BASE_URL,
 } from './oauth/antigravityProvider.js';
-import {
-  GEMINI_CLI_GOOGLE_API_CLIENT,
-  GEMINI_CLI_REQUIRED_SERVICE,
-  GEMINI_CLI_USER_AGENT,
-} from './oauth/geminiCliProvider.js';
 
 type PlatformDiscoverySite = typeof schema.sites.$inferSelect;
 type PlatformDiscoveryAccount = typeof schema.accounts.$inferSelect;
@@ -41,28 +38,6 @@ function normalizeDiscoveredModels(models: string[]): string[] {
 function buildCodexModelsEndpoint(baseUrl: string): string {
   const normalized = stripTrailingSlashes(baseUrl);
   return `${normalized}/models?client_version=${encodeURIComponent('1.0.0')}`;
-}
-
-function extractCodexModelIds(payload: unknown): string[] {
-  const collection = (() => {
-    if (Array.isArray(payload)) return payload;
-    if (!payload || typeof payload !== 'object') return [];
-    const record = payload as Record<string, unknown>;
-    if (Array.isArray(record.models)) return record.models;
-    if (Array.isArray(record.data)) return record.data;
-    if (Array.isArray(record.items)) return record.items;
-    return [];
-  })();
-
-  return collection.flatMap((item) => {
-    if (typeof item === 'string') return [item];
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
-    const record = item as Record<string, unknown>;
-    const id = typeof record.id === 'string'
-      ? record.id
-      : (typeof record.slug === 'string' ? record.slug : (typeof record.model === 'string' ? record.model : ''));
-    return id ? [id] : [];
-  });
 }
 
 function extractClaudeModelIds(payload: unknown): string[] {
@@ -136,59 +111,25 @@ export async function discoverClaudeModelsFromCloud(input: {
     throw new Error('Claude OAuth 缺少访问令牌，请重新授权');
   }
   const payload = await runWithSiteApiEndpointPool(input.site, async (target) => {
-    const response = await fetch(
-      `${stripTrailingSlashes(target.baseUrl)}/v1/models`,
-      withSiteRecordProxyRequestInit(input.site, {
+    const url = `${stripTrailingSlashes(target.baseUrl)}/v1/models`;
+    const read = async (endpoint: string) => {
+      const response = await fetch(endpoint, withSiteRecordProxyRequestInit(input.site, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
           'anthropic-version': CLAUDE_DEFAULT_ANTHROPIC_VERSION,
         },
-      }),
-    );
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${text || 'Claude OAuth 模型发现失败'}`);
-    }
-    return response.json();
+      }));
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(`HTTP ${response.status}: ${text || 'Claude OAuth 模型发现失败'}`);
+      }
+      return response.json();
+    };
+    return collectModelPages(url, await read(url), 'after_id', read);
   });
   return normalizeDiscoveredModels(extractClaudeModelIds(payload));
-}
-
-export async function validateGeminiCliOauthConnection(input: {
-  site: PlatformDiscoverySite;
-  account: PlatformDiscoveryAccount;
-}): Promise<void> {
-  const accessToken = input.account.accessToken.trim();
-  if (!accessToken) {
-    throw new Error('Gemini CLI OAuth 缺少访问令牌，请重新授权');
-  }
-  const oauth = getOauthInfoFromAccount(input.account);
-  const projectId = (oauth?.projectId || '').trim();
-  if (!projectId) {
-    throw new Error('Gemini CLI OAuth 缺少 Google Cloud 项目 ID');
-  }
-  const response = await fetch(
-    `https://serviceusage.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(GEMINI_CLI_REQUIRED_SERVICE)}`,
-    withSiteRecordProxyRequestInit(input.site, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json',
-        'User-Agent': GEMINI_CLI_USER_AGENT,
-        'X-Goog-Api-Client': GEMINI_CLI_GOOGLE_API_CLIENT,
-      },
-    }),
-  );
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`HTTP ${response.status}: ${text || 'Gemini CLI OAuth 验证失败'}`);
-  }
-  const payload = await response.json() as { state?: unknown };
-  if (String(payload.state || '').trim().toUpperCase() !== 'ENABLED') {
-    throw new Error(`项目 ${projectId} 尚未启用 Cloud AI API`);
-  }
 }
 
 export async function discoverAntigravityModelsFromCloud(input: {

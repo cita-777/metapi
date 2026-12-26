@@ -58,30 +58,6 @@ export function mergeClaudeBetaHeader(
   return merged.join(',');
 }
 
-export function parseGeminiCliUserAgentRuntime(userAgent: string | null): {
-  version: string;
-  platform: string;
-  arch: string;
-} | null {
-  if (!userAgent) return null;
-  const match = /^GeminiCLI\/([^/]+)\/[^ ]+ \(([^;]+); ([^)]+)\)$/i.exec(userAgent.trim());
-  if (!match) return null;
-  return {
-    version: match[1],
-    platform: match[2],
-    arch: match[3],
-  };
-}
-
-export function buildGeminiCliUserAgent(modelName: string, existingUserAgent?: string | null): string {
-  const parsed = parseGeminiCliUserAgentRuntime(existingUserAgent ?? null);
-  const version = parsed?.version || '0.31.0';
-  const platform = parsed?.platform || 'win32';
-  const arch = parsed?.arch || 'x64';
-  const effectiveModel = modelName.trim();
-  return `GeminiCLI/${version}/${effectiveModel || 'unknown'} (${platform}; ${arch})`;
-}
-
 export function buildCodexRuntimeHeaders(input: {
   baseHeaders: Record<string, string>;
   providerHeaders?: Record<string, string>;
@@ -211,36 +187,6 @@ export function buildClaudeRuntimeHeaders(input: {
     headers.Authorization = `Bearer ${input.tokenValue}`;
   } else {
     headers['x-api-key'] = input.tokenValue;
-  }
-  return headers;
-}
-
-export function buildGeminiCliRuntimeHeaders(input: {
-  baseHeaders: Record<string, string>;
-  providerHeaders?: Record<string, string>;
-  modelName: string;
-  stream: boolean;
-}): Record<string, string> {
-  const authorization = getInputHeader(input.baseHeaders, 'authorization');
-  const apiClient = (
-    getInputHeader(input.providerHeaders, 'x-goog-api-client')
-    || getInputHeader(input.baseHeaders, 'x-goog-api-client')
-  );
-  const userAgent = buildGeminiCliUserAgent(
-    input.modelName,
-    getInputHeader(input.providerHeaders, 'user-agent') || getInputHeader(input.baseHeaders, 'user-agent'),
-  );
-
-  const headers: Record<string, string> = {
-    ...(authorization ? { Authorization: authorization } : {}),
-    'Content-Type': 'application/json',
-    'User-Agent': userAgent,
-  };
-  if (apiClient) {
-    headers['X-Goog-Api-Client'] = apiClient;
-  }
-  if (input.stream) {
-    headers.Accept = 'text/event-stream';
   }
   return headers;
 }

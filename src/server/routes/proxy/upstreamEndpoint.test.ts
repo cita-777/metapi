@@ -1155,54 +1155,7 @@ describe('buildUpstreamEndpointRequest', () => {
     expect(request.body.store).toBe(false);
   });
 
-  it('builds gemini-cli native requests with project envelope and bearer headers', () => {
-    const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gemini-2.5-pro',
-      stream: true,
-      tokenValue: 'oauth-access-token',
-      oauthProvider: 'gemini-cli',
-      oauthProjectId: 'project-demo',
-      sitePlatform: 'gemini-cli',
-      siteUrl: 'https://cloudcode-pa.googleapis.com',
-      openaiBody: {
-        model: 'gemini-2.5-pro',
-        messages: [
-          { role: 'system', content: 'be concise' },
-          { role: 'user', content: 'hello gemini cli' },
-        ],
-        temperature: 0.4,
-      },
-      downstreamFormat: 'openai',
-      providerHeaders: {
-        'User-Agent': 'GeminiCLI/0.31.0/unknown (win32; x64)',
-        'X-Goog-Api-Client': 'google-genai-sdk/1.41.0 gl-node/v22.19.0',
-      },
-    });
-
-    expect(request.path).toBe('/v1internal:streamGenerateContent?alt=sse');
-    expect(request.headers.Authorization).toBe('Bearer oauth-access-token');
-    expect(request.headers['User-Agent']).toBe('GeminiCLI/0.31.0/gemini-2.5-pro (win32; x64)');
-    expect(request.headers['X-Goog-Api-Client']).toContain('google-genai-sdk/');
-    expect(request.body.project).toBe('project-demo');
-    expect(request.body.model).toBe('gemini-2.5-pro');
-    expect(request.body.request).toMatchObject({
-      generationConfig: {
-        temperature: 0.4,
-      },
-      systemInstruction: {
-        role: 'user',
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: 'hello gemini cli' }],
-        },
-      ],
-    });
-  });
-
-  it('builds antigravity native requests with the same internal Gemini envelope', () => {
+  it('builds antigravity native requests with the internal Gemini envelope', () => {
     const request = buildUpstreamEndpointRequest({
       endpoint: 'chat',
       modelName: 'gemini-3-pro-preview',

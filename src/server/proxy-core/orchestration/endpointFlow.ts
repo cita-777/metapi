@@ -1,3 +1,4 @@
+import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { fetch } from 'undici';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import { readRuntimeResponseText } from '../executors/types.js';
@@ -18,13 +19,7 @@ export type BuiltEndpointRequest = {
   path: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
-  runtime?: {
-    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
-    modelName?: string;
-    stream?: boolean;
-    oauthProjectId?: string | null;
-    action?: 'generateContent' | 'streamGenerateContent' | 'countTokens';
-  };
+  runtime?: ProviderRuntimeDescriptor;
 };
 
 export type EndpointAttemptContext = {

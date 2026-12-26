@@ -150,7 +150,7 @@ export function resolveConversationFileEndpointCapability(input: {
     };
   }
 
-  if (platform === 'gemini-cli' || platform === 'antigravity') {
+  if (platform === 'antigravity') {
     if (endpoint === 'chat') {
       return {
         image: 'native',

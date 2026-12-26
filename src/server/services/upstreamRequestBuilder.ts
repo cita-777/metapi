@@ -1,3 +1,4 @@
+import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
 import { headerValueToString, getInputHeader } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
@@ -396,21 +397,13 @@ export function buildUpstreamEndpointRequest(input: {
   path: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
-  runtime?: {
-    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
-    modelName?: string;
-    stream?: boolean;
-    oauthProjectId?: string | null;
-    action?: 'generateContent' | 'streamGenerateContent' | 'countTokens';
-  };
+  runtime?: ProviderRuntimeDescriptor;
 } {
   const sitePlatform = normalizePlatformName(input.sitePlatform);
   const providerProfile = resolveProviderProfile(sitePlatform);
   const isClaudeUpstream = sitePlatform === 'claude';
   const isGeminiUpstream = sitePlatform === 'gemini';
-  const isGeminiCliUpstream = sitePlatform === 'gemini-cli';
   const isAntigravityUpstream = sitePlatform === 'antigravity';
-  const isInternalGeminiUpstream = isGeminiCliUpstream || isAntigravityUpstream;
   const isClaudeOauthUpstream = isClaudeUpstream && input.oauthProvider === 'claude';
 
   const hasAssistantToolCallHistory = (body: Record<string, unknown>): boolean => {
@@ -480,12 +473,6 @@ export function buildUpstreamEndpointRequest(input: {
       return '/responses';
     }
 
-    if (sitePlatform === 'gemini-cli' || sitePlatform === 'antigravity') {
-      return input.stream
-        ? '/v1internal:streamGenerateContent?alt=sse'
-        : '/v1internal:generateContent';
-    }
-
     if (sitePlatform === 'claude') {
       return '/v1/messages';
     }
@@ -511,7 +498,7 @@ export function buildUpstreamEndpointRequest(input: {
 
   const stripGeminiUnsupportedFields = (body: Record<string, unknown>) => {
     const next = { ...body };
-    if (isGeminiUpstream || isInternalGeminiUpstream) {
+    if (isGeminiUpstream || isAntigravityUpstream) {
       for (const key of [
         'frequency_penalty',
         'presence_penalty',
@@ -527,18 +514,8 @@ export function buildUpstreamEndpointRequest(input: {
   };
 
   const openaiBody = stripGeminiUnsupportedFields(input.openaiBody);
-  const runtime = {
-    executor: (
-      sitePlatform === 'codex'
-        ? 'codex'
-        : sitePlatform === 'gemini-cli'
-          ? 'gemini-cli'
-          : sitePlatform === 'antigravity'
-            ? 'antigravity'
-            : sitePlatform === 'claude'
-              ? 'claude'
-              : 'default'
-    ) as 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude',
+  const runtime: ProviderRuntimeDescriptor = {
+    executor: providerProfile?.id ?? 'default',
     modelName: input.modelName,
     stream: input.stream,
     oauthProjectId: input.oauthProjectId?.trim() || null,
@@ -554,7 +531,7 @@ export function buildUpstreamEndpointRequest(input: {
     }) as T
   );
 
-  if (isInternalGeminiUpstream) {
+  if (isAntigravityUpstream) {
     const instructions = (
       input.downstreamFormat === 'responses'
       && typeof input.responsesOriginalBody?.instructions === 'string'

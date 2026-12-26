@@ -154,7 +154,7 @@ describe("usageAggregationService", () => {
     "%s 跨投影批次只累加相同冲突键的所有指标",
     async (tableName) => {
       const site = await db.insert(schema.sites).values({
-        name: "aggregate", url: "https://aggregate.example", platform: "veloera",
+        name: "aggregate", url: "https://aggregate.example", platform: "new-api",
       }).returning().get();
       const account = await db.insert(schema.accounts).values({
         siteId: site.id, username: "test", accessToken: "test-token",
@@ -177,7 +177,7 @@ describe("usageAggregationService", () => {
       expect(rows).toHaveLength(2);
       const spend = tableName === "modelDayUsage"
         ? { totalSpend: 0.75 }
-        : { totalSummarySpend: 0.625, totalSiteSpend: 0.625 };
+        : { totalSummarySpend: 0.75, totalSiteSpend: 0.75 };
       expect(rows).toContainEqual({
         ...firstRow, totalCalls: 2, successCalls: 1, failedCalls: 1, totalTokens: 125008,
         totalLatencyMs: 100, latencyCount: 2, ...spend, updatedAt: expect.any(String),

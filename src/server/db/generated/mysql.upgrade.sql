@@ -5,6 +5,7 @@ ALTER TABLE `account_tokens` ADD COLUMN `revision` INT NOT NULL DEFAULT 1;
 ALTER TABLE `account_tokens` ADD COLUMN `account_identity_revision` INT NOT NULL DEFAULT 1;
 ALTER TABLE `account_tokens` ADD COLUMN `identity_status` VARCHAR(191) NOT NULL DEFAULT 'active';
 ALTER TABLE `accounts` ADD COLUMN `identity_revision` INT NOT NULL DEFAULT 1;
+ALTER TABLE `checkin_logs` MODIFY COLUMN `account_id` INT NULL;
 ALTER TABLE `checkin_logs` ADD COLUMN `identity_snapshot` JSON;
 ALTER TABLE `proxy_logs` ADD COLUMN `access_type_snapshot` TEXT;
 ALTER TABLE `proxy_logs` ADD COLUMN `termination_reason` TEXT;

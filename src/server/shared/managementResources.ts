@@ -21,6 +21,10 @@ export type ManagementSite = {
   postRefreshProbeLatencyThresholdMs: number;
   apiEndpoints: Array<{ id: number; url: string; enabled: boolean; sortOrder: number }>;
   accountCount: number;
+  /** 站点表单可用的普通凭据。授权提供方另行管理。 */
+  connectionModes?: Array<'apikey' | 'session' | 'password'>;
+  oauthProvider?: string | null;
+  oauthAccountCount?: number;
   totalBalance: number;
   hasProxy: boolean;
   hasCustomHeaders: boolean;

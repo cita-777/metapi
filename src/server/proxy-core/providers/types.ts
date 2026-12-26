@@ -1,7 +1,6 @@
 export type ProviderProfileId =
   | 'codex'
   | 'claude'
-  | 'gemini-cli'
   | 'antigravity';
 
 export type ProviderEndpoint =
@@ -15,7 +14,7 @@ export type ProviderAction =
   | 'countTokens';
 
 export type ProviderRuntimeDescriptor = {
-  executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
+  executor: 'default' | 'gemini-native' | ProviderProfileId;
   modelName?: string;
   stream?: boolean;
   oauthProjectId?: string | null;

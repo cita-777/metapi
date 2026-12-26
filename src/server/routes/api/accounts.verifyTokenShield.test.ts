@@ -220,7 +220,7 @@ describe('accounts verify-token shield detection', () => {
   });
 
   it('still returns shieldBlocked for non-new-api platforms when challenge html is detected', async () => {
-    adapterPlatformName = 'one-api';
+    adapterPlatformName = 'openai';
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
     fetchMock.mockResolvedValue({
       text: async () => '<html><script>var arg1="ABC123";</script></html>',
@@ -232,7 +232,7 @@ describe('accounts verify-token shield detection', () => {
     const site = await db.insert(schema.sites).values({
       name: 'Legacy Shielded',
       url: 'https://legacy-shield.example.com',
-      platform: 'one-api',
+      platform: 'openai',
     }).returning().get();
 
     const response = await app.inject({

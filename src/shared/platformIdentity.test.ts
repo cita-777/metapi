@@ -2,14 +2,18 @@ import { describe, expect, it } from 'vitest';
 
 import {
   detectPlatformByUrlHint,
+  hasRetiredPlatformBrand,
+  isRetiredPlatform,
   normalizePlatformAlias,
+  shouldSkipPlatformProbe,
 } from './platformIdentity.js';
 
 describe('platformIdentity', () => {
   it('normalizes shared platform aliases', () => {
     expect(normalizePlatformAlias('chatgpt-codex')).toBe('codex');
     expect(normalizePlatformAlias('anti-gravity')).toBe('antigravity');
-    expect(normalizePlatformAlias('one api')).toBe('one-api');
+    expect(normalizePlatformAlias('new api')).toBe('new-api');
+    expect(normalizePlatformAlias('google')).toBe('gemini');
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');
     expect(normalizePlatformAlias('cheaperinference')).toBe('cheaperinference');
     expect(normalizePlatformAlias('nodecode')).toBe('nodecode');
@@ -21,7 +25,7 @@ describe('platformIdentity', () => {
     expect(detectPlatformByUrlHint('https://chatgpt.com/backend-api/codex')).toBe('codex');
     expect(detectPlatformByUrlHint('https://api.anthropic.com/v1/messages')).toBe('claude');
     expect(detectPlatformByUrlHint('https://generativelanguage.googleapis.com/v1beta')).toBe('gemini');
-    expect(detectPlatformByUrlHint('https://cloudcode-pa.googleapis.com')).toBe('gemini-cli');
+    expect(detectPlatformByUrlHint('https://cloudcode-pa.googleapis.com')).toBeUndefined();
     expect(detectPlatformByUrlHint('http://127.0.0.1:8317/v1/models')).toBe('cliproxyapi');
     expect(detectPlatformByUrlHint('https://api.orcarouter.ai/v1/models')).toBe('orcarouter');
     expect(detectPlatformByUrlHint('https://gateway.orcarouter.ai/v1/models')).toBe('orcarouter');
@@ -44,7 +48,6 @@ describe('platformIdentity', () => {
     ['https://gemini.google.com', 'gemini'],
     ['https://googleapis.com/v1beta/openai/models', 'gemini'],
     ['https://service.googleapis.com/v1beta/openai/models', 'gemini'],
-    ['https://cloudcode-pa.googleapis.com/v1internal', 'gemini-cli'],
     ['http://localhost:8317/v1', 'cliproxyapi'],
     ['http://[::1]:8317/v1', 'cliproxyapi'],
     ['https://api.orcarouter.ai:8317/v1', 'orcarouter'],
@@ -54,6 +57,39 @@ describe('platformIdentity', () => {
   ])('preserves supported official URL %s', (url, platform) => {
     expect(detectPlatformByUrlHint(url)).toBe(platform);
   });
+
+  it.each([
+    'oneapi', 'One API', ' ONE-api ', 'One_api', 'ONE HUB', 'onehub',
+    'done-hub', 'donehub', 'Done_Hub', 'Veloera', 'Gemini CLI', 'gemini-cli', 'gemini_cli',
+  ])('退出的平台标识 %s 只用于清理与输入校验', (value) => {
+    expect(isRetiredPlatform(value)).toBe(true);
+    expect(hasRetiredPlatformBrand(`Dashboard | ${value}`)).toBe(true);
+    expect(isRetiredPlatform(`Dashboard | ${value}`)).toBe(false);
+  });
+
+  it.each(['new-api', 'google', 'gemini', 'antigravity', 'someoneapi', 'donehub2', '', null, 2])(
+    '不把 %s 当作已退出平台',
+    (value) => {
+      expect(isRetiredPlatform(value)).toBe(false);
+      expect(hasRetiredPlatformBrand(value)).toBe(false);
+    },
+  );
+
+  it.each([
+    'https://one-api.example.test',
+    'https://cloudcode-pa.googleapis.com/v1internal',
+    'https://onehub.example.test',
+    'https://donehub.example.test',
+    'https://veloera.example.test',
+  ])('不再从 %s 自动推断平台', (url) => {
+    expect(detectPlatformByUrlHint(url)).toBeUndefined();
+    expect(shouldSkipPlatformProbe(url)).toBe(true);
+  });
+
+  it.each(['https://someoneapi.example.test', 'https://example.test/onehub', 'https://example.test/?q=donehub'])(
+    '忽略非品牌主机标识 %s',
+    (url) => expect(shouldSkipPlatformProbe(url)).toBe(false),
+  );
 
   it.each([
     'https://example.invalid/api.openai.com',

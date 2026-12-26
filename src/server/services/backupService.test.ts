@@ -1171,6 +1171,20 @@ describe('backupService', () => {
     }
   });
 
+  it.each(['oneapi', 'One Hub', 'done_hub', 'veloera', 'gemini-cli', 'unrecognized-panel'])(
+    'All API Hub 导入不把 %s 悄悄改绑为 New API 或 URL 提示的平台', async (siteType) => {
+      await db.insert(schema.sites).values({ id: 8, name: 'keep', url: 'https://kept.example.test', platform: 'new-api' }).run();
+      await expect(backupService.importBackup({
+        version: '2.1', timestamp: Date.now(),
+        accounts: { accounts: [{
+          id: 'foreign', site_type: siteType, site_url: 'https://api.openai.com', site_name: 'sample',
+          account_info: { id: 11, username: 'sample', access_token: 'fixture' },
+        }] },
+      })).rejects.toMatchObject({ statusCode: 400, result: { committedSections: [] } });
+      expect(await db.select().from(schema.sites).all()).toMatchObject([{ id: 8, platform: 'new-api' }]);
+    },
+  );
+
   it('imports ALL-API-Hub style payload with accounts and preferences', async () => {
     const payload = {
       timestamp: Date.now(),
@@ -1260,8 +1274,8 @@ describe('backupService', () => {
             },
             {
               id: 'cookie-account',
-              site_url: 'https://onehub.example.com',
-              site_type: 'one-hub',
+              site_url: 'https://cookie.example.com',
+              site_type: 'new-api',
               site_name: 'Cookie Site',
               username: 'cookie-user',
               authType: 'cookie',
@@ -1560,6 +1574,29 @@ describe('backupService', () => {
     }
   });
 
+  it.each(['One API', 'onehub', 'done_hub', 'Veloera', 'gemini-cli'])('备份包含 %s 时在写入前拒绝', async (platform) => {
+    await db.insert(schema.sites).values({ id: 9, name: 'keep', url: 'https://keep.example.test', platform: 'new-api' }).run();
+    const accounts = {
+      sites: [{ id: 1, name: 'fixture', url: 'https://site.example.test', platform }],
+      accounts: [], accountTokens: [], tokenRoutes: [], routeChannels: [], routeGroupSources: [],
+    };
+    await expect(backupService.importBackup({ timestamp: Date.now(), accounts })).rejects.toThrow('停止支持');
+    expect(await db.select().from(schema.sites).all()).toMatchObject([{ id: 9, platform: 'new-api' }]);
+    expect(queueRefreshSpy).not.toHaveBeenCalled();
+  });
+
+  it('拒绝使用保留站点夹带的旧 OAuth 身份，导出设置不携带清理标记', async () => {
+    const accounts = {
+      sites: [{ id: 1, name: 'fixture', url: 'https://site.example.test', platform: 'gemini' }],
+      accounts: [{ id: 1, siteId: 1, accessToken: 'sample', extraConfig: '{"oauth":{"provider":"gemini-cli"}}' }],
+      accountTokens: [], tokenRoutes: [], routeChannels: [], routeGroupSources: [],
+    };
+    await expect(backupService.importBackup({ timestamp: Date.now(), accounts })).rejects.toThrow('停止支持');
+    await db.insert(schema.settings).values({ key: 'retired_upstream_cleanup_v1', value: 'true' }).run();
+    const backup = await backupService.exportBackup('preferences');
+    expect(JSON.stringify(backup)).not.toContain('retired_upstream_cleanup_v1');
+  });
+
   it('backfills oauth columns from extraConfig when importing older backups', async () => {
     const payload = {
       timestamp: Date.now(),
@@ -1604,7 +1641,7 @@ describe('backupService', () => {
             extraConfig: JSON.stringify({
               credentialMode: 'session',
               oauth: {
-                provider: 'gemini-cli',
+                provider: 'antigravity',
                 accountId: 'oauth-user@example.com',
                 accountKey: 'oauth-user@example.com',
                 projectId: 'oauth-project-id',
@@ -1631,7 +1668,7 @@ describe('backupService', () => {
 
     const restoredAccount = await db.select().from(schema.accounts).where(eq(schema.accounts.id, 10)).get();
 
-    expect(restoredAccount?.oauthProvider).toBe('gemini-cli');
+    expect(restoredAccount?.oauthProvider).toBe('antigravity');
     expect(restoredAccount?.oauthAccountKey).toBe('oauth-user@example.com');
     expect(restoredAccount?.oauthProjectId).toBe('oauth-project-id');
   });

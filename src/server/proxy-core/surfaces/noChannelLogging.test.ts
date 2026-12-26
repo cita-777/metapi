@@ -562,32 +562,6 @@ describe('无可用通道的代理请求日志记录', () => {
     });
   });
 
-  it('Gemini CLI 缺少项目 ID 时记录真实原因，换不到通道也不再补记', async () => {
-    mocks.selectChannel.mockResolvedValueOnce({
-      channel: { id: 11, routeId: 22 },
-      account: { id: 33, username: 'tester' },
-      site: { id: 44, name: 'demo-site', url: 'https://upstream.example.test', platform: 'gemini-cli' },
-      tokenName: 'default',
-      tokenValue: 'sk-upstream-test',
-      actualModel: 'upstream-model',
-    });
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/missing-gemini-model:generateContent',
-      headers,
-      payload: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
-    });
-
-    expect(response.statusCode).toBe(500);
-    expect(mocks.selectNextChannel).toHaveBeenCalledTimes(1);
-    expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
-    expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({
-      channelId: 11, accountId: 33, status: 'failed', httpStatus: 500,
-      errorMessage: expect.stringContaining('Gemini CLI OAuth project is missing'),
-    }));
-  });
-
   it('写无通道日志抛错时不影响客户端收到 503 响应', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const writeError = new Error('sqlite busy');

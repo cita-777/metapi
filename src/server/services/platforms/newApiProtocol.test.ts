@@ -1,9 +1,6 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NewApiAdapter } from './newApi.js';
-import { DoneHubAdapter } from './doneHub.js';
-import { OneApiAdapter } from './oneApi.js';
-import { VeloeraAdapter } from './veloera.js';
 import type { PlatformAdapter } from './base.js';
 import { getModelContextLength } from '../modelContextLengthCache.js';
 
@@ -13,14 +10,11 @@ vi.mock('../siteProxy.js', () => ({
 
 const baseUrl = 'https://site.example';
 
-describe('One API 系列适配器的协议差异', () => {
+describe('New API 面板协议', () => {
   beforeEach(() => { fetchMock.mockReset(); });
 
   it.each([
-    [new OneApiAdapter(), 3, 1, 4],
-    [new VeloeraAdapter(), 1.5, 0.5, 2],
     [new NewApiAdapter(), 4, 1, 5],
-    [new DoneHubAdapter(), 4, 1, 5],
   ] as const)('$0.platformName 按平台解释 quota 和 used_quota', async (adapter: PlatformAdapter, balance, used, quota) => {
     fetchMock.mockResolvedValueOnce(Response.json({
       success: true,
@@ -30,11 +24,11 @@ describe('One API 系列适配器的协议差异', () => {
   });
 
   it('区分上游缺少余额与真实的零余额', async () => {
-    const adapter = new OneApiAdapter();
+    const adapter = new NewApiAdapter();
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: {} }));
-    await expect(adapter.getBalance(baseUrl, 'session')).rejects.toThrow('上游未返回有效余额');
+    await expect(adapter.getBalance(baseUrl, 'session', 17)).rejects.toThrow('上游未返回有效余额');
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { quota: '0' } }));
-    await expect(adapter.getBalance(baseUrl, 'session')).resolves.toMatchObject({ currency: 'USD', balance: 0 });
+    await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ currency: 'USD', balance: 0 });
   });
 
   it('New API 返回用户身份但缺少额度时仍可验证 Session', async () => {
@@ -47,7 +41,7 @@ describe('One API 系列适配器的协议差异', () => {
     });
   });
 
-  it.each([new OneApiAdapter(), new VeloeraAdapter()])('$platformName 保留模型列表顺序、授权头和上下文缓存范围', async (adapter) => {
+  it.each([new NewApiAdapter()])('$platformName 保留模型列表顺序、授权头和上下文缓存范围', async (adapter) => {
     const scope = `test:${adapter.platformName}`;
     fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'b' }, { id: 'a', context_length: 8192 }] }));
     await expect(adapter.getModels(baseUrl, 'key', 17, scope)).resolves.toEqual(['b', 'a']);
@@ -56,7 +50,7 @@ describe('One API 系列适配器的协议差异', () => {
     expect(getModelContextLength('a', scope)).toBe(8192);
   });
 
-  it.each([new OneApiAdapter(), new NewApiAdapter()])('$platformName 创建令牌时保留显式零值、配额和限制字段', async (adapter) => {
+  it.each([new NewApiAdapter()])('$platformName 创建令牌时保留显式零值、配额和限制字段', async (adapter) => {
     fetchMock.mockResolvedValueOnce(Response.json({ success: true }));
     await expect(adapter.createApiToken(baseUrl, 'session', 17, {
       name: ' ', unlimitedQuota: false, remainQuota: 16.9, expiredTime: 0,
@@ -75,7 +69,6 @@ describe('One API 系列适配器的协议差异', () => {
   });
 
   it.each([
-    [new OneApiAdapter(), 'token-group', ['0', '1'], '/api/user_group_map'],
     [new NewApiAdapter(), 'group-name', ['first', 'second'], '/api/user/self/groups'],
   ] as const)('$0.platformName 保留令牌分组字段的优先级及分组接口顺序', async (adapter: PlatformAdapter, tokenGroup, groups, firstPath) => {
     fetchMock.mockResolvedValueOnce(Response.json({
@@ -88,20 +81,5 @@ describe('One API 系列适配器的协议差异', () => {
     fetchMock.mockResolvedValueOnce(Response.json({ data: ['first', 'second'] }));
     await expect(adapter.getUserGroups(baseUrl, 'session', 17)).resolves.toEqual(groups);
     expect(fetchMock.mock.lastCall?.[0]).toBe(baseUrl + firstPath);
-  });
-
-  it('Veloera 签到发送自己的用户头，令牌管理保持禁用', async () => {
-    const adapter: PlatformAdapter = new VeloeraAdapter();
-    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { reward: 5 } }));
-    await expect(adapter.checkin(baseUrl, 'session', 17)).resolves.toEqual({
-      success: true, message: '签到成功', reward: '5',
-    });
-    expect(fetchMock.mock.lastCall?.[1].headers).toEqual({
-      'Content-Type': 'application/json', Authorization: 'Bearer session',
-      'Veloera-User': '17', 'New-API-User': '17', 'User-id': '17',
-    });
-    await expect(adapter.getApiTokens(baseUrl, 'session')).resolves.toEqual([]);
-    await expect(adapter.createApiToken(baseUrl, 'session')).resolves.toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

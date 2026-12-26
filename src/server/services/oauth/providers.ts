@@ -1,9 +1,8 @@
 import { codexOauthProvider } from './codexProvider.js';
 import { claudeOauthProvider } from './claudeProvider.js';
-import { geminiCliOauthProvider } from './geminiCliProvider.js';
 import { antigravityOauthProvider } from './antigravityProvider.js';
 
-export type OAuthProviderId = 'codex' | 'claude' | 'gemini-cli' | 'antigravity';
+export type OAuthProviderId = 'codex' | 'claude' | 'antigravity';
 
 export type OAuthProviderMetadata = {
   provider: OAuthProviderId;
@@ -87,7 +86,6 @@ export interface OAuthProviderDefinition {
 const PROVIDERS: OAuthProviderDefinition[] = [
   codexOauthProvider,
   claudeOauthProvider,
-  geminiCliOauthProvider,
   antigravityOauthProvider,
 ];
 

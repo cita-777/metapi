@@ -1,3 +1,4 @@
+import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
@@ -29,7 +30,9 @@ function serializeSsePayload(payload: unknown): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
-function parseSsePayloads(buffer: string): ParsedSsePayloads {
+type ResponseEnvelope = { upstream: boolean; downstream: boolean };
+
+function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope): ParsedSsePayloads {
   const events: unknown[] = [];
   const lines: string[] = [];
   let cursor = 0;
@@ -57,7 +60,14 @@ function parseSsePayloads(buffer: string): ParsedSsePayloads {
     if (!data || data === '[DONE]') continue;
 
     try {
-      events.push(JSON.parse(data));
+      const raw: unknown = JSON.parse(data);
+      const event = envelope?.upstream ? unwrapGeminiCliPayload(raw) : raw;
+      events.push(event);
+      // 只在两端封装不同的情况下改写数据块，记账始终读取内层事件。
+      if (envelope && envelope.upstream !== envelope.downstream) {
+        const wrap = envelope.downstream && !(isRecord(event) && event.error);
+        lines[lines.length - 1] = serializeSsePayload(wrap ? { response: event } : event);
+      }
     } catch {
       // Ignore malformed event payloads so aggregation remains tolerant.
     }
@@ -148,15 +158,17 @@ function applyJsonPayloadToAggregate(
 function applySsePayloadsToAggregate(
   state: GeminiGenerateContentAggregateState,
   buffer: string,
+  envelope?: ResponseEnvelope,
 ): AppliedGeminiStreamPayloads {
-  return applyParsedPayloadToAggregate(state, parseGeminiStreamPayload(buffer, 'text/event-stream'));
+  return applyParsedPayloadToAggregate(state, { format: 'sse', ...parseSsePayloads(buffer, envelope) });
 }
 
 function consumeUpstreamSseBuffer(
   state: GeminiGenerateContentAggregateState,
   buffer: string,
+  envelope?: ResponseEnvelope,
 ): AppliedGeminiStreamPayloads & { lines: string[] } {
-  const applied = applySsePayloadsToAggregate(state, buffer);
+  const applied = applySsePayloadsToAggregate(state, buffer, envelope);
   return {
     ...applied,
     lines: applied.lines ?? [],

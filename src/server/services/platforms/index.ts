@@ -1,10 +1,6 @@
 import type { PlatformAdapter } from './base.js';
 import { AnyRouterAdapter } from './anyrouter.js';
 import { NewApiAdapter } from './newApi.js';
-import { OneApiAdapter } from './oneApi.js';
-import { VeloeraAdapter } from './veloera.js';
-import { OneHubAdapter } from './oneHub.js';
-import { DoneHubAdapter } from './doneHub.js';
 import { Sub2ApiAdapter } from './sub2api.js';
 import { OpenAiAdapter } from './openai.js';
 import { OrcaRouterAdapter } from './orcarouter.js';
@@ -13,11 +9,10 @@ import { NodecodeAdapter } from './nodecode.js';
 import { CodexAdapter } from './codex.js';
 import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
-import { GeminiCliAdapter } from './geminiCli.js';
 import { AntigravityAdapter } from './antigravity.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
 import { detectPlatformByTitle } from './titleHint.js';
-import { detectPlatformByUrlHint, normalizePlatformAlias } from '../../../shared/platformIdentity.js';
+import { detectPlatformByUrlHint, normalizePlatformAlias, shouldSkipPlatformProbe } from '../../../shared/platformIdentity.js';
 
 const adapters: PlatformAdapter[] = [
   // Specific forks before generic adapters for better auto-detection.
@@ -25,19 +20,14 @@ const adapters: PlatformAdapter[] = [
   new CodexAdapter(),
   new ClaudeAdapter(),
   new GeminiAdapter(),
-  new GeminiCliAdapter(),
   new AntigravityAdapter(),
   new CliProxyApiAdapter(),
   new OrcaRouterAdapter(),
   new CheaperInferenceAdapter(),
   new NodecodeAdapter(),
   new AnyRouterAdapter(),
-  new DoneHubAdapter(),
-  new OneHubAdapter(),
-  new VeloeraAdapter(),
   new NewApiAdapter(),
   new Sub2ApiAdapter(),
-  new OneApiAdapter(),
 ];
 
 export function listRegisteredPlatforms(): string[] {
@@ -55,9 +45,6 @@ export function getAdapter(platform: string): PlatformAdapter | undefined {
 
 const titleFirstPlatforms = new Set<string>([
   'anyrouter',
-  'done-hub',
-  'one-hub',
-  'veloera',
   'sub2api',
 ]);
 
@@ -72,8 +59,10 @@ export async function detectPlatform(url: string): Promise<PlatformDetection | u
 
   const urlHint = detectPlatformByUrlHint(url);
   if (urlHint) return fromHint(urlHint);
+  if (shouldSkipPlatformProbe(url)) return undefined;
 
   const titleHint = await detectPlatformByTitle(url);
+  if (titleHint === 'retired') return undefined;
   if (titleHint && titleFirstPlatforms.has(titleHint)) return fromHint(titleHint);
 
   for (const adapter of adapters) {

@@ -410,13 +410,19 @@
         },
         "account_id": {
           "logicalType": "integer",
-          "notNull": true,
+          "notNull": false,
           "defaultValue": null,
           "primaryKey": false
         },
         "status": {
           "logicalType": "text",
           "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "identity_snapshot": {
+          "logicalType": "json",
+          "notNull": false,
           "defaultValue": null,
           "primaryKey": false
         },
@@ -430,12 +436,6 @@
           "logicalType": "text",
           "notNull": false,
           "defaultValue": null,
-          "primaryKey": false
-        },
-        "created_at": {
-          "logicalType": "datetime",
-          "notNull": false,
-          "defaultValue": "datetime('now')",
           "primaryKey": false
         },
         "preset_id": {
@@ -456,10 +456,10 @@
           "defaultValue": null,
           "primaryKey": false
         },
-        "identity_snapshot": {
-          "logicalType": "json",
+        "created_at": {
+          "logicalType": "datetime",
           "notNull": false,
-          "defaultValue": null,
+          "defaultValue": "datetime('now')",
           "primaryKey": false
         }
       }

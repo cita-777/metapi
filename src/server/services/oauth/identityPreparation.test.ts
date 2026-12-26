@@ -44,7 +44,7 @@ beforeEach(async () => {
   await database.db.delete(database.schema.sites).run();
 });
 
-async function fixture() {
+async function fixture(subscription = false) {
   const site = await database.db
     .insert(database.schema.sites)
     .values({ name: 'OAuth fixture', url: 'https://oauth.example.test', platform: 'fixture' })
@@ -55,6 +55,7 @@ async function fixture() {
     .values({
       siteId: site.id,
       accessToken: 'source-session',
+      ...(subscription ? { oauthProvider: 'fixture', oauthAccountKey: 'existing-fixture' } : {}),
       extraConfig: '{"credentialMode":"session","displayName":"Keep display"}',
     })
     .returning()
@@ -110,6 +111,19 @@ describe('OAuth identity preparation', () => {
     expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
   });
 
+  it('重绑发起后站点地址发生变化时拒绝保存，不创建新的站点', async () => {
+    const { db, schema } = database;
+    const { account, site } = await fixture(true);
+    await db.update(schema.sites).set({ url: site.url + '///' }).where(eq(schema.sites.id, site.id)).run();
+    const start = await oauth.startOauthProviderFlow({ provider: 'fixture', rebindAccountId: account.id, initialStatus: 'disabled' });
+    await db.update(schema.sites).set({ url: site.url + '/other' }).where(eq(schema.sites.id, site.id)).run();
+    await expect(oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' }))
+      .rejects.toMatchObject({ statusCode: 422 });
+    expect(await db.select().from(schema.sites).all()).toHaveLength(1);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ accessToken: 'source-session', identityRevision: 1 });
+  });
+
   it('并发修改同一 OAuth 连接的代理配置时保留两个字段', async () => {
     const start = await oauth.startOauthProviderFlow({ provider: 'fixture', initialStatus: 'disabled' });
     const { accountId } = await oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' });
@@ -124,7 +138,7 @@ describe('OAuth identity preparation', () => {
 
   it('OAuth 发现回滚只还原自动模型，保留用户在发现期间增删的手动模型', async () => {
     const { db, schema } = database;
-    const { account } = await fixture();
+    const { account } = await fixture(true);
     const token = await db.insert(schema.accountTokens).values({
       accountId: account.id, name: 'original', token: 'original-key', enabled: true,
     }).returning().get();
@@ -157,7 +171,7 @@ describe('OAuth identity preparation', () => {
   });
 
   it('pins ordinary reauthorization to the account revision captured before the code exchange', async () => {
-    const { account } = await fixture();
+    const { account } = await fixture(true);
     const start = await oauth.startOauthProviderFlow({
       provider: 'fixture',
       rebindAccountId: account.id,

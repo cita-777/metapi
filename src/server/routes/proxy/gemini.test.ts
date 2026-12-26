@@ -383,52 +383,6 @@ describe('gemini native proxy routes', () => {
     expect(targetUrl).toContain('key=forced-gemini-key');
   });
 
-  it('serves gemini-cli model list from local static catalog without upstream fetch', async () => {
-    selectChannelMock.mockReturnValue({
-      channel: { id: 21, routeId: 22 },
-      site: { id: 55, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
-      account: {
-        id: 35,
-        username: 'gemini-cli-user@example.com',
-        extraConfig: JSON.stringify({
-          credentialMode: 'session',
-          oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
-            projectId: 'project-demo',
-          },
-        }),
-      },
-      tokenName: 'default',
-      tokenValue: 'oauth-access-token',
-      actualModel: 'gemini-2.5-pro',
-    });
-    explainSelectionMock.mockImplementation(async (modelName: string) => (
-      modelName === 'gemini-2.5-pro'
-        ? { selectedChannelId: 21 }
-        : { selectedChannelId: undefined }
-    ));
-
-    const response = await app.inject({
-      method: 'GET',
-      url: '/v1beta/models',
-      headers: {
-        authorization: 'Bearer sk-managed-gemini',
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(response.json()).toMatchObject({
-      models: expect.arrayContaining([
-        {
-          name: 'models/gemini-2.5-pro',
-          displayName: 'Gemini 2.5 Pro',
-        },
-      ]),
-    });
-  });
-
   it('synthesizes /v1beta/models from locally available routed models for non-gemini upstreams', async () => {
     selectChannelMock.mockReturnValue({
       channel: { id: 41, routeId: 22 },
@@ -535,110 +489,21 @@ describe('gemini native proxy routes', () => {
     });
   });
 
-  it('wraps gemini-cli native generateContent requests and unwraps the response payload', async () => {
+  it('refreshes antigravity oauth token and retries the same internal request on 401', async () => {
     selectChannelMock.mockReturnValue({
       channel: { id: 31, routeId: 22 },
-      site: { id: 66, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
+      site: { id: 66, name: 'antigravity-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'antigravity' },
       account: {
         id: 36,
-        username: 'gemini-cli-user@example.com',
-        extraConfig: JSON.stringify({
-          credentialMode: 'session',
-          oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
-            projectId: 'project-demo',
-          },
-        }),
-      },
-      tokenName: 'default',
-      tokenValue: 'oauth-access-token',
-      actualModel: 'gemini-2.5-pro',
-    });
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({
-      response: {
-        candidates: [
-          {
-            content: {
-              parts: [{ text: 'hello from gemini cli' }],
-              role: 'model',
-            },
-            finishReason: 'STOP',
-          },
-        ],
-      },
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-pro:generateContent',
-      headers: {
-        authorization: 'Bearer sk-managed-gemini',
-      },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(targetUrl).toBe('https://cloudcode-pa.googleapis.com/v1internal:generateContent');
-    expect(requestInit.headers).toMatchObject({
-      Authorization: 'Bearer oauth-access-token',
-    });
-    expect((requestInit.headers as Record<string, string>)['User-Agent']).toContain('GeminiCLI/');
-    expect((requestInit.headers as Record<string, string>)['X-Goog-Api-Client']).toContain('google-genai-sdk/');
-    expect(JSON.parse(String(requestInit.body))).toEqual({
-      project: 'project-demo',
-      model: 'gemini-2.5-pro',
-      request: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
-    expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
-      candidates: [
-        {
-          index: 0,
-          content: {
-            parts: [{ text: 'hello from gemini cli' }],
-            role: 'model',
-          },
-          finishReason: 'STOP',
-        },
-      ],
-    });
-  });
-
-  it('refreshes gemini-cli oauth token and retries the same internal request on 401', async () => {
-    selectChannelMock.mockReturnValue({
-      channel: { id: 31, routeId: 22 },
-      site: { id: 66, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
-      account: {
-        id: 36,
-        username: 'gemini-cli-user@example.com',
+        username: 'antigravity-user@example.com',
         accessToken: 'oauth-access-token',
         extraConfig: JSON.stringify({
           credentialMode: 'session',
           oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
+            provider: 'antigravity',
+            email: 'antigravity-user@example.com',
             projectId: 'project-before-refresh',
-            refreshToken: 'gemini-refresh-token',
+            refreshToken: 'antigravity-refresh-token',
           },
         }),
       },
@@ -652,10 +517,10 @@ describe('gemini native proxy routes', () => {
       extraConfig: JSON.stringify({
         credentialMode: 'session',
         oauth: {
-          provider: 'gemini-cli',
-          email: 'gemini-cli-user@example.com',
+          provider: 'antigravity',
+          email: 'antigravity-user@example.com',
           projectId: 'project-after-refresh',
-          refreshToken: 'gemini-refresh-token',
+          refreshToken: 'antigravity-refresh-token',
         },
       }),
     });
@@ -712,7 +577,7 @@ describe('gemini native proxy routes', () => {
     expect(secondRequestInit.headers).toMatchObject({
       Authorization: 'Bearer refreshed-access-token',
     });
-    expect(JSON.parse(String(secondRequestInit.body))).toEqual({
+    expect(JSON.parse(String(secondRequestInit.body))).toMatchObject({
       project: 'project-after-refresh',
       model: 'gemini-2.5-pro',
       request: {
@@ -737,58 +602,6 @@ describe('gemini native proxy routes', () => {
           finishReason: 'STOP',
         },
       ],
-    });
-  });
-
-  it('returns a server error when gemini-cli oauth project metadata is missing at runtime', async () => {
-    selectChannelMock.mockReturnValue({
-      channel: { id: 31, routeId: 22 },
-      site: { id: 66, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
-      account: {
-        id: 36,
-        username: 'gemini-cli-user@example.com',
-        accessToken: 'oauth-access-token',
-        extraConfig: JSON.stringify({
-          credentialMode: 'session',
-          oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
-          },
-        }),
-      },
-      tokenName: 'default',
-      tokenValue: 'oauth-access-token',
-      actualModel: 'gemini-2.5-pro',
-    });
-    selectNextChannelMock.mockReturnValue(null);
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1beta/models/gemini-2.5-pro:generateContent',
-      headers: {
-        authorization: 'Bearer sk-managed-gemini',
-      },
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
-    });
-
-    expect(response.statusCode).toBe(500);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(recordFailureMock).toHaveBeenCalledWith(31, {
-      status: 500,
-      errorText: 'Gemini CLI OAuth project is missing',
-    }, 36, undefined);
-    expect(JSON.parse(response.body)).toEqual({
-      error: {
-        message: 'Gemini CLI OAuth project is missing',
-        type: 'server_error',
-      },
     });
   });
 
@@ -1243,29 +1056,10 @@ describe('gemini native proxy routes', () => {
   });
 
   it('exposes GeminiCLI downstream streamGenerateContent endpoint and preserves GeminiCLI response envelopes', async () => {
-    selectChannelMock.mockReturnValue({
-      channel: { id: 44, routeId: 22 },
-      site: { id: 80, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
-      account: {
-        id: 40,
-        username: 'gemini-cli-user@example.com',
-        extraConfig: JSON.stringify({
-          oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
-            projectId: 'project-demo',
-          },
-        }),
-      },
-      tokenName: 'default',
-      tokenValue: 'gemini-cli-access-token',
-      actualModel: 'gemini-2.5-pro',
-    });
-
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(encoder.encode('data: {"response":{"responseId":"cli-stream-1","candidates":[{"content":{"role":"model","parts":[{"text":"hello from cli stream"}]},"finishReason":"STOP"}]}}\n\n'));
+        controller.enqueue(encoder.encode('data: {"responseId":"cli-stream-1","candidates":[{"content":{"role":"model","parts":[{"text":"hello from cli stream"}]},"finishReason":"STOP"}]}\n\n'));
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
         controller.close();
       },
@@ -1294,30 +1088,45 @@ describe('gemini native proxy routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    const target = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(target.pathname).toBe('/v1beta/models/gemini-2.5-flash:streamGenerateContent');
+    expect(target.searchParams.get('alt')).toBe('sse');
     expect(response.headers['content-type']).toContain('text/event-stream');
     expect(response.body).toContain('data: {"response":{"responseId":"cli-stream-1"');
     expect(response.body).toContain('hello from cli stream');
   });
 
-  it('exposes GeminiCLI downstream countTokens endpoint', async () => {
-    selectChannelMock.mockReturnValue({
-      channel: { id: 45, routeId: 22 },
-      site: { id: 81, name: 'gemini-cli-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'gemini-cli' },
-      account: {
-        id: 41,
-        username: 'gemini-cli-user@example.com',
-        extraConfig: JSON.stringify({
-          oauth: {
-            provider: 'gemini-cli',
-            email: 'gemini-cli-user@example.com',
-            projectId: 'project-demo',
-          },
-        }),
-      },
-      tokenName: 'default',
-      tokenValue: 'gemini-cli-access-token',
-      actualModel: 'gemini-2.5-pro',
+  it.each(['gemini', 'antigravity'])('%s 流结束时最后一帧没有空行也应转发并计费一次', async (platform) => {
+    const internal = platform === 'antigravity';
+    if (internal) {
+      selectChannelMock.mockReturnValue({
+        channel: { id: 11, routeId: 22 },
+        site: { id: 79, name: 'Antigravity', url: 'https://cloudcode-pa.googleapis.com', platform },
+        account: { id: 33, username: 'test', oauthProvider: 'antigravity', oauthProjectId: 'fixture' },
+        tokenValue: 'fixture',
+        actualModel: 'gemini-2.5-flash',
+      });
+    }
+    const usage = { promptTokenCount: 6, candidatesTokenCount: 4, totalTokenCount: 10 };
+    const first = { candidates: [{ content: { role: 'model', parts: [{ text: 'first' }] } }] };
+    const last = { candidates: [{ finishReason: 'STOP' }], usageMetadata: usage };
+    const event = (payload: unknown) => 'data: ' + JSON.stringify(internal ? { response: payload } : payload);
+    fetchMock.mockResolvedValue(new Response(event(first) + '\r\n\r\n' + event(last), {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    const response = await app.inject({
+      method: 'POST',
+      url: internal ? '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse' : '/v1internal:streamGenerateContent',
+      headers: { authorization: 'Bearer sk-managed-gemini' },
+      payload: { model: 'gemini-2.5-flash', contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
     });
+    expect(response.statusCode).toBe(200);
+    expect(parseSsePayloads(response.body)).toEqual(internal ? [first, last] : [{ response: first }, { response: last }]);
+    expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
+    expect(dbInsertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'success', totalTokens: 10 }));
+  });
+
+  it('exposes GeminiCLI downstream countTokens endpoint', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       totalTokens: 13,
       promptTokensDetails: [
@@ -1350,16 +1159,9 @@ describe('gemini native proxy routes', () => {
 
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(targetUrl).toBe('https://cloudcode-pa.googleapis.com/v1internal:countTokens');
+    expect(new URL(targetUrl).pathname).toBe('/v1beta/models/gemini-2.5-flash:countTokens');
     expect(JSON.parse(String(requestInit.body))).toEqual({
-      request: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: 'hello' }],
-          },
-        ],
-      },
+      contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
     });
     expect(response.json()).toEqual({
       totalTokens: 13,

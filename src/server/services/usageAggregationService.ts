@@ -42,7 +42,6 @@ type ProxyLogProjectionRow = {
   modelActual: string | null;
   modelRequested: string | null;
   siteId: number | null;
-  sitePlatform: string | null;
 };
 
 type SiteDayUsageDeltaRow = {
@@ -132,43 +131,6 @@ function normalizeNonNegativeFloat(value: unknown): number {
   const numeric = Number(value || 0);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
   return numeric;
-}
-
-function resolveSummarySpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-  platform: string | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return params.platform?.trim().toLowerCase() === 'veloera'
-    ? tokens / 1_000_000
-    : tokens / 500_000;
-}
-
-function resolveSiteSpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-  platform: string | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return fallbackTokenCost(tokens, params.platform || 'new-api');
-}
-
-function resolveModelSpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return tokens / 500_000;
 }
 
 function resolveModelName(row: ProxyLogProjectionRow): string {
@@ -367,7 +329,6 @@ async function fetchProjectionBatch(afterId: number, limit: number) {
       modelActual: schema.proxyLogs.modelActual,
       modelRequested: schema.proxyLogs.modelRequested,
       siteId: schema.sites.id,
-      sitePlatform: schema.sites.platform,
     })
     .from(schema.proxyLogs)
     .leftJoin(schema.accounts, eq(schema.proxyLogs.accountId, schema.accounts.id))
@@ -398,21 +359,11 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     const totalTokens = normalizeNonNegativeInt(row.totalTokens);
     const latencyMs = normalizeNonNegativeInt(row.latencyMs);
     const latencyCount = latencyMs > 0 ? 1 : 0;
-    const totalSummarySpend = resolveSummarySpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-      platform: row.sitePlatform,
-    });
-    const totalSiteSpend = resolveSiteSpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-      platform: row.sitePlatform,
-    });
+    const measured = normalizeNonNegativeFloat(row.estimatedCost);
+    // 汇总和模型统计使用统一的 token 估价。站点成本保留目录计价的兜底口径。
+    const spend = measured || totalTokens / 500_000;
+    const siteSpend = measured || fallbackTokenCost(totalTokens);
     const model = resolveModelName(row);
-    const modelSpend = resolveModelSpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-    });
 
     const siteDayKey = `${localDay}:${siteId}`;
     const siteDay = siteDayMap.get(siteDayKey) || {
@@ -431,8 +382,8 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     siteDay.successCalls += isSuccess ? 1 : 0;
     siteDay.failedCalls += isSuccess ? 0 : 1;
     siteDay.totalTokens += totalTokens;
-    siteDay.totalSummarySpend += totalSummarySpend;
-    siteDay.totalSiteSpend += totalSiteSpend;
+    siteDay.totalSummarySpend += spend;
+    siteDay.totalSiteSpend += siteSpend;
     siteDay.totalLatencyMs += latencyMs;
     siteDay.latencyCount += latencyCount;
     siteDayMap.set(siteDayKey, siteDay);
@@ -454,8 +405,8 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     siteHour.successCalls += isSuccess ? 1 : 0;
     siteHour.failedCalls += isSuccess ? 0 : 1;
     siteHour.totalTokens += totalTokens;
-    siteHour.totalSummarySpend += totalSummarySpend;
-    siteHour.totalSiteSpend += totalSiteSpend;
+    siteHour.totalSummarySpend += spend;
+    siteHour.totalSiteSpend += siteSpend;
     siteHour.totalLatencyMs += latencyMs;
     siteHour.latencyCount += latencyCount;
     siteHourMap.set(siteHourKey, siteHour);
@@ -477,7 +428,7 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     modelDay.successCalls += isSuccess ? 1 : 0;
     modelDay.failedCalls += isSuccess ? 0 : 1;
     modelDay.totalTokens += totalTokens;
-    modelDay.totalSpend += modelSpend;
+    modelDay.totalSpend += spend;
     modelDay.totalLatencyMs += latencyMs;
     modelDay.latencyCount += latencyCount;
     modelDayMap.set(modelDayKey, modelDay);

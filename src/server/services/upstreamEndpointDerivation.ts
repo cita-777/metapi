@@ -94,7 +94,7 @@ function preferredEndpointOrder(
     return ['responses'];
   }
 
-  if (platform === 'gemini' || platform === 'gemini-cli') {
+  if (platform === 'gemini') {
     return ['chat'];
   }
 
@@ -210,7 +210,6 @@ export async function resolveUpstreamEndpointCandidates(
     ? (() => {
       if (sitePlatform === 'claude') return ['messages'] as UpstreamEndpoint[];
       if (sitePlatform === 'gemini') return ['responses', 'chat'] as UpstreamEndpoint[];
-      if (sitePlatform === 'gemini-cli') return ['chat'] as UpstreamEndpoint[];
       if (sitePlatform === 'antigravity') return ['messages'] as UpstreamEndpoint[];
       if (sitePlatform === 'openai') return ['responses', 'chat', 'messages'] as UpstreamEndpoint[];
       return rankConversationFileEndpoints({
@@ -241,7 +240,6 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'openai'
     && sitePlatform !== 'gemini'
     && sitePlatform !== 'antigravity'
-    && sitePlatform !== 'gemini-cli'
   );
 
   const catalog = await fetchModelPricingCatalog({

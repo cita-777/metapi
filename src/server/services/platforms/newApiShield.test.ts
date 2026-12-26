@@ -50,13 +50,16 @@ describe('new-api shield challenge solver', () => {
     expect(tampered).not.toBe(CHALLENGE_HTML);
 
     solveNewApiAcwScV2(tampered);
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { password_login_enabled: true } }));
     fetchMock.mockResolvedValueOnce(new Response(tampered, {
       headers: { 'content-type': 'text/html', 'set-cookie': 'cdn_sec_tc=fixture' },
     }));
     await expect(new NewApiAdapter().login('https://fixture.example', 'user', 'pass')).resolves.toEqual({
       success: false, message: 'shield challenge blocked login',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://fixture.example/api/status', 'https://fixture.example/api/user/login',
+    ]);
 
     expect((globalThis as Record<string, unknown>)[MARKER]).toBeUndefined();
     expect(vmCalls).toEqual([]);

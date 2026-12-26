@@ -111,6 +111,31 @@ describe('account tokens sync routes with site status', () => {
     expect(token).toMatchObject({ name: 'paid-key', token: value, tokenGroup: 'paid', enabled: localEnabled });
   });
 
+  it.each(['expired', 'quota_exhausted'] as const)('同步时移除失效默认令牌的资格，保留用户手动停用选择（%s）', async (unavailableReason) => {
+    const { account } = await seedAccount({});
+    await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'previous', token: 'fixture-previous', enabled: true, isDefault: true },
+      { accountId: account.id, name: 'disabled', token: 'fixture-disabled', enabled: false },
+      { accountId: account.id, name: 'next', token: 'fixture-next', enabled: true },
+    ]).run();
+    getApiTokensMock.mockResolvedValue([
+      { name: 'previous', key: 'fixture-previous', enabled: false, unavailableReason },
+      { name: 'disabled', key: 'fixture-disabled', enabled: true },
+      { name: 'next', key: 'fixture-next', enabled: true },
+    ]);
+    const response = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(response.statusCode).toBe(200);
+    const rows = await db.select().from(schema.accountTokens)
+      .where(eq(schema.accountTokens.accountId, account.id)).orderBy(schema.accountTokens.id).all();
+    expect(rows).toMatchObject([
+      { name: 'previous', enabled: false, isDefault: false },
+      { name: 'disabled', enabled: false, isDefault: false },
+      { name: 'next', enabled: true, isDefault: true },
+    ]);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: 'fixture-next' });
+  });
+
   it('keeps a disabled token name and group while clearing its invalid default during account refresh', async () => {
     const { account } = await seedAccount({});
     const value = 'sk-preferred-token-1234';

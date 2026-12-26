@@ -7,6 +7,7 @@ import { getInsertedRowId } from '../db/insertHelpers.js';
 import { isApiKeyConnection } from './accountExtraConfig.js';
 
 type UpstreamApiToken = {
+  unavailableReason?: 'expired' | 'quota_exhausted';
   name?: string | null;
   key?: string | null;
   enabled?: boolean | null;
@@ -364,7 +365,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
     const tokenValue = normalizeTokenValue(upstream.key);
     if (!tokenValue) continue;
     const tokenName = normalizeTokenName(upstream.name, index);
-    const enabled = upstream.enabled ?? true;
+    const enabled = !upstream.unavailableReason && (upstream.enabled ?? true);
     const tokenGroup = normalizeTokenGroup(upstream.tokenGroup, tokenName);
     const nextValueStatus = isMaskedTokenValue(tokenValue)
       ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
@@ -375,7 +376,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
       && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
     ));
     if (byToken) {
-      const nextEnabled = byToken.enabled ?? enabled;
+      const nextEnabled = !upstream.unavailableReason && (byToken.enabled ?? enabled);
       await database.update(schema.accountTokens)
         .set({
           name: tokenName,
@@ -409,7 +410,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
       ? matchingReadyByMaskedValue[0]
       : null;
     if (readyMaskedMatch) {
-      const nextEnabled = readyMaskedMatch.enabled ?? enabled;
+      const nextEnabled = !upstream.unavailableReason && (readyMaskedMatch.enabled ?? enabled);
       const staleMaskedPlaceholders = existing.filter((row) => (
         row.id !== readyMaskedMatch.id
         && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING

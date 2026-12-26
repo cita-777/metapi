@@ -64,6 +64,21 @@ describe('probeSiteModels', () => {
     })));
   }
 
+  it('普通连接发起探测后新加入订阅时，不写入整站禁用名单', async () => {
+    const { db, schema } = database;
+    const { siteId, accountId } = await seedSite('shared-during-probe');
+    probe.mockImplementationOnce(async () => {
+      await db.insert(schema.accounts).values({
+        siteId, accessToken: 'fixture', oauthProvider: 'claude', username: 'subscription',
+      }).run();
+      return unsupported;
+    });
+    const result = await probeSiteModels(siteId, { scope: 'single', accountId, ordinaryOnly: true });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('订阅账号') });
+    expect(await db.select().from(schema.siteDisabledModels).where(eq(schema.siteDisabledModels.siteId, siteId)).all()).toEqual([]);
+    await expectOnlyModelDisabled(accountId, '');
+  });
+
   it('中止时仅返回已探测的模型，并写回其不可用状态', async () => {
     const { siteId, accountId } = await seedSite('abort');
     const controller = new AbortController();
