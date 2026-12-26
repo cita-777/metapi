@@ -1,6 +1,6 @@
 import { useRowLoading } from '../../components/useRowLoading.js';
 import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
-import { modelKeyRefreshIncomplete, modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
+import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
 import { copyToClipboard } from '../../browser.js';
 import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -590,7 +590,8 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         expiredTime: form.expiredTime || undefined,
         allowIps: form.allowIps,
       });
-      if (managed && modelKeyRefreshIncomplete(receipt)) toast.info(modelKeyRefreshWarning);
+      const warning = managed && modelKeyRefreshWarning(receipt);
+      if (warning) toast.info(warning);
       else toast.success(managed ? '模型 Key 已保存' : '已在站点创建并同步令牌');
       setForm(initialCreateForm);
       setShowAdd(false);

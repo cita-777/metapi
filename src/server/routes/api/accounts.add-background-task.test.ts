@@ -165,6 +165,7 @@ describe('accounts background initialization', () => {
     getApiTokensMock.mockResolvedValue([]);
     const discovery = { accountId: 1, refreshed: true, status: 'failed', errorMessage: '模型获取失败（请求超时）' };
     refreshModelsForAccountMock.mockResolvedValue(discovery);
+    rebuildTokenRoutesFromAvailabilityMock.mockResolvedValue({ createdRoutes: 0, createdChannels: 0 });
 
     const response = await app.inject({
       method: 'POST', url: '/api/accounts?view=management',

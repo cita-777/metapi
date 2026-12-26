@@ -56,7 +56,7 @@ V2g（`src/web/v2g/src/pages`）：
 
 两代令牌页新建或粘贴模型 Key 时都发送首次选中连接的 `expectedIdentityRevision`，刷新列表不能替换这个代次。粘贴不发送创建 ID 或消费限额。旧版桌面和移动端只有在令牌页能选中目标连接时才显示“新建或粘贴”。
 
-两代界面通过 `domain/commandResult.ts` 读取 `coverageRefresh` 及后台任务结果。创建已提交而刷新失败时单独提示刷新，不重新提交创建请求。V2g 保留已保存的令牌 ID，旧版关闭创建表单。旧版添加连接自动建 Key 后按 `jobId` 查看后台初始化结果，离开页面或登录身份变化时停止读取。
+两代界面通过 `domain/commandResult.ts` 读取 `coverageRefresh` 及后台任务结果。请求重建路由但未成功时，初始化结果保留模型发现结果并返回 `coverageRefresh.rebuild.success: false`，跳过发现时不报重建失败。两代界面均提示模型 Key 已保存，请刷新模型，不要重新创建。V2g 保留已保存的令牌 ID，旧版关闭创建表单。旧版添加连接自动建 Key 后按 `jobId` 查看后台初始化结果，离开页面或登录身份变化时停止读取。
 
 ### 代理、用量与排序
 

@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { createUuid } from '../browser.js';
+import { modelKeyRebuildWarning } from '../../shared/siteConnectionModes.js';
 import { commandWarnings } from './commandResult.js';
 
 export { usesManagementKey } from '../../shared/siteConnectionModes.js';
 
-export const modelKeyRefreshWarning = '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
-
 /** 仅在已保存模型 Key 并要求发现模型的操作中调用。后台初始化还会单独返回各步骤状态。 */
-export function modelKeyRefreshIncomplete(result: Record<string, unknown>): boolean {
-  return commandWarnings(result).length > 0 || result.refreshedModels === false || result.rebuiltRoutes === false;
+export function modelKeyRefreshWarning(result: Record<string, unknown>): string | null {
+  const warnings = commandWarnings(result);
+  if (warnings.includes(modelKeyRebuildWarning)) return modelKeyRebuildWarning;
+  if (warnings.length || result.refreshedModels === false || result.rebuiltRoutes === false) {
+    return '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
+  }
+  return null;
 }
 
 type CreationTarget = { creationId: string; expectedIdentityRevision?: number };

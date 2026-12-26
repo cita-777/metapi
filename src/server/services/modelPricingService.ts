@@ -5,6 +5,7 @@ import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.j
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { runOutsideLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
 import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
@@ -450,8 +451,9 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
     syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
     return data;
   };
-  const read = (query: () => Promise<PricingData | null>) =>
-    withAccountProxyOverride(resolveProxyUrlFromExtraConfig(input.account.extraConfig), query);
+  // 目录和失败记录由同一连接的请求共享。保留账号代理和取价超时，独立于下游请求的取消。
+  const read = (query: () => Promise<PricingData | null>) => runOutsideLogicalRequest(() =>
+    withAccountProxyOverride(resolveProxyUrlFromExtraConfig(input.account.extraConfig), query));
   const adapter = getAdapter(input.site.platform);
   const getModelPricing = adapter?.getModelPricing?.bind(adapter);
   if (!getModelPricing) {

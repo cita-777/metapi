@@ -179,24 +179,31 @@ it.each([
   expect(addAccountToken).toHaveBeenCalledTimes(1);
 });
 
+const rebuildWarning = '模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key';
+const rebuildFailed = {
+  refreshedModels: true, rebuiltRoutes: false,
+  coverageRefresh: { refresh: [{ accountId: 1, status: 'success' }], rebuild: { success: false, error: rebuildWarning } },
+};
 it.each([
-  ['回执', undefined],
-  ['后台任务', { coverageRefresh: incomplete }],
-  ['后台重建状态', { refreshedModels: true, rebuiltRoutes: false }],
-  ['任务读取异常', null],
-])('旧版新增连接从%s读取刷新结果，明确模型 Key 已保存且不重复创建', async (_, taskResult) => {
+  ['回执', false, { coverageRefresh: incomplete }, savedWarning],
+  ['后台任务', true, { coverageRefresh: incomplete }, savedWarning],
+  ['后台重建状态', true, { refreshedModels: true, rebuiltRoutes: false }, savedWarning],
+  ['重建失败回执', false, rebuildFailed, rebuildWarning],
+  ['后台重建失败', true, rebuildFailed, rebuildWarning],
+  ['任务读取异常', true, null, '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由'],
+] as const)('旧版新增连接从%s读取刷新结果，明确模型 Key 已保存且不重复创建', async (_, queued, result, warning) => {
   getAccountsSnapshot.mockResolvedValue({ sites: [gateway], accounts: [] });
-  const queued = taskResult !== undefined;
-  addAccount.mockResolvedValue({ success: true, id: 1, queued, ...(queued ? { jobId: 'example-task' } : { coverageRefresh: incomplete }) });
-  if (taskResult === null) getTask.mockRejectedValue(new Error('无法读取后台任务'));
-  else getTask.mockResolvedValue({ task: { status: 'succeeded', result: taskResult } });
+  addAccount.mockResolvedValue({ success: true, id: 1, queued, ...(queued ? { jobId: 'example-task' } : result) });
+  if (result === null) getTask.mockRejectedValue(new Error('无法读取后台任务'));
+  else getTask.mockResolvedValue({ task: { status: 'succeeded', result } });
   render(<MemoryRouter initialEntries={['/accounts?siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
   fireEvent.change(await screen.findByLabelText('管理 Key'), { target: { value: 'sk-or-v1-example-management' } });
   fireEvent.click(screen.getByRole('button', { name: '验证管理 Key' }));
   const submit = screen.getByRole<HTMLButtonElement>('button', { name: '添加连接' });
   await waitFor(() => expect(submit.disabled).toBe(false));
   fireEvent.click(submit);
-  await screen.findByText(taskResult === null ? '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由' : savedWarning);
+  await screen.findByText(warning);
+  expect(screen.getAllByText(/^模型 Key 已保存/)).toHaveLength(1);
   expect(addAccount).toHaveBeenCalledTimes(1);
   expect(getTask).toHaveBeenCalledTimes(queued ? 1 : 0);
   expect(screen.queryByLabelText('管理 Key')).toBeNull();

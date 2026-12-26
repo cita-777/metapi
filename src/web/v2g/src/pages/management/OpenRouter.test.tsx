@@ -211,6 +211,34 @@ it('V2g 粘贴模型 Key 在列表刷新后仍发送首次选中的代次，不�
   expect(body.limitUsd).toBeUndefined();
 });
 
+it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保留已保存的连接（后台任务=%s）', async (queued) => {
+  const warning = '模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key';
+  const result = {
+    refreshedModels: true, rebuiltRoutes: false,
+    coverageRefresh: {
+      refresh: [{ accountId: 2, status: 'success', modelCount: 3 }],
+      rebuild: { success: false, error: warning },
+    },
+  };
+  server.on({
+    'GET /api/sites': [gateway],
+    'GET /api/accounts': { accounts: [] },
+    'POST /api/accounts': { success: true, id: 2, identityRevision: 1, ...(queued ? { queued, jobId: 'init-2' } : result) },
+    'GET /api/tasks/init-2': { task: { status: 'succeeded', result } },
+  });
+  renderPage(<SitesPage />, { path: '/sites?connect=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+  fireEvent.click(dialog.getByRole('button', { name: '管理 Key' }));
+  fireEvent.change(dialog.getByLabelText('管理 Key'), { target: { value: 'example-management' } });
+  fireEvent.click(dialog.getByRole('button', { name: '添加连接' }));
+  expect((await dialog.findByRole('alert')).textContent).toContain(warning);
+  expect(screen.queryByText(/^连接已添加/)).toBeNull();
+  expect(dialog.queryByRole('button', { name: '添加连接' })).toBeNull();
+  expect(dialog.queryByRole('switch', { name: '自动创建模型 Key' })).toBeNull();
+  expect(server.requests('POST /api/accounts')).toHaveLength(1);
+  expect(server.requests('GET /api/tasks/init-2')).toHaveLength(queued ? 1 : 0);
+});
+
 it('网关返回 502 时提示先核对上游，不自动重复提交', async () => {
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session' })] },

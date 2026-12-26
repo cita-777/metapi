@@ -402,6 +402,33 @@ describe('OpenRouter', () => {
     expect(calls).toEqual(['model GET /models/user', 'unknown GET /models/user', 'other-model GET /models/user']);
   });
 
+  it.each([false, true])('自动建 Key 后如实报告路由重建失败，跳过模型获取时不误报（skipModelFetch=%s）', async (skipModelFetch) => {
+    const workflow = await import('../../services/routeRefreshWorkflow.js');
+    const rebuild = vi.spyOn(workflow, 'rebuildRoutesOnly').mockRejectedValueOnce(new Error('internal route detail'));
+    try {
+      const response = await create({ autoCreateModelKey: true, skipModelFetch });
+      const id = await finish(response);
+      const result = getBackgroundTask(response.json().jobId)?.result;
+      expect((await account(id)).apiToken === modelKey).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain('internal route detail');
+      expect(rebuild).toHaveBeenCalledTimes(skipModelFetch ? 0 : 1);
+      if (skipModelFetch) {
+        expect(result).not.toHaveProperty('coverageRefresh');
+      } else {
+        expect(result).toMatchObject({
+          refreshedModels: true, rebuiltRoutes: false,
+          coverageRefresh: {
+            refresh: [{ accountId: id, status: 'success' }],
+            rebuild: { success: false, error: '模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key' },
+          },
+        });
+      }
+    } finally {
+      rebuild.mockRestore();
+    }
+  });
+
   it('同一操作只提交一次，模型发现失败后仍能用已保存的 Key 恢复', async () => {
     modelStatus = 503;
     const input = { creationId: randomUUID(), autoCreateModelKey: true, limitUsd: 0.25 };
@@ -515,9 +542,9 @@ describe('OpenRouter', () => {
 
   describe.each(['新建连接', '令牌页新建'])('%s', (entry) => {
     async function prepareSubmit({ creationId }: { creationId?: string } = { creationId: randomUUID() }) {
-      if (entry === '新建连接') return () => create({ autoCreateModelKey: true, creationId });
+      if (entry === '新建连接') return (id = creationId) => create({ autoCreateModelKey: true, creationId: id });
       const accountId = await finish(await create());
-      return () => post('/api/account-tokens', { accountId, creationId });
+      return (id = creationId) => post('/api/account-tokens', { accountId, creationId: id });
     }
 
     it.each([undefined, 'invalid'])('缺少或误填 creationId（%s）时不验证、不登记、不创建', async (creationId) => {
@@ -532,6 +559,20 @@ describe('OpenRouter', () => {
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
       expect(await db.select({ id: schema.accounts.id }).from(schema.accounts).all()).toHaveLength(entry === '新建连接' ? 0 : 1);
+    });
+
+    it('结果不明后用同一 creationId 的不同大小写重试，保留一笔小写登记且不重复创建', async () => {
+      const creationId = 'abcdefab-cdef-4abc-8abc-abcdefabcdef';
+      const submit = await prepareSubmit({ creationId });
+      creationStatus = 503;
+      expect((await submit(creationId.toUpperCase())).json().message).toContain('可能已创建');
+      const retry = await submit(creationId);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      expect(retry.json().message).toContain('已提交过本次操作');
+      const { db, schema } = database;
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toMatchObject([
+        { operationKey: 'model-key:' + creationId },
+      ]);
     });
 
     it('结果不明一分钟后重试同一 creationId，仍只创建一次', async () => {

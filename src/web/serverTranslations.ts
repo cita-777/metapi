@@ -31,6 +31,7 @@ export const serverTranslations: Record<string, string> = {
   '粘贴已有模型 Key': 'Paste an existing model key',
   '保存模型 Key': 'Save model key',
   '模型 Key 已保存': 'Model key saved',
+  '模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key': 'Model key saved, but routes could not be rebuilt. Refresh models. Do not create another key.',
   '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由': 'Model key saved. Refresh status is unavailable. Check models and routes later.',
   'OpenRouter 不返回已有 Key 的完整内容，请新建或粘贴模型 Key': 'OpenRouter does not return existing keys in full. Create or paste a model key',
   'OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌': 'OpenRouter does not return existing keys in full. Sync skipped and local keys preserved',

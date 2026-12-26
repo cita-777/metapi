@@ -1,4 +1,4 @@
-import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
 import {
@@ -108,6 +108,7 @@ async function initializeAccountInBackground({
     }
   }
 
+  const refreshRequested = skipModelFetch !== true;
   const convergence = await convergeAccountMutation({
     accountId,
     expectedIdentityRevision,
@@ -116,15 +117,18 @@ async function initializeAccountInBackground({
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
     refreshBalance: tokenType === 'session' || adapter.supportsApiKeyBalance,
-    refreshModels: skipModelFetch !== true,
-    rebuildRoutes: skipModelFetch !== true,
+    refreshModels: refreshRequested,
+    rebuildRoutes: refreshRequested,
     continueOnError: true,
   });
   summary.refreshedBalance = convergence.refreshedBalance;
   summary.refreshedModels = convergence.refreshedModels;
   summary.rebuiltRoutes = convergence.rebuiltRoutes;
 
-  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult) };
+  const rebuild = refreshRequested && !convergence.rebuiltRoutes
+    ? { success: false as const, error: managed && tokenType === 'session' && apiToken ? modelKeyRebuildWarning : '重建路由失败' }
+    : null;
+  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild) };
 }
 
 function buildQueuedAccountInitializationMessage(

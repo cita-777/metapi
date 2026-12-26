@@ -1,3 +1,4 @@
+import { modelKeyRebuildWarning } from '../../shared/siteConnectionModes.js';
 import { isRecord } from '../valueHelpers.js';
 
 export function commandResult(value: unknown): Record<string, unknown> {
@@ -35,7 +36,11 @@ export function commandWarnings(result: Record<string, unknown>): string[] {
     const reason = typeof row.errorMessage === 'string' && row.errorMessage ? row.errorMessage : '模型覆盖刷新失败，可稍后重新发现模型';
     failed.push(coverage.length > 1 ? `#${String(row.accountId)}: ${reason}` : reason);
   }
-  if (isRecord(result.coverageRefresh) && isRecord(result.coverageRefresh.rebuild) && result.coverageRefresh.rebuild.success === false) failed.push('资源已保存，路由重建失败');
+  const rebuild = isRecord(result.coverageRefresh) ? result.coverageRefresh.rebuild : null;
+  if (isRecord(rebuild) && rebuild.success === false) {
+    // 其他重建回执的 error 可能包含内部异常，只展示已知的保存提示。
+    failed.push(rebuild.error === modelKeyRebuildWarning ? modelKeyRebuildWarning : '资源已保存，路由重建失败');
+  }
   if (result.taskResult && typeof result.taskResult === 'object') {
     failed.push(...commandWarnings(result.taskResult as Record<string, unknown>));
   }

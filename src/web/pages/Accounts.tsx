@@ -1,4 +1,4 @@
-import { modelKeyRefreshIncomplete, modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
+import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
 import { waitForTask } from '../domain/commandResult.js';
 import { getAuthSession } from '../authSession.js';
 import { ModelKeyFields } from './accounts/ModelKeyFields.js';
@@ -619,15 +619,17 @@ export default function Accounts() {
       }
       closeAddPanel();
       const createdModelKey = managed && credentialMode === "session" && tokenForm.autoCreateModelKey;
-      if (createdModelKey && modelKeyRefreshIncomplete(result)) {
-        toast.info(modelKeyRefreshWarning);
+      const warning = createdModelKey && modelKeyRefreshWarning(result);
+      if (warning) {
+        toast.info(warning);
       } else if (result.queued) {
         toast.info(result.message || "账号已添加，后台正在同步初始化信息。");
         const { jobId } = result;
         if (createdModelKey && typeof jobId === "string" && initializationRef.current) {
           const signal = AbortSignal.any([initializationRef.current.signal, getAuthSession().signal]);
           void waitForTask(() => api.getTask(jobId, { signal }), signal).then((task) => {
-            if (!signal.aborted && modelKeyRefreshIncomplete(task)) toast.info(modelKeyRefreshWarning);
+            const taskWarning = modelKeyRefreshWarning(task);
+            if (!signal.aborted && taskWarning) toast.info(taskWarning);
           }).catch(() => {
             if (!signal.aborted) toast.info("模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由");
           });

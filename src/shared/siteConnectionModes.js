@@ -1,5 +1,7 @@
 import { isRetiredPlatform, normalizePlatformAlias } from './platformIdentity.js';
 
+export const modelKeyRebuildWarning = '模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key';
+
 // 管理 Key 占用账号凭据槽，不能代替模型 Key。两代前端与服务端共用此声明。
 export function usesManagementKey(platform) {
   return normalizePlatformAlias(platform) === 'openrouter';

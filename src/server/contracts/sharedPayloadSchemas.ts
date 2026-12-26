@@ -6,7 +6,7 @@ export const configUrlText = z.string().trim().max(MAX_CONFIG_URL_LENGTH, `URL �
 // 同一表单的提交 ID 和 USD 限额由连接、令牌两个新建入口共用。
 export const modelKeyCreationIdError = '新建 OpenRouter 模型 Key 需要 UUID 格式的 creationId，重试时请沿用同一个值';
 export const modelKeyCreationFields = {
-  creationId: z.string().uuid().optional(),
+  creationId: z.string().uuid().toLowerCase().optional(),
   limitUsd: z.number().positive().optional(),
 };
 
