@@ -7,7 +7,7 @@
 
 需要请求上下文时，由调用方提供转换所需的数据。跨层类型先移到中立模块，转换器不导入路由、Fastify、OAuth 服务、通道路由器或运行时分发模块（`AGENTS.md:29`）。
 
-流式工具调用由各下游在接受增量时用 `accumulateToolCallDelta` 累计一次，归一化时不再累计。Responses 完成快照优先按文本前缀补齐后缀。文本匹配失败时，`function_call` 不重复输出语义相等的完整 JSON 对象，`custom_tool_call` 仍按原文处理。
+流式工具调用由各下游在接受增量时用 `accumulateToolCallDelta` 累计一次，归一化时不再累计。Responses 工具事件中的显式 `delta` 逐片追加，即使相邻片段相同也保留。兼容上游的 `*.delta` 事件仅携带累计的 `arguments` 或 `input` 时，和完成快照一样优先按文本前缀补齐后缀。文本匹配失败时，`function_call` 不重复输出语义相等的完整 JSON 对象，`custom_tool_call` 仍按原文处理。
 
 Messages 每次只打开一个内容块，每个调用只开始和结束一次。交错调用按首次出现顺序等待。有调用等待时才增量扫描当前参数，在顶层对象闭合后解析确认并切换。原生 Anthropic 事件保留显式索引。回归测试见 `src/server/transformers/anthropic/messages/toolArguments.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
 

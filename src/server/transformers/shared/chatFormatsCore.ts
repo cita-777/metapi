@@ -1447,10 +1447,10 @@ export function normalizeUpstreamStreamEvent(
     const toolName = payload.name;
     const isFunction = type.startsWith('response.function_call_arguments.');
     const snapshot = isFunction ? payload.arguments : payload.input;
-    // delta 是逐字节追加的片段，即使和上一片完全相同也不能去重。只有完成快照才补差。
-    const argumentsDelta = type.endsWith('.done')
-      ? computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined
-      : stringifyToolInput(payload.delta ?? snapshot);
+    // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
+    const argumentsDelta = type.endsWith('.delta') && payload.delta != null
+      ? stringifyToolInput(payload.delta)
+      : computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined;
     const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
     const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
     if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) return {};

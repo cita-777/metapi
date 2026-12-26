@@ -96,15 +96,19 @@ function chat(delta: Record<string, unknown>, finish_reason: string | null = nul
   return { choices: [{ index: 0, delta, finish_reason }] };
 }
 
-function chatArguments(frames: unknown[]) {
+function argumentDeltas(downstream: string, frames: unknown[]) {
+  if (downstream === 'Messages') {
+    const send = stream();
+    return frames.map((payload) => send(payload).map((event) => event.delta?.partial_json).join(''));
+  }
   const context = openAiChatStream.createContext('gpt-test');
-  const lines = frames.flatMap((payload) => {
+  return frames.map((payload) => {
     const event = openAiChatStream.normalizeEvent(payload, context, 'gpt-test');
-    return openAiChatStream.serializeEvent(event, context);
+    const lines = openAiChatStream.serializeEvent(event, context);
+    return openAiChatStream.pullSseEvents(lines.join('')).events
+      .map(({ data }) => JSON.parse(data).choices[0].delta.tool_calls?.[0]?.function?.arguments)
+      .join('');
   });
-  return openAiChatStream.pullSseEvents(lines.join('')).events
-    .map(({ data }) => JSON.parse(data).choices[0].delta.tool_calls?.[0]?.function?.arguments)
-    .join('');
 }
 
 function snapshotFrames(source: string, delta: string, snapshot: unknown, custom = false) {
@@ -121,13 +125,46 @@ function snapshotFrames(source: string, delta: string, snapshot: unknown, custom
   ];
 }
 
-describe.each(['Messages', 'Chat'])('Responses 完成快照到 %s', (downstream) => {
+describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream) => {
   const read = (frames: unknown[]) => {
-    if (downstream === 'Chat') return chatArguments(frames);
+    if (downstream === 'Chat') return argumentDeltas(downstream, frames).join('');
     const blocks = toolBlocks(frames);
     expect(blocks).toHaveLength(1);
     return blocks[0][1];
   };
+  it.each([
+    ['custom_tool_call', 'input', 'ab', 'cd'],
+    ['function_call', 'arguments', '{"skill":"', 'demo:review"}'],
+  ])('%s 的 delta 事件只有累计快照时逐帧补差，完成时不重复', (type, field, prefix, suffix) => {
+    const full = prefix + suffix;
+    const item = { ...call, type, [field]: full };
+    const event = `response.${type}_${field}`;
+    const pos = { output_index: 0, item_id: item.id };
+    const delta = { type: event + '.delta', ...pos };
+    const frames = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, [field]: '' } },
+      { ...delta, [field]: prefix },
+      { ...delta, [field]: full },
+      { ...delta, [field]: full },
+      { type: event + '.done', ...pos, [field]: full },
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ];
+    expect(argumentDeltas(downstream, frames)).toEqual(['', prefix, suffix, '', '', '']);
+    expect(read(frames)).toBe(full);
+  });
+
+  it.each([['custom_tool_call', 'input'], ['function_call', 'arguments']])(
+    '%s 优先追加显式 delta，包括空片和相邻的相同片段',
+    (type, field) => {
+      const full = calls[1].arguments;
+      const parts = [full.slice(0, -2), '', '}', '}'];
+      const frames = parts.map((delta) => ({
+        type: `response.${type}_${field}.delta`, output_index: 0, item_id: call.id, delta, [field]: full,
+      }));
+      expect(argumentDeltas(downstream, frames)).toEqual(parts);
+    },
+  );
+
   const original = '{"city": "Paris", "query": {"ids": [1, 2], "name": "你好"}}';
   const expected = { city: 'Paris', query: { ids: [1, 2], name: '你好' } };
   it.each([
