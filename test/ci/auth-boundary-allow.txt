@@ -4,3 +4,4 @@
 # src/server/middleware/auth.ts
 # src/server/desktop.ts 里的 isPublicApiRoute
 # src/server/config.ts 里的 trustProxy
+src/server/middleware/auth.ts 1.4 维护线沿用 v1.4.1 的管理员鉴权提示，未引入主线 #765 的中文文案。与 v1.4.1 逐字节一致，令牌校验、限流和代理响应均未修改。

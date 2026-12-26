@@ -131,10 +131,11 @@ With the **Render + TiDB + UptimeRobot** combination, you can achieve **complete
    - **Connection Type**: Public
    - **Database**: ⚠️ **must be changed to `test`** (the default is `sys`; this is a system database, and creating tables is not allowed!)
    - Click **Generate Password** to generate a password and save it securely
-4. Use the parameters shown in the panel to assemble `DB_URL`:
+4. Set `DB_URL` with the connection details from the panel and enable database TLS.
 
-   ```
-   mysql://<USERNAME>:<PASSWORD>@<HOST>:4000/test?ssl={"rejectUnauthorized":true}
+   ```dotenv
+   DB_URL=mysql://<USERNAME>:<PASSWORD>@<HOST>:4000/test
+   DB_SSL=true
    ```
 
    > ⚠️ Note: `<HOST>`, `<USERNAME>`, and `<PASSWORD>` are obtained from the Connect panel. **The database name must be `test`, not the default `sys`**.
@@ -168,8 +169,9 @@ With the **Render + TiDB + UptimeRobot** combination, you can achieve **complete
 | `AUTH_TOKEN` | Admin panel login token (**required**) | your strong password |
 | `PROXY_TOKEN` | Proxy API Bearer Token (**required**) | your proxy key |
 | `DB_TYPE` | Database type (**required**) | `mysql` |
-| `DB_URL` | TiDB connection string (**required**) | `mysql://user:pass@host:4000/db?ssl=...` |
-| `DB_SSL` | Enable SSL connection | `true` |
+| `DB_URL` | TiDB connection string (**required**). Use a hostname covered by the certificate. | `mysql://user:pass@host:4000/test` |
+| `DB_SSL` | Set to `true` for a cloud database to enable TLS and verify the server certificate and hostname. | `true` |
+| `DB_SSL_CA_PATH` | Server-side path to a private CA bundle in PEM format. Leave empty for public CAs. | `/run/secrets/db-ca.pem` |
 | `TZ` | Time zone | `Asia/Shanghai` |
 | `PORT` | Service port (default is fine) | `4000` |
 

@@ -102,14 +102,14 @@ describe('db proxy query wrapper', () => {
   });
 
   it('builds mysql pool options with jsonStrings enabled', () => {
-    expect(testUtils.buildMysqlPoolOptions('mysql://root:pass@db.example.com:3306/metapi', false)).toMatchObject({
+    expect(testUtils.buildMysqlPoolOptions('mysql://root:pass@db.example.com:3306/metapi', false)).toEqual({
       uri: 'mysql://root:pass@db.example.com:3306/metapi',
       jsonStrings: true,
     });
     expect(testUtils.buildMysqlPoolOptions('mysql://root:pass@db.example.com:3306/metapi', true)).toMatchObject({
       uri: 'mysql://root:pass@db.example.com:3306/metapi',
       jsonStrings: true,
-      ssl: { rejectUnauthorized: false },
+      ssl: { rejectUnauthorized: true, verifyIdentity: true },
     });
   });
 
@@ -119,7 +119,7 @@ describe('db proxy query wrapper', () => {
     });
     expect(testUtils.buildPostgresPoolOptions('postgres://user:pass@db.example.com:5432/metapi', true)).toMatchObject({
       connectionString: 'postgres://user:pass@db.example.com:5432/metapi',
-      ssl: { rejectUnauthorized: false },
+      ssl: { rejectUnauthorized: true },
     });
   });
 
