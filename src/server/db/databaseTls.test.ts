@@ -109,8 +109,8 @@ describe('数据库 TLS 校验', () => {
     const mysqlUrl = 'mysql://db.example.com/metapi?ssl={"rejectUnauthorized":true}';
     const pgUrl = 'postgres://db.example.com/metapi?sslmode=verify-full';
     config.dbSslCaPath = join(createTempDir('metapi-db-ca-'), 'missing.pem');
-    expect(buildMysqlConnectionOptions(mysqlUrl, false)).toEqual({ uri: mysqlUrl });
-    expect(buildPostgresConnectionOptions(pgUrl, false)).toEqual({ connectionString: pgUrl });
+    expect(buildMysqlConnectionOptions(mysqlUrl, false)).toMatchObject({ uri: mysqlUrl, typeCast: expect.any(Function) });
+    expect(buildPostgresConnectionOptions(pgUrl, false)).toMatchObject({ connectionString: pgUrl, types: expect.any(Object) });
     expect(() => buildMysqlConnectionOptions(mysqlUrl, true)).toThrow(/DB_SSL_CA_PATH/);
     writeFileSync(config.dbSslCaPath, '  ');
     expect(() => buildPostgresConnectionOptions(pgUrl, true)).toThrow(/DB_SSL_CA_PATH/);

@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS `insight_day_usage` (`id` INT AUTO_INCREMENT NOT NULL PRIMARY KEY, `local_day` TEXT NOT NULL, `site_id_snapshot` INT NOT NULL DEFAULT 0, `platform_snapshot` VARCHAR(191) NOT NULL DEFAULT 'unknown', `access_type` VARCHAR(191) NOT NULL DEFAULT 'unknown', `model` TEXT NOT NULL, `success_count` INT NOT NULL DEFAULT 0, `failed_count` INT NOT NULL DEFAULT 0, `retried_count` INT NOT NULL DEFAULT 0, `client_abort_count` INT NOT NULL DEFAULT 0, `prompt_tokens` INT NOT NULL DEFAULT 0, `prompt_token_samples` INT NOT NULL DEFAULT 0, `completion_tokens` INT NOT NULL DEFAULT 0, `completion_token_samples` INT NOT NULL DEFAULT 0, `total_tokens` INT NOT NULL DEFAULT 0, `total_token_samples` INT NOT NULL DEFAULT 0, `estimated_cost` DOUBLE NOT NULL DEFAULT 0, `cost_samples` INT NOT NULL DEFAULT 0, `latency_sum` INT NOT NULL DEFAULT 0, `latency_samples` INT NOT NULL DEFAULT 0, `updated_at` VARCHAR(191) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')));
+CREATE TABLE IF NOT EXISTS `insight_day_usage` (`id` INT AUTO_INCREMENT NOT NULL PRIMARY KEY, `local_day` TEXT NOT NULL, `site_id_snapshot` INT NOT NULL DEFAULT 0, `platform_snapshot` VARCHAR(191) NOT NULL DEFAULT 'unknown', `access_type` VARCHAR(191) NOT NULL DEFAULT 'unknown', `model` TEXT NOT NULL, `success_count` INT NOT NULL DEFAULT 0, `failed_count` INT NOT NULL DEFAULT 0, `retried_count` INT NOT NULL DEFAULT 0, `client_abort_count` INT NOT NULL DEFAULT 0, `prompt_tokens` BIGINT NOT NULL DEFAULT 0, `prompt_token_samples` INT NOT NULL DEFAULT 0, `completion_tokens` BIGINT NOT NULL DEFAULT 0, `completion_token_samples` INT NOT NULL DEFAULT 0, `total_tokens` BIGINT NOT NULL DEFAULT 0, `total_token_samples` INT NOT NULL DEFAULT 0, `estimated_cost` DOUBLE NOT NULL DEFAULT 0, `cost_samples` INT NOT NULL DEFAULT 0, `latency_sum` BIGINT NOT NULL DEFAULT 0, `latency_samples` INT NOT NULL DEFAULT 0, `updated_at` VARCHAR(191) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')));
 CREATE TABLE IF NOT EXISTS `resource_identity_operations` (`operation_key` VARCHAR(191) NOT NULL PRIMARY KEY, `resource_type` TEXT NOT NULL, `resource_id` INT NOT NULL, `expected_revision` INT NOT NULL, `before_identity` TEXT NOT NULL, `after_identity` TEXT NOT NULL, `result` TEXT NOT NULL, `created_at` VARCHAR(191) NOT NULL DEFAULT (DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')));
 ALTER TABLE `account_tokens` ADD COLUMN `model_allowlist` TEXT;
 ALTER TABLE `account_tokens` ADD COLUMN `revision` INT NOT NULL DEFAULT 1;
@@ -7,12 +7,18 @@ ALTER TABLE `account_tokens` ADD COLUMN `identity_status` VARCHAR(191) NOT NULL 
 ALTER TABLE `accounts` ADD COLUMN `identity_revision` INT NOT NULL DEFAULT 1;
 ALTER TABLE `checkin_logs` MODIFY COLUMN `account_id` INT NULL;
 ALTER TABLE `checkin_logs` ADD COLUMN `identity_snapshot` JSON;
+ALTER TABLE `model_day_usage` MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0, MODIFY COLUMN `total_latency_ms` BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE `oauth_route_unit_members` MODIFY COLUMN `total_latency_ms` BIGINT DEFAULT 0;
 ALTER TABLE `proxy_logs` ADD COLUMN `access_type_snapshot` TEXT;
 ALTER TABLE `proxy_logs` ADD COLUMN `termination_reason` TEXT;
 ALTER TABLE `proxy_logs` ADD COLUMN `source_snapshot` JSON;
+ALTER TABLE `proxy_logs` MODIFY COLUMN `prompt_tokens` BIGINT, MODIFY COLUMN `completion_tokens` BIGINT, MODIFY COLUMN `total_tokens` BIGINT;
 ALTER TABLE `proxy_video_tasks` ADD COLUMN `owner_type` VARCHAR(191) NOT NULL DEFAULT 'global_proxy_token';
 ALTER TABLE `proxy_video_tasks` ADD COLUMN `owner_id` VARCHAR(191) NOT NULL DEFAULT 'global';
 ALTER TABLE `route_channels` ADD COLUMN `sort_order` INT NOT NULL DEFAULT 0;
+ALTER TABLE `route_channels` MODIFY COLUMN `total_latency_ms` BIGINT DEFAULT 0;
+ALTER TABLE `site_day_usage` MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0, MODIFY COLUMN `total_latency_ms` BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE `site_hour_usage` MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0, MODIFY COLUMN `total_latency_ms` BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE `token_routes` ADD COLUMN `routing_config` JSON;
 CREATE UNIQUE INDEX `insight_day_usage_dimensions_unique` ON `insight_day_usage` (`local_day`(191), `site_id_snapshot`, `platform_snapshot`(191), `access_type`(191), `model`(191));
 CREATE INDEX `insight_day_usage_day_access_idx` ON `insight_day_usage` (`local_day`(191), `access_type`(191));

@@ -17,6 +17,7 @@ import {
 import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import { introspectLiveSchema } from './schemaIntrospection.js';
+import { decodeSqliteIntegers } from './usageInteger.js';
 import { resolveGeneratedSchemaContractPath, type SchemaContract } from './schemaContract.js';
 
 export type RuntimeSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
@@ -74,21 +75,21 @@ function validateIdentifier(identifier: string): string {
   return identifier;
 }
 
-function createLegacySchemaInspector(client: RuntimeSchemaClient): LegacySchemaCompatInspector {
+export function createLegacySchemaInspector(client: RuntimeSchemaClient): LegacySchemaCompatInspector {
   if (client.dialect === 'sqlite') {
     return {
       dialect: 'sqlite',
       tableExists: async (table) => {
         const normalizedTable = validateIdentifier(table);
         return (await client.queryScalar(
-          `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${normalizedTable}'`,
+          `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '${normalizedTable}' COLLATE NOCASE`,
         )) > 0;
       },
       columnExists: async (table, column) => {
         const normalizedTable = validateIdentifier(table);
         const normalizedColumn = validateIdentifier(column);
         return (await client.queryScalar(
-          `SELECT COUNT(*) FROM pragma_table_info('${normalizedTable}') WHERE name = '${normalizedColumn}'`,
+          `SELECT COUNT(*) FROM pragma_table_info('${normalizedTable}') WHERE name = '${normalizedColumn}' COLLATE NOCASE`,
         )) > 0;
       },
       execute: async (sqlText) => {
@@ -194,6 +195,8 @@ function buildCompatibleRuntimeBaseline(
       Object.entries(liveTable.columns)
         .filter(([columnName, liveColumn]) => {
           const currentColumn = currentTable.columns[columnName];
+          // 已有用量列必须经过契约差异校验，不能回落到 ADD COLUMN 并忽略重名错误。
+          if (currentColumn?.logicalType === 'bigint') return true;
           return currentColumn && (serializeColumn(currentColumn) === serializeColumn(liveColumn)
             || allowsDetachedCheckinOwner(tableName, columnName, liveColumn, currentColumn));
         }),
@@ -355,7 +358,6 @@ async function createSqliteClient(connectionString: string): Promise<RuntimeSche
     mkdirSync(dirname(filePath), { recursive: true });
   }
   const sqlite = new Database(filePath);
-  sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
 
   return {
@@ -368,12 +370,17 @@ async function createSqliteClient(connectionString: string): Promise<RuntimeSche
     execute: async (sqlText, params = []) => {
       const lowered = sqlText.trim().toLowerCase();
       const statement = sqlite.prepare(sqlText);
-      if (lowered.startsWith('select')) return statement.all(...params);
+      if (lowered.startsWith('select')) {
+        const rows = statement.safeIntegers().all(...params) as Record<string, unknown>[];
+        for (const row of rows) decodeSqliteIntegers(row);
+        return rows;
+      }
       return statement.run(...params);
     },
     queryScalar: async (sqlText, params = []) => {
-      const row = sqlite.prepare(sqlText).get(...params) as Record<string, unknown> | undefined;
+      const row = sqlite.prepare(sqlText).safeIntegers().get(...params) as Record<string, unknown> | undefined;
       if (!row) return 0;
+      decodeSqliteIntegers(row);
       return Number(Object.values(row)[0]) || 0;
     },
     close: async () => { sqlite.close(); },
@@ -427,6 +434,8 @@ export async function ensureRuntimeDatabaseSchema(
   let statements: string[];
 
   if (client.dialect === 'sqlite') {
+    // WAL 会持久化到数据库文件，复制前探测已有数据时不能提前切换。
+    await client.execute('PRAGMA journal_mode = WAL');
     statements = splitSqlStatements(generateBootstrapSql('sqlite', currentContract));
   } else {
     const liveContract = await resolveLiveContract(client, options.liveContract);

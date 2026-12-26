@@ -67,7 +67,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
-      username: 'linuxdo_1001',
+      username: 'fixture_1001',
       accessToken: 'old-access-token',
       status: 'expired',
     }).returning().get();
@@ -99,7 +99,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
-      username: 'linuxdo_1001',
+      username: 'fixture_1001',
       accessToken: 'old-access-token',
       status: 'expired',
     }).returning().get();
@@ -128,7 +128,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
-      username: 'linuxdo_1001',
+      username: 'fixture_1001',
       accessToken: 'old-access-token',
       status: 'expired',
     }).returning().get();
@@ -151,7 +151,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   it('reactivates expired account when session token verification succeeds', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',
-      userInfo: { username: 'linuxdo_1002' },
+      userInfo: { username: 'fixture_1002' },
       apiToken: 'sk-rebound-token',
     });
 
@@ -163,7 +163,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
-      username: 'linuxdo_1001',
+      username: 'fixture_1001',
       accessToken: 'old-access-token',
       status: 'expired',
       extraConfig: JSON.stringify({ platformUserId: 1001 }),
@@ -185,7 +185,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(latest?.accessToken).toBe('new-session-token');
     expect(latest?.apiToken).toBe('sk-rebound-token');
-    expect(latest?.username).toBe('linuxdo_1002');
+    expect(latest?.username).toBe('fixture_1002');
     expect(latest?.status).toBe('active');
     expect(convergeAccountMutationMock).toHaveBeenCalledWith({
       accountId: account.id,
@@ -305,7 +305,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   it('ignores managed sub2api refresh token fields for non-sub2api rebind', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',
-      userInfo: { username: 'linuxdo_1003' },
+      userInfo: { username: 'fixture_1003' },
     });
 
     const site = await db.insert(schema.sites).values({
@@ -316,7 +316,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
-      username: 'linuxdo_1001',
+      username: 'fixture_1001',
       accessToken: 'old-access-token',
       status: 'expired',
       extraConfig: JSON.stringify({ platformUserId: 1001 }),

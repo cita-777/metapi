@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { appendSessionTokenRebindHint, isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { appendSessionTokenRebindHint, isManualVerificationRequiredMessage, isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 describe('alertRules', () => {
+  it.each([
+    ['PoW', true], ['complete pow first', true], ['工作量证明', true], ['请完成PoW验证', true],
+    ['power', false], ['powered by', false], ['empower', false], ['Turnstile token is invalid', true],
+  ] as const)('识别人工验证文案 %s', (message, expected) => {
+    expect(isManualVerificationRequiredMessage(message)).toBe(expected);
+  });
+
   it('detects cloudflare challenge messages', () => {
     expect(isCloudflareChallenge('Cloudflare challenge detected')).toBe(true);
     expect(isCloudflareChallenge('cf challenge required')).toBe(true);

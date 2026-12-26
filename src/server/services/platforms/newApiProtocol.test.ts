@@ -1,6 +1,8 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NewApiAdapter } from './newApi.js';
+import { AnyRouterAdapter } from './anyrouter.js';
+import { NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
 import type { PlatformAdapter } from './base.js';
 import { getModelContextLength } from '../modelContextLengthCache.js';
 
@@ -9,6 +11,7 @@ vi.mock('../siteProxy.js', () => ({
 }));
 
 const baseUrl = 'https://site.example';
+const blockedPage = () => new Response('<html><meta name="aliyun_waf_aa" content="private"></html>');
 
 describe('New API 面板协议', () => {
   beforeEach(() => { fetchMock.mockReset(); });
@@ -48,6 +51,56 @@ describe('New API 面板协议', () => {
     expect(fetchMock.mock.lastCall?.[0]).toBe(baseUrl + '/v1/models');
     expect(fetchMock.mock.lastCall?.[1].headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer key' });
     expect(getModelContextLength('a', scope)).toBe(8192);
+  });
+
+  it.each([{ models: ['panel-model'] }, { models: [] }])('/v1/models 被验证页拦截时采用面板目录 $models', async ({ models }) => {
+    fetchMock.mockResolvedValueOnce(blockedPage()).mockResolvedValueOnce(Response.json({ success: true, data: models }));
+    await expect(new NewApiAdapter().getModels(baseUrl, 'fixture', 17)).resolves.toEqual(models);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/models', '/api/user/models']);
+  });
+
+  it.each([false, true])('面板和首个 Cookie 遇到验证页仍尝试后续 Cookie（需要更换用户 ID %s）', async (retry) => {
+    fetchMock.mockImplementation(async (url, { headers }) => {
+      if (url.endsWith('/v1/models')) return Response.json({ success: false });
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 1 } });
+      if (headers.Cookie === 'token=fixture' && headers['New-API-User'] === (retry ? '1' : '17')) {
+        return Response.json({ data: ['session-model'] });
+      }
+      return blockedPage();
+    });
+    await expect(new NewApiAdapter().getModels(baseUrl, 'fixture', 17)).resolves.toEqual(['session-model']);
+    const attempts = fetchMock.mock.calls.filter(([url]) => url.endsWith('/api/user/models'))
+      .map(([, { headers }]) => [headers.Cookie, headers['New-API-User']]);
+    expect(attempts).toEqual([
+      [undefined, '17'], ['session=fixture', '17'], ['token=fixture', '17'],
+      ...(retry ? [['session=fixture', '1'], ['token=fixture', '1']] : []),
+    ]);
+  });
+
+  it('同一适配器并发读取的失败原因互不影响，所有路径失败才返回固定提示', async () => {
+    const adapter = new NewApiAdapter();
+    fetchMock.mockImplementation(async (url, { headers }) => {
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 1 } });
+      if (headers.Cookie === 'session=blocked') return blockedPage();
+      return Response.json({ success: false, message: 'private' });
+    });
+    await Promise.all([
+      expect(adapter.getModels(baseUrl, 'blocked', 1)).rejects.toThrow(new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE)),
+      expect(adapter.getModels(baseUrl, 'ordinary', 1)).rejects.toThrow(/^模型获取失败$/),
+    ]);
+    expect(fetchMock.mock.calls.some(([, init]) => init.headers.Cookie === 'token=blocked')).toBe(true);
+  });
+
+  it('AnyRouter 裸会话先带 Cookie 读取 /v1/models，保留账号模型及其上下文长度', async () => {
+    fetchMock.mockImplementation(async (_url, { headers }) => Response.json({
+      data: headers.Cookie === 'session=fixture' ? [{ id: 'member', context_length: 8192 }] : [{ id: 'public' }],
+    }));
+    const scope = 'test:anyrouter-session';
+    await expect(new AnyRouterAdapter().getModels(baseUrl, 'fixture', 17, scope)).resolves.toEqual(['member']);
+    expect(getModelContextLength('member', scope)).toBe(8192);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe(baseUrl + '/v1/models');
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer fixture', Cookie: 'session=fixture' });
   });
 
   it.each([new NewApiAdapter()])('$platformName 创建令牌时保留显式零值、配额和限制字段', async (adapter) => {

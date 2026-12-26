@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRuntimeSchemaClient } from '../db/runtimeSchemaBootstrap.js';
 import { serializeHistoricalSite } from './proxySourceSnapshot.js';
@@ -94,6 +94,91 @@ for (const [dialect, connectionString] of [
       }).run();
       await db.insert(s.analyticsProjectionCheckpoints).values([{ projectorKey: usage }, { projectorKey: insight }]).run();
     });
+
+    it('两轮投影跨过 32 位上限，明细、汇总、洞察与 SQL 聚合都返回数值', async () => {
+      const metrics = { totalTokens: 2_000_000_000, promptTokens: 1_200_000_000, completionTokens: 800_000_000, latencyMs: 1_100_000_000 };
+      await db.update(s.proxyLogs).set(metrics).run();
+      await projector.runUsageAggregationProjectionPass();
+      const { logs } = await snapshot();
+      await db.insert(s.proxyLogs).values({ ...logs[0], id: 2 }).run();
+      await projector.runUsageAggregationProjectionPass();
+      const result = await snapshot();
+      for (const rows of [result.days, result.hours, result.models]) {
+        expect(rows).toMatchObject([{ totalCalls: 2, totalTokens: 4_000_000_000, totalLatencyMs: 2_200_000_000 }]);
+      }
+      expect(result.insights).toMatchObject([{
+        promptTokens: 2_400_000_000, completionTokens: 1_600_000_000, totalTokens: 4_000_000_000, latencySum: 2_200_000_000,
+      }]);
+      expect(await db.select({
+        tokens: sql<number>`sum(${s.siteDayUsage.totalTokens})`, count: sql<number>`count(*)`,
+      }).from(s.siteDayUsage).get()).toEqual({ tokens: 4_000_000_000, count: 1 });
+      await db.update(s.proxyLogs).set({ totalTokens: 4_000_000_000 }).run();
+      expect((await snapshot()).logs[0].totalTokens).toBe(4_000_000_000);
+    });
+
+    it('明细写入和 SUM 均拒绝不安全整数，洞察越界时只撤销洞察批次', async () => {
+      const writeUnsafe = async () => db.update(s.proxyLogs).set({ totalTokens: Number.MAX_SAFE_INTEGER + 1 }).run();
+      await expect(writeUnsafe()).rejects.toThrow(/安全整数/);
+      await projector.runUsageAggregationProjectionPass();
+      await db.update(s.insightDayUsage).set({ totalTokens: Number.MAX_SAFE_INTEGER }).run();
+      const { logs } = await snapshot();
+      await db.insert(s.proxyLogs).values({ ...logs[0], id: 2 }).run();
+      await expect(projector.runUsageAggregationProjectionPass()).rejects.toThrow();
+      const result = await snapshot();
+      expect(result.insights[0].totalTokens).toBe(Number.MAX_SAFE_INTEGER);
+      expect(result.checkpoints).toMatchObject([
+        { projectorKey: insight, lastProxyLogId: 1 }, { projectorKey: usage, lastProxyLogId: 2 },
+      ]);
+      await db.update(s.insightDayUsage).set({ totalTokens: 10 }).run();
+      await projector.runUsageAggregationProjectionPass();
+      expect((await snapshot()).insights[0].totalTokens).toBe(20);
+      expect((await snapshot()).days[0].totalTokens).toBe(20);
+      await db.update(s.proxyLogs).set({ totalTokens: Number.MAX_SAFE_INTEGER }).run();
+      await expect(db.select({ tokens: sql<number>`sum(${s.proxyLogs.totalTokens})` }).from(s.proxyLogs).get()).rejects.toThrow();
+    });
+
+    it('累计超过 JS 安全范围时整批回滚，原进度和原始日志都保留', async () => {
+      await projector.runUsageAggregationProjectionPass();
+      await db.update(s.modelDayUsage).set({ totalTokens: Number.MAX_SAFE_INTEGER }).run();
+      const { logs } = await snapshot();
+      await db.insert(s.proxyLogs).values({ ...logs[0], id: 2 }).run();
+      await expect(projector.runUsageAggregationProjectionPass()).rejects.toThrow();
+      const result = await snapshot();
+      expect(result.logs).toHaveLength(2);
+      expect(result.days[0].totalTokens).toBe(10);
+      expect(result.hours[0].totalTokens).toBe(10);
+      expect(result.models[0].totalTokens).toBe(Number.MAX_SAFE_INTEGER);
+      expect(result.checkpoints.map((row) => row.lastProxyLogId)).toEqual([1, 1]);
+    });
+
+    if (dialect === 'sqlite') {
+      it('调度失败不产生未处理的拒绝，重复失败限频，下一轮从原进度恢复，直接调用保留原错误', async () => {
+        const failure = new Error('Failed query: INSERT INTO private_table\nparams: hidden-data');
+        beforeCommit.mockRejectedValue(failure);
+        await expect(projector.runUsageAggregationProjectionPass()).rejects.toBe(failure);
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+          projector.startUsageAggregationProjectorScheduler();
+          await vi.waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+          await vi.advanceTimersByTimeAsync(5_000);
+          await vi.waitFor(() => expect(beforeCommit).toHaveBeenCalledTimes(3));
+          const failed = await snapshot();
+          expect(failed.days).toHaveLength(0);
+          expect(failed.checkpoints.map((row) => row.lastProxyLogId)).toEqual([0, 0]);
+          expect(JSON.stringify([warning.mock.calls, failed.checkpoints])).not.toMatch(/private_table|hidden-data/);
+          expect(warning).toHaveBeenCalledTimes(1);
+          beforeCommit.mockReset();
+          await vi.advanceTimersByTimeAsync(5_000);
+          await vi.waitFor(async () => expect((await snapshot()).insights).toMatchObject([{ totalTokens: 10 }]));
+          expect((await snapshot()).days).toMatchObject([{ totalCalls: 1, totalTokens: 10 }]);
+        } finally {
+          await projector.stopUsageAggregationProjectorScheduler();
+          vi.useRealTimers();
+          warning.mockRestore();
+        }
+      });
+    }
 
     it.each(['用量批次', '有明细重算', '无明细重算', '洞察批次', '首次创建洞察检查点'])('%s 写入前失租，清理后不回写且只返回已提交进度', async (stage) => {
       if (stage === '用量批次') {

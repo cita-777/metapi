@@ -8,27 +8,62 @@ import {
 describe("snapshotCacheService", () => {
   beforeEach(() => clearSnapshotCache());
 
-  it("degrades persistence read and write failures without breaking the read path", async () => {
-    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const result = await readSnapshotCache({
-      namespace: "test",
-      key: "persistence-failure",
-      ttlMs: 1000,
-      loader: async () => ({ ok: true }),
-      persistence: {
-        read: async () => {
-          throw new Error("read failed");
-        },
-        write: async () => {
-          throw new Error("write failed");
-        },
-      },
-    });
+  it("后台刷新按 namespace 独立限频，日志不包含 key、参数或原始错误", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const snapshots = [
+      { namespace: "dashboard-summary", key: "private-one" },
+      { namespace: "dashboard-summary", key: "private-two" },
+      { namespace: "site-stats", key: "private-three" },
+    ];
+    const loader = vi.fn(async () => 42);
+    const read = (snapshot: typeof snapshots[number]) =>
+      readSnapshotCache({ ...snapshot, ttlMs: 1, staleMs: 120_000, loader });
+    try {
+      await Promise.all(snapshots.map(read));
+      await vi.advanceTimersByTimeAsync(2);
+      loader.mockRejectedValue(Object.assign(new Error("SELECT private_value, params: secret"), { code: "22003" }));
+      const stale = await Promise.all(snapshots.map(read));
+      expect(stale.every((entry) => entry.cacheStatus === "stale" && entry.payload === 42)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("dashboard-summary"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("site-stats"));
+      expect(warn.mock.calls.flat().join(" ")).not.toMatch(/private|SELECT|params|secret/);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await read(snapshots[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 
-    expect(result.payload).toEqual({ ok: true });
-    expect(result.cacheStatus).toBe("miss");
-    expect(consoleWarn).toHaveBeenCalled();
-    consoleWarn.mockRestore();
+  it.each(["read", "write"])("degrades persistence %s failure without breaking the read path", async (operation) => {
+    const namespace = `persistence-${operation}`;
+    const fail = async () => { throw new Error(`${operation} failed`); };
+    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await readSnapshotCache({
+        namespace,
+        key: "persistence-failure",
+        ttlMs: 1000,
+        loader: async () => ({ ok: true }),
+        persistence: {
+          read: operation === "read" ? fail : async () => null,
+          write: operation === "write" ? fail : async () => {},
+        },
+      });
+
+      expect(result.payload).toEqual({ ok: true });
+      expect(result.cacheStatus).toBe("miss");
+      expect(consoleWarn).toHaveBeenCalledTimes(1);
+      expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining(namespace));
+      expect(consoleWarn.mock.calls.flat().join(" ")).not.toMatch(/persistence-failure|read failed|write failed/);
+    } finally {
+      consoleWarn.mockRestore();
+    }
   });
 
   it("reuses an in-flight loader after async hydration misses", async () => {

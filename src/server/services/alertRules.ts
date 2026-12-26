@@ -25,15 +25,20 @@ function containsHttpStatus(message: string | null | undefined, status: number):
   return new RegExp(`(?:^|\\b)(?:http\\s*)?${status}(?:\\b|:)`, 'i').test(message);
 }
 
+export function isCheckinUserMismatch(message?: string | null): boolean {
+  return !!message && /new-api-user|user[ _-]?id|用户\s*(?:id|编号)|登录用户/i.test(message)
+    && /不匹配|不一致|不相?符|mismatch|does(?: not|n't) match|not match/i.test(message);
+}
+
 export function isTokenExpiredError(input: { status?: number; message?: string | null; inferStatusFromMessage?: boolean }): boolean {
   const rawMessage = input.message || '';
   const text = rawMessage.toLowerCase();
-  if (isEndpointDispatchDeniedMessage(rawMessage)) return false;
+  if (isEndpointDispatchDeniedMessage(rawMessage) || isCheckinUserMismatch(rawMessage)) return false;
 
   // NewAPI-like sites may return this when session context is missing for an action,
   // which does not always mean the account token is expired.
   if (text.includes('未登录且未提供 access token') || text.includes('not logged in and no access token provided')) return false;
-  if (text.includes('new-api-user') && /(?:不匹配|无效|missing|mismatch|invalid)/.test(text)) return false;
+  if (text.includes('new-api-user') && /(?:未提供|缺少|缺失|无效|missing|required|invalid)/.test(text)) return false;
 
   // 明确的凭据失效优先于上游复用的 invalid_request_error 等通用错误类型。
   const credential = '(?:(?:access|refresh|auth|session|bearer)\\s+)?token(?!\\s+(?:count|limit|length|budget)\\b)|api[ _-]?key|jwt';
@@ -84,6 +89,8 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
   if (!message) return false;
   const text = message.toLowerCase();
   return (
+    text.includes('check-in feature is not enabled') ||
+    text.includes('未开启签到') || text.includes('签到功能未开启') ||
     text.includes('invalid url (post /api/user/checkin)') ||
     (text.includes('http 404') && text.includes('/api/user/checkin')) ||
     text.includes('checkin endpoint not found') ||
@@ -122,11 +129,17 @@ export function isAlreadyCheckedInMessage(message?: string | null, mode: 'legacy
   );
 }
 
-export function isManualVerificationRequiredMessage(message?: string | null): boolean {
-  if (!message) return false;
-  const text = message.toLowerCase();
-  return (
-    text.includes('turnstile token 为空') ||
-    (text.includes('turnstile') && (text.includes('token') || text.includes('校验') || text.includes('验证')))
-  );
+export function checkinVerificationKind(message?: string | null): 'PoW' | 'Turnstile' | undefined {
+  if (!message) return;
+  if (/\bpow\b|工作量证明/i.test(message)) return 'PoW';
+  if (/turnstile/i.test(message) && /token|校验|验证|manual|verification|required/i.test(message)) return 'Turnstile';
 }
+
+export function isManualVerificationRequiredMessage(message?: string | null): boolean {
+  return !!checkinVerificationKind(message);
+}
+
+export const MANUAL_CHECKIN_MESSAGES = {
+  PoW: '人工签到：需要 PoW 工作量证明',
+  Turnstile: '站点开启了 Turnstile 校验，需要人工签到',
+} as const;

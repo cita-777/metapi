@@ -6,14 +6,14 @@ import { asRecordOrEmpty, asTrimmedString, parseJsonSafe } from '../../shared/va
 import {
   isAlreadyCheckedInMessage,
   isCloudflareChallenge,
-  isManualVerificationRequiredMessage,
+  checkinVerificationKind,
   isTokenExpiredError,
   isUnsupportedCheckinMessage,
 } from '../alertRules.js';
 import type { CheckinResult } from './base.js';
 import { NewApiAdapter, newApiAccessTokenFailure } from './newApi.js';
 import { fetchJsonWithShieldCookieRetry, isAliyunEsaBrowserChallenge, NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
-import { DEFAULT_QUOTA_PER_UNIT, newApiQuotaPerUnit, parseNewApiBalance } from './newApiProtocol.js';
+import { DEFAULT_QUOTA_PER_UNIT, newApiQuotaPerUnit, parseNewApiBalance, readNewApiCheckinStatus } from './newApiProtocol.js';
 
 const ORIGIN = 'https://anyrouter.top';
 const CHECKIN_URL = ORIGIN + '/api/user/checkin';
@@ -61,7 +61,8 @@ function checkinAccessFailure(code: unknown): CheckinResult | undefined {
 function checkinFailure(reason: unknown, fallback: string, status?: number): CheckinResult {
   const message = asTrimmedString(reason);
   if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) return { success: false, message };
-  if (isManualVerificationRequiredMessage(message)) return { success: false, message: '需要 Turnstile 验证' };
+  const verification = checkinVerificationKind(message);
+  if (verification) return { success: false, message: verification === 'PoW' ? '需要 PoW 工作量证明' : '需要 Turnstile 验证' };
   if (isAccessTokenExpired(message, status)) return { success: false, message: INVALID_TOKEN };
   if (isCloudflareChallenge(message)) return { success: false, message: '需要 Cloudflare 验证' };
   if (status === 404 || /^HTTP 404(?:$|:)/.test(message) || isUnsupportedCheckinMessage(message)) {
@@ -141,9 +142,9 @@ export class AnyRouterAdapter extends NewApiAdapter {
       if (status < 200 || status >= 300 || result?.success !== true) {
         return checkinFailure(result?.message, unknownStatus, status);
       }
-      const checked = result.data?.stats?.checked_in_today;
-      if (result.data?.enabled !== true || typeof checked !== 'boolean') return { success: false, message: unknownStatus };
-      if (checked) return alreadyCheckedIn();
+      const state = readNewApiCheckinStatus(result.data);
+      if (state.enabled !== true || state.format !== 'standard') return { success: false, message: unknownStatus };
+      if (state.checked) return alreadyCheckedIn();
       if (canSubmitClaim && !await canSubmitClaim()) {
         return { success: false, message: '签到期间连接或站点设置已变更，未提交签到' };
       }

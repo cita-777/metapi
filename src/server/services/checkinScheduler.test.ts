@@ -115,6 +115,21 @@ describe('checkinScheduler', () => {
     expect(reminderMock).toHaveBeenCalledTimes(1);
   });
 
+  it('间隔签到在读取账号失败后仍执行下一次轮询', async () => {
+    const scheduler = await import('./checkinScheduler.js');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      rowsMock.mockRejectedValueOnce(new Error('private query'));
+      scheduler.updateCheckinSchedule({ mode: 'interval', intervalHours: 6 });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(rowsMock).toHaveBeenCalledTimes(2);
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('IntervalCheckin'));
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it('selects due accounts from the last successful checkin time', async () => {
     const scheduler = await import('./checkinScheduler.js');
     const now = new Date('2026-03-20T12:00:00.000Z');

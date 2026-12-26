@@ -1,4 +1,6 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NewApiAdapter } from './platforms/newApi.js';
 
 const adapterMock = {
   checkin: vi.fn(),
@@ -83,6 +85,7 @@ vi.mock('./accountCredentialService.js', () => ({
 
 describe('checkinService auto relogin', () => {
   beforeEach(() => {
+    fetchMock.mockReset();
     adapterMock.checkin.mockReset();
     adapterMock.login.mockReset();
     notifyMock.mockReset();
@@ -100,17 +103,17 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 1,
-          username: 'linuxdo_7659',
+          username: 'fixture_4001',
           accessToken: 'expired-token',
           status: 'active',
           extraConfig: JSON.stringify({
-            autoRelogin: { username: 'linuxdo_7659', passwordCipher: 'cipher' },
+            autoRelogin: { username: 'fixture_4001', passwordCipher: 'cipher' },
           }),
         },
         sites: {
           id: 3,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -130,8 +133,95 @@ describe('checkinService auto relogin', () => {
     expect(adapterMock.checkin).toHaveBeenCalledTimes(2);
     expect(adapterMock.checkin.mock.calls[0][1]).toBe('expired-token');
     expect(adapterMock.checkin.mock.calls[1][1]).toBe('fresh-token');
-    expect(adapterMock.checkin.mock.calls[0][2]).toBe(7659);
+    expect(adapterMock.checkin.mock.calls[0][2]).toBe(4001);
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'fresh-token' }));
+  });
+
+  function prepareNewApiRelogin() {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'demo', accessToken: 'session=expired', status: 'active',
+        extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    const adapter = new NewApiAdapter();
+    adapterMock.checkin.mockImplementation(adapter.checkin.bind(adapter));
+    decryptPasswordMock.mockReturnValue('fixture-password');
+    adapterMock.login.mockResolvedValue({ success: true, accessToken: 'session=fresh' });
+  }
+
+  it.each([
+    { legacy: true, success: true },
+    { legacy: true, success: false },
+    { legacy: false, success: false },
+  ])('New API 提交返回 401 时仅旧站可重登一次（旧站 $legacy，最终成功 $success）', async ({ legacy, success }) => {
+    prepareNewApiRelogin();
+    const missing = () => Response.json({ message: 'Invalid URL' }, { status: 404 });
+    const rejected = () => Response.json({
+      success: false, message: legacy ? '无权进行此操作，未登录或登录已过期' : 'access token expired',
+    }, { status: 401 });
+    if (legacy) {
+      fetchMock.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing()).mockResolvedValueOnce(rejected())
+        .mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing())
+        .mockResolvedValueOnce(success ? Response.json({ success: true }) : rejected());
+    } else {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { checked_in: false } }))
+        .mockResolvedValueOnce(rejected());
+    }
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(23)).success).toBe(success);
+    expect(adapterMock.login).toHaveBeenCalledTimes(legacy ? 1 : 0);
+    expect(adapterMock.checkin).toHaveBeenCalledTimes(legacy ? 2 : 1);
+    if (legacy) expect(adapterMock.checkin).toHaveBeenLastCalledWith('https://new-api.example.com', 'session=fresh', 42);
+    expect(fetchMock).toHaveBeenCalledTimes(legacy ? 6 : 2);
+  });
+
+  it.each(['denied', 'checked', 'unchecked'])('状态查询 401 后仅重登一次，重新查询再决定是否提交（%s）', async (state) => {
+    prepareNewApiRelogin();
+    const denied = () => Response.json({ success: false, message: 'not already checked in' }, { status: 401 });
+    fetchMock.mockResolvedValueOnce(denied()).mockResolvedValueOnce(state === 'denied' ? denied()
+      : Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: state === 'checked' } } }));
+    if (state === 'unchecked') fetchMock.mockResolvedValueOnce(Response.json({ success: true, message: '签到成功' }));
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    const status = state === 'denied' ? 'failed' : 'success';
+    expect(result).toMatchObject({ success: state !== 'denied', status });
+    expect(result).not.toHaveProperty('claimState');
+    expect(insertValuesMock.mock.calls[0][0].status).toBe(status);
+    expect(insertValuesMock.mock.calls.every(([entry]) => !('claimState' in entry))).toBe(true);
+    expect(adapterMock.login).toHaveBeenCalledOnce();
+    expect(adapterMock.checkin).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname, init.headers.Cookie, init.headers['New-API-User']]))
+      .toEqual([
+        ['GET', '/api/user/checkin', 'session=expired', '42'],
+        ['GET', '/api/user/checkin', 'session=fresh', '42'],
+        ...(state === 'unchecked' ? [['POST', '/api/user/checkin', 'session=fresh', '42']] : []),
+      ]);
+    if (state === 'denied') {
+      expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
+      expect(refreshBalanceMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    [401, 'HTTP 401: unauthorized', true],
+    [403, 'unauthorized', false],
+    [500, '签到服务异常（HTTP 500）', false],
+  ] as const)('状态已确认未签，提交返回 %i 后只上报明确的凭据过期，不重登或重发', async (code, message, expired) => {
+    prepareNewApiRelogin();
+    const unchecked = () => Response.json({ success: true, data: { checked_in: false } });
+    fetchMock.mockResolvedValueOnce(unchecked())
+      .mockResolvedValueOnce(Response.json({ success: false, message: 'unauthorized' }, { status: code }));
+    if (code === 500) fetchMock.mockResolvedValueOnce(unchecked());
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect(await checkinAccount(23)).toMatchObject({ success: false, status: 'failed', message });
+    expect(reportTokenExpiredMock).toHaveBeenCalledTimes(expired ? 1 : 0);
+    if (expired) expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 23, detail: message }));
+    expect(adapterMock.login).not.toHaveBeenCalled();
+    expect(adapterMock.checkin).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(code === 500 ? ['GET', 'POST', 'GET'] : ['GET', 'POST']);
   });
 
   it('prefers the id reported by relogin over the guess, and never writes the guess back', async () => {
@@ -151,8 +241,8 @@ describe('checkinService auto relogin', () => {
         },
         sites: {
           id: 3,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -263,15 +353,15 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 2,
-          username: 'linuxdo_11494',
+          username: 'fixture_40002',
           accessToken: 'token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 4,
-          name: 'wong',
-          url: 'https://wzw.pp.ua',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -283,7 +373,7 @@ describe('checkinService auto relogin', () => {
     await checkinAccount(2);
 
     expect(adapterMock.checkin).toHaveBeenCalledTimes(1);
-    expect(adapterMock.checkin.mock.calls[0][2]).toBe(11494);
+    expect(adapterMock.checkin.mock.calls[0][2]).toBe(40002);
   });
 
   it('keeps successful checkin as success when message is 签到成功', async () => {
@@ -291,7 +381,7 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 12,
-          username: 'linuxdo_5566',
+          username: 'fixture_5566',
           accessToken: 'token',
           status: 'active',
           extraConfig: null,
@@ -313,6 +403,55 @@ describe('checkinService auto relogin', () => {
     expect(result.success).toBe(true);
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('success');
+  });
+
+  it.each([
+    [{ success: true, message: '签到成功', reward: '0' }, '0'],
+    [{ success: true, message: '今日奖励 0' }, undefined],
+    [{ success: true, message: '签到成功' }, '2.5'],
+    [{ success: true, message: '签到成功，奖励未知', claimState: 'confirmed_by_status' }, undefined],
+  ])('仅直接签到成功且奖励字段和消息都没有数值时按余额涨幅推算（%#）', async (reply, expected) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'reward-user', accessToken: 'token', status: 'active',
+        balance: 10, lastBalanceRefresh: new Date().toISOString(), extraConfig: null },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue(reply);
+    refreshBalanceMock.mockResolvedValue({ balance: 12.5 });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    expect(result).toMatchObject({ success: true, status: 'success' });
+    expect(result).not.toHaveProperty('claimState');
+    expect(refreshBalanceMock).toHaveBeenCalledOnce();
+    expect(insertValuesMock.mock.calls[0][0].reward).toBe(expected);
+  });
+
+  it.each([
+    [{ message: 'PoW required' }, 'skipped', 'PoW'],
+    [{ message: '站点未开启签到' }, 'skipped', '站点未开启签到'],
+    [{ message: 'New-Api-User 与登录用户不匹配' }, 'failed', '不匹配'],
+    [{ message: 'access token expired', claimState: 'rejected' }, 'failed', 'expired'],
+    [{ message: '未确认签到成功', claimState: 'unconfirmed' }, 'failed', '未确认'],
+  ])('人工验证、关闭签到、身份不符和提交后的失败都不能自动重登再提交（%#）', async (reply, status, reason) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 23, username: 'demo', accessToken: 'token', status: 'active',
+        extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
+      sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
+    }]);
+    decryptPasswordMock.mockReturnValue('fixture-password');
+    adapterMock.login.mockResolvedValue({ success: true, accessToken: 'replacement', platformUserId: 43 });
+    adapterMock.checkin.mockResolvedValue({ success: false, ...reply });
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    expect(result.status).toBe(status);
+    expect(result).not.toHaveProperty('claimState');
+    expect(insertValuesMock.mock.calls[0][0].message).toContain(reason);
+    expect(adapterMock.checkin).toHaveBeenCalledOnce();
+    expect(adapterMock.login).not.toHaveBeenCalled();
+    expect(refreshBalanceMock).not.toHaveBeenCalled();
+    if (status === 'skipped') expect(notifyMock).not.toHaveBeenCalled();
+    if (reason !== 'expired') expect(reportTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('preserves an explicit checkin reward', async () => {
@@ -340,7 +479,7 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 13,
-          username: 'linuxdo_7788',
+          username: 'fixture_7788',
           accessToken: 'token',
           status: 'active',
           balance: 10,
@@ -371,7 +510,7 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 9,
-          username: 'linuxdo_9999',
+          username: 'fixture_9999',
           accessToken: 'token',
           status: 'active',
           extraConfig: null,
@@ -539,7 +678,7 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 10,
-          username: 'linuxdo_131936',
+          username: 'fixture_131936',
           accessToken: 'token',
           status: 'active',
           extraConfig: null,
@@ -547,7 +686,7 @@ describe('checkinService auto relogin', () => {
         sites: {
           id: 10,
           name: 'anyrouter',
-          url: 'https://anyrouter.top',
+          url: 'https://new-api.example.com',
           platform: 'anyrouter',
         },
       },
@@ -798,15 +937,15 @@ describe('checkinService auto relogin', () => {
       {
         accounts: {
           id: 14,
-          username: 'linuxdo_10277',
+          username: 'fixture_10277',
           accessToken: 'token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 14,
-          name: 'run-anytime',
-          url: 'https://runanytime.hxi.me',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },

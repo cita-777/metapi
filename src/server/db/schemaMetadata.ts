@@ -1,5 +1,6 @@
 export type LogicalColumnType =
   | 'integer'
+  | 'bigint'
   | 'real'
   | 'text'
   | 'boolean'
@@ -7,6 +8,23 @@ export type LogicalColumnType =
   | 'json';
 
 export type SchemaMetadataDialect = 'sqlite' | 'mysql' | 'postgres';
+
+// SQLite 的 INTEGER 没有宽度信息。仅在 0037 之后把这些列解释为跨方言的 BIGINT。
+const usageTotals = ['total_tokens', 'total_latency_ms'];
+const tokenColumns = ['prompt_tokens', 'completion_tokens', 'total_tokens'];
+const usageCounters: Record<string, readonly string[]> = {
+  site_day_usage: usageTotals,
+  site_hour_usage: usageTotals,
+  model_day_usage: usageTotals,
+  insight_day_usage: [...tokenColumns, 'latency_sum'],
+  route_channels: ['total_latency_ms'],
+  oauth_route_unit_members: ['total_latency_ms'],
+  proxy_logs: tokenColumns,
+};
+
+export function isUsageCounter(tableName: string, columnName: string): boolean {
+  return Object.hasOwn(usageCounters, tableName) && usageCounters[tableName].includes(columnName);
+}
 
 function isBooleanLikeColumn(columnName: string, defaultValue: string | null): boolean {
   const normalizedColumn = columnName.toLowerCase();
@@ -62,12 +80,19 @@ export function normalizeSchemaMetadataDefaultValue(defaultValue: string | null 
 export function normalizeLogicalColumnType(input: {
   declaredType: string;
   columnName: string;
+  tableName?: string;
+  appliedMigrations?: ReadonlySet<string>;
   defaultValue?: string | null;
   dialect?: SchemaMetadataDialect;
 }): LogicalColumnType {
   const normalizedType = input.declaredType.trim().toLowerCase();
   const normalizedDefault = normalizeSchemaMetadataDefaultValue(input.defaultValue);
   const dialect = input.dialect;
+
+  if (/\b(bigint|int8)\b/.test(normalizedType)) return 'bigint';
+  if (dialect === 'sqlite' && normalizedType === 'integer' && input.tableName
+    && (!input.appliedMigrations || input.appliedMigrations.has('0037_usage_counter_range.sql'))
+    && isUsageCounter(input.tableName, input.columnName)) return 'bigint';
 
   if (dialect === 'mysql') {
     if (normalizedType.includes('tinyint(1)') || normalizedType.includes('boolean') || normalizedType.includes('bool')) {

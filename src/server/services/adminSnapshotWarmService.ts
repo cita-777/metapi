@@ -1,4 +1,4 @@
-import { errorMessage } from '../shared/errors.js';
+import { createBackgroundErrorReporter } from '../shared/errors.js';
 import { getAccountsSnapshot } from "./accountsOverviewService.js";
 import { deleteExpiredAdminSnapshots } from "./adminSnapshotStore.js";
 import {
@@ -19,6 +19,7 @@ type SnapshotWarmTarget = {
 let adminSnapshotWarmTimer: ReturnType<typeof setInterval> | null = null;
 let adminSnapshotWarmInFlight: Promise<void> | null = null;
 let completedWarmPassCount = 0;
+const reportWarmFailure = createBackgroundErrorReporter('AdminSnapshotWarm');
 
 const snapshotWarmTargets: SnapshotWarmTarget[] = [
   {
@@ -50,9 +51,7 @@ async function runAdminSnapshotWarmPass() {
 
   for (const result of settled) {
     if (result.status === "rejected") {
-      console.warn(
-        `[AdminSnapshotWarm] Failed to refresh snapshot: ${errorMessage(result.reason || "unknown error")}`,
-      );
+      reportWarmFailure(result.reason);
     }
   }
 
@@ -75,10 +74,9 @@ export async function warmAdminSnapshotsOnce(): Promise<void> {
 
 export function startAdminSnapshotWarmScheduler() {
   if (adminSnapshotWarmTimer) return;
-  void warmAdminSnapshotsOnce();
-  adminSnapshotWarmTimer = setInterval(() => {
-    void warmAdminSnapshotsOnce();
-  }, ADMIN_SNAPSHOT_WARM_INTERVAL_MS);
+  const tick = () => { void warmAdminSnapshotsOnce().catch(reportWarmFailure); };
+  tick();
+  adminSnapshotWarmTimer = setInterval(tick, ADMIN_SNAPSHOT_WARM_INTERVAL_MS);
 }
 
 export async function stopAdminSnapshotWarmScheduler() {
@@ -87,6 +85,6 @@ export async function stopAdminSnapshotWarmScheduler() {
     adminSnapshotWarmTimer = null;
   }
   if (adminSnapshotWarmInFlight) {
-    await adminSnapshotWarmInFlight;
+    await Promise.allSettled([adminSnapshotWarmInFlight]);
   }
 }

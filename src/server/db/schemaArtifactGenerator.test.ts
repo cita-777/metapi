@@ -10,7 +10,9 @@ import {
   writeDialectArtifactFiles,
   type GeneratedDialectArtifacts,
 } from './schemaArtifactGenerator.js';
-import { resolveMigrationsFolder, type SchemaContract, type SchemaContractColumn } from './schemaContract.js';
+import {
+  buildSchemaContractFromSqliteMigrations, resolveMigrationsFolder, type SchemaContract, type SchemaContractColumn,
+} from './schemaContract.js';
 
 const dbDir = dirname(fileURLToPath(import.meta.url));
 const schemaContractPath = resolve(dbDir, 'generated/schemaContract.json');
@@ -208,6 +210,27 @@ describe('schema artifact generator', () => {
     expect(() => generateDialectArtifacts(previous, current)).toThrow(/non-additive schema diff/i);
     current.tables.account_tokens.columns.account_id.notNull = false;
     expect(() => generateDialectArtifacts(current, previous)).toThrow(/non-additive schema diff/i);
+  });
+
+  it('0037 只扩大用量列，每表一次，SQLite 不改表，禁止缩窄和附带修改约束', () => {
+    const previous = buildSchemaContractFromSqliteMigrations(undefined, '0036_detached_checkin_owner.sql');
+    const current = buildSchemaContractFromSqliteMigrations(undefined, '0037_usage_counter_range.sql');
+    const { mysqlUpgrade, postgresUpgrade } = generateDialectArtifacts(current, previous);
+    for (const sql of [mysqlUpgrade, postgresUpgrade]) {
+      expect(sql.match(/ALTER TABLE/g)).toHaveLength(7);
+      expect(sql.match(/BIGINT/g)).toHaveLength(15);
+      expect(sql).not.toMatch(/DROP|ADD COLUMN|CREATE/);
+    }
+    expect(mysqlUpgrade).toContain('MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0');
+    expect(postgresUpgrade).toContain('ALTER COLUMN "latency_sum" TYPE BIGINT');
+    expect(generateUpgradeSql('sqlite', current, previous)).toContain('no schema changes');
+    expect(generateUpgradeSql('mysql', current, current)).toContain('no schema changes');
+    expect(() => generateDialectArtifacts(previous, current)).toThrow(/non-additive/i);
+    const bad = structuredClone(current);
+    bad.tables.route_channels.columns.total_latency_ms.defaultValue = null;
+    expect(() => generateDialectArtifacts(bad, previous)).toThrow(/route_channels.total_latency_ms/);
+    current.tables.proxy_logs.columns.retry_count.logicalType = 'bigint';
+    expect(() => generateDialectArtifacts(current, previous)).toThrow(/proxy_logs.retry_count/);
   });
 
   it('rejects destructive diffs when generating additive upgrades', () => {

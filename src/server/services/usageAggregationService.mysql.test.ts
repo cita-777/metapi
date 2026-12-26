@@ -413,8 +413,14 @@ describe('usageAggregationService mysql conflict handling', () => {
     for (const [field, delta] of Object.entries(deltas)) {
       const column = columns[field as keyof typeof columns];
       const { sql, params } = dialect.sqlToQuery(set[field] as SQL);
-      expect(sql).toBe(`\`${getTableName(table)}\`.\`${column.name}\` + ?`);
-      expect(params).toEqual([delta]);
+      const name = `\`${getTableName(table)}\`.\`${column.name}\``;
+      if (field === 'totalTokens' || field === 'totalLatencyMs') {
+        expect(sql).toBe(`case when ${name} between ? and ? then ${name} + ? end`);
+        expect(params).toEqual([Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - delta, delta]);
+      } else {
+        expect(sql).toBe(`${name} + ?`);
+        expect(params).toEqual([delta]);
+      }
     }
   });
 

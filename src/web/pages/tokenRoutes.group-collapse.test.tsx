@@ -538,7 +538,7 @@ describe('TokenRoutes grouped source models', () => {
       models: {},
       modelsWithoutToken: {
         'gpt-5.2-codex': [
-          { accountId: 101, username: 'linuxdo_11494', siteId: 11, siteName: 'Wong' },
+          { accountId: 101, username: 'fixture_alice', siteId: 11, siteName: 'Wong' },
         ],
       },
     });
@@ -579,7 +579,7 @@ describe('TokenRoutes grouped source models', () => {
       models: {},
       modelsWithoutToken: {
         'gpt-5.2-codex': [
-          { accountId: 101, username: 'linuxdo_11494', siteId: 11, siteName: 'Wong' },
+          { accountId: 101, username: 'fixture_alice', siteId: 11, siteName: 'Wong' },
         ],
       },
     });
@@ -612,14 +612,14 @@ describe('TokenRoutes grouped source models', () => {
       models: {},
       modelsWithoutToken: {
         'gpt-5.2-codex': [
-          { accountId: 101, username: 'linuxdo_11494', siteId: 11, siteName: 'Wong' },
+          { accountId: 101, username: 'fixture_alice', siteId: 11, siteName: 'Wong' },
         ],
       },
       modelsMissingTokenGroups: {
         'claude-opus-4-6': [
           {
             accountId: 201,
-            username: 'linuxdo_4677',
+            username: 'fixture_alice',
             siteId: 12,
             siteName: '香草api',
             missingGroups: ['opus'],
@@ -733,7 +733,7 @@ describe('TokenRoutes grouped source models', () => {
         'claude-opus-4-6': [
           {
             accountId: 101,
-            username: 'linuxdo_4677',
+            username: 'fixture_alice',
             siteId: 11,
             siteName: '香草api',
             missingGroups: ['opus'],
@@ -1017,7 +1017,7 @@ describe('TokenRoutes grouped source models', () => {
       models: {},
       modelsWithoutToken: {
         'gpt-5.2-codex': [
-          { accountId: 101, username: 'linuxdo_11494', siteId: 11, siteName: 'Wong' },
+          { accountId: 101, username: 'fixture_alice', siteId: 11, siteName: 'Wong' },
         ],
       },
     });
@@ -1685,7 +1685,7 @@ describe('TokenRoutes grouped source models', () => {
         manualOverride: false,
         successCount: 6,
         failCount: 1,
-        account: { username: 'linuxdo_131936' },
+        account: { username: 'fixture_alice' },
         site: { name: 'Wong' },
         token: { id: 401, name: 'token-a', accountId: 301, enabled: true, isDefault: true },
       },

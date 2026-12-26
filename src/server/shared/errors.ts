@@ -21,3 +21,25 @@ export function summarizeTaskError(error: unknown): string {
   }
   return '未知错误';
 }
+
+// Drizzle 的 message 和堆栈可能附带完整 SQL 和参数。后台日志与检查点只保留错误类别和驱动代码。
+export function backgroundErrorSummary(error: unknown): string {
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
+  if (typeof code === 'string' && code.length <= 64 && /^(?:[0-9A-Z]{5}|ER_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+|E[A-Z]+)$/.test(code)) {
+    return code;
+  }
+  if (cause instanceof RangeError) return 'RangeError';
+  if (cause instanceof TypeError) return 'TypeError';
+  return 'Error';
+}
+
+export function createBackgroundErrorReporter(scope: string) {
+  let nextWarningAt = 0;
+  return (error: unknown) => {
+    const now = Date.now();
+    if (now < nextWarningAt) return;
+    nextWarningAt = now + 60_000;
+    console.warn(`[${scope}] 后台任务失败 (${backgroundErrorSummary(error)})`);
+  };
+}

@@ -113,18 +113,18 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 1,
-          username: 'linuxdo_11494',
+          username: 'fixture_40002',
           accessToken: 'stale-token',
           status: 'active',
           extraConfig: JSON.stringify({
-            platformUserId: 11494,
-            autoRelogin: { username: 'linuxdo_11494', passwordCipher: 'cipher' },
+            platformUserId: 40002,
+            autoRelogin: { username: 'fixture_40002', passwordCipher: 'cipher' },
           }),
         },
         sites: {
           id: 3,
-          name: 'wong',
-          url: 'https://wzw.pp.ua',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -284,15 +284,15 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 2,
-          username: 'linuxdo_7659',
+          username: 'fixture_4001',
           accessToken: 'stale-token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 4,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -312,15 +312,15 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 12,
-          username: 'linuxdo_forbidden',
+          username: 'demo_forbidden',
           accessToken: 'stale-token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 12,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -339,15 +339,15 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 13,
-          username: 'linuxdo_missing_user',
+          username: 'demo_missing_user',
           accessToken: 'stale-token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 13,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -514,7 +514,7 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 10,
-          username: 'wong-key',
+          username: 'demo-key',
           accessToken: '',
           apiToken: 'sk-only-token',
           balance: 5,
@@ -527,8 +527,8 @@ describe('balanceService auto relogin', () => {
         },
         sites: {
           id: 10,
-          name: 'wong',
-          url: 'https://wzw.pp.ua',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -601,15 +601,15 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 4,
-          username: 'linuxdo_7659',
+          username: 'fixture_4001',
           accessToken: 'active-token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 6,
-          name: 'kfc',
-          url: 'https://kfc-api.sxxe.net',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },
@@ -664,15 +664,15 @@ describe('balanceService auto relogin', () => {
       {
         accounts: {
           id: 7,
-          username: 'linuxdo_low_balance',
+          username: 'demo_low_balance',
           accessToken: 'active-token',
           status: 'active',
           extraConfig: null,
         },
         sites: {
           id: 9,
-          name: 'wong',
-          url: 'https://wzw.pp.ua',
+          name: 'demo',
+          url: 'https://new-api.example.com',
           platform: 'new-api',
         },
       },

@@ -82,7 +82,12 @@ async function handleCallbackRequest(
     return;
   }
 
-  const requestUrl = new URL(request.url || '/', 'http://localhost');
+  const requestUrl = URL.parse(request.url || '/', 'http://localhost');
+  if (!requestUrl) {
+    response.writeHead(400);
+    response.end('Bad request');
+    return;
+  }
   if (requestUrl.pathname !== definition.loopback.path) {
     response.writeHead(404);
     response.end('Not found');

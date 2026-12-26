@@ -33,7 +33,7 @@ const COOKIE_ONLY_LOGIN_PASSWORD = 'cookie-only-pass';
 const COOKIE_ONLY_LOGIN_SESSION = 'cookie-only-session';
 const OPENAI_MODELS_SHIELDED_TOKEN = 'openai-models-shielded-token';
 const COOKIE_SHIELDED_TOKEN = Buffer.from(
-  `1771864970|${Buffer.from('username=linuxdo_131936').toString('base64')}|sig`,
+  `1771864970|${Buffer.from('username=fixture_600123').toString('base64')}|sig`,
 ).toString('base64');
 const COOKIE_GOB_USER_TOKEN = Buffer.from(
   `1772806887|${Buffer.from(
@@ -51,7 +51,7 @@ const CLOUDFLARE_530_HTML = `
 <!doctype html>
 <html lang="en-US">
   <head>
-    <title>Cloudflare Tunnel error | newapi.tanmw.top | Cloudflare</title>
+    <title>Cloudflare Tunnel error | new-api.example.com | Cloudflare</title>
   </head>
   <body>
     <h1><span>Error</span><span>1033</span></h1>
@@ -212,7 +212,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -342,7 +342,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -350,7 +350,7 @@ describe('NewApiAdapter', () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             success: true,
-            data: { id: 131936, username: 'linuxdo_131936', quota: 3000000, used_quota: 1200000 },
+            data: { id: 600123, username: 'fixture_600123', quota: 3000000, used_quota: 1200000 },
           }));
           return;
         }
@@ -477,7 +477,7 @@ describe('NewApiAdapter', () => {
         return;
       }
 
-      if (req.url === '/api/user/checkin') {
+      if (req.url?.split('?')[0] === '/api/user/checkin') {
         if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer ${CHECKIN_CLOUDFLARE_530_TOKEN}`) {
           res.writeHead(530, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(CLOUDFLARE_530_HTML);
@@ -539,7 +539,7 @@ describe('NewApiAdapter', () => {
             res.end(ANYROUTER_CHALLENGE_HTML);
             return;
           }
-          if (req.headers['new-api-user'] !== '131936') {
+          if (req.headers['new-api-user'] !== '600123') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ success: false, message: 'missing New-Api-User' }));
             return;
@@ -619,11 +619,13 @@ describe('NewApiAdapter', () => {
     ).toBe(true);
   });
 
-  it('reuses shield cookie retry when anyrouter /v1/models returns challenge html', async () => {
-    const adapter = new AnyRouterAdapter();
+  it.each([NewApiAdapter, AnyRouterAdapter])('%s 只在 /v1/models 返回验证页后添加验证 Cookie', async (Adapter) => {
+    const adapter = new Adapter();
     const models = await adapter.getModels(baseUrl, OPENAI_MODELS_SHIELDED_TOKEN);
 
     expect(models).toEqual(['claude-sonnet-4-5-20250929', 'claude-opus-4-6']);
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', '/v1/models'], ['GET', '/v1/models']]);
+    expect(requests[0].headers.cookie).toBe(Adapter === AnyRouterAdapter ? `session=${OPENAI_MODELS_SHIELDED_TOKEN}` : undefined);
     expect(
       requests.some(
         (r) =>
@@ -649,11 +651,13 @@ describe('NewApiAdapter', () => {
     expect(token).toBe('api-key-from-token-list');
   });
 
-  it('continues cookie check-in after an ESA challenge on sign_in', async () => {
+  it('uses standard cookie check-in without touching a protected sign_in when status is available', async () => {
+    const paths: string[] = [];
     const upstream = createServer((req, res) => {
+      paths.push(`${req.method} ${req.url?.split('?')[0]}`);
       if (req.url === '/api/user/sign_in') {
         res.writeHead(403, { 'content-type': 'text/html' }).end('<html><meta name="aliyun_waf_aa" content="fixture"></html>');
-      } else if (req.url === '/api/user/checkin') {
+      } else if (req.url?.split('?')[0] === '/api/user/checkin') {
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ success: true, message: 'claimed', data: { reward: 2 } }));
       } else res.writeHead(404).end();
     });
@@ -661,6 +665,7 @@ describe('NewApiAdapter', () => {
     try {
       const address = upstream.address() as AddressInfo;
       expect(await new NewApiAdapter().checkin(`http://127.0.0.1:${address.port}`, 'session=fixture', 42)).toMatchObject({ success: true });
+      expect(paths).toEqual(['GET /api/user/checkin', 'POST /api/user/checkin']);
     } finally { await new Promise<void>((resolve) => upstream.close(() => resolve())); }
   });
 
@@ -751,8 +756,8 @@ describe('NewApiAdapter', () => {
     const result = await adapter.verifyToken(baseUrl, COOKIE_SHIELDED_TOKEN);
 
     expect(result.tokenType).toBe('session');
-    expect(result.userInfo?.username).toBe('linuxdo_131936');
-    expect(result.platformUserId).toBe(131936);
+    expect(result.userInfo?.username).toBe('fixture_600123');
+    expect(result.platformUserId).toBe(600123);
     expect(typeof result.apiToken === 'string' && result.apiToken.length > 0).toBe(true);
     expect(
       requests.some(
@@ -763,7 +768,7 @@ describe('NewApiAdapter', () => {
       ),
     ).toBe(true);
     expect(
-      requests.some((r) => r.url === '/api/user/self' && r.headers['new-api-user'] === '131936'),
+      requests.some((r) => r.url === '/api/user/self' && r.headers['new-api-user'] === '600123'),
     ).toBe(true);
   });
 
@@ -803,7 +808,7 @@ describe('NewApiAdapter', () => {
     });
     expect(checkin.success).toBe(true);
     expect(
-      requests.some((r) => r.url === '/api/user/checkin' && r.headers['new-api-user'] === '131936'),
+      requests.some((r) => r.url === '/api/user/checkin' && r.headers['new-api-user'] === '600123'),
     ).toBe(true);
   });
 
@@ -859,7 +864,7 @@ describe('NewApiAdapter', () => {
 
   it('prefers cookie session auth failure over invalid-url fallback when cookie session is expired', async () => {
     const adapter = new NewApiAdapter();
-    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_EXPIRED_SESSION_TOKEN, 131936);
+    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_EXPIRED_SESSION_TOKEN, 600123);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('access token');
@@ -868,7 +873,7 @@ describe('NewApiAdapter', () => {
 
   it('treats forbidden self probe responses as cookie session auth failures', async () => {
     const adapter = new NewApiAdapter();
-    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_FORBIDDEN_SESSION_TOKEN, 131936);
+    const result = await adapter.checkin(baseUrl, CHECKIN_INVALID_URL_FORBIDDEN_SESSION_TOKEN, 600123);
 
     expect(result.success).toBe(false);
     expect(result.message).toContain('forbidden');

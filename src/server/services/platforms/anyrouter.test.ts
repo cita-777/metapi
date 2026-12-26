@@ -142,6 +142,7 @@ describe('AnyRouter 站点级访问令牌', () => {
     null, {}, { success: false, data: ready }, { success: 1, data: ready },
     { success: true, data: { ...ready, enabled: false } }, { success: true, data: { ...ready, enabled: 1 } },
     { success: true, data: { enabled: true } }, { success: true, data: { enabled: true, stats: { checked_in_today: 0 } } },
+    { success: true, data: { ...ready, checked_in: true } }, { success: true, data: { enabled: true, checked_in: false } },
   ])('状态不明确或关闭签到时不提交（%j）', async (status) => {
     reply({ success: true, data: profile });
     reply(status);
@@ -217,6 +218,7 @@ describe('AnyRouter 站点级访问令牌', () => {
     ['无法确认是否重复签到', '未确认', false],
     ['already checked in today', '今日已签到', true],
     ['Turnstile token 为空', 'Turnstile', false],
+    ['PoW required', 'PoW', false],
     ['Turnstile token is invalid', 'Turnstile', false],
     ['checkin endpoint not found', '不支持签到', false],
     ['无法确认是否已签到', '未确认', false],

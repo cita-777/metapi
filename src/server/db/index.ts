@@ -2,6 +2,7 @@ import { isDuplicateColumnError, normalizeSchemaErrorMessage } from './schemaSql
 import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
 import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
+import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
@@ -1070,12 +1071,15 @@ async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlM
     };
   }
 
+  statement.raw().safeIntegers();
   if (method === 'get') {
-    const row = statement.raw().get(...params) as unknown[] | undefined;
+    const row = statement.get(...params) as unknown[] | undefined;
+    if (row) decodeSqliteIntegers(row);
     return { rows: row as any };
   }
 
-  const rows = statement.raw().all(...params) as unknown[][];
+  const rows = statement.all(...params) as unknown[][];
+  for (const row of rows) decodeSqliteIntegers(row);
   return { rows };
 }
 

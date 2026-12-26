@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { backgroundErrorSummary } from '../shared/errors.js';
 import { cleanupUsageLogs, getLogCleanupCutoffUtc } from './logCleanupService.js';
 
 let retentionTimer: ReturnType<typeof setInterval> | null = null;
@@ -47,7 +48,7 @@ export function startProxyLogRetentionService(): void {
       if (!result.enabled || result.deleted <= 0) return;
       console.info(`[proxy-log-retention] deleted ${result.deleted} logs before ${result.cutoffUtc}`);
     } catch (error) {
-      console.warn('[proxy-log-retention] cleanup failed', error);
+      console.warn('[proxy-log-retention] cleanup failed', backgroundErrorSummary(error));
     }
   };
 

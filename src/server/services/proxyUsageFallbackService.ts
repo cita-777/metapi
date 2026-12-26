@@ -3,11 +3,8 @@ import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { resolvePlatformUserId } from './accountExtraConfig.js';
-import {
-  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
-  buildNewApiCookieCandidates,
-  fetchJsonWithShieldCookieRetry,
-} from './platforms/newApiShield.js';
+import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
+import { readNewApiPanelJson } from './platforms/newApiShield.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 
 const SELF_LOG_FETCH_TIMEOUT_MS = 8_000;
@@ -371,50 +368,13 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
       : 'size';
     const query = `p=0&page=1&${pageSizeParam}=${SELF_LOG_PAGE_SIZE}&order=-created_at`;
     const url = `${baseUrl}/api/log/self?${query}`;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
-    };
-    if (PLATFORM_REQUIRES_USER_HEADER.has(platform)) {
-      const userId = resolveSelfLogUserId(input);
-      if (userId) {
-        headers['New-Api-User'] = String(userId);
-      }
-    }
-
-    const shouldTryShieldCookie = platform === 'anyrouter' || token.includes('=');
-    if (shouldTryShieldCookie) {
-      for (const cookie of buildNewApiCookieCandidates(token)) {
-        try {
-          const result = await fetchJsonWithShieldCookieRetry(url, {
-            method: 'GET',
-            headers: { ...Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== 'authorization')), Cookie: cookie },
-            signal: controller.signal,
-          });
-          if (result.data) return result.data;
-        } catch (error) {
-          if (!(error instanceof Error) || error.message !== NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw error;
-        }
-      }
-    }
-
-    const response = await fetch(url, withSiteRecordProxyRequestInit(input.site, {
-      method: 'GET',
-      headers,
+    const userId = PLATFORM_REQUIRES_USER_HEADER.has(platform) && resolveSelfLogUserId(input);
+    return await readNewApiPanelJson(url, token, {
       signal: controller.signal,
-    }));
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const text = await response.text();
-    if (!text.trim()) return null;
-
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
+      preferSessionCookie: prefersNewApiSessionCookie(platform),
+      headers: userId ? { 'New-Api-User': String(userId) } : {},
+      prepare: (options) => withSiteRecordProxyRequestInit(input.site, options),
+    });
   } finally {
     clearTimeout(timeoutHandle);
   }
