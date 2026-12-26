@@ -176,7 +176,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   const flushInterruptedClaude = () => {
     if (input.downstreamFormat !== 'claude' || claudeContext.doneSent) return;
-    const lines = anthropicMessagesTransformer.stream.flushInterrupted(claudeContext);
+    const lines = anthropicMessagesTransformer.stream.flushInterrupted(streamContext, claudeContext);
     if (lines.length) input.writeLines(lines);
   };
 
@@ -198,7 +198,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       flushPendingWrites();
     }
 
-    // 中途结束时只交付等待中的内容。原生 Messages 直通时没有待输出事件。
+    // 中途结束时由 Messages 转换器确认工具输入是否完整，不补正常结束帧。
     if (input.downstreamFormat === 'claude' && !claudeContext.doneSent) {
       flushInterruptedClaude();
       return;

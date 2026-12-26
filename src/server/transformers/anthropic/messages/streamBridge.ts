@@ -23,9 +23,18 @@ type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
   nativeContent?: AnthropicStreamPayload[];
 };
 
+type NativeFrame = { name: string; payload: AnthropicStreamPayload };
+type NativeBlock = {
+  frames: NativeFrame[];
+  index?: number;
+  stopped: boolean;
+  tool: boolean;
+};
+type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame };
+type MessagesStreamContext = StreamTransformContext & { nativeBlocks?: Map<number, NativeBlock> };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent,
   'anthropic' | 'contentDelta' | 'reasoningDelta' | 'reasoningSignature' | 'redactedReasoningContent'
->;
+> & { native?: NativeBlock };
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   thinkingBlockIndex?: number | null;
@@ -248,7 +257,7 @@ function closeRedactedBlock(context: ExtendedClaudeDownstreamContext): string[] 
   ];
 }
 
-function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext, completed?: StreamTransformContext): string[] {
+function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext, stream: StreamTransformContext): string[] {
   const slot = context.activeToolSlot;
   if (slot == null) return [];
   const block = context.toolBlocks[slot];
@@ -258,8 +267,8 @@ function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext, complete
   context.explicitToolIndex = null;
   context.toolInputScan = undefined;
   // 自由文本需要等完成后才能决定是否包装。异常退出时不能把前缀当作完整输入。
-  const input = completed?.responsesCustomTools?.[slot]
-    ? JSON.stringify(toAnthropicCustomToolInput(completed.toolCalls[slot].arguments))
+  const input = stream.responsesCustomTools?.[slot]
+    ? JSON.stringify(toAnthropicCustomToolInput(stream.toolCalls[slot].arguments))
     : undefined;
   return [
     ...emitToolInput(block.contentIndex, input),
@@ -414,8 +423,65 @@ function hasCompleteFunctionInput(context: ExtendedClaudeDownstreamContext, args
   return false;
 }
 
+function hasCompleteToolInput(
+  stream: StreamTransformContext,
+  context: ExtendedClaudeDownstreamContext,
+  slot: number,
+  delta?: string,
+): boolean {
+  const custom = stream.responsesCustomTools?.[slot];
+  if (custom) return custom === 'done';
+  return hasCompleteFunctionInput(context, stream.toolCalls[slot].arguments ?? '', delta);
+}
+
+// 没有原生 start 的独立增量仍走已有转换，例如 Chat 思考之后的 signature_delta。
+function isNativeBlockFrame(stream: MessagesStreamContext, name: string, payload: AnthropicStreamPayload): boolean {
+  return name === 'content_block_start'
+    || ((name === 'content_block_delta' || name === 'content_block_stop')
+      && !!stream.nativeBlocks?.has(normalizeBlockIndex(payload.index) ?? 0));
+}
+
+// 原生块在队列中只占一个位置。它的源索引与 Chat 工具槽位各自独立。
+function enqueueNativeFrame(
+  stream: MessagesStreamContext,
+  queue: Set<number | ContentEvent>,
+  frame: NativeFrame,
+): void {
+  const source = normalizeBlockIndex(frame.payload.index) ?? 0;
+  const blocks = stream.nativeBlocks ??= new Map<number, NativeBlock>();
+  if (frame.name === 'content_block_start') {
+    const block = frame.payload.content_block;
+    const kind = isRecord(block) ? asTrimmedString(block.type) : '';
+    const native: NativeBlock = {
+      frames: [frame], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
+    };
+    blocks.set(source, native);
+    queue.add({ native });
+    return;
+  }
+  const native = blocks.get(source);
+  if (!native) return;
+  native.frames.push(frame);
+  if (frame.name === 'content_block_stop') {
+    native.stopped = true;
+    blocks.delete(source);
+  }
+}
+
 function emitContent(context: ExtendedClaudeDownstreamContext, event: ContentEvent): string[] {
   const events: string[] = [];
+  const native = event.native;
+  if (native) {
+    if (native.index == null) {
+      events.push(...closeTextBlock(context), ...closeThinkingBlock(context), ...closeRedactedBlock(context));
+      native.index = allocateContentIndex(context);
+    }
+    for (const { name, payload } of native.frames) {
+      events.push(serializeSse(name, { ...payload, index: native.index }));
+    }
+    native.frames.length = 0;
+    return events;
+  }
   const start = event.anthropic?.startBlock;
   const index = normalizeBlockIndex(start?.index);
   const redacted = event.anthropic?.redactedThinkingData ?? event.redactedReasoningContent;
@@ -455,7 +521,7 @@ function emitContent(context: ExtendedClaudeDownstreamContext, event: ContentEve
 function flushOutput(
   stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
-  event: AnthropicExtendedStreamEvent,
+  event: MessagesStreamEvent,
   finishing: boolean,
 ): string[] {
   const events: string[] = [];
@@ -483,14 +549,10 @@ function flushOutput(
     queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent });
   }
   if (contentDelta) queue.add({ contentDelta });
+  if (event.nativeFrame) enqueueNativeFrame(stream, queue, event.nativeFrame);
   if (event.finishReason === 'error') return events;
 
-  const ready = (slot: number) => {
-    const custom = stream.responsesCustomTools?.[slot];
-    if (custom) return custom === 'done';
-    const delta = slot === scanSlot ? scannedDelta : undefined;
-    return hasCompleteFunctionInput(context, stream.toolCalls[slot].arguments ?? '', delta);
-  };
+  const ready = (slot: number) => hasCompleteToolInput(stream, context, slot, slot === scanSlot ? scannedDelta : undefined);
   const release = () => {
     const slot = context.activeToolSlot;
     if (slot == null) return true;
@@ -519,9 +581,10 @@ function flushOutput(
       events.push(...closeActiveToolBlock(context, stream));
       next = head.next().value;
     }
+    events.push(...emitContent(context, item));
+    if (item.native && !item.native.stopped) return events;
     queue.delete(item);
     if (next === item) next = head.next().value;
-    events.push(...emitContent(context, item));
     emittedContent = true;
   }
   // 已经在等待的工具不要分割连续的正文或思考。恢复工具流或正常结束时按声明顺序继续。
@@ -737,11 +800,15 @@ function asUntouchedString(value: unknown): string {
 
 function normalizeAnthropicRawEvent(
   payload: AnthropicStreamPayload,
-  context: StreamTransformContext,
+  context: MessagesStreamContext,
   fallbackModel: string,
-): AnthropicExtendedStreamEvent | null {
+): MessagesStreamEvent | null {
   const type = asTrimmedString(payload.type);
   if (!type) return null;
+
+  if (context.nativeBlocks && isNativeBlockFrame(context, type, payload)) {
+    return { nativeFrame: { name: type, payload } };
+  }
 
   if (type === 'message_start' && isRecord(payload.message)) {
     const message = payload.message;
@@ -891,7 +958,16 @@ export function consumeAnthropicSseEvent(
       ? eventBlock.event
       : (isAnthropicRawSseEventName(payloadType) ? payloadType : '');
 
-    // 已进入协议转换的流中，兼容上游插入的内容块也必须服从相同的块顺序。
+    // 有序转换开始后，SSE 事件名也要保留。部分上游不会在 data 中重复 type。
+    if (context.nextContentBlockIndex && isNativeBlockFrame(streamContext, claudeEventName, parsedPayload)) {
+      const nativeFrame = { name: claudeEventName, payload: parsedPayload };
+      return {
+        handled: true,
+        lines: flushOutput(streamContext, context, { nativeFrame }, false),
+        done: context.doneSent,
+        parsedPayload,
+      };
+    }
     if (claudeEventName && (!context.nextContentBlockIndex || claudeEventName === 'ping' || claudeEventName === 'error')) {
       syncAnthropicRawStreamStateFromEvent(
         claudeEventName,
@@ -923,12 +999,16 @@ export const anthropicMessagesStream = {
   createDownstreamContext(): ClaudeDownstreamContext {
     return ensureContext(createClaudeDownstreamContext());
   },
-  normalizeEvent(payload: unknown, context: StreamTransformContext, modelName: string): AnthropicExtendedStreamEvent {
+  normalizeEvent(payload: unknown, context: MessagesStreamContext, modelName: string): MessagesStreamEvent {
     if (isRecord(payload)) {
       const anthropicEvent = normalizeAnthropicRawEvent(payload, context, modelName);
       if (anthropicEvent) return anthropicEvent;
     }
-    return normalizeUpstreamStreamEvent(payload, context, modelName) as AnthropicExtendedStreamEvent;
+    const event = normalizeUpstreamStreamEvent(payload, context, modelName);
+    if (event.contentDelta || event.reasoningDelta || event.reasoningSignature || event.toolCallDeltas?.length) {
+      context.nativeBlocks ??= new Map<number, NativeBlock>();
+    }
+    return event;
   },
   serializeEvent(
     event: NormalizedStreamEvent,
@@ -937,7 +1017,7 @@ export const anthropicMessagesStream = {
   ): string[] {
     const context = ensureContext(downstreamContext);
     if (context.doneSent) return [];
-    const anthropicEvent = event as AnthropicExtendedStreamEvent;
+    const anthropicEvent = event as MessagesStreamEvent;
     const events: string[] = [];
     if (event.role || event.contentDelta || event.reasoningDelta || event.reasoningSignature
       || event.redactedReasoningContent || event.toolCallDeltas?.length || anthropicEvent.anthropic
@@ -947,19 +1027,25 @@ export const anthropicMessagesStream = {
     const interrupted = event.finishReason === 'error';
     const finishing = !interrupted && !!(event.finishReason || event.done);
     events.push(...flushOutput(streamContext, context, anthropicEvent, finishing));
-    if (interrupted) events.push(...anthropicMessagesStream.flushInterrupted(context));
+    if (interrupted) events.push(...anthropicMessagesStream.flushInterrupted(streamContext, context));
     if (finishing) {
       events.push(...buildDoneEvents(streamContext, context, event.finishReason));
     }
     return events;
   },
-  flushInterrupted(downstreamContext: ClaudeDownstreamContext): string[] {
+  flushInterrupted(stream: StreamTransformContext, downstreamContext: ClaudeDownstreamContext): string[] {
     const context = ensureContext(downstreamContext);
-    const events: string[] = [];
-    // 中断时只交付已收到的内容，不能让客户端开始执行尚未发出的调用。
+    const slot = context.activeToolSlot;
+    // stop 会被客户端视为调用已完成。宁可舍弃中断后的尾部内容，也不能让残缺参数成为可执行的调用。
+    if (slot != null && !hasCompleteToolInput(stream, context, slot)) {
+      context.pendingOutput?.clear();
+      return [];
+    }
+    const events = closeActiveToolBlock(context, stream);
     for (const item of context.pendingOutput ?? []) {
-      if (typeof item === 'number') continue;
-      events.push(...closeActiveToolBlock(context), ...emitContent(context, item));
+      if (typeof item === 'number' || (item.native?.tool && item.native.index == null)) continue;
+      events.push(...emitContent(context, item));
+      if (item.native && !item.native.stopped) break;
     }
     context.pendingOutput?.clear();
     events.push(...emitPendingSignature(context));

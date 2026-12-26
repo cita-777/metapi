@@ -9,11 +9,15 @@
 
 流式工具调用由各下游在接受增量时用 `accumulateToolCallDelta` 累计一次，归一化时不再累计。Responses 工具事件中的显式 `delta` 逐片追加，即使相邻片段相同也保留。兼容上游的 `*.delta` 事件仅携带累计的 `arguments` 或 `input` 时，和完成快照一样优先按文本前缀补齐后缀。文本匹配失败时，`function_call` 不重复输出语义相等的完整 JSON 对象，`custom_tool_call` 仍按原文处理。
 
-Messages 同时最多打开一个内容块，每个工具只开一次。按首次出现的顺序登记调用槽位，后续分片只续写所属调用。已打开的函数实时输出参数，有其他输出等待时才增量扫描 JSON，在顶层对象闭合后解析一次。工具收全前，思考、签名、脱敏思考和正文与后续调用一起按到达顺序排队。收全后立即交付等待的内容。思考优先于尚未打开的工具，正文前只输出在它之前排队且已收全的连续调用。原生 Messages 流直通，保留上游索引。
+Messages 同时最多打开一个内容块，每个工具只开一次。按首次出现的顺序登记调用槽位，后续分片只续写所属调用。已打开的函数实时输出参数，有其他输出等待或流中断时才增量扫描 JSON，在顶层对象闭合后解析一次。工具收全前，思考、签名、脱敏思考和正文与后续调用一起按到达顺序排队。收全后立即交付等待的内容。思考优先于尚未打开的工具，正文前只输出在它之前排队且已收全的连续调用。
+
+纯原生 Messages 流沿用直通路径，保留原始事件和上游索引。转换 Chat 或 Responses 后出现的原生内容块按源索引关联，每个块在队列中只占一个位置。开始、增量和停止事件只重排下游索引，保留块类型、初始内容、引用及扩展字段。原生块的 `input_json_delta` 只属于该块，不写入 `stream.toolCalls`。
 
 Responses 的 `custom_tool_call` 输入是自由文本，JSON 对象之后仍可有后缀。按归一化后的调用槽位记录类型和完成状态，即使完成帧没有新增参数也要生效。收到 `response.custom_tool_call_input.done`、`response.output_item.done` 或正常结束后，Messages 一次性输出对象。流式与非流式都保留对象输入，其他输入用 `{ "value": "原文" }` 包装，保留引号和空白。Chat 仍按原文发送分片。
 
-正常结束先排空队列，再发送 `message_delta` 和 `message_stop`。上游报错、读取异常或缺少结束帧时，交付暂存的非工具内容和签名，只有切换内容块时才关闭被打断的工具。此时不启动尚未发出的调用，即使后续参数已闭合，也不把中断的消息标记为成功。回归测试见 `anthropic/messages/toolArguments.test.ts`、`openai/chat/proxyStream.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
+正常结束先排空队列，再发送 `message_delta` 和 `message_stop`。上游报错、读取异常或缺少结束帧时，不补正常的消息结束帧，也不启动尚未打开的调用。活动工具的输入已确认完整时，先发出剩余输入和 `content_block_stop`，再交付排队的非工具内容。输入不完整时，不发该工具的 `content_block_stop`，也不发送排在它后面的内容。客户端可能把停止事件视为调用已完成，执行残缺参数的后果比丢失中断后的尾部内容更严重。没有活动工具时照常交付已收到的思考签名。
+
+回归测试见 `anthropic/messages/toolArguments.test.ts`、`openai/chat/proxyStream.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
 
 对非测试源码，检查 `transformers-route-blind` 和 `transformers-runtime-import`（`scripts/dev/repo-drift-check.ts:227`、`scripts/dev/repo-drift-check.ts:234`）。新增转换用例直接传入协议数据；端点是否重试由 [编排层](proxy-runtime.md) 的测试验证。
 
