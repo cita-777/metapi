@@ -755,7 +755,7 @@ function parseAuthInfo(value: unknown): AuthInfo {
 export const api = {
   // Sites
   addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/sites/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/sites/${id}?view=management&scope=ordinary`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
   addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number; coverageRefresh?: unknown }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
@@ -785,10 +785,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/sites/${id}`, { ...requestOptions, method: "DELETE" }),
-  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>("/api/sites/batch", {
+  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
+    request(`/api/sites/${id}${buildQueryString({ scope })}`, { ...requestOptions, method: "DELETE" }),
+  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
+    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>(`/api/sites/batch${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
@@ -807,8 +807,9 @@ export const api = {
     siteId: number,
     models: string[],
     requestOptions: ApiRequestOptions = {},
+    scope?: "ordinary",
   ) =>
-    request(`/api/sites/${siteId}/disabled-models`, {
+    request(`/api/sites/${siteId}/disabled-models${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "PUT",
       body: JSON.stringify({ models }),
@@ -826,8 +827,9 @@ export const api = {
       latencyThresholdMs?: number;
     },
     requestOptions: ApiRequestOptions = {},
+    scope?: "ordinary",
   ) =>
-    request(`/api/sites/${siteId}/probe-now`, {
+    request(`/api/sites/${siteId}/probe-now${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(options || {}),
@@ -1464,7 +1466,7 @@ export const api = {
         body: JSON.stringify({ callbackUrl }),
       },
     ) as Promise<{ success: true }>,
-  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
+  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number; siteId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
   getOAuthConnections: (
     params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
     requestOptions: ApiRequestOptions = {},

@@ -179,12 +179,12 @@ export function listCheckins(records: readonly CheckinItem[], params: URLSearchP
   const count = (value: string) => rows.filter((item) => item.status === value).length;
   // 每个连接看最近一次，与结果筛选无关。
   const latest = new Map<number, CheckinItem>();
-  for (const item of inWindow) if (!latest.has(item.accountId)) latest.set(item.accountId, item);
+  for (const item of inWindow) if (item.accountId != null && !latest.has(item.accountId)) latest.set(item.accountId, item);
   return {
     items: query.page(rows), total: rows.length, limit: query.limit, offset: query.offset,
     summary: { success: count('success'), failed: count('failed'), skipped: count('skipped') },
     retryAccountIds: [...latest.values()].filter((item) => item.status === 'failed' && item.canRetry)
-      .map((item) => item.accountId).sort((left, right) => left - right),
+      .flatMap((item) => item.accountId == null ? [] : [item.accountId]).sort((left, right) => left - right),
     retryLimitReached: false,
   };
 }

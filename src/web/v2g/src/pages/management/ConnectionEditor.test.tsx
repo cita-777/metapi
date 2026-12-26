@@ -356,10 +356,10 @@ describe("connection editor committed generations", () => {
       .spyOn(api, "updateManagementAccount")
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue(saved(6));
+    state.sites[1] = { ...site(2), platform: "codex", oauthProvider: "codex", connectionModes: [] };
     await act(async () => {
-      root = create(<ConnectionEditor value={account()} onClose={vi.fn()} />);
+      root = create(<ConnectionEditor oauth value={account("claude")} onClose={vi.fn()} />);
     });
-    await choice("连接方式", "oauth");
     await choice("授权提供商", "codex");
     await authorize({ accountId: 7, state: "prepared-a", prepared: true });
     await save();

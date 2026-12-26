@@ -37,11 +37,11 @@ export function CheckinDetail({
   const preset = item.presetId && (presets.data?.find((entry) => entry.id === item.presetId)?.label ?? item.presetId);
   return (
     <Editor
-      title={item.accountName ?? `#${item.accountId}`}
+      title={item.accountName ?? (item.accountId == null ? '连接已移除' : `#${item.accountId}`)}
       description={item.createdAt ? formatDateTimeLocal(item.createdAt) : undefined}
       onClose={onClose}
       footer={
-        connected && (
+        connected && item.accountId != null && (
           <>
             <Button variant="secondary" asChild>
               <Link to={editConnectionPath(item.accountId)}>查看连接</Link>

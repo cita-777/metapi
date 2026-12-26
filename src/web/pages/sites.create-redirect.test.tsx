@@ -107,7 +107,7 @@ async function createSiteAndClickModalChoice(
     await flushMicrotasks();
 
     const targetButton = choice === 'session'
-      ? findClickableButtonByText(root, createdSite.platform === 'codex' ? '添加 OAuth 连接' : '添加账号（用户名密码登录）')
+      ? findClickableButtonByText(root, '添加账号（用户名密码登录）')
       : choice === 'apikey'
         ? findClickableButtonByText(root, '添加 API Key')
         : findClickableButtonByText(root, '稍后配置');
@@ -170,11 +170,11 @@ describe('Sites create redirect', () => {
     expect(rendered).not.toContain('/accounts?');
   });
 
-  it('shows modal after creating a codex site and navigates to OAuth when user chooses session', async () => {
-    const rendered = await createSiteAndClickModalChoice({ id: 24, name: 'Demo Site', platform: 'codex' }, 'session');
+  it('keeps self-hosted Codex sites in the API key flow', async () => {
+    const rendered = await createSiteAndClickModalChoice({ id: 24, name: 'Demo Site', platform: 'codex' }, 'apikey');
 
-    expect(rendered).toContain('/oauth?');
-    expect(rendered).toContain('provider=codex');
+    expect(rendered).not.toContain('/oauth?');
+    expect(rendered).toContain('segment=apikey');
     expect(rendered).toContain('create=1');
     expect(rendered).toContain('siteId=24');
   });
@@ -304,7 +304,7 @@ describe('Sites create redirect', () => {
         expect.arrayContaining([
           expect.objectContaining({ value: 'new-api', description: expect.stringContaining('聚合面板') }),
           expect.objectContaining({ value: 'openai', description: expect.stringContaining('OpenAI 兼容接口') }),
-          expect.objectContaining({ value: 'codex', description: expect.stringContaining('OAuth') }),
+          expect.objectContaining({ value: 'codex', description: expect.stringContaining('API Key') }),
           expect.objectContaining({ value: 'claude', description: expect.stringContaining('Claude') }),
         ]),
       );

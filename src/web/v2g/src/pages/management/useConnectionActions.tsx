@@ -79,9 +79,11 @@ export async function setConnectionsEnabled(
 /** 连接能做的操作，站点页和 OAuth 页共用。OAuth 页查询额度，不检测状态。 */
 export function useConnectionActions({
   quota = false,
+  sharedSiteIds,
   onEdit,
 }: {
   quota?: boolean;
+  sharedSiteIds?: ReadonlySet<number>;
   onEdit: (account: ManagementAccount) => void;
 }) {
   const action = useResourceAction();
@@ -317,6 +319,6 @@ export function useConnectionActions({
     modelsOf,
     repairOf,
     switchOf,
-    drawer: models && <AccountModels account={models} onClose={() => setModels(null)} />,
+    drawer: models && <AccountModels account={models} sharedSite={sharedSiteIds?.has(models.siteId)} onClose={() => setModels(null)} />,
   };
 }

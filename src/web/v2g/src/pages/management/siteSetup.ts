@@ -1,14 +1,12 @@
 import { ApiError } from '../../../../api';
 import { isRecord } from '../../../../valueHelpers';
-import { detectPlatformByUrlHint } from '../../../../../shared/platformIdentity.js';
-import type { ManagementSite } from './resourceQueries';
+import { ordinarySiteName, requiresOAuth, siteProvider, type SiteTarget } from '../../../../domain/siteConnection';
+import type { ManagementAccount, ManagementSite } from './resourceQueries';
+
+export { requiresOAuth } from '../../../../domain/siteConnection';
 
 const PLATFORM_LABELS: Record<string, string> = {
   'new-api': 'New API',
-  'one-api': 'One API',
-  'one-hub': 'OneHub',
-  'done-hub': 'DoneHub',
-  veloera: 'Veloera',
   anyrouter: 'AnyRouter',
   sub2api: 'Sub2API',
   openai: 'OpenAI 兼容接口',
@@ -25,7 +23,6 @@ const PLATFORM_LABELS: Record<string, string> = {
 export const SITE_PLATFORMS = Object.keys(PLATFORM_LABELS);
 
 const OAUTH_PLATFORM_LABELS: Record<string, string> = {
-  'gemini-cli': 'Gemini CLI',
   antigravity: 'Antigravity',
 };
 
@@ -35,19 +32,73 @@ export function platformLabel(platform: string): string {
   return Object.hasOwn(labels, platform) ? labels[platform] : platform;
 }
 
-/** 内置的 Codex、Gemini CLI 和 Antigravity 官方站点只能通过 OAuth 授权添加连接。 */
-export function requiresOAuth(site: Pick<ManagementSite, 'platform' | 'url'>): boolean {
-  return site.platform === 'gemini-cli' || site.platform === 'antigravity'
-    || (site.platform === 'codex' && detectPlatformByUrlHint(site.url) === 'codex');
+/** 只在普通视图做投影。原始资源仍供授权页、路由、日志与站点查重使用。 */
+export function ordinarySites(sites: readonly ManagementSite[], accounts: readonly ManagementAccount[]) {
+  const ordinary: ManagementAccount[] = [];
+  const sharedSiteIds = new Set<number>();
+  const accountsOf = new Map<number, ManagementAccount[]>();
+  for (const account of accounts) {
+    if (account.oauthProvider) {
+      sharedSiteIds.add(account.siteId);
+      continue;
+    }
+    const group = accountsOf.get(account.siteId) ?? [];
+    group.push(account);
+    accountsOf.set(account.siteId, group);
+  }
+  const visible: ManagementSite[] = [];
+  for (const site of sites) {
+    const linked = accountsOf.get(site.id) ?? [];
+    if (site.oauthAccountCount) sharedSiteIds.add(site.id);
+    const shared = sharedSiteIds.has(site.id);
+    const name = ordinarySiteName(site);
+    // 仅凭有无连接不能区分自动创建的宿主和用户创建的空站点。
+    if (!linked.length && (requiresOAuth(site) || shared || site.oauthProvider || name !== site.name)) continue;
+    ordinary.push(...linked);
+    visible.push({
+      ...site,
+      name,
+      accountCount: linked.length,
+      totalBalance: shared ? linked.reduce((sum, account) => sum + (account.balance ?? 0), 0) : site.totalBalance,
+    });
+  }
+  return { sites: visible, accounts: ordinary, accountsOf, sharedSiteIds };
 }
 
-/** 添加连接的地址。订阅类站点去授权；不传站点时在表单里再选。 */
-export function addConnectionPath(site?: Pick<ManagementSite, 'id' | 'platform' | 'url'>): string {
-  if (site && requiresOAuth(site)) return `/oauth?create=1&provider=${encodeURIComponent(site.platform)}`;
+/** 从旧地址进入仅能授权的宿主时，跳转到独立的授权页。 */
+export function addConnectionPath(site?: SiteTarget & { id: number }): string {
+  if (site && requiresOAuth(site)) {
+    const provider = siteProvider(site);
+    return provider ? `/oauth?create=1&provider=${encodeURIComponent(provider)}` : '/oauth';
+  }
   return `/sites?connect=${site?.id ?? 'any'}`;
 }
 
 export const editConnectionPath = (id: number | string) => `/sites?connection=${id}`;
+
+/** 旧链接可能引用了不在普通站点页展示的订阅账号，须先用完整资源定位。 */
+export function subscriptionTarget(
+  params: URLSearchParams,
+  sites: readonly ManagementSite[],
+  accounts: readonly ManagementAccount[],
+): string | null {
+  const accountId = params.get('connection');
+  if (accountId) {
+    const account = accounts.find(({ id }) => String(id) === accountId);
+    return account?.oauthProvider ? `/oauth?edit=${account.id}` : null;
+  }
+  const connect = params.get('connect');
+  const siteId = connect ?? params.get('edit') ?? params.get('focusSiteId') ?? params.get('siteId');
+  if (!siteId) return null;
+  const site = sites.find((item) => String(item.id) === siteId);
+  if (!site) return null;
+  if (connect) return requiresOAuth(site) ? addConnectionPath(site) : null;
+  const linked = accounts.filter((account) => account.siteId === site.id);
+  if (linked.some((account) => !account.oauthProvider)) return null;
+  if (linked.length) return `/oauth?siteId=${site.id}`;
+  if (requiresOAuth(site)) return addConnectionPath(site);
+  return site.oauthProvider || ordinarySiteName(site) !== site.name ? addConnectionPath(site) : null;
+}
 
 /** 官方服务的图标。中转站没有统一的图标，不按名称猜。 */
 const OFFICIAL_BRANDS: Record<string, string> = {
@@ -130,9 +181,13 @@ export function duplicateSiteId(error: unknown): number | undefined {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
-/** 服务器的站点错误是英文，按错误原因换成中文说明；其他错误原样抛出。 */
+/** 共享站点冲突应保留服务端给出的具体原因，旧响应按错误类型说明。 */
 export function explainSiteError(error: unknown): never {
   const reason = siteErrorReason(error);
+  if (reason === 'conflict' && error instanceof ApiError && isRecord(error.payload)
+    && typeof error.payload.error === 'string' && error.payload.error.trim()) {
+    throw new Error(error.payload.error);
+  }
   if (typeof reason === 'string' && Object.hasOwn(SITE_ERRORS, reason)) throw new Error(SITE_ERRORS[reason]);
   throw error;
 }

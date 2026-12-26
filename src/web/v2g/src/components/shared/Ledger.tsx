@@ -114,6 +114,8 @@ interface CollectionProps<T extends { id: string }, V extends string> {
   batch?: (ids: string[], clear: () => void) => ReactNode;
   /** 卡片里还能单独选的下一级记录，例如站点里的连接。ID 不能和行的 ID 相同。 */
   itemIds?: (row: T) => readonly string[];
+  /** 有的卡片只允许选择里面的记录，不允许整张卡片操作。 */
+  canPickRow?: (row: T) => boolean;
   /** 还没有任何数据时的说明和下一步，与“筛选无结果”分开。 */
   empty?: ReactNode;
   /** 调用方自己的筛选是否生效，以及如何一并清除。 */
@@ -135,6 +137,7 @@ function useCollection<T extends { id: string }, V extends string>(
     filters,
     batch,
     itemIds,
+    canPickRow,
     empty,
     hasFilters = false,
     resetKey = '',
@@ -165,10 +168,12 @@ function useCollection<T extends { id: string }, V extends string>(
   const selectable = new Set<string>();
   if (selection.length > 0)
     for (const row of rows) {
-      selectable.add(row.id);
+      const whole = canPickRow?.(row) !== false;
+      if (whole) selectable.add(row.id);
       // 整行选中后，里面的记录跟着它走，不再单独计数。
-      if (!selection.includes(row.id)) for (const id of itemIds?.(row) ?? []) selectable.add(id);
+      if (!whole || !selection.includes(row.id)) for (const id of itemIds?.(row) ?? []) selectable.add(id);
     }
+  const visibleIds = visible.flatMap((row) => canPickRow?.(row) === false ? itemIds?.(row) ?? [] : [row.id]);
   const ids = selection.filter((id) => selectable.has(id));
   const narrowed = q !== '' || hasFilters;
   const searchable = useSearchable(status === 'ready' ? rows.length : undefined, narrowed);
@@ -177,7 +182,7 @@ function useCollection<T extends { id: string }, V extends string>(
     setPicking(false);
   };
 
-  const pickButton = (compact: boolean) => batch && visible.length > 1 && (
+  const pickButton = (compact: boolean) => batch && visibleIds.length > 1 && (
     <Button
       ref={pick}
       size={compact ? 'icon-sm' : 'xs'}
@@ -256,7 +261,7 @@ function useCollection<T extends { id: string }, V extends string>(
         }
       />
     ),
-    footer: !toolbar && batch && visible.length > 1 ? (
+    footer: !toolbar && batch && visibleIds.length > 1 ? (
       <div className="flex justify-end px-1 pt-1.5">{pickButton(false)}</div>
     ) : (
       <PaginationBar
@@ -296,11 +301,11 @@ function useCollection<T extends { id: string }, V extends string>(
           </Button>
         }
       >
-        {!visible.every((row) => ids.includes(row.id)) && (
+        {!visibleIds.every((id) => ids.includes(id)) && (
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => setSelection((prev) => [...new Set([...prev, ...visible.map((row) => row.id)])])}
+            onClick={() => setSelection((prev) => [...new Set([...prev, ...visibleIds])])}
           >
             全选本页
           </Button>
@@ -525,7 +530,7 @@ export function TileWall<T extends { id: string }, V extends string = string>({
           {list.visible.map((row) => (
             <li key={row.id} className="min-w-0">
               {tile(row, {
-                picker: list.picker(row.id, nameOf(row)),
+                picker: props.canPickRow?.(row) === false ? null : list.picker(row.id, nameOf(row)),
                 picking: list.picking,
                 picked: list.isPicked(row.id),
                 query: list.query,

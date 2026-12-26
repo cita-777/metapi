@@ -212,7 +212,6 @@ function resolveImportProviderLabel(value: string): string | null {
   const normalized = value.trim().toLowerCase();
   if (normalized === 'codex' || normalized === 'openai') return 'Codex';
   if (normalized === 'claude' || normalized === 'anthropic') return 'Claude';
-  if (normalized === 'gemini-cli' || normalized === 'gemini') return 'Gemini CLI';
   if (normalized === 'antigravity') return 'Antigravity';
   return null;
 }
@@ -2248,7 +2247,7 @@ export default function OAuthManagement() {
             </svg>
             <div className="empty-state-title">暂无 OAuth 连接</div>
             <div className="empty-state-desc">
-              使用右上角“新建 OAuth 连接”接入 Codex、Claude、Gemini CLI 或 Antigravity。
+              使用右上角“新建 OAuth 连接”接入 Codex、Claude 或 Antigravity。
             </div>
           </div>
         ) : (

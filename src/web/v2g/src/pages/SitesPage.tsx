@@ -46,7 +46,7 @@ import {
   type ManagementSite,
 } from './management/resourceQueries';
 import { connectionKey, connectionText, SiteCard } from './management/SiteCard';
-import { addConnectionPath, platformLabel, requiresOAuth } from './management/siteSetup';
+import { addConnectionPath, ordinarySites, platformLabel, requiresOAuth, subscriptionTarget } from './management/siteSetup';
 import {
   CONNECTION_DOMAINS,
   failedItemsOf,
@@ -90,7 +90,8 @@ const byOrder = <T extends { id: number; isPinned: boolean; sortOrder: number }>
   Number(right.isPinned) - Number(left.isPinned) || left.sortOrder - right.sortOrder || left.id - right.id;
 
 function exportSites(sites: readonly ManagementSite[]) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(sites, null, 2)], { type: 'application/json' }));
+  const publicSites = sites.map(({ oauthProvider: _provider, oauthAccountCount: _count, ...site }) => site);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(publicSites, null, 2)], { type: 'application/json' }));
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = 'metapi-sites.json';
@@ -104,9 +105,21 @@ export default function SitesPage() {
   const { isNarrow } = useSidebar();
   const resource = useSites();
   const connections = useAccounts();
-  const siteEditor = useEditorParams(resource.data ?? undefined, ['edit', 'focusSiteId'], 'create', ['from']);
-  const connectionEditor = useEditorParams(connections.data?.accounts, ['connection'], 'connect', ['from']);
-  const ops = useConnectionActions({ onEdit: connectionEditor.open });
+  const allSites = resource.data ?? [];
+  const allAccounts = connections.data?.accounts ?? [];
+  const ready = Boolean(resource.data && connections.data);
+  const { sites, accounts, accountsOf, sharedSiteIds } = ordinarySites(
+    ready ? allSites : [],
+    [...allAccounts].sort(byOrder),
+  );
+  const editableSites = sites.filter((site) => !sharedSiteIds.has(site.id));
+  const siteEditor = useEditorParams(editableSites, ['edit', 'focusSiteId'], 'create', ['from']);
+  const connectionEditor = useEditorParams(accounts, ['connection'], 'connect', ['from']);
+  const redirect = ready ? subscriptionTarget(siteEditor.params, allSites, allAccounts) : null;
+  useEffect(() => {
+    if (redirect) void navigate(redirect, { replace: true });
+  }, [redirect, navigate]);
+  const ops = useConnectionActions({ onEdit: connectionEditor.open, sharedSiteIds });
   const { action } = ops;
   const fromDashboard = siteEditor.params.get('from') === 'dashboard';
   const editorOpen = siteEditor.target !== undefined || connectionEditor.target !== undefined;
@@ -121,12 +134,8 @@ export default function SitesPage() {
   const [testing, setTesting] = useState<ManagementSite | null>(null);
   const siteId = siteEditor.params.get('siteId');
 
-  const accounts = [...(connections.data?.accounts ?? [])].sort(byOrder);
-  const accountsOf = new Map<number, ManagementAccount[]>();
-  for (const account of accounts)
-    accountsOf.set(account.siteId, [...(accountsOf.get(account.siteId) ?? []), account]);
-  // 没有连接的站点排在后面，常用的不会被内置站点挤到第二屏。
-  const sites = [...(resource.data ?? [])].sort(
+  // 没有普通连接的站点排在后面。
+  sites.sort(
     (left, right) =>
       Number(right.isPinned) - Number(left.isPinned) ||
       Number(left.accountCount === 0) - Number(right.accountCount === 0) ||
@@ -170,11 +179,11 @@ export default function SitesPage() {
     message: string,
     clear?: () => void,
   ) => {
-    const siteIds = sites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
+    const siteIds = editableSites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
     const picked = accounts.filter(({ id }) => ids.includes(connectionKey(id)));
     const result = await action.run(
       async (options) => {
-        const siteResult = siteIds.length > 0 ? await api.batchUpdateSites({ ids: siteIds, action: kind }, options) : {};
+        const siteResult = siteIds.length > 0 ? await api.batchUpdateSites({ ids: siteIds, action: kind }, options, 'ordinary') : {};
         const connectionResult =
           picked.length === 0
             ? {}
@@ -210,6 +219,7 @@ export default function SitesPage() {
         const saved = await api.batchUpdateSites(
           { ids: siteIds, action: enabled ? 'enableSystemProxy' : 'disableSystemProxy' },
           options,
+          'ordinary',
         );
         return {
           success: true,
@@ -227,16 +237,17 @@ export default function SitesPage() {
 
   const siteMenu = (site: ManagementSite): RowAction[] => {
     const active = site.status === 'active';
+    const locked = sharedSiteIds.has(site.id);
     return [
       {
-        label: requiresOAuth(site) ? '添加订阅账号' : '添加连接',
+        label: '添加连接',
         icon: <Plus />,
         to: addConnectionPath(site),
       },
       {
         label: '测试模型',
         icon: <Activity />,
-        disabled: action.busy || site.accountCount === 0,
+        disabled: locked || action.busy || site.accountCount === 0,
         onSelect: () => setTesting(site),
       },
       { label: '打开站点网页', icon: <ExternalLink />, onSelect: () => openPage(site.url) },
@@ -252,7 +263,7 @@ export default function SitesPage() {
       {
         label: site.isPinned ? '取消置顶' : '置顶',
         icon: site.isPinned ? <PinOff /> : <Pin />,
-        disabled: action.busy,
+        disabled: locked || action.busy,
         onSelect: () => {
           void action.run(
             (options) => api.updateManagementSite(site.id, { isPinned: !site.isPinned }, options),
@@ -266,18 +277,18 @@ export default function SitesPage() {
             {
               label: active ? '停用' : '启用',
               icon: <Power />,
-              disabled: action.busy,
+              disabled: locked || action.busy,
               onSelect: () => {
                 void updateMany([String(site.id)], active ? 'disable' : 'enable', active ? '站点已停用' : '站点已启用');
               },
             },
           ]
         : []),
-      { label: '编辑站点', icon: <Pencil />, onSelect: () => siteEditor.open(site) },
+      { label: '编辑站点', icon: <Pencil />, disabled: locked, onSelect: () => siteEditor.open(site) },
       {
         label: '删除站点',
         icon: <Trash2 />,
-        disabled: action.busy,
+        disabled: locked || action.busy,
         confirm: {
           title: (
             <>
@@ -288,14 +299,14 @@ export default function SitesPage() {
           confirmLabel: '删除站点',
         },
         onSelect: () => {
-          void action.run((options) => api.deleteSite(site.id, options), CONNECTION_DOMAINS, '站点已删除');
+          void action.run((options) => api.deleteSite(site.id, options, 'ordinary'), CONNECTION_DOMAINS, '站点已删除');
         },
       },
     ];
   };
 
   const batch = (ids: string[], clear: () => void) => {
-    const siteIds = sites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
+    const siteIds = editableSites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
     const checked = accounts.filter(
       (account) => ids.includes(connectionKey(account.id)) || ids.includes(String(account.siteId)),
     );
@@ -361,16 +372,21 @@ export default function SitesPage() {
     );
   };
 
-  const status = listStatus(resource);
+  const status = listStatus(resource, connections);
   const visibleAccounts = rows.flatMap((row) => row.accounts);
   const connectTo = connectionEditor.params.get('connect');
   return (
     <div className="space-y-5">
       <PageHeading
         title="站点与连接"
-        count={resource.data?.length}
+        count={ready ? sites.length : undefined}
         action={
           <>
+            {ready && allSites.some((site) => !requiresOAuth(site)) && (
+              <Button size="sm" variant="secondary" onClick={() => void navigate(addConnectionPath())}>
+                添加连接
+              </Button>
+            )}
             {sites.length > 0 && (
               <Button
                 size="icon-sm"
@@ -395,7 +411,7 @@ export default function SitesPage() {
                 {ops.progress || '检测状态'}
               </Button>
             )}
-            {resource.data?.length !== 0 && (
+            {(!ready || sites.length > 0) && (
               <CreateButton onClick={() => siteEditor.open(null)}>添加站点</CreateButton>
             )}
           </>
@@ -484,13 +500,14 @@ export default function SitesPage() {
           ],
         }}
         batch={batch}
+        canPickRow={({ site, accounts: linked }) => !sharedSiteIds.has(site.id) && linked.length === site.accountCount}
         itemIds={(row) => row.accounts.map(({ id }) => connectionKey(id))}
         tile={({ site, accounts: linked }, slot) => (
           <SiteCard
             site={site}
             accounts={linked}
             slot={slot}
-            onOpen={() => siteEditor.open(site)}
+            onOpen={sharedSiteIds.has(site.id) ? undefined : () => siteEditor.open(site)}
             onOpenConnection={connectionEditor.open}
             menu={siteMenu(site)}
             connection={(account: ManagementAccount) => {
@@ -501,7 +518,7 @@ export default function SitesPage() {
                   ops.repairOf(account) ||
                   (needsCredentialRepair(account) && (
                     <Button size="xs" onClick={() => connectionEditor.open(account)}>
-                      {account.oauthProvider ? '重新授权' : '更新凭据'}
+                      更新凭据
                     </Button>
                   )),
                 menu: ops.menuOf(account, true).map((item) =>
@@ -531,7 +548,7 @@ export default function SitesPage() {
                 className="max-md:hidden"
                 aria-label={`启用站点 ${site.name}`}
                 checked={site.status === 'active'}
-                disabled={action.busy}
+                disabled={action.busy || sharedSiteIds.has(site.id)}
                 onCheckedChange={(enabled) => {
                   void updateMany(
                     [String(site.id)],
@@ -544,16 +561,17 @@ export default function SitesPage() {
           />
         )}
       />
-      {siteEditor.target !== undefined && (
+      {!redirect && siteEditor.target !== undefined &&
+        (!siteEditor.target || editableSites.some((site) => site.id === siteEditor.target?.id)) && (
         <Suspense fallback={null}>
           <SiteEditor
             key={siteEditor.target?.id ?? 'create'}
-            value={siteEditor.target ?? undefined}
-            existingSites={sites}
+            value={allSites.find((site) => site.id === siteEditor.target?.id)}
+            existingSites={allSites}
             onClose={siteEditor.close}
             // 站点加好或已存在时接着填凭据，不用再去找它的卡片。
             onCreated={({ id }) => {
-              const created = sites.find((item) => item.id === id);
+              const created = allSites.find((item) => item.id === id);
               if (created && requiresOAuth(created)) {
                 void navigate(addConnectionPath(created));
                 return;
@@ -563,11 +581,13 @@ export default function SitesPage() {
           />
         </Suspense>
       )}
-      {connectionEditor.target !== undefined && (
+      {!redirect && ready && connectionEditor.target !== undefined &&
+        (!connectionEditor.target || accounts.some((account) => account.id === connectionEditor.target?.id)) && (
         <Suspense fallback={null}>
           <ConnectionEditor
             key={connectionEditor.target?.id ?? `create:${connectTo}`}
             value={connectionEditor.target ?? undefined}
+            availableSites={allSites}
             siteId={connectTo && connectTo !== 'any' ? connectTo : undefined}
             onClose={connectionEditor.close}
             onSaved={
@@ -590,7 +610,7 @@ export default function SitesPage() {
         </Suspense>
       )}
       {ops.drawer}
-      {testing && (
+      {testing && !sharedSiteIds.has(testing.id) && (
         <Suspense fallback={null}>
           <ModelTest site={testing} accounts={accountsOf.get(testing.id) ?? []} onClose={() => setTesting(null)} />
         </Suspense>

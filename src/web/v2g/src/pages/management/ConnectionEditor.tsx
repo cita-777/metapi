@@ -36,9 +36,10 @@ import {
   useResourceAction,
   useSites,
   type ManagementAccount,
+  type ManagementSite,
 } from "./resourceQueries";
 import { connectionLabel, connectionProblem, needsCredentialRepair } from "./connectionState";
-import { requiresOAuth } from "./siteSetup";
+import { connectionModes, ordinarySiteName, requiresOAuth, siteProvider, type OrdinaryMode } from "../../../../domain/siteConnection";
 
 const CREATE_SITE_OPTION = "__create_site__";
 
@@ -58,7 +59,7 @@ type SavedProgress = {
 
 const MODE_HINTS: Record<string, string> = {
   apikey: "通常以 sk- 开头，只能调用模型",
-  session: "可以管理你在站点上的全部信息，如余额、签到和 API Key。也可以填 Cookie",
+  session: "可用操作取决于站点授予的权限",
   password: "登录失效时会自动重新登录",
 };
 
@@ -88,6 +89,7 @@ export function ConnectionEditor({
   value,
   oauth = false,
   siteId: initialSiteId,
+  availableSites,
   provider: initialProvider = "",
   onClose,
   onSaved,
@@ -96,6 +98,7 @@ export function ConnectionEditor({
   value?: ManagementAccount;
   oauth?: boolean;
   siteId?: string;
+  availableSites?: readonly ManagementSite[];
   /** 新建订阅账号时先选好的提供商。 */
   provider?: string;
   onClose: () => void;
@@ -103,8 +106,11 @@ export function ConnectionEditor({
   onSaved?: () => void;
   onCreateSite?: () => void;
 }) {
-  const sites = useSites();
+  const oauthMode = oauth || Boolean(value?.oauthProvider);
+  const sites = useSites(!availableSites && (!oauthMode || Boolean(value)));
+  const siteRows = availableSites ?? sites.data;
   const initialName = value ? connectionLabel(value, value.site.name) : "";
+  const sourceMode: string = oauthMode ? "oauth" : value && hasSiteTokens(value) ? "session" : "apikey";
   const [draft, setDraft] = useState({
     name: initialName,
     note: value?.note ?? "",
@@ -112,10 +118,8 @@ export function ConnectionEditor({
     sortOrder: value?.sortOrder ?? 0,
     unitCost: value?.unitCost == null ? "" : String(value.unitCost),
     siteId: String(value?.siteId ?? initialSiteId ?? ""),
-    mode: value?.oauthProvider
-      ? "oauth"
-      : (value?.credentialMode ?? (oauth ? "oauth" : "apikey")),
-    provider: value?.oauthProvider ?? initialProvider,
+    mode: sourceMode,
+    provider: oauthMode ? (value?.oauthProvider ?? initialProvider) : "",
     projectId: "",
     accessToken: "",
     platformUserId: value?.platformUserId ? String(value.platformUserId) : "",
@@ -141,7 +145,7 @@ export function ConnectionEditor({
   const providers = useDomainResource(
     ["oauth"],
     (signal) => api.getOAuthProviders({ signal }),
-    { enabled: draft.mode === "oauth" },
+    { enabled: oauthMode },
   );
   const oauthDetail = useDomainResource(
     ["oauth", "accounts"],
@@ -163,25 +167,19 @@ export function ConnectionEditor({
   const operationKey = useRef(createUuid());
 
   const apiKeyMode = draft.mode === "apikey";
-  // 内置的订阅类站点只能授权，填写凭据的方式不列出它们；已经选中的保留。
-  const selectableSites = (sites.data ?? []).filter(
-    (site) =>
-      value ||
-      String(site.id) === draft.siteId ||
-      !requiresOAuth(site),
-  );
-  // 只有一个站点时不必再选。
-  const siteId =
-    draft.siteId ||
-    (!value && selectableSites.length === 1
-      ? String(selectableSites[0].id)
-      : "");
-  const selectedSite = sites.data?.find((site) => String(site.id) === siteId);
-  const needsOAuth =
-    !value &&
-    draft.mode !== "oauth" &&
-    selectedSite !== undefined &&
-    requiresOAuth(selectedSite);
+  const selectableSites = (siteRows ?? []).filter((site) => !requiresOAuth(site));
+  const siteId = draft.siteId ||
+    (!oauthMode && !value && selectableSites.length === 1 ? String(selectableSites[0].id) : "");
+  const selectedSite = selectableSites.find((site) => String(site.id) === siteId);
+
+  // 原有面板账号只能在原站点重新登录，换站点时需要提供新凭据。
+  const availableModes = (site?: ManagementSite): readonly OrdinaryMode[] =>
+    site ? connectionModes(site).filter((mode) =>
+      mode !== "password" || !value || (hasSiteTokens(value) && value.siteId === site.id),
+    ) : [];
+  const modes = availableModes(selectedSite);
+  const panel = modes.includes("session");
+  const sub2api = selectedSite?.platform === "sub2api";
   // 编程套餐类站点没有模型列表接口：按预设填好推荐模型并跳过验证，否则无法添加或编辑。
   const detectedPreset =
     apiKeyMode && selectedSite
@@ -196,15 +194,12 @@ export function ConnectionEditor({
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
   const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
   const batch = !value && !saved && keys.length > 1;
-  // API Key 没有可用的平台用户名，默认以站点命名。
-  const defaultName =
-    !value && !saved && apiKeyMode && selectedSite
-      ? selectedSite.accountCount > 0 && !batch
-        ? `${selectedSite.name} #${selectedSite.accountCount + 1}`
-        : selectedSite.name
-      : "";
+  // 普通连接的编号不包含同址的订阅账号。
+  const linked = selectedSite ? selectedSite.accountCount - (selectedSite.oauthAccountCount ?? 0) : 0;
+  const defaultName = !value && !saved && apiKeyMode && selectedSite
+    ? ordinarySiteName(selectedSite) + (linked > 0 && !batch ? ` #${linked + 1}` : "")
+    : "";
   // 单独的代理优先于系统代理，改用系统代理时要一起清掉。
-  const oauthMode = draft.mode === "oauth";
   const useSystemProxy =
     oauthMode &&
     (draft.useSystemProxy ?? oauthDetail.data?.useSystemProxy === true);
@@ -232,7 +227,6 @@ export function ConnectionEditor({
     draft.clearProxy,
     draft.useSystemProxy,
   ]);
-  const sourceMode = value?.oauthProvider ? "oauth" : value?.credentialMode;
   const identity = JSON.stringify([
     Number(siteId),
     draft.mode === "password" ? "session" : draft.mode,
@@ -266,17 +260,21 @@ export function ConnectionEditor({
     setDraft((previous) => ({ ...previous, ...change }));
   };
   const changeTarget = (change: Partial<typeof draft>) => {
-    // 已有连接更换站点或方式后必须重新填写凭据；新建时保留已填的内容。
+    // 切换站点或凭据类型时，上一份凭据和手填模型不能带到新的目标。
     patch({
+      accessToken: "", username: "", password: "", platformUserId: "",
+      refreshToken: "", tokenExpiresAt: "", skipModelFetch: undefined, projectId: "",
       ...change,
-      ...(currentAccountId
-        ? { accessToken: "", password: "", platformUserId: "", refreshToken: "" }
-        : {}),
     });
+    setEditedModels(null);
     setAuthorization(null);
     setUserIdRequired(false);
     operationKey.current = createUuid();
   };
+  // 能力可能在站点首次加载或刷新时变更，表单不能保留已不支持的方式。
+  if (!oauthMode && modes.length && !modes.some((mode) => mode === draft.mode)) {
+    changeTarget({ mode: modes[0] });
+  }
   /** 站点要求平台用户 ID 时，把这一项从高级设置移到凭据下面。 */
   const checkCredential = (result: unknown) => {
     if (isRecord(result) && (result.needsUserId || result.invalidUserId))
@@ -394,7 +392,9 @@ export function ConnectionEditor({
     }
 
     if (!selectedSite) throw new Error("请选择所属站点");
-    if (needsOAuth) throw new Error("这个站点只支持 OAuth 授权");
+    if (!modes.some((mode) => mode === draft.mode)) throw new Error("请选择站点支持的连接方式");
+    if (apiKeyMode && keys.some(isNewApiAccessToken))
+      throw new Error("这是站点级访问令牌，不是 API Key");
     const accessToken = draft.accessToken.trim();
     if (draft.mode !== "password" && !accessToken) {
       if (identityChanged)
@@ -717,9 +717,12 @@ export function ConnectionEditor({
   const awaitingAuthorization =
     draft.mode === "oauth" && !currentAccountId && !authorization;
 
-  const provider = providers.data?.providers.find(
-    (entry) => entry.provider === draft.provider,
-  );
+  // 变更授权提供商时由服务端登记的宿主决定目标，不能任意指定普通站点。
+  const providerSite = (provider: string) => siteRows?.find((site) => siteProvider(site) === provider);
+  const choices = providers.data?.providers.filter((entry) =>
+    entry.enabled && (!currentAccountId || entry.provider === draft.provider || providerSite(entry.provider)),
+  ) ?? [];
+  const provider = choices.find((entry) => entry.provider === draft.provider);
   const userIdField = (
     <Field label="平台用户 ID" hint="可以在站点的个人设置里查看">
       <Input
@@ -760,15 +763,11 @@ export function ConnectionEditor({
       }
       error={action.error}
       draft={saved ? undefined : { draft, editedModels }}
-      onSave={awaitingAuthorization ? undefined : submit}
+      onSave={awaitingAuthorization || (!oauthMode && !selectedSite) ? undefined : submit}
     >
       <ResourceFeedback
-        loading={
-          sites.loading || (draft.mode === "oauth" && providers.loading)
-        }
-        error={
-          sites.error ?? (draft.mode === "oauth" ? providers.error : null)
-        }
+        loading={sites.loading || (oauthMode && providers.loading)}
+        error={sites.error ?? (oauthMode ? providers.error : null)}
       />
       {value?.status === "expired" && !identityChanged && (
         <p
@@ -789,8 +788,8 @@ export function ConnectionEditor({
           <ErrorText error={connectionProblem(value)} expandable />
         </p>
       )}
-      {(value || draft.mode !== "oauth") &&
-        (sites.data && selectableSites.length === 0 ? (
+      {!oauthMode &&
+        (siteRows && selectableSites.length === 0 ? (
           <div className="cb-well flex flex-wrap items-center justify-between gap-3 rounded-control py-2 pr-2 pl-4 text-sm">
             <p>还没有站点</p>
             {onCreateSite && (
@@ -808,7 +807,7 @@ export function ConnectionEditor({
               options={[
                 ...selectableSites.map((site) => ({
                   value: String(site.id),
-                  label: site.name,
+                  label: ordinarySiteName(site),
                   translate: false,
                 })),
                 ...(!value && onCreateSite
@@ -820,50 +819,33 @@ export function ConnectionEditor({
                   onCreateSite?.();
                   return;
                 }
-                changeTarget({ siteId: target });
+                if (target === siteId) return;
+                const next = selectableSites.find((site) => String(site.id) === target);
+                const allowed = availableModes(next);
+                changeTarget({
+                  siteId: target,
+                  mode: allowed.find((mode) => mode === draft.mode) ?? allowed[0] ?? "apikey",
+                });
               }}
             />
           </Field>
         ))}
-      {needsOAuth && (
-        <div className="cb-well flex flex-wrap items-center justify-between gap-3 rounded-control py-2 pr-2 pl-4 text-sm">
-          <p>这个站点只支持 OAuth 授权</p>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() =>
-              changeTarget({
-                mode: "oauth",
-                provider: selectedSite?.platform ?? "",
-              })
-            }
-          >
-            改用 OAuth 授权
-          </Button>
-        </div>
+      {!oauthMode && modes.length > 1 && (
+        <Field group label="连接方式" hint={MODE_HINTS[draft.mode]}>
+          <Choice
+            tiles
+            label="连接方式"
+            value={draft.mode}
+            options={modes.map((mode) => ({
+              value: mode,
+              label: mode === "apikey" ? "API Key" : mode === "session" ? "站点级访问令牌" : "账号密码",
+            }))}
+            onChange={(mode) => {
+              if (mode !== draft.mode) changeTarget({ mode, username: value?.username ?? "" });
+            }}
+          />
+        </Field>
       )}
-      <Field group label="连接方式" hint={MODE_HINTS[draft.mode]}>
-        <Choice
-          tiles
-          label="连接方式"
-          value={draft.mode}
-          options={[
-            { value: "apikey", label: "API Key" },
-            { value: "session", label: "站点级访问令牌" },
-            // 已有的账号连接可以重新登录；其他连接要先换成账号方式。
-            ...(!value || hasSiteTokens(value)
-              ? [{ value: "password", label: "账号密码" }]
-              : []),
-            { value: "oauth", label: "OAuth" },
-          ]}
-          onChange={(mode) =>
-            changeTarget({
-              mode,
-              provider: mode === "oauth" ? draft.provider : "",
-            })
-          }
-        />
-      </Field>
       {identityChanged && (
         <p className="text-sm">
           请填写新的凭据。保存后，原来的令牌和通道会停用。
@@ -884,22 +866,22 @@ export function ConnectionEditor({
               tiles
               label="授权提供商"
               value={draft.provider}
-              options={(providers.data?.providers ?? [])
-                .filter((entry) => entry.enabled)
-                .map((entry) => ({
-                  value: entry.provider,
-                  // 旁边就是名称，图标不用再读一遍。
-                  icon: (
-                    <span aria-hidden="true" className="flex">
-                      <ProviderAvatar provider={entry.provider} size={18} />
-                    </span>
-                  ),
-                  ...resolveProviderLabel(
-                    entry.provider,
-                    providers.data?.providers,
-                  ),
-                }))}
-              onChange={(next) => changeTarget({ provider: next })}
+              options={choices.map((entry) => ({
+                value: entry.provider,
+                // 旁边就是名称，图标不用再读一遍。
+                icon: (
+                  <span aria-hidden="true" className="flex">
+                    <ProviderAvatar provider={entry.provider} size={18} />
+                  </span>
+                ),
+                ...resolveProviderLabel(entry.provider, providers.data?.providers),
+              }))}
+              onChange={(next) => {
+                if (next === draft.provider) return;
+                const destination = currentAccountId ? providerSite(next) : undefined;
+                if (currentAccountId && !destination) return;
+                changeTarget({ provider: next, siteId: destination ? String(destination.id) : "" });
+              }}
             />
           </Field>
           {provider?.requiresProjectId && (
@@ -915,8 +897,7 @@ export function ConnectionEditor({
           )}
           <OAuthAuthorization
             key={`${signature}:${draft.projectId}`}
-            // 回调端口被占用的提供商不能授权，原因写在上面。
-            provider={provider && !provider.enabled ? "" : draft.provider}
+            provider={provider?.provider ?? ""}
             projectId={draft.projectId}
             proxyUrl={proxyUrl}
             useSystemProxy={draft.useSystemProxy}
@@ -938,10 +919,12 @@ export function ConnectionEditor({
             onAuthorized={onAuthorized}
           />
         </>
-      ) : draft.mode === "password" ? (
+      ) : !selectedSite ? null : draft.mode === "password" ? (
         <>
-          <Field label="用户名">
+          <Field label={sub2api ? "邮箱" : "用户名"}>
             <Input
+              type={sub2api ? "email" : "text"}
+              autoComplete="username"
               required
               value={draft.username}
               onChange={(event) => patch({ username: event.target.value })}
@@ -989,7 +972,7 @@ export function ConnectionEditor({
                   ? "这是站点级访问令牌，不是 API Key"
                   : "这里面有站点级访问令牌，请删掉它，另外单独添加"}
               </p>
-              {keys.length === 1 && (
+              {keys.length === 1 && panel && (
                 <Button
                   type="button"
                   size="sm"
@@ -1004,13 +987,13 @@ export function ConnectionEditor({
               )}
             </div>
           )}
-          {userIdRequired && userIdField}
+          {panel && userIdRequired && userIdField}
           {preset && skipModelFetch && (
             <p role="status" className="text-xs text-muted-foreground">
               已填好 <span translate="no">{preset.label}</span> 的推荐模型，可以在高级设置里修改
             </p>
           )}
-          {selectedSite?.platform === "sub2api" && draft.mode === "session" && (
+          {sub2api && draft.mode === "session" && (
             <>
               <Field label="刷新令牌（可选）">
                 <Input
@@ -1069,7 +1052,7 @@ export function ConnectionEditor({
           />
         )}
         {/* 已有的 API Key 连接没有修改这一项的接口。 */}
-        {((apiKeyMode && (!value || identityChanged)) ||
+        {panel && !sub2api && ((apiKeyMode && (!value || identityChanged)) ||
           draft.mode === "session") &&
           !userIdRequired &&
           userIdField}

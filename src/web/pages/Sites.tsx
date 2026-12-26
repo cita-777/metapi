@@ -29,6 +29,7 @@ import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js'
 import { tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
+import { requiresOAuth, siteProvider } from '../domain/siteConnection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -117,12 +118,6 @@ function buildSiteApiEndpointSummary(site?: Pick<SiteRow, 'apiEndpoints'> | null
 
 function formatUsd(value?: number | null): string {
   return `$${(value || 0).toFixed(2)}`;
-}
-
-function resolveSiteCreatedSessionLabel(platform?: string | null): string {
-  const normalized = (platform || '').trim().toLowerCase();
-  if (normalized === 'codex') return '添加 OAuth 连接';
-  return '添加账号（用户名密码登录）';
 }
 
 /**
@@ -239,11 +234,7 @@ function SiteBalanceDisplay(props: {
 
 const platformColors: Record<string, string> = {
   'new-api': 'badge-info',
-  'one-api': 'badge-success',
   anyrouter: 'badge-warning',
-  veloera: 'badge-warning',
-  'one-hub': 'badge-muted',
-  'done-hub': 'badge-muted',
   sub2api: 'badge-muted',
   orcarouter: 'badge-warning',
   cheaperinference: 'badge-warning',
@@ -258,17 +249,13 @@ const platformColors: Record<string, string> = {
 const SITE_PLATFORM_OPTIONS = [
   { value: '', label: '平台类型（可自动检测）' },
   { value: 'new-api', label: 'new-api', description: '聚合面板，适合多渠道统一管理' },
-  { value: 'one-api', label: 'one-api', description: '经典聚合面板，常见于通用 OpenAI 中转' },
   { value: 'anyrouter', label: 'anyrouter', description: 'any大善人今天还能用吗' },
-  { value: 'veloera', label: 'veloera', description: 'Veloera 兼容站点，常见于聚合代理场景' },
-  { value: 'one-hub', label: 'one-hub', description: '聚合面板，偏向多账号统一管理' },
-  { value: 'done-hub', label: 'done-hub', description: '聚合面板，适合统一转发与管理' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
   { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },
   { value: 'cheaperinference', label: 'cheaperinference', description: 'Cheaper Inference 官方 OpenAI 兼容网关，ci_live_ API Key 直连' },
   { value: 'nodecode', label: 'nodecode', description: 'Nodecode 官方 OpenAI 兼容网关，sk-nc- API Key 直连' },
   { value: 'openai', label: 'openai', description: '通用 OpenAI 兼容接口，手填 Base URL 即可' },
-  { value: 'codex', label: 'codex', description: 'Codex OAuth / Session 优先入口' },
+  { value: 'codex', label: 'codex', description: '自建 Codex 兼容接口，使用 API Key 接入' },
   { value: 'claude', label: 'claude', description: '通用 Claude / Anthropic 兼容接口' },
   { value: 'gemini', label: 'gemini', description: '通用 Gemini / Google AI 兼容接口' },
   { value: 'cliproxyapi', label: 'cliproxyapi', description: 'CPA接入口' },
@@ -459,8 +446,9 @@ export default function Sites() {
   const load = async () => {
     try {
       const rows = await api.getSites();
-      setSites(rows || []);
-      setSelectedSiteIds((current) => current.filter((id) => (rows || []).some((site: SiteRow) => site.id === id)));
+      const sites: SiteRow[] = (rows || []).filter((row: SiteRow) => !requiresOAuth(row));
+      setSites(sites);
+      setSelectedSiteIds((current) => current.filter((id) => sites.some((site) => site.id === id)));
     } catch {
       toast.error('加载站点列表失败');
     } finally {
@@ -890,6 +878,14 @@ export default function Sites() {
           const createdPlatform = typeof created?.platform === 'string' && created.platform.trim()
             ? created.platform.trim()
             : payload.platform;
+          const target = { platform: createdPlatform, url: created?.url || payload.url };
+          if (requiresOAuth(target)) {
+            const provider = siteProvider(target);
+            closeEditor();
+            if (provider) navigate(`/oauth?create=1&provider=${encodeURIComponent(provider)}`);
+            else void load();
+            return;
+          }
           const returnedPreset = getSiteInitializationPreset(created?.initializationPresetId);
           const fallbackPreset = selectedInitializationPreset && selectedInitializationPreset.platform === createdPlatform
             ? selectedInitializationPreset
@@ -987,27 +983,15 @@ export default function Sites() {
    */
   const openSiteConnectionFlow = (input: {
     siteId: number;
-    platform?: string | null;
     initializationPresetId?: string | null;
     choice: 'session' | 'apikey';
   }) => {
-    const platform = input.platform?.toLowerCase().trim();
     const params = buildSiteConnectionSearchParams({
       siteId: input.siteId,
       initializationPresetId: input.initializationPresetId,
     });
 
-    if (input.choice === 'session') {
-      if (platform === 'codex') {
-        params.set('provider', 'codex');
-        navigate(`/oauth?${params.toString()}`);
-        return;
-      }
-      navigate(`/accounts?${params.toString()}`);
-      return;
-    }
-
-    params.set('segment', 'apikey');
+    if (input.choice === 'apikey') params.set('segment', 'apikey');
     navigate(`/accounts?${params.toString()}`);
   };
 
@@ -1017,7 +1001,6 @@ export default function Sites() {
     if (choice === 'session' || choice === 'apikey') {
       openSiteConnectionFlow({
         siteId: createdSiteForChoice.id,
-        platform: createdSiteForChoice.platform,
         initializationPresetId: createdSiteForChoice.initializationPresetId,
         choice,
       });
@@ -1108,7 +1091,6 @@ export default function Sites() {
   const handleOpenSiteApiKey = (site: SiteRow) => {
     openSiteConnectionFlow({
       siteId: site.id,
-      platform: site.platform,
       initializationPresetId: detectSiteInitializationPreset(site.url, site.platform)?.id || null,
       choice: 'apikey',
     });
@@ -1363,7 +1345,6 @@ export default function Sites() {
             getSiteInitializationPreset(createdSiteForChoice.initializationPresetId)?.initialSegment
             || resolveInitialConnectionSegment(createdSiteForChoice.platform)
           }
-          sessionLabel={resolveSiteCreatedSessionLabel(createdSiteForChoice.platform)}
           onChoice={handleSiteCreatedChoice}
           onClose={() => {
             setCreatedSiteForChoice(null);

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Gauge, Route } from 'lucide-react';
 import { api } from '../../../api';
@@ -21,6 +21,7 @@ import { connectionProblem } from './management/connectionState';
 import { OAuthCard } from './management/OAuthCard';
 import { OAuthImport, OAuthRouteUnitEditor, type EditableRouteUnit } from './management/OAuthTools';
 import { ResourceFeedback } from './management/ResourceFeedback';
+import { editConnectionPath } from './management/siteSetup';
 import { commandResult, commandWarnings, useAccounts, type ManagementAccount } from './management/resourceQueries';
 import { CONNECTION_DOMAINS, useConnectionActions } from './management/useConnectionActions';
 import { useEditorParams } from './management/useEditorParams';
@@ -37,14 +38,17 @@ type View = 'all' | 'attention' | 'disabled';
 export default function OAuthPage() {
   const navigate = useNavigate();
   const { isNarrow } = useSidebar();
-  const [offset, setOffset] = useState(0);
   const resource = useAccounts();
-  const oauth = useDomainResource(
-    ['oauth', 'accounts'],
-    (signal) => api.getManagementOAuthConnections({ limit: BATCH, offset }, { signal }),
-    { resourceKey: offset },
+  // 旧链接可以指向未显示的下一批账号，按完整的账号资源定位。
+  const subscriptions = resource.data?.accounts.filter((account) => account.oauthProvider);
+  const editor = useEditorParams(subscriptions, ['edit', 'focusAccountId'], 'create', ['provider']);
+  const editId = editor.params.get('edit') ?? editor.params.get('focusAccountId');
+  const ordinary = !editor.params.has('create') && resource.data?.accounts.find(
+    (account) => String(account.id) === editId && !account.oauthProvider,
   );
-  const editor = useEditorParams(resource.data?.accounts, ['edit', 'focusAccountId'], 'create', ['provider']);
+  useEffect(() => {
+    if (ordinary) void navigate(editConnectionPath(ordinary.id), { replace: true });
+  }, [ordinary, navigate]);
   const ops = useConnectionActions({ quota: true, onEdit: editor.open });
   const { action } = ops;
   const [importing, setImporting] = useState(false);
@@ -52,10 +56,39 @@ export default function OAuthPage() {
   const [routeUnit, setRouteUnit] = useState<EditableRouteUnit | null>(null);
   const [view, setView] = useState<View>('all');
   const [provider, setProvider] = useState<string | null>(null);
-  const [site, setSite] = useState<string | null>(null);
+  const [selectedSite, setSelectedSite] = useState<string | null>(null);
+  const site = editor.params.get('siteId') ?? selectedSite;
+  const [page, setPage] = useState({ site, offset: 0 });
+  const offset = page.site === site ? page.offset : 0;
+  const setOffset = (next: number) => setPage({ site, offset: next });
+  const oauth = useDomainResource(
+    ['oauth', 'accounts'],
+    async (signal) => {
+      const result = await api.getManagementOAuthConnections({
+        limit: BATCH, offset, ...(site ? { siteId: Number(site) } : {}),
+      }, { signal });
+      return { ...result, site };
+    },
+    { resourceKey: JSON.stringify([site, offset]) },
+  );
+  useEffect(() => {
+    // 删除后末批可能已不存在。只回退当前站点、当前批次，避免覆盖新的筛选或翻页操作。
+    const result = oauth.data;
+    if (!result || !offset || result.site !== site || result.offset !== offset) return;
+    if (result.items.length || result.total > offset) return;
+    const lastOffset = Math.max(0, Math.ceil(result.total / BATCH) - 1) * BATCH;
+    setPage((current) => current.site === site && current.offset === offset
+      ? { site, offset: lastOffset }
+      : current);
+  }, [oauth.data, offset, site]);
+  const setSite = (next: string | null) => {
+    setPage({ site: next, offset: 0 });
+    if (editor.params.has('siteId')) editor.removeParams('siteId');
+    setSelectedSite(next);
+  };
 
   const connectionOf = new Map(oauth.data?.items.map((connection) => [connection.accountId, connection]));
-  const accounts = (resource.data?.accounts ?? [])
+  const accounts = (subscriptions ?? [])
     .filter((account) => connectionOf.has(account.id))
     .sort(
       (left, right) =>
@@ -79,13 +112,20 @@ export default function OAuthPage() {
     .map((account) => ({ id: String(account.id), account }));
   const filtered = provider !== null || site !== null;
   const searchable = useSearchable(accounts.length, filtered);
-  const facet = (keyOf: (account: ManagementAccount) => string, labelOf: (account: ManagementAccount) => string) =>
-    [...new Map(accounts.map((account) => [keyOf(account), account])).values()].map((account) => ({
-      key: keyOf(account),
-      label: labelOf(account),
-      count: accounts.filter((other) => keyOf(other) === keyOf(account)).length,
-      translate: false,
-    }));
+  const facet = (
+    keyOf: (account: ManagementAccount) => string,
+    labelOf: (account: ManagementAccount) => string,
+    source = accounts,
+  ) => {
+    const groups = new Map<string, { key: string; label: string; count: number; translate: false }>();
+    for (const account of source) {
+      const key = keyOf(account);
+      const group = groups.get(key);
+      if (group) group.count++;
+      else groups.set(key, { key, label: labelOf(account), count: 1, translate: false });
+    }
+    return [...groups.values()];
+  };
   const status = listStatus(resource, oauth);
   const total = oauth.data?.total ?? 0;
   // 空列表自己带添加按钮，标题旁不重复。
@@ -226,7 +266,7 @@ export default function OAuthPage() {
                   label: '站点',
                   value: site,
                   onChange: setSite,
-                  items: facet((account) => String(account.siteId), (account) => account.site.name),
+                  items: facet((account) => String(account.siteId), (account) => account.site.name, subscriptions ?? []),
                 },
               ]}
             />
@@ -237,7 +277,7 @@ export default function OAuthPage() {
             title="还没有订阅账号"
             action={<Button onClick={() => editor.open(null)}>添加订阅账号</Button>}
           >
-            可以授权 Codex、Claude、Gemini 等订阅账号
+            可以授权 Codex、Claude、Antigravity 订阅账号
           </EmptyMessage>
         }
         nameOf={({ account }) => account.displayName}
@@ -303,17 +343,14 @@ export default function OAuthPage() {
           </Button>
         </div>
       )}
-      {editor.target !== undefined && (
+      {!ordinary && editor.target !== undefined && (
         <Suspense fallback={null}>
           <ConnectionEditor
             oauth
-            key={editor.target?.id ?? 'create'}
+            key={editor.target?.id ?? `create:${editor.params.get('provider')}`}
             provider={editor.params.get('provider') ?? undefined}
             value={editor.target ?? undefined}
             onClose={editor.close}
-            onCreateSite={() => {
-              void navigate('/sites?create=1');
-            }}
           />
         </Suspense>
       )}

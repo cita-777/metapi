@@ -81,7 +81,7 @@ describe('Accounts create intent handling', () => {
     }
   });
 
-  it('uses searchable site selectors for manual connection creation', async () => {
+  it('omits a key-only site from the session selector', async () => {
     const root = await renderAccounts('/accounts', [
       { id: 10, name: 'Demo Site', url: 'https://demo.example.com', platform: 'new-api', status: 'active' },
       { id: 11, name: 'Codex Workspace', url: 'https://workspace.example.com', platform: 'codex', status: 'active' },
@@ -102,15 +102,8 @@ describe('Accounts create intent handling', () => {
       const selects = root.root.findAllByType(ModernSelect);
       expect(selects[1]?.props.searchable).toBe(true);
       expect(selects[1]?.props.searchPlaceholder).toBe('筛选站点（名称 / 平台 / URL）');
-      expect(selects[1]?.props.options).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            value: '11',
-            label: 'Codex Workspace (codex)',
-            description: 'https://workspace.example.com',
-          }),
-        ]),
-      );
+      expect(selects[1]?.props.options).toContainEqual(expect.objectContaining({ value: '10' }));
+      expect(selects[1]?.props.options).not.toContainEqual(expect.objectContaining({ value: '11' }));
     } finally {
       root?.unmount();
     }

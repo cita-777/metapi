@@ -5,7 +5,7 @@ describe('payload rule platform options', () => {
   it('includes non-codex upstream platforms that payload rules can match in production routing', () => {
     const values = PAYLOAD_RULE_PROTOCOL_OPTIONS.map((option) => option.value);
 
-    expect(values).toEqual(expect.arrayContaining([
+    expect(values).toEqual([
       '',
       'codex',
       'sub2api',
@@ -13,17 +13,12 @@ describe('payload rule platform options', () => {
       'cheaperinference',
       'nodecode',
       'new-api',
-      'one-api',
       'cliproxyapi',
       'openai',
       'claude',
       'gemini',
-      'gemini-cli',
       'antigravity',
       'anyrouter',
-      'done-hub',
-      'one-hub',
-      'veloera',
-    ]));
+    ]);
   });
 });

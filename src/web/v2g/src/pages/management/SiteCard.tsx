@@ -13,7 +13,7 @@ import { Money } from '@/components/shared/Money';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { connectionLabel, connectionLamp, connectionProblem, connectionStatus, shortReason } from './connectionState';
 import type { ManagementAccount, ManagementSite } from './resourceQueries';
-import { addConnectionPath, officialBrand, platformLabel, requiresOAuth } from './siteSetup';
+import { addConnectionPath, officialBrand, platformLabel } from './siteSetup';
 
 /** 连接更多时先收起一部分，同一排的卡片不会被撑得太高。 */
 const MAX_CONNECTIONS = 4;
@@ -138,7 +138,7 @@ export function SiteCard({
   menu: RowAction[];
   /** 每个连接的模型数量、修复按钮和菜单。 */
   connection: (account: ManagementAccount) => { models: ReactNode; repair: ReactNode; menu: RowAction[] };
-  onOpen: () => void;
+  onOpen?: () => void;
   onOpenConnection: (account: ManagementAccount) => void;
 }) {
   const { t } = useI18n();
@@ -171,13 +171,14 @@ export function SiteCard({
     >
       <div className="cb-line flex items-center gap-3 px-3 pt-2.5 pb-3">
         {/* 名称就是站点的标志，批量选择时前面才出现选择框。 */}
-        {slot.picking && <PickSlot picking picker={slot.picker} />}
+        {slot.picking && slot.picker && <PickSlot picking picker={slot.picker} />}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <button
               type="button"
               data-line-main
               data-dim={dim}
+              disabled={!onOpen}
               onClick={onOpen}
               className="flex min-w-0 flex-1 items-center gap-2 text-base leading-snug font-semibold tracking-[-0.01em]"
             >
@@ -193,6 +194,7 @@ export function SiteCard({
               </span>
             </div>
           </div>
+          {!onOpen && <p className="cb-muted text-xs">共享站点，仅可单独管理连接</p>}
           <p data-dim={dim} className="cb-faint flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
             <span translate="no" title={`${t(platformLabel(site.platform))} ${site.url}`} className="truncate">
               {shortUrl(site.url)}
@@ -264,7 +266,7 @@ export function SiteCard({
             className="cb-socket cb-muted flex min-h-12 items-center justify-center gap-1.5 text-control font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Plus className="size-3.5" aria-hidden="true" />
-            {requiresOAuth(site) ? '添加订阅账号' : '添加连接'}
+            添加连接
           </Link>
         )}
       </div>

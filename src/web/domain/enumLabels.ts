@@ -49,7 +49,7 @@ export function enumOptions(kind: EnumKind, values: readonly string[]) {
 
 // 连接投影只携带 key；授权编辑器已有的 provider metadata 优先于此显示兜底。
 const providerNames: Readonly<Record<string, string>> = {
-  codex: 'Codex', claude: 'Claude', 'gemini-cli': 'Gemini CLI', antigravity: 'Antigravity',
+  codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity',
 };
 
 export function resolveProviderLabel(

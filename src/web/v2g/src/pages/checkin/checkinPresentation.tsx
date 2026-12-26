@@ -56,6 +56,7 @@ export interface CheckinLamp extends LampItem {
 export function todayLamps(accounts: readonly ManagementAccount[], records: readonly CheckinItem[]): CheckinLamp[] {
   const byAccount = new Map<number, CheckinItem[]>();
   for (const record of records) {
+    if (record.accountId == null) continue;
     const list = byAccount.get(record.accountId);
     if (list) list.push(record);
     else byAccount.set(record.accountId, [record]);

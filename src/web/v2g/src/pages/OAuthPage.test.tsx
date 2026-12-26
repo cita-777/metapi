@@ -2,7 +2,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
-import { chooseFromMenu, chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
 import OAuthPage from './OAuthPage';
 // 页面按需加载这个抽屉，先加载好，测试不用等。
@@ -14,7 +14,7 @@ const PROVIDERS = {
   providers: [
     { provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, requiresProjectId: false },
     { provider: 'claude', label: 'Claude', platform: 'claude', enabled: true, requiresProjectId: false },
-    { provider: 'gemini-cli', label: 'Gemini CLI', platform: 'gemini-cli', enabled: false, requiresProjectId: true },
+    { provider: 'antigravity', label: 'Antigravity', platform: 'antigravity', enabled: false, requiresProjectId: false },
   ],
   defaults: { systemProxyConfigured: true },
 };
@@ -49,8 +49,11 @@ function open(path = '/oauth') {
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts }),
     'GET /api/oauth/connections': ({ query }: { query: URLSearchParams }) => {
       const only = Number(query.get('accountId'));
-      const items = only ? connections.filter((item) => item.accountId === only) : connections;
-      return { items, total: items.length, limit: 100, offset: 0 };
+      const siteId = Number(query.get('siteId'));
+      const offset = Number(query.get('offset')) || 0;
+      const scope = siteId ? connections.filter((row) => row.siteId === siteId) : connections;
+      const items = only ? scope.filter((item) => item.accountId === only) : scope;
+      return { items: items.slice(offset, offset + 100), total: scope.length, limit: 100, offset };
     },
     'GET /api/oauth/providers': PROVIDERS,
     'GET /api/sites': [site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' })],
@@ -89,6 +92,10 @@ describe('添加订阅账号', () => {
     open('/oauth?create=1&provider=codex');
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
     expect(editor.queryByRole('button', { name: '添加连接' })).toBeNull();
+    expect(editor.queryByRole('combobox', { name: '所属站点' })).toBeNull();
+    expect(editor.queryByText('连接方式')).toBeNull();
+    expect(editor.queryByText('站点级访问令牌')).toBeNull();
+    expect(editor.queryByText('账号密码')).toBeNull();
     await waitFor(() =>
       expect(editor.getByRole('button', { name: 'Codex' }).getAttribute('aria-pressed')).toBe('true'),
     );
@@ -139,16 +146,85 @@ describe('添加订阅账号', () => {
     expect(server.requests('POST /api/oauth/providers/:provider/start')[0]?.body).toMatchObject({ useSystemProxy: true });
   });
 
-  it('回调端口被占用的提供商不能开始授权', async () => {
-    open('/oauth?create=1&provider=gemini-cli');
+  it('未知提供商链接不会启动授权，也不默认替换成其他账号', async () => {
+    open('/oauth?create=1&provider=removed');
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
     await editor.findByRole('button', { name: 'Codex' });
-    expect(editor.queryByRole('button', { name: 'Gemini CLI' })).toBeNull();
+    expect(editor.getByRole<HTMLButtonElement>('button', { name: '开始 OAuth 授权' }).disabled).toBe(true);
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('回调端口被占用的提供商不能开始授权', async () => {
+    open('/oauth?create=1&provider=antigravity');
+    const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
+    await editor.findByRole('button', { name: 'Codex' });
+    expect(editor.queryByRole('button', { name: 'Antigravity' })).toBeNull();
     expect(editor.getByRole<HTMLButtonElement>('button', { name: '开始 OAuth 授权' }).disabled).toBe(true);
   });
 });
 
 describe('已有的订阅账号', () => {
+  it('按旧链接的站点筛选订阅账号，清除后恢复全部', async () => {
+    accounts = [subscription(1, '订阅一'), subscription(2, '订阅二', { siteId: 8, site: site({ id: 8, name: '另一站' }) })];
+    connections = [connection(1), connection(2, { siteId: 8 })];
+    const page = open('/oauth?siteId=8');
+    await wall();
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByText('订阅二')).toBeTruthy();
+    press('清除站点筛选');
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+    expect(page.address()).toBe('/oauth');
+  });
+
+  it('旧站点链接能找到原列表第 101 条订阅', async () => {
+    accounts = Array.from({ length: 100 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`));
+    accounts.push(subscription(101, '跨页订阅', { siteId: 9, site: site({ id: 9, name: '分页站' }) }));
+    connections = [...accounts.slice(0, 100).map((row) => connection(row.id)), connection(101, { siteId: 9 })];
+    open('/oauth?siteId=9');
+    expect(await screen.findByText('跨页订阅')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '下一批' })).toBeNull();
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+  });
+
+  it('删除站点末批的唯一订阅后回到上一批，保留站点筛选', async () => {
+    accounts = Array.from({ length: 101 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`));
+    accounts.push(subscription(102, '其他站点订阅', { siteId: 9 }));
+    connections = accounts.map((row) => connection(row.id, { siteId: row.siteId }));
+    server.on({
+      'DELETE /api/oauth/connections/:id': () => {
+        accounts = accounts.filter((row) => row.id !== 101);
+        connections = connections.filter((row) => row.accountId !== 101);
+        return { success: true };
+      },
+    });
+    const page = open('/oauth?siteId=5');
+    fireEvent.click(await screen.findByText('下一批'));
+    await screen.findByText('订阅 101');
+    await chooseFromMenu('订阅 101', '删除');
+    await confirmWith('删除连接');
+    expect(await screen.findByText('订阅 1')).toBeTruthy();
+    expect(page.address()).toBe('/oauth?siteId=5');
+    expect(screen.queryByText('下一批')).toBeNull();
+    expect(screen.queryByText('其他站点订阅')).toBeNull();
+  });
+
+  it('授权页不会打开普通连接编辑器', async () => {
+    accounts.push(account({ id: 123, displayName: '普通账号' }));
+    const page = open('/oauth?edit=123');
+    await waitFor(() => expect(page.address()).toBe('/sites?connection=123'));
+    expect(screen.queryByText('普通账号')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '编辑连接' })).toBeNull();
+  });
+
+  it('首批列表外的订阅账号也能从地址直接打开', async () => {
+    accounts.push(subscription(123, '另一批账号'));
+    open('/oauth?edit=123');
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑连接' }));
+    expect(dialog.getByLabelText<HTMLInputElement>('连接名称').value).toBe('另一批账号');
+    expect(dialog.queryByRole('combobox', { name: '所属站点' })).toBeNull();
+    expect(dialog.queryByText('连接方式')).toBeNull();
+  });
+
   it('?focusAccountId= 打开编辑，关闭系统代理后只提交这一项', async () => {
     connections = [connection(1, { useSystemProxy: true }), connection(2)];
     server.on({

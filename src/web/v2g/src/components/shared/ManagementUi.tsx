@@ -184,6 +184,7 @@ export function Choice({
   placeholder,
   disabled,
   tiles = false,
+  searchable,
   className,
 }: {
   value: string;
@@ -194,6 +195,8 @@ export function Choice({
   disabled?: boolean;
   /** 选项很少时直接平铺出来，不用点开下拉框。外层的 Field 要加 group。 */
   tiles?: boolean;
+  /** 选项数量变化时仍可按名称或值搜索。 */
+  searchable?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -221,7 +224,7 @@ export function Choice({
       ))}
     </div>
   );
-  if (options.length > 15) return (
+  if (searchable ?? options.length > 15) return (
     <Combobox options={options} value={value} onValueChange={onChange} disabled={disabled}
       aria-label={label} placeholder={placeholder} searchPlaceholder="搜索选项…" className={className} />
   );

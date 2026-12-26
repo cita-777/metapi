@@ -7,7 +7,6 @@ type Props = {
   siteName: string;
   initializationPresetId?: string | null;
   initialSegment?: 'session' | 'apikey';
-  sessionLabel?: string;
   onChoice: (choice: NextStepChoice) => void;
   onClose: () => void;
 };
@@ -16,7 +15,6 @@ export default function SiteCreatedModal({
   siteName,
   initializationPresetId,
   initialSegment = 'session',
-  sessionLabel = '添加账号（用户名密码登录）',
   onChoice,
   onClose,
 }: Props) {
@@ -33,18 +31,8 @@ export default function SiteCreatedModal({
     }
     : {
       choice: 'session' as const,
-      label: sessionLabel,
+      label: '添加账号（用户名密码登录）',
     };
-  const secondaryAction = apiKeyFirst
-    ? {
-      choice: 'session' as const,
-      label: sessionLabel,
-    }
-    : {
-      choice: 'apikey' as const,
-      label: '添加 API Key',
-    };
-
   return (
     <CenteredModal
       open
@@ -59,13 +47,15 @@ export default function SiteCreatedModal({
           <button onClick={() => onChoice('later')} className="btn btn-ghost">
             稍后配置
           </button>
-          <button
-            onClick={() => onChoice(secondaryAction.choice)}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)' }}
-          >
-            {secondaryAction.label}
-          </button>
+          {!apiKeyFirst && (
+            <button
+              onClick={() => onChoice('apikey')}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)' }}
+            >
+              添加 API Key
+            </button>
+          )}
           <button
             onClick={() => onChoice(primaryAction.choice)}
             className="btn btn-primary"
@@ -96,7 +86,7 @@ export default function SiteCreatedModal({
       )}
 
       <p className="site-created-note">
-        提示：您可以随时在“站点管理”页面补充账号或 API Key。
+        提示：您可以随时在“站点管理”页面补充连接。
       </p>
     </CenteredModal>
   );

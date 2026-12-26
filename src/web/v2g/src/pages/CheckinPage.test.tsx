@@ -144,6 +144,17 @@ describe('签到记录', () => {
     expect(server.writes()).toEqual(['POST /api/checkin/trigger/1']);
   });
 
+  it('已解除账号关联的其他站点签到保留历史名称，不提供重试或连接跳转', async () => {
+    serve([record({ accountId: null, accountName: '历史连接', status: 'failed', canRetry: false })]);
+    renderPage(<CheckinPage />);
+    const [row] = await screen.findAllByRole('listitem');
+    fireEvent.click(within(row!).getByRole('button', { name: /历史连接/ }));
+    const drawer = await screen.findByRole('dialog', { name: '历史连接' });
+    expect(within(drawer).queryByRole('button', { name: '重新签到' })).toBeNull();
+    expect(within(drawer).queryByRole('link', { name: '查看连接' })).toBeNull();
+    expect(server.writes()).toEqual([]);
+  });
+
   it('没有能签到的连接时引导去添加', async () => {
     serve([], { accounts: [account({ id: 1 })] });
     renderPage(<CheckinPage />);

@@ -81,7 +81,7 @@ function CheckinRow({
   const { isNarrow } = useSidebar();
   const errorText = useErrorText();
   const lamp = checkinLamp(item.status);
-  const name = item.accountName ?? `#${item.accountId}`;
+  const name = item.accountName ?? (item.accountId == null ? '连接已移除' : `#${item.accountId}`);
   const time = item.createdAt && (
     <time title={formatDateTimeLocal(item.createdAt)} className="tabular-nums">{formatTimeLocal(item.createdAt)}</time>
   );
@@ -297,8 +297,11 @@ export default function CheckinPage() {
             busy={action.busy}
             onOpen={() => setDetail(item)}
             onRetry={
-              latestFailures.has(item.id)
-                ? () => run((options) => api.triggerCheckin(item.accountId, options))
+              item.accountId != null && latestFailures.has(item.id)
+                ? () => {
+                    const id = item.accountId;
+                    if (id != null) run((options) => api.triggerCheckin(id, options));
+                  }
                 : undefined
             }
           />
@@ -311,7 +314,8 @@ export default function CheckinPage() {
           busy={action.busy}
           onRetry={() => {
             setDetail(null);
-            run((options) => api.triggerCheckin(detail.accountId, options));
+            const id = detail.accountId;
+            if (id != null) run((options) => api.triggerCheckin(id, options));
           }}
           onClose={() => setDetail(null)}
         />

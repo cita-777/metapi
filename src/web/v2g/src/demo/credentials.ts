@@ -12,7 +12,7 @@ const oauth = (provider: string): Profile => ({ credentialMode: 'session', oauth
 const PROFILES: Readonly<Record<number, Profile>> = {
   1: session('new-api'), 2: session('new-api'), 3: oauth('codex'),
   4: session('new-api'), 5: session('new-api'), 6: oauth('claude'),
-  7: session('sub2api'), 9: oauth('gemini-cli'),
+  7: session('sub2api'), 9: oauth('antigravity'),
 };
 const API_KEY: Profile = { credentialMode: 'apikey', oauthProvider: null, platform: 'openai' };
 const profileOf = (accountId: number) => PROFILES[accountId] ?? API_KEY;
@@ -24,7 +24,11 @@ export const demoPlatform = (accountId: number) => profileOf(accountId).platform
 export const demoAccessType = (accountId: number) => (profileOf(accountId).oauthProvider ? 'oauth' : 'account');
 
 export function demoSite(site: ManagementSite): ManagementSite {
-  return { ...site, platform: demoPlatform(site.id), totalBalance: balanceOf(site.id, site.totalBalance) ?? 0 };
+  const { platform, oauthProvider } = profileOf(site.id);
+  return {
+    ...site, platform, oauthProvider, oauthAccountCount: oauthProvider ? 1 : 0,
+    totalBalance: balanceOf(site.id, site.totalBalance) ?? 0,
+  };
 }
 
 export function demoAccount(account: ManagementAccount, clock: DemoClock): ManagementAccount {
@@ -159,7 +163,7 @@ export const oauthProviders: OAuthProvidersResponse = {
   defaults: { systemProxyConfigured: false },
   providers: [
     provider('codex', 'Codex'), provider('claude', 'Claude'),
-    provider('gemini-cli', 'Gemini CLI', true), provider('antigravity', 'Antigravity'),
+    provider('antigravity', 'Antigravity'),
   ],
 };
 
@@ -198,7 +202,7 @@ export function oauthConnections(
       accountId: account.id, siteId: account.siteId, provider: providerId, username: connectionName(account.id),
       email: `demo-${account.id}@oauth.invalid`, accountKey: `demo-account-${account.id}`,
       planType: providerId === 'codex' ? 'plus' : null,
-      projectId: providerId === 'gemini-cli' ? 'demo-project-ap-east-0123456789' : null,
+      projectId: null,
       modelCount: names.length, modelsPreview: names.slice(0, 10), status: 'healthy', quota: oauthQuota(providerId, clock),
       // 每条路由给它的每个连接各一条通道。
       routeChannelCount: names.length, lastModelSyncAt: clock.iso(clock.now - 2 * 3_600_000), lastModelSyncError: null,
@@ -211,7 +215,8 @@ export function listOauthConnections(connections: readonly ManagementOAuthConnec
   const limit = Math.max(1, Math.min(200, Math.trunc(Number(params.get('limit') ?? 50)) || 50));
   const offset = Math.max(0, Math.trunc(Number(params.get('offset') ?? 0)) || 0);
   const accountId = params.get('accountId');
-  const matched = accountId ? connections.filter((item) => item.accountId === Number(accountId)) : connections;
-  // 与服务端一致：总数是全部订阅账号，不受 accountId 影响。
-  return { items: matched.slice(offset, offset + limit), total: connections.length, limit, offset };
+  const siteId = params.get('siteId');
+  const scope = siteId ? connections.filter((item) => item.siteId === Number(siteId)) : connections;
+  const matched = accountId ? scope.filter((item) => item.accountId === Number(accountId)) : scope;
+  return { items: matched.slice(offset, offset + limit), total: scope.length, limit, offset };
 }

@@ -39,7 +39,6 @@ describe('后端枚举的显示边界', () => {
 
   it('提供商优先使用现有元数据，缺少元数据时保留官方名称和未知 key', () => {
     expect(resolveProviderLabel('antigravity').label).toBe('Antigravity');
-    expect(resolveProviderLabel('gemini-cli').label).toBe('Gemini CLI');
     expect(resolveProviderLabel('codex').label).toBe('Codex');
     expect(resolveProviderLabel('claude').label).toBe('Claude');
     expect(resolveProviderLabel('antigravity', [{ provider: 'antigravity', label: 'Provider display name' }])).toMatchObject({ label: 'Provider display name', translate: false });

@@ -4,7 +4,6 @@ import { BrandAvatar } from '@/components/shared/BrandAvatar';
 const PROVIDER_BRAND: Record<string, string> = {
   codex: 'gpt',
   claude: 'claude',
-  'gemini-cli': 'gemini',
   antigravity: 'gemini',
 };
 

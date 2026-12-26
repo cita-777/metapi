@@ -368,8 +368,6 @@ describe('Settings payload rules', () => {
         '',
         'sub2api',
         'new-api',
-        'one-api',
-        'gemini-cli',
         'anyrouter',
       ]));
     } finally {

@@ -66,7 +66,7 @@ describe('站点地址', () => {
 it.each([
   [{ id: 3, platform: 'new-api', url: 'https://relay.example.test' }, false, '/sites?connect=3'],
   [{ id: 3, platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' }, true, '/oauth?create=1&provider=codex'],
-  [{ id: 3, platform: 'gemini-cli', url: 'https://cloudcode-pa.googleapis.com' }, true, '/oauth?create=1&provider=gemini-cli'],
+  [{ id: 3, platform: 'antigravity', url: 'https://cloudcode-pa.googleapis.com' }, true, '/oauth?create=1&provider=antigravity'],
   // 自建的 Codex 中转使用 API Key。
   [{ id: 3, platform: 'codex', url: 'https://relay.example.test' }, false, '/sites?connect=3'],
 ])('%o 只能授权：%s', (site, oauth, path) => {
@@ -80,7 +80,7 @@ it('没有指定站点时在表单里再选', () => {
 
 it('没有收录的平台和地址原样处理', () => {
   expect(platformLabel('new-api')).toBe('New API');
-  expect(platformLabel('gemini-cli')).toBe('Gemini CLI');
+  expect(platformLabel('antigravity')).toBe('Antigravity');
   expect(platformLabel('toString')).toBe('toString');
   expect(officialBrand('https://api.anthropic.com/v1')).toBe('claude');
   expect(officialBrand('https://relay.example.test')).toBeUndefined();
