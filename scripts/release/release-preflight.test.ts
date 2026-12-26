@@ -268,7 +268,7 @@ describe('release preflight helpers', () => {
     expect(verdicts([ciRun({ status: 'in_progress', conclusion: '' })])).toEqual(['needs a human', 'pass']);
     expect(verdicts([ciRun({ event: 'pull_request' })])).toEqual(['needs a human', 'pass']);
     expect(verdicts([])).toEqual(['needs a human', 'pass']);
-    expect(verdicts([ciRun(), ciRun({ workflowName: 'CodeQL', conclusion: 'skipped' })])).toEqual(['pass', 'pass']);
+    expect(verdicts([ciRun(), ciRun({ workflowName: 'Docs Pages', conclusion: 'skipped' })])).toEqual(['pass', 'pass']);
     const failedOther = evaluateCiRuns([ciRun(), ciRun({ workflowName: 'Docs Pages', conclusion: 'failure', url: 'https://example.invalid/runs/2' })]);
     expect(failedOther.others).toEqual({ verdict: 'needs a human', detail: 'Docs Pages failure：https://example.invalid/runs/2' });
   });
@@ -330,7 +330,7 @@ describe('release preflight', () => {
     ['CI', { [GH_KEY]: { status: null, error: Object.assign(new Error('spawnSync gh ENOENT'), { code: 'ENOENT' }) } }, '没有找到 gh 命令'],
     ['CI', { [GH_KEY]: { status: 1, stderr: 'To get started with GitHub CLI, please run:  gh auth login\n' } }, 'gh 查询失败：To get started'],
     ['CI', { [GH_KEY]: '[]' }, 'HEAD 没有 CI 的 push 运行记录'],
-    ['其他 push workflow', { [GH_KEY]: JSON.stringify([ciRun(), ciRun({ workflowName: 'CodeQL', status: 'in_progress', conclusion: '' })]) }, 'CodeQL in_progress'],
+    ['其他 push workflow', { [GH_KEY]: JSON.stringify([ciRun(), ciRun({ workflowName: 'Docs Pages', status: 'in_progress', conclusion: '' })]) }, 'Docs Pages in_progress'],
     ['远端 tag', { 'git ls-remote --tags origin refs/tags/v1.5.0': { status: 128, stderr: "fatal: unable to access 'https://user:secret@example.invalid/x.git/'\n" } }, '无法查询 origin'],
     ['分支同步', { 'git ls-remote --heads origin refs/heads/main': { status: 128, stderr: 'fatal: could not read from remote\n' } }, '请确认 main 已推送'],
   ])('asks for a human on %s', (item, overrides, detail) => {

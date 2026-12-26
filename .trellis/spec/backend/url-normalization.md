@@ -22,7 +22,7 @@ Good：十万斜杠后接非斜杠字符仍线性完成。Base：`https://exampl
 
 ## 6. Tests Required
 
-`sitePrimaryUrl.test.ts` 与 `siteApiEndpointService.test.ts` 覆盖正常地址、十万字符输入、纯根路径及 query/hash。构建后实际导入 server helper，验证 shared JS 被既有资源复制流程带入 dist。CodeQL 告警以推送后的扫描结果确认。
+`urlNormalization.test.ts`、`sitePrimaryUrl.test.ts` 与 `siteApiEndpointService.test.ts` 覆盖正常地址、十万字符输入、纯根路径及 query/hash。`urlNormalization.architecture.test.ts` 检查源码中没有重新引入尾斜杠正则。构建后实际导入 server helper，验证 shared JS 被既有资源复制流程带入 dist。
 
 ## 7. Wrong vs Correct
 
