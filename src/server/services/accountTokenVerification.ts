@@ -1,6 +1,6 @@
 import { withTimeout } from '../shared/async.js';
 import { ANYROUTER_REQUEST_TIMEOUT_MS, isAnyRouterAccessToken } from './platforms/anyrouter.js';
-import type { PlatformAdapter } from './platforms/base.js';
+import type { PlatformAdapter, TokenVerificationOptions } from './platforms/base.js';
 
 export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
@@ -18,7 +18,19 @@ export function prepareAccountTokenVerification(
   const anyRouterToken = isAnyRouterAccessToken(site.platform, site.url, token);
   const timeoutMs = anyRouterToken ? ANYROUTER_REQUEST_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
   const verify = () => adapter.verifyToken(site.url, token, platformUserId);
-  const verifyWithTimeout = () => withTimeout(verify, timeoutMs, buildAccountVerifyTimeoutMessage(timeoutMs));
+  const verifyWithTimeout = async (onApiTokens?: TokenVerificationOptions['onApiTokens']) => {
+    // 验证资料和发现 Key 共用本次截止时间，迟到的结果不能继续发起补全请求。
+    const controller = anyRouterToken ? new AbortController() : undefined;
+    const run = controller
+      ? () => adapter.verifyToken(site.url, token, platformUserId, { signal: controller.signal, onApiTokens })
+      : verify;
+    try {
+      return await withTimeout(run, timeoutMs, buildAccountVerifyTimeoutMessage(timeoutMs));
+    } catch (error) {
+      controller?.abort(error);
+      throw error;
+    }
+  };
   return {
     skipDiagnostics: anyRouterToken,
     verify: verifyWithTimeout,

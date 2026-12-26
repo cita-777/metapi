@@ -19,11 +19,13 @@
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
-AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，限时 25 秒，不追加用户 ID 诊断。保留 New API 的 Key 发现、管理和模型读取。旧 ID 只在核对已绑定连接时生效。
+AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表，掩码或可能分页的结果不能证明原 Key 已删除。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 
-使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。签到还要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
+使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。签到要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
 
-同一进程内，同一连接和身份代次共享签到过程。提交前仍须核对代次、凭据和设置。提交开始后按站点和已核实的上游用户 ID 合并重叠的领取与记账，同用户换令牌不重复提交，切换用户独立执行。
+同一进程内，同一连接和身份代次共享签到过程。提交前仍须核对代次、凭据和设置。按站点和已核实的上游用户 ID 合并重叠的领取，同用户换令牌不重复提交，切换用户独立执行。并发查询中迟到的未签状态不能再次提交。
+
+同一连接的重叠触发只记录一次。不同连接核实为同一用户时，各自记录结果，按各自身份代次更新状态和余额。奖励只归提交方，其他连接成功时记录今日已签到、奖励为零。提交方凭据失效时，其他连接保留自身凭据状态，按未确认签到记录失败以便重试。
 
 单连接手动签到可在自动签到已关闭时发起，批量任务只处理启用的连接。读取期间由开转关时两者都不提交。`scheduleMode` 控制已签到时的时间记录，触发来源优先取 `trigger`。旧调用只传 `scheduleMode` 时仍视作定时任务。
 
@@ -56,7 +58,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
 | AnyRouter 已签到或明确回复重复签到 | 成功，奖励为 `0`，不按余额差额推断 |
 | AnyRouter 身份不符、状态不明确或回执含糊 | 不记成功，保留人工验证、接口不支持和凭据失效的独立分类 |
-| AnyRouter 签到接口返回非 2xx | 只读取一次正文，保留 HTTP 状态和已知令牌错误码。明确过期或已失效时标为 `expired`，普通 403 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。禁止回显上游正文 |
+| AnyRouter 签到接口返回非 2xx | 只读取一次正文，保留 HTTP 状态和已知令牌错误码。明确过期或已失效时标为 `expired`，普通 403、请求编号 401 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。ESA 页面使用固定浏览器验证提示，不回显上游正文 |
 | AnyRouter 成功回执含有限非负数 `quota_awarded` | 除以 `500000` 记账，`250000` 记为 `0.5`，明确的零值不被余额变化覆盖 |
 | 本地禁用 Key、上游启用 | 同步后保持本地禁用 |
 | 无下游会话 ID | 不建立粘性绑定 |

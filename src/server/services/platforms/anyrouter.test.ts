@@ -87,6 +87,24 @@ describe('AnyRouter 站点级访问令牌', () => {
     expect(calls().map(({ route }) => route)).toEqual(['GET /api/user/self']);
   });
 
+  it('补全 Key 期间取消验证，迟到的结果不能返回或交给换绑操作', async () => {
+    const controller = new AbortController();
+    const onApiTokens = vi.fn();
+    reply({ success: true, data: profile });
+    reply({ success: true, data: { items: [{ id: 5, key: 'main********test', status: 1 }] } });
+    const pending = deferNextFetch();
+    const verification = adapter.verifyToken(origin, token, 7, { signal: controller.signal, onApiTokens });
+    await pending.started;
+    expect(calls().map(({ route }) => route)).toEqual([
+      'GET /api/user/self', 'GET /api/token/', 'POST /api/token/batch/keys',
+    ]);
+    controller.abort(new Error('cancelled'));
+    pending.respond(Response.json({ success: true, data: { keys: { 5: 'sk-test-key' } } }));
+    await expect(verification).rejects.toThrow('cancelled');
+    expect(fetchMock.mock.calls.every(([, options]) => options.signal === controller.signal)).toBe(true);
+    expect(onApiTokens).not.toHaveBeenCalled();
+  });
+
   it.each(['verifyToken', 'getBalance'] as const)('%s 不返回上游异常正文，仍可识别失效凭据', async (method) => {
     fetchMock.mockRejectedValueOnce(new Error('HTTP 401: private diagnostic'));
     const error = await adapter[method](origin, token, 7).catch((reason: Error) => reason);
@@ -195,6 +213,8 @@ describe('AnyRouter 站点级访问令牌', () => {
 
   it.each([
     ['今天已经签到过啦', '今日已签到', true],
+    ['重复签到', '今日已签到', true],
+    ['无法确认是否重复签到', '未确认', false],
     ['already checked in today', '今日已签到', true],
     ['Turnstile token 为空', 'Turnstile', false],
     ['Turnstile token is invalid', 'Turnstile', false],
@@ -260,6 +280,31 @@ describe('AnyRouter 站点级访问令牌', () => {
     reply({ success: true, data: ready });
     reply({ success: false, message: 'not found' }, 404);
     expect(await adapter.checkin(origin, token, 7)).toMatchObject({ success: false, message: '站点不支持签到' });
+  });
+
+  it.each(['self', 'status', 'claim'])('%s 返回 ESA 页面时仅提示完成浏览器验证，不重复提交', async (step) => {
+    if (step !== 'self') reply({ success: true, data: profile });
+    if (step === 'claim') reply({ success: true, data: ready });
+    fetchMock.mockResolvedValueOnce(new Response('<html><meta name="aliyun_waf_aa" content="private detail"></html>', {
+      status: 403, headers: { 'content-type': 'text/html' },
+    }));
+    const result = await adapter.checkin(origin, token, 7);
+    expect(result).toMatchObject({ success: false, message: expect.stringContaining('ESA 浏览器验证') });
+    expect(result.message).not.toContain('private detail');
+    expect(calls().filter(({ route }) => route.startsWith('POST'))).toHaveLength(step === 'claim' ? 1 : 0);
+  });
+
+  it.each([
+    [503, '<html>Service unavailable, request id: 401</html>'],
+    [403, 'denied, request id: 401'],
+    [403, JSON.stringify({ success: false, message: 'denied, request id: 401' })],
+    [200, JSON.stringify({ success: false, message: 'trace 401' })],
+  ] as const)('HTTP %s 提交回执中的编号 401 不等于凭据失效', async (status, body) => {
+    reply({ success: true, data: profile });
+    reply({ success: true, data: ready });
+    fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+    expect(await adapter.checkin(origin, token, 7)).toEqual({ success: false, message: 'AnyRouter 未确认签到成功' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it.each([

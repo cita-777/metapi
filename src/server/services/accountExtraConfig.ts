@@ -96,15 +96,18 @@ export function resolveProxyUrlFromExtraConfig(
   return systemProxyUrl.trim() || null;
 }
 
-export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput, options?: { strict?: boolean }): number | undefined {
+export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput): number | undefined {
   const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
-  if (options?.strict) {
-    // 核对已绑定的身份时，不能把小数或带后缀的值截成另一个有效用户 ID。
-    const raw = parsed.platformUserId;
-    const id = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
-    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
-  }
   return parsePositiveInteger(parsed.platformUserId);
+}
+
+/** 核对已绑定身份时区分未保存（undefined）和已保存但无效（null），不能截取数字前缀。 */
+export function readBoundPlatformUserId(extraConfig?: ExtraConfigInput): number | null | undefined {
+  const parsed = parseRecordOrEmpty(extraConfig);
+  if (!Object.hasOwn(parsed, 'platformUserId')) return undefined;
+  const raw = parsed.platformUserId;
+  const id = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 export function getCredentialModeFromExtraConfig(extraConfig?: ExtraConfigInput): AccountCredentialMode | undefined {

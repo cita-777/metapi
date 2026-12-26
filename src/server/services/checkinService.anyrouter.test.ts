@@ -73,6 +73,25 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it.each(['123x', 123.5, 0, ''])('已存 ID %j 无效时保留余额，不能当作未绑定处理', async (value) => {
+    const account = await fixture(value);
+    ok(profile);
+    await expect(refreshBalance(account.id)).rejects.toThrow('用户 ID');
+    expect(await account.current()).toMatchObject({ balance: 1, status: 'active' });
+    expect(relogin).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('没有保存用户 ID 时允许查余额，不将用户名推断值当作绑定身份', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ credentialMode: 'session' }) })
+      .where(eq(schema.accounts.id, account.id)).run();
+    ok({ ...profile, id: 456 });
+    expect(await refreshBalance(account.id)).toMatchObject({ balance: 8 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['零奖励', false, { success: true, data: { quota_awarded: 0 } }, '0'],
     ['本次领取', false, { success: true, data: { quota_awarded: 250_000 } }, '0.5'],
@@ -195,7 +214,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     const { db, schema } = database;
     const { siteId, extraConfig } = await account.current();
     const other = await db.insert(schema.accounts).values({
-      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig, status: 'expired',
     }).returning().get();
     ok(profile);
     ok(ready);
@@ -206,6 +225,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     const same = id === profile.id;
     if (same) ok(ready);
     ok(profile);
+    if (same) ok(profile);
     const second = checkinAccount(other.id);
     try {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(same ? 5 : 4));
@@ -214,11 +234,73 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     }
     expect(await first).toMatchObject({ status: 'success', reward: '0.5' });
     expect(await second).toMatchObject(same
-      ? { status: 'success', reward: '0.5' }
+      ? { status: 'success', message: '今日已签到', reward: '0' }
       : { status: 'failed', message: expect.stringContaining('用户 ID') });
     expect(submitted()).toHaveLength(1);
     const logs = await db.select().from(schema.checkinLogs).all();
-    expect(logs.filter((entry) => entry.status === 'success')).toMatchObject([{ accountId: account.id, reward: '0.5' }]);
+    expect(logs.filter((entry) => Number(entry.reward) > 0)).toMatchObject([{ accountId: account.id, reward: '0.5' }]);
+    expect(logs.find((entry) => entry.accountId === other.id)).toMatchObject(same
+      ? { status: 'success', message: '今日已签到', reward: '0' }
+      : { status: 'failed', reward: null });
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get();
+    expect(current).toMatchObject(same
+      ? { status: 'active', lastCheckinAt: expect.any(String), balance: 8 }
+      : { status: 'expired', lastCheckinAt: null });
+    if (same) expect(JSON.parse(current.extraConfig).runtimeHealth.state).toBe('healthy');
+  });
+
+  it('并发查询中迟到的未签状态不能在另一连接已完成领取后触发第二次提交', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId, extraConfig } = await account.current();
+    const other = await db.insert(schema.accounts).values({
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
+    }).returning().get();
+    ok(profile);
+    const pending = deferNextFetch();
+    const slow = checkinAccount(other.id);
+    await pending.started;
+    ok(profile);
+    ok(ready);
+    ok({ quota_awarded: 250_000 });
+    ok(profile);
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0.5' });
+    ok(profile);
+    pending.respond(Response.json({ success: true, data: ready }));
+    expect(await slow).toMatchObject({ status: 'success', message: '今日已签到', reward: '0' });
+    expect(submitted()).toHaveLength(1);
+    const logs = await db.select().from(schema.checkinLogs).all();
+    expect(logs.map((row) => row.reward).sort()).toEqual(['0', '0.5']);
+  });
+
+  it('提交方令牌过期时，另一连接单独记录未确认结果并保留重试资格', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId, extraConfig } = await account.current();
+    const other = await db.insert(schema.accounts).values({
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
+    }).returning().get();
+    ok(profile);
+    ok(ready);
+    const claim = deferNextFetch();
+    const first = checkinAccount(account.id);
+    await claim.started;
+    ok(profile);
+    ok(ready);
+    const second = checkinAccount(other.id);
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+    } finally {
+      claim.respond(Response.json({ success: false, code: 'ACCESS_TOKEN_EXPIRED' }, { status: 403 }));
+    }
+    expect(await first).toMatchObject({ status: 'failed', message: expect.stringContaining('过期') });
+    expect(await second).toMatchObject({ status: 'failed', message: expect.stringContaining('未确认') });
+    expect((await account.current()).status).toBe('expired');
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get())
+      .toMatchObject({ status: 'active', lastCheckinAt: null });
+    expect(submitted()).toHaveLength(1);
+    const records = (await app.inject({ method: 'GET', url: '/api/checkin/logs?view=query' })).json();
+    expect(records).toMatchObject({ retryAccountIds: [other.id], summary: { failed: 2, success: 0 } });
   });
 
   it.each([
@@ -248,7 +330,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     const account = await fixture();
     ok(profile);
     ok(ready);
-    if (status === 'lost') fetchMock.mockRejectedValueOnce(new Error('private diagnostic'));
+    if (status === 'lost') fetchMock.mockRejectedValueOnce(new Error('private diagnostic, request id 401'));
     else fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'private diagnostic' }, { status }));
     const result = await checkinAccount(account.id);
     expect(result).toMatchObject({ status: 'failed', success: false });

@@ -223,9 +223,11 @@ export async function fetchJsonWithShieldCookieRetry<T>(
       headers,
     };
     const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
+    proxiedRequestOptions.signal?.throwIfAborted();
     const response = await fetch(url, proxiedRequestOptions);
     status = response.status;
     const text = await response.text();
+    proxiedRequestOptions.signal?.throwIfAborted();
 
     cookieHeader = mergeSetCookiePairs(cookieHeader, response.headers.getSetCookie());
     const parsed = parseJsonSafe<T>(text);

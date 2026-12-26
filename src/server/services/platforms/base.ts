@@ -97,6 +97,12 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
+/** 验证中发现的 Key 仅交给本次换绑使用，不添加到对外的验证结果。 */
+export interface TokenVerificationOptions {
+  signal?: AbortSignal;
+  onApiTokens?: (tokens: ApiTokenInfo[]) => void;
+}
+
 /** 新建令牌没有填名称时，在站点上使用的名称。 */
 export const DEFAULT_API_TOKEN_NAME = 'metapi';
 
@@ -140,7 +146,7 @@ export interface PlatformAdapter {
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
-  verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
+  verifyToken(baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult>;
   /** 凭据明显不是模型 API Key 时返回原因，保存前就能说明，不必请求站点。 */
   describeApiKeyMisuse?(token: string): string | null;
   /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */

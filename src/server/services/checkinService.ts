@@ -4,7 +4,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
-import { isAnyRouterAccessToken } from './platforms/anyrouter.js';
+import { isAnyRouterAccessToken, sharedAnyRouterReceipt } from './platforms/anyrouter.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
@@ -28,6 +28,7 @@ import {
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
+  readBoundPlatformUserId,
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
 } from './accountExtraConfig.js';
@@ -158,10 +159,11 @@ type CheckinTask = Promise<CheckinResult & {
   skipped?: boolean;
   reason?: string;
 }>;
+type PendingClaim = { accountId: number; task: CheckinTask };
 type BoundCheckin = {
   userId: number | undefined;
   reserveClaim: () => boolean;
-  shared?: CheckinTask;
+  shared?: PendingClaim;
 };
 
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
@@ -204,7 +206,7 @@ async function runBoundCheckin(
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   const canSubmitClaim = async () => {
     const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, options);
-    return !!current && getPlatformUserIdFromExtraConfig(current.account.extraConfig, { strict: true }) === userId
+    return !!current && readBoundPlatformUserId(current.account.extraConfig) === userId
       && bound.reserveClaim();
   };
   return withAccountProxyOverride(accountProxyUrl, () => adapter.checkin(site.url, account.accessToken, userId, canSubmitClaim));
@@ -379,7 +381,11 @@ async function resolvePresetOutcome(
 }
 
 const pendingCheckins = new Map<string, CheckinTask>();
-const pendingClaims = new Map<string, { accountId: number; task: CheckinTask }>();
+type ClaimGroup = {
+  participants: number;
+  owner?: PendingClaim;
+};
+const pendingClaims = new Map<string, ClaimGroup>();
 
 export async function checkinAccount(accountId: number, options?: CheckinOptions) {
   const rows = await db
@@ -397,32 +403,37 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   }
 
   // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
-  const userId = getPlatformUserIdFromExtraConfig(account.extraConfig, { strict: true });
+  const userId = readBoundPlatformUserId(account.extraConfig) ?? undefined;
   const key = `${account.id}:${account.identityRevision}:${site.id}:${userId}`;
   const pending = pendingCheckins.get(key);
   if (pending) return pending;
 
   // 换令牌也会递增代次。仅在原请求已核实上游身份并进入提交阶段后，才允许同账号跨代次合并。
-  const claimKey = userId ? `${site.id}:${userId}` : undefined;
-  const submitting = claimKey ? pendingClaims.get(claimKey) : undefined;
-  if (submitting?.accountId === accountId) return submitting.task;
+  const claimKey = `${site.id}:${userId}`;
+  const group: ClaimGroup = pendingClaims.get(claimKey) ?? { participants: 0 };
+  if (group.owner?.accountId === accountId) return group.owner.task;
+  group.participants++;
+  pendingClaims.set(claimKey, group);
   const bound: BoundCheckin = {
     userId,
     reserveClaim() {
-      if (!claimKey) return false;
-      // 不同连接即使保存了同一 ID 也要各自通过身份核对，再共享重叠的提交和记账。
-      const owner = submitting ?? pendingClaims.get(claimKey);
-      if (owner) {
-        bound.shared = owner.task;
+      if (!userId) return false;
+      // 不同连接即使保存了同一 ID 也要各自通过身份核对，再共享重叠的提交。
+      if (group.owner) {
+        bound.shared = group.owner;
         return false;
       }
-      pendingClaims.set(claimKey, { accountId, task });
+      group.owner = { accountId, task };
       return true;
     },
   };
   const task: CheckinTask = runAccountCheckin(account, site, options, bound).finally(() => {
     pendingCheckins.delete(key);
-    if (claimKey && pendingClaims.get(claimKey)?.task === task) pendingClaims.delete(claimKey);
+    // 已经在读状态的请求仍持有本组回执。提交结束后发起的新请求必须重新查询。
+    group.participants--;
+    if ((group.participants === 0 || group.owner?.task === task) && pendingClaims.get(claimKey) === group) {
+      pendingClaims.delete(claimKey);
+    }
   });
   pendingCheckins.set(key, task);
   return task;
@@ -446,8 +457,10 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       const result = boundCheckin
         ? await runBoundCheckin(account, site, adapter, boundCheckin, options)
         : await runLegacyCheckin(account, site, adapter);
-      if (boundCheckin?.shared) return boundCheckin.shared;
-      outcome = classifyLegacyCheckin(result, options?.scheduleMode);
+      const shared = boundCheckin?.shared;
+      if (shared?.accountId === accountId) return shared.task;
+      // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
+      outcome = classifyLegacyCheckin(shared ? sharedAnyRouterReceipt(await shared.task) : result, options?.scheduleMode);
     } else if (site.checkinPreset === 'none') {
       const message = '该站点已关闭签到';
       outcome = {

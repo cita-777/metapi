@@ -1,3 +1,4 @@
+import type { RequestInit as UndiciRequestInit } from 'undici';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { detectPlatformByUrlHint, normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { isNonNegativeNumber } from '../../shared/numbers.js';
@@ -11,13 +12,14 @@ import {
 } from '../alertRules.js';
 import type { CheckinResult } from './base.js';
 import { NewApiAdapter, newApiAccessTokenFailure } from './newApi.js';
-import { fetchJsonWithShieldCookieRetry, NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
+import { fetchJsonWithShieldCookieRetry, isAliyunEsaBrowserChallenge, NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
 import { parseOneApiBalance } from './oneApiProtocol.js';
 
 const ORIGIN = 'https://anyrouter.top';
 const CHECKIN_URL = ORIGIN + '/api/user/checkin';
 const INVALID_TOKEN = 'AnyRouter 访问令牌无效或已过期';
-const INVALID_PROFILE = '请核对 AnyRouter 账号状态和用户 ID';
+const UNKNOWN_CLAIM = 'AnyRouter 未确认签到成功';
+export const ANYROUTER_INVALID_PROFILE = '请核对 AnyRouter 账号状态和用户 ID';
 export const ANYROUTER_REQUEST_TIMEOUT_MS = 25_000;
 
 export function isAnyRouterAccessToken(platform: string, url: string, token: string): boolean {
@@ -36,6 +38,18 @@ function alreadyCheckedIn(): CheckinResult {
   return { success: true, message: '今日已签到', reward: '0' };
 }
 
+/** 同一用户的另一条连接只共享领取事实，奖励和凭据错误归提交方。 */
+export function sharedAnyRouterReceipt(receipt: { status: 'success' | 'skipped' | 'failed'; message: string }): CheckinResult {
+  if (receipt.status === 'success') return alreadyCheckedIn();
+  return { success: false, message: receipt.status === 'skipped' ? receipt.message : UNKNOWN_CLAIM };
+}
+
+/** 仅对无状态码的传输异常识别标准 HTTP 前缀，不推断回执内的任意数字。 */
+function isAccessTokenExpired(message?: string | null, status?: number): boolean {
+  const inferStatusFromMessage = status === undefined && /^HTTP 401(?:$|:)/i.test(message ?? '');
+  return isTokenExpiredError({ status, message, inferStatusFromMessage });
+}
+
 // 明确的权限不足优先于 HTTP 401，不能使整个连接过期。
 function checkinAccessFailure(code: unknown): CheckinResult | undefined {
   const message = newApiAccessTokenFailure(code);
@@ -46,8 +60,9 @@ function checkinAccessFailure(code: unknown): CheckinResult | undefined {
 /** 上游正文不进入日志，保留调度器区分凭据失效、人工签到和接口缺失所需的信号。 */
 function checkinFailure(reason: unknown, fallback: string, status?: number): CheckinResult {
   const message = asTrimmedString(reason);
+  if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) return { success: false, message };
   if (isManualVerificationRequiredMessage(message)) return { success: false, message: '需要 Turnstile 验证' };
-  if (isTokenExpiredError({ status, message })) return { success: false, message: INVALID_TOKEN };
+  if (isAccessTokenExpired(message, status)) return { success: false, message: INVALID_TOKEN };
   if (isCloudflareChallenge(message)) return { success: false, message: '需要 Cloudflare 验证' };
   if (status === 404 || /^HTTP 404(?:$|:)/.test(message) || isUnsupportedCheckinMessage(message)) {
     return { success: false, message: '站点不支持签到' };
@@ -63,13 +78,13 @@ export class AnyRouterAdapter extends NewApiAdapter {
   }
 
   // 验证新凭据时以本次认证的 ID 为准，旧 ID 不能阻止换绑。Key 发现仍由 New API 完成。
-  protected override async readAccessTokenProfile(url: string, token: string) {
-    if (!isAnyRouterAccessToken(this.platformName, url, token)) return super.readAccessTokenProfile(url, token);
+  protected override async readAccessTokenProfile(url: string, token: string, options?: UndiciRequestInit) {
+    if (!isAnyRouterAccessToken(this.platformName, url, token)) return super.readAccessTokenProfile(url, token, options);
     const response = await super.readAccessTokenProfile(ORIGIN, token, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(ANYROUTER_REQUEST_TIMEOUT_MS),
+      method: 'GET', redirect: 'error', signal: options?.signal ?? AbortSignal.timeout(ANYROUTER_REQUEST_TIMEOUT_MS),
     }).catch((error: unknown) => {
       const message = this.formatRequestErrorMessage(error);
-      if (isTokenExpiredError({ message })) throw new Error(INVALID_TOKEN);
+      if (isAccessTokenExpired(message)) throw new Error(INVALID_TOKEN);
       if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE) throw new Error(message);
       if (error instanceof Error && error.name === 'TimeoutError') throw new Error('AnyRouter 账号资料读取超时');
       throw new Error('AnyRouter 账号资料读取失败，请检查站点连接');
@@ -78,12 +93,12 @@ export class AnyRouterAdapter extends NewApiAdapter {
     const failure = newApiAccessTokenFailure(result?.code);
     if (failure) throw new Error(failure);
     if (status < 200 || status >= 300 || result?.success !== true) {
-      if (isTokenExpiredError({ status, message: asTrimmedString(result?.message) })) throw new Error(INVALID_TOKEN);
+      if (isAccessTokenExpired(asTrimmedString(result?.message), status)) throw new Error(INVALID_TOKEN);
       throw new Error('AnyRouter 未返回有效的账号资料');
     }
     const user = result.data;
     if (!user?.id || !Number.isSafeInteger(user.id) || user.id <= 0 || (user.status !== undefined && user.status !== 1)) {
-      throw new Error(INVALID_PROFILE);
+      throw new Error(ANYROUTER_INVALID_PROFILE);
     }
     return response;
   }
@@ -91,7 +106,7 @@ export class AnyRouterAdapter extends NewApiAdapter {
   private async readBoundProfile(token: string, expectedId?: number) {
     const { data, cookieHeader } = await this.readAccessTokenProfile(ORIGIN, token);
     const user = data?.data;
-    if (user?.status !== 1 || (expectedId !== undefined && user.id !== expectedId)) throw new Error(INVALID_PROFILE);
+    if (user?.status !== 1 || (expectedId !== undefined && user.id !== expectedId)) throw new Error(ANYROUTER_INVALID_PROFILE);
     return { user, cookieHeader };
   }
 
@@ -129,13 +144,12 @@ export class AnyRouterAdapter extends NewApiAdapter {
       return this.submitCheckin(headers(claimCookie));
     } catch (error) {
       const message = this.formatRequestErrorMessage(error);
-      return checkinFailure(message, message === INVALID_PROFILE ? INVALID_PROFILE : unknownStatus);
+      return checkinFailure(message, message === ANYROUTER_INVALID_PROFILE ? ANYROUTER_INVALID_PROFILE : unknownStatus);
     }
   }
 
   // 只在本次签到内沿用读取时的 Cookie。提交走单次请求，不跟随重定向或重放。
   private async submitCheckin(headers: Record<string, string>): Promise<CheckinResult> {
-    const unknownResult = 'AnyRouter 未确认签到成功';
     try {
       const response = await this.fetchJsonResponse(CHECKIN_URL, {
         method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(ANYROUTER_REQUEST_TIMEOUT_MS),
@@ -144,18 +158,16 @@ export class AnyRouterAdapter extends NewApiAdapter {
       const claim = parseJsonSafe<CheckinReply>(text);
       const failure = checkinAccessFailure(claim?.code);
       if (failure) return failure;
-      if (!response.ok) {
-        const message = claim ? this.extractResponseMessage(claim) : text;
-        return checkinFailure(message, unknownResult, response.status);
-      }
+      if (!claim && isAliyunEsaBrowserChallenge(text)) return { success: false, message: NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE };
+      if (!response.ok) return checkinFailure(this.extractResponseMessage(claim), UNKNOWN_CLAIM, response.status);
       if (typeof claim?.success === 'boolean' && isAlreadyCheckedInMessage(asTrimmedString(claim.message), 'confirmed')) {
         return alreadyCheckedIn();
       }
-      if (claim?.success !== true) return checkinFailure(claim?.message, unknownResult);
+      if (claim?.success !== true) return checkinFailure(this.extractResponseMessage(claim), UNKNOWN_CLAIM, response.status);
       const amount = claim.data?.quota_awarded;
       return { success: true, message: '签到成功', reward: isNonNegativeNumber(amount) ? String(amount / this.unitsPerCredit) : undefined };
     } catch (error) {
-      return checkinFailure(this.formatRequestErrorMessage(error), unknownResult);
+      return checkinFailure(this.formatRequestErrorMessage(error), UNKNOWN_CLAIM);
     }
   }
 }
