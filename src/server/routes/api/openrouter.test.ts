@@ -435,6 +435,20 @@ describe('OpenRouter', () => {
     }
   });
 
+  async function disableSite() {
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+  }
+
+  it('停用站点仍可只登记管理 Key', async () => {
+    await disableSite();
+    const id = await finish(await create({ autoCreateModelKey: false }));
+    expect((await account(id))?.accessToken === management).toBe(true);
+    expect(calls).toContain('management GET /key');
+    expect(calls).not.toContain('management POST /keys');
+    expect(await tokens()).toHaveLength(0);
+  });
+
   describe.each(['新建连接', '令牌页新建'])('%s', (entry) => {
     async function prepareSubmit() {
       const creationId = randomUUID();
@@ -442,6 +456,34 @@ describe('OpenRouter', () => {
       const accountId = await finish(await create());
       return () => post('/api/account-tokens', { accountId, creationId });
     }
+
+    it('停用站点不登记创建操作、不请求上游，启用后可继续提交原表单', async () => {
+      const { db, schema } = database;
+      const submit = await prepareSubmit();
+      await disableSite();
+      calls.length = 0;
+      const rejected = await submit();
+      expect(rejected.statusCode).toBe(400);
+      expect(rejected.json().message).toBe('站点已禁用，无法创建令牌');
+      expect(calls).toHaveLength(0);
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
+      expect(await tokens()).toHaveLength(0);
+      await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, 1)).run();
+      const created = await submit();
+      if (entry === '新建连接') await finish(created);
+      else expect(created.json().committed).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    });
+
+    it('上游创建过程中停用站点仍按原身份保存已创建的模型 Key', async () => {
+      const submit = await prepareSubmit();
+      onCreate = disableSite;
+      const response = await submit();
+      if (entry === '新建连接') await finish(response);
+      else expect(response.json().committed).toBe(true);
+      expect((await tokens()).some((token) => token.token === modelKey)).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    });
 
     it.each([
       { status: 401, message: '无效或已过期' },

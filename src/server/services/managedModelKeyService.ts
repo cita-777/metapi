@@ -4,6 +4,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
+import { isSiteDisabled } from '../shared/siteStatus.js';
 import { lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
 import { verifyTypedKey } from './accountTokenVerification.js';
@@ -26,6 +27,10 @@ type CreateInput = {
 const pending = new Set<string>();
 const duplicateMessage = '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交';
 
+export function assertModelKeyCreationAllowed(site: Site) {
+  if (isSiteDisabled(site.status)) throw new Error('站点已禁用，无法创建令牌');
+}
+
 /** 同一管理 Key 的并发请求在验证前合并，避免慢验证在首次创建完成后再发起一次。 */
 export async function withModelKeyCreationLock<T>(managementKey: string, action: () => Promise<T>): Promise<T> {
   const fingerprint = createHash('sha256').update(managementKey).digest('hex');
@@ -41,6 +46,7 @@ export async function withModelKeyCreationLock<T>(managementKey: string, action:
 /** 只有两个显式创建入口可调用。提交前登记操作，网络调用不占用数据库事务。 */
 export async function createManagedModelKey(input: CreateInput) {
   const { site, adapter, managementKey, limitUsd } = input;
+  assertModelKeyCreationAllowed(site);
   const account = 'account' in input ? input.account : undefined;
   const name = input.name?.trim() || DEFAULT_API_TOKEN_NAME;
   if (name.includes(managementKey) || /sk-or-/i.test(name)) throw new Error('请填写不含 Key 的名称');

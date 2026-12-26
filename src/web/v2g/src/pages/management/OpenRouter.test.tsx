@@ -15,17 +15,92 @@ setupPageTests();
 const gateway = site({ name: 'OpenRouter', platform: 'openrouter', connectionModes: ['apikey', 'session'] });
 const notice = '保存后会在你的 OpenRouter 账号中新建一个模型 Key';
 
-it('选择 OpenRouter 预设后自动填写完整地址', async () => {
-  server.on({ 'GET /api/sites': [], 'GET /api/accounts': { accounts: [] } });
+async function openSiteEditor() {
+  server.on({ 'GET /api/sites': [], 'GET /api/accounts': { accounts: [] }, 'GET /api/sites/checkin-presets': [] });
   renderPage(<SitesPage />, { path: '/sites?create=1' });
   await screen.findByRole('dialog', { name: '添加站点' });
-  const service = screen.getByRole('combobox', { name: '常用服务' });
+  return screen.getByLabelText<HTMLInputElement>('站点地址');
+}
+
+async function chooseService(name: string, value = 'OpenRouter') {
+  const service = screen.getByRole('combobox', { name });
   fireEvent.keyDown(service, { key: 'ArrowDown' });
-  fireEvent.change(service, { target: { value: 'OpenRouter' } });
-  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
-  fireEvent.keyDown(service, { key: 'Enter' });
-  expect(screen.getByLabelText<HTMLInputElement>('站点地址').value).toBe('https://openrouter.ai/api/v1');
+  fireEvent.change(service, { target: { value } });
+  const option = await screen.findByRole('option', { name: value });
+  fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  fireEvent.click(option);
+}
+
+it('选择 OpenRouter 预设后自动填写完整地址', async () => {
+  const url = await openSiteEditor();
+  await chooseService('常用服务');
+  expect(url.value).toBe('https://openrouter.ai/api/v1');
   expect(screen.getByLabelText<HTMLInputElement>('站点名称').value).toBe('OpenRouter');
+});
+
+it.each(['常用服务', '平台类型'])('通过%s切换到 OpenRouter 及其他平台都保留自定义地址', async (field) => {
+  const url = await openSiteEditor();
+  const custom = 'https://relay.example.test/api/v1';
+  fireEvent.change(url, { target: { value: custom } });
+  fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+  await chooseService(field);
+  expect(url.value).toBe(custom);
+  await chooseService('平台类型', 'New API');
+  expect(url.value).toBe(custom);
+});
+
+it('切换平台可以替换预设地址，切离 OpenRouter 时清除自动填入的官方地址', async () => {
+  const url = await openSiteEditor();
+  await chooseService('常用服务', 'DeepSeek / OpenAI');
+  fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+  await chooseService('平台类型');
+  expect(url.value).toBe('https://openrouter.ai/api/v1');
+  await chooseService('平台类型', 'New API');
+  expect(url.value).toBe('');
+  fireEvent.change(url, { target: { value: 'https://openrouter.ai/api/v1' } });
+  await chooseService('平台类型');
+  await chooseService('平台类型', 'New API');
+  expect(url.value).toBe('https://openrouter.ai/api/v1');
+});
+
+it.each(['常用服务', '平台类型'])('通过%s选择 OpenRouter 后不提交上一平台的签到地址和预设', async (field) => {
+  await openSiteEditor();
+  server.on({
+    'GET /api/sites/checkin-presets': [{ id: 'example', label: '示例面板', platform: 'new-api', automationMode: 'automatic' }],
+    'POST /api/sites': ({ body }: { body: { externalCheckinUrl?: string; checkinPreset?: string } }) => {
+      if (body.externalCheckinUrl || body.checkinPreset === 'example') return reply(400, { message: '签到配置无效' });
+      server.on({ 'GET /api/sites': [gateway] });
+      return { success: true, id: gateway.id };
+    },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+  await chooseService('平台类型', 'New API');
+  fireEvent.click(screen.getByRole('button', { name: '签到' }));
+  await chooseOption('签到方式', /示例面板/);
+  fireEvent.change(screen.getByLabelText('手动签到地址'), { target: { value: '无效地址' } });
+  await chooseService(field);
+  expect(screen.queryByLabelText('手动签到地址')).toBeNull();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '添加站点' }));
+  expect(await screen.findByRole('dialog', { name: '添加连接' })).toBeTruthy();
+});
+
+it('编辑 OpenRouter 时能清除历史签到地址，不显示签到方式', async () => {
+  const old = 'https://legacy.example.test';
+  server.on({
+    'GET /api/sites': [{ ...gateway, externalCheckinUrl: old }],
+    'GET /api/accounts': { accounts: [] },
+    'PUT /api/sites/:id': ({ body }: { body: { externalCheckinUrl?: string } }) => body.externalCheckinUrl === ''
+      ? { success: true, id: gateway.id }
+      : reply(400, { message: '仍有旧签到地址' }),
+  });
+  renderPage(<SitesPage />, { path: '/sites?edit=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '编辑站点' }));
+  const input = dialog.getByLabelText<HTMLInputElement>('手动签到地址');
+  expect(input.value).toBe(old);
+  expect(dialog.queryByText('签到方式')).toBeNull();
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存更改' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑站点' })).toBeNull());
 });
 
 it('管理连接缺少可转发凭据时提供令牌入口，同时展示累计消费', async () => {

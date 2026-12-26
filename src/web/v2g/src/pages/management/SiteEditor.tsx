@@ -1,5 +1,4 @@
 import { usesManagementKey } from "../../../../domain/modelKey";
-import { OPENROUTER_URL } from "../../../../../shared/platformIdentity.js";
 import { useRef, useState } from "react";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
@@ -35,7 +34,7 @@ import {
   platformLabel,
   siteNameFromUrl,
 } from "./siteSetup";
-import { ordinarySiteName } from "../../../../domain/siteConnection";
+import { ordinarySiteName, sitePlatformFields } from "../../../../domain/siteConnection";
 import { analyzePrimarySiteUrl } from "../../../../../shared/sitePrimaryUrl.js";
 import {
   checkinDetectionLabels,
@@ -173,6 +172,7 @@ export function SiteEditor({
   const [draft, setDraft] = useState({
     name: value ? ordinarySiteName(value) : "",
     url: value?.url ?? "",
+    urlAutoFilled: false,
     platform: value?.platform ?? "",
     globalWeight: String(value?.globalWeight ?? 1),
     isPinned: value?.isPinned ?? false,
@@ -218,6 +218,8 @@ export function SiteEditor({
   const action = useResourceAction();
   const detect = useResourceAction();
   const defaultName = siteNameFromUrl(draft.url);
+  const managed = usesManagementKey(draft.platform);
+  const showCheckinUrl = !managed || !!value?.externalCheckinUrl;
   const patch = (change: Partial<typeof draft>) =>
     setDraft((previous) => ({ ...previous, ...change }));
   const patchNetwork = (change: Partial<typeof network>) =>
@@ -225,17 +227,11 @@ export function SiteEditor({
   const choosePreset = (initializationPresetId: string) => {
     const preset = getSiteInitializationPreset(initializationPresetId);
     const previous = getSiteInitializationPreset(draft.initializationPresetId);
-    // 换预设时替换上一个预设填入的内容，保留用户自己改过的。
-    const fromPrevious = (field: string, filled?: string | null) =>
-      field === "" || field === filled;
     action.clearError();
     patch({
       initializationPresetId,
-      platform: preset?.platform ?? "",
-      ...(preset?.defaultUrl || fromPrevious(draft.url, previous?.defaultUrl)
-        ? { url: preset?.defaultUrl ?? "" }
-        : {}),
-      ...(fromPrevious(draft.name, previous?.providerLabel)
+      ...sitePlatformFields(draft, preset?.platform ?? "", !value, preset?.defaultUrl),
+      ...(draft.name === "" || draft.name === previous?.providerLabel
         ? { name: preset?.providerLabel ?? "" }
         : {}),
     });
@@ -248,8 +244,10 @@ export function SiteEditor({
     if (!isValidSiteUrl(url)) throw new Error("地址不正确");
     const name = draft.name.trim() || defaultName;
     if (!name) throw new Error("请填写站点名称");
+    const { urlAutoFilled: _, externalCheckinUrl, ...fields } = draft;
     const payload = {
-      ...draft,
+      ...fields,
+      ...(showCheckinUrl ? { externalCheckinUrl } : {}),
       url,
       name: value && name === ordinarySiteName(value) ? value.name : name,
       globalWeight: Number(draft.globalWeight || 1),
@@ -311,8 +309,7 @@ export function SiteEditor({
         value={draft.platform}
         onChange={(platform) =>
           patch({
-            platform,
-            ...(!value && usesManagementKey(platform) ? { url: OPENROUTER_URL } : {}),
+            ...sitePlatformFields(draft, platform, !value),
             initializationPresetId: "",
             checkinPreset: "auto",
           })
@@ -465,17 +462,19 @@ export function SiteEditor({
           }
         />
       </FormSection>
-      {!usesManagementKey(draft.platform) && <FormSection title="签到">
-        <CheckinFields
-          site={value}
-          platform={draft.platform}
-          urlChanged={draft.url !== value?.url}
-          preset={draft.checkinPreset}
-          onPresetChange={(checkinPreset) => patch({ checkinPreset })}
-        />
+      {showCheckinUrl && <FormSection title="签到" defaultOpen={managed}>
+        {!managed && (
+          <CheckinFields
+            site={value}
+            platform={draft.platform}
+            urlChanged={draft.url !== value?.url}
+            preset={draft.checkinPreset}
+            onPresetChange={(checkinPreset) => patch({ checkinPreset })}
+          />
+        )}
         <Field label="手动签到地址">
           <Input
-            placeholder="留空则使用站点地址"
+            placeholder={managed ? undefined : "留空则使用站点地址"}
             value={draft.externalCheckinUrl}
             onChange={(event) =>
               patch({ externalCheckinUrl: event.target.value })
@@ -603,7 +602,7 @@ export function SiteEditor({
           onChange={(event) => {
             action.clearError();
             detect.clearError();
-            patch({ url: event.target.value });
+            patch({ url: event.target.value, urlAutoFilled: false });
           }}
           onBlur={() => patch({ url: completeSiteUrl(draft.url) })}
         />

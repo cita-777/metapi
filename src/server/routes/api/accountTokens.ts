@@ -577,7 +577,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const account = row.accounts;
     const site = row.sites;
 
-    if (isSiteDisabled(site.status)) {
+    if (!managed && isSiteDisabled(site.status)) {
       return reply.code(400).send({ success: false, message: '站点已禁用，无法创建令牌' });
     }
 
