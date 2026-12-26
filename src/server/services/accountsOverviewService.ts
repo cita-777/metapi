@@ -37,7 +37,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
 
 export type AccountsSnapshotPayload = {
   accounts: AccountOverviewRow[];
-  sites: Array<typeof schema.sites.$inferSelect>;
+  sites: Array<typeof schema.sites.$inferSelect & { oauthAccountCount?: number }>;
 };
 
 const ACCOUNTS_SNAPSHOT_TTL_MS = 15_000;
@@ -180,6 +180,10 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
     if (legacy) parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
   }
 
+  const oauthCounts = new Map<number, number>();
+  for (const { accounts } of rows) {
+    if (hasOauthProvider(accounts)) oauthCounts.set(accounts.siteId, (oauthCounts.get(accounts.siteId) ?? 0) + 1);
+  }
   return {
     accounts: rows.map((row) => {
       const credentialMode = resolveStoredCredentialMode(row.accounts);
@@ -213,7 +217,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         }),
       };
     }),
-    sites,
+    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, oauthAccountCount: oauthCounts.get(site.id) ?? 0 })),
   };
 }
 

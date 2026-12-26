@@ -1,4 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +21,7 @@ beforeAll(async () => {
   tokens = await import('./accountTokenService.js');
 });
 beforeEach(async () => {
+  fetchMock.mockReset();
   const { db, schema } = database;
   await db.delete(schema.resourceIdentityOperations).run(); await db.delete(schema.accounts).run(); await db.delete(schema.sites).run(); await db.delete(schema.tokenRoutes).run();
   mocks.verify.mockReset().mockResolvedValue({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' } });
@@ -28,9 +30,9 @@ beforeEach(async () => {
   mocks.balance.mockReset().mockResolvedValue(null); mocks.rebuild.mockReset().mockResolvedValue(true);
 });
 
-async function fixture(mode = 'session') {
+async function fixture(mode = 'session', platform = 'new-api') {
   const { db, schema } = database;
-  const site = await db.insert(schema.sites).values({ name: 'local', url: 'https://credential.example', platform: 'new-api' }).returning().get();
+  const site = await db.insert(schema.sites).values({ name: 'local', url: 'https://credential.example', platform }).returning().get();
   const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: mode === 'session' ? 'old-session' : '', apiToken: 'sk-old', extraConfig: JSON.stringify({ credentialMode: mode, platformUserId: 7, note: 'keep', autoRelogin: { passwordCipher: 'old-secret' } }) }).returning().get();
   const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'restricted', token: 'sk-old', isDefault: true, modelAllowlist: '["only-model"]' }).returning().get();
   const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'only-model' }).returning().get();
@@ -89,20 +91,52 @@ describe('manual credential generation and ownership', () => {
     expect(rows).toMatchObject([{ enabled: false, modelAllowlist: '["chosen"]' }]);
   });
 
-  it.each([
-    ['当前 Key 还在站点上', ['sk-other', 'old'], false],
-    ['列表里有打码的 Key', ['sk-other', 'sk-new***tail'], false],
-    ['可能还有下一页', Array.from({ length: 10 }, (_, index) => `sk-${index}`), false],
-    ['没读到列表', [], false],
-    ['完整列表里已经没有当前 Key', ['sk-other'], true],
-  ])('更换凭据时%s', async (_name, keys, replaced) => {
+  it('更换凭据时适配器只返回数组，未证明完整则保留原 Key', async () => {
     const { account, site } = await fixture();
-    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'alice' }, apiToken: 'sk-other' });
-    mocks.listed.mockResolvedValueOnce(keys.map((key) => ({ name: 'key', key })));
+    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, apiToken: 'sk-other' });
+    mocks.listed.mockResolvedValueOnce([{ name: 'other', key: 'sk-other' }]);
     const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session' });
-    const expected = replaced ? 'sk-other' : 'sk-old';
-    expect(result.account.apiToken).toBe(expected);
-    expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ token: expected });
+    expect(result.account.apiToken).toBe('sk-old');
+    expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ token: 'sk-old' });
+  });
+
+  it('用户明确清空 Key 时不读取清单，也不采用验证返回的 Key', async () => {
+    const { account, site } = await fixture();
+    mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, apiToken: 'sk-other' });
+    const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'new-session', updates: { apiToken: null } });
+    expect(result.account.apiToken).toBeNull();
+    expect(mocks.listed).not.toHaveBeenCalled();
+  });
+
+  describe.each(['new-api', 'sub2api'])('%s 更换凭据时回退读取清单', (platform) => {
+    it.each([
+      ['当前 Key 还在站点上', ['sk-other', 'old'], 'sk-old'],
+      ['原 Key 带 Bearer 前缀', ['sk-other', 'Bearer sk-old', 'sk-third'], 'sk-old'],
+      ['列表里有打码的 Key', ['sk-other', 'sk-new***tail'], 'sk-old'],
+      ['列表里有空 Key', ['sk-other', ''], 'sk-old'],
+      ['读取失败', [], 'sk-old'],
+      ['两页共 101 条漏掉原 Key', Array.from({ length: 101 }, (_, i) => `sk-${i}`), 'sk-old'],
+      ['单页完整 10 条且确认缺失', Array.from({ length: 10 }, (_, i) => `sk-${i}`), 'sk-0'],
+    ] as const)('%s', async (_name, keys, expected) => {
+      const { getAdapter } = await vi.importActual<typeof import('./platforms/index.js')>('./platforms/index.js');
+      const adapter = getAdapter(platform)!;
+      const { account, site } = await fixture('session', platform);
+      mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, apiToken: keys[0] ?? 'sk-other' });
+      mocks.listed.mockImplementationOnce(adapter.getApiTokens.bind(adapter));
+      const items = keys.map((key, i) => ({ id: i + 1, key, status: 1 }));
+      fetchMock.mockImplementation(async (url: string) => {
+        if (!items.length || url.includes('/batch/keys')) return Response.json({ success: false }, { status: 503 });
+        const page = Number(new URL(url).searchParams.get(platform === 'sub2api' ? 'page' : 'p')) || 1;
+        const data = { page, page_size: 100, total: items.length, items: items.slice((page - 1) * 100, page * 100) };
+        return Response.json(platform === 'sub2api' ? { code: 0, data } : { success: true, data });
+      });
+      const result = await credentials.updateAccountSessionCredentials(account, site, {
+        accessToken: platform === 'new-api' ? 'nap_' + 'a'.repeat(43) : 'new-session',
+      });
+      expect(result.account.apiToken).toBe(expected);
+      expect(await tokens.getPreferredAccountToken(account.id)).toMatchObject({ token: expected });
+      if (keys.length === 101) expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('原来没有 Key 时，用站点返回的补上', async () => {

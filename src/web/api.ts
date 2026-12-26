@@ -649,6 +649,7 @@ export type OAuthQuotaInfo = {
 
 export type OAuthConnectionInfo = {
   accountId: number;
+  accountStatus?: string | null;
   siteId: number;
   provider: string;
   username?: string | null;
@@ -667,7 +668,7 @@ export type OAuthConnectionInfo = {
   useSystemProxy?: boolean;
   routeUnit?: OAuthRouteUnitSummary | null;
   routeParticipation?: OAuthRouteParticipation | null;
-  site?: { id: number; name: string; url: string; platform: string } | null;
+  site?: { id: number; name: string; url: string; platform: string; status?: string } | null;
 };
 
 export type OAuthConnectionsResponse = {
@@ -755,7 +756,8 @@ function parseAuthInfo(value: unknown): AuthInfo {
 export const api = {
   // Sites
   addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/sites/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}, scope: 'ordinary' | 'oauth' = 'ordinary') =>
+    request<{ success: true; id: number }>(`/api/sites/${id}?view=management&scope=${scope}`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
   addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
   updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number; coverageRefresh?: unknown }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
@@ -780,15 +782,15 @@ export const api = {
       body: JSON.stringify(data),
     }),
   updateSite: (id: number, data: any, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/sites/${id}`, {
+    request(`/api/sites/${id}?scope=ordinary`, {
       ...requestOptions,
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/sites/${id}`, { ...requestOptions, method: "DELETE" }),
-  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>("/api/sites/batch", {
+  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
+    request(`/api/sites/${id}${buildQueryString({ scope })}`, { ...requestOptions, method: "DELETE" }),
+  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
+    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>(`/api/sites/batch${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),
@@ -807,8 +809,9 @@ export const api = {
     siteId: number,
     models: string[],
     requestOptions: ApiRequestOptions = {},
+    scope?: "ordinary",
   ) =>
-    request(`/api/sites/${siteId}/disabled-models`, {
+    request(`/api/sites/${siteId}/disabled-models${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "PUT",
       body: JSON.stringify({ models }),
@@ -826,8 +829,9 @@ export const api = {
       latencyThresholdMs?: number;
     },
     requestOptions: ApiRequestOptions = {},
+    scope?: "ordinary",
   ) =>
-    request(`/api/sites/${siteId}/probe-now`, {
+    request(`/api/sites/${siteId}/probe-now${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(options || {}),
@@ -1464,7 +1468,7 @@ export const api = {
         body: JSON.stringify({ callbackUrl }),
       },
     ) as Promise<{ success: true }>,
-  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
+  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number; siteId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
   getOAuthConnections: (
     params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
     requestOptions: ApiRequestOptions = {},
@@ -1560,7 +1564,11 @@ export const api = {
       method: "DELETE",
     }) as Promise<{ success: true }>,
 
-  getCheckinQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(checkinQuerySchema, await request<unknown>(`/api/checkin/logs${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
+  getCheckinQuery: async (query: RecordQuery & { includeDetached?: boolean }, options: ApiRequestOptions = {}) =>
+    parseContract(checkinQuerySchema, await request<unknown>(
+      `/api/checkin/logs${buildQueryString({ ...query, view: 'query', includeDetached: query.includeDetached === false ? 0 : 1 })}`,
+      options,
+    ), ZOD_RESPONSE_ERROR_MESSAGE),
   triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
   getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(eventsQuerySchema, await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
   getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => parseContract(announcementItemSchema, await request<unknown>(`/api/site-announcements/${id}`, options), ZOD_RESPONSE_ERROR_MESSAGE),

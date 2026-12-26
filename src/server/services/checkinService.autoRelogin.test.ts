@@ -581,9 +581,9 @@ describe('checkinService auto relogin', () => {
         },
         sites: {
           id: 18,
-          name: 'done-hub',
-          url: 'https://done.example.com',
-          platform: 'donehub',
+          name: 'panel',
+          url: 'https://panel.example.test',
+          platform: 'new-api',
         },
       },
     ]);

@@ -39,10 +39,6 @@ import {
   createSingleChunkStreamReader,
   looksLikeResponsesSseText,
 } from '../runtime/responsesSseFinal.js';
-import {
-  createGeminiCliStreamReader,
-  unwrapGeminiCliPayload,
-} from '../../transformers/gemini/generate-content/cliBridge.js';
 import { isCodexResponsesSurface } from '../cliProfiles/codexProfile.js';
 import { getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
@@ -971,9 +967,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
             } catch {
               upstreamData = rawText;
             }
-            if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
-              upstreamData = unwrapGeminiCliPayload(upstreamData);
-            }
             if (codexSessionStoreKey) {
               rememberCodexSessionResponseId(codexSessionStoreKey, upstreamData);
             }
@@ -1052,10 +1045,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
           startSseResponse();
 
-          const upstreamReader = getRuntimeResponseReader(upstream);
-          const baseReader = selected.site.platform.trim().toLowerCase() === 'gemini-cli' && upstreamReader
-            ? createGeminiCliStreamReader(upstreamReader)
-            : upstreamReader;
+          const baseReader = getRuntimeResponseReader(upstream);
           let rawText = '';
           const decoder = new TextDecoder();
           const reader = baseReader
@@ -1139,9 +1129,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
               upstreamData = rawText;
             }
           }
-        }
-        if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
-          upstreamData = unwrapGeminiCliPayload(upstreamData);
         }
         if (codexSessionStoreKey) {
           rememberCodexSessionResponseId(codexSessionStoreKey, upstreamData);

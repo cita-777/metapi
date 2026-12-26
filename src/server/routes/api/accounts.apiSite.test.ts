@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -131,6 +132,50 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(firstEndpoint?.cooldownUntil).toBeTruthy();
     expect(firstEndpoint?.lastFailureReason).toContain('HTTP 502');
     expect(secondEndpoint?.lastSelectedAt).toBeTruthy();
+  });
+
+  it.each([
+    ['读取失败', '目标 API Key 模型获取失败，身份未变更'],
+    ['返回空目录', '目标 API Key 未返回可用模型，身份未变更'],
+  ])('用 API Key 变更身份时模型目录%s，端点仍按原策略切换并返回 422，原身份不变', async (scenario, message) => {
+    const site = await db.insert(schema.sites).values({ name: 'panel', url: 'https://panel.example.test', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session', apiToken: 'sk-old' }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'old', token: 'sk-old', isDefault: true }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'old' }).returning().get();
+    const channel = await db.insert(schema.routeChannels).values({ routeId: route.id, accountId: account.id, tokenId: token.id }).returning().get();
+    const urls = ['https://first.example.test', 'https://second.example.test'];
+    await db.insert(schema.siteApiEndpoints).values(urls.map((url, sortOrder) => ({ siteId: site.id, url, sortOrder }))).run();
+    getModelsMock.mockRejectedValueOnce(new Error('HTTP 503: unavailable'));
+    if (scenario === '读取失败') getModelsMock.mockRejectedValueOnce(new Error('模型获取失败 private detail sk-target'));
+    else getModelsMock.mockResolvedValueOnce([]);
+
+    const response = await app.inject({
+      method: 'POST', url: `/api/accounts/${account.id}/identity-change`,
+      payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-target', expectedRevision: account.identityRevision, operationKey: randomUUID() },
+    });
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toEqual({ message });
+    expect(getModelsMock.mock.calls.map(([url]) => url)).toEqual(urls);
+    const [first, second] = await db.select().from(schema.siteApiEndpoints).orderBy(schema.siteApiEndpoints.sortOrder).all();
+    expect(first.cooldownUntil).toBeTruthy();
+    expect(first.lastFailureReason).toContain('HTTP 503');
+    expect(scenario === '读取失败' ? second.lastFailedAt : second.lastSelectedAt).toBeTruthy();
+    expect(await db.select().from(schema.accounts).all()).toEqual([account]);
+    expect(await db.select().from(schema.accountTokens).all()).toEqual([token]);
+    expect(await db.select().from(schema.routeChannels).all()).toEqual([channel]);
+    expect(await db.select().from(schema.resourceIdentityOperations).all()).toEqual([]);
+  });
+
+  it('新增 API Key 账号时模型获取失败返回 400，账号不入库', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'panel', url: 'https://panel.example.test', platform: 'new-api' }).returning().get();
+    getModelsMock.mockRejectedValueOnce(new Error('模型获取失败'));
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts',
+      payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-target' },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ success: false, message: '模型获取失败' });
+    expect(await db.select().from(schema.accounts).all()).toEqual([]);
   });
 
   it('keeps session verification on the panel host even when api endpoints exist', async () => {

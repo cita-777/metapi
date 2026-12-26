@@ -40,7 +40,7 @@ describe('conversationFileCapabilities', () => {
     });
   });
 
-  it('describes native remote-document support for claude messages and inline-only support for gemini chat paths', () => {
+  it('describes native remote-document support for claude messages and inline-only support for Antigravity chat paths', () => {
     expect(resolveConversationFileEndpointCapability({
       sitePlatform: 'claude',
       endpoint: 'messages',
@@ -52,7 +52,7 @@ describe('conversationFileCapabilities', () => {
     });
 
     expect(resolveConversationFileEndpointCapability({
-      sitePlatform: 'gemini-cli',
+      sitePlatform: 'antigravity',
       endpoint: 'chat',
     })).toMatchObject({
       image: 'native',

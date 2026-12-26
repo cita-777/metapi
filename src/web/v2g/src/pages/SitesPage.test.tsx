@@ -2,7 +2,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
-import { chooseFromMenu, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
 import SitesPage from './SitesPage';
 // 页面按需加载这些抽屉，先加载好，测试不用等。
@@ -26,6 +26,7 @@ const SITES = [
   site({ id: 4, name: '旧站', status: 'disabled', accountCount: 0 }),
   site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', accountCount: 0 }),
   site({ id: 6, name: '云雀', totalBalance: 20 }),
+  site({ id: 7, name: '松林', accountCount: 0 }),
 ];
 const ACCOUNTS = [
   connection({ id: 11, siteId: 1, displayName: '主力', note: '月底到期' }),
@@ -63,7 +64,7 @@ const alertText = async () => (await screen.findByRole('alert')).textContent;
 describe('查找站点', () => {
   it('没有连接的站点排在后面，搜索连接的名称和备注能找到它的站点', async () => {
     open();
-    expect(await names()).toEqual(['晨星', '远山', '云雀', '空站', '旧站', '订阅站']);
+    expect(await names()).toEqual(['晨星', '远山', '云雀', '空站', '旧站', '松林']);
     const search = screen.getByRole('searchbox', { name: '搜索站点' });
     fireEvent.change(search, { target: { value: '月底' } });
     await waitFor(async () => expect(await names()).toEqual(['晨星']));
@@ -123,11 +124,20 @@ describe('从地址打开', () => {
     expect(within(editor).getByRole('combobox', { name: '所属站点' }).textContent).toContain('空站');
   });
 
-  it('只能授权的站点改去 OAuth 页，并带上提供商', async () => {
-    const page = open();
-    await wall();
-    await chooseFromMenu('订阅站', '添加订阅账号');
+  it('只能授权的站点不出现在列表，旧添加地址改去授权页并带上提供商', async () => {
+    const page = open('/sites?connect=5');
     await waitFor(() => expect(page.address()).toBe('/oauth?create=1&provider=codex'));
+    expect(screen.queryByRole('dialog', { name: '添加连接' })).toBeNull();
+    expect(screen.queryByText('订阅站')).toBeNull();
+    expect(server.requests('GET /api/oauth/providers')).toHaveLength(0);
+  });
+
+  it('从旧地址打开订阅账号时直接跳转到授权管理', async () => {
+    const page = open('/sites?connection=22', {
+      accounts: [...ACCOUNTS, connection({ id: 22, siteId: 5, oauthProvider: 'codex' })],
+    });
+    await waitFor(() => expect(page.address()).toBe('/oauth?edit=22'));
+    expect(screen.queryByRole('dialog', { name: '编辑连接' })).toBeNull();
   });
 });
 
@@ -217,6 +227,112 @@ it('API Key 失效的连接卡片显示“更新凭据”，默认命名的连�
   await chooseFromMenu('晨星 #2', '删除');
   const confirm = await screen.findByRole('alertdialog');
   expect(confirm.textContent).toContain('删除 API Key #2？');
+});
+
+describe('普通接入和订阅授权分开管理', () => {
+  const host = site({
+    id: 8, name: 'Anthropic Claude OAuth', platform: 'claude', url: 'https://api.anthropic.com',
+    oauthProvider: 'claude', accountCount: 2, oauthAccountCount: 1, connectionModes: ['apikey'],
+  });
+  const key = connection({ id: 81, siteId: host.id, displayName: '普通密钥', site: host });
+  const subscription = connection({
+    id: 82, siteId: host.id, displayName: '单独订阅', site: host, oauthProvider: 'claude', status: 'expired',
+  });
+
+  it('只有空的内置宿主时，可以从空列表添加普通 Claude API Key', async () => {
+    const page = open('/sites', {
+      sites: [SITES[4]!, { ...host, accountCount: 0, oauthAccountCount: 0 }], accounts: [],
+    });
+    await screen.findByText('还没有站点');
+    press('添加连接');
+    const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+    expect(page.address()).toBe('/sites?connect=any');
+    expect(dialog.getByRole('combobox', { name: '所属站点' }).textContent).toContain('Anthropic Claude');
+    expect(dialog.getByLabelText(/^API Key/)).toBeTruthy();
+    expect(dialog.queryByText(/OAuth/)).toBeNull();
+  });
+
+  it('旧站点筛选链接定位到对应订阅站点', async () => {
+    const page = open('/sites?siteId=8', { sites: [host], accounts: [subscription] });
+    await waitFor(() => expect(page.address()).toBe('/oauth?siteId=8'));
+    expect(screen.queryByText('单独订阅')).toBeNull();
+  });
+
+  it('没有普通连接的授权宿主不占站点数量，仍能直接为同址站点添加 API Key', async () => {
+    const page = open('/sites?connect=8', {
+      sites: [SITES[4]!, { ...host, accountCount: 1 }], accounts: [subscription],
+    });
+    const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+    expect(dialog.getByRole('combobox', { name: '所属站点' }).textContent).toContain('Anthropic Claude');
+    expect(dialog.queryByText(/OAuth/)).toBeNull();
+    expect(dialog.queryByRole('button', { name: '账号密码' })).toBeNull();
+    expect(dialog.queryByRole('button', { name: '站点级访问令牌' })).toBeNull();
+    expect(page.address()).toBe('/sites?connect=8');
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    await screen.findByText('还没有站点');
+    expect(screen.queryByText('单独订阅')).toBeNull();
+    expect(server.requests('GET /api/oauth/providers')).toHaveLength(0);
+  });
+
+  it('混合站点保留普通连接，不提供整站操作，批量全选只提交可见连接', async () => {
+    server.on({
+      'POST /api/sites/batch': { success: true, successIds: [1], failedItems: [] },
+      'PUT /api/accounts/:id': { success: true, id: key.id, identityRevision: 2 },
+    });
+    open('/sites', { sites: [SITES[0]!, host], accounts: [ACCOUNTS[0]!, key, subscription] });
+    await wall();
+    expect(screen.getByText('共享站点，仅可单独管理连接')).toBeTruthy();
+    expect(screen.queryByText(/单独订阅|OAuth/)).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: '启用站点 Anthropic Claude' }));
+    expect(server.writes()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /^普通密钥，/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑连接' }));
+    expect(dialog.queryByText(/OAuth/)).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    pick('晨星');
+    expect(screen.queryByRole('checkbox', { name: '选择 Anthropic Claude' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: '选择 普通密钥' })).toBeTruthy();
+    batch('全选本页');
+    batch('停用');
+    await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/81']));
+    const request = server.requests('POST /api/sites/batch')[0]!;
+    expect(request.body).toEqual({ ids: [1], action: 'disable' });
+    expect(request.query.get('scope')).toBe('ordinary');
+  });
+
+  it('普通连接切换到 Key 站点后不带入其他站点的会话或账号密码', async () => {
+    const other = site({ id: 9, name: '自建 Codex', platform: 'codex', connectionModes: ['apikey'] });
+    open('/sites?connect=2', { sites: [SITES[1]!, other, SITES[4]!], accounts: [] });
+    const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+    expect(dialog.queryByRole('button', { name: 'OAuth' })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '账号密码' }));
+    expect(dialog.getByLabelText('邮箱')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '站点级访问令牌' }));
+    fireEvent.change(dialog.getByLabelText('站点级访问令牌'), { target: { value: 'sample-session' } });
+    await chooseOption('所属站点', '自建 Codex');
+    const input = await dialog.findByLabelText<HTMLTextAreaElement>(/^API Key/);
+    expect(input.value).toBe('');
+    expect(dialog.queryByText('账号密码')).toBeNull();
+    expect(dialog.queryByText('站点级访问令牌')).toBeNull();
+    expect(server.requests('GET /api/oauth/providers')).toHaveLength(0);
+  });
+
+  it('站点仅允许一种面板凭据时直接显示对应输入框', async () => {
+    open('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session'] }], accounts: [] });
+    const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+    expect(dialog.getByLabelText('站点级访问令牌')).toBeTruthy();
+    expect(dialog.queryByLabelText(/^API Key/)).toBeNull();
+  });
+
+  it('服务端限制的连接方式优先于平台的默认选项', async () => {
+    open('/sites?connect=1', { sites: [{ ...SITES[0]!, connectionModes: ['session', 'apikey'] }], accounts: [] });
+    const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+    expect(dialog.getByRole('button', { name: '站点级访问令牌' })).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: '账号密码' })).toBeNull();
+    expect(dialog.queryByRole('button', { name: 'OAuth' })).toBeNull();
+    expect(server.requests('GET /api/oauth/providers')).toHaveLength(0);
+  });
 });
 
 describe('批量操作', () => {
@@ -369,6 +485,7 @@ describe('连接的更多操作', () => {
     await screen.findByText('模型已在这个站点禁用');
     fireEvent.click(screen.getByRole('button', { name: '恢复 model-b' }));
     await screen.findByText('模型已恢复');
+    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.query.get('scope')).toBe('ordinary');
     expect(server.requests('PUT /api/sites/:id/disabled-models').map(({ body }) => body)).toEqual([
       { models: ['model-b', 'model-z', 'model-a'] },
       { models: ['model-z'] },
@@ -420,6 +537,7 @@ describe('站点的更多操作', () => {
     await chooseFromMenu('晨星', '置顶');
     await screen.findByText('已置顶');
     expect(server.requests('PUT /api/sites/:id')[0]?.body).toEqual({ isPinned: true });
+    expect(server.requests('PUT /api/sites/:id')[0]?.query.get('scope')).toBe('ordinary');
     await chooseFromMenu('晨星', '打开站点网页');
     await chooseFromMenu('晨星', '打开签到页');
     expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://checkin.example.test/']);
@@ -460,6 +578,7 @@ describe('站点的更多操作', () => {
     fireEvent.change(panel.getByLabelText(/^最大延迟/), { target: { value: '5000' } });
     fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
     const results = within(await panel.findByRole('region', { name: '测试结果' }));
+    expect(server.requests('POST /api/sites/:id/probe-now')[0]?.query.get('scope')).toBe('ordinary');
     expect(server.requests('POST /api/sites/:id/probe-now')[0]?.body).toEqual({
       scope: 'all',
       accountId: 11,

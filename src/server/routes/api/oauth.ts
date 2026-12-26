@@ -305,7 +305,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     },
   );
 
-  app.get<{ Querystring: { limit?: string; offset?: string; beforeId?: string; accountId?: string; view?: string } }>(
+  app.get<{ Querystring: { limit?: string; offset?: string; beforeId?: string; accountId?: string; siteId?: string; view?: string } }>(
     '/api/oauth/connections',
     { preHandler: [limitOauthConnectionRead] },
     async (request, reply) => {
@@ -318,6 +318,10 @@ export async function oauthRoutes(app: FastifyInstance) {
       const limit = request.query.limit === undefined ? undefined : parseIntegerIdOrNull(request.query.limit);
       const beforeId = request.query.beforeId === undefined ? undefined : parseIntegerIdOrNull(request.query.beforeId);
       const accountId = request.query.accountId === undefined ? undefined : parseIntegerIdOrNull(request.query.accountId);
+      const siteId = request.query.siteId === undefined ? undefined : Number(request.query.siteId);
+      if (siteId !== undefined && (!Number.isSafeInteger(siteId) || siteId <= 0 || !/^[1-9]\d*$/.test(request.query.siteId ?? ''))) {
+        return reply.code(400).send({ message: '站点 ID 无效' });
+      }
       const offset = request.query.offset === undefined
         ? undefined
         : (() => {
@@ -342,6 +346,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         offset: offset ?? undefined,
         beforeId: beforeId ?? undefined,
         accountId: accountId ?? undefined,
+        siteId,
       });
       if (request.query.view !== 'management') return result;
       reply.header('Cache-Control', 'no-store');
@@ -376,6 +381,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           },
         );
       } catch (error: any) {
+        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
         return reply.code(404).send({ message: error?.message || '没有找到这个 OAuth 连接，请刷新页面' });
       }
     },

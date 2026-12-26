@@ -8,6 +8,8 @@ import { checkinAccount, checkinAll } from '../../services/checkinService.js';
 import { startBackgroundTask, summarizeCheckinResults } from '../../services/backgroundTaskService.js';
 import { listCheckinLogs } from '../../services/checkinLogService.js';
 
+const checkinQuerySchema = operationsQuerySchema.extend({ includeDetached: z.enum(['0', '1']).optional() });
+
 function buildCheckinAccountLabel(item: any): string {
   const username = item?.username || (item?.accountId ? `#${item.accountId}` : 'unknown');
   const site = item?.site || 'unknown-site';
@@ -119,9 +121,9 @@ export async function checkinRoutes(app: FastifyInstance) {
   // Get check-in logs
   app.get<{ Querystring: { limit?: string; offset?: string; accountId?: string; view?: string } }>('/api/checkin/logs', async (request, reply) => {
     if (request.query.view === 'query') {
-      const parsed = operationsQuerySchema.safeParse(request.query);
+      const parsed = checkinQuerySchema.safeParse(request.query);
       if (!parsed.success) return reply.code(400).send({ success: false, message: '签到查询参数无效' });
-      return queryCheckinLogs(parsed.data);
+      return queryCheckinLogs(parsed.data, { includeDetached: parsed.data.includeDetached === '1' });
     }
     const limit = parseInt(request.query.limit || '50', 10);
     const offset = parseInt(request.query.offset || '0', 10);

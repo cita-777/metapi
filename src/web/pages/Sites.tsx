@@ -26,9 +26,10 @@ import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
 import SiteCreatedModal from '../components/SiteCreatedModal.js';
 import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js';
-import { tr } from '../i18n.js';
+import { formatMessage, tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
+import { ordinarySiteName, requiresOAuth, siteProvider } from '../domain/siteConnection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -77,6 +78,7 @@ type SiteRow = {
   isPinned?: boolean;
   sortOrder?: number;
   totalBalance?: number;
+  oauthAccountCount?: number;
   subscriptionSummary?: SiteSubscriptionSummary | null;
   createdAt?: string;
   postRefreshProbeEnabled?: boolean;
@@ -117,12 +119,6 @@ function buildSiteApiEndpointSummary(site?: Pick<SiteRow, 'apiEndpoints'> | null
 
 function formatUsd(value?: number | null): string {
   return `$${(value || 0).toFixed(2)}`;
-}
-
-function resolveSiteCreatedSessionLabel(platform?: string | null): string {
-  const normalized = (platform || '').trim().toLowerCase();
-  if (normalized === 'codex') return '添加 OAuth 连接';
-  return '添加账号（用户名密码登录）';
 }
 
 /**
@@ -239,11 +235,7 @@ function SiteBalanceDisplay(props: {
 
 const platformColors: Record<string, string> = {
   'new-api': 'badge-info',
-  'one-api': 'badge-success',
   anyrouter: 'badge-warning',
-  veloera: 'badge-warning',
-  'one-hub': 'badge-muted',
-  'done-hub': 'badge-muted',
   sub2api: 'badge-muted',
   orcarouter: 'badge-warning',
   cheaperinference: 'badge-warning',
@@ -258,17 +250,13 @@ const platformColors: Record<string, string> = {
 const SITE_PLATFORM_OPTIONS = [
   { value: '', label: '平台类型（可自动检测）' },
   { value: 'new-api', label: 'new-api', description: '聚合面板，适合多渠道统一管理' },
-  { value: 'one-api', label: 'one-api', description: '经典聚合面板，常见于通用 OpenAI 中转' },
   { value: 'anyrouter', label: 'anyrouter', description: 'any大善人今天还能用吗' },
-  { value: 'veloera', label: 'veloera', description: 'Veloera 兼容站点，常见于聚合代理场景' },
-  { value: 'one-hub', label: 'one-hub', description: '聚合面板，偏向多账号统一管理' },
-  { value: 'done-hub', label: 'done-hub', description: '聚合面板，适合统一转发与管理' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
   { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },
   { value: 'cheaperinference', label: 'cheaperinference', description: 'Cheaper Inference 官方 OpenAI 兼容网关，ci_live_ API Key 直连' },
   { value: 'nodecode', label: 'nodecode', description: 'Nodecode 官方 OpenAI 兼容网关，sk-nc- API Key 直连' },
   { value: 'openai', label: 'openai', description: '通用 OpenAI 兼容接口，手填 Base URL 即可' },
-  { value: 'codex', label: 'codex', description: 'Codex OAuth / Session 优先入口' },
+  { value: 'codex', label: 'codex', description: '自建 Codex 兼容接口，使用 API Key 接入' },
   { value: 'claude', label: 'claude', description: '通用 Claude / Anthropic 兼容接口' },
   { value: 'gemini', label: 'gemini', description: '通用 Gemini / Google AI 兼容接口' },
   { value: 'cliproxyapi', label: 'cliproxyapi', description: 'CPA接入口' },
@@ -459,8 +447,9 @@ export default function Sites() {
   const load = async () => {
     try {
       const rows = await api.getSites();
-      setSites(rows || []);
-      setSelectedSiteIds((current) => current.filter((id) => (rows || []).some((site: SiteRow) => site.id === id)));
+      if (!Array.isArray(rows)) throw new Error('加载站点列表失败');
+      // 隐藏行仍有排序位置。只在显示与选择时过滤，排序时保留完整分组。
+      setSites(rows);
     } catch {
       toast.error('加载站点列表失败');
     } finally {
@@ -491,13 +480,21 @@ export default function Sites() {
   }, [editor]);
 
   const sortedSites = useMemo(
-    () => sortItemsForDisplay(sites.filter((site) => !enabledOnly || site.status !== 'disabled'), sortMode, (site) => site.totalBalance || 0),
+    () => sortItemsForDisplay(
+      sites.filter((site) => !requiresOAuth(site) && (!enabledOnly || site.status !== 'disabled')),
+      sortMode,
+      (site) => site.totalBalance || 0,
+    ),
     [sites, sortMode, enabledOnly],
   );
+  const editableSiteIds = useMemo(
+    () => new Set(sortedSites.filter((site) => !site.oauthAccountCount).map((site) => site.id)),
+    [sortedSites],
+  );
   useEffect(() => {
-    setSelectedSiteIds((current) => current.filter((id) => sortedSites.some((site) => site.id === id)));
-  }, [sortedSites]);
-  const allVisibleSitesSelected = sortedSites.length > 0 && sortedSites.every((site) => selectedSiteIds.includes(site.id));
+    setSelectedSiteIds((current) => current.filter((id) => editableSiteIds.has(id)));
+  }, [editableSiteIds]);
+  const allVisibleSitesSelected = editableSiteIds.size > 0 && [...editableSiteIds].every((id) => selectedSiteIds.includes(id));
 
   const platformOptions = useMemo(() => {
     const current = form.platform.trim();
@@ -644,7 +641,7 @@ export default function Sites() {
     if (!editor || editor.mode !== 'edit') return;
     setDisabledModelsSaving(true);
     try {
-      await api.updateSiteDisabledModels(editor.editingSiteId, disabledModels);
+      await api.updateSiteDisabledModels(editor.editingSiteId, disabledModels, {}, 'ordinary');
       try {
         await api.rebuildRoutes(false, false);
         toast.success('禁用模型列表已保存，路由已重建');
@@ -696,7 +693,7 @@ export default function Sites() {
 
     try {
       const token = getAuthToken(localStorage);
-      const params = new URLSearchParams({ scope: probeScope });
+      const params = new URLSearchParams({ scope: probeScope, siteScope: 'ordinary' });
       if (probeScope === 'single' && probeModel.trim()) params.set('modelName', probeModel.trim());
       const threshold = parseInt(probeLatencyThreshold, 10);
       if (Number.isFinite(threshold) && threshold > 0) params.set('latencyThresholdMs', String(threshold));
@@ -890,6 +887,14 @@ export default function Sites() {
           const createdPlatform = typeof created?.platform === 'string' && created.platform.trim()
             ? created.platform.trim()
             : payload.platform;
+          const target = { platform: createdPlatform, url: created?.url || payload.url };
+          if (requiresOAuth(target)) {
+            const provider = siteProvider(target);
+            closeEditor();
+            if (provider) navigate(`/oauth?create=1&provider=${encodeURIComponent(provider)}`);
+            else void load();
+            return;
+          }
           const returnedPreset = getSiteInitializationPreset(created?.initializationPresetId);
           const fallbackPreset = selectedInitializationPreset && selectedInitializationPreset.platform === createdPlatform
             ? selectedInitializationPreset
@@ -987,27 +992,15 @@ export default function Sites() {
    */
   const openSiteConnectionFlow = (input: {
     siteId: number;
-    platform?: string | null;
     initializationPresetId?: string | null;
     choice: 'session' | 'apikey';
   }) => {
-    const platform = input.platform?.toLowerCase().trim();
     const params = buildSiteConnectionSearchParams({
       siteId: input.siteId,
       initializationPresetId: input.initializationPresetId,
     });
 
-    if (input.choice === 'session') {
-      if (platform === 'codex') {
-        params.set('provider', 'codex');
-        navigate(`/oauth?${params.toString()}`);
-        return;
-      }
-      navigate(`/accounts?${params.toString()}`);
-      return;
-    }
-
-    params.set('segment', 'apikey');
+    if (input.choice === 'apikey') params.set('segment', 'apikey');
     navigate(`/accounts?${params.toString()}`);
   };
 
@@ -1017,7 +1010,6 @@ export default function Sites() {
     if (choice === 'session' || choice === 'apikey') {
       openSiteConnectionFlow({
         siteId: createdSiteForChoice.id,
-        platform: createdSiteForChoice.platform,
         initializationPresetId: createdSiteForChoice.initializationPresetId,
         choice,
       });
@@ -1108,7 +1100,6 @@ export default function Sites() {
   const handleOpenSiteApiKey = (site: SiteRow) => {
     openSiteConnectionFlow({
       siteId: site.id,
-      platform: site.platform,
       initializationPresetId: detectSiteInitializationPreset(site.url, site.platform)?.id || null,
       choice: 'apikey',
     });
@@ -1129,7 +1120,7 @@ export default function Sites() {
   };
 
   const handleMoveCustomOrder = async (site: SiteRow, direction: 'up' | 'down') => {
-    const updates = buildCustomReorderUpdates(sites, site.id, direction, sortedSites.map((item) => item.id));
+    const updates = buildCustomReorderUpdates(sites, site.id, direction, [...editableSiteIds]);
     if (updates.length === 0) return;
 
     setOrderingSiteId(site.id);
@@ -1144,6 +1135,7 @@ export default function Sites() {
   };
 
   const toggleSiteSelection = (siteId: number, checked: boolean) => {
+    if (!editableSiteIds.has(siteId)) return;
     setSelectedSiteIds((current) => (
       checked
         ? Array.from(new Set([...current, siteId]))
@@ -1152,8 +1144,7 @@ export default function Sites() {
   };
 
   const selectVisibleSites = (checked: boolean) => {
-    const visibleIds = sortedSites.map((site) => site.id);
-    setSelectedSiteIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
+    setSelectedSiteIds((current) => toggleSelectAllVisible(current, [...editableSiteIds], checked));
   };
 
   const toggleSiteDetails = (siteId: number) => {
@@ -1165,18 +1156,16 @@ export default function Sites() {
   };
 
   const runBatchAction = async (action: 'enable' | 'disable' | 'delete' | 'enableSystemProxy' | 'disableSystemProxy', skipDeleteConfirm = false) => {
-    if (selectedSiteIds.length === 0) return;
+    const ids = selectedSiteIds.filter((id) => editableSiteIds.has(id));
+    if (ids.length === 0) return;
     if (action === 'delete' && !skipDeleteConfirm) {
-      setDeleteConfirm({ mode: 'batch', count: selectedSiteIds.length });
+      setDeleteConfirm({ mode: 'batch', count: ids.length });
       return;
     }
 
     setBatchActionLoading(true);
     try {
-      const result = await api.batchUpdateSites({
-        ids: selectedSiteIds,
-        action,
-      });
+      const result = await api.batchUpdateSites({ ids, action }, {}, 'ordinary');
       const successIds = Array.isArray(result?.successIds) ? result.successIds.map((id: unknown) => Number(id)) : [];
       const failedItems = Array.isArray(result?.failedItems) ? result.failedItems : [];
       if (failedItems.length > 0) {
@@ -1201,7 +1190,7 @@ export default function Sites() {
     if (target.mode === 'single' && target.siteId) {
       setDeleting(target.siteId);
       try {
-        await api.deleteSite(target.siteId);
+        await api.deleteSite(target.siteId, {}, 'ordinary');
         toast.success(`站点 "${target.siteName || target.siteId}" 已删除`);
         await load();
       } catch (e: any) {
@@ -1240,6 +1229,7 @@ export default function Sites() {
               <button
                 type="button"
                 data-testid="sites-mobile-select-all"
+                disabled={editableSiteIds.size === 0}
                 onClick={() => selectVisibleSites(!allVisibleSitesSelected)}
                 className="btn btn-ghost"
                 style={{ border: '1px solid var(--color-border)' }}
@@ -1291,6 +1281,7 @@ export default function Sites() {
             </div>
             <button
               type="button"
+              disabled={editableSiteIds.size === 0}
               onClick={() => {
                 selectVisibleSites(!allVisibleSitesSelected);
                 setShowMobileTools(false);
@@ -1363,7 +1354,6 @@ export default function Sites() {
             getSiteInitializationPreset(createdSiteForChoice.initializationPresetId)?.initialSegment
             || resolveInitialConnectionSegment(createdSiteForChoice.platform)
           }
-          sessionLabel={resolveSiteCreatedSessionLabel(createdSiteForChoice.platform)}
           onChoice={handleSiteCreatedChoice}
           onClose={() => {
             setCreatedSiteForChoice(null);
@@ -2125,7 +2115,8 @@ export default function Sites() {
                     key={site.id}
                     title={(
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <span>{site.name || '-'}</span>
+                        <span>{ordinarySiteName(site) || '-'}</span>
+                        {!!site.oauthAccountCount && <small>{tr('共享站点，仅可单独管理连接')}</small>}
                         {site.url ? (
                           <a
                             href={site.url}
@@ -2148,7 +2139,8 @@ export default function Sites() {
                     headerActions={(
                       <input
                         type="checkbox"
-                        aria-label={`选择站点 ${site.name || site.id}`}
+                        aria-label={formatMessage('选择站点 {0}', { 0: ordinarySiteName(site) || site.id })}
+                        disabled={!editableSiteIds.has(site.id)}
                         checked={selectedSiteIds.includes(site.id)}
                         onChange={(event) => toggleSiteSelection(site.id, event.target.checked)}
                       />
@@ -2170,13 +2162,14 @@ export default function Sites() {
                         </button>
                         <button
                           onClick={() => openEdit(site)}
+                          disabled={!editableSiteIds.has(site.id)}
                           className="btn btn-link btn-link-primary"
                         >
                           编辑
                         </button>
                         <button
                           onClick={() => handleToggleStatus(site)}
-                          disabled={togglingSiteId === site.id}
+                          disabled={!editableSiteIds.has(site.id) || togglingSiteId === site.id}
                           className={`btn btn-link ${site.status === 'disabled' ? 'btn-link-primary' : 'btn-link-warning'}`}
                         >
                           {togglingSiteId === site.id ? <span className="spinner spinner-sm" /> : (site.status === 'disabled' ? '启用' : '禁用')}
@@ -2300,7 +2293,7 @@ export default function Sites() {
                         <div className="mobile-card-actions">
                           <button
                             onClick={() => handleTogglePin(site)}
-                            disabled={pinningSiteId === site.id}
+                            disabled={!editableSiteIds.has(site.id) || pinningSiteId === site.id}
                             className={`btn btn-link ${site.isPinned ? 'btn-link-warning' : 'btn-link-primary'}`}
                           >
                             {pinningSiteId === site.id ? <span className="spinner spinner-sm" /> : (site.isPinned ? '取消置顶' : '置顶')}
@@ -2309,14 +2302,14 @@ export default function Sites() {
                             <>
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'up')}
-                                disabled={orderingSiteId === site.id}
+                                disabled={!editableSiteIds.has(site.id) || orderingSiteId === site.id}
                                 className="btn btn-link"
                               >
                                 ↑ 上移
                               </button>
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'down')}
-                                disabled={orderingSiteId === site.id}
+                                disabled={!editableSiteIds.has(site.id) || orderingSiteId === site.id}
                                 className="btn btn-link"
                               >
                                 ↓ 下移
@@ -2325,7 +2318,7 @@ export default function Sites() {
                           )}
                           <button
                             onClick={() => handleDelete(site)}
-                            disabled={deleting === site.id}
+                            disabled={!editableSiteIds.has(site.id) || deleting === site.id}
                             className="btn btn-link btn-link-danger"
                           >
                             {deleting === site.id ? <span className="spinner spinner-sm" /> : null}
@@ -2345,6 +2338,8 @@ export default function Sites() {
                   <th style={{ width: 44 }}>
                     <input
                       type="checkbox"
+                      aria-label={tr('全选可见项')}
+                      disabled={editableSiteIds.size === 0}
                       checked={allVisibleSitesSelected}
                       onChange={(e) => selectVisibleSites(e.target.checked)}
                     />
@@ -2371,12 +2366,14 @@ export default function Sites() {
                       else rowRefs.current.delete(site.id);
                     }}
                     onClick={(event) => handleSiteRowClick(site.id, event)}
-                    className={`animate-slide-up stagger-${Math.min(i + 1, 5)} row-selectable ${selectedSiteIds.includes(site.id) ? 'row-selected' : ''} ${highlightSiteId === site.id ? 'row-focus-highlight' : ''}`.trim()}
+                    className={`animate-slide-up stagger-${Math.min(i + 1, 5)} ${editableSiteIds.has(site.id) ? 'row-selectable' : ''} ${selectedSiteIds.includes(site.id) ? 'row-selected' : ''} ${highlightSiteId === site.id ? 'row-focus-highlight' : ''}`.trim()}
                   >
                     <td>
                       <input
                         data-testid={`site-select-${site.id}`}
                         type="checkbox"
+                        aria-label={formatMessage('选择站点 {0}', { 0: ordinarySiteName(site) || site.id })}
+                        disabled={!editableSiteIds.has(site.id)}
                         checked={selectedSiteIds.includes(site.id)}
                         onChange={(e) => toggleSiteSelection(site.id, e.target.checked)}
                       />
@@ -2392,8 +2389,9 @@ export default function Sites() {
                             textDecoration: 'underline',
                           }}
                         >
-                          {site.name}
+                          {ordinarySiteName(site)}
                         </a>
+                        {!!site.oauthAccountCount && <small>{tr('共享站点，仅可单独管理连接')}</small>}
                         {hasConfiguredCustomHeaders(site.customHeaders) ? (
                           <span className="badge badge-info" style={{ fontSize: 11 }}>
                             自定义头
@@ -2471,7 +2469,7 @@ export default function Sites() {
                       <div className="sites-row-actions">
                         <button
                           onClick={() => handleTogglePin(site)}
-                          disabled={pinningSiteId === site.id}
+                          disabled={!editableSiteIds.has(site.id) || pinningSiteId === site.id}
                           className={`btn btn-link ${site.isPinned ? 'btn-link-warning' : 'btn-link-primary'}`}
                         >
                           {pinningSiteId === site.id ? <span className="spinner spinner-sm" /> : (site.isPinned ? '取消置顶' : '置顶')}
@@ -2480,14 +2478,14 @@ export default function Sites() {
                           <>
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'up')}
-                              disabled={orderingSiteId === site.id}
+                              disabled={!editableSiteIds.has(site.id) || orderingSiteId === site.id}
                               className="btn btn-link"
                             >
                               ↑
                             </button>
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'down')}
-                              disabled={orderingSiteId === site.id}
+                              disabled={!editableSiteIds.has(site.id) || orderingSiteId === site.id}
                               className="btn btn-link"
                             >
                               ↓
@@ -2502,20 +2500,21 @@ export default function Sites() {
                         </button>
                         <button
                           onClick={() => openEdit(site)}
+                          disabled={!editableSiteIds.has(site.id)}
                           className="btn btn-link btn-link-primary"
                         >
                           编辑
                         </button>
                         <button
                           onClick={() => handleToggleStatus(site)}
-                          disabled={togglingSiteId === site.id}
+                          disabled={!editableSiteIds.has(site.id) || togglingSiteId === site.id}
                           className={`btn btn-link ${site.status === 'disabled' ? 'btn-link-primary' : 'btn-link-warning'}`}
                         >
                           {togglingSiteId === site.id ? <span className="spinner spinner-sm" /> : (site.status === 'disabled' ? '启用' : '禁用')}
                         </button>
                         <button
                           onClick={() => handleDelete(site)}
-                          disabled={deleting === site.id}
+                          disabled={!editableSiteIds.has(site.id) || deleting === site.id}
                           className="btn btn-link btn-link-danger"
                         >
                           {deleting === site.id ? <span className="spinner spinner-sm" /> : null}

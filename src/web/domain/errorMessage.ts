@@ -27,7 +27,7 @@ const ERROR_CLASS_PREFIX_RE =
 const BROWSER_FETCH_ERROR_RE =
   /^(?:Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed|The Internet connection appears to be offline\.?)$/i;
 const PROPER_NOUN_RE =
-  /^(?:API Key|OAuth(?:\s+2(?:\.0)?)?|New API|One API|OneHub|DoneHub|Veloera|AnyRouter|Sub2API|Claude Code|OpenAI Chat|OpenAI Responses|Anthropic Messages|Gemini CLI|CLIProxyAPI|All API Hub|Session\s*\/\s*Cookie|Chat ID)$/i;
+  /^(?:API Key|OAuth(?:\s+2(?:\.0)?)?|New API|AnyRouter|Sub2API|Claude Code|OpenAI Chat|OpenAI Responses|Anthropic Messages|Gemini CLI|CLIProxyAPI|All API Hub|Session\s*\/\s*Cookie|Chat ID)$/i;
 const ERROR_VERB_RE =
   /\b(?:failed|fail|error|invalid|unable|cannot|can't|could not|couldn't|missing|denied|rejected|exceeded|timeout|timed out|not found|unauthorized|forbidden|unavailable|expired|revoked|blocked|refused|reset|closed|aborted|cancelled|canceled|bad|unknown|unsupported|unexpected|too many|insufficient|overloaded)\b/i;
 

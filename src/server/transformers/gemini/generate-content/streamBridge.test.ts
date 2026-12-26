@@ -28,6 +28,24 @@ describe('gemini generate-content stream bridge', () => {
     expect(parsed.rest).toBe('data: {"responseId":"partial"');
   });
 
+  it.each([
+    [false, true], [true, false], [true, true], [false, false],
+  ])('流式响应按上下游决定封装，保留分块、用量和结束标记 (%s → %s)', (upstream, downstream) => {
+    const state = createGeminiGenerateContentAggregateState();
+    const event = { candidates: [{ content: { parts: [{ text: 'hello' }] } }], usageMetadata: { totalTokenCount: 7 } };
+    const envelope = { upstream, downstream };
+    const data = (wrap: boolean) => `data: ${JSON.stringify(wrap ? { response: event } : event)}`;
+    const prefix = data(upstream).slice(0, 9);
+    const first = consumeUpstreamSseBuffer(state, prefix, envelope);
+    expect(first.lines).toEqual([]);
+    const done = 'data: [DONE]\r\n\r\n';
+    const result = consumeUpstreamSseBuffer(state, first.rest + data(upstream).slice(9) + '\r\n\r\n' + done, envelope);
+    expect(result.events).toEqual([event]);
+    expect(result.lines.map((s) => s.trim())).toEqual([data(downstream), done.trim()]);
+    expect(result.rest).toBe('');
+    expect(result.state.usage).toMatchObject({ totalTokenCount: 7 });
+  });
+
   it('aggregates upstream SSE blocks while preserving raw lines and serializable final output', () => {
     const state = geminiGenerateContentStream.createAggregateState();
     const result = consumeUpstreamSseBuffer(state, [

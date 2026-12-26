@@ -28,27 +28,6 @@ describe('provider header utils', () => {
     ).toBe('beta-a,beta-b,custom-a,custom-b,beta-c');
   });
 
-  it('preserves gemini cli runtime metadata when rebuilding user agents', async () => {
-    const {
-      buildGeminiCliUserAgent,
-      parseGeminiCliUserAgentRuntime,
-    } = await import('./headerUtils.js');
-
-    expect(
-      parseGeminiCliUserAgentRuntime('GeminiCLI/0.55.0/gemini-2.5-pro (darwin; arm64)'),
-    ).toEqual({
-      version: '0.55.0',
-      platform: 'darwin',
-      arch: 'arm64',
-    });
-    expect(
-      buildGeminiCliUserAgent(
-        'gemini-2.5-flash',
-        'GeminiCLI/0.55.0/gemini-2.5-pro (darwin; arm64)',
-      ),
-    ).toBe('GeminiCLI/0.55.0/gemini-2.5-flash (darwin; arm64)');
-  });
-
   it('builds codex runtime headers with continuity-derived session identifiers', async () => {
     const { buildCodexRuntimeHeaders } = await import('./headerUtils.js');
 
@@ -110,27 +89,6 @@ describe('provider header utils', () => {
     expect(headers['x-api-key']).toBeUndefined();
     expect(headers['user-agent']).toBeUndefined();
     expect(headers['User-Agent']).toBe('custom-agent');
-    expect(headers.Accept).toBe('text/event-stream');
-  });
-
-  it('builds gemini cli runtime headers with preserved api client metadata', async () => {
-    const { buildGeminiCliRuntimeHeaders } = await import('./headerUtils.js');
-
-    const headers = buildGeminiCliRuntimeHeaders({
-      baseHeaders: {
-        authorization: 'Bearer test',
-      },
-      providerHeaders: {
-        'x-goog-api-client': 'gl-node/22 gccl/0.31.0',
-        'user-agent': 'GeminiCLI/0.55.0/gemini-2.5-pro (darwin; arm64)',
-      },
-      modelName: 'gemini-2.5-flash',
-      stream: true,
-    });
-
-    expect(headers.Authorization).toBe('Bearer test');
-    expect(headers['X-Goog-Api-Client']).toBe('gl-node/22 gccl/0.31.0');
-    expect(headers['User-Agent']).toBe('GeminiCLI/0.55.0/gemini-2.5-flash (darwin; arm64)');
     expect(headers.Accept).toBe('text/event-stream');
   });
 });

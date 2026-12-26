@@ -1,8 +1,23 @@
 import { errorMessage } from '../../shared/errors.js';
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import { listOAuthProviderDefinitions, type OAuthProviderDefinition } from './providers.js';
+
+/** 管理视图、授权准备和重绑共同使用同一提供方的完整地址。 */
+export function matchesOauthProviderSite(
+  site: Pick<typeof schema.sites.$inferSelect, 'platform' | 'url'>,
+  definition: OAuthProviderDefinition,
+): boolean {
+  return normalizePlatformAlias(site.platform) === definition.site.platform
+    && stripTrailingSlashes(site.url) === stripTrailingSlashes(definition.site.url);
+}
+
+export function findOauthProviderForSite(site: Pick<typeof schema.sites.$inferSelect, 'platform' | 'url'>) {
+  return listOAuthProviderDefinitions().find((definition) => matchesOauthProviderSite(site, definition));
+}
 
 function isUniqueConstraintError(error: unknown): boolean {
   if (!error) return false;

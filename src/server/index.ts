@@ -38,6 +38,7 @@ import { startProxyFileRetentionService, stopProxyFileRetentionService } from '.
 import { setLegacyProxyLogRetentionFallbackEnabled, stopProxyLogRetentionService } from './services/proxyLogRetentionService.js';
 import { buildStartupSummaryLines } from './services/startupInfo.js';
 import { repairStoredCreatedAtValues } from './services/storedTimestampRepairService.js';
+import { removeRetiredUpstreams } from './services/retiredUpstreamCleanup.js';
 import { migrateSiteApiKeysToAccounts } from './services/siteApiKeyMigrationService.js';
 import { ensureDefaultSitesSeeded } from './services/defaultSiteSeedService.js';
 import { ensureOauthIdentityBackfill } from './services/oauth/oauthIdentityBackfill.js';
@@ -147,8 +148,8 @@ await ensureRuntimeDatabaseReady({
   ssl: config.dbSsl,
 });
 
-// Load runtime config overrides from settings
-try {
+// 确认运行库后才能做不可逆的数据升级。选库或清理失败时不能继续启动旧通道。
+{
   const initialRows = await db.select().from(schema.settings).all();
   const initialMap = toSettingsMap(initialRows);
   const savedDbConfig = extractSavedRuntimeDatabaseConfig(initialMap);
@@ -174,7 +175,7 @@ try {
           originalRuntimeConfig.ssl,
         );
       }
-      console.warn(`Failed to switch runtime DB from settings: ${errorMessage(error, 'unknown error')}`);
+      throw new Error('无法切换到已配置的运行数据库，已停止升级', { cause: error });
     }
   }
 
@@ -184,6 +185,11 @@ try {
   await ensureProxyLogStreamTimingColumns();
   await ensureProxyLogClientColumns();
   await ensureProxyLogDownstreamApiKeyIdColumn();
+  await ensureProxyLogBillingDetailsColumn();
+  await removeRetiredUpstreams();
+}
+
+try {
   const finalRows = await db.select().from(schema.settings).all();
   const finalMap = toSettingsMap(finalRows);
   applyRuntimeSettings(finalMap);
@@ -193,7 +199,6 @@ try {
     config.logCleanupProgramLogsEnabled = false;
     config.logCleanupRetentionDays = normalizeLogCleanupRetentionDays(config.proxyLogRetentionDays);
   }
-  await ensureProxyLogBillingDetailsColumn();
   await repairStoredCreatedAtValues();
   await migrateSiteApiKeysToAccounts();
   await ensureDefaultSitesSeeded();

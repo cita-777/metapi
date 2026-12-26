@@ -53,6 +53,22 @@ beforeEach(async () => {
 afterAll(() => vi.unstubAllEnvs());
 
 describe('management resource projections', () => {
+  it('订阅身份仅记录在连接配置中时，账号列表与站点汇总使用同一归属', async () => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'Claude', url: 'https://api.anthropic.com', platform: 'claude',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'subscription', accessToken: 'fixture-secret',
+      extraConfig: JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountKey: 'fixture' } }),
+    }).returning().get();
+    const sites = await app.inject({ url: '/api/sites?view=management', headers });
+    const accounts = await app.inject({ url: '/api/accounts?view=management', headers });
+    expect(sites.json()).toMatchObject([{ id: site.id, oauthAccountCount: 1 }]);
+    expect(accounts.json()).toMatchObject({ accounts: [{ id: account.id, oauthProvider: 'claude' }] });
+    expect(accounts.body).not.toContain('fixture-secret');
+  });
+
   it('persists probe and endpoint controls on creation and exposes editable non-secret settings', async () => {
     const response = await app.inject({ method: 'POST', url: '/api/sites?view=management', headers, payload: {
       name: 'Configured site', platform: 'new-api', url: 'https://configured.example.test',

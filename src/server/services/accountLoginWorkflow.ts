@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js';
+import { selectApiTokenKey } from './platforms/base.js';
 import { getAdapter } from './platforms/index.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin } from './accountExtraConfig.js';
@@ -115,10 +116,9 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     console.warn(`[AccountLogin] 读取站点 #${siteId} 的令牌列表失败`, error instanceof Error ? error.name : typeof error);
   }
 
-  const preferredApiToken =
-    apiTokens.find((token) => token.enabled !== false && token.key)?.key ||
-    apiToken ||
-    null;
+  const preferredApiToken = apiTokens.length
+    ? selectApiTokenKey(apiTokens)
+    : selectApiTokenKey([{ key: apiToken }]);
   // Accounts created before password login existed may store the numeric
   // site user id as their username, so fall back to a platformUserId match
   // before creating a duplicate row for the same site user.

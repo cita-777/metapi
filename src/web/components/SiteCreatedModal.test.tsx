@@ -41,7 +41,7 @@ describe('SiteCreatedModal', () => {
     expect(onChoice).not.toHaveBeenCalled();
   });
 
-  it('keeps both next-step actions visible while promoting API key flow for api-key-first presets', async () => {
+  it('only offers the supported API key method for a key-only preset', async () => {
     const onChoice = vi.fn();
     const onClose = vi.fn();
     const root = renderWithAct(
@@ -61,39 +61,10 @@ describe('SiteCreatedModal', () => {
       && collectText(node) !== '稍后配置'
     ));
 
-    expect(choiceButtons.map((button) => collectText(button))).toEqual(
-      expect.arrayContaining([
-        '添加 API Key（推荐）',
-        '添加账号（用户名密码登录）',
-      ]),
-    );
-    expect(choiceButtons.every((button) => !String(button.props.className || '').includes('btn-outline'))).toBe(true);
-
-    const sessionButton = choiceButtons.find((button) => collectText(button) === '添加账号（用户名密码登录）');
+    expect(choiceButtons.map((button) => collectText(button))).toEqual(['添加 API Key（推荐）']);
     await act(async () => {
-      sessionButton!.props.onClick();
+      choiceButtons[0]!.props.onClick();
     });
-
-    expect(onChoice).toHaveBeenCalledWith('session');
-  });
-
-  it('uses the supplied session label for OAuth-style session actions', () => {
-    const root = renderWithAct(
-      <SiteCreatedModal
-        siteName="Codex Site"
-        initialSegment="session"
-        sessionLabel="添加 OAuth 连接"
-        onChoice={() => {}}
-        onClose={() => {}}
-      />,
-    );
-
-    const buttons = root.root.findAll((node) => (
-      node.type === 'button'
-      && typeof node.props.onClick === 'function'
-      && node.props['aria-label'] !== '关闭弹框'
-    ));
-
-    expect(buttons.some((button) => collectText(button) === '添加 OAuth 连接')).toBe(true);
+    expect(onChoice).toHaveBeenCalledWith('apikey');
   });
 });

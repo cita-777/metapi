@@ -1,15 +1,13 @@
 import { fetch } from 'undici';
 import { extractHtmlTitle } from '../../shared/html.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { hasRetiredPlatformBrand } from '../../../shared/platformIdentity.js';
 
 export type TitleHintPlatform =
   | 'anyrouter'
-  | 'done-hub'
-  | 'one-hub'
-  | 'veloera'
+  | 'retired'
   | 'sub2api'
-  | 'new-api'
-  | 'one-api';
+  | 'new-api';
 
 type TitleRule = {
   platform: TitleHintPlatform;
@@ -18,9 +16,6 @@ type TitleRule = {
 
 const TITLE_RULES: TitleRule[] = [
   { platform: 'anyrouter', regex: /\bany\s*router\b/i },
-  { platform: 'done-hub', regex: /\bdone[-_ ]?hub\b/i },
-  { platform: 'one-hub', regex: /\bone[-_ ]?hub\b/i },
-  { platform: 'veloera', regex: /\bveloera\b/i },
   { platform: 'sub2api', regex: /\bsub2api\b/i },
   { platform: 'new-api', regex: /\bnew[-_ ]?api\b/i },
   { platform: 'new-api', regex: /\bvo[-_ ]?api\b/i },
@@ -28,7 +23,6 @@ const TITLE_RULES: TitleRule[] = [
   { platform: 'new-api', regex: /\brix[-_ ]?api\b/i },
   { platform: 'new-api', regex: /\bneo[-_ ]?api\b/i },
   { platform: 'new-api', regex: /wong\s*(?:\u516c\u76ca\u7ad9)/i },
-  { platform: 'one-api', regex: /\bone[-_ ]?api\b/i },
 ];
 
 function resolveTitleProbeBaseUrl(url: string): string {
@@ -56,6 +50,7 @@ async function detectPlatformByTitleOnce(base: string): Promise<TitleHintPlatfor
 
     const title = extractHtmlTitle(await res.text(), 'markup');
     if (!title) return undefined;
+    if (hasRetiredPlatformBrand(title)) return 'retired';
 
     for (const rule of TITLE_RULES) {
       if (rule.regex.test(title)) return rule.platform;

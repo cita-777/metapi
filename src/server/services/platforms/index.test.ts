@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
-import { detectPlatform, getAdapter } from './index.js';
+import { detectPlatform, getAdapter, listRegisteredPlatforms } from './index.js';
 
 async function withHttpServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -46,8 +46,8 @@ describe('getAdapter platform aliases', () => {
   });
 
   it('handles case-insensitive platform strings', () => {
-    const adapter = getAdapter('Veloera');
-    expect(adapter?.platformName).toBe('veloera');
+    const adapter = getAdapter('New-API');
+    expect(adapter?.platformName).toBe('new-api');
   });
 
   it('returns undefined for unknown platforms', () => {
@@ -87,9 +87,14 @@ describe('getAdapter platform aliases', () => {
     expect(result?.adapter.platformName).toBe('anyrouter');
   });
 
-  it('detects done-hub URL before generic adapters', async () => {
-    const result = await detectPlatform('https://demo.donehub.example');
-    expect(result?.adapter.platformName).toBe('done-hub');
+  it('仅注册支持的上游，不再按历史标识返回适配器', () => {
+    expect(listRegisteredPlatforms().sort()).toEqual([
+      'antigravity', 'anyrouter', 'cheaperinference', 'claude', 'cliproxyapi', 'codex',
+      'gemini', 'new-api', 'nodecode', 'openai', 'orcarouter', 'sub2api',
+    ]);
+    for (const name of ['One API', 'one-api', 'onehub', 'one-hub', 'done-hub', 'DoneHub', 'Veloera', 'gemini-cli']) {
+      expect(getAdapter(name), name).toBeUndefined();
+    }
   });
 
   it('detects orcarouter URL via the dedicated adapter', async () => {
@@ -178,63 +183,26 @@ describe('getAdapter platform aliases', () => {
     }
   });
 
-  it('detects one-hub by title under custom domain before generic new-api', async () => {
-    await withHttpServer((req, res) => {
-      if (req.url === '/') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<html><head><title>One-Hub Console</title></head><body></body></html>');
-        return;
-      }
-      if (req.url === '/api/status') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
+  it.each(['One API', 'One-Hub Console', 'Done_Hub Panel', 'Veloera 管理台', 'Gemini CLI'])(
+    '标题已标明 %s 时不回落到通用 New API 检测',
+    async (title) => {
+      const paths: string[] = [];
+      await withHttpServer((req, res) => {
+        paths.push(req.url ?? '');
+        if (req.url === '/') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<title>${title}</title>`);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           success: true,
           data: { system_name: 'New API' },
         }));
-        return;
-      }
-      res.writeHead(404).end();
-    }, async (baseUrl) => {
-      const result = await detectPlatform(baseUrl);
-      expect(result?.adapter.platformName).toBe('one-hub');
-    });
-  });
-
-  it('detects done-hub by title under custom domain', async () => {
-    await withHttpServer((req, res) => {
-      if (req.url === '/') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<html><head><title>Done-Hub Panel</title></head><body></body></html>');
-        return;
-      }
-      res.writeHead(404).end();
-    }, async (baseUrl) => {
-      const result = await detectPlatform(baseUrl);
-      expect(result?.adapter.platformName).toBe('done-hub');
-    });
-  });
-
-  it('detects veloera by title under custom domain before generic new-api', async () => {
-    await withHttpServer((req, res) => {
-      if (req.url === '/') {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<html><head><title>Veloera 管理台</title></head><body></body></html>');
-        return;
-      }
-      if (req.url === '/api/status') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          data: { system_name: 'new-api fork' },
-        }));
-        return;
-      }
-      res.writeHead(404).end();
-    }, async (baseUrl) => {
-      const result = await detectPlatform(baseUrl);
-      expect(result?.adapter.platformName).toBe('veloera');
-    });
-  });
+      }, async (baseUrl) => {
+        expect(await detectPlatform(baseUrl)).toBeUndefined();
+        expect(paths).toEqual(['/']);
+      });
+    },
+  );
 
   it('falls back to new-api by title when api/status is unavailable', async () => {
     await withHttpServer((req, res) => {

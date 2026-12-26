@@ -14,7 +14,6 @@ const PRICE_CACHE_TTL_MS = 10 * 60 * 1000;
 const PRICE_CACHE_FAILURE_TTL_MS = 60 * 1000;
 const PRICING_FETCH_TIMEOUT_MS = 8_000;
 const DEFAULT_GROUP = 'default';
-const ONE_HUB_PER_CALL_RATIO = 0.002;
 const MIN_ROUTING_REFERENCE_COST = 1e-6;
 const ROUTING_REFERENCE_USAGE = {
   promptTokens: 500_000,
@@ -29,7 +28,7 @@ export interface PricingModel {
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
-  modelPrice: number | { input: number; output: number } | null;
+  modelPrice: number | null;
   enableGroups: string[];
   modelDescription?: string | null;
   tags?: string[];
@@ -90,8 +89,6 @@ interface ModelGroupPricing {
   outputPerMillion?: number;
   cacheReadPerMillion?: number;
   cacheCreationPerMillion?: number;
-  perCallInput?: number;
-  perCallOutput?: number;
   perCallTotal?: number;
 }
 
@@ -145,18 +142,8 @@ export interface ProxyBillingDetails {
 const pricingCache = new Map<string, PricingCacheEntry>();
 const routingReferenceCostCache = new Map<string, RoutingReferenceCostCacheEntry>();
 
-function normalizeModelPrice(value: unknown): number | { input: number; output: number } | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (!value || typeof value !== 'object') return null;
-
-  const input = coerceFiniteNumber((value as any).input, Number.NaN);
-  const output = coerceFiniteNumber((value as any).output, Number.NaN);
-  if (Number.isNaN(input) && Number.isNaN(output)) return null;
-
-  return {
-    input: Number.isNaN(input) ? 0 : input,
-    output: Number.isNaN(output) ? 0 : output,
-  };
+function normalizeModelPrice(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function normalizeGroupRatio(raw: unknown): Record<string, number> {
@@ -264,57 +251,6 @@ function normalizeCommonPricingPayload(payload: unknown): PricingData | null {
   return { models, groupRatio };
 }
 
-function normalizeOneHubPricingPayload(availablePayload: unknown, groupPayload: unknown): PricingData | null {
-  const available = unwrapPayload(availablePayload);
-  if (!available || typeof available !== 'object') return null;
-
-  const transformed: unknown[] = [];
-  for (const [modelName, rawValue] of Object.entries(available as Record<string, unknown>)) {
-    const item = rawValue as any;
-    const price = item?.price || {};
-    const input = coerceFiniteNumber(price.input, 0);
-    const output = coerceFiniteNumber(price.output, input);
-    const cacheRead = coerceFiniteNumber(
-      price.input_cache_read ?? price.inputCacheRead ?? price.cache_read ?? price.cacheRead,
-      Number.NaN,
-    );
-    const cacheWrite = coerceFiniteNumber(
-      price.input_cache_write ?? price.inputCacheWrite ?? price.cache_write ?? price.cacheWrite,
-      Number.NaN,
-    );
-    const isTokenType = String(price.type || '').toLowerCase() === 'tokens';
-
-    transformed.push({
-      model_name: modelName,
-      model_description: item?.description || item?.desc || '',
-      quota_type: isTokenType ? 0 : 1,
-      model_ratio: 1,
-      completion_ratio: input > 0 ? output / input : 1,
-      cache_ratio: input > 0 && Number.isFinite(cacheRead) && cacheRead >= 0 ? (cacheRead / input) : 1,
-      cache_creation_ratio: input > 0 && Number.isFinite(cacheWrite) && cacheWrite >= 0 ? (cacheWrite / input) : 1,
-      model_price: { input, output },
-      enable_groups: Array.isArray(item?.groups) && item.groups.length > 0 ? item.groups : [DEFAULT_GROUP],
-      supported_endpoint_types: Array.isArray(item?.supported_endpoint_types) ? item.supported_endpoint_types : [],
-      tags: Array.isArray(item?.tags) ? item.tags : [],
-      owner_by: item?.owned_by || item?.provider || null,
-    });
-  }
-
-  const models = normalizePricingModels(transformed);
-  if (models.size === 0) return null;
-
-  const groupMap = unwrapPayload(groupPayload);
-  const groupRatioSource: Record<string, number> = {};
-  if (groupMap && typeof groupMap === 'object') {
-    for (const [key, group] of Object.entries(groupMap as Record<string, any>)) {
-      groupRatioSource[key] = coerceFiniteNumber(group?.ratio, 1);
-    }
-  }
-
-  const groupRatio = normalizeGroupRatio(groupRatioSource);
-  return { models, groupRatio };
-}
-
 async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => {
@@ -380,18 +316,6 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   return normalizeCommonPricingPayload(payload);
 }
 
-async function fetchOneHubPricing(baseUrl: string, token?: string): Promise<PricingData | null> {
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const [availablePayload, groupPayload] = await Promise.all([
-    fetchJson(`${baseUrl}/api/available_model`, { headers }),
-    fetchJson(`${baseUrl}/api/user_group_map`, { headers }),
-  ]);
-
-  return normalizeOneHubPricingPayload(availablePayload, groupPayload);
-}
-
 function getCacheKey(input: EstimateProxyCostInput): string {
   return `${input.site.id}:${input.account.id}`;
 }
@@ -432,13 +356,9 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
   const baseUrl = stripTrailingSlashes(input.site.url);
   const tokenCandidates = buildTokenCandidates(input);
 
-  const fetcher = input.site.platform === 'one-hub' || input.site.platform === 'done-hub'
-    ? (baseUrl: string, token?: string) => fetchOneHubPricing(baseUrl, token)
-    : (baseUrl: string, token?: string) => fetchCommonPricing(baseUrl, token, input.site.platform);
-
   for (const token of tokenCandidates) {
     try {
-      const data = await fetcher(baseUrl, token);
+      const data = await fetchCommonPricing(baseUrl, token, input.site.platform);
       if (data) return data;
     } catch (error) {
       console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`, error);
@@ -447,7 +367,7 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
 
   // Some sites expose pricing publicly.
   try {
-    const data = await fetcher(baseUrl, undefined);
+    const data = await fetchCommonPricing(baseUrl, undefined, input.site.platform);
     if (data) return data;
   } catch (error) {
     console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`, error);
@@ -533,42 +453,8 @@ function resolveGroupMultiplier(model: PricingModel, groupRatio: Record<string, 
   return first || 1;
 }
 
-function calculatePerCallCost(
-  modelPrice: number | { input: number; output: number } | null,
-  multiplier: number,
-): number {
-  if (typeof modelPrice === 'number') {
-    return modelPrice * multiplier;
-  }
-
-  if (modelPrice) {
-    // done-hub/one-hub times pricing follows input ratio only.
-    return modelPrice.input * multiplier * ONE_HUB_PER_CALL_RATIO;
-  }
-
-  return 0;
-}
-
-function calculatePerCallPricing(
-  modelPrice: number | { input: number; output: number } | null,
-  multiplier: number,
-): { input?: number; output?: number; total: number } {
-  if (typeof modelPrice === 'number') {
-    const total = roundCost(modelPrice * multiplier);
-    return { total };
-  }
-
-  if (modelPrice) {
-    const input = roundCost(modelPrice.input * multiplier * ONE_HUB_PER_CALL_RATIO);
-    const output = roundCost(modelPrice.output * multiplier * ONE_HUB_PER_CALL_RATIO);
-    return {
-      input,
-      output,
-      total: input,
-    };
-  }
-
-  return { total: 0 };
+function calculatePerCallCost(modelPrice: number | null, multiplier: number): number {
+  return roundCost((modelPrice ?? 0) * multiplier);
 }
 
 function buildPricingOverrideModel(
@@ -692,7 +578,7 @@ export function calculateModelUsageCost(
   const multiplier = resolveGroupMultiplier(model, groupRatio);
 
   if (model.quotaType === 1) {
-    return roundCost(calculatePerCallCost(model.modelPrice, multiplier));
+    return calculatePerCallCost(model.modelPrice, multiplier);
   }
 
   const details = calculateModelUsageBreakdown(model, usage, groupRatio);
@@ -710,12 +596,9 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
       const groupPricing = modelGroups.reduce<Record<string, ModelGroupPricing>>((acc, group) => {
         const multiplier = pricingData.groupRatio[group];
         if (model.quotaType === 1) {
-          const perCall = calculatePerCallPricing(model.modelPrice, multiplier);
           acc[group] = {
             quotaType: 1,
-            perCallInput: perCall.input,
-            perCallOutput: perCall.output,
-            perCallTotal: perCall.total,
+            perCallTotal: calculatePerCallCost(model.modelPrice, multiplier),
           };
           return acc;
         }
@@ -766,9 +649,8 @@ export async function refreshModelPricingCatalog(input: EstimateProxyCostInput):
   return buildModelPricingCatalogFromData(pricingData);
 }
 
-export function fallbackTokenCost(totalTokens: number, platform: string): number {
-  const divisor = platform === 'veloera' ? 1_000_000 : 500_000;
-  return roundCost(roundNonNegativeInteger(totalTokens) / divisor);
+export function fallbackTokenCost(totalTokens: number): number {
+  return roundCost(roundNonNegativeInteger(totalTokens) / 500_000);
 }
 
 export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<number> {
@@ -792,18 +674,18 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
 
     const pricingData = await getPricingDataCached(input);
     if (!pricingData) {
-      return fallbackTokenCost(totalTokens, input.site.platform);
+      return fallbackTokenCost(totalTokens);
     }
 
     const model = resolveModel(input.modelName, pricingData);
     if (!model) {
-      return fallbackTokenCost(totalTokens, input.site.platform);
+      return fallbackTokenCost(totalTokens);
     }
 
     return calculateModelUsageCost(model, usage, pricingData.groupRatio);
   } catch (error) {
     console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算', error);
-    return fallbackTokenCost(totalTokens, input.site.platform);
+    return fallbackTokenCost(totalTokens);
   }
 }
 

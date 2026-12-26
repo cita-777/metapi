@@ -1,4 +1,5 @@
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
 
@@ -38,6 +39,8 @@ export function requireBalanceNumber(value: unknown): number {
 export interface BalanceInfo {
   /** 本次可靠货币观察的单位；缺失表示不可用于余额阈值告警。 */
   currency?: 'USD';
+  /** 本次站点余额使用的额度单位，供收入日志等后续换算使用。 */
+  quotaPerUnit?: number;
   balance: number;
   used: number;
   quota: number;
@@ -91,23 +94,32 @@ export interface TokenVerifyResult {
 }
 
 export interface ApiTokenInfo {
+  /** 上游明确报告的失效状态。与用户选择停用分开处理。 */
+  unavailableReason?: 'expired' | 'quota_exhausted';
+  /** 面板未提供状态时，旧版兼容默认值不能用来恢复曾失效的令牌。 */
+  availabilityInferred?: boolean;
   name: string;
   key: string;
   enabled?: boolean;
   tokenGroup?: string | null;
 }
 
-/** 验证中发现的 Key 仅交给本次换绑使用，不添加到对外的验证结果。 */
+/** 仅供本次换绑核对，未明确确认的列表不能用来推断缺失。 */
+export type ApiTokenListObserver = (tokens: ApiTokenInfo[], canConfirmAbsence: boolean) => void;
+
 export interface TokenVerificationOptions {
   signal?: AbortSignal;
-  onApiTokens?: (tokens: ApiTokenInfo[]) => void;
+  onApiTokens?: ApiTokenListObserver;
 }
 
 /** 新建令牌没有填名称时，在站点上使用的名称。 */
 export const DEFAULT_API_TOKEN_NAME = 'metapi';
 
-export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
-  return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+export function selectApiTokenKey(tokens: ReadonlyArray<{
+  key?: string | null; enabled?: boolean | null; unavailableReason?: ApiTokenInfo['unavailableReason'];
+}>): string | null {
+  return tokens.find((token) => token.enabled !== false && !token.unavailableReason
+    && token.key?.trim() && !isMaskedTokenValue(token.key))?.key?.trim() || null;
 }
 
 export interface SiteAnnouncement {
@@ -154,7 +166,7 @@ export interface PlatformAdapter {
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
-  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
+  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
   getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]>;
   createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<boolean>;
@@ -219,11 +231,6 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
    * `/api/user/login`, so the id is already there at login time. Without it,
    * callers fall back to `guessPlatformUserIdFromUsername()`, which only works
    * when the username happens to end with the id.
-   *
-   * This lives on the base adapter so every subclass benefits. Veloera, for
-   * one, inherits `login()` as-is, yet its `authHeaders()` only sends
-   * `Veloera-User` / `New-API-User` / `User-id` when an id was resolved — so
-   * without this it hits the same e-mail-login failure.
    */
   protected extractLoginUserId(payload: any): number | undefined {
     const candidates: unknown[] = [

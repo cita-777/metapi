@@ -26,10 +26,11 @@ describe('oauth site registry', () => {
 
     const { ensureOauthProviderSitesExist } = await import('./oauthSiteRegistry.js');
     await ensureOauthProviderSitesExist();
+    await ensureOauthProviderSitesExist();
 
     const rows = await db.select().from(schema.sites).all();
     expect(rows.filter((row) => row.platform === 'codex')).toHaveLength(1);
-    expect(rows.filter((row) => row.platform === 'gemini-cli')).toHaveLength(1);
+    expect(rows).toHaveLength(3);
     expect(rows.filter((row) => row.platform === 'antigravity')).toHaveLength(1);
     expect(rows.filter((row) => row.platform === 'claude')).toHaveLength(1);
   });

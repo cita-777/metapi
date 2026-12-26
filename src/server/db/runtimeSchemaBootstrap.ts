@@ -11,6 +11,7 @@ import {
 import {
   generateBootstrapSql,
   generateUpgradeSql,
+  allowsDetachedCheckinOwner,
   type MysqlIndexPrefixRequirementMap,
 } from './schemaArtifactGenerator.js';
 import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
@@ -192,7 +193,8 @@ function buildCompatibleRuntimeBaseline(
       Object.entries(liveTable.columns)
         .filter(([columnName, liveColumn]) => {
           const currentColumn = currentTable.columns[columnName];
-          return currentColumn && serializeColumn(currentColumn) === serializeColumn(liveColumn);
+          return currentColumn && (serializeColumn(currentColumn) === serializeColumn(liveColumn)
+            || allowsDetachedCheckinOwner(tableName, columnName, liveColumn, currentColumn));
         }),
     );
 

@@ -24,7 +24,9 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('SVGGeometryElement', window.SVGElement);
   vi.spyOn(api, 'getManagementSites').mockResolvedValue([site]);
-  vi.spyOn(api, 'getOAuthProviders').mockResolvedValue({ providers: [] });
+  vi.spyOn(api, 'getOAuthProviders').mockResolvedValue({
+    providers: [{ provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, loginType: 'oauth', requiresProjectId: false, supportsDirectAccountRouting: true, supportsCloudValidation: true, supportsNativeProxy: true }],
+  });
 });
 
 afterEach(() => {
@@ -40,7 +42,8 @@ async function openEditor(value?: ManagementAccount) {
   vi.spyOn(api, 'verifyToken').mockResolvedValue({ success: true, tokenType: 'apikey', modelCount: 1 });
   const close = vi.fn();
   render(<I18nProvider><ConnectionEditor value={value} siteId={String(site.id)} onClose={close} /></I18nProvider>);
-  await screen.findByTitle(site.name);
+  if (value?.oauthProvider) await screen.findByRole('button', { name: 'Codex' });
+  else await screen.findByTitle(site.name);
   return { update, close };
 }
 
@@ -99,21 +102,14 @@ it('没有模型列表接口的编程套餐按预设补录推荐模型并跳过�
   expect(addModels).toHaveBeenCalledWith(saved.id, expect.arrayContaining([expect.stringContaining('deepseek')]), expect.anything());
 });
 
-it('只支持授权的内置站点不接受 API Key，可以直接改用 OAuth', async () => {
-  const codex = { ...site, platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' };
+it('只支持授权的内置站点不进入普通编辑器，也不请求订阅提供商', async () => {
+  const codex = { ...site, platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', connectionModes: [] };
   vi.mocked(api.getManagementSites).mockResolvedValue([codex]);
-  vi.mocked(api.getOAuthProviders).mockResolvedValue({
-    providers: [{ provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, loginType: 'oauth', requiresProjectId: false, supportsDirectAccountRouting: true, supportsCloudValidation: true, supportsNativeProxy: true }],
-  });
-  const create = vi.spyOn(api, 'addManagementAccount');
-  await openEditor();
-  fillKey('sk-new');
-  add();
-  expect((await screen.findByRole('alert')).textContent).toBe('这个站点只支持 OAuth 授权');
-  expect(create).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '改用 OAuth 授权' }));
-  const start = await screen.findByRole<HTMLButtonElement>('button', { name: '开始 OAuth 授权' });
-  expect(start.disabled).toBe(false);
+  render(<I18nProvider><ConnectionEditor siteId={String(site.id)} onClose={vi.fn()} /></I18nProvider>);
+  await screen.findByText('还没有站点');
+  expect(screen.queryByLabelText(/^API Key/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /OAuth/ })).toBeNull();
+  expect(api.getOAuthProviders).not.toHaveBeenCalled();
 });
 
 it('连接已保存但没有读到模型时保持打开，再次保存重新提交凭据', async () => {
@@ -149,6 +145,7 @@ it.each([
   { mode: 'apikey', label: /^API Key/, field: 'apiToken', value: 'sk-new' },
   { mode: 'session', label: /^站点级访问令牌/, field: 'accessToken', value: 'new-session' },
 ] as const)('更换过期 $mode 凭据时一次保存且不指定状态', async ({ mode, label, field, value }) => {
+  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, platform: 'new-api' }]);
   const { update, close } = await openEditor({ ...expired, credentialMode: mode });
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
   save();

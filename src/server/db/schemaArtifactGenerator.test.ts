@@ -197,6 +197,19 @@ describe('schema artifact generator', () => {
     );
   });
 
+  it('允许签到记录解除账号关联，其他列仍禁止改变空值约束', () => {
+    const current = readSchemaContract();
+    const previous = structuredClone(current);
+    previous.tables.checkin_logs.columns.account_id.notNull = true;
+    const result = generateDialectArtifacts(current, previous);
+    expect(result.mysqlUpgrade).toContain('ALTER TABLE `checkin_logs` MODIFY COLUMN `account_id` INT NULL');
+    expect(result.postgresUpgrade).toContain('ALTER TABLE "checkin_logs" ALTER COLUMN "account_id" DROP NOT NULL');
+    expect(generateUpgradeSql('sqlite', current, previous)).toContain('DROP NOT NULL');
+    expect(() => generateDialectArtifacts(previous, current)).toThrow(/non-additive schema diff/i);
+    current.tables.account_tokens.columns.account_id.notNull = false;
+    expect(() => generateDialectArtifacts(current, previous)).toThrow(/non-additive schema diff/i);
+  });
+
   it('rejects destructive diffs when generating additive upgrades', () => {
     const current = readSchemaContract();
     const previous = structuredClone(current);

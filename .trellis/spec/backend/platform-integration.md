@@ -1,8 +1,52 @@
-# 平台识别与能力声明
+# 上游识别、接入与移除
 
-新增平台时一起核对识别、端点偏好、模型发现和管理能力。每项行为都应能追溯到平台声明，避免在多个调用点按名称分支（`AGENTS.md:44`）。
+## 1. 适用范围
 
-- **别名与识别**。`getAdapter` 先用 `normalizePlatformAlias` 归一化，再查已注册的适配器。别名和 URL 提示见 `src/shared/platformIdentity.js:63`、`src/shared/platformIdentity.js:69`，注册与查找见 `src/server/services/platforms/index.ts:21`、`src/server/services/platforms/index.ts:45`。
-- **探测顺序**。`detectPlatform` 优先检查 URL 提示，标题提示只对指定平台有优先权，随后才进入适配器探测。改变顺序时核对未知平台与大小写别名（`src/server/services/platforms/index.ts:67`、`src/server/services/platforms/index.test.ts:47`、`src/server/services/platforms/index.test.ts:52`）。
-- **管理能力**。检查继承值是否符合上游行为。例如基类默认关闭签到与签到预设，New API 开启签到，Done Hub 显式关闭。不能据此推断两项能力总是一致（`src/server/services/platforms/base.ts:152`、`src/server/services/platforms/newApi.ts:43`、`src/server/services/platforms/doneHub.ts:6`）。
-- **模型发现**。涉及云端模型列表时，先核对注册模块中对应的发现函数，例如 `discoverCodexModelsFromCloud` 和 `discoverClaudeModelsFromCloud`（`src/server/services/platformDiscoveryRegistry.ts:98`、`src/server/services/platformDiscoveryRegistry.ts:130`）。
+新增或移除上游、变更管理凭据、站点授权归属、令牌列表或模型发现行为时核对本规范。入口为 `src/server/services/platforms/index.ts`、`src/shared/platformIdentity.js` 与 `src/server/services/oauth/providers.ts`。别名、预设、下游协议都不单独计入平台数量。
+
+## 2. 接口
+
+- `getAdapter(platform)` 对标识归一化后查找适配器。探测先匹配 URL，再按标题优先级及各适配器的探测结果选择。明确的退出平台不继续套用 New API 通用特征。不确定时交给明确的站点选择。
+- `GET /api/sites?view=management` 和单站详情通过 `projectManagementSite()` 公开 `connectionModes`、`oauthProvider` 和 `oauthAccountCount`。普通连接方式通过 `src/shared/siteConnectionModes.js` 计算，空数组代表不接受普通凭据。授权匹配共用 `matchesOauthProviderSite()`。
+- `collectKeyPages()` 负责数字分页和完整性校验，`collectModelPages()` 负责模型游标。各适配器解析本平台响应，路由只使用领域结果。
+- 适配器通过验证选项或 `getApiTokens` 的可选第四个参数调用 `onApiTokens(tokens, canConfirmAbsence)`。完整性信息只供换绑核对，不写入验证结果、接口响应或日志。
+- `removeRetiredUpstreams()` 在选定运行库并完成结构升级后执行，早于配置加载、默认站点、授权宿主、路由重建和调度。失败时停止本次启动。详见 [数据库升级](database-guidelines.md#上游移除和跨站签到)。
+
+## 3. 契约
+
+- 普通平台共 12 项，面板为 `new-api`、`anyrouter`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
+- 分清授权账号身份与宿主。Claude 宿主可同时有 API Key 和订阅。创建订阅由服务端按提供方归属，切换身份要核对账号代次与目标站点，旧参数不得把普通连接直接变为订阅。V2g 规则见 [连接与路由筛选](../frontend/account-route-controls.md#v2g-站点与连接)。
+- `GET /api/oauth/connections` 的 `status` 表示综合健康，`accountStatus` 和 `site.status` 分别表示账号和站点开关。`PUT /api/sites/:id?view=management&scope=oauth` 仅接受 `{"status":"active"}`，在事务中按 `findOauthProviderForSite()` 复核平台与地址，恢复站点不改变账号状态。重复恢复不重复记事件。普通站点管理不使用此操作。
+- New API 的 `/api/status` 读取按站点复用并发请求和成功结果。失败、内容无效或显式额度单位无效时，下一次查询立即重试。旧请求返回较迟时不得驱逐新结果。已识别的旧站未声明单位时沿用默认换算。
+- 仅当已得到上游删除确认，或单次响应覆盖整份清单且确定目标不存在时，删除当前身份的本地 Key。换绑和删除共用适配器的缺失判断。打码条目、无效条目和多次偏移分页未命中都不能作为缺失证据，即使总数不变也一样。命中目标仍按其编号提交删除。优先选可用且完整的 Key，全部停用时返回空。同步保留本地停用状态，对明确过期、额度耗尽的凭据不再作为默认项。
+- 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
+- Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。
+
+## 4. 错误与处理
+
+| 条件 | 行为 |
+|---|---|
+| 已移除上游或别名 | 拒绝创建和修改，旧备份在覆盖前拒绝，不转入其他平台 |
+| 目标宿主不匹配 | 拒绝变更身份，保留原连接 |
+| 普通页对有订阅的站点整站操作 | 单条返回 409，批量列入失败项，其余逐项执行 |
+| 分页重复、页数冲突、后续请求失败 | 不发布部分列表，不误报删除。单删失败返回 502，换绑保留原 Key，令牌重新归属返回 422 |
+| 模型列表游标重复、任意一页明确返回 `success: false` | 停止翻页，即使含 `data` 数组也不发布部分模型和上下文缓存。兼容未提供 `success` 字段的正常响应 |
+| New API 发现模型时所有适用路径均失败 | 返回获取失败。备用路径有效时采用其结果，成功返回的空清单仍按空目录处理。不得把上游响应正文或账号凭据放进错误提示 |
+| 恢复授权站点时传入额外字段或其他状态 | 返回 400，不改变站点或账号 |
+| 恢复时站点不存在或平台、地址与登记信息不匹配 | 不存在返回 404，不匹配返回 409 |
+
+## 5. 验收案例
+
+首请求 p=0 且返回 page=1 时下一页取 2。目标在第 101 条能按编号删除。遇到 503、权限不足、打码值无法核对时，本地记录保留。普通 OpenAI API 站点不属于 Codex 官方授权宿主。自建 Codex 可用 API Key 发现模型。
+
+## 6. 必需回归
+
+- `platforms/index.test.ts`、`platformIdentity.test.ts`、`retiredPlatforms.test.ts` 检查注册、别名、标题、地址、管理视图与批量边界。
+- `newApi.accessToken.test.ts` 覆盖状态恢复、额度换算和并发刷新。`oauth.test.ts` 与 `retiredPlatforms.test.ts` 验证空宿主、已停用的混合宿主、拒绝错误地址与账号开关不变。
+- `platforms/keyPagination.test.ts`、`accountTokens.upstream.test.ts`、`accountTokens.sync.test.ts` 检查页码、远端请求和最终本地状态。
+- `platforms/newApi.accessToken.test.ts`、`platforms/sub2api.test.ts`、`platforms/modelPages.test.ts` 检查状态、单位、跨页结果与缓存。
+- `oauth/identityPreparation.test.ts`、`routes/api/oauth.test.ts`、`routes/proxy/gemini.test.ts` 检查授权切换、回调、下游协议和末帧。
+
+## 7. 常见误区
+
+只从注册表删除适配器，旧的可用模型仍可能生成路由。应先定向清理归属数据，再用新注册表重建。为所有站点统一展示 OAuth 会造成目标丢失，应分别按站点支持方式和提供方注册生成两个入口。

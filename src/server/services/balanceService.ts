@@ -70,12 +70,7 @@ const LOG_MAX_PAGES = 6;
 
 function supportsTodayIncomeLogFallback(platform?: string | null): boolean {
   const normalized = (platform || '').toLowerCase();
-  return (
-    normalized === 'new-api' ||
-    normalized === 'anyrouter' ||
-    normalized === 'one-api' ||
-    normalized === 'veloera'
-  );
+  return normalized === 'new-api' || normalized === 'anyrouter';
 }
 
 function getTodayUnixSecondsRange(now = new Date()): { start: number; end: number } {
@@ -129,14 +124,10 @@ function extractLogTotal(payload: any): number | null {
   return null;
 }
 
-function resolveQuotaConversionFactor(platform?: string | null): number {
-  return (platform || '').toLowerCase() === 'veloera' ? 1_000_000 : 500_000;
-}
-
 async function fetchTodayIncomeFromLogs(params: {
   baseUrl: string;
   accessToken: string;
-  platform?: string | null;
+  quotaPerUnit?: number;
   platformUserId?: number;
 }): Promise<number | null> {
   const baseUrl = params.baseUrl.trim();
@@ -144,7 +135,7 @@ async function fetchTodayIncomeFromLogs(params: {
   if (!baseUrl || !accessToken) return null;
 
   const { start, end } = getTodayUnixSecondsRange();
-  const conversionFactor = resolveQuotaConversionFactor(params.platform);
+  const conversionFactor = parsePositiveNumber(params.quotaPerUnit) || 500_000;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${accessToken}`,
     'Content-Type': 'application/json',
@@ -352,7 +343,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       const fallbackIncome = await withAccountProxyOverride(accountProxyUrl, () => fetchTodayIncomeFromLogs({
         baseUrl: site.url,
         accessToken: activeAccessToken,
-        platform: site.platform,
+        quotaPerUnit: balanceInfo.quotaPerUnit,
         platformUserId,
       }));
       if (typeof fallbackIncome === 'number' && Number.isFinite(fallbackIncome)) {

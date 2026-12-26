@@ -148,12 +148,12 @@
     "targetHash": "7c06dd6849063cfd161f035d1f98c3302d3fe8d33dac41b6837dcb68e51f7d0e"
   },
   "docs/faq.md": {
-    "sourceHash": "15e9f20ad9830b7593d7dd88b922dfb71d6b0a6400c642294ba7dc2da09f85c3",
-    "targetHash": "c9ddf608437233bdeec1582206e7aba72016ef14fe6c7590bd8599806b47c6c0"
+    "sourceHash": "a5ab4aff1ae0a3ba1c77811e72ff1473a244f1df82c459ac39630af6c7a48fa8",
+    "targetHash": "c550a51235fbd721aedcddb7a1ec0e45187eb21c15ac747ccdad5aeb032a8099"
   },
   "docs/getting-started.md": {
-    "sourceHash": "9c5a3f4eb1271990b47846595273bca9acda41fb936391103b8c238e45acd1c8",
-    "targetHash": "51521919c5fff693104ec37befe8b670cc3169fa2ba4f8006085f5c2cf76d9c1"
+    "sourceHash": "42dc85f89a848510e83a05126a1085c7a96dab79a12f53d3fd0b7373869dbbd1",
+    "targetHash": "b9b57485a467f0041d961ada4332c4348030e9dad27900b954ba0437841077c7"
   },
   "docs/management-api.md": {
     "sourceHash": "09540530aca809c05a3891581b49ed887d958143b74bfd3cb10c5ca273febcec",
@@ -176,8 +176,8 @@
     "targetHash": "f545770c97f7b3da6df97739cdb1e8c4731f58d893a3cdeaf7e06a3fce9c0e7d"
   },
   "docs/upstream-integration.md": {
-    "sourceHash": "b808bae4038cad3db2de7fc159e4d6241050ddef7c47a5c4fb5bda5dbb13fffd",
-    "targetHash": "797dbcea344fe20715a90f1e86301328e7fdba2a2757cdcfd33c1a73e7fa8e07"
+    "sourceHash": "068c2ba3e6375bbd974dcf0a98ada7df7d18065eb4f66e99e5678a5e6051e7d2",
+    "targetHash": "30b89da85699bc0efc5a6caeebb1b22673b578075cbe20e54fceaf0577436217"
   },
   "docs/engineering/ci-required-gate.md": {
     "sourceHash": "025beb2f908b4fe92a591293c8ab2a3934b8fc26447131ab175bd177d592d0c1",

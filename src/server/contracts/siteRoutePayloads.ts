@@ -84,6 +84,7 @@ const parserOptions = { formatError: formatSitePayloadError, normalizeInput: nor
 
 export const parseSiteCreatePayload = createPayloadParser(siteCreatePayloadSchema, parserOptions);
 export const parseSiteUpdatePayload = createPayloadParser(siteUpdatePayloadSchema, parserOptions);
+export const parseOauthSiteRestorePayload = createPayloadParser(z.strictObject({ status: z.literal('active') }), parserOptions);
 export const parseSiteBatchPayload = createPayloadParser(batchActionPayloadSchema, parserOptions);
 export const parseSiteDisabledModelsPayload = createPayloadParser(modelsPayloadSchema, parserOptions);
 export const parseSiteDetectPayload = createPayloadParser(siteDetectPayloadSchema, parserOptions);

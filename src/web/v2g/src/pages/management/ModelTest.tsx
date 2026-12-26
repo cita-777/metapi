@@ -73,6 +73,7 @@ export function ModelTest({
             ...(latency ? { latencyThresholdMs: Number(latency) } : {}),
           },
           options,
+          'ordinary',
         );
         if (result.success) setResults(result.details);
         return result;
@@ -86,7 +87,7 @@ export function ModelTest({
   const restore = (modelNames: string[]) => {
     void action
       .run(
-        (options) => setSiteModelsDisabled(site.id, modelNames, false, options),
+        (options) => setSiteModelsDisabled(site.id, modelNames, false, options, 'ordinary'),
         ['sites', 'accounts', 'models', 'routes'],
         '模型已恢复',
       )

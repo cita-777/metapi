@@ -22,7 +22,7 @@ export const runtimeSettingsSchema = z.object({
   pendingFields: z.array(str).default([]), restartRequired: flag.default(false),
 });
 export type RuntimeSettingsView = z.infer<typeof runtimeSettingsSchema>;
-export const checkinItemSchema = z.object({ id: num, accountId: num, accountName: str.nullable(), siteId: num.nullable(), siteName: str.nullable(), identityRevision: num.nullable(), status: str, message: str.nullable(), reward: str.nullable(), createdAt: str.nullable(), presetId: str.nullable(), rewardKind: str.nullable(), verificationState: str.nullable(), canRetry: flag });
+export const checkinItemSchema = z.object({ id: num, accountId: num.nullable(), accountName: str.nullable(), siteId: num.nullable(), siteName: str.nullable(), identityRevision: num.nullable(), status: str, message: str.nullable(), reward: str.nullable(), createdAt: str.nullable(), presetId: str.nullable(), rewardKind: str.nullable(), verificationState: str.nullable(), canRetry: flag });
 export const checkinQuerySchema = z.object({ items: z.array(checkinItemSchema), total: num, limit: num, offset: num, summary: z.object({ success: num, failed: num, skipped: num }), retryAccountIds: z.array(num), retryLimitReached: flag.default(false) });
 export const eventItemSchema = z.object({ id: num, type: str, relatedId: num.nullable(), relatedType: str.nullable(), title: str, message: str.nullable(), level: str.nullable(), read: flag.nullable(), createdAt: str.nullable() });
 export const eventsQuerySchema = z.object({ items: z.array(eventItemSchema), total: num, globalUnread: num, limit: num, offset: num });

@@ -1,5 +1,5 @@
 import { buildConfig, config } from '../config.js';
-import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { schema, switchRuntimeDatabase } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { updateBalanceRefreshCron, updateCheckinCron, updateLogCleanupSettings } from './checkinScheduler.js';
 import { ensureDefaultSitesSeeded } from './defaultSiteSeedService.js';
@@ -25,7 +25,7 @@ type PreservedInfrastructureState = {
 };
 
 async function clearAllBusinessData() {
-  await runWithUsageAggregationMaintenance(() => db.transaction(async (tx) => {
+  await runWithUsageAggregationMaintenance(async (tx) => {
     await tx.delete(schema.routeChannels).run();
     await tx.delete(schema.tokenModelAvailability).run();
     await tx.delete(schema.modelAvailability).run();
@@ -42,7 +42,7 @@ async function clearAllBusinessData() {
     await tx.delete(schema.downstreamApiKeys).run();
     await tx.delete(schema.events).run();
     await tx.delete(schema.settings).run();
-  }));
+  });
 }
 
 function captureInfrastructureState(): PreservedInfrastructureState {

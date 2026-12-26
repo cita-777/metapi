@@ -6,19 +6,22 @@ import { OpenAiAdapter } from './openai.js';
 import { ClaudeAdapter } from './claude.js';
 import { CodexAdapter } from './codex.js';
 import { GeminiAdapter } from './gemini.js';
-import { GeminiCliAdapter } from './geminiCli.js';
 
 const providers = [
   { adapter: new OpenAiAdapter(), host: 'api.openai.com', path: '/v1' },
   { adapter: new ClaudeAdapter(), host: 'api.anthropic.com', path: '/v1' },
   { adapter: new CodexAdapter(), host: 'chatgpt.com', path: '/backend-api/codex' },
   { adapter: new GeminiAdapter(), host: 'generativelanguage.googleapis.com', path: '/v1beta' },
-  { adapter: new GeminiCliAdapter(), host: 'cloudcode-pa.googleapis.com', path: '/v1internal' },
 ];
 
 describe('official provider detection', () => {
   beforeEach(() => {
     fetchMock.mockReset();
+  });
+
+  it('不会按共用的服务地址选择 Google 授权方', async () => {
+    expect(await detectSite('https://cloudcode-pa.googleapis.com')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(providers)('keeps $host detection inside the parsed origin', async ({ adapter, host, path }) => {

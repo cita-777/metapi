@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { errorMessage } from '../shared/errors.js';
 import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql, type Column } from 'drizzle-orm';
-import { INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay } from './insightDayProjection.js';
+import {
+  INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay,
+  type InsightLog, type ProjectionWrite,
+} from './insightDayProjection.js';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
 import { fallbackTokenCost } from './modelPricingService.js';
+import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   getResolvedTimeZone,
   toLocalDayKeyFromStoredUtc,
@@ -15,18 +21,21 @@ import {
 } from './localTimeService.js';
 import { clearSnapshotCache } from './snapshotCacheService.js';
 
-const USAGE_PROJECTOR_KEY = 'usage-aggregates-v1';
+export const USAGE_PROJECTOR_KEY = 'usage-aggregates-v1';
 const PROJECTION_BATCH_SIZE = 1_000;
 const PROJECTION_MAX_BATCHES_PER_PASS = 120;
 const PROJECTION_INTERVAL_MS = 5_000;
 const PROJECTION_LEASE_MS = 10 * 60_000;
 
 type ProjectionCheckpointRow = typeof schema.analyticsProjectionCheckpoints.$inferSelect;
-type ProjectionLease = {
-  owner: string;
-  token: string;
-  expiresAt: string;
-};
+
+class ProjectionLeaseConflictError extends Error {
+  readonly statusCode = 409;
+
+  constructor() {
+    super('统计投影正在其他实例运行，请稍后重试清理');
+  }
+}
 
 type ProjectionPassOptions = {
   maxBatches?: number;
@@ -42,7 +51,6 @@ type ProxyLogProjectionRow = {
   modelActual: string | null;
   modelRequested: string | null;
   siteId: number | null;
-  sitePlatform: string | null;
 };
 
 type SiteDayUsageDeltaRow = {
@@ -82,12 +90,6 @@ type ModelDayUsageDeltaRow = {
   totalSpend: number;
   totalLatencyMs: number;
   latencyCount: number;
-};
-
-type ProjectionBatchDelta = {
-  siteDayRows: SiteDayUsageDeltaRow[];
-  siteHourRows: SiteHourUsageDeltaRow[];
-  modelDayRows: ModelDayUsageDeltaRow[];
 };
 
 export type ProjectionPassResult = {
@@ -132,43 +134,6 @@ function normalizeNonNegativeFloat(value: unknown): number {
   const numeric = Number(value || 0);
   if (!Number.isFinite(numeric) || numeric <= 0) return 0;
   return numeric;
-}
-
-function resolveSummarySpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-  platform: string | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return params.platform?.trim().toLowerCase() === 'veloera'
-    ? tokens / 1_000_000
-    : tokens / 500_000;
-}
-
-function resolveSiteSpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-  platform: string | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return fallbackTokenCost(tokens, params.platform || 'new-api');
-}
-
-function resolveModelSpend(params: {
-  estimatedCost: number | null;
-  totalTokens: number | null;
-}) {
-  const explicit = normalizeNonNegativeFloat(params.estimatedCost);
-  if (explicit > 0) return explicit;
-  const tokens = normalizeNonNegativeInt(params.totalTokens);
-  if (tokens <= 0) return 0;
-  return tokens / 500_000;
 }
 
 function resolveModelName(row: ProxyLogProjectionRow): string {
@@ -227,21 +192,17 @@ async function ensureProjectionCheckpointExists() {
     .run();
 }
 
-async function tryAcquireProjectionLease(): Promise<ProjectionLease | null> {
+async function tryAcquireProjectionLease(): Promise<string | null> {
   await ensureProjectionCheckpointExists();
   const nowIso = new Date().toISOString();
-  const lease: ProjectionLease = {
-    owner: buildProjectionLeaseOwner(),
-    token: randomUUID(),
-    expiresAt: buildProjectionLeaseExpiry(),
-  };
+  const token = randomUUID();
 
   const result = await db
     .update(schema.analyticsProjectionCheckpoints)
     .set({
-      leaseOwner: lease.owner,
-      leaseToken: lease.token,
-      leaseExpiresAt: lease.expiresAt,
+      leaseOwner: buildProjectionLeaseOwner(),
+      leaseToken: token,
+      leaseExpiresAt: buildProjectionLeaseExpiry(),
       updatedAt: nowIso,
     })
     .where(
@@ -255,110 +216,72 @@ async function tryAcquireProjectionLease(): Promise<ProjectionLease | null> {
     )
     .run();
 
-  return result.changes > 0 ? lease : null;
+  return result.changes > 0 ? token : null;
 }
 
-async function releaseProjectionLease(
-  lease: ProjectionLease,
-  options?: { error?: unknown },
-) {
-  const nowIso = new Date().toISOString();
-  await db
-    .update(schema.analyticsProjectionCheckpoints)
+function ownedProjectionLease(token: string) {
+  const table = schema.analyticsProjectionCheckpoints;
+  return and(eq(table.projectorKey, USAGE_PROJECTOR_KEY), exactTextMatch(table.leaseToken, token, runtimeDbDialect));
+}
+
+async function releaseProjectionLease(token: string, options?: { error?: unknown }) {
+  await db.update(schema.analyticsProjectionCheckpoints)
     .set({
       leaseOwner: null,
       leaseToken: null,
       leaseExpiresAt: null,
       lastError: options?.error ? errorMessage(options.error) : null,
-      updatedAt: nowIso,
+      updatedAt: new Date().toISOString(),
     })
-    .where(
-      and(
-        eq(schema.analyticsProjectionCheckpoints.projectorKey, USAGE_PROJECTOR_KEY),
-        eq(schema.analyticsProjectionCheckpoints.leaseToken, lease.token),
-      ),
-    )
+    .where(ownedProjectionLease(token))
     .run();
 }
 
-async function writeProjectionCheckpoint(
-  tx: typeof db,
-  checkpoint: Partial<ProjectionCheckpointRow> & { lastProxyLogId: number },
-) {
+// 投影和维护都先锁用量检查点，避免与清理事务的锁顺序相反。即使租约中途到期，锁也会持有到提交。
+async function runUnderProjectionLease<T>(token: string, operation: (tx: typeof db) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx: typeof db) => {
+    const table = schema.analyticsProjectionCheckpoints;
+    const result = await tx.update(table).set({ leaseExpiresAt: buildProjectionLeaseExpiry() })
+      .where(ownedProjectionLease(token)).run();
+    if (!result.changes) {
+      // MySQL 同值更新可能返回零行，用锁定读取区分同毫秒续期和已被接管。
+      if (runtimeDbDialect !== 'mysql') throw new ProjectionLeaseConflictError();
+      const row = await tx.select({ leaseToken: table.leaseToken }).from(table)
+        .where(eq(table.projectorKey, USAGE_PROJECTOR_KEY)).for('update').get();
+      if (row?.leaseToken !== token) throw new ProjectionLeaseConflictError();
+    }
+    return operation(tx);
+  });
+}
+
+async function writeProjectionCheckpoint(tx: typeof db, checkpoint: ProjectionCheckpointRow) {
   const nowIso = new Date().toISOString();
-  const values = {
-    projectorKey: USAGE_PROJECTOR_KEY,
-    timeZone: checkpoint.timeZone ?? getResolvedTimeZone(),
-    lastProxyLogId: Math.max(0, Math.trunc(checkpoint.lastProxyLogId)),
-    watermarkCreatedAt: checkpoint.watermarkCreatedAt ?? null,
-    recomputeFromId: checkpoint.recomputeFromId ?? null,
-    recomputeRequestedAt: checkpoint.recomputeRequestedAt ?? null,
-    recomputeReason: checkpoint.recomputeReason ?? null,
-    recomputeStartedAt: checkpoint.recomputeStartedAt ?? null,
-    recomputeCompletedAt: checkpoint.recomputeCompletedAt ?? null,
-    leaseOwner: checkpoint.leaseOwner ?? null,
-    leaseToken: checkpoint.leaseToken ?? null,
-    leaseExpiresAt: checkpoint.leaseExpiresAt ?? null,
+  await tx.update(schema.analyticsProjectionCheckpoints).set({
+    lastProxyLogId: checkpoint.lastProxyLogId,
+    watermarkCreatedAt: checkpoint.watermarkCreatedAt,
+    recomputeFromId: checkpoint.recomputeFromId,
+    recomputeRequestedAt: checkpoint.recomputeRequestedAt,
     lastProjectedAt: checkpoint.lastProjectedAt ?? nowIso,
     lastSuccessfulAt: checkpoint.lastSuccessfulAt ?? nowIso,
-    lastError: checkpoint.lastError ?? null,
-    createdAt: checkpoint.createdAt ?? nowIso,
+    lastError: checkpoint.lastError,
     updatedAt: nowIso,
-  };
-
-  if (runtimeDbDialect === 'mysql') {
-    await (tx.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
-      .onDuplicateKeyUpdate({
-        set: {
-          timeZone: values.timeZone,
-          lastProxyLogId: values.lastProxyLogId,
-          watermarkCreatedAt: values.watermarkCreatedAt,
-          recomputeFromId: values.recomputeFromId,
-          recomputeRequestedAt: values.recomputeRequestedAt,
-          recomputeReason: values.recomputeReason,
-          recomputeStartedAt: values.recomputeStartedAt,
-          recomputeCompletedAt: values.recomputeCompletedAt,
-          leaseOwner: values.leaseOwner,
-          leaseToken: values.leaseToken,
-          leaseExpiresAt: values.leaseExpiresAt,
-          lastProjectedAt: values.lastProjectedAt,
-          lastSuccessfulAt: values.lastSuccessfulAt,
-          lastError: values.lastError,
-          updatedAt: values.updatedAt,
-        },
-      })
-      .run();
-    return;
-  }
-
-  await (tx.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
-    .onConflictDoUpdate({
-      target: schema.analyticsProjectionCheckpoints.projectorKey,
-      set: {
-        timeZone: values.timeZone,
-        lastProxyLogId: values.lastProxyLogId,
-        watermarkCreatedAt: values.watermarkCreatedAt,
-        recomputeFromId: values.recomputeFromId,
-        recomputeRequestedAt: values.recomputeRequestedAt,
-        recomputeReason: values.recomputeReason,
-        recomputeStartedAt: values.recomputeStartedAt,
-        recomputeCompletedAt: values.recomputeCompletedAt,
-        leaseOwner: values.leaseOwner,
-        leaseToken: values.leaseToken,
-        leaseExpiresAt: values.leaseExpiresAt,
-        lastProjectedAt: values.lastProjectedAt,
-        lastSuccessfulAt: values.lastSuccessfulAt,
-        lastError: values.lastError,
-        updatedAt: values.updatedAt,
-      },
-    })
-    .run();
+  }).where(eq(schema.analyticsProjectionCheckpoints.projectorKey, USAGE_PROJECTOR_KEY)).run();
 }
 
-async function fetchProjectionBatch(afterId: number, limit: number) {
-  const rows = await db
+type UsageLog = InsightLog & Pick<typeof schema.proxyLogs.$inferSelect, 'accountId' | 'channelId'> & { siteId: number | null };
+
+/** 有来源快照时按请求发出时的站点计量。关联已解除时仍可入账，站点已删除时不套用现在的账号。 */
+export async function fetchProjectionBatch(afterId: number, limit: number, database = db, throughId?: number) {
+  const rows: UsageLog[] = await database
     .select({
       id: schema.proxyLogs.id,
+      accountId: schema.proxyLogs.accountId,
+      channelId: schema.proxyLogs.channelId,
+      accessTypeSnapshot: schema.proxyLogs.accessTypeSnapshot,
+      terminationReason: schema.proxyLogs.terminationReason,
+      promptTokens: schema.proxyLogs.promptTokens,
+      completionTokens: schema.proxyLogs.completionTokens,
+      sourceSnapshot: schema.proxyLogs.sourceSnapshot,
       createdAt: schema.proxyLogs.createdAt,
       status: schema.proxyLogs.status,
       latencyMs: schema.proxyLogs.latencyMs,
@@ -367,23 +290,45 @@ async function fetchProjectionBatch(afterId: number, limit: number) {
       modelActual: schema.proxyLogs.modelActual,
       modelRequested: schema.proxyLogs.modelRequested,
       siteId: schema.sites.id,
-      sitePlatform: schema.sites.platform,
     })
     .from(schema.proxyLogs)
     .leftJoin(schema.accounts, eq(schema.proxyLogs.accountId, schema.accounts.id))
     .leftJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(gt(schema.proxyLogs.id, afterId))
+    .where(and(gt(schema.proxyLogs.id, afterId), throughId === undefined ? undefined : lte(schema.proxyLogs.id, throughId)))
     .orderBy(asc(schema.proxyLogs.id))
     .limit(limit)
     .all();
 
-  return rows as ProxyLogProjectionRow[];
+  const sources = rows.map((row) => parseProxySourceSnapshot(row.sourceSnapshot));
+  const moved = new Set<number>();
+  sources.forEach((source, i) => {
+    if (source && rows[i].siteId !== source.siteId) moved.add(source.siteId);
+  });
+  const existing = new Map<number, string>();
+  if (moved.size > 0) {
+    const sites = await database.select({ id: schema.sites.id, platform: schema.sites.platform })
+      .from(schema.sites).where(inArray(schema.sites.id, [...moved])).all();
+    for (const site of sites) existing.set(site.id, normalizePlatformAlias(site.platform));
+  }
+  return rows.map((row, i) => {
+    const source = sources[i];
+    const currentSiteId = row.siteId;
+    const siteId = !source || source.siteId === currentSiteId ? currentSiteId
+      : existing.get(source.siteId) === normalizePlatformAlias(source.platform) ? source.siteId : null;
+    return { ...row, currentSiteId, siteId, source };
+  });
 }
 
-function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBatchDelta {
-  const siteDayMap = new Map<string, SiteDayUsageDeltaRow>();
-  const siteHourMap = new Map<string, SiteHourUsageDeltaRow>();
-  const modelDayMap = new Map<string, ModelDayUsageDeltaRow>();
+export function createUsageBuckets() {
+  return {
+    siteDayMap: new Map<string, SiteDayUsageDeltaRow>(),
+    siteHourMap: new Map<string, SiteHourUsageDeltaRow>(),
+    modelDayMap: new Map<string, ModelDayUsageDeltaRow>(),
+  };
+}
+
+export function accumulateUsageRows(buckets: ReturnType<typeof createUsageBuckets>, rows: ProxyLogProjectionRow[]) {
+  const { siteDayMap, siteHourMap, modelDayMap } = buckets;
 
   for (const row of rows) {
     const siteId = typeof row.siteId === 'number' && row.siteId > 0 ? row.siteId : null;
@@ -398,21 +343,11 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     const totalTokens = normalizeNonNegativeInt(row.totalTokens);
     const latencyMs = normalizeNonNegativeInt(row.latencyMs);
     const latencyCount = latencyMs > 0 ? 1 : 0;
-    const totalSummarySpend = resolveSummarySpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-      platform: row.sitePlatform,
-    });
-    const totalSiteSpend = resolveSiteSpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-      platform: row.sitePlatform,
-    });
+    const measured = normalizeNonNegativeFloat(row.estimatedCost);
+    // 汇总和模型统计使用统一的 token 估价。站点成本保留目录计价的兜底口径。
+    const spend = measured || totalTokens / 500_000;
+    const siteSpend = measured || fallbackTokenCost(totalTokens);
     const model = resolveModelName(row);
-    const modelSpend = resolveModelSpend({
-      estimatedCost: row.estimatedCost,
-      totalTokens: row.totalTokens,
-    });
 
     const siteDayKey = `${localDay}:${siteId}`;
     const siteDay = siteDayMap.get(siteDayKey) || {
@@ -431,8 +366,8 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     siteDay.successCalls += isSuccess ? 1 : 0;
     siteDay.failedCalls += isSuccess ? 0 : 1;
     siteDay.totalTokens += totalTokens;
-    siteDay.totalSummarySpend += totalSummarySpend;
-    siteDay.totalSiteSpend += totalSiteSpend;
+    siteDay.totalSummarySpend += spend;
+    siteDay.totalSiteSpend += siteSpend;
     siteDay.totalLatencyMs += latencyMs;
     siteDay.latencyCount += latencyCount;
     siteDayMap.set(siteDayKey, siteDay);
@@ -454,8 +389,8 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     siteHour.successCalls += isSuccess ? 1 : 0;
     siteHour.failedCalls += isSuccess ? 0 : 1;
     siteHour.totalTokens += totalTokens;
-    siteHour.totalSummarySpend += totalSummarySpend;
-    siteHour.totalSiteSpend += totalSiteSpend;
+    siteHour.totalSummarySpend += spend;
+    siteHour.totalSiteSpend += siteSpend;
     siteHour.totalLatencyMs += latencyMs;
     siteHour.latencyCount += latencyCount;
     siteHourMap.set(siteHourKey, siteHour);
@@ -477,24 +412,19 @@ function buildProjectionBatchDelta(rows: ProxyLogProjectionRow[]): ProjectionBat
     modelDay.successCalls += isSuccess ? 1 : 0;
     modelDay.failedCalls += isSuccess ? 0 : 1;
     modelDay.totalTokens += totalTokens;
-    modelDay.totalSpend += modelSpend;
+    modelDay.totalSpend += spend;
     modelDay.totalLatencyMs += latencyMs;
     modelDay.latencyCount += latencyCount;
     modelDayMap.set(modelDayKey, modelDay);
   }
 
-  return {
-    siteDayRows: Array.from(siteDayMap.values()),
-    siteHourRows: Array.from(siteHourMap.values()),
-    modelDayRows: Array.from(modelDayMap.values()),
-  };
 }
 
 const commonUsageMetrics = [
   'totalCalls', 'successCalls', 'failedCalls', 'totalTokens', 'totalLatencyMs', 'latencyCount',
 ] as const;
-const siteUsageMetrics = [...commonUsageMetrics, 'totalSummarySpend', 'totalSiteSpend'] as const;
-const modelUsageMetrics = [...commonUsageMetrics, 'totalSpend'] as const;
+export const siteUsageMetrics = [...commonUsageMetrics, 'totalSummarySpend', 'totalSiteSpend'] as const;
+export const modelUsageMetrics = [...commonUsageMetrics, 'totalSpend'] as const;
 
 type UsageTable = typeof schema.siteDayUsage | typeof schema.siteHourUsage | typeof schema.modelDayUsage;
 
@@ -527,11 +457,13 @@ async function upsertUsageRows<Key extends string, Metric extends string>(
 async function applyProjectionBatch(
   checkpoint: ProjectionCheckpointRow,
   rows: ProxyLogProjectionRow[],
+  write: ProjectionWrite,
 ): Promise<ProjectionCheckpointRow> {
   const lastRow = rows.at(-1);
   assert(lastRow);
 
-  const delta = buildProjectionBatchDelta(rows);
+  const delta = createUsageBuckets();
+  accumulateUsageRows(delta, rows);
   const updatedAt = new Date().toISOString();
   const nextCheckpoint = {
     ...checkpoint,
@@ -540,40 +472,33 @@ async function applyProjectionBatch(
       typeof lastRow.createdAt === 'string'
         ? lastRow.createdAt
         : String(lastRow.createdAt || ''),
-    recomputeFromId: checkpoint.recomputeFromId ?? null,
-    recomputeRequestedAt: checkpoint.recomputeRequestedAt ?? null,
-    leaseExpiresAt: checkpoint.leaseToken ? buildProjectionLeaseExpiry() : checkpoint.leaseExpiresAt,
     lastProjectedAt: updatedAt,
     lastSuccessfulAt: updatedAt,
     lastError: null,
-    createdAt: checkpoint.createdAt ?? updatedAt,
+    updatedAt,
   };
 
-  await db.transaction(async (tx) => {
+  await write(async (tx) => {
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.siteDayUsage, rows: delta.siteDayRows,
+      table: schema.siteDayUsage, rows: [...delta.siteDayMap.values()],
       conflictKeys: ['localDay', 'siteId'], metrics: siteUsageMetrics,
     });
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.siteHourUsage, rows: delta.siteHourRows,
+      table: schema.siteHourUsage, rows: [...delta.siteHourMap.values()],
       conflictKeys: ['bucketStartUtc', 'siteId'], metrics: siteUsageMetrics,
     });
     await upsertUsageRows(tx, updatedAt, {
-      table: schema.modelDayUsage, rows: delta.modelDayRows,
+      table: schema.modelDayUsage, rows: [...delta.modelDayMap.values()],
       conflictKeys: ['localDay', 'siteId', 'model'], metrics: modelUsageMetrics,
     });
     await writeProjectionCheckpoint(tx, nextCheckpoint);
   });
 
   clearAnalyticsSnapshots();
-  return {
-    ...checkpoint,
-    ...nextCheckpoint,
-    updatedAt,
-  };
+  return nextCheckpoint;
 }
 
-async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow) {
+async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow, write: ProjectionWrite) {
   const recomputeFromId = normalizeNonNegativeInt(checkpoint.recomputeFromId);
   if (recomputeFromId <= 0) return checkpoint;
 
@@ -592,13 +517,10 @@ async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow) {
       ...checkpoint,
       recomputeFromId: null,
       recomputeRequestedAt: null,
-      leaseExpiresAt: checkpoint.leaseToken ? buildProjectionLeaseExpiry() : checkpoint.leaseExpiresAt,
       lastProjectedAt: new Date().toISOString(),
     };
-    await db.transaction(async (tx) => {
-      await writeProjectionCheckpoint(tx, nextCheckpoint);
-    });
-    return { ...checkpoint, ...nextCheckpoint };
+    await write((tx) => writeProjectionCheckpoint(tx, nextCheckpoint));
+    return nextCheckpoint;
   }
 
   const affectedDay = toLocalDayKeyFromStoredUtc(affectedRow.createdAt);
@@ -624,11 +546,10 @@ async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow) {
     watermarkCreatedAt: null,
     recomputeFromId: null,
     recomputeRequestedAt: null,
-    leaseExpiresAt: checkpoint.leaseToken ? buildProjectionLeaseExpiry() : checkpoint.leaseExpiresAt,
     lastProjectedAt: new Date().toISOString(),
   };
 
-  await db.transaction(async (tx) => {
+  await write(async (tx) => {
     await tx.delete(schema.siteDayUsage).where(gte(schema.siteDayUsage.localDay, affectedDay)).run();
     await tx.delete(schema.siteHourUsage).where(gte(schema.siteHourUsage.bucketStartUtc, affectedDayStartUtc)).run();
     await tx.delete(schema.modelDayUsage).where(gte(schema.modelDayUsage.localDay, affectedDay)).run();
@@ -637,7 +558,7 @@ async function applyPendingRecompute(checkpoint: ProjectionCheckpointRow) {
   });
 
   clearAnalyticsSnapshots();
-  return { ...checkpoint, ...nextCheckpoint };
+  return nextCheckpoint;
 }
 
 async function runUsageAggregationProjectionPassImpl(
@@ -653,19 +574,17 @@ async function runUsageAggregationProjectionPassImpl(
     };
   }
 
+  const write: ProjectionWrite = (operation) => runUnderProjectionLease(lease, operation);
+  const progress: ProjectionPassResult = { processedLogs: 0, watermarkId: 0, recomputed: false };
   try {
-    let checkpoint: ProjectionCheckpointRow = {
-      ...(await readProjectionCheckpoint()),
-      leaseOwner: lease.owner,
-      leaseToken: lease.token,
-      leaseExpiresAt: lease.expiresAt,
-    };
-    const hadPendingRecompute = normalizeNonNegativeInt(checkpoint.recomputeFromId) > 0;
-    if (hadPendingRecompute) {
-      checkpoint = await applyPendingRecompute(checkpoint);
+    let checkpoint = await readProjectionCheckpoint();
+    progress.watermarkId = checkpoint.lastProxyLogId;
+    if (normalizeNonNegativeInt(checkpoint.recomputeFromId) > 0) {
+      checkpoint = await applyPendingRecompute(checkpoint, write);
+      progress.watermarkId = checkpoint.lastProxyLogId;
+      progress.recomputed = true;
     }
 
-    let processedLogs = 0;
     const maxBatches = Math.max(
       1,
       Math.trunc(options.maxBatches || PROJECTION_MAX_BATCHES_PER_PASS),
@@ -677,22 +596,20 @@ async function runUsageAggregationProjectionPassImpl(
         break;
       }
 
-      checkpoint = await applyProjectionBatch(checkpoint, rows);
-      processedLogs += rows.length;
+      checkpoint = await applyProjectionBatch(checkpoint, rows, write);
+      progress.watermarkId = checkpoint.lastProxyLogId;
+      progress.processedLogs += rows.length;
 
       if (rows.length < PROJECTION_BATCH_SIZE) {
         break;
       }
     }
 
-    await projectInsightDaysUnderUsageLease(maxBatches);
+    await projectInsightDaysUnderUsageLease(maxBatches, write);
     await releaseProjectionLease(lease);
-    return {
-      processedLogs,
-      watermarkId: checkpoint.lastProxyLogId,
-      recomputed: hadPendingRecompute,
-    };
+    return progress;
   } catch (error) {
+    if (error instanceof ProjectionLeaseConflictError) return progress;
     await releaseProjectionLease(lease, { error });
     throw error;
   }
@@ -713,20 +630,16 @@ export async function runUsageAggregationProjectionPass(
 }
 
 /** 清空和保留期清理共用投影租约，避免已经读取的旧批次在删除后回写。 */
-export function runWithUsageAggregationMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+export function runWithUsageAggregationMaintenance<T>(operation: (tx: typeof db) => Promise<T>): Promise<T> {
   const previousMaintenance = maintenanceInFlight;
   const previousProjection = projectionInFlight;
   const result = (async () => {
     await previousMaintenance;
     try { await previousProjection; } catch { /* 已结束的失败投影不阻止用户清理数据。 */ }
     const lease = await tryAcquireProjectionLease();
-    if (!lease) {
-      const error = new Error('统计投影正在其他实例运行，请稍后重试清理');
-      Object.assign(error, { statusCode: 409 });
-      throw error;
-    }
+    if (!lease) throw new ProjectionLeaseConflictError();
     try {
-      const value = await operation();
+      const value = await runUnderProjectionLease(lease, operation);
       clearSnapshotCache();
       return value;
     } finally {

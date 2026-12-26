@@ -172,19 +172,21 @@ function readQuery(params: URLSearchParams) {
 export function listCheckins(records: readonly CheckinItem[], params: URLSearchParams): z.infer<typeof checkinQuerySchema> {
   const query = readQuery(params);
   const status = query.choice('status');
+  const includeDetached = params.get('includeDetached') === '1';
   const inWindow = records.filter((item) =>
+    (includeDetached || item.accountId != null) &&
     query.sameId('accountId', item.accountId) && query.sameId('siteId', item.siteId) && query.inTime(item.createdAt) &&
     query.matches(item.accountName, item.siteName, item.message, item.reward));
   const rows = inWindow.filter((item) => !status || item.status === status);
   const count = (value: string) => rows.filter((item) => item.status === value).length;
   // 每个连接看最近一次，与结果筛选无关。
   const latest = new Map<number, CheckinItem>();
-  for (const item of inWindow) if (!latest.has(item.accountId)) latest.set(item.accountId, item);
+  for (const item of inWindow) if (item.accountId != null && !latest.has(item.accountId)) latest.set(item.accountId, item);
   return {
     items: query.page(rows), total: rows.length, limit: query.limit, offset: query.offset,
     summary: { success: count('success'), failed: count('failed'), skipped: count('skipped') },
     retryAccountIds: [...latest.values()].filter((item) => item.status === 'failed' && item.canRetry)
-      .map((item) => item.accountId).sort((left, right) => left - right),
+      .flatMap((item) => item.accountId == null ? [] : [item.accountId]).sort((left, right) => left - right),
     retryLimitReached: false,
   };
 }

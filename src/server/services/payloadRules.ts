@@ -1,4 +1,5 @@
 import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
+import { isRetiredPlatform } from '../../shared/platformIdentity.js';
 import { minimatch } from 'minimatch';
 
 export type PayloadRuleModel = {
@@ -141,6 +142,7 @@ function normalizePayloadRuleModels(value: unknown): PayloadRuleModel[] {
       const name = asTrimmedString(item.name);
       if (!name) return null;
       const protocol = asTrimmedString(item.protocol);
+      if (isRetiredPlatform(protocol)) return null;
       return {
         name,
         ...(protocol ? { protocol } : {}),
@@ -263,6 +265,9 @@ function validatePayloadRuleModelsInput(value: unknown, section: string, ruleInd
     }
     if (!asTrimmedString(model.name)) {
       return `Payload 规则 ${section} 第 ${ruleIndex} 条的 models[${modelIndex + 1}].name 不能为空`;
+    }
+    if (isRetiredPlatform(model.protocol)) {
+      return 'Payload 规则包含已停止支持的上游平台';
     }
     if (model.protocol !== undefined && typeof model.protocol !== 'string') {
       return `Payload 规则 ${section} 第 ${ruleIndex} 条的 models[${modelIndex + 1}].protocol 必须是字符串`;

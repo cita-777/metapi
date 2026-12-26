@@ -33,6 +33,7 @@ import {
   platformLabel,
   siteNameFromUrl,
 } from "./siteSetup";
+import { ordinarySiteName } from "../../../../domain/siteConnection";
 import { analyzePrimarySiteUrl } from "../../../../../shared/sitePrimaryUrl.js";
 import {
   checkinDetectionLabels,
@@ -168,7 +169,7 @@ export function SiteEditor({
   onCreated?: (site: { id: number; name: string }) => void;
 }) {
   const [draft, setDraft] = useState({
-    name: value?.name ?? "",
+    name: value ? ordinarySiteName(value) : "",
     url: value?.url ?? "",
     platform: value?.platform ?? "",
     globalWeight: String(value?.globalWeight ?? 1),
@@ -248,7 +249,7 @@ export function SiteEditor({
     const payload = {
       ...draft,
       url,
-      name,
+      name: value && name === ordinarySiteName(value) ? value.name : name,
       globalWeight: Number(draft.globalWeight || 1),
       sortOrder: Number(draft.sortOrder || 0),
       maxConcurrency: Number(draft.maxConcurrency || 0),
@@ -294,8 +295,8 @@ export function SiteEditor({
     setSaved({ id, signature });
     if (models) {
       // 新站点还没有连接，没有路由要重新生成。
-      if (value) await saveSiteDisabledModels(id, models, options);
-      else commandResult(await api.updateSiteDisabledModels(id, models, options));
+      if (value) await saveSiteDisabledModels(id, models, options, "ordinary");
+      else commandResult(await api.updateSiteDisabledModels(id, models, options, "ordinary"));
     }
     return { success: true, id, name, existing: false };
   };
@@ -303,6 +304,7 @@ export function SiteEditor({
   const platformField = (
     <Field label="平台类型">
       <Choice
+        searchable
         label="平台类型"
         value={draft.platform}
         onChange={(platform) =>

@@ -18,7 +18,7 @@
     "src/server/services/accountLoginWorkflow.ts": 1,
     "src/server/services/accountManualModelService.ts": 1,
     "src/server/services/accountSortOrder.ts": 2,
-    "src/server/services/accountTokenService.ts": 10,
+    "src/server/services/accountTokenService.ts": 6,
     "src/server/services/accountUpdateWorkflow.ts": 1,
     "src/server/services/accountsOverviewService.ts": 1,
     "src/server/services/balanceService.ts": 1,
@@ -30,9 +30,6 @@
     "src/server/services/dashboardSnapshotService.ts": 13,
     "src/server/services/defaultSiteSeedService.ts": 1,
     "src/server/services/downstreamApiKeyService.ts": 4,
-    "src/server/services/factoryResetService.ts": 1,
-    "src/server/services/insightDayProjection.ts": 1,
-    "src/server/services/logCleanupService.ts": 1,
     "src/server/services/modelAvailabilityProbeService.ts": 1,
     "src/server/services/modelService.ts": 11,
     "src/server/services/oauth/routeUnitService.ts": 5,
@@ -52,7 +49,6 @@
     "src/server/services/sub2apiRefreshScheduler.ts": 1,
     "src/server/services/tokenRouter.ts": 5,
     "src/server/services/upstreamRequestBuilder.ts": 1,
-    "src/server/services/usageAggregationService.ts": 3,
     "src/server/transformers/openai/responses/responseBridge.ts": 2
   }
 }

@@ -19,7 +19,9 @@
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
-AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表，掩码或可能分页的结果不能证明原 Key 已删除。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
+同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。
+
+AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 
 使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。签到要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
 
@@ -31,7 +33,11 @@ AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platfo
 
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
 
-已有 ready 令牌的 `enabled` 是本地选择，同步不得用上游开关覆盖。新令牌按上游状态初始化；masked_pending 在取得完整凭据时按现有解析契约恢复。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。
+已有 ready 令牌的 `enabled` 是本地选择，普通同步保留该选择。当前身份原本启用的令牌被上游明确标为 `expired` 或 `quota_exhausted` 时，服务端记录 `source=sync_unavailable` 并暂停使用。后续同步明确确认同一令牌可用才恢复。接口默认值、单 Key 回退、打码匹配不唯一和未声明状态都不能确认恢复。原本停用、用户主动停用、首次读取即失效、已隔离或已换身份的令牌没有恢复资格。手动停用、替换凭据须清除旧资格，外部提交和备份不能自行赋予资格。保留其他仍可用的默认令牌。
+
+新令牌按上游状态初始化。首次读取即停用的打码令牌在补全后仍保持停用。`ensureDefaultTokenForAccount` 的名称默认值仅用于创建，维护已有令牌不改变名称或隐式重置分组。验证见 `accountTokens.sync.test.ts` 的明文、打码、批量和状态回退场景。
+
+单 Key 回退缺少原始名称和分组，无法排除对应现有打码占位时，保留原有开关和模型范围。不能用自动生成的名字另建启用副本或设为默认。后续拿到完整清单时，若同名同组的候选可能把停用选择或模型范围套到其他令牌上，保留占位，由用户核对并手动填写完整 Key。没有这些约束时可按匹配规则补全。
 
 站点无法自动检测时，创建和检测端点返回 400 与 `{ error }`。前端添加成功须收到有效正整数站点 ID；检测过期响应不得覆盖新表单状态。
 
@@ -49,6 +55,8 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | --- | --- |
 | 平台检测失败 | HTTP 400，站点未入库，无成功提示 |
 | 无效 proxyUrl | HTTP 400，未发送上游验证或登录请求 |
+| `POST /api/accounts/:id/identity-change` 用 API Key 验证时模型获取失败或目录为空 | 端点池完成切换和健康记录后再处理错误。读取失败和空目录分别提示“模型获取失败”和“未返回可用模型”，均返回 HTTP 422，身份未变更。保留已有 `ResourceIdentityError`，普通异常不回显上游正文或凭据 |
+| `POST /api/account-tokens/:id/reassign` 读取目标令牌清单失败 | HTTP 422，原令牌保持不变，不写身份操作记录 |
 | HTTP 401 模型不支持、计费错误 | 不认定整个账户令牌过期 |
 | HTTP 400 invalid_argument/input token limit | 不认定令牌过期 |
 | 明确 invalid access token 或 token expired | 认定凭据失效，即使外层类型是 invalid_request_error |
@@ -75,6 +83,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
 - `accounts.anyrouter.test.ts`、`anyrouter.test.ts`、`checkinService.anyrouter.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
+- `accountCredentialUpdateService.test.ts`、`accounts.anyrouter.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
 - `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。
 - `alertRules.test.ts`：已知非鉴权错误反例与明确凭据错误正例。
 - `sites.detection-failure.test.ts`：400、无入库、显式指定平台后成功。

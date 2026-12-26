@@ -183,10 +183,10 @@ export function Login({ onLogin, t }: { onLogin: (token: string) => void; t: (te
           </div>
           <div className="login-brand-copy-block">
             <p className="login-brand-copy">
-              {t('把分散的 New API / One API / OneHub 等站点聚合成统一网关，自动发现模型、智能路由、成本更优。')}
+              {t('把分散的 New API / AnyRouter / Sub2API 等站点聚合成统一网关，自动发现模型、智能路由、成本更优。')}
             </p>
           </div>
-          <div className="login-compat-line">{t('兼容 New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API')}</div>
+          <div className="login-compat-line">{t('兼容 New API / AnyRouter / Sub2API')}</div>
           <div className="login-capability-list">
             {capabilityRows.map((feature, index) => (
               <div key={feature.title} className="login-capability-row">

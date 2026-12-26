@@ -3,8 +3,9 @@ import { withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
-import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
+import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
+import { and, eq } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -21,6 +22,7 @@ import {
   withAccountTokenSyncLock,
 } from './accountTokenService.js';
 import {
+  hasOauthProvider,
   isApiKeyConnection,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
@@ -52,7 +54,6 @@ import {
   discoverAntigravityModelsFromCloud,
   discoverClaudeModelsFromCloud,
   discoverCodexModelsFromCloud,
-  validateGeminiCliOauthConnection,
 } from './platformDiscoveryRegistry.js';
 import { probeRuntimeModel, type RuntimeModelProbeStatus } from './runtimeModelProbe.js';
 
@@ -64,15 +65,6 @@ export type RebuildTokenRoutesOptions = {
   /** Rebuild every enabled pattern group even when exact-route topology is unchanged. */
   rebuildPatternRoutes?: boolean;
 };
-const GEMINI_CLI_STATIC_MODELS = [
-  'gemini-2.5-pro',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-];
 let inFlightRefreshModelsAndRebuildRoutes: Promise<{
   refresh: ModelRefreshResult[];
   rebuild: Awaited<ReturnType<typeof rebuildTokenRoutesFromAvailability>>;
@@ -385,6 +377,7 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
 export type ProbeSiteModelsResult = {
   success: boolean;
   error?: string;
+  conflict?: 'shared_site';
   scope: 'single' | 'all';
   probed: number;
   unsupported: number;
@@ -398,35 +391,24 @@ export type ProbeSiteModelsProgress =
 
 async function disableProbedModels(
   account: ModelDiscoveryAccountRow, siteId: number, modelNames: string[], checkedAt: string,
+  ordinaryOnly = false,
 ) {
-  await withAccountIdentityTransaction(account.id, account.identityRevision, async (database) => {
+  return db.transaction(async (database: typeof db) => {
+    if (ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
+    await lockAccountIdentity(database, account.id, account.identityRevision);
     for (const modelName of modelNames) {
       await database.update(schema.modelAvailability).set({ available: false, checkedAt })
         .where(and(eq(schema.modelAvailability.accountId, account.id), eq(schema.modelAvailability.modelName, modelName)))
         .run();
       await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
     }
+    return true;
   });
-}
-
-/** 撤销 `disableProbedModels`：模型移出站点禁用名单时，把连接里的可用标记也恢复，否则重建路由仍会跳过它。 */
-export async function restoreSiteModelAvailability(siteId: number, modelNames: string[]): Promise<void> {
-  if (modelNames.length === 0) return;
-  const accounts = await db.select({ id: schema.accounts.id }).from(schema.accounts)
-    .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'))).all();
-  if (accounts.length === 0) return;
-  await db.update(schema.modelAvailability).set({ available: true })
-    .where(and(
-      inArray(schema.modelAvailability.accountId, accounts.map((account: { id: number }) => account.id)),
-      inArray(sql`lower(${schema.modelAvailability.modelName})`, modelNames.map((name) => name.toLowerCase())),
-      eq(schema.modelAvailability.available, false),
-    ))
-    .run();
 }
 
 export async function probeSiteModels(
   siteId: number,
-  options?: { scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal },
+  options?: { scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal; ordinaryOnly?: boolean },
   onProgress?: (event: ProbeSiteModelsProgress) => void,
 ): Promise<ProbeSiteModelsResult> {
   const empty = (scope: 'single' | 'all', error: string): ProbeSiteModelsResult =>
@@ -439,6 +421,9 @@ export async function probeSiteModels(
     .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'), options?.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
     .get();
   if (!account) return empty('single', '该站点没有可用的活跃账号');
+  if (options?.ordinaryOnly && hasOauthProvider(account)) {
+    return { ...empty('single', sharedOAuthSiteMessage), conflict: 'shared_site' };
+  }
 
   const modelRows = await db.select({ modelName: schema.modelAvailability.modelName })
     .from(schema.modelAvailability)
@@ -514,7 +499,9 @@ export async function probeSiteModels(
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
     const checkedAt = new Date().toISOString();
-    await disableProbedModels(account, siteId, unsupportedModels, checkedAt);
+    if (!await disableProbedModels(account, siteId, unsupportedModels, checkedAt, options?.ordinaryOnly)) {
+      return { ...empty(scope, sharedOAuthSiteMessage), conflict: 'shared_site' };
+    }
     for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
     const reason = unsupportedModels.length === 1
       ? `手动探测失败：模型 ${unsupportedModels[0]} 不可用`
@@ -885,96 +872,6 @@ async function refreshAccountModelAvailability(
       const rawMessage = getErrorMessage(err, 'Claude OAuth 模型发现失败');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = `Claude OAuth 模型获取失败（${rawMessage}）`;
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'abnormal',
-        lastModelSyncError: errorMessage,
-        lastDiscoveredModels: [],
-      });
-      await setAccountRuntimeHealth(account.id, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
-        reason: errorMessage,
-        source: 'model-discovery',
-        checkedAt,
-      });
-      await restorePreviousAvailability();
-      return buildFailedRefreshResult({
-        accountId,
-        errorCode,
-        errorMessage,
-        tokenScanned: 0,
-        discoveredByCredential: false,
-        discoveredApiToken: false,
-      });
-    }
-  }
-
-  if (oauth?.provider === 'gemini-cli') {
-    const checkedAt = new Date().toISOString();
-    const startedAt = Date.now();
-    let discoveryAccount = account;
-    try {
-      try {
-        await withTimeout(
-          () => withAccountProxyOverride(accountProxyUrl,
-            () => validateGeminiCliOauthConnection({ site, account: discoveryAccount })),
-          MODEL_DISCOVERY_TIMEOUT_MS,
-          `Gemini CLI OAuth 验证超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
-        );
-      } catch (error) {
-        if (!shouldRetryModelDiscoveryWithOauthRefresh(error)) {
-          throw error;
-        }
-        const refreshed = await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
-        if (!refreshed.extraConfig) {
-          throw error;
-        }
-        discoveryAccount = {
-          ...discoveryAccount,
-          accessToken: refreshed.accessToken,
-          extraConfig: refreshed.extraConfig,
-        };
-        await withTimeout(
-          () => withAccountProxyOverride(accountProxyUrl,
-            () => validateGeminiCliOauthConnection({ site, account: discoveryAccount })),
-          MODEL_DISCOVERY_TIMEOUT_MS,
-          `Gemini CLI OAuth 验证超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
-        );
-      }
-      await saveDiscoveredModels(GEMINI_CLI_STATIC_MODELS, checkedAt, () => Date.now() - startedAt);
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'healthy',
-        lastDiscoveredModels: GEMINI_CLI_STATIC_MODELS,
-      });
-      await setAccountRuntimeHealth(accountId, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'healthy',
-        reason: 'Gemini CLI OAuth 健康探测成功',
-        source: 'model-discovery',
-        checkedAt,
-      });
-      const geminiPostProbeResult = await runPostRefreshProbeIfEnabled({
-        account: discoveryAccount,
-        site,
-        discoveredModels: GEMINI_CLI_STATIC_MODELS,
-      });
-      return buildSuccessfulRefreshResult({
-        accountId,
-        modelCount: GEMINI_CLI_STATIC_MODELS.length,
-        modelsPreview: GEMINI_CLI_STATIC_MODELS.slice(0, 10),
-        tokenScanned: 0,
-        discoveredByCredential: true,
-        discoveredApiToken: false,
-        postProbeResult: geminiPostProbeResult,
-      });
-    } catch (err) {
-      const rawMessage = getErrorMessage(err, 'Gemini CLI OAuth 验证失败');
-      const errorCode = classifyModelDiscoveryError(rawMessage);
-      const errorMessage = `Gemini CLI 模型获取失败（${rawMessage}）`;
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,

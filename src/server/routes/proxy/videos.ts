@@ -233,21 +233,41 @@ export async function videosProxyRoute(app: FastifyInstance) {
     }
   });
 
-  app.get('/v1/videos/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+  async function handleVideoTask(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const owner = getProxyResourceOwner(request);
     if (!owner) return sendMissingProxyAuthContext(reply);
     const mapping = await getProxyVideoTaskByPublicIdForOwner(request.params.id, owner);
     if (!mapping) return sendVideoTaskNotFound(reply);
 
+    if (!mapping.tokenValue.trim()) {
+      return reply.code(410).send({
+        error: { message: 'Video task credentials are unavailable', type: 'gone_error' },
+      });
+    }
+
+    const method = request.method === 'DELETE' ? 'DELETE' : 'GET';
     let upstream: Awaited<ReturnType<typeof fetch>>;
     try {
-      ({ upstream } = await requestMappedVideoTaskUpstream(mapping, 'GET'));
+      ({ upstream } = await requestMappedVideoTaskUpstream(mapping, method));
     } catch (error) {
       if (isSiteApiEndpointFailure(error)) {
         return sendVideoTaskEndpointFailure(reply, error);
       }
       throw error;
     }
+    if (method === 'DELETE') {
+      if (upstream.ok) {
+        await upstream.body?.cancel().catch(() => undefined);
+        await deleteProxyVideoTaskByPublicIdForOwner(mapping.publicId, owner);
+        return reply.code(upstream.status).send();
+      }
+
+      const text = await readRuntimeResponseText(upstream, { strict: true });
+      return reply.code(upstream.status).send({
+        error: { message: text || 'Upstream delete failed', type: 'upstream_error' },
+      });
+    }
+
     const text = await readRuntimeResponseText(upstream, { strict: true });
     try {
       const data = JSON.parse(text);
@@ -262,34 +282,10 @@ export async function videosProxyRoute(app: FastifyInstance) {
     } catch {
       return reply.code(upstream.status).type(upstream.headers.get('content-type') || 'application/json').send(text);
     }
-  });
+  }
 
-  app.delete('/v1/videos/:id', async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-    const owner = getProxyResourceOwner(request);
-    if (!owner) return sendMissingProxyAuthContext(reply);
-    const mapping = await getProxyVideoTaskByPublicIdForOwner(request.params.id, owner);
-    if (!mapping) return sendVideoTaskNotFound(reply);
-
-    let upstream: Awaited<ReturnType<typeof fetch>>;
-    try {
-      ({ upstream } = await requestMappedVideoTaskUpstream(mapping, 'DELETE'));
-    } catch (error) {
-      if (isSiteApiEndpointFailure(error)) {
-        return sendVideoTaskEndpointFailure(reply, error);
-      }
-      throw error;
-    }
-    if (upstream.ok) {
-      await upstream.body?.cancel().catch(() => undefined);
-      await deleteProxyVideoTaskByPublicIdForOwner(mapping.publicId, owner);
-      return reply.code(upstream.status).send();
-    }
-
-    const text = await readRuntimeResponseText(upstream, { strict: true });
-    return reply.code(upstream.status).send({
-      error: { message: text || 'Upstream delete failed', type: 'upstream_error' },
-    });
-  });
+  app.get('/v1/videos/:id', handleVideoTask);
+  app.delete('/v1/videos/:id', handleVideoTask);
 }
 
 async function requestMappedVideoTaskUpstream(

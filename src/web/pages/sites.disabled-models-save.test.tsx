@@ -101,7 +101,7 @@ describe('Sites disabled models save', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, []);
+      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, [], {}, 'ordinary');
       expect(apiMock.rebuildRoutes).toHaveBeenCalledWith(false, false);
       expect(toastMock.error).toHaveBeenCalledWith('禁用模型列表已保存，但路由重建失败，请手动刷新路由');
       expect(toastMock.success).not.toHaveBeenCalledWith('禁用模型列表已保存，路由已重建');
@@ -130,7 +130,7 @@ describe('Sites disabled models save', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, ['gpt-4o']);
+      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, ['gpt-4o'], {}, 'ordinary');
     } finally {
       root?.unmount();
     }
@@ -174,7 +174,7 @@ describe('Sites disabled models save', () => {
       });
       await flushMicrotasks();
 
-      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, ['gpt-4o']);
+      expect(apiMock.updateSiteDisabledModels).toHaveBeenCalledWith(1, ['gpt-4o'], {}, 'ordinary');
     } finally {
       root?.unmount();
     }

@@ -3,15 +3,17 @@ import { FastifyInstance } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { and, eq } from 'drizzle-orm';
 import { detectSite } from '../../services/siteDetector.js';
-import { getSub2ApiSubscriptionFromExtraConfig } from '../../services/accountExtraConfig.js';
+import { getSub2ApiSubscriptionFromExtraConfig, hasOauthProvider } from '../../services/accountExtraConfig.js';
 import {
   parseSiteBatchPayload,
   parseSiteCreatePayload,
   parseSiteDetectPayload,
   parseSiteDisabledModelsPayload,
+  parseOauthSiteRestorePayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
-import { probeSiteModels, restoreSiteModelAvailability } from '../../services/modelService.js';
+import { probeSiteModels } from '../../services/modelService.js';
+import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from '../../services/siteWriteScope.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
 import {
@@ -19,9 +21,10 @@ import {
   batchUpdateSiteConfigurations,
   createSiteConfiguration,
   deleteSiteConfiguration,
-  invalidateSiteCaches,
+  replaceSiteDisabledModels,
   isSiteBatchAction,
   loadSiteWithApiEndpoints,
+  restoreOauthProviderSite,
   updateSiteConfiguration,
 } from '../../services/siteConfigurationService.js';
 
@@ -107,13 +110,15 @@ async function readSiteAccountSummaries(siteId?: number) {
   const accountRows = await db.select({
     siteId: schema.accounts.siteId,
     balance: schema.accounts.balance,
+    oauthProvider: schema.accounts.oauthProvider,
     extraConfig: schema.accounts.extraConfig,
   }).from(schema.accounts).where(siteId === undefined ? undefined : eq(schema.accounts.siteId, siteId)).all();
-  const summaries = new Map<number, { accountCount: number; totalBalance: number; subscriptionSummary?: SiteSubscriptionAggregate }>();
+  const summaries = new Map<number, { accountCount: number; oauthAccountCount: number; totalBalance: number; subscriptionSummary?: SiteSubscriptionAggregate }>();
   for (const row of accountRows) {
     const previous = summaries.get(row.siteId);
     summaries.set(row.siteId, {
       accountCount: (previous?.accountCount ?? 0) + 1,
+      oauthAccountCount: (previous?.oauthAccountCount ?? 0) + Number(hasOauthProvider(row)),
       totalBalance: roundMetric((previous?.totalBalance ?? 0) + Number(row.balance || 0)),
       subscriptionSummary: aggregateSiteSubscription(previous?.subscriptionSummary, row.extraConfig),
     });
@@ -134,10 +139,12 @@ export async function sitesRoutes(app: FastifyInstance) {
         ...site,
         totalBalance: summaries.get(site.id)?.totalBalance ?? 0,
         accountCount: summaries.get(site.id)?.accountCount ?? 0,
+        oauthAccountCount: summaries.get(site.id)?.oauthAccountCount ?? 0,
       }));
     }
     return siteRowsWithApiEndpoints.map((site) => ({
       ...site,
+      oauthAccountCount: summaries.get(site.id)?.oauthAccountCount ?? 0,
       totalBalance: summaries.get(site.id)?.totalBalance ?? 0,
       subscriptionSummary: summaries.get(site.id)?.subscriptionSummary ?? null,
     }));
@@ -165,7 +172,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (request.query.view === 'management') {
       const summary = (await readSiteAccountSummaries(id)).get(id);
       reply.header('Cache-Control', 'no-store');
-      return projectManagementSite({ ...site, totalBalance: summary?.totalBalance ?? 0, accountCount: summary?.accountCount ?? 0 });
+      return projectManagementSite({ ...site, totalBalance: summary?.totalBalance ?? 0, accountCount: summary?.accountCount ?? 0, oauthAccountCount: summary?.oauthAccountCount ?? 0 });
     }
     return site;
   });
@@ -185,27 +192,33 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Update a site
-  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string; scope?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
-    if (Number.isNaN(id)) return reply.code(400).send({ error: '站点 ID 无效' });
-    const parsed = parseSiteUpdatePayload(request.body);
+    const { scope } = request.query;
+    if (scope !== undefined && scope !== 'oauth' && scope !== 'ordinary') {
+      return reply.code(400).send({ error: '站点请求参数无效' });
+    }
+    const parsed = scope === 'oauth' ? parseOauthSiteRestorePayload(request.body) : parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
-    const result = await updateSiteConfiguration(id, parsed.data);
+    const result = scope === 'oauth'
+      ? await restoreOauthProviderSite(id)
+      : await updateSiteConfiguration(id, parsed.data, scope === 'ordinary');
     if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error, reason: result.reason });
-    if (request.query.view === 'management') return { success: true, id: result.data.id };
+    if (scope === 'oauth' || request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
 
   // Delete a site
-  app.delete<{ Params: { id: string } }>('/api/sites/:id', async (request, reply) => {
+  app.delete<{ Params: { id: string }; Querystring: { scope?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
-    await deleteSiteConfiguration(id);
+    const deleted = await deleteSiteConfiguration(id, request.query.scope === 'ordinary');
+    if (!deleted) return reply.code(409).send({ error: sharedOAuthSiteMessage });
     return { success: true };
   });
 
-  app.post<{ Body: unknown }>('/api/sites/batch', async (request, reply) => {
+  app.post<{ Body: unknown; Querystring: { scope?: string } }>('/api/sites/batch', async (request, reply) => {
     const parsedBody = parseSiteBatchPayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ message: parsedBody.error });
@@ -219,7 +232,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (!isSiteBatchAction(action)) {
       return reply.code(400).send({ message: '不支持的批量操作类型' });
     }
-    return batchUpdateSiteConfigurations(ids, action);
+    return batchUpdateSiteConfigurations(ids, action, request.query.scope === 'ordinary');
   });
 
   // Get disabled models for a site
@@ -241,7 +254,7 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Update disabled models for a site (full replace)
-  app.put<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/disabled-models', async (request, reply) => {
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { scope?: string } }>('/api/sites/:id/disabled-models', async (request, reply) => {
     const parsedBody = parseSiteDisabledModelsPayload(request.body);
     if (!parsedBody.success) {
       return reply.code(400).send({ error: parsedBody.error });
@@ -265,28 +278,8 @@ export async function sitesRoutes(app: FastifyInstance) {
       .map((m) => m.trim())
       .filter((m) => m.length > 0);
     const uniqueModels = Array.from(new Set(models));
-    const kept = new Set(uniqueModels.map((name) => name.toLowerCase()));
-    const previous = await db.select({ modelName: schema.siteDisabledModels.modelName })
-      .from(schema.siteDisabledModels)
-      .where(eq(schema.siteDisabledModels.siteId, id))
-      .all() as SiteModelNameRow[];
-
-    // 先恢复再改名单：中途失败时模型仍在名单里，可以重试。
-    await restoreSiteModelAvailability(
-      id,
-      previous.map((row) => row.modelName).filter((name) => !kept.has(name.toLowerCase())),
-    );
-    await db.delete(schema.siteDisabledModels)
-      .where(eq(schema.siteDisabledModels.siteId, id))
-      .run();
-
-    if (uniqueModels.length > 0) {
-      await db.insert(schema.siteDisabledModels).values(
-        uniqueModels.map((modelName) => ({ siteId: id, modelName })),
-      ).run();
-    }
-
-    invalidateSiteCaches();
+    const saved = await replaceSiteDisabledModels(id, uniqueModels, request.query.scope === 'ordinary');
+    if (!saved) return reply.code(409).send({ error: sharedOAuthSiteMessage });
     return { siteId: id, models: uniqueModels };
   });
 
@@ -336,11 +329,14 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Manually probe site models now (one-shot JSON)
-  app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
+  app.post<{ Params: { id: string }; Body: unknown; Querystring: { scope?: string } }>('/api/sites/:id/probe-now', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
     if (Number.isNaN(id)) {
       return reply.code(400).send({ error: '站点 ID 无效' });
+    }
+    if (request.query.scope === 'ordinary' && await siteHasOAuthAccounts(id)) {
+      return reply.code(409).send({ error: sharedOAuthSiteMessage });
     }
     const body = request.body as Record<string, unknown> | null;
     const accountId = typeof body?.accountId === 'number' && Number.isSafeInteger(body.accountId) && body.accountId > 0 ? body.accountId : undefined;
@@ -349,19 +345,30 @@ export async function sitesRoutes(app: FastifyInstance) {
     const modelName = typeof body?.modelName === 'string' ? body.modelName.trim() : undefined;
     const parsedThresholdBody = Number(body?.latencyThresholdMs ?? 0);
     const latencyThresholdMsBody = Number.isFinite(parsedThresholdBody) && parsedThresholdBody > 0 ? Math.trunc(parsedThresholdBody) : undefined;
-    const result = await probeSiteModels(id, { scope, modelName, accountId, latencyThresholdMs: latencyThresholdMsBody });
+    const result = await probeSiteModels(id, {
+      scope, modelName, accountId, latencyThresholdMs: latencyThresholdMsBody,
+      ordinaryOnly: request.query.scope === 'ordinary',
+    });
     if (!result.success) {
-      return reply.code(422).send({ error: result.error });
+      return reply.code(result.conflict === 'shared_site' ? 409 : 422).send({ error: result.error });
     }
     return result;
   });
 
   // Streaming probe via SSE
-  app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { siteScope?: string; scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
-    const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
+      const id = parseSiteId(request.params.id);
+      if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
+      const q = request.query;
+      if ((q.siteScope !== undefined && q.siteScope !== 'ordinary') || (q.scope !== undefined && q.scope !== 'all' && q.scope !== 'single')) {
+        return reply.code(400).send({ error: '站点请求参数无效' });
+      }
+      const ordinaryOnly = q.siteScope === 'ordinary';
+      if (ordinaryOnly && await siteHasOAuthAccounts(id)) {
+        return reply.code(409).send({ error: sharedOAuthSiteMessage });
+      }
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -369,9 +376,7 @@ export async function sitesRoutes(app: FastifyInstance) {
         'Connection': 'keep-alive',
       });
 
-
-      const q = request.query;
-      const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;
+      const scope = q.scope;
       const modelName = q.modelName?.trim() || undefined;
       const parsedThreshold = parseInt(q.latencyThresholdMs ?? '', 10);
       const latencyThresholdMs = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : undefined;
@@ -381,7 +386,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       reply.raw.on('close', () => probeAbort.abort());
 
       try {
-        const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs, signal: probeAbort.signal }, (ev) => {
+        const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs, ordinaryOnly, signal: probeAbort.signal }, (ev) => {
           sseWrite(reply.raw, ev.type, ev);
         });
         if (!probeAbort.signal.aborted) {

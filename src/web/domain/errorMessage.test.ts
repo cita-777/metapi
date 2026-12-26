@@ -177,6 +177,13 @@ describe('errorMessage localization (zh)', () => {
 describe('errorMessage localization (en)', () => {
   const translateEn = (text: string) => translateText(text, 'en');
 
+  it.each([
+    ['目标 API Key 模型获取失败，身份未变更', 'Could not fetch models with the target API key. Identity unchanged'],
+    ['目标账户令牌列表获取失败，原令牌保持不变', 'Could not fetch tokens for the target account. Original token unchanged'],
+  ])('英文界面翻译身份验证错误 %s', (message, expected) => {
+    expect(formatErrorDisplay(message, { language: 'en', translate: translateEn })).toEqual({ text: expected, detail: null });
+  });
+
   it('keeps original English errors verbatim and never sets expandable detail', () => {
     expect(
       formatErrorDisplay('provider rejected authorization', {

@@ -1,11 +1,16 @@
+import { collectModelPages } from './modelPages.js';
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { fetch } from 'undici';
-import { parsePositiveInteger } from '../../shared/numbers.js';
+import { collectKeyPages, readPanelKeyId } from './keyPagination.js';
+import { isRecord, asTrimmedString } from '../../shared/values.js';
+import { isMaskedTokenValue } from '../../shared/maskedToken.js';
+import { parseFiniteNumber, parsePositiveInteger } from '../../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
 import {
   DEFAULT_API_TOKEN_NAME,
   requireBalanceNumber,
   ApiTokenInfo,
+  type ApiTokenListObserver,
   selectApiTokenKey,
   BasePlatformAdapter,
   CheckinResult,
@@ -24,6 +29,9 @@ import {
   extractContextLengthsFromPayload,
   setModelContextLengths,
 } from '../modelContextLengthCache.js';
+
+type Sub2ApiKey = ApiTokenInfo & { id: number };
+const KEYS_PAGE_SIZE = 100;
 
 type Sub2ApiLoginSession = {
   accessToken: string;
@@ -274,53 +282,36 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return { Authorization: `Bearer ${normalized}` };
   }
 
-  private parseTokenEnabled(status: unknown): boolean {
-    if (typeof status === 'boolean') return status;
-    if (typeof status === 'number') return status === 1;
-    if (typeof status !== 'string') return true;
-    const normalized = status.trim().toLowerCase();
-    if (!normalized) return true;
-    if (['inactive', 'disabled', 'false', '0', 'off'].includes(normalized)) return false;
-    if (['active', 'enabled', 'true', '1', 'on'].includes(normalized)) return true;
-    return true;
-  }
-
-  private parseTokenItems(payload: any): Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }> {
-    const source = payload?.data ?? payload;
-    const rawItems = (() => {
-      if (Array.isArray(source)) return source;
-      if (Array.isArray(source?.items)) return source.items;
-      if (Array.isArray(source?.list)) return source.list;
-      if (Array.isArray(source?.data)) return source.data;
-      return [];
-    })();
-
-    const items: Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }> = [];
-    for (const item of rawItems) {
-      const key = typeof item?.key === 'string' ? item.key.trim() : '';
-      if (!key) continue;
-      const id = Number.parseInt(String(item?.id), 10);
-      if (!Number.isFinite(id) || id <= 0) continue;
-      const name = typeof item?.name === 'string' && item.name.trim()
-        ? item.name.trim()
-        : `token-${id}`;
-      const tokenGroup = (() => {
-        const fromNumeric = Number.parseInt(String(item?.group_id ?? item?.groupId ?? ''), 10);
-        if (Number.isFinite(fromNumeric) && fromNumeric > 0) return String(fromNumeric);
-        const fromText = typeof item?.group_name === 'string'
-          ? item.group_name.trim()
-          : (typeof item?.group === 'string' ? item.group.trim() : '');
-        return fromText || null;
-      })();
-      items.push({
-        id,
-        key,
-        name,
-        enabled: this.parseTokenEnabled(item?.status),
-        tokenGroup,
-      });
+  private parseKey(item: unknown): Sub2ApiKey {
+    if (!isRecord(item)) throw new Error('Sub2API 令牌列表包含无效条目');
+    const id = readPanelKeyId(item.id);
+    const key = asTrimmedString(item.key);
+    if (!id || !key) {
+      throw new Error('Sub2API 令牌列表缺少有效的编号或 Key');
     }
-    return items;
+    const groupId = parsePositiveInteger(item.group_id ?? item.groupId);
+    const tokenGroup = groupId ? String(groupId) : asTrimmedString(item.group_name) || asTrimmedString(item.group);
+    const status = typeof item.status === 'string' ? item.status.trim().toLowerCase() : item.status;
+    const validStatus = status == null || status === true || status === 1
+      || (typeof status === 'string' && ['', 'active', 'enabled', 'true', '1', 'on'].includes(status));
+    const expires = item.expires_at ?? item.expiresAt;
+    const expiresAt = expires && expires !== -1 && expires !== '-1' ? parseTimestampOrIsoDateTime(expires) : undefined;
+    const quota = parseFiniteNumber(item.quota);
+    const used = parseFiniteNumber(item.quota_used ?? item.quotaUsed);
+    const unavailableReason = status === 'expired' || (expiresAt && Date.parse(expiresAt) <= Date.now())
+      ? 'expired'
+      : status === 'quota_exhausted' || (quota !== undefined && quota > 0 && used !== undefined && used >= quota)
+        ? 'quota_exhausted'
+        : undefined;
+    return {
+      id,
+      key,
+      name: asTrimmedString(item.name) || `token-${id}`,
+      enabled: validStatus && !unavailableReason,
+      ...(!unavailableReason && (status == null || status === '') ? { availabilityInferred: true } : {}),
+      ...(unavailableReason ? { unavailableReason } : {}),
+      ...(tokenGroup ? { tokenGroup } : {}),
+    };
   }
 
   private parseGroupItems(payload: any): string[] {
@@ -417,51 +408,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private parseGroupIdsFromTokenPayload(payload: any): string[] {
-    const source = payload?.data ?? payload;
-    const rawItems = (() => {
-      if (Array.isArray(source)) return source;
-      if (Array.isArray(source?.items)) return source.items;
-      if (Array.isArray(source?.list)) return source.list;
-      if (Array.isArray(source?.data)) return source.data;
-      return [];
-    })();
-
-    const groups: string[] = [];
-    for (const item of rawItems) {
-      if (!item || typeof item !== 'object') continue;
-      const groupId = Number.parseInt(String((item as any).group_id ?? (item as any).groupId ?? ''), 10);
-      if (!Number.isFinite(groupId) || groupId <= 0) continue;
-      groups.push(String(groupId));
-    }
-    return Array.from(new Set(groups));
-  }
-
   private async inferGroupsFromKeys(baseUrl: string, accessToken: string): Promise<string[]> {
-    const endpoints = [
-      '/api/v1/keys?page=1&page_size=100',
-      '/api/v1/api-keys?page=1&page_size=100',
-    ];
-
-    const headers = this.buildAuthHeader(accessToken);
-    for (const endpoint of endpoints) {
-      try {
-        const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
-          headers,
-        });
-        const parsed = (() => {
-          try {
-            return this.parseSub2ApiEnvelope<any>(res, endpoint);
-          } catch {
-            return res;
-          }
-        })();
-        const groups = this.parseGroupIdsFromTokenPayload(parsed);
-        if (groups.length > 0) return groups;
-      } catch {}
-    }
-
-    return [];
+    const keys: ApiTokenInfo[] = await this.getApiTokens(baseUrl, accessToken).catch(() => []);
+    return [...new Set(keys.flatMap(({ tokenGroup }) => tokenGroup ? [tokenGroup] : []))];
   }
 
   private extractModelIds(payload: any): string[] {
@@ -532,25 +481,37 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return normalizedBase;
   }
 
-  private async listApiKeys(baseUrl: string, accessToken: string): Promise<Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }>> {
-    const endpoints = [
-      '/api/v1/keys?page=1&page_size=100',
-      '/api/v1/api-keys?page=1&page_size=100',
-    ];
-
+  private async listApiKeys(baseUrl: string, accessToken: string, target?: string) {
     const headers = this.buildAuthHeader(accessToken);
-    for (const endpoint of endpoints) {
-      try {
-        const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
-          headers,
+    let path = '/api/v1/keys';
+    const { items, completeInOnePage } = await collectKeyPages<Sub2ApiKey>({
+      firstPage: 1,
+      pageSize: KEYS_PAGE_SIZE,
+      identity: (item) => item.id,
+      stopAt: target ? (item) => this.normalizeTokenKeyForCompare(item.key) === target : undefined,
+      read: async (page) => {
+        const query = `?page=${page}&page_size=${KEYS_PAGE_SIZE}`;
+        const fetchPage = () => this.fetchJson<unknown>(baseUrl + path + query, { headers });
+        const response = await fetchPage().catch((error: unknown) => {
+          // 只在首次确认主路径不可用时切换。不能把读取失败、授权失败或后续页中断当成没有记录。
+          const { status } = parseSub2ApiVerificationFailure(error);
+          if (page !== 1 || (status !== 404 && status !== 405)) throw error;
+          path = '/api/v1/api-keys';
+          return fetchPage();
         });
-        const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-        const items = this.parseTokenItems(data);
-        if (items.length > 0) return items;
-      } catch {}
-    }
-
-    return [];
+        const data = this.parseSub2ApiEnvelope<unknown>(response, path);
+        const body = isRecord(data) ? data : {};
+        const rows = Array.isArray(data) ? data : body.items ?? body.list ?? body.data;
+        if (!Array.isArray(rows)) throw new Error('Sub2API 未返回有效的令牌列表');
+        const meta = { ...(isRecord(response) ? response : {}), ...body };
+        return {
+          items: rows.map((row) => this.parseKey(row)),
+          page: meta.page, pages: meta.pages, pageSize: meta.page_size, total: meta.total,
+          totalIsLowerBound: meta.total_is_lower_bound === true,
+        };
+      },
+    });
+    return { items, path, canConfirmAbsence: completeInOnePage && !items.some((item) => isMaskedTokenValue(item.key)) };
   }
 
   private async fetchModelsByToken(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
@@ -559,9 +520,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     for (const url of this.resolveModelEndpoints(baseUrl)) {
       try {
-        const res = await this.fetchJson<any>(url, {
+        const read = (endpoint: string) => this.fetchJson<unknown>(endpoint, {
           headers: { Authorization: `Bearer ${authToken}` },
         });
+        const first = await read(url);
+        const cursor = isRecord(first) && Array.isArray(first.models) ? 'pageToken' : 'after';
+        const res = await collectModelPages(url, first, cursor, read);
         setModelContextLengths(
           extractContextLengthsFromPayload(res),
           contextSourceScope || buildEndpointModelContextLengthScope(baseUrl),
@@ -774,7 +738,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       if (!session && this.isSub2ApiTotpChallenge(payload)) {
         return {
           success: false,
-          message: '该账号启用了两步验证 (TOTP)，登录需要动态验证码；请先关闭 2FA 或改用 Session 方式绑定',
+          message: '该账号启用了两步验证 (TOTP)，请先在站点完成登录，再用站点会话绑定',
         };
       }
       if (!session) {
@@ -1031,21 +995,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
   }
 
-  override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
-    const keys = await this.listApiKeys(stripTrailingSlashes(baseUrl), accessToken);
-    return keys.map((item) => {
-      const tokenInfo: ApiTokenInfo = {
-        name: item.name,
-        key: item.key,
-        enabled: item.enabled,
-      };
-      if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
-      return tokenInfo;
-    });
+  override async getApiTokens(baseUrl: string, accessToken: string, _platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]> {
+    const { items, canConfirmAbsence } = await this.listApiKeys(stripTrailingSlashes(baseUrl), accessToken);
+    const tokens = items.map(({ id: _id, ...token }) => token);
+    onApiTokens?.(tokens, canConfirmAbsence);
+    return tokens;
   }
 
   override async getApiToken(baseUrl: string, accessToken: string): Promise<string | null> {
-    const tokens = await this.getApiTokens(baseUrl, accessToken);
+    // 身份验证和模型探测允许账号没有令牌读取权限。显式同步会保留错误。
+    const tokens = await this.getApiTokens(baseUrl, accessToken).catch(() => []);
     return selectApiTokenKey(tokens);
   }
 
@@ -1108,31 +1067,20 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     tokenKey: string,
   ): Promise<boolean> {
     const targetKey = this.normalizeTokenKeyForCompare(tokenKey);
-    if (!targetKey) return false;
-
-    const normalizedBase = stripTrailingSlashes(baseUrl);
-    const items = await this.listApiKeys(normalizedBase, accessToken);
-    const tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id;
-
-    // Upstream key already absent means local deletion is safe.
-    if (!tokenId) return true;
-
-    const endpoints = [
-      `/api/v1/keys/${tokenId}`,
-      `/api/v1/api-keys/${tokenId}`,
-    ];
-    const headers = this.buildAuthHeader(accessToken);
-    for (const endpoint of endpoints) {
-      try {
-        const res = await this.fetchJson<any>(`${normalizedBase}${endpoint}`, {
-          method: 'DELETE',
-          headers,
-        });
-        this.parseSub2ApiEnvelope<any>(res, endpoint);
-        return true;
-      } catch {}
+    if (!targetKey || isMaskedTokenValue(targetKey)) return false;
+    const base = stripTrailingSlashes(baseUrl);
+    try {
+      const { items, path, canConfirmAbsence } = await this.listApiKeys(base, accessToken, targetKey);
+      const match = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey);
+      if (!match) return canConfirmAbsence;
+      const endpoint = `${path}/${match.id}`;
+      const response = await this.fetchJson<unknown>(base + endpoint, {
+        method: 'DELETE', headers: this.buildAuthHeader(accessToken),
+      });
+      const data = this.parseSub2ApiEnvelope<unknown>(response, endpoint);
+      return data !== false && !(isRecord(data) && data.success === false);
+    } catch {
+      return false;
     }
-
-    return false;
   }
 }

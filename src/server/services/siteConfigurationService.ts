@@ -1,6 +1,8 @@
+import { isRetiredPlatform } from '../../shared/platformIdentity.js';
+import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
-import { and, asc, eq, exists, inArray, isNull, max } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
@@ -14,9 +16,12 @@ import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
 import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
+import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
+
+const retiredPlatformMessage = '该上游平台已停止支持';
 
 const invalidCheckinPreset = '签到方式无效，仅支持 auto、none 或已知预设';
 const incompatibleCheckinPreset = '所选签到方式与平台类型不匹配';
@@ -254,6 +259,33 @@ export function invalidateSiteCaches() {
   invalidateTokenRouterCache();
 }
 
+/** 名单与模型可用状态属于同一变更，插入失败时必须同步回滚。 */
+export async function replaceSiteDisabledModels(id: number, models: string[], ordinaryOnly: boolean) {
+  const kept = new Set(models.map((name) => name.toLowerCase()));
+  const result = await writeSite(async (tx) => {
+    if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
+    const previous: Array<{ modelName: string }> = await tx.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels).where(eq(schema.siteDisabledModels.siteId, id)).all();
+    const removed = previous.map((row) => row.modelName.toLowerCase()).filter((name) => !kept.has(name));
+    if (removed.length > 0) {
+      const active = tx.select({ id: schema.accounts.id }).from(schema.accounts)
+        .where(and(eq(schema.accounts.siteId, id), eq(schema.accounts.status, 'active')));
+      await tx.update(schema.modelAvailability).set({ available: true }).where(and(
+        inArray(schema.modelAvailability.accountId, active),
+        inArray(sql`lower(${schema.modelAvailability.modelName})`, removed),
+        eq(schema.modelAvailability.available, false),
+      )).run();
+    }
+    await tx.delete(schema.siteDisabledModels).where(eq(schema.siteDisabledModels.siteId, id)).run();
+    if (models.length > 0) {
+      await tx.insert(schema.siteDisabledModels).values(models.map((modelName) => ({ siteId: id, modelName }))).run();
+    }
+    return true;
+  });
+  if (result) invalidateSiteCaches();
+  return result;
+}
+
 async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteStatus) {
   await tx.update(schema.accounts)
     .set({ status, updatedAt: new Date().toISOString() })
@@ -261,13 +293,16 @@ async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteSt
     .run();
 }
 
-async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus) {
+async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus, { accountsUnchanged = false } = {}) {
   const disabled = status === 'disabled';
+  const enabledMessage = accountsUnchanged
+    ? `${siteName} 已启用，关联账号状态不变`
+    : `${siteName} 已启用，关联禁用账号已恢复为活跃`;
   try {
     await writeSite((tx) => tx.insert(schema.events).values({
       type: 'status',
       title: disabled ? '站点已禁用' : '站点已启用',
-      message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : `${siteName} 已启用，关联禁用账号已恢复为活跃`,
+      message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : enabledMessage,
       level: disabled ? 'warning' : 'info',
       relatedId: siteId,
       relatedType: 'site',
@@ -278,11 +313,40 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
   }
 }
 
-export async function deleteSiteConfiguration(id: number) {
-  await writeSite((tx) => tx.delete(schema.sites).where(eq(schema.sites.id, id)).run());
+/** 恢复授权宿主只修改站点开关。账号可能在站点停用前就已单独停用。 */
+export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{ id: number }>> {
+  const result = await writeSite(async (tx) => {
+    const sites = schema.sites;
+    const query = tx.select({ name: sites.name, platform: sites.platform, url: sites.url, status: sites.status })
+      .from(sites).where(eq(sites.id, id));
+    const site = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+    if (!site) return siteError('not-found', '没有找到这个站点，请刷新页面');
+    if (!findOauthProviderForSite(site)) return siteError('conflict', '该站点与 OAuth 提供方登记的地址或平台不匹配');
+    if (site.status === 'active') return { success: true as const, changed: false, name: site.name };
+    const updated = await tx.update(sites).set({ status: 'active', updatedAt: new Date().toISOString() })
+      .where(and(eq(sites.id, id), eq(sites.status, 'disabled'))).run();
+    if (updated.changes !== 1) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
+    return { success: true as const, changed: true, name: site.name };
+  });
+  if (!result.success) return result;
+  if (result.changed) {
+    invalidateSiteCaches();
+    await logSiteStatusChange(id, result.name, 'active', { accountsUnchanged: true });
+  }
+  return { success: true, data: { id } };
+}
+
+export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {
+  const deleted = await writeSite(async (tx) => {
+    if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
+    await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
+    return true;
+  });
+  if (!deleted) return false;
   invalidateSiteCaches();
   // 通道随连接一起删除，重建后不会留下没有通道的路由。
   await rebuildRoutesBestEffort();
+  return true;
 }
 
 const batchActions = ['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy'] as const;
@@ -292,7 +356,7 @@ export function isSiteBatchAction(action: string): action is SiteBatchAction {
   return batchActions.some((item) => item === action);
 }
 
-export async function batchUpdateSiteConfigurations(ids: number[], action: SiteBatchAction) {
+export async function batchUpdateSiteConfigurations(ids: number[], action: SiteBatchAction, ordinaryOnly = false) {
   const successIds: number[] = [];
   const failedItems: Array<{ id: number; message: string }> = [];
   const status: SiteStatus | undefined = action === 'enable' ? 'active' : action === 'disable' ? 'disabled' : undefined;
@@ -301,6 +365,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
       const name = await writeSite(async (tx) => {
         const site = await tx.select({ name: schema.sites.name }).from(schema.sites).where(eq(schema.sites.id, id)).get();
         if (!site) return undefined;
+        if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) throw new Error(sharedOAuthSiteMessage);
         if (action === 'delete') {
           await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
         } else {
@@ -349,6 +414,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
     if (preset === 'auto') detectedUrl = detected?.url;
     initializationPresetId = detected?.initializationPresetId;
   }
+  if (isRetiredPlatform(platform)) return siteError('invalid', retiredPlatformMessage);
   if (initializationPreset && initializationPreset.platform !== platform) {
     return siteError('invalid', '常用服务预设与所选平台类型不匹配');
   }
@@ -402,7 +468,7 @@ export async function saveSiteCheckinDetection(site: Pick<SiteRow, 'id' | 'url' 
   });
 }
 
-export async function updateSiteConfiguration(id: number, body: SiteUpdatePayload): Promise<SiteResult<ConfiguredSite>> {
+export async function updateSiteConfiguration(id: number, body: SiteUpdatePayload, ordinaryOnly = false): Promise<SiteResult<ConfiguredSite>> {
   const existing: SiteRow | undefined = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
   if (!existing) return siteError('not-found', '没有找到这个站点，请刷新页面');
   const normalized = normalizeSiteFields(body);
@@ -411,6 +477,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
 
   const platform = body.platform === undefined ? existing.platform : normalizePlatform(body.platform);
   if (platform === undefined) return siteError('invalid', '平台类型无效，应为非空字符串');
+  if (isRetiredPlatform(platform)) return siteError('invalid', retiredPlatformMessage);
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
@@ -428,6 +495,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
 
   try {
     const saved = await writeSite(async (tx) => {
+      if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),
@@ -443,6 +511,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       if (status) await propagateSiteStatus(tx, id, status);
       return true;
     });
+    if (saved === 'shared') return siteError('conflict', sharedOAuthSiteMessage);
     if (!saved) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
   } catch (error) {
     if (isSiteBindingConflict(error)) {

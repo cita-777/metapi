@@ -7,6 +7,7 @@ import OAuthManagement from './OAuthManagement.js';
 
 const { apiMock, openMock, focusMock, confirmMock, promptMock } = vi.hoisted(() => ({
   apiMock: {
+    getManagementSites: vi.fn(),
     getOAuthProviders: vi.fn(),
     getOAuthConnections: vi.fn(),
     startOAuthProvider: vi.fn(),
@@ -80,6 +81,7 @@ describe('OAuthManagement page', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     Object.values(apiMock).forEach((mock) => mock.mockReset());
+    apiMock.getManagementSites.mockResolvedValue([]);
     openMock.mockReturnValue({ focus: focusMock });
     confirmMock.mockReturnValue(true);
     promptMock.mockReturnValue('project-demo');
@@ -136,12 +138,12 @@ describe('OAuthManagement page', () => {
           supportsNativeProxy: true,
         },
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -182,7 +184,7 @@ describe('OAuthManagement page', () => {
         const text = collectText(root!.root);
         expect(text).toContain('OAuth 管理');
         expect(text).toContain('Codex');
-        expect(text).toContain('Gemini CLI');
+        expect(text).toContain('Antigravity');
         expect(text).toContain('codex-user@example.com');
         expect(text).toContain('plus');
         expect(text).toContain('3 个模型');
@@ -1557,12 +1559,12 @@ describe('OAuthManagement page', () => {
           supportsNativeProxy: true,
         },
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -1823,7 +1825,7 @@ describe('OAuthManagement page', () => {
         await flushMicrotasks();
         const text = collectText(root!.root);
         expect(text).toContain('官方上游连接');
-        expect(text).toContain('CLI');
+        expect(text).toContain('Antigravity');
         expect(text).toContain('API Key');
       });
 
@@ -1894,173 +1896,16 @@ describe('OAuthManagement page', () => {
     }
   });
 
-  it('allows starting gemini oauth without entering a project id', async () => {
-    promptMock.mockReturnValueOnce('');
-    apiMock.getOAuthProviders.mockResolvedValue({
-      providers: [
-        {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
-          enabled: true,
-          loginType: 'oauth',
-          requiresProjectId: true,
-          supportsDirectAccountRouting: true,
-          supportsCloudValidation: true,
-          supportsNativeProxy: true,
-        },
-      ],
-    });
-    apiMock.getOAuthConnections.mockResolvedValue({
-      items: [],
-      total: 0,
-      limit: 100,
-      offset: 0,
-    });
-    apiMock.startOAuthProvider.mockResolvedValue({
-      provider: 'gemini-cli',
-      state: 'gemini-state-123',
-      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-state-123',
-      instructions: {
-        redirectUri: 'http://localhost:8085/oauth2callback',
-        callbackPort: 8085,
-        callbackPath: '/oauth2callback',
-        manualCallbackDelayMs: 15000,
-      },
-    });
-    apiMock.getOAuthSession.mockResolvedValue({
-      provider: 'gemini-cli',
-      state: 'gemini-state-123',
-      status: 'pending',
-    });
-
-    let root!: WebTestRenderer;
-    try {
-      await act(async () => {
-        root = create(
-          <ToastProvider>
-            <MemoryRouter>
-              <OAuthManagement />
-            </MemoryRouter>
-          </ToastProvider>,
-        );
-      });
-      await vi.waitFor(async () => {
-        await flushMicrotasks();
-      });
-
-      await clickButton(root!, '新建 OAuth 连接');
-      await clickButton(root!, '连接 Gemini CLI');
-      await vi.waitFor(async () => {
-        await flushMicrotasks();
-      });
-
-      expect(apiMock.startOAuthProvider).toHaveBeenCalledWith('gemini-cli', { projectId: undefined });
-      expect(openMock).toHaveBeenCalledWith(
-        'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-state-123',
-        'oauth-gemini-cli',
-        expect.stringContaining('width=540'),
-      );
-      expect(collectText(root!.root)).not.toContain('Gemini CLI 连接需要 Project ID');
-    } finally {
-      root?.unmount();
-    }
-  });
-
-  it('rebinds gemini oauth without prompting for a project id again', async () => {
-    apiMock.getOAuthProviders.mockResolvedValue({
-      providers: [
-        {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
-          enabled: true,
-          loginType: 'oauth',
-          requiresProjectId: true,
-          supportsDirectAccountRouting: true,
-          supportsCloudValidation: true,
-          supportsNativeProxy: true,
-        },
-      ],
-    });
-    apiMock.getOAuthConnections.mockResolvedValue({
-      items: [
-        {
-          accountId: 11,
-          provider: 'gemini-cli',
-          email: 'gemini-user@example.com',
-          planType: 'cloud',
-          modelCount: 2,
-          modelsPreview: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-          status: 'healthy',
-          projectId: 'project-demo',
-          routeChannelCount: 0,
-        },
-      ],
-      total: 1,
-      limit: 100,
-      offset: 0,
-    });
-    apiMock.rebindOAuthConnection.mockResolvedValue({
-      provider: 'gemini-cli',
-      state: 'gemini-rebind-123',
-      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-rebind-123',
-      instructions: {
-        redirectUri: 'http://localhost:8085/oauth2callback',
-        callbackPort: 8085,
-        callbackPath: '/oauth2callback',
-        manualCallbackDelayMs: 15000,
-      },
-    });
-    apiMock.getOAuthSession.mockResolvedValue({
-      provider: 'gemini-cli',
-      state: 'gemini-rebind-123',
-      status: 'pending',
-    });
-
-    let root!: WebTestRenderer;
-    try {
-      await act(async () => {
-        root = create(
-          <ToastProvider>
-            <MemoryRouter>
-              <OAuthManagement />
-            </MemoryRouter>
-          </ToastProvider>,
-        );
-      });
-      await vi.waitFor(async () => {
-        await flushMicrotasks();
-      });
-
-      await clickButton(root!, '重新授权');
-      await clickButton(root!, '重新授权 Gemini CLI');
-      await vi.waitFor(async () => {
-        await flushMicrotasks();
-      });
-
-      expect(promptMock).not.toHaveBeenCalled();
-      expect(apiMock.rebindOAuthConnection).toHaveBeenCalledWith(11, {});
-      expect(openMock).toHaveBeenCalledWith(
-        'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-rebind-123',
-        'oauth-gemini-cli',
-        expect.stringContaining('width=540'),
-      );
-    } finally {
-      root?.unmount();
-    }
-  });
-
   it('reuses the stored account proxy for rebind when no new override is selected', async () => {
     apiMock.getOAuthProviders.mockResolvedValue({
       providers: [
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -2071,7 +1916,7 @@ describe('OAuthManagement page', () => {
       items: [
         {
           accountId: 11,
-          provider: 'gemini-cli',
+          provider: 'antigravity',
           email: 'gemini@example.com',
           projectId: 'project-demo',
           modelCount: 5,
@@ -2085,7 +1930,7 @@ describe('OAuthManagement page', () => {
       offset: 0,
     });
     apiMock.rebindOAuthConnection.mockResolvedValue({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       state: 'gemini-rebind-proxy',
       authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-rebind-proxy',
       instructions: {
@@ -2096,7 +1941,7 @@ describe('OAuthManagement page', () => {
       },
     });
     apiMock.getOAuthSession.mockResolvedValue({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       state: 'gemini-rebind-proxy',
       status: 'pending',
     });
@@ -2115,7 +1960,7 @@ describe('OAuthManagement page', () => {
       await flushMicrotasks();
 
       await clickButton(root!, '重新授权');
-      await clickButton(root!, '重新授权 Gemini CLI');
+      await clickButton(root!, '重新授权 Antigravity');
       await flushMicrotasks();
 
       expect(apiMock.rebindOAuthConnection).toHaveBeenCalledWith(11, {
@@ -2131,12 +1976,12 @@ describe('OAuthManagement page', () => {
     apiMock.getOAuthProviders.mockResolvedValue({
       providers: [
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -2147,7 +1992,7 @@ describe('OAuthManagement page', () => {
       items: [
         {
           accountId: 11,
-          provider: 'gemini-cli',
+          provider: 'antigravity',
           email: 'gemini@example.com',
           projectId: 'project-demo',
           modelCount: 5,
@@ -2198,12 +2043,12 @@ describe('OAuthManagement page', () => {
     apiMock.getOAuthProviders.mockResolvedValue({
       providers: [
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -2214,7 +2059,7 @@ describe('OAuthManagement page', () => {
       items: [
         {
           accountId: 11,
-          provider: 'gemini-cli',
+          provider: 'antigravity',
           email: 'gemini@example.com',
           projectId: 'project-demo',
           modelCount: 5,
@@ -2267,12 +2112,12 @@ describe('OAuthManagement page', () => {
     apiMock.getOAuthProviders.mockResolvedValue({
       providers: [
         {
-          provider: 'gemini-cli',
-          label: 'Gemini CLI',
-          platform: 'gemini-cli',
+          provider: 'antigravity',
+          label: 'Antigravity',
+          platform: 'antigravity',
           enabled: true,
           loginType: 'oauth',
-          requiresProjectId: true,
+          requiresProjectId: false,
           supportsDirectAccountRouting: true,
           supportsCloudValidation: true,
           supportsNativeProxy: true,
@@ -2283,7 +2128,7 @@ describe('OAuthManagement page', () => {
       items: [
         {
           accountId: 11,
-          provider: 'gemini-cli',
+          provider: 'antigravity',
           email: 'gemini@example.com',
           projectId: 'project-demo',
           modelCount: 5,
@@ -2297,7 +2142,7 @@ describe('OAuthManagement page', () => {
       offset: 0,
     });
     apiMock.rebindOAuthConnection.mockResolvedValue({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       state: 'gemini-rebind-save-and-reauthorize',
       authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-rebind-save-and-reauthorize',
       instructions: {
@@ -2308,7 +2153,7 @@ describe('OAuthManagement page', () => {
       },
     });
     apiMock.getOAuthSession.mockResolvedValue({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       state: 'gemini-rebind-save-and-reauthorize',
       status: 'pending',
     });
@@ -2339,7 +2184,7 @@ describe('OAuthManagement page', () => {
       });
       expect(openMock).toHaveBeenCalledWith(
         'https://accounts.google.com/o/oauth2/v2/auth?state=gemini-rebind-save-and-reauthorize',
-        'oauth-gemini-cli',
+        'oauth-antigravity',
         expect.stringContaining('width=540'),
       );
     } finally {

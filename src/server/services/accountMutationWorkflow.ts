@@ -5,19 +5,13 @@ import {
   syncTokensFromUpstream,
   withAccountTokenSyncLock,
   type NewAccountTokenOptions,
+  type UpstreamApiToken,
 } from './accountTokenService.js';
 import {
   refreshModelsForAccount,
   type ModelRefreshResult,
 } from './modelService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
-
-type UpstreamTokenLike = {
-  name?: string | null;
-  key?: string | null;
-  enabled?: boolean | null;
-  tokenGroup?: string | null;
-};
 
 export type CoverageBatchRebuildResult =
   | { success: true; result: Awaited<ReturnType<typeof routeRefreshWorkflow.rebuildRoutesOnly>> }
@@ -38,7 +32,7 @@ export async function convergeAccountMutation(input: {
   preferredApiTokenChosenByUser?: boolean;
   defaultTokenSource?: string;
   ensurePreferredTokenBeforeSync?: boolean;
-  upstreamTokens?: UpstreamTokenLike[];
+  upstreamTokens?: UpstreamApiToken[];
   refreshBalance?: boolean;
   refreshModels?: boolean;
   allowInactiveModelRefresh?: boolean;

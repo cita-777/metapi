@@ -8,7 +8,7 @@ export const sites = sqliteTable('sites', {
   externalCheckinUrl: text('external_checkin_url'),
   checkinPreset: text('checkin_preset').notNull().default('auto'),
   checkinDetection: text('checkin_detection'), // Canonical detection result JSON; never upstream replies.
-  platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'veloera' | 'one-hub' | 'done-hub' | 'sub2api' | 'orcarouter' | 'cheaperinference' | 'nodecode' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
+  platform: text('platform').notNull(),
   proxyUrl: text('proxy_url'),
   useSystemProxy: integer('use_system_proxy', { mode: 'boolean' }).default(false),
   customHeaders: text('custom_headers'),
@@ -128,7 +128,8 @@ export const resourceIdentityOperations = sqliteTable('resource_identity_operati
 
 export const checkinLogs = sqliteTable('checkin_logs', {
   id: integer('id').primaryKey({ autoIncrement: true }),
-  accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+  // 账号跨站重绑后移除当前站点时，旧站的签到只关联事件发生时的身份快照。
+  accountId: integer('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
   status: text('status').notNull(), // 'success' | 'failed' | 'skipped'
   identitySnapshot: text('identity_snapshot'),
   message: text('message'),

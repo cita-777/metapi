@@ -321,7 +321,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       const data = response.json();
       expect(data.generatedAt).toBeTruthy();
       if (!query.includes('view=management')) {
-        expect(data.sites).toMatchObject([{ id: site.id }]);
+        expect(data.sites).toMatchObject([{ id: site.id, oauthAccountCount: 2 }]);
       }
       return data.accounts.map((account: { username: string }) => account.username).sort();
     };

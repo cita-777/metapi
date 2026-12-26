@@ -39,10 +39,6 @@ import {
   createSingleChunkStreamReader,
   looksLikeResponsesSseText,
 } from '../runtime/responsesSseFinal.js';
-import {
-  createGeminiCliStreamReader,
-  unwrapGeminiCliPayload,
-} from '../../transformers/gemini/generate-content/cliBridge.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/conversationFileCapabilities.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
@@ -899,9 +895,6 @@ export async function handleChatSurfaceRequest(
           } catch {
             fallbackData = fallbackText;
           }
-          if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
-            fallbackData = unwrapGeminiCliPayload(fallbackData);
-          }
           upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(fallbackData);
           parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(fallbackData));
           const latency = Date.now() - startTime;
@@ -985,10 +978,7 @@ export async function handleChatSurfaceRequest(
           });
           return;
         } else {
-          const upstreamReader = getRuntimeResponseReader(upstream);
-          const baseReader = selected.site.platform.trim().toLowerCase() === 'gemini-cli' && upstreamReader
-            ? createGeminiCliStreamReader(upstreamReader)
-            : upstreamReader;
+          const baseReader = getRuntimeResponseReader(upstream);
           const decoder = new TextDecoder();
           const reader = baseReader
             ? {
@@ -1080,9 +1070,6 @@ export async function handleChatSurfaceRequest(
             upstreamData = rawText;
           }
         }
-      }
-      if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
-        upstreamData = unwrapGeminiCliPayload(upstreamData);
       }
 
       const latency = Date.now() - startTime;

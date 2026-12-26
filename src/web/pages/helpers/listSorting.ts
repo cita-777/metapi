@@ -6,6 +6,10 @@ type SortableBase = {
   sortOrder?: number | null;
 };
 
+function orderOf(item: SortableBase): number {
+  return Number.isFinite(item.sortOrder) ? Number(item.sortOrder) : Number.MAX_SAFE_INTEGER;
+}
+
 export function sortItemsForDisplay<T extends SortableBase>(
   items: T[],
   mode: SortMode,
@@ -17,8 +21,8 @@ export function sortItemsForDisplay<T extends SortableBase>(
     const bPinned = b.isPinned ? 1 : 0;
     if (aPinned !== bPinned) return bPinned - aPinned;
 
-    const aOrder = Number.isFinite(a.sortOrder as number) ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
-    const bOrder = Number.isFinite(b.sortOrder as number) ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
+    const aOrder = orderOf(a);
+    const bOrder = orderOf(b);
     if (aOrder !== bOrder) return aOrder - bOrder;
     return a.id - b.id;
   };
@@ -54,7 +58,8 @@ export function buildCustomReorderUpdates<T extends SortableBase>(
 
   const targetPinned = !!target.isPinned;
   const group = sorted.filter((item) => !!item.isPinned === targetPinned);
-  const visibleGroup = visibleIds ? group.filter((item) => visibleIds.includes(item.id)) : group;
+  const editable = new Set(visibleIds ?? group.map((item) => item.id));
+  const visibleGroup = group.filter((item) => editable.has(item.id));
   const visibleIndex = visibleGroup.findIndex((item) => item.id === targetId);
   if (visibleIndex < 0) return [];
 
@@ -68,13 +73,38 @@ export function buildCustomReorderUpdates<T extends SortableBase>(
   next[index] = next[swapIndex];
   next[swapIndex] = temp;
 
-  const updates: Array<{ id: number; sortOrder: number }> = [];
-  next.forEach((item, idx) => {
-    const prev = Number.isFinite(item.sortOrder as number) ? Number(item.sortOrder) : Number.MAX_SAFE_INTEGER;
-    if (prev !== idx) {
-      updates.push({ id: item.id, sortOrder: idx });
+  // 同号时按 id 升序。先从右侧固定项倒推每个位置的上限，再尽量复用原位置的排序号。
+  const assign = (writable: Set<number>) => {
+    const ceilings: number[] = [];
+    let ceiling = Number.MAX_SAFE_INTEGER;
+    for (let i = next.length - 1; i >= 0; i--) {
+      const item = next[i];
+      if (i + 1 < next.length && item.id > next[i + 1].id) ceiling -= 1;
+      if (writable.has(item.id)) {
+        ceiling = Math.min(ceiling, 2_147_483_647); // MySQL / PostgreSQL 的 sort_order 为有符号整数。
+      } else {
+        if (orderOf(item) > ceiling) return null;
+        ceiling = orderOf(item);
+      }
+      ceilings[i] = ceiling;
     }
-  });
 
-  return updates;
+    const updates: Array<{ id: number; sortOrder: number }> = [];
+    let floor = 0;
+    for (let i = 0; i < next.length; i++) {
+      const item = next[i];
+      if (i > 0 && next[i - 1].id > item.id) floor += 1;
+      if (floor > ceilings[i]) return null;
+      const sortOrder = writable.has(item.id)
+        ? Math.min(ceilings[i], Math.max(floor, group[i].sortOrder ?? i))
+        : ceilings[i];
+      if (!Number.isSafeInteger(sortOrder)) return null;
+      if (sortOrder !== orderOf(item)) updates.push({ id: item.id, sortOrder });
+      floor = sortOrder;
+    }
+    return updates;
+  };
+
+  // 重复值有时需要相邻可写项一起让位。固定行之间没有合法位置时不发送部分更新。
+  return assign(new Set([targetId, group[swapIndex].id])) ?? assign(editable) ?? [];
 }

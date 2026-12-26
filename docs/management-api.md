@@ -82,7 +82,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 4. `POST /api/accounts/verify-token` 验证凭证
 5. `POST /api/accounts` 保存账号
 
-如果你要自动化的是 Codex / Claude / Gemini CLI / Antigravity 这类 provider 授权，则改看本文后面的 **OAuth 接口**，不要强行走普通账号导入。
+如果你要自动化的是 Codex / Claude / Antigravity 这类 provider 授权，则改看本文后面的 **OAuth 接口**，不要强行走普通账号导入。
 
 最小流程示例：
 
@@ -131,6 +131,13 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 ### 1. 获取站点列表
 
 `GET /api/sites`
+
+使用 `GET /api/sites?view=management` 可读取普通连接方式 `connectionModes`、匹配的授权提供方 `oauthProvider` 与订阅账号数 `oauthAccountCount`。
+
+- 普通站点编辑器执行整站修改、删除、批量操作、模型禁用时传入查询参数 `scope=ordinary`。同站有订阅账号时拒绝整站操作，批量请求逐项返回失败原因。
+- 普通编辑器探测模型时使用 `POST /api/sites/:id/probe-now?scope=ordinary`。若站点有订阅账号，接口返回 `409`。请求体中的 `scope` 可另选 `single` 或 `all` 来指定探测范围。
+- 流式探测使用 `GET /api/sites/:id/probe-stream?siteScope=ordinary&scope=single`。其中 `siteScope=ordinary` 要求服务端先检查共享站点，如有订阅账号，在打开事件流前返回 `409`。探测范围 `scope` 只接受 `single` 或 `all`，误传 `scope=ordinary` 会返回 `400`。
+- 在「OAuth 管理」恢复内置授权站点时，使用 `PUT /api/sites/:id?view=management&scope=oauth`，请求体仅允许 `{"status":"active"}`。服务端按提供方登记的平台与地址核对站点，只恢复站点本身，保留各连接的启停状态。
 
 返回当前全部站点。响应除了站点自身字段，还会带上聚合出来的 `totalBalance` 和 `subscriptionSummary`。
 
@@ -547,7 +554,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/1/rebind-session" \
 
 ## OAuth 接口
 
-如果你要自动化的是 Codex / Claude / Gemini CLI / Antigravity 这类 provider 授权，请使用下面这组接口。
+如果你要自动化的是 Codex / Claude / Antigravity 这类 provider 授权，请使用下面这组接口。
 
 ### 1. 获取可用 provider
 
@@ -588,7 +595,6 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers" \
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `projectId` | `string` | 否 | 某些 provider 可选传入的项目 ID，例如 Gemini CLI |
 | `proxyUrl` | `string \| null` | 否 | 本次 OAuth 流程使用的显式代理；传 `null` 可清空继承代理 |
 
 示例：
@@ -652,6 +658,10 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/oauth-state-123/manual-cal
 
 `GET /api/oauth/connections`
 
+可用正整数 `siteId` 在分页前限定站点，返回的总数为该站点的订阅账号数。仍支持用 `accountId` 定位单个账号。
+
+`status` 表示连接的综合健康状态。`accountStatus` 和 `site.status` 分别表示账号和站点的状态。恢复站点后，仍需单独启用处于 `disabled` 状态的账号。
+
 示例：
 
 ```bash
@@ -668,7 +678,9 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 
 ## 签到日志
 
-`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）；没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
+若账号更换站点后被删除，原站点保留的签到记录可能没有关联账号。`GET /api/checkin/logs?view=query` 默认只返回仍有关联账号的记录。支持空账号 ID 的客户端可加上 `includeDetached=1`，让分页和统计包含已解除关联的记录。这些记录的 `accountId` 为 `null`，按签到时的快照显示名称，不能重试。
+
+`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。不带 `view=query` 的原版列表只对仍关联账号和站点的记录分页。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）。没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
 
 ## 常见失败返回
 

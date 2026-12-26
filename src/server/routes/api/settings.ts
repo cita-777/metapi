@@ -576,7 +576,7 @@ export async function settingsRoutes(app: FastifyInstance) {
         success: true,
       };
     } catch (err: any) {
-      return reply.code(500).send({
+      return reply.code(err?.statusCode === 409 ? 409 : 500).send({
         success: false,
         message: err?.message || '重新初始化系统失败',
       });

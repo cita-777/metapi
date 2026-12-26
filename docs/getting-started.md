@@ -114,19 +114,19 @@ npm run dev
 完成部署后，按以下顺序配置：
 
 > [!TIP] 从 ALL-API-Hub 迁移（可选）
-> 如果你使用过 ALL-API-Hub，Metapi 兼容其导出的备份设置，可直接导入，无需手动逐项配置。
+> 请先准备一份只含受支持上游的 ALL-API-Hub 备份。只要备份中包含 One API、OneHub、DoneHub、Veloera 或 Gemini CLI 上游，Metapi 就会在写入前拒绝整份备份，其他站点和账号也不会导入。请在导出时排除这些上游及其关联数据。
 >
-> 导入后刷新账号状态可能出现个别账号令牌过期，点击重新绑定按钮按照下面步骤2的方法获取Access Token或者Cookie等即可。
+> 导入后如果个别账号的令牌过期，请按步骤 2 获取新凭据并重新绑定。
 >
 > ![ALL-API-Hub备份导入](./screenshots/allapi-hub-backup.png)
 
 ### 步骤 1：添加站点
 
-进入 **站点管理**，添加你使用的上游中转站：
+2.x 在「站点与连接」中选择「添加站点」。1.x 在「站点管理」中选择「添加站点」。使用订阅账号时可直接前往 [OAuth 管理](./oauth.md)，无需手动建站。
 
 - 填写站点名称（自己想怎么取就怎么取）和 URL
 - 按你手上的上游形态选择：
-  - 有后台面板：`new-api` / `one-api` / `one-hub` / `done-hub` / `veloera` / `anyrouter` / `sub2api`
+  - 有后台面板：`new-api` / `anyrouter` / `sub2api`
   - 通用兼容接口：`openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
   - 官方入口：直接在下拉里选对应**官方预设**，例如阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference，Nodecode
 - 平台通常可自动检测；如果因为防护页、反向代理或特殊路径导致检测失败，再手动选择。
@@ -147,7 +147,7 @@ npm run dev
 
 #### 2A. 面板型站点：添加账号 / Session
 
-进入 **连接管理中的账号管理**，为每个站点添加已注册的账号：
+2.x 在「站点与连接」中选择「添加连接」。1.x 打开「连接管理」，在「账号管理」中选择「添加连接」。选择站点后，按该站点支持的方式填写站点级访问令牌或登录信息。
 
 ![账号管理](./screenshots/account-management.png)
 
@@ -164,16 +164,12 @@ npm run dev
 适合这一分支的平台：
 
 - `new-api`
-- `one-api`
-- `one-hub`
-- `done-hub`
-- `veloera`
 - `anyrouter`
 - `sub2api`
 
 #### 2B. 兼容接口 / 官方预设 / CPA：添加 API Key
 
-进入 **连接管理中的 API Key 管理**，为站点添加你的 API Key：
+2.x 在「站点与连接」中选择「添加连接」，选中站点后填写 API Key。1.x 在「站点管理」中找到已有站点，选择「添加 Key」。
 
 ![API Key 管理](./screenshots/api-key-management.png)
 
@@ -194,11 +190,9 @@ npm run dev
 
 ### 步骤 3：同步账号令牌（可选，仅面板型站点）
 
-进入 **连接管理中的账号令牌管理**：
+2.x 打开「账号令牌」，选择「同步上游令牌」。1.x 打开「连接管理」中的「账号令牌管理」，同步上游账号的令牌。
 
-- 点击「同步」从上游账号拉取 账号令牌
-
-- 或手动添加已有的账号令牌，添加后上游站点的令牌管理页面会同步出现令牌，如下图所示。
+- 也可以在支持令牌管理的上游创建令牌。
 
   ![Token管理](./screenshots/token-management.png)
 
@@ -206,7 +200,7 @@ npm run dev
 
 ### 步骤 4：路由管理
 
-进入 **路由管理**：
+2.x 打开「路由调度」，1.x 打开「路由」。
 
 - 系统会自动发现模型并生成路由规则
 - 点击右上角的刷新选中概率可以显示并将概率载入缓存中

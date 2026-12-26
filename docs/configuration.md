@@ -137,8 +137,6 @@ IPv4 按地址计数，IPv6 按 `/64` 前缀计数，IPv4 映射地址按对应�
 | `CODEX_CLIENT_ID` | 覆盖内置 Codex OAuth Client ID | 内置默认值 |
 | `CLAUDE_CLIENT_ID` | 覆盖内置 Claude OAuth Client ID | 内置默认值 |
 | `CLAUDE_CLIENT_SECRET` | 预留的 Claude OAuth Client Secret（默认留空） | 空 |
-| `GEMINI_CLI_CLIENT_ID` | 覆盖内置 Gemini CLI OAuth Client ID | 内置默认值 |
-| `GEMINI_CLI_CLIENT_SECRET` | 覆盖内置 Gemini CLI OAuth Client Secret | 内置默认值 |
 
 说明：
 
@@ -262,5 +260,5 @@ IPv4 按地址计数，IPv6 按 `/64` 前缀计数，IPv4 映射地址按对应�
 - [部署指南](./deployment.md) — Docker Compose 与反向代理
 - [客户端接入](./client-integration.md) — 对接下游应用
 - [上游接入](./upstream-integration.md) — 添加和管理上游平台
-- [OAuth 管理](./oauth.md) — 授权 Codex / Claude / Gemini CLI / Antigravity
+- [OAuth 管理](./oauth.md) — 授权 Codex / Claude / Antigravity
 - [运维手册](./operations.md) — 备份、日志与健康检查

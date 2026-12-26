@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { settings } from '@/demo/fixtures/settings';
+import { listCheckins } from '@/demo/activity';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
 import type { CheckinItem } from '../../../domain/operationsContracts';
@@ -143,6 +144,50 @@ describe('签到记录', () => {
     expect(await screen.findByText('签到已完成')).toBeTruthy();
     expect(server.writes()).toEqual(['POST /api/checkin/trigger/1']);
   });
+
+  it('已解除账号关联的其他站点签到保留历史名称，不提供重试或连接跳转', async () => {
+    serve([record({ accountId: null, accountName: '历史连接', status: 'failed', canRetry: false })]);
+    renderPage(<CheckinPage />);
+    const [row] = await screen.findAllByRole('listitem');
+    fireEvent.click(within(row!).getByRole('button', { name: /历史连接/ }));
+    const drawer = await screen.findByRole('dialog', { name: '历史连接' });
+    expect(within(drawer).queryByRole('button', { name: '重新签到' })).toBeNull();
+    expect(within(drawer).queryByRole('link', { name: '查看连接' })).toBeNull();
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('500 条已解除关联的记录只占历史分页，今日签到仍显示有效账号', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 0, 2, 12));
+    const createdAt = new Date().toISOString();
+    const detached = Array.from({ length: 500 }, (_, index) =>
+      record({ id: 501 - index, accountId: null, accountName: '已移除的旧记录', canRetry: false, createdAt }),
+    );
+    const rows = [...detached, record({ id: 1, createdAt })];
+    serve([], { accounts: [1, 2, 3, 4].map(member) });
+    server.on({ [LIST]: ({ query }: { query: URLSearchParams }) => listCheckins(rows, query) });
+    renderPage(<CheckinPage />);
+    expect(await screen.findByRole('button', { name: '账号 1，已签到' })).toBeTruthy();
+    expect(screen.getAllByText('已移除的旧记录').length).toBeGreaterThan(0);
+    const queries = server.requests(LIST).map(({ query }) => query);
+    expect(queries.filter((query) => query.has('from')).map((query) => query.get('includeDetached'))).toEqual(['0']);
+    expect(queries.find((query) => !query.has('from'))?.get('includeDetached')).toBe('1');
+  });
+
+  it.each([[null, 'Connection removed'], ['连接已移除', '连接已移除']] as const)(
+    '英文界面列表和详情只翻译无名占位文案，保留原名 %s', async (accountName, label) => {
+      localStorage.setItem('app_language', 'en');
+      serve([record({ accountId: null, accountName, canRetry: false })]);
+      renderPage(<CheckinPage />);
+      const [row] = await screen.findAllByRole('listitem');
+      expect(within(row).getByText(label)).toBeTruthy();
+      fireEvent.click(within(row).getByRole('button'));
+      const drawer = await screen.findByRole('dialog');
+      expect(await within(drawer).findByText('Raw record')).toBeTruthy();
+      expect(screen.getByRole('dialog', { name: label })).toBeTruthy();
+      expect(server.writes()).toEqual([]);
+    },
+  );
 
   it('没有能签到的连接时引导去添加', async () => {
     serve([], { accounts: [account({ id: 1 })] });

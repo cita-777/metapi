@@ -34,7 +34,15 @@ export const modelsReadMessage = (completed: Record<string, unknown>) =>
   `读取完成，发现 ${discoveredModelCount(completed) ?? 0} 个模型`;
 
 /** 一个连接能用的模型。 */
-export function AccountModels({ account, onClose }: { account: ManagementAccount; onClose: () => void }) {
+export function AccountModels({
+  account,
+  onClose,
+  sharedSite = false,
+}: {
+  account: ManagementAccount;
+  onClose: () => void;
+  sharedSite?: boolean;
+}) {
   const resource = useDomainResource(
     ['accounts', 'models'],
     (signal) => api.getManagementAccountModels(account.id, { signal }),
@@ -50,7 +58,7 @@ export function AccountModels({ account, onClose }: { account: ManagementAccount
   const shown = needle ? models.filter((model) => model.name.toLowerCase().includes(needle)) : models;
   const setDisabled = (name: string, disabled: boolean) => {
     void action.run(
-      (options) => setSiteModelsDisabled(account.siteId, [name], disabled, options),
+      (options) => setSiteModelsDisabled(account.siteId, [name], disabled, options, account.oauthProvider ? undefined : 'ordinary'),
       ['sites', 'accounts', 'models', 'routes'],
       disabled ? '模型已在这个站点禁用' : '模型已恢复',
     );
@@ -107,6 +115,7 @@ export function AccountModels({ account, onClose }: { account: ManagementAccount
         error={resource.error ?? action.error}
         notice={action.notice}
       />
+      {sharedSite && <p className="cb-muted text-xs">共享站点不能在这里更改全站模型</p>}
       {resource.data && shown.length === 0 && (
         <EmptyMessage>{needle ? undefined : '还没有读到模型'}</EmptyMessage>
       )}
@@ -132,7 +141,7 @@ export function AccountModels({ account, onClose }: { account: ManagementAccount
                 // 禁用列表属于站点，同一站点的其他连接也跟着变。
                 title={model.disabled ? '在整个站点恢复这个模型' : '在整个站点禁用这个模型'}
                 aria-label={`${model.disabled ? '恢复' : '禁用'} ${model.name}`}
-                disabled={action.busy}
+                disabled={action.busy || sharedSite}
                 onClick={() => {
                   // 触屏看不到悬停提示，先说明影响整个站点。
                   if (!model.disabled && matchMedia('(pointer: coarse)').matches) setDisabling(model.name);

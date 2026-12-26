@@ -9,8 +9,10 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
+import { externalAccountTokenSource } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
-import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
+import { RETIRED_UPSTREAM_CLEANUP_KEY } from './retiredUpstreamOwnership.js';
+import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform } from '../../shared/platformIdentity.js';
 import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
 import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
 import { validateBackupAccountsSection } from './backupValidation.js';
@@ -253,6 +255,7 @@ export interface BackupImportResult {
 }
 
 const EXCLUDED_SETTING_KEYS = new Set<string>([
+  RETIRED_UPSTREAM_CLEANUP_KEY,
   // Keep current admin login credential unchanged to avoid accidental lock-out.
   'auth_token',
   // Runtime database selection is environment-bound and must not be propagated by backups.
@@ -273,7 +276,6 @@ const DIRECT_API_PLATFORMS = new Set([
   'gemini',
   'cliproxyapi',
   'codex',
-  'gemini-cli',
   'antigravity',
   'nodecode',
 ]);
@@ -606,31 +608,24 @@ async function collectCurrentRuntimeStateSnapshot(database = db): Promise<Runtim
     })),
     checkinLogs: checkinLogs.map((row) => ({
       ...row,
-      accountKey: accountKeyById.get(row.accountId) || null,
+      accountKey: row.accountId == null ? null : accountKeyById.get(row.accountId) || null,
     })),
   };
 }
 
+function assertImportablePlatform(raw: unknown) {
+  if (isRetiredPlatform(raw)) throw new Error('备份包含已停止支持的上游平台');
+}
+
 function normalizeLegacyPlatform(raw: string): string {
+  assertImportablePlatform(raw);
   const value = raw.trim().toLowerCase();
   if (!value) return 'new-api';
 
-  const supported = new Set([
-    'new-api',
-    'one-api',
-    'anyrouter',
-    'one-hub',
-    'done-hub',
-    'sub2api',
-    'veloera',
-  ]);
-  if (supported.has(value)) return value;
-
+  if (Object.hasOwn(PLATFORM_ALIASES, value)) return PLATFORM_ALIASES[value];
   if (value.includes('wong')) return 'new-api';
   if (value.includes('anyrouter')) return 'anyrouter';
-  if (value.includes('done')) return 'done-hub';
-
-  return 'new-api';
+  throw new Error('备份包含无法识别的上游平台');
 }
 
 function normalizeOriginUrl(raw: string): string {
@@ -651,23 +646,14 @@ function parseImportedUrl(raw: unknown): string {
 }
 
 function resolveImportedPlatform(rawPlatform: unknown, rawUrl: string): string {
+  assertImportablePlatform(rawPlatform);
   const rawPlatformText = asString(rawPlatform).toLowerCase();
-  const normalizedPlatform = rawPlatformText
-    ? (
-      Object.prototype.hasOwnProperty.call(PLATFORM_ALIASES, rawPlatformText)
-        ? PLATFORM_ALIASES[rawPlatformText]
-        : (DIRECT_API_PLATFORMS.has(rawPlatformText) ? rawPlatformText : '')
-    )
-    : '';
-  if (normalizedPlatform) return normalizedPlatform;
-
-  const urlHint = detectPlatformByUrlHint(rawUrl);
-  if (urlHint) return urlHint;
-
-  return normalizeLegacyPlatform(asString(rawPlatform));
+  if (rawPlatformText) return normalizeLegacyPlatform(rawPlatformText);
+  return detectPlatformByUrlHint(rawUrl) ?? normalizeLegacyPlatform('');
 }
 
 function resolveImportedProfilePlatform(apiType: unknown, baseUrl: string): string {
+  assertImportablePlatform(apiType);
   const normalizedType = asString(apiType).toLowerCase();
   if (normalizedType === 'openai') return 'openai';
   if (normalizedType === 'anthropic') return 'claude';
@@ -1667,7 +1653,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         accountIdentityRevision,
         identityStatus: row.identityStatus ?? 'active',
         valueStatus: row.valueStatus ?? 'ready',
-        source: row.source,
+        // 外部备份不能赋予自动恢复资格。当前库中同一令牌未变时保留已有资格。
+        source: unchanged && current.source === row.source ? current.source : externalAccountTokenSource(row.source),
         enabled: row.enabled,
         isDefault: row.isDefault,
         createdAt: row.createdAt,
@@ -1895,6 +1882,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
     }
 
     for (const row of runtimeState.checkinLogs) {
+      // 已解除关联的日志不会被删除账号的操作级联清除，保留原行即可。
+      if (row.accountId == null) continue;
       const accountId = row.accountKey ? importedIndexes.accountIdByKey.get(row.accountKey) : undefined;
       if (!accountId) continue;
 

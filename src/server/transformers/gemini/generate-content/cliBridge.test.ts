@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  createGeminiCliStreamReader,
+  unwrapGeminiCliRequest,
   unwrapGeminiCliPayload,
   wrapGeminiCliRequest,
 } from './cliBridge.js';
@@ -30,29 +30,11 @@ describe('gemini cli bridge', () => {
     expect(unwrapGeminiCliPayload('raw')).toBe('raw');
   });
 
-  it('rewrites SSE data blocks to the inner Gemini CLI response payload', async () => {
-    const chunks = [
-      Buffer.from('data: {"response":{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}}\n\n'),
-      Buffer.from('data: [DONE]\n\n'),
-    ];
-    let index = 0;
-    const reader = createGeminiCliStreamReader({
-      async read() {
-        if (index >= chunks.length) return { done: true, value: undefined };
-        return { done: false, value: new Uint8Array(chunks[index++]) };
-      },
-      async cancel() {
-        return undefined;
-      },
-      releaseLock() {},
-    });
-
-    const first = await reader.read();
-    const second = await reader.read();
-    const third = await reader.read();
-
-    expect(Buffer.from(first.value ?? []).toString('utf8')).toContain('data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}');
-    expect(Buffer.from(second.value ?? []).toString('utf8')).toBe('data: [DONE]\n\n');
-    expect(third.done).toBe(true);
+  it('从下游直传和嵌套请求中提取内容，不把客户端项目和模型字段转到原生 API', () => {
+    const contents = [{ parts: [{ text: 'hello' }] }];
+    expect(unwrapGeminiCliRequest({ model: 'outer', contents })).toEqual({ contents });
+    expect(unwrapGeminiCliRequest({
+      project: 'outer', model: 'outer', request: { model: 'inner', contents },
+    })).toEqual({ contents });
   });
 });

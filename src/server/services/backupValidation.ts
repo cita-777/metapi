@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { isRetiredPlatform } from '../../shared/platformIdentity.js';
+import { parseRecordOrEmpty } from '../shared/values.js';
+import { isRetiredOAuthProvider, retiredCredential } from './retiredUpstreamOwnership.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { parseRouteRoutingConfig } from './routeRoutingPreset.js';
 
@@ -27,6 +30,13 @@ export function validateBackupAccountsSection(input: unknown): void {
   const parsed = sectionSchema.safeParse(input);
   if (!parsed.success) throw new Error(`账号备份校验失败：${parsed.error.issues[0]?.path.join('.')} ${parsed.error.issues[0]?.message}`);
   const section = parsed.data;
+  if (section.sites.some((site) => isRetiredPlatform(site.platform))
+    || section.accounts.some((row) => retiredCredential(row))
+    || section.oauthRouteUnits?.some((unit) => isRetiredOAuthProvider(unit.provider))
+    || section.identityOperations?.some((operation) => [operation.beforeIdentity, operation.afterIdentity]
+      .some((snapshot) => isRetiredOAuthProvider(parseRecordOrEmpty(snapshot).provider)))) {
+    throw new Error('备份包含已停止支持的上游平台');
+  }
   for (const [name, rows] of Object.entries({ sites: section.sites, accounts: section.accounts, accountTokens: section.accountTokens, tokenRoutes: section.tokenRoutes, routeChannels: section.routeChannels })) {
     if (new Set(rows.map((row) => row.id)).size !== rows.length) throw new Error(`账号备份 ${name} 存在重复 ID`);
   }

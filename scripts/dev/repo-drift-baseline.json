@@ -1,9 +1,9 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 170,
+    "escape-hatch-ratchet": 163,
     "test-no-fixed-sleep": 11,
     "web-test-no-react-test-renderer": 89,
-    "web-test-no-style-assertion": 30
+    "web-test-no-style-assertion": 29
   },
   "allowlistedFiles": {
     "test-no-fixed-sleep": [
@@ -113,7 +113,6 @@
     "web-test-no-style-assertion": [
       "src/web/components/BrandIcon.render.test.tsx",
       "src/web/components/ModelAnalysisPanel.test.tsx",
-      "src/web/components/SiteCreatedModal.test.tsx",
       "src/web/components/mobile-batch-bar.test.tsx",
       "src/web/components/mobile-drawer.test.tsx",
       "src/web/components/mobile-filter-sheet.test.tsx",
@@ -304,7 +303,7 @@
       "any": 1
     },
     "src/server/services/modelPricingService.ts": {
-      "any": 24
+      "any": 20
     },
     "src/server/services/modelService.discovery.test.ts": {
       "any": 2
@@ -324,35 +323,14 @@
     "src/server/services/platforms/base.ts": {
       "any": 4
     },
-    "src/server/services/platforms/doneHub.ts": {
-      "any": 1
-    },
-    "src/server/services/platforms/gemini.ts": {
-      "any": 2
-    },
     "src/server/services/platforms/newApi.ts": {
-      "any": 33
-    },
-    "src/server/services/platforms/oneApi.ts": {
-      "any": 9
-    },
-    "src/server/services/platforms/oneApiProtocol.ts": {
-      "any": 7
-    },
-    "src/server/services/platforms/oneHub.ts": {
-      "any": 2
-    },
-    "src/server/services/platforms/standardApiProvider.ts": {
-      "any": 4
+      "any": 22
     },
     "src/server/services/platforms/sub2api.test.ts": {
       "any": 1
     },
     "src/server/services/platforms/sub2api.ts": {
-      "any": 37
-    },
-    "src/server/services/platforms/veloera.ts": {
-      "any": 2
+      "any": 26
     },
     "src/server/services/proxyFailureJudge.test.ts": {
       "any": 1
@@ -391,7 +369,7 @@
       "any": 3
     },
     "src/server/services/usageAggregationService.ts": {
-      "any": 4
+      "any": 2
     },
     "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
       "any": 1
@@ -472,7 +450,7 @@
       "any": 1
     },
     "src/web/pages/Accounts.tsx": {
-      "any": 53
+      "any": 52
     },
     "src/web/pages/CheckinLog.tsx": {
       "any": 2

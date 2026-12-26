@@ -21,6 +21,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
     try {
       const claudeModels = await this.fetchModelsFromStandardEndpoint({
         baseUrl,
+        cursor: 'after_id',
         headers: {
           'x-api-key': apiToken,
           'anthropic-version': CLAUDE_DEFAULT_ANTHROPIC_VERSION,

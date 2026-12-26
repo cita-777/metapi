@@ -8,14 +8,6 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   newapi: 'new-api',
   'new api': 'new-api',
   'new-api': 'new-api',
-  oneapi: 'one-api',
-  'one api': 'one-api',
-  'one-api': 'one-api',
-  onehub: 'one-hub',
-  'one-hub': 'one-hub',
-  donehub: 'done-hub',
-  'done-hub': 'done-hub',
-  veloera: 'veloera',
   sub2api: 'sub2api',
   orcarouter: 'orcarouter',
   cheaperinference: 'cheaperinference',
@@ -27,7 +19,6 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   anthropic: 'claude',
   claude: 'claude',
   gemini: 'gemini',
-  'gemini-cli': 'gemini-cli',
   antigravity: 'antigravity',
   'anti-gravity': 'antigravity',
   google: 'gemini',
@@ -35,6 +26,20 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   cpa: 'cliproxyapi',
   'cli-proxy-api': 'cliproxyapi',
 });
+
+// 旧标识只用于清理与输入校验，不能再解析为可选平台。
+const RETIRED_BRAND = /\b(?:one[\s_-]*(?:api|hub)|done[\s_-]*hub|veloera|gemini[\s_-]*cli)\b/i;
+
+export function isRetiredPlatform(value) {
+  if (typeof value !== 'string') return false;
+  const platform = value.trim();
+  return platform === RETIRED_BRAND.exec(platform)?.[0];
+}
+
+// 仅供自动识别。标题、站名等自由文本不能用于判断数据归属。
+export function hasRetiredPlatformBrand(value) {
+  return typeof value === 'string' && RETIRED_BRAND.test(value);
+}
 
 function getPlatformAlias(raw) {
   return Object.prototype.hasOwnProperty.call(PLATFORM_ALIASES, raw)
@@ -56,6 +61,12 @@ function parseUrlCandidate(url) {
 
 function hasPathPrefix(path, prefix) {
   return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+export function shouldSkipPlatformProbe(url) {
+  const host = parseUrlCandidate(url)?.hostname;
+  // Google 的内部服务地址由多个产品共用，不能据此推断授权提供方。
+  return host === 'cloudcode-pa.googleapis.com' || !!host?.split('.').some(isRetiredPlatform);
 }
 
 export function normalizePlatformAlias(platform) {
@@ -80,7 +91,6 @@ export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false }
   ) {
     return 'gemini';
   }
-  if (host === 'cloudcode-pa.googleapis.com') return 'gemini-cli';
   // OrcaRouter is an upstream API host, not a free-form URL marker. Keep the
   // match bounded to the official host (and its explicitly delegated
   // subdomains) so a token is never routed to an unrelated URL containing the
@@ -90,9 +100,6 @@ export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false }
   if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
 
   if (host.includes('anyrouter')) return 'anyrouter';
-  if (host.includes('donehub') || host.includes('done-hub')) return 'done-hub';
-  if (host.includes('onehub') || host.includes('one-hub')) return 'one-hub';
-  if (host.includes('veloera')) return 'veloera';
   if (host.includes('sub2api')) return 'sub2api';
   if (host.includes('cliproxy')) return 'cliproxyapi';
   if (host.includes('antigravity')) return 'antigravity';

@@ -180,9 +180,9 @@ describe('proxyUsageFallbackService', () => {
     expect(matched).toEqual(logs[0]);
   });
 
-  it('always enables self-log lookup for done-hub/one-hub', () => {
-    expect(shouldLookupSelfLog('done-hub', { promptTokens: 12, completionTokens: 8, totalTokens: 20 })).toBe(true);
-    expect(shouldLookupSelfLog('one-hub', { promptTokens: 1, completionTokens: 1, totalTokens: 2 })).toBe(true);
+  it('移除的平台不会再请求用量日志', () => {
+    expect(shouldLookupSelfLog('done-hub', { promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toBe(false);
+    expect(shouldLookupSelfLog('one-hub', { promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toBe(false);
   });
 
   it('only enables self-log lookup for new-api when usage is missing', () => {

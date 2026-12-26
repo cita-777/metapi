@@ -6,21 +6,15 @@ import { commitVerifiedAccountIdentity, ResourceIdentityError } from './accountI
 import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
-import type { ApiTokenInfo } from './platforms/base.js';
+import type { ApiTokenListObserver } from './platforms/base.js';
 import { prepareAccountTokenVerification } from './accountTokenVerification.js';
 import { withAccountProxyOverride } from './siteProxy.js';
+import { extractBearerToken } from '../shared/headers.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { normalizeTokenForDisplay } from './accountTokenService.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
-
-/** 读到完整列表、里面确实没有这个 Key，才算已被站点删除。有打码的 Key，或条数是整十（可能还有下一页）时都不算。 */
-function isKeyRemovedUpstream(key: string, listed: { key?: string | null }[]) {
-  return listed.length % 10 !== 0
-    && listed.every((token) => token.key?.trim() && !isMaskedTokenValue(token.key)
-      && normalizeTokenForDisplay(token.key) !== normalizeTokenForDisplay(key));
-}
 
 /** 用户主动替换 Session 必须在服务端验证；验证后的 principal 决定轮换还是身份迁移。 */
 export async function updateAccountSessionCredentials(account: Account, site: Site, input: {
@@ -38,10 +32,14 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   const verification = prepareAccountTokenVerification(
     site, adapter, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
   );
-  let discoveredTokens: ApiTokenInfo[] | undefined;
-  const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement((tokens) => {
-    discoveredTokens = tokens;
-  })).catch((error: unknown) => {
+  // 只有验证时未读取清单才需要回退。读过但无法确认缺失时，保留原 Key。
+  let keyRemovedUpstream: boolean | undefined;
+  const onApiTokens: ApiTokenListObserver = (tokens, canConfirmAbsence) => {
+    const selected = normalizeTokenForDisplay(extractBearerToken(account.apiToken ?? undefined));
+    keyRemovedUpstream = canConfirmAbsence === true
+      && !tokens.some(({ key }) => normalizeTokenForDisplay(extractBearerToken(key)) === selected);
+  };
+  const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement(onApiTokens)).catch((error: unknown) => {
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
@@ -61,9 +59,11 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   // 同一个账号只换凭据时保留正在使用的 Key，站点返回的 Key 只用来补空缺，或替换站点上已经删除的 Key。
   let currentApiToken = sameIdentity && !isMaskedTokenValue(account.apiToken) ? account.apiToken?.trim() || null : null;
   if (currentApiToken && input.updates?.apiToken === undefined && verified.apiToken?.trim()) {
-    const listed = discoveredTokens ?? await withAccountProxyOverride(proxyUrl,
-      () => adapter.getApiTokens(site.url, input.accessToken, platformUserId)).catch(() => []);
-    if (isKeyRemovedUpstream(currentApiToken, listed)) currentApiToken = null;
+    if (keyRemovedUpstream === undefined) {
+      await withAccountProxyOverride(proxyUrl, () => adapter.getApiTokens(site.url, input.accessToken, platformUserId, onApiTokens))
+        .catch(() => { keyRemovedUpstream = false; });
+    }
+    if (keyRemovedUpstream) currentApiToken = null;
   }
   const apiToken = input.updates?.apiToken === null ? null
     : sameIdentity && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null

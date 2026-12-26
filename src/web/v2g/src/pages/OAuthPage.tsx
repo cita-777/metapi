@@ -1,8 +1,10 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Gauge, Route } from 'lucide-react';
 import { api } from '../../../api';
 import { resolveProviderLabel } from '../../../domain/enumLabels';
+import { disabledOAuthSites, oauthSiteRestoreDescription } from '../../../domain/siteConnection';
+import { formatMessage, useI18n } from '@/i18n';
 import { useDomainResource } from '@/app/domainResources';
 import { useSearchable } from '@/components/shared/useSearchable';
 import { FacetFilter } from '@/components/shared/FacetFilter';
@@ -21,7 +23,8 @@ import { connectionProblem } from './management/connectionState';
 import { OAuthCard } from './management/OAuthCard';
 import { OAuthImport, OAuthRouteUnitEditor, type EditableRouteUnit } from './management/OAuthTools';
 import { ResourceFeedback } from './management/ResourceFeedback';
-import { commandResult, commandWarnings, useAccounts, type ManagementAccount } from './management/resourceQueries';
+import { editConnectionPath } from './management/siteSetup';
+import { commandResult, commandWarnings, useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
 import { CONNECTION_DOMAINS, useConnectionActions } from './management/useConnectionActions';
 import { useEditorParams } from './management/useEditorParams';
 
@@ -36,15 +39,22 @@ type View = 'all' | 'attention' | 'disabled';
 
 export default function OAuthPage() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const { isNarrow } = useSidebar();
-  const [offset, setOffset] = useState(0);
   const resource = useAccounts();
-  const oauth = useDomainResource(
-    ['oauth', 'accounts'],
-    (signal) => api.getManagementOAuthConnections({ limit: BATCH, offset }, { signal }),
-    { resourceKey: offset },
+  const sites = useSites();
+  // 尚未创建账号的授权站点也能独立恢复，不依赖当前订阅列表的筛选或分页。
+  const disabledSites = disabledOAuthSites(sites.data);
+  // 旧链接可以指向未显示的下一批账号，按完整的账号资源定位。
+  const subscriptions = resource.data?.accounts.filter((account) => account.oauthProvider);
+  const editor = useEditorParams(subscriptions, ['edit', 'focusAccountId'], 'create', ['provider']);
+  const editId = editor.params.get('edit') ?? editor.params.get('focusAccountId');
+  const ordinary = !editor.params.has('create') && resource.data?.accounts.find(
+    (account) => String(account.id) === editId && !account.oauthProvider,
   );
-  const editor = useEditorParams(resource.data?.accounts, ['edit', 'focusAccountId'], 'create', ['provider']);
+  useEffect(() => {
+    if (ordinary) void navigate(editConnectionPath(ordinary.id), { replace: true });
+  }, [ordinary, navigate]);
   const ops = useConnectionActions({ quota: true, onEdit: editor.open });
   const { action } = ops;
   const [importing, setImporting] = useState(false);
@@ -52,10 +62,39 @@ export default function OAuthPage() {
   const [routeUnit, setRouteUnit] = useState<EditableRouteUnit | null>(null);
   const [view, setView] = useState<View>('all');
   const [provider, setProvider] = useState<string | null>(null);
-  const [site, setSite] = useState<string | null>(null);
+  const [selectedSite, setSelectedSite] = useState<string | null>(null);
+  const site = editor.params.get('siteId') ?? selectedSite;
+  const [page, setPage] = useState({ site, offset: 0 });
+  const offset = page.site === site ? page.offset : 0;
+  const setOffset = (next: number) => setPage({ site, offset: next });
+  const oauth = useDomainResource(
+    ['oauth', 'accounts'],
+    async (signal) => {
+      const result = await api.getManagementOAuthConnections({
+        limit: BATCH, offset, ...(site ? { siteId: Number(site) } : {}),
+      }, { signal });
+      return { ...result, site };
+    },
+    { resourceKey: JSON.stringify([site, offset]) },
+  );
+  useEffect(() => {
+    // 删除后末批可能已不存在。只回退当前站点、当前批次，避免覆盖新的筛选或翻页操作。
+    const result = oauth.data;
+    if (!result || !offset || result.site !== site || result.offset !== offset) return;
+    if (result.items.length || result.total > offset) return;
+    const lastOffset = Math.max(0, Math.ceil(result.total / BATCH) - 1) * BATCH;
+    setPage((current) => current.site === site && current.offset === offset
+      ? { site, offset: lastOffset }
+      : current);
+  }, [oauth.data, offset, site]);
+  const setSite = (next: string | null) => {
+    setPage({ site: next, offset: 0 });
+    if (editor.params.has('siteId')) editor.removeParams('siteId');
+    setSelectedSite(next);
+  };
 
   const connectionOf = new Map(oauth.data?.items.map((connection) => [connection.accountId, connection]));
-  const accounts = (resource.data?.accounts ?? [])
+  const accounts = (subscriptions ?? [])
     .filter((account) => connectionOf.has(account.id))
     .sort(
       (left, right) =>
@@ -79,13 +118,20 @@ export default function OAuthPage() {
     .map((account) => ({ id: String(account.id), account }));
   const filtered = provider !== null || site !== null;
   const searchable = useSearchable(accounts.length, filtered);
-  const facet = (keyOf: (account: ManagementAccount) => string, labelOf: (account: ManagementAccount) => string) =>
-    [...new Map(accounts.map((account) => [keyOf(account), account])).values()].map((account) => ({
-      key: keyOf(account),
-      label: labelOf(account),
-      count: accounts.filter((other) => keyOf(other) === keyOf(account)).length,
-      translate: false,
-    }));
+  const facet = (
+    keyOf: (account: ManagementAccount) => string,
+    labelOf: (account: ManagementAccount) => string,
+    source = accounts,
+  ) => {
+    const groups = new Map<string, { key: string; label: string; count: number; translate: false }>();
+    for (const account of source) {
+      const key = keyOf(account);
+      const group = groups.get(key);
+      if (group) group.count++;
+      else groups.set(key, { key, label: labelOf(account), count: 1, translate: false });
+    }
+    return [...groups.values()];
+  };
   const status = listStatus(resource, oauth);
   const total = oauth.data?.total ?? 0;
   // 空列表自己带添加按钮，标题旁不重复。
@@ -188,13 +234,42 @@ export default function OAuthPage() {
         }
       />
       <ResourceFeedback
-        error={resource.error ?? oauth.error ?? action.error}
+        error={resource.error ?? oauth.error ?? sites.error ?? action.error}
         notice={action.notice}
         retry={() => {
           void resource.reload({ forceRefresh: true });
           void oauth.reload();
+          void sites.reload();
         }}
       />
+      {disabledSites.length > 0 && (
+        <section className="cb-pane space-y-3 px-5 py-4 max-sm:px-4">
+          <h2 className="text-sm font-semibold">已停用的授权站点</h2>
+          {disabledSites.map((host) => (
+            <div key={host.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span translate="no" className="min-w-0 flex-1 wrap-anywhere">{host.name}</span>
+              <ConfirmButton
+                size="sm"
+                variant="secondary"
+                aria-label={formatMessage('启用站点 {0}', { 0: host.name }, t)}
+                disabled={action.busy || sites.refreshing || !!sites.error}
+                title={<span translate="no" className="wrap-anywhere">{formatMessage('启用站点“{0}”？', { 0: host.name }, t)}</span>}
+                description={oauthSiteRestoreDescription(host)}
+                confirmLabel="确认启用"
+                onConfirm={() => {
+                  void action.run(
+                    (options) => api.updateManagementSite(host.id, { status: 'active' }, options, 'oauth'),
+                    CONNECTION_DOMAINS,
+                    '站点已启用',
+                  );
+                }}
+              >
+                启用站点
+              </ConfirmButton>
+            </div>
+          ))}
+        </section>
+      )}
       <TileWall
         label="订阅账号"
         rows={rows}
@@ -226,7 +301,7 @@ export default function OAuthPage() {
                   label: '站点',
                   value: site,
                   onChange: setSite,
-                  items: facet((account) => String(account.siteId), (account) => account.site.name),
+                  items: facet((account) => String(account.siteId), (account) => account.site.name, subscriptions ?? []),
                 },
               ]}
             />
@@ -237,7 +312,7 @@ export default function OAuthPage() {
             title="还没有订阅账号"
             action={<Button onClick={() => editor.open(null)}>添加订阅账号</Button>}
           >
-            可以授权 Codex、Claude、Gemini 等订阅账号
+            可以授权 Codex、Claude、Antigravity 订阅账号
           </EmptyMessage>
         }
         nameOf={({ account }) => account.displayName}
@@ -303,17 +378,14 @@ export default function OAuthPage() {
           </Button>
         </div>
       )}
-      {editor.target !== undefined && (
+      {!ordinary && editor.target !== undefined && (
         <Suspense fallback={null}>
           <ConnectionEditor
             oauth
-            key={editor.target?.id ?? 'create'}
+            key={editor.target?.id ?? `create:${editor.params.get('provider')}`}
             provider={editor.params.get('provider') ?? undefined}
             value={editor.target ?? undefined}
             onClose={editor.close}
-            onCreateSite={() => {
-              void navigate('/sites?create=1');
-            }}
           />
         </Suspense>
       )}

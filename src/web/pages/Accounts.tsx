@@ -31,6 +31,7 @@ import {
   clearFocusParams,
   readFocusAccountIntent,
 } from "./helpers/navigationFocus.js";
+import { connectionModes, ordinarySiteName, siteProvider } from "../domain/siteConnection.js";
 import { TokensPanel } from "./tokens/TokensPanel.js";
 import { tr } from "../i18n.js";
 import {
@@ -274,13 +275,17 @@ export default function Accounts() {
   const siteSelectOptions = useMemo(
     () => [
       { value: "0", label: "选择站点" },
-      ...sites.map((site: any) => ({
-        value: String(site.id),
-        label: `${site.name} (${site.platform})`,
-        description: site.url || undefined,
-      })),
+      ...sites
+        .filter((site) => connectionModes(site).includes(
+          activeSegment === "apikey" ? "apikey" : addMode === "login" ? "password" : "session",
+        ))
+        .map((site) => ({
+          value: String(site.id),
+          label: `${ordinarySiteName(site)} (${site.platform})`,
+          description: site.url || undefined,
+        })),
     ],
-    [sites],
+    [sites, activeSegment, addMode],
   );
   const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
   const isSub2ApiSelected =
@@ -378,6 +383,19 @@ export default function Accounts() {
     const shouldOpenCreate = isTruthyFlag(params.get("create"));
     const requestedSiteId = parsePositiveInt(params.get("siteId"));
     if (!shouldOpenCreate || !requestedSiteId) return;
+    const site = sites.find((item) => item.id === requestedSiteId);
+    if (!site) return;
+    const modes = connectionModes(site);
+    if (modes.length === 0) {
+      const provider = siteProvider(site);
+      navigate(provider ? `/oauth?create=1&provider=${encodeURIComponent(provider)}` : "/sites", { replace: true });
+      return;
+    }
+    if (activeSegment !== "apikey" && !modes.includes("session")) {
+      params.set("segment", "apikey");
+      navigate({ pathname: location.pathname, search: `?${params}` }, { replace: true });
+      return;
+    }
 
     const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
     const initializationPreset = getSiteInitializationPreset(
@@ -411,7 +429,7 @@ export default function Accounts() {
       },
       { replace: true },
     );
-  }, [activeSegment, loaded, location.pathname, location.search, navigate]);
+  }, [activeSegment, loaded, location.pathname, location.search, navigate, sites]);
 
   useEffect(() => {
     return () => {
@@ -694,14 +712,17 @@ export default function Accounts() {
     });
   };
 
+  const sharedModelSite = !!sites.find((site) => site.id === modelModal.account?.siteId)?.oauthAccountCount;
   const saveModelDisabled = async () => {
-    if (!modelModal.account) return;
+    if (!modelModal.account || sharedModelSite) return;
     const siteId = modelModal.account.siteId;
     setModelModal((s) => ({ ...s, saving: true }));
     try {
       await api.updateSiteDisabledModels(
         siteId,
         Array.from(modelModal.pendingDisabled),
+        {},
+        "ordinary",
       );
       try {
         await api.rebuildRoutes(false, false);
@@ -3704,6 +3725,7 @@ export default function Accounts() {
 
       <AccountModelsModal
         modelModal={modelModal}
+        sharedSite={sharedModelSite}
         inputStyle={inputStyle}
         onClose={closeModelModal}
         onSave={saveModelDisabled}

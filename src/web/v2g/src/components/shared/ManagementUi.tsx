@@ -184,6 +184,7 @@ export function Choice({
   placeholder,
   disabled,
   tiles = false,
+  searchable,
   className,
 }: {
   value: string;
@@ -194,6 +195,8 @@ export function Choice({
   disabled?: boolean;
   /** 选项很少时直接平铺出来，不用点开下拉框。外层的 Field 要加 group。 */
   tiles?: boolean;
+  /** 选项数量变化时仍可按名称或值搜索。 */
+  searchable?: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
@@ -221,7 +224,7 @@ export function Choice({
       ))}
     </div>
   );
-  if (options.length > 15) return (
+  if (searchable ?? options.length > 15) return (
     <Combobox options={options} value={value} onValueChange={onChange} disabled={disabled}
       aria-label={label} placeholder={placeholder} searchPlaceholder="搜索选项…" className={className} />
   );
@@ -280,6 +283,7 @@ function plainText(node: ReactNode): string | undefined {
 
 export function Editor({
   title,
+  translateTitle = true,
   avatar,
   description,
   children,
@@ -295,6 +299,8 @@ export function Editor({
   footerStart,
 }: {
   title: string;
+  /** 标题是用户命名或已翻译的文案时，跳过自动翻译。 */
+  translateTitle?: boolean;
   /** 正在编辑或查看的对象，放在标题左侧。 */
   avatar?: ReactNode;
   description?: ReactNode;
@@ -340,7 +346,7 @@ export function Editor({
         <SheetHeader className={cn(avatar && "flex-row items-center gap-3.5")}>
           {avatar}
           <div className="grid min-w-0 gap-0.5">
-            <SheetTitle>{title}</SheetTitle>
+            <SheetTitle translate={translateTitle ? undefined : 'no'}>{title}</SheetTitle>
             {description && (
               <SheetDescription title={plainText(description)} className="truncate">
                 {description}

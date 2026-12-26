@@ -5,6 +5,7 @@ ALTER TABLE "account_tokens" ADD COLUMN "revision" INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE "account_tokens" ADD COLUMN "account_identity_revision" INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE "account_tokens" ADD COLUMN "identity_status" TEXT NOT NULL DEFAULT 'active';
 ALTER TABLE "accounts" ADD COLUMN "identity_revision" INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE "checkin_logs" ALTER COLUMN "account_id" DROP NOT NULL;
 ALTER TABLE "checkin_logs" ADD COLUMN "identity_snapshot" JSONB;
 ALTER TABLE "proxy_logs" ADD COLUMN "access_type_snapshot" TEXT;
 ALTER TABLE "proxy_logs" ADD COLUMN "termination_reason" TEXT;

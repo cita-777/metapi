@@ -13,7 +13,7 @@ import { addConnectionPath } from '../management/siteSetup';
 const CREDENTIALS = [
   { to: '/sites?create=1&from=dashboard', icon: Globe, title: '中转站或第三方', note: '公益站、New API、DeepSeek 等' },
   { to: `${addConnectionPath()}&from=dashboard`, icon: KeyRound, title: '官方 API Key', note: 'OpenAI、Claude、Gemini' },
-  { to: '/oauth?create=1', icon: UserRoundCheck, title: '订阅账号', note: 'Codex、Claude、Gemini CLI' },
+  { to: '/oauth?create=1', icon: UserRoundCheck, title: '订阅账号', note: 'Codex、Claude、Antigravity' },
 ];
 
 function Step({ index, title, done, current, action, children }: {

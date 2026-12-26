@@ -256,6 +256,15 @@ function serializeColumn(column: SchemaContractColumn): string {
   ].join('|');
 }
 
+// 只允许这一次非主键非类型变化的空值放宽，其余列变更仍由增量契约守卫拒绝。
+export function allowsDetachedCheckinOwner(
+  tableName: string, columnName: string, before: SchemaContractColumn, after: SchemaContractColumn,
+): boolean {
+  return tableName === 'checkin_logs' && columnName === 'account_id'
+    && before.notNull && !after.notNull && !after.primaryKey && after.logicalType === 'integer'
+    && serializeColumn({ ...before, notNull: false }) === serializeColumn(after);
+}
+
 function serializeIndex(index: SchemaContractIndex): string {
   return [index.table, index.columns.join(','), index.unique ? 'unique' : 'non-unique'].join('|');
 }
@@ -291,7 +300,8 @@ function assertAdditiveSchemaDiff(currentContract: SchemaContract, previousContr
         continue;
       }
 
-      if (serializeColumn(currentColumn) !== serializeColumn(previousColumn)) {
+      if (serializeColumn(currentColumn) !== serializeColumn(previousColumn)
+        && !allowsDetachedCheckinOwner(tableName, columnName, previousColumn, currentColumn)) {
         violations.push(`changed column ${tableName}.${columnName}`);
       }
     }
@@ -395,6 +405,15 @@ export function generateUpgradeSql(
     const currentColumns = currentContract.tables[tableName].columns;
     for (const [columnName, column] of Object.entries(currentColumns)) {
       if (previousColumns[columnName]) {
+        if (allowsDetachedCheckinOwner(tableName, columnName, previousColumns[columnName], column)) {
+          const table = quoteIdentifier(dialect, tableName);
+          if (dialect === 'mysql') {
+            addColumnStatements.push(`ALTER TABLE ${table} MODIFY COLUMN ${buildColumnDefinition(dialect, columnName, column)} NULL`);
+          } else {
+            // SQLite 的契约演练与 PostgreSQL 共用语法。实际 SQLite 发布升级仍使用 Drizzle 的重建迁移。
+            addColumnStatements.push(`ALTER TABLE ${table} ALTER COLUMN ${quoteIdentifier(dialect, columnName)} DROP NOT NULL`);
+          }
+        }
         continue;
       }
       addColumnStatements.push(buildAddColumnStatement(dialect, tableName, columnName, column));

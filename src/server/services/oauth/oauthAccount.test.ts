@@ -11,7 +11,7 @@ import {
 describe('oauth account identity helpers', () => {
   it('prefers structured oauth provider/accountKey/projectId columns while preserving a legacy accountId', () => {
     const oauth = getOauthInfoFromAccount({
-      oauthProvider: 'gemini-cli',
+      oauthProvider: 'antigravity',
       oauthAccountKey: 'structured-user@example.com',
       oauthProjectId: 'structured-project',
       extraConfig: JSON.stringify({
@@ -26,7 +26,7 @@ describe('oauth account identity helpers', () => {
     });
 
     expect(oauth).toEqual(expect.objectContaining({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       accountId: 'json-user',
       accountKey: 'structured-user@example.com',
       projectId: 'structured-project',
@@ -85,7 +85,7 @@ describe('oauth account identity helpers', () => {
 
   it('reconstructs oauth runtime state from extraConfig even when identity fields are stripped', () => {
     const oauth = getOauthInfoFromAccount({
-      oauthProvider: 'gemini-cli',
+      oauthProvider: 'antigravity',
       oauthAccountKey: 'structured-user@example.com',
       oauthProjectId: 'structured-project',
       extraConfig: JSON.stringify({
@@ -98,7 +98,7 @@ describe('oauth account identity helpers', () => {
     });
 
     expect(oauth).toEqual(expect.objectContaining({
-      provider: 'gemini-cli',
+      provider: 'antigravity',
       accountId: 'structured-user@example.com',
       accountKey: 'structured-user@example.com',
       projectId: 'structured-project',

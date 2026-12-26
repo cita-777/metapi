@@ -120,7 +120,7 @@ export function getOauthProviderFromExtraConfig(extraConfig?: ExtraConfigInput):
   return asNonEmptyString(parsed.oauth?.provider);
 }
 
-function getOauthProvider(input?: OauthProviderInput): string | undefined {
+export function getOauthProvider(input?: OauthProviderInput): string | undefined {
   if (!isOauthProviderCarrier(input)) {
     return getOauthProviderFromExtraConfig(input);
   }

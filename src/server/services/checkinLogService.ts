@@ -5,13 +5,13 @@ import { classifyFailureReason } from './failureReasonService.js';
 
 const presetLabels = new Map(listCheckinPresets().map(({ id, label }) => [id, label]));
 
-/** Read a page of check-in history with display labels for preset and legacy outcomes. */
+/** 原版列表直接使用关联账号和站点。只在声明支持空账号的查询视图中展示已解除关联的历史。 */
 export async function listCheckinLogs({ accountId, limit, offset }: { accountId?: number; limit: number; offset: number }) {
   const rows = await db.select().from(schema.checkinLogs)
     .innerJoin(schema.accounts, eq(schema.checkinLogs.accountId, schema.accounts.id))
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
     .where(accountId === undefined ? undefined : eq(schema.checkinLogs.accountId, accountId))
-    .orderBy(desc(schema.checkinLogs.createdAt))
+    .orderBy(desc(schema.checkinLogs.createdAt), desc(schema.checkinLogs.id))
     .limit(limit)
     .offset(offset)
     .all();

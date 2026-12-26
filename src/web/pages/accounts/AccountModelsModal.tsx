@@ -22,6 +22,7 @@ type AccountModelModalState = {
 
 type AccountModelsModalProps = {
   modelModal: AccountModelModalState;
+  sharedSite: boolean;
   inputStyle: React.CSSProperties;
   onClose: () => void;
   onSave: () => void;
@@ -35,6 +36,7 @@ type AccountModelsModalProps = {
 
 export default function AccountModelsModal({
   modelModal,
+  sharedSite,
   inputStyle,
   onClose,
   onSave,
@@ -56,7 +58,7 @@ export default function AccountModelsModal({
           <button onClick={onClose} className="btn btn-ghost">取消</button>
           <button
             onClick={onSave}
-            disabled={modelModal.saving || modelModal.loading}
+            disabled={sharedSite || modelModal.saving || modelModal.loading}
             className="btn btn-primary"
           >
             {modelModal.saving ? <><span className="spinner spinner-sm" />保存中...</> : '保存'}
@@ -71,6 +73,7 @@ export default function AccountModelsModal({
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {sharedSite && <div className="info-tip">共享站点不能在这里更改全站模型</div>}
           {modelModal.models.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '32px 0' }}>
               <div style={{ fontSize: 32, marginBottom: 8 }}>🤖</div>
@@ -89,6 +92,7 @@ export default function AccountModelsModal({
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none' }}>
                   <input
                     type="checkbox"
+                    disabled={sharedSite}
                     checked={modelModal.pendingDisabled.size === 0}
                     ref={(el) => {
                       if (el) {
@@ -117,6 +121,7 @@ export default function AccountModelsModal({
                     刷新模型
                   </button>
                   <button
+                    disabled={sharedSite}
                     onClick={() => {
                       const next = new Set<string>();
                       for (const model of modelModal.models) {
@@ -130,6 +135,7 @@ export default function AccountModelsModal({
                     反选
                   </button>
                   <button
+                    disabled={sharedSite}
                     onClick={() => onSetPendingDisabled(new Set(modelModal.models.map((model) => model.name)))}
                     className="btn btn-ghost"
                     style={{ fontSize: 12, padding: '4px 10px' }}
@@ -137,6 +143,7 @@ export default function AccountModelsModal({
                     全部禁用
                   </button>
                   <button
+                    disabled={sharedSite}
                     onClick={() => onSetPendingDisabled(new Set())}
                     className="btn btn-ghost"
                     style={{ fontSize: 12, padding: '4px 10px' }}
@@ -171,6 +178,7 @@ export default function AccountModelsModal({
                     >
                       <input
                         type="checkbox"
+                        disabled={sharedSite}
                         checked={!isDisabled}
                         onChange={() => onToggleModelDisabled(model.name)}
                         style={{ accentColor: 'var(--color-primary)', width: 15, height: 15, flexShrink: 0 }}
