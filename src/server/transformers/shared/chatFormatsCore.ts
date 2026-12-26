@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import type { ProtocolParseResult } from '../contracts.js';
 import { extractTextAndReasoning, joinNonEmpty } from './messageText.js';
-import { asTrimmedString, isNonEmptyString, isNonNullObject, parseJsonOrValue } from '../../shared/values.js';
+import {
+  asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
+} from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
 import {
@@ -481,11 +484,14 @@ function collectToolCallsFromGeminiParts(parts: unknown): Array<{ id: string; na
   return toolCalls;
 }
 
-function collectIndexedToolCallsFromResponsesPayload(
-  payload: Record<string, unknown>,
-): Array<{ id: string; name: string; arguments: string; outputIndex: number }> {
+type IndexedResponsesToolCall = NormalizedFinalResponse['toolCalls'][number] & {
+  outputIndex: number;
+  type: 'function_call' | 'custom_tool_call';
+};
+
+function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unknown>): IndexedResponsesToolCall[] {
   const output = Array.isArray(payload.output) ? payload.output : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string; outputIndex: number }> = [];
+  const toolCalls: IndexedResponsesToolCall[] = [];
 
   for (let index = 0; index < output.length; index += 1) {
     const item = output[index];
@@ -510,17 +516,28 @@ function collectIndexedToolCallsFromResponsesPayload(
       name,
       arguments: argumentsText,
       outputIndex: index,
+      type: item.type,
     });
   }
 
   return toolCalls;
 }
 
-function computeNovelResponsesDelta(existingText: string, incomingText: string): string {
+function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
   if (!incomingText) return '';
   if (!existingText) return incomingText;
-  if (incomingText.startsWith(existingText)) return incomingText.slice(existingText.length);
+  if (incomingText.startsWith(existingText)) {
+    const suffix = incomingText.slice(existingText.length);
+    if (compareObjects && suffix && !suffix.trim() && existingText.trimEnd().endsWith('}')) return '';
+    return suffix;
+  }
   if (existingText.endsWith(incomingText)) return '';
+
+  // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
+  if (compareObjects) {
+    const existing = parseJsonSafe(existingText);
+    if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
+  }
 
   const maxOverlap = Math.min(existingText.length, incomingText.length);
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
@@ -628,7 +645,7 @@ function buildResponsesToolCallDeltaFromItem(
     callId: item.call_id,
   });
   const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-  const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments);
+  const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
   const knownTool = context.toolCalls[canonicalIndex] || {};
   const shouldBackfillId = !!toolCallId && !knownTool.id;
   const shouldBackfillName = !!toolName && !knownTool.name;
@@ -1428,10 +1445,11 @@ export function normalizeUpstreamStreamEvent(
     const knownTool = context.toolCalls[canonicalIndex] || {};
     const toolCallId = isNonEmptyString(payload.call_id) ? payload.call_id : payload.item_id;
     const toolName = payload.name;
-    const snapshot = type.startsWith('response.custom_tool_call_input.') ? payload.input : payload.arguments;
+    const isFunction = type.startsWith('response.function_call_arguments.');
+    const snapshot = isFunction ? payload.arguments : payload.input;
     // delta 是逐字节追加的片段，即使和上一片完全相同也不能去重。只有完成快照才补差。
     const argumentsDelta = type.endsWith('.done')
-      ? computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot)) || undefined
+      ? computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined
       : stringifyToolInput(payload.delta ?? snapshot);
     const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
     const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
@@ -1475,7 +1493,9 @@ export function normalizeUpstreamStreamEvent(
           callId: toolCall.id,
         });
         const knownTool = context.toolCalls[canonicalIndex] || {};
-        const argumentsDelta = computeNovelResponsesDelta(knownTool.arguments || '', toolCall.arguments);
+        const argumentsDelta = computeNovelResponsesDelta(
+          knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
+        );
         const shouldBackfillId = !!toolCall.id && !knownTool.id;
         const shouldBackfillName = !!toolCall.name && !knownTool.name;
         if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {

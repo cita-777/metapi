@@ -33,6 +33,7 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
   pendingToolSlots?: Set<number>;
+  activeToolScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
 };
 
 export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
@@ -248,6 +249,7 @@ function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext): string[
   assert(block);
   block.open = false;
   context.activeToolSlot = null;
+  context.activeToolScan = undefined;
   return [serializeSse('content_block_stop', {
     type: 'content_block_stop',
     index: block.contentIndex,
@@ -382,10 +384,38 @@ function startToolBlock(
   ];
 }
 
+function hasCompleteToolInput(context: ExtendedClaudeDownstreamContext, args: string, delta: string): boolean {
+  const scan = context.activeToolScan ??= { offset: 0, depth: 0, inString: false, escaped: false, closed: false };
+  if (scan.closed || scan.offset === args.length) return false;
+  // 出现等待者或刚切换工具时读一次已有前缀，之后直接扫描新片段，避免反复展开拼接中的长字符串。
+  const part = scan.offset > 0 && scan.offset + delta.length === args.length ? delta : args.slice(scan.offset);
+  scan.offset = args.length;
+  for (const char of part) {
+    if (scan.inString) {
+      if (scan.escaped) scan.escaped = false;
+      else if (char === '\\') scan.escaped = true;
+      else if (char === '"') scan.inString = false;
+    } else if (char === '"') {
+      scan.inString = true;
+    } else if (char === '{' || char === '[') {
+      scan.depth++;
+    } else if (char === '}' || char === ']') {
+      scan.depth--;
+      if (scan.depth === 0) {
+        // 顶层已闭合，若当前整段语法错误，继续追加也无法使它成为单个合法对象。
+        scan.closed = true;
+        return char === '}' && isRecord(parseJsonSafe(args));
+      }
+    }
+  }
+  return false;
+}
+
 function drainPendingTools(
   stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
   finishing = false,
+  delta = '',
 ): string[] {
   const pending = context.pendingToolSlots;
   if (!pending?.size) return finishing ? closeActiveToolBlock(context) : [];
@@ -394,7 +424,7 @@ function drainPendingTools(
     // Chat 没有单次调用的结束事件。仅在有其他调用等待，且当前参数已组成完整对象时切换。
     if (!finishing && context.activeToolSlot != null) {
       const args = stream.toolCalls[context.activeToolSlot]?.arguments;
-      if (!args?.trimEnd().endsWith('}') || !isRecord(parseJsonSafe(args))) break;
+      if (!args || !hasCompleteToolInput(context, args, delta)) break;
     }
     events.push(...closeActiveToolBlock(context));
     pending.delete(slot);
@@ -430,7 +460,9 @@ function emitToolDeltas(
       pending.add(slot);
       if (alreadyWaiting) continue;
     }
-    if (context.pendingToolSlots?.size) events.push(...drainPendingTools(stream, context));
+    if (context.pendingToolSlots?.size) {
+      events.push(...drainPendingTools(stream, context, false, delta.argumentsDelta));
+    }
   }
   return events;
 }

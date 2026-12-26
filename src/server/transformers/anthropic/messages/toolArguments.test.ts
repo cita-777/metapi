@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { isRecord, parseJsonSafe } from '../../../shared/values.js';
+import { openAiChatStream } from '../../openai/chat/streamBridge.js';
 import { anthropicMessagesTransformer as messages } from './index.js';
 
 const input = { skill: 'demo:review' };
@@ -94,6 +96,86 @@ function chat(delta: Record<string, unknown>, finish_reason: string | null = nul
   return { choices: [{ index: 0, delta, finish_reason }] };
 }
 
+function chatArguments(frames: unknown[]) {
+  const context = openAiChatStream.createContext('gpt-test');
+  const lines = frames.flatMap((payload) => {
+    const event = openAiChatStream.normalizeEvent(payload, context, 'gpt-test');
+    return openAiChatStream.serializeEvent(event, context);
+  });
+  return openAiChatStream.pullSseEvents(lines.join('')).events
+    .map(({ data }) => JSON.parse(data).choices[0].delta.tool_calls?.[0]?.function?.arguments)
+    .join('');
+}
+
+function snapshotFrames(source: string, delta: string, snapshot: unknown, custom = false) {
+  const pos = { output_index: 0, item_id: call.id };
+  const key = custom ? 'input' : 'arguments';
+  const type = custom ? 'response.custom_tool_call_input' : 'response.function_call_arguments';
+  const item = { ...call, type: custom ? 'custom_tool_call' : 'function_call', [key]: snapshot };
+  return [
+    { type: 'response.output_item.added', output_index: 0, item: { ...item, [key]: '' } },
+    { type: type + '.delta', ...pos, delta },
+    ...(source === 'arguments.done' ? [{ type: type + '.done', ...pos, [key]: snapshot }] : []),
+    ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+    { type: 'response.completed', response: { status: 'completed', output: source === 'completed' ? [item] : [] } },
+  ];
+}
+
+describe.each(['Messages', 'Chat'])('Responses 完成快照到 %s', (downstream) => {
+  const read = (frames: unknown[]) => {
+    if (downstream === 'Chat') return chatArguments(frames);
+    const blocks = toolBlocks(frames);
+    expect(blocks).toHaveLength(1);
+    return blocks[0][1];
+  };
+  const original = '{"city": "Paris", "query": {"ids": [1, 2], "name": "你好"}}';
+  const expected = { city: 'Paris', query: { ids: [1, 2], name: '你好' } };
+  it.each([
+    { source: 'arguments.done', format: '对象', snapshot: expected },
+    { source: 'arguments.done', format: '尾部空白', snapshot: original + ' \n' },
+    { source: 'output_item.done', format: '重排键', snapshot: '{"query":{"name":"你好","ids":[1,2]},"city":"Paris"}' },
+    { source: 'completed', format: '转义字符', snapshot: '{"city":"\\u0050aris","query":{"ids":[1,2],"name":"\\u4f60\\u597d"}}' },
+  ])('$source 不重复输出相同参数 ($format)', ({ source, snapshot }) => {
+    const raw = read(snapshotFrames(source, original, snapshot));
+    expect(JSON.parse(raw)).toEqual(expected);
+    expect(raw).toBe(original);
+  });
+
+  it.each(['arguments.done', 'output_item.done', 'completed'])('%s 保留自定义工具的原始文本差异', (source) => {
+    const text = JSON.stringify(expected);
+    expect(read(snapshotFrames(source, original, text, true))).toBe(original + text);
+  });
+
+  it('数组顺序变化或占位对象被改写时仍传递差异，前缀匹配时只传后缀', () => {
+    const reordered = original.replace('[1, 2]', '[2, 1]');
+    expect(read(snapshotFrames('arguments.done', original, reordered))).toBe(original + reordered);
+    expect(read(snapshotFrames('output_item.done', '{}', original))).toBe('{}' + original);
+    expect(read(snapshotFrames('completed', original.slice(0, 8), original))).toBe(original);
+  });
+});
+
+it('函数参数前缀匹配和自定义工具的文本快照均无需解析 JSON', () => {
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    for (const frames of [
+      snapshotFrames('arguments.done', args.slice(0, 2), args),
+      snapshotFrames('output_item.done', args, args),
+      snapshotFrames('completed', args, args + '\n'),
+      snapshotFrames('completed', args, '{ "skill": "demo:review" }', true),
+    ]) {
+      const context = messages.createStreamContext('gpt-test');
+      const downstream = messages.createDownstreamContext();
+      for (const payload of frames) {
+        const event = messages.transformStreamEvent(payload, context, 'gpt-test');
+        messages.serializeStreamEvent(event, context, downstream);
+      }
+    }
+    expect(parse).not.toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+  }
+});
+
 describe.each(['Chat', 'Responses'])('%s 到 Messages', (protocol) => {
   const isChat = protocol === 'Chat';
   const position = (i: number) => ({ output_index: i + 1, item_id: calls[i].id });
@@ -173,6 +255,56 @@ describe.each(['Chat', 'Responses'])('%s 到 Messages', (protocol) => {
     ]);
     expect(send(delta(1, '}'))).toMatchObject([{ index: 2, delta: { partial_json: '}' } }]);
   });
+
+  it('逐字符或分段接收嵌套对象时，切换时机与每片解析完整前缀一致', () => {
+    const raw = ' \n' + JSON.stringify({
+      text: '未闭合 { [、引号 "、反斜杠 \\、右括号 }、中',
+      items: [{ text: 'a\\"b' }, { nested: { ids: [1, 2] } }],
+    }).replace('中', '\\u4e2d') + ' \t';
+    for (const width of [1, 2, 3, 7, 16, raw.length]) {
+      for (const startAt of [0, raw.indexOf('\\"') + 1, raw.indexOf('\\u') + 3, raw.lastIndexOf('}') + 1]) {
+        const send = stream();
+        send(before);
+        send(start(0));
+        let prefix = raw.slice(0, startAt);
+        if (prefix) send(delta(0, prefix));
+        const check = (events: ReturnType<typeof send>) => {
+          const switched = events.some((e) => e.type === 'content_block_start' && e.content_block.id === calls[1].call_id);
+          const complete = prefix.trimEnd().endsWith('}') && isRecord(parseJsonSafe(prefix));
+          expect(switched, JSON.stringify({ width, startAt, prefix })).toBe(complete);
+          return switched;
+        };
+        let switched = check(send(start(1)));
+        while (!switched && prefix.length < raw.length) {
+          const part = raw.slice(prefix.length, prefix.length + width);
+          prefix += part;
+          switched = check(send(delta(0, part)));
+        }
+        expect(switched).toBe(true);
+      }
+    }
+  });
+});
+
+it('仅在有调用等待并且顶层对象闭合时解析一次，不反复解析数组元素的前缀', () => {
+  const context = messages.createStreamContext('gpt-test');
+  const downstream = messages.createDownstreamContext();
+  const send = (index: number, argumentsDelta: string) => messages.serializeStreamEvent({
+    toolCallDeltas: [{ index, argumentsDelta }],
+  }, context, downstream);
+  const entries = Array.from({ length: 256 }, (_, n) => JSON.stringify({ n }));
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    send(0, '{"items":[' + entries[0]);
+    expect(parse).not.toHaveBeenCalled();
+    send(1, '{}');
+    for (const entry of entries.slice(1)) send(0, ',' + entry);
+    send(0, ']}');
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(parse).toHaveBeenCalledWith('{"items":[' + entries.join(',') + ']}');
+  } finally {
+    parse.mockRestore();
+  }
 });
 
 it.each(['arguments.done', 'output_item.done', 'completed'])('Responses 仅通过 %s 补齐缺失的后缀', (source) => {
