@@ -87,15 +87,22 @@ it.each([
 it('两个同用量的并发流按请求标识分别入账，免费请求也计入实测均价', async () => {
   const model = 'gpt-5.4';
   const upstream = Fastify({ forceCloseConnections: true });
-  let requests = 0;
   const usage = { input_tokens: 100, output_tokens: 5 };
-  upstream.post('/v1/responses', (_request, reply) => {
-    const id = String(++requests);
+  const arrived = new Set<string>();
+  const bothArrived = Promise.withResolvers<void>();
+  type Input = { content: { text: string }[] }[];
+  upstream.post<{ Body: { input: Input } }>('/v1/responses', async (request, reply) => {
+    const id = request.body.input[0].content[0].text;
+    // 两个不同请求都到达后再返回，标识只取自请求内容。
+    arrived.add(id);
+    if (arrived.size === 2) bothArrived.resolve();
+    await bothArrived.promise;
     const response = { id: 'resp_' + id, object: 'response', model, status: 'completed', output: [], usage };
     return reply.header('x-client-request-id', id).type('text/event-stream').send(
       `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response })}\n\n`,
     );
   });
+  upstream.get('/api/pricing', () => ({ data: [{ model_name: model, model_ratio: 1, completion_ratio: 1 }] }));
   upstream.get('/api/v1/usage', () => ({
     code: 0, data: { items: [0, 0.004].map((actual_cost, i) => ({
       ...usage, model, id: i + 1, request_id: 'client:' + (i + 1), api_key: { key: 'fake' },
@@ -105,17 +112,43 @@ it('两个同用量的并发流按请求标识分别入账，免费请求也计�
   try {
     const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
     const created = await harness.fixture('sub2api', [{ url, sourceModel: model }]);
-    await Promise.all([1, 2].map(async () => {
-      const response = await harness.send('responses', created.model, created.key.key, true);
-      expect(await response.text()).toContain('response.completed');
-    }));
-    await vi.waitFor(async () => expect(await created.logs()).toHaveLength(2));
-    expect((await created.logs()).map((log) => log.estimatedCost).sort()).toEqual([0, 0.004]);
     const { db, schema } = await import('../../db/index.js');
+    const { insertAndGetById } = await import('../../db/insertHelpers.js');
+    const paidKey = await insertAndGetById<typeof created.key>({
+      table: schema.downstreamApiKeys, idColumn: schema.downstreamApiKeys.id,
+      values: { name: 'paid', key: created.key.key + '-paid', supportedModels: JSON.stringify([created.model]) },
+      insertErrorMessage: '无法创建第二把下游密钥',
+    });
+    const requests = [
+      { id: '1', key: created.key, cost: 0 },
+      { id: '2', key: paidKey, cost: 0.004 },
+    ];
+    await Promise.all(requests.map(async ({ id, key }) => {
+      const input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: id }] }];
+      const response = await harness.send('responses', created.model, key.key, true, { body: { input } });
+      const raw = await response.text();
+      expect(response.status, raw).toBe(200);
+      expect(sseData(raw).find((event) => event.type === 'response.completed')?.response)
+        .toMatchObject({ id: 'resp_' + id, usage });
+    }));
+    await vi.waitFor(async () => {
+      const logs = await created.logs();
+      expect(logs).toHaveLength(2);
+      for (const { id, key, cost } of requests) {
+        const log = logs.find((entry) => entry.downstreamApiKeyId === key.id);
+        const saved = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, key.id)).get();
+        expect(log, '请求 ' + id).toMatchObject({
+          status: 'success', promptTokens: 100, completionTokens: 5, estimatedCost: cost,
+        });
+        expect(parseProxyLogMessageMeta(log?.errorMessage ?? '').usageSource).toBe('self-log');
+        expect(saved, '请求 ' + id).toMatchObject({ usedRequests: 1, usedCost: cost });
+      }
+    });
     expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ successCount: 2, totalCost: 0.004 }]);
     const { tokenRouter } = await import('../../services/tokenRouter.js');
     expect((await tokenRouter.explainSelection(created.model)).candidates[0].reason).toContain('成本=实测:0.002000');
   } finally {
+    bothArrived.resolve();
     await upstream.close();
   }
 });
