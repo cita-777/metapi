@@ -1,5 +1,8 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { coerceFiniteNumber, parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { sleep } from '../shared/async.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
+import type { ParsedProxyUsage } from './proxyUsageParser.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
@@ -14,13 +17,14 @@ const MATCH_LOOKBACK_MS = 25_000;
 const MATCH_LOOKAHEAD_MS = 120_000;
 const MATCH_MAX_CREATED_DELTA_MS = 90_000;
 const MATCH_MAX_LATENCY_DELTA_MS = 12_000;
+const SUB2API_END_TOLERANCE_MS = 5_000;
+const SUB2API_DURATION_TOLERANCE_MS = 2_000;
+const SUB2API_RECHECK_MS = 150;
+const SUB2API_RECHECK_TIMEOUT_MS = 1_000;
+const SUB2API_CLAIM_LIMIT = 16_384;
 const QUOTA_PER_UNIT = 500_000;
 
-interface ProxyUsage {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-}
+type ProxyUsage = Pick<ParsedProxyUsage, 'promptTokens' | 'completionTokens' | 'totalTokens'>;
 
 interface ProxyUsageFallbackInput {
   site: {
@@ -44,12 +48,14 @@ interface ProxyUsageFallbackInput {
   requestEndedAtMs: number;
   localLatencyMs: number;
   upstreamUsagePresent?: boolean;
-  usage: ProxyUsage;
+  isStream?: boolean;
+  clientRequestId?: string;
+  usage: ProxyUsage & Partial<ParsedProxyUsage>;
 }
 
-interface ProxyUsageFallbackResult extends ProxyUsage {
+export interface ProxyUsageFallbackResult extends ProxyUsage {
   recoveredFromSelfLog: boolean;
-  estimatedCostFromQuota: number;
+  estimatedCostFromQuota: number | null;
   selfLogBillingMeta: SelfLogBillingMeta | null;
   usageSource: 'upstream' | 'self-log' | 'unknown';
 }
@@ -66,6 +72,8 @@ export interface SelfLogBillingMeta {
 }
 
 export interface SelfLogItem {
+  id?: string;
+  requestId?: string;
   modelName: string;
   tokenName: string;
   tokenValue?: string;
@@ -79,13 +87,11 @@ export interface SelfLogItem {
   billingMeta: SelfLogBillingMeta | null;
 }
 
-interface SelfLogMatchInput {
-  modelName: string;
-  tokenName?: string | null;
-  tokenValue?: string | null;
-  requestStartedAtMs: number;
-  requestEndedAtMs: number;
-  localLatencyMs: number;
+interface SelfLogMatchInput extends Pick<ProxyUsageFallbackInput,
+  'modelName' | 'tokenName' | 'tokenValue' | 'requestStartedAtMs' | 'requestEndedAtMs' | 'localLatencyMs' | 'clientRequestId'
+> {
+  sub2api?: boolean;
+  usage?: ProxyUsageFallbackInput['usage'];
 }
 
 function toTimestampMs(value: unknown): number {
@@ -167,7 +173,7 @@ function normalizeTokenMatchValue(value: string | null | undefined): string {
   return value?.trim() ?? '';
 }
 
-function getPayloadList(payload: unknown): unknown[] {
+function getPayloadList(payload: unknown): unknown[] | null {
   const candidates = [
     payload,
     (payload as any)?.data,
@@ -181,33 +187,36 @@ function getPayloadList(payload: unknown): unknown[] {
     if (list) return list;
   }
 
-  return [];
+  return null;
 }
 
-function mapSelfLogItem(raw: unknown): SelfLogItem | null {
+function mapSelfLogItem(raw: unknown, sub2api: boolean): SelfLogItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const row = raw as Record<string, unknown>;
 
   const modelName = String(row.model_name ?? row.modelName ?? row.model ?? '').trim();
   if (!modelName) return null;
 
-  const promptTokens = roundNonNegativeInteger(
-    row.prompt_tokens
-      ?? row.promptTokens
-      ?? row.input_tokens
-      ?? row.inputTokens,
-  );
-  const completionTokens = roundNonNegativeInteger(
-    row.completion_tokens
-      ?? row.completionTokens
-      ?? row.output_tokens
-      ?? row.outputTokens,
-  );
+  const rawInput = row.prompt_tokens ?? row.promptTokens ?? row.input_tokens ?? row.inputTokens;
+  const rawOutput = row.completion_tokens ?? row.completionTokens ?? row.output_tokens ?? row.outputTokens;
+  if (sub2api && [rawInput, rawOutput].some((value) => (parseFiniteNumber(value) ?? -1) < 0)) return null;
+  const promptTokens = roundNonNegativeInteger(rawInput);
+  const completionTokens = roundNonNegativeInteger(rawOutput);
+  const billingMeta = sub2api
+    ? parseSub2ApiBillingMeta(row, promptTokens, completionTokens)
+    : parseSelfLogBillingMeta(row.other);
+  // Sub2API 的 input_tokens 已扣掉读写缓存，先统一到含缓存的口径。
+  const inputTokens = sub2api && billingMeta
+    ? promptTokens + billingMeta.cacheReadTokens + billingMeta.cacheCreationTokens
+    : promptTokens;
   const totalTokensRaw = roundNonNegativeInteger(row.total_tokens ?? row.totalTokens);
-  const totalTokens = totalTokensRaw > 0 ? totalTokensRaw : (promptTokens + completionTokens);
+  const totalTokens = !sub2api && totalTokensRaw > 0 ? totalTokensRaw : (inputTokens + completionTokens);
   const createdAtMs = toTimestampMs(row.created_at ?? row.createdAt);
   if (createdAtMs <= 0) return null;
-  const recoveredCost = roundCost(coerceFiniteNumber(row.actual_cost ?? row.actualCost ?? row.total_cost ?? row.totalCost, 0));
+  // Sub2API 的 total_cost 是倍率前金额，不能当作实际扣费。
+  const recoveredCost = sub2api
+    ? parseFiniteNumber(row.actual_cost ?? row.actualCost)
+    : roundCost(coerceFiniteNumber(row.actual_cost ?? row.actualCost ?? row.total_cost ?? row.totalCost));
   const rawApiKey = row.api_key ?? row.apiKey;
   const apiKeyRecord = rawApiKey && typeof rawApiKey === 'object'
     ? rawApiKey as Record<string, unknown>
@@ -229,17 +238,42 @@ function mapSelfLogItem(raw: unknown): SelfLogItem | null {
   );
 
   return {
+    ...(sub2api ? { id: String(row.id ?? ''), requestId: String(row.request_id ?? row.requestId ?? '') } : {}),
     modelName,
     tokenName,
     ...(tokenValue ? { tokenValue } : {}),
-    promptTokens,
+    promptTokens: inputTokens,
     completionTokens,
     totalTokens,
-    quota: roundNonNegativeInteger(row.quota),
-    ...(recoveredCost > 0 ? { recoveredCost } : {}),
+    quota: sub2api ? 0 : roundNonNegativeInteger(row.quota),
+    ...(recoveredCost !== undefined && (recoveredCost > 0 || (sub2api && recoveredCost === 0)) ? { recoveredCost } : {}),
     createdAtMs,
     requestTimeMs,
-    billingMeta: parseSelfLogBillingMeta(row.other),
+    billingMeta,
+  };
+}
+
+function parseSub2ApiBillingMeta(
+  row: Record<string, unknown>, inputTokens: number, outputTokens: number,
+): SelfLogBillingMeta {
+  const cacheReadTokens = roundNonNegativeInteger(row.cache_read_tokens ?? row.cacheReadTokens);
+  const cacheCreationTokens = roundNonNegativeInteger(row.cache_creation_tokens ?? row.cacheCreationTokens);
+  // 分项费用为应用分组倍率之前的金额。换算到共享计价器的基准价（每百万输入 2 美元）。
+  const unitPrice = (cost: unknown, tokens: number, fallback: number) => {
+    const amount = parseFiniteNumber(cost);
+    return tokens > 0 && amount != null && amount >= 0 ? amount / tokens : fallback;
+  };
+  const basePrice = unitPrice(row.input_cost, inputTokens, 0) || 1 / QUOTA_PER_UNIT;
+  const ratio = (cost: unknown, tokens: number) => unitPrice(cost, tokens, basePrice) / basePrice;
+  return {
+    modelRatio: basePrice * QUOTA_PER_UNIT,
+    completionRatio: ratio(row.output_cost, outputTokens),
+    cacheRatio: ratio(row.cache_read_cost, cacheReadTokens),
+    cacheCreationRatio: ratio(row.cache_creation_cost, cacheCreationTokens),
+    groupRatio: normalizeRatio(row.rate_multiplier ?? row.rateMultiplier, 1),
+    cacheReadTokens,
+    cacheCreationTokens,
+    promptTokensIncludeCache: true,
   };
 }
 
@@ -325,11 +359,13 @@ function resolveSelfLogUserId(input: ProxyUsageFallbackInput): number | undefine
   return resolvePlatformUserId(input.account.extraConfig, input.account.username);
 }
 
-async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyUsageFallbackInput): Promise<unknown> {
+async function fetchSelfLogPayload(
+  baseUrl: string, token: string, input: ProxyUsageFallbackInput, timeoutMs: number,
+): Promise<unknown> {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => {
     controller.abort();
-  }, SELF_LOG_FETCH_TIMEOUT_MS);
+  }, timeoutMs);
 
   try {
     const platform = normalizePlatformAlias(input.site.platform);
@@ -375,32 +411,91 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
   }
 }
 
-async function fetchRecentSelfLogItems(input: ProxyUsageFallbackInput): Promise<SelfLogItem[]> {
+async function fetchSelfLogMatch(input: ProxyUsageFallbackInput, matchInput: SelfLogMatchInput): Promise<SelfLogItem | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
   const tokens = buildTokenCandidates(input);
+  const { sub2api } = matchInput;
+  const deadline = Date.now() + SELF_LOG_FETCH_TIMEOUT_MS;
+  const claim = (item: SelfLogItem) => claimSub2ApiLog(baseUrl, item);
   for (const token of tokens) {
+    const remaining = sub2api ? deadline - Date.now() : SELF_LOG_FETCH_TIMEOUT_MS;
+    if (remaining <= 0) break;
+    let payload: unknown;
     try {
-      const payload = await fetchSelfLogPayload(baseUrl, token, input);
-      const items = extractSelfLogItems(payload);
-      if (items.length > 0) return items;
+      payload = await fetchSelfLogPayload(baseUrl, token, input, remaining);
     } catch (error) {
       console.warn('[proxy-usage] 上游用量日志查询失败', error);
+      continue;
     }
+    const rows = getPayloadList(payload);
+    if (!rows) continue;
+    const items = extractSelfLogItems(rows, sub2api);
+    if (!sub2api && !items.length) continue;
+    const matched = findBestSelfLogMatch(items, matchInput, claim);
+    // Sub2API 在转发完成后异步批量写入。只对已结束的流补查，复用成功凭据和原查询预算。
+    if (!sub2api || matched || !input.isStream || deadline - Date.now() <= SUB2API_RECHECK_MS) return matched;
+    await sleep(SUB2API_RECHECK_MS);
+    const timeout = Math.min(deadline - Date.now(), SUB2API_RECHECK_TIMEOUT_MS);
+    if (timeout <= 0) return null;
+    const retry = await fetchSelfLogPayload(baseUrl, token, input, timeout);
+    // 翻页挤走的候选不能让原本有歧义的账单变成唯一匹配。
+    return findBestSelfLogMatch([...items, ...extractSelfLogItems(retry, true)], matchInput, claim);
   }
-  return [];
+  return null;
 }
 
-export function extractSelfLogItems(payload: unknown): SelfLogItem[] {
-  const rows = getPayloadList(payload);
+export function extractSelfLogItems(payload: unknown, sub2api = false): SelfLogItem[] {
+  const rows = getPayloadList(payload) ?? [];
   const items = rows
-    .map((row) => mapSelfLogItem(row))
+    .map((row) => mapSelfLogItem(row, sub2api))
     .filter((item): item is SelfLogItem => item !== null)
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   return items;
 }
 
-export function findBestSelfLogMatch(items: SelfLogItem[], input: SelfLogMatchInput): SelfLogItem | null {
+// 同一面板的并发查询会读到相同的页。检查和登记之间不能 await，也不保留令牌或账单正文。
+const claimedSub2ApiLogs = new Map<string, number>();
+function claimSub2ApiLog(baseUrl: string, item: SelfLogItem): boolean {
+  const now = Date.now();
+  for (const [key, expires] of claimedSub2ApiLogs) {
+    if (expires > now) break;
+    claimedSub2ApiLogs.delete(key);
+  }
+  const identity = item.id || item.requestId || [
+    item.modelName, item.createdAtMs, item.requestTimeMs, item.promptTokens, item.completionTokens,
+    item.billingMeta?.cacheReadTokens, item.billingMeta?.cacheCreationTokens,
+  ];
+  const key = JSON.stringify([baseUrl, identity]);
+  if (claimedSub2ApiLogs.has(key) || claimedSub2ApiLogs.size >= SUB2API_CLAIM_LIMIT) return false;
+  claimedSub2ApiLogs.set(key, now + 2 * MATCH_MAX_CREATED_DELTA_MS + SELF_LOG_FETCH_TIMEOUT_MS);
+  return true;
+}
+
+function matchesSub2ApiUsage(item: SelfLogItem, input: SelfLogMatchInput): boolean {
+  const delta = Math.abs(item.createdAtMs - input.requestEndedAtMs);
+  const usage = input.usage;
+  if (!usage) {
+    // 面板只计上游处理时间。本地还包括等待、重试和转发，不能给上游耗时设对称下限。
+    return delta <= SUB2API_END_TOLERANCE_MS && item.requestTimeMs > 0
+      && item.requestTimeMs <= input.localLatencyMs + SUB2API_DURATION_TOLERANCE_MS;
+  }
+  if (delta > MATCH_MAX_CREATED_DELTA_MS || usage.completionTokens !== item.completionTokens) return false;
+  if (isUsageMissing(usage) && !usage.cacheReadTokens && !usage.cacheCreationTokens) return item.totalTokens === 0;
+  const read = item.billingMeta?.cacheReadTokens ?? 0;
+  const created = item.billingMeta?.cacheCreationTokens ?? 0;
+  // 分离计数时零也是有效用量。只给出了总输入时，解析器用零填充缺失的缓存明细。
+  const cacheMatches = (local: number | undefined, remote: number) => (
+    local == null || (local === 0 && usage.promptTokensIncludeCache !== false) || local === remote
+  );
+  if (!cacheMatches(usage.cacheReadTokens, read) || !cacheMatches(usage.cacheCreationTokens, created)) return false;
+  return (usage.promptTokensIncludeCache !== false && usage.promptTokens === item.promptTokens)
+    || (usage.promptTokensIncludeCache !== true && usage.promptTokens === item.promptTokens - read - created);
+}
+
+export function findBestSelfLogMatch(
+  items: SelfLogItem[], input: SelfLogMatchInput, claim: (item: SelfLogItem) => boolean = () => true,
+): SelfLogItem | null {
   const requestedModel = input.modelName.trim();
   if (!requestedModel || items.length === 0) return null;
 
@@ -410,11 +505,31 @@ export function findBestSelfLogMatch(items: SelfLogItem[], input: SelfLogMatchIn
     modelNameMatches(item.modelName, requestedModel)
     && item.createdAtMs >= windowStart
     && item.createdAtMs <= windowEnd
-    && (item.totalTokens > 0 || item.quota > 0 || item.requestTimeMs > 0)
+    && (item.totalTokens > 0 || item.quota > 0 || item.requestTimeMs > 0 || (input.sub2api && item.recoveredCost != null))
   ));
   if (candidates.length === 0) return null;
 
   const tokenValue = normalizeTokenMatchValue(input.tokenValue);
+  const tokenName = input.tokenName?.trim().toLowerCase();
+  if (input.sub2api) {
+    const requestId = input.clientRequestId && `client:${input.clientRequestId}`;
+    if (requestId && candidates.some((item) => item.requestId?.startsWith('client:'))) {
+      candidates = candidates.filter((item) => item.requestId === requestId);
+    }
+    candidates = candidates.filter((item) => {
+      if (!matchesSub2ApiUsage(item, input)) return false;
+      if (tokenValue && item.tokenValue && !isMaskedTokenValue(item.tokenValue)) return item.tokenValue === tokenValue;
+      if (tokenName && item.tokenName) return item.tokenName.toLowerCase() === tokenName;
+      return !!input.usage || (!!requestId && requestId === item.requestId);
+    });
+    const [first] = candidates;
+    // 同时完成的请求不能靠排序或耗时猜测。只有结算结果等价时才可互换。
+    if (!first || candidates.some((item) => item.recoveredCost !== first.recoveredCost
+      || item.promptTokens !== first.promptTokens || item.completionTokens !== first.completionTokens
+      || JSON.stringify(item.billingMeta) !== JSON.stringify(first.billingMeta))) return null;
+    return candidates.find(claim) ?? null;
+  }
+
   if (tokenValue) {
     const tokenValueMatched = candidates.filter((item) => normalizeTokenMatchValue(item.tokenValue) === tokenValue);
     if (tokenValueMatched.length > 0) {
@@ -422,7 +537,6 @@ export function findBestSelfLogMatch(items: SelfLogItem[], input: SelfLogMatchIn
     }
   }
 
-  const tokenName = input.tokenName?.trim().toLowerCase();
   if (tokenName) {
     const tokenMatched = candidates.filter((item) => item.tokenName.trim().toLowerCase() === tokenName);
     if (tokenMatched.length > 0) {
@@ -463,11 +577,6 @@ function toQuotaCost(quota: number): number {
   return roundCost(roundNonNegativeInteger(quota) / QUOTA_PER_UNIT);
 }
 
-function toRecoveredCost(item: SelfLogItem): number {
-  if (typeof item.recoveredCost === 'number' && item.recoveredCost > 0) return item.recoveredCost;
-  return toQuotaCost(item.quota);
-}
-
 export async function resolveProxyUsageWithSelfLogFallback(
   input: ProxyUsageFallbackInput,
 ): Promise<ProxyUsageFallbackResult> {
@@ -477,7 +586,7 @@ export async function resolveProxyUsageWithSelfLogFallback(
   const fallback: ProxyUsageFallbackResult = {
     ...normalizedUsage,
     recoveredFromSelfLog: false,
-    estimatedCostFromQuota: 0,
+    estimatedCostFromQuota: null,
     selfLogBillingMeta: null,
     usageSource: fallbackUsageSource,
   };
@@ -487,36 +596,29 @@ export async function resolveProxyUsageWithSelfLogFallback(
   }
 
   try {
-    const items = await fetchRecentSelfLogItems(input);
-    const matched = findBestSelfLogMatch(items, {
-      modelName: input.modelName,
-      tokenName: input.tokenName,
-      tokenValue: input.tokenValue,
-      requestStartedAtMs: input.requestStartedAtMs,
-      requestEndedAtMs: input.requestEndedAtMs,
-      localLatencyMs: input.localLatencyMs,
+    const sub2api = normalizePlatformAlias(input.site.platform) === 'sub2api';
+    const matched = await fetchSelfLogMatch(input, {
+      ...input,
+      sub2api,
+      usage: hasUpstreamUsage ? { ...input.usage, ...normalizedUsage } : undefined,
     });
 
     if (!matched) return fallback;
+    if (sub2api && hasUpstreamUsage && matched.recoveredCost === undefined) return fallback;
 
-    const matchedUsage: ProxyUsage = {
-      promptTokens: matched.promptTokens,
-      completionTokens: matched.completionTokens,
-      totalTokens: matched.totalTokens,
-    };
-    const normalizedMatched = normalizeUsage(matchedUsage);
-    const useMatchedTokens = normalizedMatched.totalTokens > 0
-      || normalizedMatched.promptTokens > 0
-      || normalizedMatched.completionTokens > 0;
-    const resolvedTokens = useMatchedTokens ? normalizedMatched : normalizedUsage;
+    const normalizedMatched = normalizeUsage(matched);
+    const useMatchedTokens = sub2api || !isUsageMissing(normalizedMatched);
+    const preserveUsage = sub2api && hasUpstreamUsage;
+    const selfLogBillingMeta = preserveUsage && matched.billingMeta ? {
+      ...matched.billingMeta,
+      promptTokensIncludeCache: input.usage.promptTokensIncludeCache ?? (normalizedUsage.promptTokens === matched.promptTokens),
+    } : matched.billingMeta;
 
     return {
-      promptTokens: resolvedTokens.promptTokens,
-      completionTokens: resolvedTokens.completionTokens,
-      totalTokens: resolvedTokens.totalTokens,
+      ...(useMatchedTokens && !preserveUsage ? normalizedMatched : normalizedUsage),
       recoveredFromSelfLog: true,
-      estimatedCostFromQuota: toRecoveredCost(matched),
-      selfLogBillingMeta: matched.billingMeta,
+      estimatedCostFromQuota: matched.recoveredCost ?? (matched.quota > 0 ? toQuotaCost(matched.quota) : null),
+      selfLogBillingMeta,
       usageSource: useMatchedTokens ? 'self-log' : fallbackUsageSource,
     };
   } catch (error) {

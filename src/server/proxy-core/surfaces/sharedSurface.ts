@@ -104,15 +104,7 @@ type SurfaceUsageSummary = {
   promptTokensIncludeCache: boolean | null;
 };
 
-type SurfaceResolvedUsageSummary = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  recoveredFromSelfLog: boolean;
-  estimatedCostFromQuota: number;
-  selfLogBillingMeta: import('../../services/proxyUsageFallbackService.js').SelfLogBillingMeta | null;
-  usageSource: 'upstream' | 'self-log' | 'unknown';
-};
+type SurfaceResolvedUsageSummary = Awaited<ReturnType<typeof resolveSurfaceUsage>>;
 
 export async function selectSurfaceChannelForAttempt(input: {
   requestedModel: string;

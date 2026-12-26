@@ -49,7 +49,10 @@ const selected = {
   tokenName: 'key', tokenValue: 'test-token', actualModel: 'mapped',
 };
 const zero = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-const parsed = { promptTokens: 4, completionTokens: 2, totalTokens: 6 };
+const parsed = {
+  promptTokens: 4, completionTokens: 2, totalTokens: 6,
+  cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null,
+};
 const resolved = { promptTokens: 9, completionTokens: 3, totalTokens: 12 };
 const billingDetails = { source: 'catalog' };
 const geminiPath = '/v1beta/models/requested:generateContent';

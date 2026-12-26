@@ -219,3 +219,190 @@ describe('proxyUsageFallbackService sub2api', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
+
+describe('Sub2API 账单归属', () => {
+  const end = Date.parse('2026-05-24T13:55:27Z');
+  const usage = { promptTokens: 215101, completionTokens: 466, totalTokens: 215567 };
+  const missing = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  const row = {
+    model: 'gpt-5.4', created_at: end - 4000, duration_ms: 14764, api_key: { key: 'fixture', name: 'route' },
+    input_tokens: 1213, output_tokens: 466, cache_read_tokens: 213888, cache_creation_tokens: 0,
+    actual_cost: 0.001904835, rate_multiplier: 0.03,
+  };
+  let serial = 0;
+  function request() {
+    return {
+      site: { url: `https://usage-${serial}.example.test`, platform: 'sub2api' },
+      account: { accessToken: 'fixture' }, tokenValue: 'fixture', tokenName: 'route',
+      requestStartedAtMs: end - 64_000, requestEndedAtMs: end, localLatencyMs: 64_000,
+      modelName: row.model, usage,
+    };
+  }
+  function respond(...changes: Record<string, unknown>[]) {
+    const items = changes.map((patch, i) => ({ id: i + 1, ...row, ...patch }));
+    fetchMock.mockImplementation(async () => Response.json({ code: 0, data: { items } }));
+  }
+  beforeEach(() => {
+    serial++;
+    fetchMock.mockReset();
+  });
+
+  it('输入含读写缓存时按总输入和输出匹配，允许上游比本地短很多', async () => {
+    respond({ cache_read_tokens: 213800, cache_creation_tokens: 88, cache_creation_5m_tokens: 88 });
+    const result = await resolveProxyUsageWithSelfLogFallback(request());
+    expect(result).toMatchObject({
+      ...usage, usageSource: 'self-log', estimatedCostFromQuota: row.actual_cost,
+      selfLogBillingMeta: { cacheReadTokens: 213800, cacheCreationTokens: 88, groupRatio: 0.03, promptTokensIncludeCache: true },
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('输入不含缓存时保持协议原口径，且缓存读写数参与消歧', async () => {
+    respond({ input_tokens: 1213, cache_read_tokens: 100, cache_creation_tokens: 1, actual_cost: 1 },
+      { cache_read_tokens: 100, cache_creation_tokens: 2 });
+    const parsed = {
+      promptTokens: 1213, completionTokens: 466, totalTokens: 1679,
+      cacheReadTokens: 100, cacheCreationTokens: 2, promptTokensIncludeCache: false,
+    };
+    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).toMatchObject({
+      promptTokens: 1213, totalTokens: 1679, estimatedCostFromQuota: row.actual_cost,
+      selfLogBillingMeta: { cacheReadTokens: 100, cacheCreationTokens: 2, promptTokensIncludeCache: false },
+    });
+  });
+
+  it.each([
+    { input_tokens: 1214 }, { output_tokens: 465 }, { created_at: end - 100_000 }, { created_at: end + 100_000 },
+    { api_key: { key: 'different', name: 'route' } }, { api_key: { name: 'different' } }, { model: 'other' },
+  ])('用量、令牌、模型或时间不符时不回填 %j', async (patch) => {
+    respond({ duration_ms: 64_000, ...patch });
+    expect(await resolveProxyUsageWithSelfLogFallback(request())).toMatchObject({
+      ...usage, recoveredFromSelfLog: false, usageSource: 'upstream',
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('缺少用量时允许较短上游耗时，排除超长、过早以及过晚记录', async () => {
+    respond({ duration_ms: 84_000, actual_cost: 1 }, { created_at: end - 20_000, actual_cost: 2 },
+      { created_at: end + 20_000, actual_cost: 3 }, {});
+    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing })).toMatchObject({
+      ...usage, usageSource: 'self-log', estimatedCostFromQuota: row.actual_cost,
+    });
+  });
+
+  it('缺少用量时，即使金额相同也不能混用不同用量的候选', async () => {
+    respond({}, { output_tokens: 465 });
+    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing }))
+      .toMatchObject({ recoveredFromSelfLog: false, usageSource: 'unknown' });
+  });
+
+  it.each([{ api_key: null }, { duration_ms: null }, { input_tokens: null }, { output_tokens: null }])(
+    '缺少用量时不靠不完整的账单推断费用 %j', async (patch) => {
+      respond(patch);
+      expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing })).recoveredFromSelfLog).toBe(false);
+    },
+  );
+
+  it('显式含缓存的输入不能按不含缓存的值匹配', async () => {
+    respond({ input_tokens: usage.promptTokens });
+    const parsed = { ...usage, promptTokensIncludeCache: true };
+    expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).recoveredFromSelfLog).toBe(false);
+  });
+
+  it('分离缓存口径中显式的零缓存不能匹配非零缓存', async () => {
+    respond({});
+    const parsed = {
+      promptTokens: 1213, completionTokens: 466, totalTokens: 1679,
+      cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: false,
+    };
+    expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).recoveredFromSelfLog).toBe(false);
+  });
+
+  it('New API 沿用原来的双向耗时限制', async () => {
+    respond({ model_name: row.model, prompt_tokens: 23, completion_tokens: 1, quota: 500, request_time: 14764 });
+    const input = { ...request(), site: { ...request().site, platform: 'new-api' }, usage: missing };
+    expect((await resolveProxyUsageWithSelfLogFallback(input)).recoveredFromSelfLog).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('显式零用量不匹配非零记录', async () => {
+    respond({ duration_ms: 64_000 });
+    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing, upstreamUsagePresent: true }))
+      .toMatchObject({ ...missing, usageSource: 'upstream' });
+  });
+
+  it('并发同模型同令牌依输入输出匹配各自账单，不按耗时或列表顺序分配', async () => {
+    respond({ duration_ms: 64000, output_tokens: 467, actual_cost: 2 }, {});
+    const results = await Promise.all([request(), { ...request(), usage: { ...usage, completionTokens: 467, totalTokens: 215568 } }]
+      .map(resolveProxyUsageWithSelfLogFallback));
+    expect(results.map((result) => result.estimatedCostFromQuota)).toEqual([row.actual_cost, 2]);
+  });
+
+  it('有上游请求标识时区分同用量不同金额的并发请求', async () => {
+    respond({ request_id: 'client:b', actual_cost: 2 }, { request_id: 'client:a' });
+    const results = await Promise.all(['a', 'b'].map((clientRequestId) =>
+      resolveProxyUsageWithSelfLogFallback({ ...request(), clientRequestId })));
+    expect(results.map((result) => result.estimatedCostFromQuota)).toEqual([row.actual_cost, 2]);
+  });
+
+  it('无编号时仍能区分同一毫秒、相同耗时、用量不同的记录，且不重复回填', async () => {
+    respond({ id: undefined }, { id: undefined, output_tokens: 467, actual_cost: 2 });
+    const other = { ...request(), usage: { ...usage, completionTokens: 467, totalTokens: 215568 } };
+    const results = await Promise.all([request(), other, request()].map(resolveProxyUsageWithSelfLogFallback));
+    expect(results.map((item) => item.estimatedCostFromQuota)).toEqual([row.actual_cost, 2, null]);
+  });
+
+  it.each([true, false])('候选费用不同且无法区分时不回填（有用量 %s）', async (known) => {
+    respond({ duration_ms: 64_000 }, { duration_ms: 63_999, actual_cost: 2 });
+    const input = { ...request(), usage: known ? usage : missing };
+    const results = await Promise.all([input, input].map(resolveProxyUsageWithSelfLogFallback));
+    expect(results.map((item) => item.recoveredFromSelfLog)).toEqual([false, false]);
+  });
+
+  it.each([1, 2])('同费用同用量的 %i 条记录各至多使用一次', async (count) => {
+    respond(...Array.from({ length: count }, () => ({ duration_ms: 64_000 })));
+    const results = await Promise.all([request(), request()].map(resolveProxyUsageWithSelfLogFallback));
+    expect(results.filter((result) => result.recoveredFromSelfLog)).toHaveLength(count);
+    expect((await resolveProxyUsageWithSelfLogFallback(request())).recoveredFromSelfLog).toBe(false);
+  });
+
+  it.each([0, undefined, null, '', -1])('区分零费用和未提供有效实际费用 %j', async (actual_cost) => {
+    respond({ actual_cost, total_cost: 1, duration_ms: 64_000 });
+    const result = await resolveProxyUsageWithSelfLogFallback(request());
+    if (actual_cost === 0) expect(result.estimatedCostFromQuota).toBe(0);
+    else expect(result.estimatedCostFromQuota).toBeNull();
+  });
+
+  it('流结束后只补查一次有效但尚无匹配的列表，共用时限', async () => {
+    vi.useFakeTimers();
+    try {
+      respond({ output_tokens: 300 });
+      const pending = resolveProxyUsageWithSelfLogFallback({ ...request(), isStream: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toMatchObject({ ...usage, recoveredFromSelfLog: false });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('补查超时后不切换凭据或继续查询', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      fetchMock.mockResolvedValueOnce(Response.json({ code: 0, data: { items: [] } }));
+      fetchMock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+      const pending = resolveProxyUsageWithSelfLogFallback({
+        ...request(), account: { accessToken: 'panel', apiToken: 'other' }, isStream: true,
+      });
+      await vi.advanceTimersByTimeAsync(1150);
+      expect(await pending).toMatchObject({ ...usage, recoveredFromSelfLog: false });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
