@@ -1015,7 +1015,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   private async submitNewApiCheckin(
     baseUrl: string, path: string, headers: CheckinHeaders, read: ReadCheckin, flat: boolean,
   ): Promise<CheckinResult | CheckinAuthRejection | null> {
-    let reply: NewApiResponse;
+    let reply: NewApiResponse | undefined;
     try {
       const response = await this.fetchJsonResponse(baseUrl + path, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(CHECKIN_TIMEOUT_MS),
@@ -1023,14 +1023,16 @@ export class NewApiAdapter extends BasePlatformAdapter {
           ? { body: '{}', headers: { ...headers, 'X-Requested-With': 'XMLHttpRequest' } }
           : { headers }),
       });
+      reply = { status: response.status, data: null };
       const text = await response.text();
       const data = parseJsonSafe<unknown>(text);
       if (!data && (isAliyunEsaBrowserChallenge(text) || isShieldChallenge(response.headers.get('content-type') || '', text))) {
         return { success: false, message: NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE, claimState: 'rejected' };
       }
-      reply = { status: response.status, data: data ?? text };
+      reply.data = data ?? text;
     } catch {
-      return this.confirmNewApiCheckin(read);
+      // 已收到 5xx 响应头时，即使正文中断也沿用下方的状态码和回读逻辑。
+      if (!reply || reply.status < 500) return this.confirmNewApiCheckin(read);
     }
     if (isMissingNewApiEndpoint(reply, path)) return null;
     const { status, data } = reply;

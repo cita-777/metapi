@@ -279,11 +279,10 @@ export async function fetchJsonWithShieldCookieRetry<T>(
 }
 
 type PanelReadOptions = {
-  signal: AbortSignal;
   headers?: Record<string, string>;
   prepare?: ReadContext['prepare'];
   preferSessionCookie?: boolean;
-};
+} & ({ signal: AbortSignal } | { phaseTimeoutMs: number });
 
 /** 调用方可在解析时返回 null，表示 Cookie 的 JSON 无法使用，需要尝试同一凭据的 Bearer。 */
 export function readNewApiPanelJson<T>(
@@ -296,10 +295,17 @@ export async function readNewApiPanelJson(
   options: PanelReadOptions,
   parse: (data: unknown) => unknown = (data) => data,
 ): Promise<unknown> {
-  const { signal, headers, prepare } = options;
-  const init = { method: 'GET', signal, redirect: 'error' } as const;
-  if (token && (options.preferSessionCookie || isNewApiCookieCredential(token))) {
-    for (const cookie of buildNewApiCookieCandidates(token)) {
+  const { headers, prepare } = options;
+  // 自助日志全程沿用调用方的取消信号。定价的所有 Cookie 候选共用时限，切换 Bearer 时重新计时。
+  const startPhase = () => ({
+    method: 'GET', redirect: 'error',
+    signal: 'signal' in options ? options.signal : AbortSignal.timeout(options.phaseTimeoutMs),
+  } as const);
+  const cookies = token && (options.preferSessionCookie || isNewApiCookieCredential(token))
+    ? buildNewApiCookieCandidates(token) : [];
+  if (cookies.length) {
+    const init = startPhase();
+    for (const cookie of cookies) {
       try {
         const result = await fetchJsonWithShieldCookieRetry(url, {
           ...init, headers: { ...headers, Cookie: cookie },
@@ -315,7 +321,7 @@ export async function readNewApiPanelJson(
     }
   }
   const result = await fetchJsonWithShieldCookieRetry(url, {
-    ...init, headers: { ...headers, ...(token && { Authorization: `Bearer ${token}` }) },
+    ...startPhase(), headers: { ...headers, ...(token && { Authorization: `Bearer ${token}` }) },
   }, { token, prepare });
   if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
   return parse(result.data);

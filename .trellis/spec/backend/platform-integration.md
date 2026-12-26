@@ -22,7 +22,7 @@
 - New API 打码 Key 优先用 `POST /api/token/batch/keys`。仅在 404、405 或明确的 Invalid URL 回执时，依次试单条 `POST /api/token/{id}/key`、同路径 GET。本次同步跨页复用已选方式，逐条串行读取，沿用原凭据、截止时间和取消信号。批量缺项不得转单条。鉴权失败、需要二次验证、限流、超时或服务异常后停止补全，保留未读取的打码值，禁止记录完整 Key。任一项未读全时 `canConfirmAbsence` 为假。
 - New API 系模型、定价和用量读取根据实际响应识别已知防护页，正常 JSON 不多发请求，普通 HTML 不触发验证页重试。无法处理的验证页只给固定提示，不回显正文、不据此标记凭据过期。沿用各自的代理、取消信号和日志分页参数。
 - 三处读取共用 `prefersNewApiSessionCookie`。AnyRouter 裸会话优先用 Cookie 获取账号分组和模型上下文，普通 New API 裸凭据先用 Bearer。显式 Cookie 仍按会话处理，站点级访问令牌只作 Bearer。
-- 定价读取用 `normalizeCommonPricingPayload` 判断响应是否包含可用价格表。Cookie 返回的 JSON 无可用模型时，直接用同一凭据尝试 Bearer。价格表有效时不再请求。自助日志仍沿用原有 JSON 读取规则。
+- 定价读取用 `normalizeCommonPricingPayload` 判断响应是否包含可用价格表。Cookie 返回的 JSON 无可用模型时，直接用同一凭据尝试 Bearer。价格表有效时不再请求。每份凭据的 Cookie 候选和验证页重试共用 8 秒，切换 Bearer 时另计 8 秒。Cookie 超时或网络失败时不再尝试同一凭据的 Bearer。自助日志各阶段仍共用调用方的时限和取消信号。
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。
 

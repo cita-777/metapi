@@ -151,4 +151,35 @@ describe('modelPricingService anyrouter pricing', () => {
     expect(fetchMock.mock.calls.every(([, init]) => !!init?.headers?.Cookie && !init?.headers?.Authorization)).toBe(true);
   });
 
+  it('Cookie 候选共用 8 秒时限，切换 Bearer 时才开始新的 8 秒', async () => {
+    const cookie = new AbortController();
+    const bearer = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(cookie.signal)
+      .mockReturnValueOnce(bearer.signal);
+    try {
+      fetchMock.mockResolvedValueOnce(new Response('<meta name="aliyun_waf_aa" content="fixture">'))
+        .mockResolvedValueOnce(Response.json({ data: [] }))
+        .mockImplementationOnce(async () => {
+          cookie.abort();
+          return Response.json({ data: [{ model_name: 'fixture-model', model_ratio: 3 }] });
+        })
+        .mockResolvedValueOnce(Response.json({ data: [] }));
+      const catalog = await fetchModelPricingCatalog({
+        site: { id: 99009, url: 'https://pricing.example.test', platform: 'anyrouter' },
+        account: { id: 1, accessToken: 'fixture' }, modelName: 'fixture-model',
+      });
+      expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
+      expect(timeout.mock.calls).toEqual([[8_000], [8_000]]);
+      expect(timeout.mock.invocationCallOrder[1]).toBeGreaterThan(fetchMock.mock.invocationCallOrder[1]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[0][1].signal).toBe(cookie.signal);
+      expect(fetchMock.mock.calls[1][1].signal).toBe(cookie.signal);
+      expect(fetchMock.mock.calls[2][1].signal).toBe(bearer.signal);
+      expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer fixture');
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
 });

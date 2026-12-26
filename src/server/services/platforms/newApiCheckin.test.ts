@@ -302,6 +302,23 @@ describe('New API 签到先读状态', () => {
     expect(routes()).toEqual([get, post, get]);
   });
 
+  it.each([
+    [503, false, '签到服务异常（HTTP 503）'],
+    [502, true, '签到成功，奖励未知'],
+    [200, false, '未确认签到成功'],
+    [401, false, '未确认签到成功'],
+  ] as const)('提交收到 HTTP %i 后正文中断，只回读一次（已签 %s）', async (code, checked, message) => {
+    ok(flat);
+    const response = new Response(null, { status: code });
+    vi.spyOn(response, 'text').mockRejectedValueOnce(new Error('body interrupted'));
+    fetchMock.mockResolvedValueOnce(response);
+    ok(checked ? already : flat);
+    expect(await checkin(cookie)).toEqual({
+      success: checked, message, claimState: checked ? 'confirmed_by_status' : 'unconfirmed',
+    });
+    expect(routes()).toEqual([get, post, get]);
+  });
+
   it.each([401, 403, 429])('提交返回 HTTP %i 后不换凭据、不改走旧接口', async (code) => {
     ok(standard);
     reply({ success: false, message: 'denied' }, code);

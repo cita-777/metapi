@@ -303,7 +303,7 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   const platform = normalizePlatformAlias(sitePlatform);
   if (platform === 'new-api' || platform === 'anyrouter') {
     return readNewApiPanelJson(`${baseUrl}/api/pricing`, token, {
-      signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
+      phaseTimeoutMs: PRICING_FETCH_TIMEOUT_MS,
       preferSessionCookie: prefersNewApiSessionCookie(platform),
     }, normalizeCommonPricingPayload);
   }

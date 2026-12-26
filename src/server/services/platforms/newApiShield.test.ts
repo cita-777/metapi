@@ -50,6 +50,18 @@ describe('new-api shield challenge solver', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('调用方在 Cookie 读取后取消时不再发送 Bearer 请求', async () => {
+    const controller = new AbortController();
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [] }));
+    await expect(readNewApiPanelJson('https://panel.example.test/api/pricing', 'fixture', {
+      signal: controller.signal, preferSessionCookie: true,
+    }, () => {
+      controller.abort();
+      return null;
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('solves the challenge by parsing data only, without node:vm', () => {
     expect(solveNewApiAcwScV2(CHALLENGE_HTML)).toBe(CHALLENGE_ACW);
     expect(vmCalls).toEqual([]);
