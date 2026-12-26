@@ -10,6 +10,14 @@
 
 验证迁移重建的结构、增量升级和不兼容变化的拒绝路径，见 `src/server/db/schemaContract.test.ts:9`、`src/server/db/schemaArtifactGenerator.test.ts:70` 和 `src/server/db/schemaArtifactGenerator.test.ts:200`。实库验证入口见 [质量门](quality-guidelines.md)。
 
+## 用量整数和投影进度
+
+- `0037_usage_counter_range` 仅登记契约变化。SQLite 的 `INTEGER` 原本就能表示 64 位整数，迁移不重建表。回放旧迁移时，`schemaMetadata.ts` 按实际执行过的迁移区分旧契约和新契约。MySQL 和 PostgreSQL 按真实列类型判定，禁止把旧的 `INT` 按列名直接认作 `BIGINT`。
+- 只有 `isUsageCounter()` 中的非主键列可从 `integer` 扩到 `bigint`，可空性与默认值必须一致。运行时把已有用量列交给生成器校验，不能通过忽略重复加列错误跳过扩容。每表合并一次变更，大表升级可能持锁或重写，升级前备份并预留维护时间。
+- 驱动连接、Drizzle 和跨库迁移只接受 JS 安全整数范围内的用量。整数求和可能返回 `NUMERIC` 或 `DECIMAL`，读回后须能直接相加。用量冲突更新在 SQL 内检查非负增量的上界，越界触发非空约束，使整批汇总与检查点一起回滚。洞察有独立检查点，重试不重复累计已提交的用量。
+- 定时投影和管理快照预热在调度入口捕获失败，按任务限频记录错误类型或数据库代码。手动等待投影仍收到原始异常。测试见 `usageAggregationService.lease.test.ts` 和 `runtimeSchemaBootstrap.live.test.ts`。
+- 旧版 PostgreSQL 连接会把扩容列返回为字符串，洞察和通道耗时在 JS 中相加会发生拼接。更新中心沿用[数据库高水位规则](update-center-local-upgrade.md)，尝试新契约后不得直接切回旧契约，所有方言都须恢复匹配的数据库、data 和 runtime 备份才能降级。
+
 ## 上游移除和跨站签到
 
 - 结构迁移 `0036_detached_checkin_owner` 只允许 `checkin_logs.account_id` 从非空改为可空，现有外键和普通删除的级联行为不变。SQLite 发布使用 Drizzle 的表重建迁移，MySQL 和 PostgreSQL 的升级由同一契约生成。生成器和运行时共用 `allowsDetachedCheckinOwner()`，其他不兼容列变化继续拒绝。

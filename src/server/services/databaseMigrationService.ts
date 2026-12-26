@@ -1,10 +1,14 @@
 ﻿import { getTableColumns, getTableName } from 'drizzle-orm';
+import { config } from '../config.js';
 import { asTrimmedString } from '../shared/values.js';
 import { parseSettingValue } from '../db/upsertSetting.js';
 import currentSchemaContract from '../db/generated/schemaContract.json' with { type: 'json' };
 import { db, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
+import { usageInteger } from '../db/usageInteger.js';
+import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
 import {
+  createLegacySchemaInspector,
   createRuntimeSchemaClient,
   ensureRuntimeDatabaseSchema,
   type RuntimeSchemaClient,
@@ -110,6 +114,7 @@ function serializeColumnValue(
   switch (getColumnLogicalType(table, column, contract)) {
     case 'json': return serializeJsonColumnValue(value);
     case 'boolean': return asBoolean(value, false);
+    case 'bigint': return usageInteger(value);
     case 'integer':
     case 'real': return Number(value);
     default: return String(value);
@@ -228,7 +233,9 @@ async function createClient(input: NormalizedDatabaseMigrationInput): Promise<Sq
 
 async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
   if (overwrite) return;
+  const inspector = createLegacySchemaInspector(client);
   for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
+    if (!await inspector.tableExists(table)) continue;
     const hasRows = await client.queryScalar(`SELECT 1 FROM ${quoteIdent(client.dialect, table)} LIMIT 1`);
     if (hasRows) throw new Error('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   }
@@ -320,11 +327,18 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
   const client = await createClient(normalized);
 
   try {
-    await ensureRuntimeDatabaseSchema(client);
     await ensureTargetState(client, normalized.overwrite);
+    await prepareUpdateCenterDatabaseAttempt({
+      dialect: normalized.dialect,
+      connectionString: normalized.connectionString,
+      dataDir: config.dataDir,
+    });
+    await ensureRuntimeDatabaseSchema(client);
 
     await client.begin();
     try {
+      // 结构准备期间，其他连接可能已向通过预检的空库写入数据。
+      await ensureTargetState(client, normalized.overwrite);
       if (normalized.overwrite) {
         await clearTargetData(client);
       }

@@ -1,4 +1,5 @@
 import { openTestDb } from '../test-fixtures/tempDb.js';
+import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('./index.js');
@@ -13,6 +14,13 @@ describe('db proxy query wrapper', () => {
 
   beforeEach(() => {
     testUtils.resetPostgresJsonTextParsersInstallStateForTests();
+  });
+
+  it('SQLite 原生查询拒绝不安全整数，保留 REAL 与文本', async () => {
+    const { db } = await openTestDb();
+    expect(await db.all(sql`select 9007199254740991, 1e20, '9007199254740993'`))
+      .toEqual([[Number.MAX_SAFE_INTEGER, 1e20, '9007199254740993']]);
+    await expect(db.get(sql`select 9007199254740993`)).rejects.toThrow();
   });
 
   it('wraps thenable query builders and provides all/get shims', async () => {
@@ -104,6 +112,9 @@ describe('db proxy query wrapper', () => {
   it('builds mysql pool options with jsonStrings enabled', () => {
     expect(testUtils.buildMysqlPoolOptions('mysql://root:pass@db.example.com:3306/metapi', false)).toEqual({
       uri: 'mysql://root:pass@db.example.com:3306/metapi',
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+      typeCast: expect.any(Function),
       jsonStrings: true,
     });
     expect(testUtils.buildMysqlPoolOptions('mysql://root:pass@db.example.com:3306/metapi', true)).toMatchObject({
@@ -116,6 +127,7 @@ describe('db proxy query wrapper', () => {
   it('builds postgres pool options with ssl when requested', () => {
     expect(testUtils.buildPostgresPoolOptions('postgres://user:pass@db.example.com:5432/metapi', false)).toEqual({
       connectionString: 'postgres://user:pass@db.example.com:5432/metapi',
+      types: { getTypeParser: expect.any(Function) },
     });
     expect(testUtils.buildPostgresPoolOptions('postgres://user:pass@db.example.com:5432/metapi', true)).toMatchObject({
       connectionString: 'postgres://user:pass@db.example.com:5432/metapi',

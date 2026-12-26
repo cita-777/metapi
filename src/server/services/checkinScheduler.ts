@@ -1,4 +1,5 @@
 import cron, { type ScheduledTask } from 'node-cron';
+import { backgroundErrorSummary, createBackgroundErrorReporter } from '../shared/errors.js';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
@@ -166,8 +167,9 @@ function startCheckinSchedule() {
   stopCheckinSchedule();
   if (!config.checkinEnabled) return;
   if (config.checkinScheduleMode === 'interval') {
+    const report = createBackgroundErrorReporter('IntervalCheckin');
     checkinIntervalTimer = setInterval(() => {
-      void runIntervalCheckinPass();
+      void runIntervalCheckinPass().catch(report);
     }, CHECKIN_INTERVAL_POLL_MS);
     return;
   }
@@ -223,7 +225,7 @@ function createLogCleanupTask(cronExpr: string) {
         `[Scheduler] Log cleanup complete: usage=${result.usageLogsDeleted}, program=${result.programLogsDeleted}, cutoff=${result.cutoffUtc}`,
       );
     } catch (err) {
-      console.error('[Scheduler] Log cleanup error:', err);
+      console.error('[Scheduler] Log cleanup error:', backgroundErrorSummary(err));
     }
   });
 }

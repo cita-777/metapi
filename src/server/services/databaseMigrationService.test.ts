@@ -29,6 +29,22 @@ function createDbMock(rowsByTable: Record<string, unknown[]>, tables: Record<str
 }
 
 describe('databaseMigrationService', () => {
+  it('迁移用量列时兼容整数文本，超出安全范围或含小数则停止', () => {
+    const { serializeColumnValue } = __databaseMigrationServiceTestUtils;
+    for (const [table, field] of [
+      ['site_day_usage', 'total_tokens'], ['site_hour_usage', 'total_latency_ms'],
+      ['model_day_usage', 'total_tokens'], ['insight_day_usage', 'latency_sum'],
+      ['route_channels', 'total_latency_ms'], ['oauth_route_unit_members', 'total_latency_ms'],
+      ['proxy_logs', 'prompt_tokens'],
+    ]) {
+      expect(serializeColumnValue(table, field, null)).toBeNull();
+      expect(serializeColumnValue(table, field, '4000000000')).toBe(4_000_000_000);
+      expect(serializeColumnValue(table, field, String(Number.MAX_SAFE_INTEGER))).toBe(Number.MAX_SAFE_INTEGER);
+      expect(() => serializeColumnValue(table, field, '9007199254740993')).toThrow(RangeError);
+      expect(() => serializeColumnValue(table, field, '3.14')).toThrow(RangeError);
+    }
+  });
+
   it('accepts postgres migration input with normalized url', () => {
     const normalized = normalizeMigrationInput({
       dialect: 'postgres',

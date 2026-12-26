@@ -1,3 +1,4 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
 import currentContract from './generated/schemaContract.json' with { type: 'json' };
 import mysql from 'mysql2/promise';
@@ -5,7 +6,8 @@ import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { generateBootstrapSql } from './schemaArtifactGenerator.js';
 import { __schemaIntrospectionTestUtils, introspectLiveSchema } from './schemaIntrospection.js';
-import { bootstrapRuntimeDatabaseSchema } from './runtimeSchemaBootstrap.js';
+import { bootstrapRuntimeDatabaseSchema, createRuntimeSchemaClient } from './runtimeSchemaBootstrap.js';
+import { buildSchemaContractFromSqliteMigrations } from './schemaContract.js';
 import { accounts, oauthRouteUnits } from './schema.js';
 import { advanceRestoredPostgresSequences } from './schemaSql.js';
 
@@ -76,6 +78,67 @@ async function applyPostgresStatements(connectionString: string, statements: str
 
 // Live reset, DDL and introspection span many database round trips on CI service containers.
 describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () => {
+  for (const dialect of ['mysql', 'postgres'] as const) {
+    const isMysql = dialect === 'mysql';
+    const run = isMysql ? mysqlRuntime : postgresRuntime;
+    run(`${dialect} 拒绝复制到已有数据的旧库后列类型未变`, async () => {
+      await migrateTestDb();
+      const { migrateCurrentDatabase } = await import('../services/databaseMigrationService.js');
+      const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const input = { dialect, connectionString, overwrite: false };
+      const previous = buildSchemaContractFromSqliteMigrations(undefined, '0036_detached_checkin_owner.sql');
+      await (isMysql ? resetMySqlSchema : resetPostgresSchema)(connectionString);
+      await (isMysql ? applyMySqlStatements : applyPostgresStatements)(connectionString, [
+        ...__schemaIntrospectionTestUtils.splitSqlStatements(generateBootstrapSql(dialect, previous)),
+        'INSERT INTO proxy_logs (total_tokens) VALUES (123)',
+      ]);
+      const before = await introspectLiveSchema(input);
+      expect(before.tables.site_day_usage.columns.total_tokens.logicalType).toBe('integer');
+      await expect(migrateCurrentDatabase(input)).rejects.toThrow('目标数据库已包含数据');
+      expect(await introspectLiveSchema(input)).toEqual(before);
+      const client = await createRuntimeSchemaClient(input);
+      try {
+        expect(await client.queryScalar('SELECT total_tokens FROM proxy_logs')).toBe(123);
+      } finally {
+        await client.close();
+      }
+    });
+
+    run(`${dialect} 从 0036 扩容两次，保留旧值、约束、默认值、索引并按 number 读取`, async () => {
+      const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const input = { dialect, connectionString };
+      const previous = buildSchemaContractFromSqliteMigrations(undefined, '0036_detached_checkin_owner.sql');
+      expect(previous.tables.site_day_usage.columns.total_tokens.logicalType).toBe('integer');
+      const statements = __schemaIntrospectionTestUtils.splitSqlStatements(generateBootstrapSql(dialect, previous));
+      await (isMysql ? resetMySqlSchema : resetPostgresSchema)(connectionString);
+      await (isMysql ? applyMySqlStatements : applyPostgresStatements)(connectionString, [
+        ...statements,
+        'ALTER TABLE site_day_usage ADD CONSTRAINT positive_usage CHECK (total_tokens >= 0 AND total_latency_ms >= 0)',
+        "INSERT INTO sites (id, name, platform, url) VALUES (1, 'test', 'new-api', 'https://usage.example.test')",
+        "INSERT INTO site_day_usage (site_id, local_day, total_tokens) VALUES (1, '2026-01-01', 2147483647)",
+      ]);
+      await bootstrapRuntimeDatabaseSchema(input);
+      const client = await createRuntimeSchemaClient(input);
+      try {
+        await client.execute('UPDATE site_day_usage SET total_tokens = total_tokens + 1, total_latency_ms = 4000000000');
+        await bootstrapRuntimeDatabaseSchema(input);
+        const live = await introspectLiveSchema(input);
+        expect(live).toEqual(currentContract);
+        expect(live.tables.site_day_usage.columns.total_tokens.logicalType).toBe('bigint');
+        const result = await client.execute('SELECT total_tokens, total_latency_ms, (SELECT SUM(total_tokens) FROM site_day_usage) AS tokens FROM site_day_usage');
+        const rows = Array.isArray(result) ? result[0] : (result as pg.QueryResult).rows;
+        expect(rows).toEqual([{ total_tokens: 2_147_483_648, total_latency_ms: 4_000_000_000, tokens: 2_147_483_648 }]);
+        await expect(client.execute('UPDATE site_day_usage SET total_tokens = -1')).rejects.toThrow();
+        await expect(client.execute('UPDATE site_day_usage SET total_tokens = NULL')).rejects.toThrow();
+        await client.execute("INSERT INTO site_day_usage (site_id, local_day) VALUES (1, '2026-01-02')");
+        expect(await client.queryScalar("SELECT total_tokens FROM site_day_usage WHERE local_day = '2026-01-02'")).toBe(0);
+        await expect(client.execute('SELECT 9007199254740992 AS total_tokens')).rejects.toThrow(/安全整数/);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
   postgresRuntime('恢复显式主键后可以继续创建账号和 OAuth 路由池，并保留较高的既有序列', async () => {
     const client = new pg.Client({ connectionString: process.env.DB_PARITY_POSTGRES_URL! });
     await client.connect();

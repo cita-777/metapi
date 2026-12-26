@@ -30,6 +30,17 @@ describe('oauth loopback callback server', () => {
     expect(body).toContain('window.close()');
   });
 
+  it('回调地址无法解析时返回 400，监听器继续处理下一次回调', async () => {
+    const callbackHandler = vi.fn(async () => ({ accountId: 12, siteId: 34 }));
+    const started = await startOAuthLoopbackCallbackServer('codex', { callbackHandler, port: 0 });
+    const invalid = await fetch(`${started.origin}//`);
+    expect(invalid.status).toBe(400);
+    expect(callbackHandler).not.toHaveBeenCalled();
+    const valid = await fetch(`${started.origin}/auth/callback`);
+    expect(valid.status).toBe(200);
+    expect(callbackHandler).toHaveBeenCalledTimes(1);
+  });
+
   it('renders a stable error page when oauth completion fails', async () => {
     const callbackHandler = vi.fn(async () => {
       throw new Error('oauth failed');

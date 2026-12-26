@@ -482,7 +482,7 @@ describe('backupService', () => {
     await db.update(schema.routeChannels).set({
       successCount: 77,
       failCount: 9,
-      totalLatencyMs: 4321,
+      totalLatencyMs: 4_000_004_321,
       totalCost: 7.89,
       lastUsedAt: localRuntimeAt,
       lastSelectedAt: localRuntimeAt,
@@ -507,7 +507,7 @@ describe('backupService', () => {
       modelRequested: 'gpt-4o',
       modelActual: 'gpt-4o',
       status: 'success',
-      totalTokens: 321,
+      totalTokens: 4_000_000_321,
       estimatedCost: 0.123,
       createdAt: localRuntimeAt,
     }).run();
@@ -529,7 +529,7 @@ describe('backupService', () => {
     expect(restoredAccount?.balanceUsed).toBe(88);
     expect(restoredChannel?.successCount).toBe(77);
     expect(restoredChannel?.failCount).toBe(9);
-    expect(restoredChannel?.totalLatencyMs).toBe(4321);
+    expect(restoredChannel?.totalLatencyMs).toBe(4_000_004_321);
     expect(restoredChannel?.totalCost).toBe(7.89);
     expect(restoredChannel?.lastUsedAt).toBe(localRuntimeAt);
     expect(restoredChannel?.lastSelectedAt).toBe(localRuntimeAt);
@@ -541,7 +541,7 @@ describe('backupService', () => {
     expect(restoredProxyLogs[0]?.accountId).toBe(account.id);
     expect(restoredProxyLogs[0]?.routeId).toBe(route.id);
     expect(restoredProxyLogs[0]?.channelId).toBe(insertedChannel!.id);
-    expect(restoredProxyLogs[0]?.totalTokens).toBe(321);
+    expect(restoredProxyLogs[0]?.totalTokens).toBe(4_000_000_321);
     expect(restoredCheckinLogs).toHaveLength(1);
     expect(restoredCheckinLogs[0]?.accountId).toBe(account.id);
     expect(restoredCheckinLogs[0]?.message).toBe('local-checkin');

@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 type BackgroundTaskModule = typeof import('./backgroundTaskService.js');
 
@@ -24,6 +24,18 @@ describe('background task log streaming', () => {
 
   afterEach(() => {
     __resetBackgroundTasksForTests();
+    vi.restoreAllMocks();
+  });
+
+  it('失败通知也失败时保留原任务错误并释放去重键', async () => {
+    const notify = await import('./notifyService.js');
+    vi.spyOn(notify, 'sendNotification').mockRejectedValueOnce(new Error('notification failed'));
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const options = { type: 'test', title: '测试任务', dedupeKey: 'failure-event' };
+    const { task } = startBackgroundTask(options, async () => { throw new Error('task failed'); });
+    await vi.waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringContaining('BackgroundTask')));
+    expect(getBackgroundTask(task.id)).toMatchObject({ status: 'failed', error: 'task failed' });
+    expect(startBackgroundTask(options, async () => true).reused).toBe(false);
   });
 
   it('appends log entries in order and exposes them through task lookups', async () => {

@@ -1,9 +1,39 @@
 import { readFileSync } from 'node:fs';
 import type mysql from 'mysql2/promise';
-import type pg from 'pg';
+import pg from 'pg';
 import { parseIntoClientConfig } from 'pg-connection-string';
 import { config } from '../config.js';
 import { parseRecordOrEmpty } from '../shared/values.js';
+import { usageInteger } from './usageInteger.js';
+
+// SUM(BIGINT) 在 pg 返回 NUMERIC，在 mysql2 返回 DECIMAL。只转换整数字面量，
+// AVG 等带小数位的结果保留驱动原有精度。解析器仅绑定本项目的连接。
+function parseIntegerAggregate(value: unknown) {
+  if (typeof value === 'number' && Number.isInteger(value)) return usageInteger(value);
+  return typeof value === 'string' && /^-?\d+$/.test(value) ? usageInteger(value) : value;
+}
+
+const postgresTypes: pg.CustomTypesConfig = {
+  getTypeParser(oid, format) {
+    if (!format || format === 'text') {
+      if (oid === pg.types.builtins.INT8) return usageInteger;
+      if (oid === pg.types.builtins.NUMERIC) return parseIntegerAggregate;
+    }
+    return pg.types.getTypeParser(oid, format);
+  },
+};
+
+const mysqlNumbers: mysql.ConnectionOptions = {
+  supportBigNumbers: true,
+  bigNumberStrings: true,
+  typeCast(field, next) {
+    const value = next();
+    if (value == null) return value;
+    if (field.type === 'LONGLONG') return usageInteger(value);
+    if (field.type === 'NEWDECIMAL' || field.type === 'DECIMAL') return parseIntegerAggregate(value);
+    return value;
+  },
+};
 
 function databaseUrl(connectionString: string): URL {
   try {
@@ -27,14 +57,14 @@ function verifiedTlsOptions() {
 }
 
 export function buildMysqlConnectionOptions(uri: string, sslEnabled?: boolean): mysql.ConnectionOptions {
-  if (!sslEnabled) return { uri };
+  if (!sslEnabled) return { uri, ...mysqlNumbers };
   // mysql2 不会合并 URI 和显式 ssl 对象，且需要单独启用主机名校验。
   const ssl = parseRecordOrEmpty(databaseUrl(uri).searchParams.get('ssl'));
-  return { uri, ssl: { ...ssl, ...verifiedTlsOptions(), verifyIdentity: true } };
+  return { uri, ...mysqlNumbers, ssl: { ...ssl, ...verifiedTlsOptions(), verifyIdentity: true } };
 }
 
 export function buildPostgresConnectionOptions(connectionString: string, sslEnabled?: boolean): pg.ClientConfig {
-  if (!sslEnabled) return { connectionString };
+  if (!sslEnabled) return { connectionString, types: postgresTypes };
   const url = databaseUrl(connectionString);
   const params = url.searchParams;
   const tls = verifiedTlsOptions();
@@ -47,6 +77,7 @@ export function buildPostgresConnectionOptions(connectionString: string, sslEnab
 
   return {
     connectionString: url.href,
+    types: postgresTypes,
     ...(sslnegotiation ? { sslnegotiation } : {}),
     ssl: { ...(typeof ssl === 'object' ? ssl : {}), ...tls },
   };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { nowIso } from '../shared/dateTime.js';
-import { summarizeTaskError } from '../shared/errors.js';
+import { createBackgroundErrorReporter, summarizeTaskError } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import { sendNotification } from './notifyService.js';
@@ -48,6 +48,7 @@ type BackgroundTaskStartOptions = {
 const TASK_TTL_MS = 6 * 60 * 60 * 1000;
 const TASK_CLEANUP_INTERVAL_MS = 60 * 1000;
 const TASK_LOG_LIMIT = 200;
+const reportTaskFailure = createBackgroundErrorReporter('BackgroundTask');
 
 const tasks = new Map<string, BackgroundTask>();
 const dedupeTaskIds = new Map<string, string>();
@@ -253,7 +254,7 @@ export function startBackgroundTask(
   if (dedupeKey) dedupeTaskIds.set(dedupeKey, task.id);
 
   appendTaskEvent('info', `${task.title}已开始`, `${task.title} 已开始执行`, task.id);
-  void runTask(task, options, runner);
+  void runTask(task, options, runner).catch(reportTaskFailure);
   return { task, reused: false };
 }
 
