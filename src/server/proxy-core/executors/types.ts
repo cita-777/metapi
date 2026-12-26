@@ -1,11 +1,8 @@
 import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { getContentDecoder, getContentEncodings } from '../../shared/contentEncoding.js';
 import {
   brotliDecompressSync,
-  createBrotliDecompress,
-  createGunzip,
-  createInflate,
-  createZstdDecompress,
   gunzipSync,
   inflateSync,
   zstdDecompressSync,
@@ -80,14 +77,6 @@ function hasZstdContentEncoding(contentEncoding: string | null): boolean {
   return getContentEncodings(contentEncoding).some((encoding) => encoding === 'zstd');
 }
 
-function getContentEncodings(contentEncoding: string | null): string[] {
-  if (!contentEncoding) return [];
-  return contentEncoding
-    .split(',')
-    .map((encoding) => encoding.trim().toLowerCase())
-    .filter(Boolean);
-}
-
 function getOutermostContentEncoding(contentEncoding: string | null): string | null {
   const encodings = getContentEncodings(contentEncoding);
   return encodings.length > 0 ? encodings[encodings.length - 1] : null;
@@ -139,22 +128,8 @@ function decodeRuntimeResponseStream(
   const encodings = getContentEncodings(contentEncoding).reverse();
 
   for (const encoding of encodings) {
-    if (encoding === 'zstd') {
-      decoded = decoded.pipe(createZstdDecompress()) as Readable;
-      continue;
-    }
-    if (encoding === 'br') {
-      decoded = decoded.pipe(createBrotliDecompress()) as Readable;
-      continue;
-    }
-    if (encoding === 'gzip' || encoding === 'x-gzip') {
-      decoded = decoded.pipe(createGunzip()) as Readable;
-      continue;
-    }
-    if (encoding === 'deflate') {
-      decoded = decoded.pipe(createInflate()) as Readable;
-      continue;
-    }
+    const createDecoder = getContentDecoder(encoding);
+    if (createDecoder) decoded = decoded.pipe(createDecoder());
   }
 
   return decoded;

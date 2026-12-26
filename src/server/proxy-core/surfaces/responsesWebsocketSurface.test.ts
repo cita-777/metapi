@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
-import type { IncomingMessage } from 'node:http';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import Fastify from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withConfig } from '../../test-fixtures/withConfig.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import { createCodexWebsocketRuntime } from '../runtime/codexWebsocketRuntime.js';
 import type { CodexWebsocketSession } from '../runtime/types.js';
 import { createLogicalRequestLifecycle, getCurrentRequestLifecycle, registerLogicalRequestLifecycle } from '../logicalRequestLifecycle.js';
@@ -71,7 +73,7 @@ const usage = { input_tokens: 4, output_tokens: 2, total_tokens: 6 };
 async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   withConfig({ proxyRequestTimeoutSec: 0, proxyGlobalConcurrencyLimit: 1, codexUpstreamWebsocketEnabled: true });
   const auth = { ok: true as const, token: 'managed-key', source: 'managed' as const, key: { id: 7, name: 'key' },
-    policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} } };
+    policy: EMPTY_DOWNSTREAM_ROUTING_POLICY };
   mocks.authorize.mockResolvedValue(auth);
   mocks.select.mockResolvedValue({ ...selected, site: { ...selected.site, platform } });
   const downstream = new ControlledSocket();
@@ -79,8 +81,10 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   const app = Fastify();
   let httpTurns = 0;
   registerLogicalRequestLifecycle(app);
-  app.post('/v1/responses', async (_request, reply) => {
+  app.post('/v1/responses', async (request, reply) => {
     httpTurns++;
+    expect(request.headers['content-encoding']).toBeUndefined();
+    expect(request.headers['content-length']).toBe(String(Buffer.byteLength(JSON.stringify(request.body))));
     expect(getCurrentRequestLifecycle()?.auth?.keyId).toBe(7);
     reply.hijack();
     reply.raw.setHeader('content-type', 'text/event-stream');
@@ -93,11 +97,13 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
     sessionId: 'ws-test', credentialRevision: '7//', socket: upstream as unknown as WebSocket, socketUrl: 'ws://upstream.test/responses', queue: Promise.resolve(),
   };
   const runtime = createCodexWebsocketRuntime({ sessionStore: { getOrCreate: () => session, take: () => session, list: () => [session] } });
-  const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket,
-    { headers: { 'session-id': 'ws-test' }, socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage,
+  const handshake = new IncomingMessage(new Socket());
+  handshake.headers = { 'session-id': 'ws-test', 'content-encoding': 'gzip', 'content-length': '0' };
+  const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket, handshake,
     auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
   return { downstream, upstream, httpTurns: () => httpTurns, close: async () => {
     downstream.close();
+    handshake.socket.destroy();
     for (const complete of downstream.pendingWrites.splice(0)) complete();
     await connected;
     await app.close();

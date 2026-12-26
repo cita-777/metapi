@@ -121,9 +121,14 @@ export function useProxyConformance() {
 
   function send(
     format: RequestFormat, model: string, token: string, stream = false,
-    options: { signal?: AbortSignal; body?: Record<string, unknown> } = {},
+    options: {
+      signal?: AbortSignal;
+      body?: Record<string, unknown>;
+      headers?: Record<string, string>;
+      encode?: (text: string) => { encoding: string; data: Buffer<ArrayBuffer> };
+    } = {},
   ) {
-    const headers = new Headers({ 'content-type': 'application/json' });
+    const headers = new Headers({ 'content-type': 'application/json', ...options.headers });
     if (token) {
       if (format === 'messages') headers.set('x-api-key', token);
       else if (format === 'gemini') headers.set('x-goog-api-key', token);
@@ -135,8 +140,11 @@ export function useProxyConformance() {
       : format === 'rerank' ? { model, query: 'ping', documents: ['pong'] }
       : format === 'responses' ? { model, stream, input: 'ping' }
       : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
+    const json = JSON.stringify({ ...body, ...options.body });
+    const encoded = options.encode?.(json);
+    if (encoded) headers.set('content-encoding', encoded.encoding);
     return fetch(address + downstreamPath(format, model, stream), {
-      method: 'POST', headers, signal: options.signal, body: JSON.stringify({ ...body, ...options.body }),
+      method: 'POST', headers, signal: options.signal, body: encoded?.data ?? json,
     });
   }
 

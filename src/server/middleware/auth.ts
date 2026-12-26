@@ -75,7 +75,11 @@ export async function authorizeProxyRequest(
   return result;
 }
 
-export async function proxyAuthMiddleware(request: FastifyRequest, reply: FastifyReply) {
+export async function proxyAuthMiddleware(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: { deferRequestCount?: boolean } = {},
+) {
   const apiKeyHeader = typeof request.headers['x-api-key'] === 'string'
     ? request.headers['x-api-key']
     : '';
@@ -107,7 +111,7 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
     return;
   }
 
-  if (authResult.source === 'managed') {
+  if (authResult.source === 'managed' && !options.deferRequestCount) {
     assert(authResult.key);
     await consumeManagedKeyRequest(authResult.key.id);
   }
@@ -119,6 +123,11 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
     keyName: authResult.key?.name || 'global',
     policy: authResult.policy,
   });
+}
+
+export async function consumeDeferredProxyRequest(request: FastifyRequest, reply: FastifyReply) {
+  // 上传期间密钥可能已停用或用完额度。沿用正常鉴权和计数流程，内部转发仍复用已获准的请求。
+  if (getProxyAuthContext(request)?.source === 'managed') await proxyAuthMiddleware(request, reply);
 }
 
 export function getProxyAuthContext(request: FastifyRequest): ProxyAuthContext | null {

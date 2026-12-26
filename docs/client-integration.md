@@ -46,6 +46,12 @@
 
 兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
 
+### 压缩 JSON 请求体
+
+发送 `Content-Type: application/json` 的代理 POST 请求时，可以用 `Content-Encoding` 声明 `gzip`（也接受 `x-gzip`）、`deflate`、`br`、`zstd` 或 `identity`。例如先用 gzip 压缩、再用 Brotli 压缩时，设置 `Content-Encoding: gzip, br`。网关在鉴权通过后逆序解压，按原有规则校验 JSON，再把未压缩的 JSON 发往上游。
+
+最多声明 4 层编码，上传正文和每层解压结果分别不能超过 20 MiB。超限返回 413，未知编码返回 415，压缩数据损坏、截断或解压后 JSON 无效返回 400。这些错误不会消耗下游密钥的请求次数。文件上传和其他 `multipart/form-data` 请求沿用原有处理方式。
+
 ### 图像生成
 
 `POST /v1/images/generations` 遵循 OpenAI Images API 的 JSON 请求格式。`prompt` 为必填字段，`model` 未填写时使用 `gpt-image-1`；其余图像参数（例如 `size`、`quality`、`background` 和 `output_format`）会随请求透传到实际选中的上游模型。

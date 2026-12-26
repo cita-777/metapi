@@ -407,6 +407,10 @@ function buildInjectHeaders(request: IncomingMessage): Record<string, string | s
     if (
       key === 'host'
       || key === 'connection'
+      || key === 'content-encoding'
+      || key === 'content-length'
+      || key === 'content-type'
+      || key === 'transfer-encoding'
       || key === 'upgrade'
       || key === 'sec-websocket-key'
       || key === 'sec-websocket-version'
