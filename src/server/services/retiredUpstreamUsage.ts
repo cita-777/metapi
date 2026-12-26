@@ -2,7 +2,7 @@ import { and, eq, inArray, type Column } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { parseRecordOrEmpty } from '../shared/values.js';
 import { resolveHistoryOwner, type HistoryOwners, type RetirementIds } from './retiredUpstreamOwnership.js';
-import { INSIGHT_PROJECTOR_KEY, removeProjectedInsightLogs, type InsightLog } from './insightDayProjection.js';
+import { INSIGHT_PROJECTOR_KEY, createInsightRemoval, type InsightLog } from './insightDayProjection.js';
 import { toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { serializeHistoricalSite } from './proxySourceSnapshot.js';
 import {
@@ -59,7 +59,8 @@ async function affectedDays(tx: typeof db, owners: HistoryOwners, through: numbe
   return affected;
 }
 
-type UsageValues<D extends string, M extends string> = { siteId: number } & Record<D, string> & Record<M, number>;
+type CallCounts = Record<'successCalls' | 'failedCalls' | 'totalCalls', number>;
+type UsageValues<D extends string, M extends string> = { siteId: number } & CallCounts & Record<D, string> & Record<M, number>;
 
 // 同一时间与模型下同时核对原站和现站。两侧合计与明细一致时，可按原始站点重新分配。
 // 已过保留期的余量只留在其原有站点。若两种时序都无法证明归属，不用一个站点的总量猜测另一个。
@@ -91,10 +92,11 @@ async function reconcileBuckets<D extends string, M extends string>(
     const remaining = entries.filter(({ siteId }) => !ids.sites.has(siteId));
     if (!remaining.length) continue;
     // 汇总减去两侧仍有明细的部分，才是整个分组最多可能保留的历史余量。
-    const surplus = new Map(metrics.map((field) => [field, entries.reduce((sum, { row, key }) =>
-      sum + (row?.[field] ?? 0) - (original.get(key)?.[field] ?? 0), 0)]));
-    if (metrics.some((field) => surplus.get(field)! < -EPSILON)) continue;
-    const complete = metrics.every((field) => surplus.get(field)! <= EPSILON);
+    const surplus = Object.fromEntries(metrics.map((field) => [field, entries.reduce((sum, { row, key }) =>
+      sum + (row?.[field] ?? 0) - (original.get(key)?.[field] ?? 0), 0)])) as Record<M, number> & CallCounts;
+    if (metrics.some((field) => surplus[field] < -EPSILON)) continue;
+    if (surplus.totalCalls !== surplus.successCalls + surplus.failedCalls) continue;
+    const complete = metrics.every((field) => surplus[field] <= EPSILON);
     const coversOriginal = entries.every(({ key, row }) =>
       metrics.every((field) => (row?.[field] ?? 0) + EPSILON >= (original.get(key)?.[field] ?? 0)));
     // 多个保留站点都可能承接过旧请求时，不能把无法定位的余量分摊或重复加到每个站点。
@@ -105,13 +107,24 @@ async function reconcileBuckets<D extends string, M extends string>(
         if (kept) await tx.insert(table).values(kept).run();
         continue;
       }
+      const origin = original.get(key);
+      const live = current.get(key);
+      // 过期明细的费用、用量和延迟必须跟随整次请求，不能分别按各列裁剪。
+      // 混合投影时，先核对成功和失败次数。无法把余量作为整体分配时保留原汇总。
+      let includeSurplus = false;
+      if (!complete && !coversOriginal) {
+        const extra = (field: 'successCalls' | 'failedCalls') => Math.max(0,
+          Math.min(surplus[field], row[field] - Math.min(origin?.[field] ?? 0, live?.[field] ?? 0)));
+        const count = extra('successCalls') + extra('failedCalls');
+        if (count !== 0 && count !== surplus.totalCalls) continue;
+        includeSurplus = count > 0;
+      }
       const values = Object.fromEntries(metrics.map((field) => {
-        // 不能假设每条请求都在重绑后投影。两种归属中取可证明的下界，并以上述余量为上限。
-        const origin = original.get(key)?.[field] ?? 0;
-        const minimum = coversOriginal ? origin : Math.min(origin, current.get(key)?.[field] ?? 0);
-        const residual = complete ? 0 : Math.max(0, Math.min(surplus.get(field)!, row[field] - minimum));
-        return [field, residual + (kept?.[field] ?? 0)];
+        const local = coversOriginal ? row[field] - (origin?.[field] ?? 0) : 0;
+        const residual = includeSurplus ? surplus[field] : local;
+        return [field, Math.max(0, residual) + (kept?.[field] ?? 0)];
       }));
+      if (values.totalCalls !== values.successCalls + values.failedCalls || values.latencyCount > values.totalCalls) continue;
       if (metrics.every((field) => Math.abs(values[field] - row[field]) <= EPSILON)) continue;
       if (metrics.every((field) => values[field] <= EPSILON)) await tx.delete(table).where(eq(table.id, row.id)).run();
       else await tx.update(table).set({ ...values, updatedAt: new Date().toISOString() }).where(eq(table.id, row.id)).run();
@@ -127,6 +140,7 @@ export async function purgeRetiredProxyLogs(tx: typeof db, owners: HistoryOwners
   const cursors = new Map<string, number>(checkpoints.map(({ key, id }: { key: string; id: number }) => [key, id]));
   const through = cursors.get(USAGE_PROJECTOR_KEY) ?? 0;
   const insightThrough = cursors.get(INSIGHT_PROJECTOR_KEY) ?? 0;
+  const removeInsights = createInsightRemoval(tx);
   const affected = await affectedDays(tx, owners, through);
   const original = createUsageBuckets();
   const current = createUsageBuckets();
@@ -163,7 +177,7 @@ export async function purgeRetiredProxyLogs(tx: typeof db, owners: HistoryOwners
         accumulateUsageRows(current, [{ ...row, siteId: row.currentSiteId }]);
       }
     }
-    if (mixedInsights.length) await removeProjectedInsightLogs(tx, mixedInsights);
+    if (mixedInsights.length) await removeInsights(mixedInsights);
     if (deletes.length) await tx.delete(schema.proxyLogs).where(inArray(schema.proxyLogs.id, deletes)).run();
     for (const [siteId, logIds] of detach) {
       const sourceSnapshot = siteId ? serializeHistoricalSite(siteId, owners.sitePlatforms.get(siteId)!) : undefined;

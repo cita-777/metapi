@@ -28,6 +28,12 @@ describe('平台写入和订阅宿主边界', () => {
       { accountId: 12, status: 'success', identitySnapshot: identity(12), createdAt: '2026-01-01 01:00:00' },
       { accountId: null, status: 'failed', identitySnapshot: identity(14), createdAt: '2026-01-01 02:00:00' },
     ]).run();
+    const legacy = '/api/checkin/logs?limit=1';
+    expect((await app.inject(legacy)).json()).toMatchObject([{
+      checkin_logs: { accountId: 12 }, accounts: { username: 'live' }, sites: { name: '保留站' },
+    }]);
+    expect((await app.inject(legacy + '&offset=1')).json()).toEqual([]);
+    expect((await app.inject(legacy + '&accountId=14')).json()).toEqual([]);
     const list = '/api/checkin/logs?view=query&limit=1';
     expect((await app.inject(list)).json()).toMatchObject({
       total: 1, summary: { success: 1, failed: 0 }, items: [{ accountId: 12 }],

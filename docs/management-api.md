@@ -680,7 +680,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 
 若账号更换站点后被删除，原站点保留的签到记录可能没有关联账号。`GET /api/checkin/logs?view=query` 默认只返回仍有关联账号的记录。支持空账号 ID 的客户端可加上 `includeDetached=1`，让分页和统计包含已解除关联的记录。这些记录的 `accountId` 为 `null`，按签到时的快照显示名称，不能重试。
 
-`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）；没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
+`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。不带 `view=query` 的原版列表只对仍关联账号和站点的记录分页。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）。没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
 
 ## 常见失败返回
 

@@ -141,6 +141,35 @@ describe('退出上游一次性清理', () => {
     }
     expect(await db.select().from(s.siteDayUsage).get()).toMatchObject({ totalSummarySpend: expect.closeTo(0.03, 8) });
   });
+  it('同桶两次失败分别在重绑前后统计，不丢失已过期的成功记录或拆散计费指标', async () => {
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    const common = { createdAt: '2026-01-10 00:10:00', modelActual: 'shared', totalTokens: 100, latencyMs: 11, estimatedCost: 0.01 };
+    await db.insert(s.proxyLogs).values({ ...common, accountId: 1, id: 1, status: 'success' }).run();
+    await project();
+    await db.delete(s.proxyLogs).where(eq(s.proxyLogs.id, 1)).run();
+    // 原站 1 的失败在重绑后投影，原站 2 的失败在重绑前投影，两条实际都记到站点 2。
+    await db.update(s.accounts).set({ siteId: 2, identityRevision: 2 }).where(eq(s.accounts.id, 1)).run();
+    await db.insert(s.proxyLogs).values([
+      { ...common, id: 2, accountId: 1, status: 'failed' },
+      { ...common, id: 3, accountId: 2, status: 'failed' },
+    ]).run();
+    await project();
+    await db.update(s.accounts).set({ siteId: 1, identityRevision: 2 }).where(eq(s.accounts.id, 2)).run();
+    for (const [id, platform] of [[1, 'sub2api'], [2, 'one-hub']] as const) {
+      const source = captureProxySourceSnapshot({ account: { id }, site: { id, name: platform, platform }, token: null });
+      await db.update(s.proxyLogs).set({ sourceSnapshot: JSON.stringify(source) }).where(eq(s.proxyLogs.id, id + 1)).run();
+    }
+    await cleanup();
+    for (const table of [s.siteDayUsage, s.siteHourUsage, s.modelDayUsage]) {
+      expect(await db.select().from(table).all()).toMatchObject([{
+        siteId: 1, totalCalls: 2, successCalls: 1, failedCalls: 1, totalTokens: 200, totalLatencyMs: 22, latencyCount: 2,
+      }]);
+    }
+    expect((await db.select().from(s.siteDayUsage).get()).totalSummarySpend).toBeCloseTo(0.02);
+  });
+
   it.each(['先投影且明细过期', '分批投影'])('%s 时核对原站点汇总，不把无关用量当成待删贡献', async (order) => {
     const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
     await site(1, 'sub2api');
@@ -189,6 +218,66 @@ describe('退出上游一次性清理', () => {
       siteIdSnapshot: 0, platformSnapshot: 'unknown', model: 'shared', totalTokens: 100, successCount: 2,
       promptTokens: 98, completionTokens: 2, estimatedCost: expect.closeTo(0.1, 8), costSamples: 2, latencySum: 100,
     }]);
+  });
+
+  it.each(['UTC', 'Asia/Taipei'])('清理时区为 %s 时按实际投影日扣回旧洞察，保护相邻日期', async (zone) => {
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    await site(1, 'sub2api');
+    await site(2, 'one-api');
+    const before = process.env.TZ;
+    try {
+      // 初次启动与清理时区相同，中间一批日志在另一时区入账。检查点的创建时区不代表所有批次。
+      process.env.TZ = zone;
+      await project();
+      process.env.TZ = zone === 'UTC' ? 'Asia/Taipei' : 'UTC';
+      const stamp = '2026-01-10 19:30:00';
+      const projectedDay = toLocalDayKeyFromStoredUtc(stamp)!;
+      const adjacent = zone === 'UTC' ? '2026-01-10 04:00:00' : '2026-01-11 05:00:00';
+      const keptDay = toLocalDayKeyFromStoredUtc(adjacent)!;
+      const log = (accountId: number, createdAt: string, totalTokens: number) => ({
+        accountId, createdAt, totalTokens, status: 'success', estimatedCost: totalTokens / 1000, modelActual: 'shared',
+      });
+      await db.insert(s.proxyLogs).values([log(1, adjacent, 900), log(1, stamp, 100), log(2, stamp, 300)]).run();
+      await project();
+      process.env.TZ = zone;
+      expect(toLocalDayKeyFromStoredUtc(stamp)).not.toBe(projectedDay);
+      await cleanup();
+      await project();
+      const actual = await db.select().from(s.insightDayUsage).all();
+      expect(actual).toHaveLength(2);
+      expect(actual).toContainEqual(expect.objectContaining({ localDay: projectedDay, successCount: 1, totalTokens: 100 }));
+      expect(actual).toContainEqual(expect.objectContaining({ localDay: keptDay, successCount: 1, totalTokens: 900 }));
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
+  it('跨页重查已消除日期歧义的洞察明细，不依赖旧请求顺序', async () => {
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    const before = process.env.TZ;
+    try {
+      process.env.TZ = 'UTC';
+      const log = { accountId: 2, modelActual: 'shared', totalTokens: 100, status: 'success' };
+      await db.insert(s.proxyLogs).values({ ...log, createdAt: '2026-01-10 19:30:00' }).run();
+      for (let i = 0; i < 5; i++) {
+        await db.insert(s.proxyLogs).values(Array.from({ length: 100 }, () => ({
+          accountId: 1, modelActual: 'other', totalTokens: 5, status: 'success', createdAt: '2026-01-10 20:00:00',
+        }))).run();
+      }
+      await db.insert(s.proxyLogs).values({ ...log, createdAt: '2026-01-11 19:30:00' }).run();
+      await project();
+      process.env.TZ = 'Asia/Taipei';
+      await cleanup();
+      expect(await db.select().from(s.insightDayUsage).all()).toMatchObject([
+        { localDay: '2026-01-10', model: 'other', successCount: 500, totalTokens: 2500 },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 
   it.each(['先投影再重绑', '先重绑再投影'])('%s，按来源纠正跨站用量，保留无明细历史，待投影日志只记一次', async (order) => {
@@ -481,9 +570,7 @@ describe('退出上游一次性清理', () => {
     expect(page.items).toMatchObject([{ accountId: null, siteId: 1, siteName: 'sub2api', canRetry: false }]);
     expect(page.retryAccountIds).toEqual([]);
     const { listCheckinLogs } = await import('./checkinLogService.js');
-    expect(await listCheckinLogs({ limit: 10, offset: 0 })).toMatchObject([
-      { accounts: { username: '曾用账号' }, sites: { name: 'sub2api' } },
-    ]);
+    expect(await listCheckinLogs({ limit: 10, offset: 0 })).toEqual([]);
   });
 
   it('旧版回退重新创建的宿主不因完成标记而漏清理', async () => {
