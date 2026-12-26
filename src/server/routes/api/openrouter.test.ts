@@ -1,7 +1,7 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getBrand } from '../../shared/modelBrand.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../../shared/platformIdentity.js';
@@ -247,13 +247,90 @@ describe('OpenRouter', () => {
     }
   });
 
-  it.each([0, 202, 203, 408, 503])('断线或响应异常 %i 时不重发，提示先去核对', async (status) => {
-    creationStatus = status;
-    const input = { creationId: randomUUID(), autoCreateModelKey: true };
-    expect((await create(input)).json().message).toContain('可能已创建');
-    expect(await tokens()).toHaveLength(0);
-    expect((await create(input)).statusCode).toBe(400);
-    expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
+  describe.each(['新建连接', '令牌页新建'])('%s', (entry) => {
+    async function prepareSubmit() {
+      const creationId = randomUUID();
+      if (entry === '新建连接') return () => create({ autoCreateModelKey: true, creationId });
+      const accountId = await finish(await create());
+      return () => post('/api/account-tokens', { accountId, creationId });
+    }
+
+    it.each([
+      { status: 401, message: '无效或已过期' },
+      { status: 403, message: '检查 Key 权限' },
+      { status: 422, message: 'HTTP 422' },
+      { status: 429, message: '请稍后再试' },
+    ])('明确拒绝 $status 后允许原表单重试，成功后阻止重复提交', async ({ status, message }) => {
+      const submit = await prepareSubmit();
+      creationStatus = status;
+      const rejected = await submit();
+      expect(rejected.statusCode).toBe(400);
+      expect(rejected.json().message).toContain(message);
+      expect(await tokens()).toHaveLength(0);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      creationStatus = 201;
+      const retried = await submit();
+      if (entry === '新建连接') await finish(retried);
+      else expect(retried.json()).toMatchObject({ success: true, createdViaUpstream: true });
+      expect((await submit()).json().message).toContain('已提交过本次操作');
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
+      expect(await tokens()).toHaveLength(1);
+    });
+
+    it.each([0, 202, 203, 408, 503])('断线或响应异常 %i 时不重发，提示先去核对', async (status) => {
+      const submit = await prepareSubmit();
+      creationStatus = status;
+      expect((await submit()).json().message).toContain('可能已创建');
+      creationStatus = 201;
+      expect((await submit()).json().message).toContain('已提交过本次操作');
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      expect(await tokens()).toHaveLength(0);
+    });
+  });
+
+  it('旧客户端未传 creationId 时，明确拒绝后也可在同一时间窗口内重试', async () => {
+    const accountId = await finish(await create());
+    const submit = () => post('/api/account-tokens', { accountId });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      creationStatus = 429;
+      expect((await submit()).json().message).toContain('请稍后再试');
+      creationStatus = 201;
+      expect((await submit()).statusCode).toBe(200);
+      expect((await submit()).json().message).toContain('已提交过本次操作');
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('适配器在请求前拒绝无效限额时释放登记，修正限额后可用同一 ID 提交', async () => {
+    const { createManagedModelKey } = await import('../../services/managedModelKeyService.js');
+    const accountId = await finish(await create());
+    const { db, schema } = database;
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const creationId = randomUUID();
+    await expect(createManagedModelKey({
+      site, adapter: typed, managementKey: management, account: await account(accountId), creationId, limitUsd: 0,
+    })).rejects.toMatchObject({ outcome: 'not_created' });
+    expect(calls.some((call) => call.endsWith('POST /keys'))).toBe(false);
+    expect((await post('/api/account-tokens', { accountId, creationId, limitUsd: 1 })).statusCode).toBe(200);
+    expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+  });
+
+  it('释放登记失败也保留上游的拒绝原因', async () => {
+    const { db } = database;
+    await db.run(sql`CREATE TRIGGER reject_release BEFORE DELETE ON resource_identity_operations
+      BEGIN SELECT RAISE(ABORT, 'release failed'); END`);
+    try {
+      creationStatus = 403;
+      const input = { autoCreateModelKey: true, creationId: randomUUID() };
+      expect((await create(input)).json().message).toContain('检查 Key 权限');
+      expect((await create(input)).json().message).toContain('已提交过本次操作');
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_release`);
+    }
   });
 
   it('不勾选时可保存管理 Key，不尝试模型探测。令牌页新建、手填、移除只影响本地记录', async () => {
@@ -298,9 +375,12 @@ describe('OpenRouter', () => {
     const accountId = await finish(await create());
     const { db, schema } = database;
     onCreate = async () => { await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run(); };
-    const result = await post('/api/account-tokens', { accountId, name: 'example', creationId: randomUUID() });
+    const input = { accountId, name: 'example', creationId: randomUUID() };
+    const result = await post('/api/account-tokens', input);
     expect(result.json().message).toContain('已创建模型 Key「example」');
     expect(result.body.includes(modelKey)).toBe(false);
+    expect((await post('/api/account-tokens', input)).json().message).toContain('已提交过本次操作');
+    expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
     expect(await tokens()).toHaveLength(0);
   });
 });

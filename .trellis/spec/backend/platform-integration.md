@@ -28,6 +28,7 @@
 - `usesManagementKey()` 声明管理凭据语义。普通 API Key 连接仅写 `apiToken`，管理 Key 使用 `accessToken`。新建、编辑、换绑和手填令牌用 `GET /key` 核对 `is_management_key`。管理 Key 不参与模型发现、探测、定价或转发回退。用模型 Key 读 `GET /models/user`，按文本输入和输出筛选，保留模型 ID 及上下文，失败不得回退到公开目录。`getModelPricing` 只发布可换算的固定单价，允许零价。
 - 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额，其他 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
 - 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两代界面在提交前说明远端操作，同一表单复用 `creationId`。提交前在 `resourceIdentityOperations` 登记操作，不在后台重发。
+- 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。未传 ID 的客户端在同一去重窗口内遵循相同规则。释放失败时仍返回原始错误。
 - `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。此平台删除只移除本地记录，界面须明确说明。
 
 ## 4. 错误与处理
@@ -36,7 +37,9 @@
 |---|---|
 | OpenRouter 校验失败 | 401 表示凭据无效或过期，403、429、服务端错误和超时分别提示。类型不符不写入，不提交新建 |
 | OpenRouter 余额查询失败或缺少有效字段 | 保留上次余额、刷新时间、连接开关和健康状态，403 提示余额权限不足 |
-| 新建响应不明或持久化失败 | 结果不明时提示先核对，禁止自动重发。明确已创建而保存失败时提示名称和远端清理步骤 |
+| 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
+| 新建断线、超时、408、5xx 或 2xx 回执异常 | 保留登记，提示先核对，同一操作不得再次发出 POST。未分类错误也保留登记 |
+| 上游已创建但本地保存失败或连接身份已变化 | 保留登记，提示名称和远端清理步骤 |
 | 已移除上游或别名 | 拒绝创建和修改，旧备份在覆盖前拒绝，不转入其他平台 |
 | 目标宿主不匹配 | 拒绝变更身份，保留原连接 |
 | 普通页对有订阅的站点整站操作 | 单条返回 409，批量列入失败项，其余逐项执行 |
@@ -52,7 +55,7 @@
 
 ## 6. 必需回归
 
-- `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、单次提交、仅本地同步语义和带斜杠模型的三种协议路径。
+- `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
 - `platforms/index.test.ts`、`platformIdentity.test.ts`、`retiredPlatforms.test.ts` 检查注册、别名、标题、地址、管理视图与批量边界。
 - `newApi.accessToken.test.ts` 覆盖状态恢复、额度换算和并发刷新。`oauth.test.ts` 与 `retiredPlatforms.test.ts` 验证空宿主、已停用的混合宿主、拒绝错误地址与账号开关不变。
 - `platforms/keyPagination.test.ts`、`accountTokens.upstream.test.ts`、`accountTokens.sync.test.ts` 检查页码、远端请求和最终本地状态。

@@ -142,6 +142,11 @@ export interface SiteAnnouncement {
 
 export type CreateApiTokenResult = boolean | { key: string; hash?: string };
 
+/** 仅当适配器明确确认未创建时，才允许释放本次操作的登记。 */
+export class ApiTokenCreationError extends Error {
+  constructor(readonly outcome: 'not_created' | 'unknown', message: string) { super(message); }
+}
+
 export interface CreateApiTokenOptions {
   /** 美元限额，独立于面板的原始额度 remainQuota。 */
   limitUsd?: number;

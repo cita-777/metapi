@@ -6,7 +6,7 @@ import { insertAndGetById } from '../db/insertHelpers.js';
 import { lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
 import { verifyTypedKey } from './accountTokenVerification.js';
-import { DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
+import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type CreateApiTokenResult, type PlatformAdapter } from './platforms/base.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
@@ -58,11 +58,12 @@ export async function createManagedModelKey(input: CreateInput) {
       .update(JSON.stringify([site.id, account?.id, managementKey, name, limitUsd, Math.floor(Date.now() / 30_000)]))
       .digest('hex'));
     const operations = schema.resourceIdentityOperations;
+    const submitted = JSON.stringify({ submitted: true });
     try {
       await db.insert(operations).values({
         operationKey, resourceType: account ? 'model-key' : 'site-model-key', resourceId: account?.id ?? site.id,
         expectedRevision: account?.identityRevision ?? 0, beforeIdentity: '{}', afterIdentity: '{}',
-        result: JSON.stringify({ submitted: true }),
+        result: submitted,
       }).run();
     } catch {
       if (await db.select({ key: operations.operationKey }).from(operations).where(eq(operations.operationKey, operationKey)).get()) {
@@ -70,7 +71,21 @@ export async function createManagedModelKey(input: CreateInput) {
       }
       throw new Error('无法登记操作，未创建模型 Key');
     }
-    const created = await adapter.createApiToken(site.url, managementKey, undefined, { name, limitUsd });
+    let created: CreateApiTokenResult;
+    try {
+      created = await adapter.createApiToken(site.url, managementKey, undefined, { name, limitUsd });
+    } catch (error) {
+      if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') {
+        try {
+          await db.delete(operations).where(and(
+            eq(operations.operationKey, operationKey), eq(operations.result, submitted),
+          )).run();
+        } catch {
+          // 释放失败时保留登记，仍向用户返回本次创建的原始错误。
+        }
+      }
+      throw error;
+    }
     if (typeof created === 'boolean') throw new Error('可能已创建，请先到 OpenRouter 核对，勿重复提交');
     try {
       return await db.transaction(async (tx: typeof db) => {

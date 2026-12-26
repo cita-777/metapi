@@ -630,7 +630,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
           }));
       } catch (error) {
-        return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '请先到 OpenRouter 核对' });
+        return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '可能已创建，请先到 OpenRouter 核对，勿重复提交' });
       }
       invalidateTokenRouterCache();
       const coverageRefresh = await refreshCoverageForAccounts([account.id]).catch(() => null);

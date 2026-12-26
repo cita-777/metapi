@@ -250,7 +250,7 @@ async function refreshRuntimeHealthForRow(
       accountStatus: refreshedAccount?.status || row.accounts.status,
       siteStatus: row.sites.status,
       extraConfig: refreshedAccount?.extraConfig ?? row.accounts.extraConfig,
-      sessionCapable: capabilities.canRefreshBalance,
+      sessionCapable: capabilities.canCheckin,
     });
 
     return {

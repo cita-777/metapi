@@ -6,17 +6,18 @@ import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { buildEndpointModelContextLengthScope, extractContextLengthsFromPayload, setModelContextLengths } from '../modelContextLengthCache.js';
 import type { PricingModel } from '../modelPricingService.js';
-import { DEFAULT_API_TOKEN_NAME, type BalanceInfo, type CreateApiTokenOptions, type TokenVerifyResult } from './base.js';
+import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type BalanceInfo, type CreateApiTokenOptions, type TokenVerifyResult } from './base.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
 
-const uncertain = '可能已创建，请先到 OpenRouter 核对，勿重复提交';
+function uncertainCreation() {
+  return new ApiTokenCreationError('unknown', '可能已创建，请先到 OpenRouter 核对，勿重复提交');
+}
 
-function requestFailure(status: number, path: string) {
-  if (status === 401) return new Error('OpenRouter Key 无效或已过期');
-  if (status === 403) return new Error(path === '/credits' ? '此 Key 无权查看账户余额' : 'OpenRouter 拒绝了操作，请检查 Key 权限');
-  if (status === 429) return new Error('OpenRouter 请求过于频繁，请稍后再试');
-  if (path === '/keys' && (status >= 500 || status === 408)) return new Error(uncertain);
-  return new Error(`OpenRouter 请求失败（HTTP ${status}）`);
+function requestFailureMessage(status: number, path: string) {
+  if (status === 401) return 'OpenRouter Key 无效或已过期';
+  if (status === 403) return path === '/credits' ? '此 Key 无权查看账户余额' : 'OpenRouter 拒绝了操作，请检查 Key 权限';
+  if (status === 429) return 'OpenRouter 请求过于频繁，请稍后再试';
+  return `OpenRouter 请求失败（HTTP ${status}）`;
 }
 
 function supportsText(row: Record<string, unknown>) {
@@ -70,18 +71,24 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
       headers: { Authorization: `Bearer ${token}` },
       body: body ? JSON.stringify(body) : undefined,
     }).catch(() => {
-      throw new Error(body ? uncertain : signal.aborted ? 'OpenRouter 请求超时' : '无法连接 OpenRouter');
+      if (body) throw uncertainCreation();
+      throw new Error(signal.aborted ? 'OpenRouter 请求超时' : '无法连接 OpenRouter');
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw requestFailure(response.status, path);
+      const { status } = response;
+      const message = requestFailureMessage(status, path);
+      if (!body) throw new Error(message);
+      if (status >= 400 && status < 500 && status !== 408) throw new ApiTokenCreationError('not_created', message);
+      throw uncertainCreation();
     }
     const result: unknown = await response.json().catch(() => {
       if (!body && signal.aborted) throw new Error('OpenRouter 请求超时');
       return null;
     });
     if (!isRecord(result) || result.success === false || (body && response.status !== 201)) {
-      throw new Error(body ? uncertain : 'OpenRouter 返回的数据格式无效');
+      if (body) throw uncertainCreation();
+      throw new Error('OpenRouter 返回的数据格式无效');
     }
     return result;
   }
@@ -132,14 +139,16 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
 
   override async createApiToken(baseUrl: string, token: string, _userId?: number, options?: CreateApiTokenOptions) {
     const limit = options?.limitUsd;
-    if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) throw new Error('消费限额必须是正数（USD）');
+    if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
+      throw new ApiTokenCreationError('not_created', '消费限额必须是正数（USD）');
+    }
     const name = options?.name?.trim() || DEFAULT_API_TOKEN_NAME;
     const { data, key } = await this.request(baseUrl, '/keys', token, { name, limit });
     const value = asTrimmedString(key);
     const hash = isRecord(data) ? asTrimmedString(data.hash) : '';
     if (!value || value === token || isMaskedTokenValue(value)
       || (isRecord(data) && (data.is_management_key === true || value === hash || value === data.label))) {
-      throw new Error(uncertain);
+      throw uncertainCreation();
     }
     return { key: value, hash: hash && !hash.includes(value) && !hash.includes(token) ? hash : undefined };
   }
