@@ -16,13 +16,15 @@ import {
   isAlreadyCheckedInMessage,
   isCloudflareChallenge,
   isCloudflareTunnelError,
-  isManualVerificationRequiredMessage,
+  checkinVerificationKind,
+  isCheckinUserMismatch,
+  MANUAL_CHECKIN_MESSAGES,
   isTokenExpiredError,
   isUnsupportedCheckinMessage,
 } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
-import { parseCheckinRewardAmount } from './checkinRewardParser.js';
+import { readCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getSub2ApiAuthFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
@@ -58,7 +60,6 @@ type CheckinOutcome = {
 );
 
 const REWARD_BALANCE_MAX_AGE_MS = 5 * 60_000;
-const MANUAL_CHECKIN_MESSAGE = '站点开启了 Turnstile 校验，需要人工签到';
 
 /** Describe a disabled site without making an upstream request. */
 function disabledCheckinOutcome(): CheckinOutcome {
@@ -74,18 +75,20 @@ function disabledCheckinOutcome(): CheckinOutcome {
 
 /** Translate a legacy adapter reply into a check-in outcome and its side effects. */
 function classifyLegacyCheckin(
-  result: CheckinResult,
+  { claimState, ...result }: CheckinResult,
   scheduleMode?: 'cron' | 'interval',
 ): CheckinOutcome {
   const { message } = result;
   // Preserve the legacy first check, including errors for malformed adapter messages.
   const cloudflare = isCloudflareChallenge(message);
-  const alreadyClaimed = isAlreadyCheckedInMessage(message);
+  const alreadyClaimed = isAlreadyCheckedInMessage(message, claimState ? 'confirmed' : 'legacy');
   const tokenExpired = !result.success && isTokenExpiredError({ message });
   // 凭据失效、被 Cloudflare 拦下或站点隧道不通时要提醒用户处理，不能因为消息里提到不支持签到就跳过。
   const unsupported = !result.success && !tokenExpired && !cloudflare
     && !isCloudflareTunnelError(message) && isUnsupportedCheckinMessage(message);
-  const manual = isManualVerificationRequiredMessage(message);
+  const verification = checkinVerificationKind(message);
+  const manual = verification && (!result.success || verification === 'Turnstile')
+    ? MANUAL_CHECKIN_MESSAGES[verification] : undefined;
   if (!result.success && !alreadyClaimed && !unsupported && !manual) {
     return {
       kind: 'failed',
@@ -104,19 +107,18 @@ function classifyLegacyCheckin(
     : manual ? 'manual_verification_required'
       : alreadyClaimed ? 'already_claimed' : 'claimed';
   const directClaim = result.success && !alreadyClaimed && !unsupported;
-  const skipped = unsupported || manual;
-  const healthReason = unsupported ? '站点不支持签到接口'
-    : manual ? MANUAL_CHECKIN_MESSAGE
-      : alreadyClaimed ? '今日已签到' : (message || '签到成功');
+  const skipped = unsupported || !!manual;
+  const healthReason = unsupported ? (message === '站点未开启签到' ? message : '站点不支持签到接口')
+    : manual ?? (alreadyClaimed ? '今日已签到' : (message || '签到成功'));
   return {
     kind,
     status: skipped ? 'skipped' : 'success',
     result,
-    logMessage: manual && !alreadyClaimed ? MANUAL_CHECKIN_MESSAGE : (alreadyClaimed ? '今日已签到' : message),
+    logMessage: manual && !alreadyClaimed ? manual : (alreadyClaimed ? '今日已签到' : message),
     health: { state: skipped ? 'degraded' : 'healthy', reason: healthReason },
     refreshBalance: result.success || alreadyClaimed,
     advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
-    inferReward: directClaim,
+    inferReward: directClaim && claimState !== 'confirmed_by_status',
     updateLegacyAccount: true,
     // 跳过签到不能证明凭据有效，只有签到成功或今天已签到才能恢复过期的连接。
     credentialVerified: result.success || alreadyClaimed,
@@ -124,7 +126,7 @@ function classifyLegacyCheckin(
 }
 
 function shouldAttemptAutoRelogin(message?: string | null): boolean {
-  if (!message) return false;
+  if (!message || isCheckinUserMismatch(message) || checkinVerificationKind(message)) return false;
   if (isTokenExpiredError({ message })) return true;
 
   const text = message.toLowerCase();
@@ -221,7 +223,7 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
   let result = await withAccountProxyOverride(accountProxyUrl,
     () => adapter.checkin(site.url, activeAccessToken, platformUserId));
 
-  if (!result.success && shouldAttemptAutoRelogin(result.message)) {
+  if (!result.success && (!result.claimState || result.claimState === 'not_accepted') && shouldAttemptAutoRelogin(result.message)) {
     const relogin = await tryAutoRelogin(account, site, adapter);
     if (relogin) {
       activeAccessToken = relogin.accessToken;
@@ -531,8 +533,8 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       }
     }
 
-    if (outcome.inferReward && !(boundCheckin && logReward === '0')
-      && !(parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message))) {
+    if (outcome.inferReward && readCheckinRewardAmount(logReward) === undefined
+      && readCheckinRewardAmount(result.message) === undefined) {
       const balanceAge = Date.now() - Date.parse(account.lastBalanceRefresh ?? '');
       const inferredReward = balanceAge >= 0 && balanceAge <= REWARD_BALANCE_MAX_AGE_MS
         ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance)

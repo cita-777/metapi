@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { translateText } from './i18n.js';
 
 describe('translateText', () => {
+  it.each([
+    ['人工签到：需要 PoW 工作量证明', 'PoW'],
+    ['站点开启了 Turnstile 校验，需要人工签到', 'Turnstile'],
+    ['签到服务异常（HTTP 503）', 'HTTP 503'],
+    ['签到成功，奖励未知', 'Reward unknown'],
+    ['未确认签到成功', 'could not be confirmed'],
+  ])('签到提示保留具体原因 %s', (source, reason) => {
+    expect(translateText(source, 'zh')).toBe(source);
+    expect(translateText(source, 'en')).toContain(reason);
+    expect(translateText(source, 'en')).not.toMatch(/[\u3400-\u9fff]/);
+  });
+
   it('keeps zh text unchanged in zh mode', () => {
     expect(translateText('模型广场', 'zh')).toBe('模型广场');
   });

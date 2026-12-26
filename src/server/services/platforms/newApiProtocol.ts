@@ -10,6 +10,36 @@ type FetchJson = <T>(url: string, options?: RequestInit) => Promise<T>;
 
 export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 
+/** 旧连接可只保存会话值。此类面板即使接受 Bearer，也可能只返回公开数据。 */
+export function prefersNewApiSessionCookie(platform: string): boolean {
+  return platform === 'anyrouter';
+}
+
+export type NewApiResponse = { status: number; data: unknown; invalidUrl?: string };
+
+export function newApiResponseMessage(payload: unknown): string {
+  const body = asRecordOrEmpty(payload);
+  return asTrimmedString(body.message)
+    || asTrimmedString(asRecordOrEmpty(body.error).message)
+    || asTrimmedString(body.msg);
+}
+
+/** 只允许明确缺少当前接口的回执触发协议回退。限流、鉴权或服务错误优先于正文。 */
+export function isMissingNewApiEndpoint({ status, data, invalidUrl }: NewApiResponse, path: string): boolean {
+  if (requiresNewApiVerification(data) || requiresNewApiVerification(asRecordOrEmpty(data).data)) return false;
+  if (status === 404 || status === 405) return true;
+  if (status !== 400 && (status < 200 || status >= 300)) return false;
+  if (isRecord(data) && data.success === true) return false;
+  const message = invalidUrl || newApiResponseMessage(data) || asTrimmedString(asRecordOrEmpty(data).error) || asTrimmedString(data);
+  const match = /^invalid url(?:\s*\((?:GET|POST)\s+([^?)\s]+)(?:\?[^)]*)?\))?$/i.exec(message);
+  return !!match && (!match[1] || match[1] === path);
+}
+
+export function requiresNewApiVerification(data: unknown): boolean {
+  return isRecord(data) && (data.require_verification === true || data.verification_required === true
+    || data.require_2fa === true || data.requires_2fa === true);
+}
+
 export function newApiQuotaPerUnit(raw: unknown): number | undefined {
   const value = parseFiniteNumber(raw);
   return value !== undefined && value > 0 && Number.isFinite(Number.MAX_SAFE_INTEGER / value) ? value : undefined;
@@ -22,9 +52,27 @@ export function readNewApiStatus(payload: unknown) {
     systemName: asTrimmedString(data.system_name),
     version: asTrimmedString(data.version),
     quotaPerUnit: newApiQuotaPerUnit(data.quota_per_unit),
+    powEnabled: data.pow_enabled === true,
     passwordDisabled: data.password_login_enabled === false,
     passwordEncrypted: data.password_login_encryption_enabled === true,
   };
+}
+
+/** 两种签到状态只接受布尔值。字段冲突与完全没有状态字段的旧回执需要区别处理。 */
+export function readNewApiCheckinStatus(raw: unknown) {
+  const data = asRecordOrEmpty(raw);
+  const stats = asRecordOrEmpty(data.stats);
+  const standard = stats.checked_in_today;
+  const flat = data.checked_in;
+  const enabled = typeof data.enabled === 'boolean' ? data.enabled : undefined;
+  if (('checked_in_today' in stats && typeof standard !== 'boolean')
+    || ('checked_in' in data && typeof flat !== 'boolean')
+    || (standard !== undefined && flat !== undefined && standard !== flat)) {
+    return { enabled, checked: undefined, format: 'unknown' } as const;
+  }
+  if (typeof standard === 'boolean') return { enabled, checked: standard, format: 'standard' } as const;
+  if (typeof flat === 'boolean') return { enabled, checked: flat, format: 'checked_in' } as const;
+  return { enabled, checked: undefined, format: 'missing' } as const;
 }
 
 export function parseNewApiBalance(raw: unknown, quotaPerUnit?: number): BalanceInfo {

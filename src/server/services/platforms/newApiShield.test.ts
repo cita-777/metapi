@@ -22,7 +22,7 @@ vi.mock('node:vm', async (importOriginal) => {
   };
 });
 
-const { solveNewApiAcwScV2 } = await import('./newApiShield.js');
+const { solveNewApiAcwScV2, NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE, readNewApiPanelJson } = await import('./newApiShield.js');
 const { NewApiAdapter } = await import('./newApi.js');
 
 const CHALLENGE_HTML = readFileSync(new URL('./__fixtures__/anyrouter-challenge.html', import.meta.url), 'utf8');
@@ -36,6 +36,32 @@ afterEach(() => {
 });
 
 describe('new-api shield challenge solver', () => {
+  it('普通网页不触发验证页处理，已知但无法处理的验证页只给固定提示', async () => {
+    const url = 'https://panel.example.test/api/pricing';
+    const signal = AbortSignal.timeout(1000);
+    fetchMock.mockResolvedValueOnce(new Response('<html><script>example()</script></html>', {
+      headers: { 'content-type': 'text/html' },
+    }));
+    await expect(readNewApiPanelJson(url, 'ordinary', { signal })).resolves.toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response('<html>acw_sc__v2 fixture private</html>', {
+      headers: { 'content-type': 'text/html' },
+    }));
+    await expect(readNewApiPanelJson(url, 'ordinary', { signal })).rejects.toThrow(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('调用方在 Cookie 读取后取消时不再发送 Bearer 请求', async () => {
+    const controller = new AbortController();
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [] }));
+    await expect(readNewApiPanelJson('https://panel.example.test/api/pricing', 'fixture', {
+      signal: controller.signal, preferSessionCookie: true,
+    }, () => {
+      controller.abort();
+      return null;
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('solves the challenge by parsing data only, without node:vm', () => {
     expect(solveNewApiAcwScV2(CHALLENGE_HTML)).toBe(CHALLENGE_ACW);
     expect(vmCalls).toEqual([]);

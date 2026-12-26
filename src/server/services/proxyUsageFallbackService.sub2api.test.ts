@@ -1,15 +1,7 @@
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fetchJsonWithShieldCookieRetryMock } = vi.hoisted(() => ({
-  fetchJsonWithShieldCookieRetryMock: vi.fn(),
-}));
-
-vi.mock('./platforms/newApiShield.js', () => ({
-  NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE: 'fixture ESA challenge',
-  buildNewApiCookieCandidates: () => ['session=first', 'session=second'],
-  fetchJsonWithShieldCookieRetry: (...args: unknown[]) => fetchJsonWithShieldCookieRetryMock(...args),
-}));
+import { readFileSync } from 'node:fs';
 
 vi.mock('./siteProxy.js', () => ({
   withExplicitProxyRequestInit: (_proxyUrl: string | null | undefined, init: RequestInit) => init,
@@ -24,8 +16,6 @@ import {
 describe('proxyUsageFallbackService sub2api', () => {
   beforeEach(() => {
     fetchMock.mockReset();
-    fetchJsonWithShieldCookieRetryMock.mockReset();
-    fetchJsonWithShieldCookieRetryMock.mockResolvedValue({ data: null });
   });
 
   it('always enables usage lookup for sub2api to recover exact billing cost', () => {
@@ -156,15 +146,73 @@ describe('proxyUsageFallbackService sub2api', () => {
       usageSource: 'upstream',
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(fetchJsonWithShieldCookieRetryMock).not.toHaveBeenCalled();
   });
   it('continues cookie candidates and Bearer fallback after ESA challenges', async () => {
-    fetchJsonWithShieldCookieRetryMock.mockRejectedValue(new Error('fixture ESA challenge'));
     const now = Date.now();
-    fetchMock.mockResolvedValue(Response.json({ data: { items: [{ model_name: 'fixture-model', created_at: Math.floor(now / 1000), prompt_tokens: 3, completion_tokens: 1, quota: 4 }] } }));
-    await resolveProxyUsageWithSelfLogFallback({ site: { url: 'https://usage-esa.example.test', platform: 'anyrouter' }, account: { accessToken: 'session=fixture' }, modelName: 'fixture-model', requestStartedAtMs: now - 100, requestEndedAtMs: now, localLatencyMs: 100, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } });
-    expect(fetchJsonWithShieldCookieRetryMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock).toHaveBeenCalled();
+    fetchMock.mockImplementation(async (_url, init) => init.headers.Cookie
+      ? new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403 })
+      : usageReply(now));
+    expect((await readUsage(now, 'anyrouter', 'session=fixture')).recoveredFromSelfLog).toBe(true);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie)).toEqual([
+      'session=fixture', 'session=session=fixture', 'token=session=fixture', undefined,
+    ]);
+    expect(fetchMock.mock.calls.at(-1)?.[1].headers.Authorization).toBe('Bearer session=fixture');
   });
 
+  function usageReply(now: number, groupRatio = 1) {
+    return Response.json({ data: { items: [{
+      model_name: 'fixture-model', created_at: Math.floor(now / 1000), prompt_tokens: 3, completion_tokens: 1, quota: 4,
+      other: { group_ratio: groupRatio },
+    }] } });
+  }
+
+  function readUsage(now: number, platform: string, accessToken: string) {
+    return resolveProxyUsageWithSelfLogFallback({
+      site: { url: 'https://usage.example.test', platform }, account: { accessToken, platformUserId: 42 },
+      modelName: 'fixture-model', requestStartedAtMs: now - 100, requestEndedAtMs: now, localLatencyMs: 100,
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    });
+  }
+
+  it.each([
+    ['anyrouter', 'fixture', true],
+    ['new-api', 'fixture', false],
+    ['anyrouter', `nap_${'T'.repeat(43)}`, false],
+    ['new-api', `nap_${'T'.repeat(43)}`, false],
+  ] as const)('%s 自助日志读取只发一次请求并保留账号分组倍率（%#）', async (platform, token, cookieFirst) => {
+    const now = Date.now();
+    fetchMock.mockImplementation(async (_url, { headers }) => usageReply(now, headers.Cookie === 'session=fixture' ? 0.5 : 2));
+    const usage = await readUsage(now, platform, token);
+    expect(usage.selfLogBillingMeta?.groupRatio).toBe(cookieFirst ? 0.5 : 2);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(url).pathname).toBe('/api/log/self');
+    expect(init.headers['New-Api-User']).toBe('42');
+    expect(init.headers.Cookie).toBe(cookieFirst ? 'session=fixture' : undefined);
+    expect(init.headers.Authorization === (cookieFirst ? undefined : `Bearer ${token}`)).toBe(true);
+  });
+
+  it.each(['new-api', 'anyrouter'])('%s 用量查询只对已知验证页重试，保留用户头与原分页参数', async (platform) => {
+    const now = Date.now();
+    const token = `nap_${'T'.repeat(43)}`;
+    const challenge = readFileSync(new URL('./platforms/__fixtures__/anyrouter-challenge.html', import.meta.url), 'utf8');
+    fetchMock.mockResolvedValueOnce(new Response(challenge, {
+      headers: { 'content-type': 'text/html', 'set-cookie': 'cdn_sec_tc=fixture' },
+    })).mockResolvedValueOnce(usageReply(now));
+    expect((await readUsage(now, platform, token)).recoveredFromSelfLog).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(new URL(url).pathname).toBe('/api/log/self');
+      expect(new URL(url).searchParams.has(platform === 'anyrouter' ? 'page_size' : 'size')).toBe(true);
+      expect(init.method).toBe('GET');
+      expect(init.headers['New-Api-User']).toBe('42');
+      expect(init.headers.Authorization === `Bearer ${token}`).toBe(true);
+    }
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBeUndefined();
+    expect(fetchMock.mock.calls[1][1].headers.Cookie).toContain('cdn_sec_tc=fixture');
+    expect(fetchMock.mock.calls[1][1].headers.Cookie).not.toContain('session=');
+    fetchMock.mockReset().mockResolvedValueOnce(usageReply(now));
+    expect((await readUsage(now, platform, 'ordinary')).recoveredFromSelfLog).toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 });

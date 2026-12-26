@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { classifyFailureReason } from './failureReasonService.js';
 
 describe('failureReasonService', () => {
+  it.each(['PoW required', '需要工作量证明', '人工签到：需要 PoW 工作量证明'])('解释人工签到原因 %s', (message) => {
+    expect(classifyFailureReason({ status: 'skipped', message })).toMatchObject({
+      code: 'manual_pow_required', category: 'verification', detailHint: expect.stringContaining('PoW'),
+    });
+  });
+
+  it('识别关闭签到的中英文记录', () => {
+    for (const message of ['站点未开启签到', 'Check-in feature is not enabled']) {
+      expect(classifyFailureReason({ message, status: 'skipped' }).code).toBe('checkin_not_supported');
+    }
+  });
+
   it('classifies turnstile requirement as manual verification', () => {
     const result = classifyFailureReason({
       message: 'Turnstile token 为空',

@@ -1,21 +1,17 @@
-import { parseFiniteNumber } from '../shared/numbers.js';
-export function parseCheckinRewardAmount(value: unknown): number {
+import { isNonNegativeNumber, parseFiniteNumber } from '../shared/numbers.js';
+
+/** 保留旧面板带单位的奖励文案，区分明确的零和没有可记账数值。 */
+export function readCheckinRewardAmount(value: unknown): number | undefined {
   const numeric = parseFiniteNumber(value);
-  if (numeric !== undefined) {
-    return numeric > 0 ? numeric : 0;
-  }
+  if (numeric !== undefined) return numeric >= 0 ? numeric : undefined;
+  if (typeof value !== 'string') return;
+  const match = value.replace(/,/g, '').match(/[-+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/);
+  const amount = parseFiniteNumber(match?.[0]);
+  return isNonNegativeNumber(amount) ? amount : undefined;
+}
 
-  if (typeof value !== 'string') return 0;
-  const text = value.trim();
-  if (!text) return 0;
-
-  const normalized = text.replace(/,/g, '');
-  const match = normalized.match(/[-+]?\d+(?:\.\d+)?/);
-  if (!match) return 0;
-
-  const parsed = Number(match[0]);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return parsed;
+export function parseCheckinRewardAmount(value: unknown): number {
+  return readCheckinRewardAmount(value) ?? 0;
 }
 
 /** Normalize a successful log without mixing reward units or counting unverified credit. */
@@ -31,6 +27,6 @@ export function readCheckinLogReward<Kind extends string>(log: {
     legacy,
     kind: legacy ? 'balance' as const : log.rewardKind,
     amount: log.verificationState === 'unverified' ? 0
-      : parseCheckinRewardAmount(log.reward) || (legacy ? parseCheckinRewardAmount(log.message) : 0),
+      : readCheckinRewardAmount(log.reward) ?? (legacy ? parseCheckinRewardAmount(log.message) : 0),
   };
 }
