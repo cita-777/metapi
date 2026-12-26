@@ -10,7 +10,7 @@
 
 | Method | Characteristics | Use case |
 |------|------|----------|
-| **Access Token (system access token)** | Stable, suitable for long-term use and multiple accounts | Standard panel sites such as New API |
+| **Access Token (system access token)** | Stable, suitable for long-term use and multiple accounts | Standard panel sites such as New API / One API / OneHub / DoneHub / Veloera |
 | **Cookie (browser login session)** | Broad compatibility, but expires more easily | When Access Token is unavailable, modified sites like AnyRouter, special fallback scenarios |
 | **API Key** | Simplest, suitable for proxy calls | OpenAI / Claude / Gemini compatible endpoints, CPA, various official presets |
 | **OAuth** | Browser authorization | [Supported providers](./oauth.md#当前支持的-provider) |
@@ -18,14 +18,14 @@
 Conclusion:
 
 1. For panel-type sites, prefer **Access Token**
-2. Use cookies only on panels that explicitly support session cookies
+2. If an Access Token is unavailable, consider **Cookie**
 3. For compatible endpoints, CPA, and official presets, prefer **API Key**
 
 ### Q: How do I switch authentication methods in Metapi? {#q-在-metapi-里怎么切换认证方式}
 
 **A:** There are now two entry points:
 
-1. **Regular sites**: Use the credentials offered for that site under Sites and connections
+1. **Regular sites**: In "Account Management / API Key Management", choose Session or API Key
 2. **OAuth providers**: Complete authorization in "OAuth Management" on the left.
 
 If you are not sure which page to visit, start with [Upstream Integration](/upstream-integration).
@@ -33,7 +33,7 @@ If you are not sure which page to visit, start with [Upstream Integration](/upst
 ### Q: Using NewAPI as an example, where is the Access Token generated? {#q-以-newapi-为例-access-token-在哪里生成}
 
 **A:** The usual path is: **Console → Personal Settings → Security Settings → System Access Token**.\
-Use a site-issued personal access token for ongoing management. Recent New API versions use short-lived dashboard sessions.
+If you really need a Cookie fallback, you can obtain the corresponding login session in the browser `F12 → Application → Cookie`.
 
 ### Q: When should I use OAuth directly? {#q-什么情况下应该直接走-oauth}
 

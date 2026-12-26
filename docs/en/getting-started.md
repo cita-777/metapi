@@ -122,11 +122,11 @@ After deployment is complete, configure in the following order:
 
 ### Step 1: Add a Site {#步骤-1-添加站点}
 
-Add the upstream under **Sites and connections**. For a subscription account, open [OAuth management](./oauth.md) directly. Metapi creates the provider site for you.
+Go to **Site Management** and add the upstream relay station you use:
 
 - Fill in the site name (call it whatever you like) and the URL
 - Choose based on the upstream form you have:
-  - Has a backend panel: `new-api` / `anyrouter` / `sub2api`
+  - Has a backend panel: `new-api` / `one-api` / `one-hub` / `done-hub` / `veloera` / `anyrouter` / `sub2api`
   - Generic compatible interface: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
   - Official entry points: just select the corresponding **official preset** from the dropdown, for example Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference, Nodecode
 - The platform can usually be detected automatically; if detection fails because of a protection page, a reverse proxy, or a special path, select it manually.
@@ -147,7 +147,7 @@ Choose a connection method based on the credentials your upstream provides.
 
 #### 2A. Panel-based sites: add an account / Session {#_2a-面板型站点-添加账号-session}
 
-Choose **Add connection** on the site and enter a site access token or sign in if the site supports it.
+Go to **Account Management under Connection Management** and add a registered account for each site:
 
 ![Account Management](./screenshots/account-management.png)
 
@@ -164,12 +164,16 @@ Choose **Add connection** on the site and enter a site access token or sign in i
 Platforms suited to this branch:
 
 - `new-api`
+- `one-api`
+- `one-hub`
+- `done-hub`
+- `veloera`
 - `anyrouter`
 - `sub2api`
 
 #### 2B. Compatible interface / official preset / CPA: add an API Key {#_2b-兼容接口-官方预设-cpa-添加-api-key}
 
-Choose **Add connection** on the site and enter your API key.
+Go to **API Key Management under Connection Management** and add your API Key for the site:
 
 ![API Key Management](./screenshots/api-key-management.png)
 

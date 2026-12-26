@@ -8,7 +8,7 @@
 
 ## 入口在哪里
 
-在管理后台打开 **控制台 → OAuth 管理**。
+2.x 在「接入管理」下打开「OAuth 管理」，1.x 在「控制台」下打开「OAuth 管理」。
 
 ---
 
@@ -89,8 +89,8 @@ Metapi 会同时给出：
 
 | 方式 | 入口 | 适合什么 | 典型例子 |
 |------|------|------|------|
-| 普通站点 + Session | 站点与连接 | 有后台面板，需要签到、余额、账号令牌管理 | New API、AnyRouter、Sub2API |
-| 普通站点 + API Key | 站点与连接 | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
+| 普通站点 + Session | 站点与连接（2.x）或连接管理（1.x） | 有后台面板，需要签到、余额、账号令牌管理 | New API、AnyRouter、Sub2API |
+| 普通站点 + API Key | 站点与连接（2.x）或站点管理中的「添加 Key」（1.x） | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
 | OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Antigravity |
 
 面板与兼容接口的配置步骤见[上游接入](/upstream-integration)。
@@ -100,6 +100,8 @@ Metapi 会同时给出：
 ## 自动生成的站点有什么用
 
 Metapi 按提供方登记的平台和地址创建或复用宿主站点，用于路由、刷新和重绑。V2g 在「OAuth 管理」展示订阅账号。Claude 官方站点也能添加普通 API Key，两种连接各自在对应页面管理。共享站点在普通页只允许管理单条连接，以免整站操作影响订阅账号。
+
+如果授权站点之前被停用，可在「OAuth 管理」中重新启用，即使该站点暂时没有订阅账号。此操作会让站点上原本启用的连接恢复可用，包括共享站点上的普通连接。已停用的账号会保持停用，需要时请逐个启用。
 
 ---
 

@@ -132,7 +132,12 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 
 `GET /api/sites`
 
-使用 `GET /api/sites?view=management` 可读取普通连接方式 `connectionModes`、匹配的授权提供方 `oauthProvider` 与订阅账号数 `oauthAccountCount`。普通站点编辑器执行整站修改、删除、批量操作、模型禁用与探测时传入查询参数 `scope=ordinary`。同站有订阅账号时拒绝整站操作，批量请求逐项返回失败原因。
+使用 `GET /api/sites?view=management` 可读取普通连接方式 `connectionModes`、匹配的授权提供方 `oauthProvider` 与订阅账号数 `oauthAccountCount`。
+
+- 普通站点编辑器执行整站修改、删除、批量操作、模型禁用时传入查询参数 `scope=ordinary`。同站有订阅账号时拒绝整站操作，批量请求逐项返回失败原因。
+- 普通编辑器探测模型时使用 `POST /api/sites/:id/probe-now?scope=ordinary`。若站点有订阅账号，接口返回 `409`。请求体中的 `scope` 可另选 `single` 或 `all` 来指定探测范围。
+- 流式接口 `GET /api/sites/:id/probe-stream` 的查询参数 `scope` 仅识别 `single` 和 `all`。`scope=ordinary` 在这里不提供共享站点保护。需要隔离普通连接时请使用上述 POST 接口。
+- 在「OAuth 管理」恢复内置授权站点时，使用 `PUT /api/sites/:id?view=management&scope=oauth`，请求体仅允许 `{"status":"active"}`。服务端按提供方登记的平台与地址核对站点，只恢复站点本身，保留各连接的启停状态。
 
 返回当前全部站点。响应除了站点自身字段，还会带上聚合出来的 `totalBalance` 和 `subscriptionSummary`。
 
@@ -654,6 +659,8 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/oauth-state-123/manual-cal
 `GET /api/oauth/connections`
 
 可用正整数 `siteId` 在分页前限定站点，返回的总数为该站点的订阅账号数。仍支持用 `accountId` 定位单个账号。
+
+`status` 表示连接的综合健康状态。`accountStatus` 和 `site.status` 分别表示账号和站点的状态。恢复站点后，仍需单独启用处于 `disabled` 状态的账号。
 
 示例：
 
