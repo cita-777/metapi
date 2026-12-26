@@ -1,3 +1,5 @@
+import { usesManagementKey } from '../domain/modelKey.js';
+import { OPENROUTER_URL } from '../../shared/platformIdentity.js';
 import { formInputStyle } from '../components/formStyles.js';
 /**
  * @Author: 橘子
@@ -237,6 +239,7 @@ const platformColors: Record<string, string> = {
   'new-api': 'badge-info',
   anyrouter: 'badge-warning',
   sub2api: 'badge-muted',
+  openrouter: 'badge-info',
   orcarouter: 'badge-warning',
   cheaperinference: 'badge-warning',
   nodecode: 'badge-warning',
@@ -252,6 +255,7 @@ const SITE_PLATFORM_OPTIONS = [
   { value: 'new-api', label: 'new-api', description: '聚合面板，适合多渠道统一管理' },
   { value: 'anyrouter', label: 'anyrouter', description: 'any大善人今天还能用吗' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
+  { value: 'openrouter', label: 'OpenRouter', description: 'API Key / 管理 Key' },
   { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },
   { value: 'cheaperinference', label: 'cheaperinference', description: 'Cheaper Inference 官方 OpenAI 兼容网关，ci_live_ API Key 直连' },
   { value: 'nodecode', label: 'nodecode', description: 'Nodecode 官方 OpenAI 兼容网关，sk-nc- API Key 直连' },
@@ -1349,6 +1353,7 @@ export default function Sites() {
       {createdSiteForChoice && (
         <SiteCreatedModal
           siteName={createdSiteForChoice.name}
+          platform={createdSiteForChoice.platform}
           initializationPresetId={createdSiteForChoice.initializationPresetId}
           initialSegment={
             getSiteInitializationPreset(createdSiteForChoice.initializationPresetId)?.initialSegment
@@ -1453,19 +1458,22 @@ export default function Sites() {
                     });
                     return;
                   }
-                  setForm((prev) => ({ ...prev, platform: value }));
+                  setForm((prev) => ({
+                    ...prev, platform: value,
+                    ...(editor?.mode === 'add' && usesManagementKey(value) ? { url: OPENROUTER_URL } : {}),
+                  }));
                   setSelectedInitializationPresetId(null);
                 }}
                 options={platformOptions}
                 placeholder="平台类型（可自动检测）"
               />
             </div>
-            <input
+            {!usesManagementKey(sitePlatform) && <input
               placeholder="外部签到/福利站点 URL（可选）"
               value={form.externalCheckinUrl}
               onChange={(e) => setForm((prev) => ({ ...prev, externalCheckinUrl: e.target.value }))}
               style={formInputStyle}
-            />
+            />}
           </ResponsiveFormGrid>
           {supportsCheckinPresets ? (
             <div style={{ display: 'grid', gap: 6 }}>
@@ -1523,13 +1531,13 @@ export default function Sites() {
                 {form.url.trim() === activeInitializationPreset.defaultUrl && (
                   <div>当前已自动填入官方地址；如需走自建网关，也可以直接改 URL。</div>
                 )}
-                <div>推荐模型：{activeInitializationPreset.recommendedModels.join(' / ')}</div>
+                {activeInitializationPreset.recommendedModels.length > 0 && <div>推荐模型：{activeInitializationPreset.recommendedModels.join(' / ')}</div>}
               </div>
             </div>
           )}
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+          {!usesManagementKey(sitePlatform) && <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
             请填写准确的主站点 URL。这里填写主站点/面板/登录地址，用于登录、签到、面板接口和系统访问令牌管理；不要把 OpenAI/Gemini 请求路径直接填到主站点 URL；如果 API 请求地址和主站点不同，请在下面的 API 请求地址池里填写。
-          </div>
+          </div>}
           {!siteIdentityUnchanged && !(hasVersionPath && supportsCheckinPresets && hasNamedCheckinPreset)
             && primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' ? (
             <div className="alert alert-info animate-scale-in">
@@ -1542,7 +1550,7 @@ export default function Sites() {
               </div>
             </div>
           ) : null}
-          {primarySiteUrlAnalysis.action === 'preserve_api_path' && primarySiteUrlAnalysis.persistedUrl ? (
+          {!usesManagementKey(sitePlatform) && primarySiteUrlAnalysis.action === 'preserve_api_path' && primarySiteUrlAnalysis.persistedUrl ? (
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>

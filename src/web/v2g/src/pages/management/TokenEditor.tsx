@@ -1,3 +1,5 @@
+import { modelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useRef, useState } from "react";
 import { ApiError } from "../../../../api";
 import { createUuid } from "../../../../browser";
@@ -104,6 +106,7 @@ export function TokenEditor({
     mode: "upstream",
     unlimitedQuota: true,
     remainQuota: "",
+    limitUsd: "",
     expiresAt: "",
     allowIps: "",
     modelLimits: "",
@@ -127,6 +130,7 @@ export function TokenEditor({
   const target = connections.find(
     (account) => String(account.id) === accountId,
   );
+  const managed = usesManagementKey(target?.site.platform);
   const createsUpstream = !savedTokenId && draft.mode === "upstream";
   // 站点只返回了带星号的令牌时，填好完整令牌就直接启用；平时的启用和停用在列表里操作。
   const incomplete = value !== undefined && value.valueStatus !== "ready";
@@ -167,7 +171,7 @@ export function TokenEditor({
           label: `${account.displayName} · ${account.site.name}`,
           translate: false,
         }))}
-        onChange={(next) => patch({ accountId: next, token: "", group: "" })}
+        onChange={(next) => patch({ accountId: next, token: "", group: "", limitUsd: "" })}
       />
     </Field>
   );
@@ -208,12 +212,12 @@ export function TokenEditor({
               const payload = {
                 accountId: target.id,
                 name: draft.name,
-                group: draft.group,
+                group: managed ? undefined : draft.group,
                 ...(enables ? { enabled: true } : {}),
                 isDefault: canBeDefault && draft.isDefault,
                 modelAllowlist: draft.modelAllowlist,
                 ...(draft.token ? { token: draft.token } : {}),
-                ...(createsUpstream
+                ...(createsUpstream && managed ? modelKeyCreation(draft.limitUsd, operationKey.current) : createsUpstream
                   ? {
                       unlimitedQuota: draft.unlimitedQuota,
                       remainQuota: draft.unlimitedQuota
@@ -303,8 +307,8 @@ export function TokenEditor({
       )}
       <Field label="令牌名称">
         <Input
-          required
-          placeholder="例如 metapi"
+          required={!managed}
+          placeholder={managed ? "metapi" : "例如 metapi"}
           value={draft.name}
           onChange={(event) => patch({ name: event.target.value })}
         />
@@ -320,11 +324,11 @@ export function TokenEditor({
           />
         </Field>
       )}
-      <TokenGroupField
+      {!managed && <TokenGroupField
         accountId={target?.id}
         value={draft.group}
         onChange={(group) => patch({ group })}
-      />
+      />}
       <Toggle
         label="设为默认令牌"
         hint="通道没有指定令牌时使用"
@@ -332,7 +336,8 @@ export function TokenEditor({
         disabled={!canBeDefault}
         onChange={(isDefault) => patch({ isDefault })}
       />
-      {createsUpstream && (
+      {createsUpstream && managed && <ModelKeyLimit value={draft.limitUsd} onChange={(limitUsd) => patch({ limitUsd })} />}
+      {createsUpstream && !managed && (
         <FormSection title="额度与限制">
           <Toggle
             label="不限额度"

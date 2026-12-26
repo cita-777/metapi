@@ -1,3 +1,5 @@
+import { usesManagementKey } from "../../../../domain/modelKey";
+import { OPENROUTER_URL } from "../../../../../shared/platformIdentity.js";
 import { useRef, useState } from "react";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
@@ -310,6 +312,7 @@ export function SiteEditor({
         onChange={(platform) =>
           patch({
             platform,
+            ...(!value && usesManagementKey(platform) ? { url: OPENROUTER_URL } : {}),
             initializationPresetId: "",
             checkinPreset: "auto",
           })
@@ -462,7 +465,7 @@ export function SiteEditor({
           }
         />
       </FormSection>
-      <FormSection title="签到">
+      {!usesManagementKey(draft.platform) && <FormSection title="签到">
         <CheckinFields
           site={value}
           platform={draft.platform}
@@ -479,7 +482,7 @@ export function SiteEditor({
             }
           />
         </Field>
-      </FormSection>
+      </FormSection>}
       <FormSection title="自动测速">
         <Toggle
           label="余额刷新后自动测速"

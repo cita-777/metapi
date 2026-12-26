@@ -170,6 +170,27 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
+### OpenRouter
+
+选择 **OpenRouter** 预设，平台标识为 `openrouter`。输入 `openrouter.ai`、`https://openrouter.ai/api` 或完整地址均会使用 `https://openrouter.ai/api/v1`。已经作为 OpenAI 兼容接口添加的站点保留原配置。
+
+| 手上的凭据 | 怎么添加 | 保存后可以做什么 |
+|---|---|---|
+| 普通 API Key | 在「API Key」中填写 | 发现可用模型，转发请求，按权限查看账户余额和累计消费 |
+| 管理 Key | 在「管理 Key」中填写 | 查询余额和累计消费，可选新建专用模型 Key |
+
+管理 Key 仅用于管理。**「自动创建模型 Key」默认勾选，保存会在你的 OpenRouter 账号中新增一个名为 `metapi` 的模型 Key**。可填写大于零的 USD 消费限额，留空表示不限。取消勾选后，可随时在「账号令牌」中创建，或粘贴自己保留的完整模型 Key。
+
+- OpenRouter 仅在创建成功时返回一次完整 Key，Metapi 会先保存再发现模型。创建结果不明时，请先到 [OpenRouter 的 Keys 页面](https://openrouter.ai/settings/keys) 核对，避免重复创建。模型发现失败可直接刷新模型。
+- 同步会跳过只能读取名称和标签的远端记录，保留本地令牌。移除、启用和停用只影响本地记录，远端 Key 需要在 OpenRouter 管理。
+- 余额为账户总额度减累计消费，单位为 USD，可能为负。受限赠送额度单独计算，不计入该余额。组织账号如提示无余额权限，可改用管理 Key 查询。查询失败会保留上次余额，转发状态不受影响。
+- 仪表盘按连接合计余额。同一钱包的多个 Key 建议放在同一个管理连接下，分别添加为连接会重复计入余额。
+- 通过 `/models/user` 读取用户可用的文本对话模型，保留完整模型名和上下文长度。转发支持 Chat、Messages 和 Responses。固定的输入和输出价格按每百万 token 展示，浮动价格、无法换算的价格和额外按次收费不作固定报价。未取得单价时，使用日志仍沿用网关的通用用量估算，实际扣费以 OpenRouter 为准。
+
+接口字段见 [OpenRouter OpenAPI](https://openrouter.ai/openapi.json)。
+
+---
+
 ### OrcaRouter
 
 **适用平台：** [OrcaRouter](https://www.orcarouter.ai) 官方 OpenAI 兼容网关

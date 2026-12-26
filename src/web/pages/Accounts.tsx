@@ -1,3 +1,6 @@
+import { modelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
+import { createUuid } from '../browser.js';
+import { ModelKeyFields } from './accounts/ModelKeyFields.js';
 import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -50,6 +53,7 @@ const ACCOUNT_SEGMENTS: Array<{
   value: ConnectionsSegment;
   label: string;
   tooltip: string;
+  managementTooltip?: string;
   tooltipSide: "top" | "bottom";
   tooltipAlign: "start" | "center" | "end";
 }> = [
@@ -57,6 +61,7 @@ const ACCOUNT_SEGMENTS: Array<{
     value: "session",
     label: "账号管理",
     tooltip: "用于签到、余额、状态维护",
+    managementTooltip: "管理账号凭据、余额和连接状态",
     tooltipSide: "bottom",
     tooltipAlign: "start",
   },
@@ -64,6 +69,7 @@ const ACCOUNT_SEGMENTS: Array<{
     value: "apikey",
     label: "API Key管理",
     tooltip: "只有 Base URL + Key 时使用，只负责代理调用",
+    managementTooltip: "使用 API Key 转发请求，部分平台还支持查询余额",
     tooltipSide: "bottom",
     tooltipAlign: "center",
   },
@@ -93,6 +99,9 @@ function createTokenForm(credentialMode: "session" | "apikey" = "session") {
     proxyUrl: "",
     credentialMode,
     skipModelFetch: false,
+    autoCreateModelKey: true,
+    limitUsd: "",
+    creationId: createUuid(),
   };
 }
 
@@ -287,6 +296,13 @@ export default function Accounts() {
     ],
     [sites, activeSegment, addMode],
   );
+  const managed = usesManagementKey(selectedTokenSite?.platform);
+  const editingManaged = usesManagementKey(editingAccount?.site?.platform);
+  const missingKeyAction = (account: { id: number; hasModelKey?: boolean }) => account.hasModelKey === false && (
+    <button className="btn btn-link" onClick={() => navigate(`/accounts?segment=tokens&create=1&accountId=${account.id}`)}>
+      新建或粘贴
+    </button>
+  );
   const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
   const isSub2ApiSelected =
     (selectedTokenSite?.platform || "").toLowerCase() === "sub2api";
@@ -319,6 +335,7 @@ export default function Accounts() {
     const username =
       typeof account?.username === "string" ? account.username.trim() : "";
     if (username) return username;
+    if (usesManagementKey(account?.site?.platform)) return account.site.name;
     return resolveAccountCredentialMode(account) === "apikey"
       ? "API Key 连接"
       : "未命名";
@@ -345,11 +362,16 @@ export default function Accounts() {
     setSelectedAccountIds((current) => current.filter((id) => accounts.some((account) => account.id === id
       && account.status !== "disabled" && account.site?.status !== "disabled")));
   }, [accounts, enabledOnly]);
+  const hasManagementSite = sites.some((site) => usesManagementKey(site.platform));
+  const onlyManagementPlatform = visibleAccounts.length > 0
+    && visibleAccounts.every((account) => usesManagementKey(account.site?.platform));
   const allVisibleAccountsSelected =
     visibleAccounts.length > 0 &&
     visibleAccounts.every((account) => selectedAccountIds.includes(account.id));
   const verifyFailureHint = buildVerifyFailureHint(verifyResult);
-  const addAccountPrereqHint = buildAddAccountPrereqHint(verifyResult);
+  const addAccountPrereqHint = managed
+    ? activeSegment === "apikey" ? "添加连接前请先验证 API Key" : "添加连接前请先验证管理 Key"
+    : buildAddAccountPrereqHint(verifyResult);
 
   const setSegment = (nextSegment: ConnectionsSegment) => {
     const params = new URLSearchParams(location.search);
@@ -485,7 +507,9 @@ export default function Accounts() {
       });
       if (tokenVerificationRequestRef.current !== requestId) return;
       setVerifyResult(result);
-      if (result.success) {
+      if (result.success && managed) {
+        toast.success(result.tokenType === "session" ? "管理 Key 验证成功" : "API Key 验证成功");
+      } else if (result.success) {
         if (result.tokenType === "apikey") {
           toast.success(
             `API Key 验证成功（可用模型 ${result.modelCount || 0} 个）`,
@@ -516,7 +540,7 @@ export default function Accounts() {
       !verifyResult?.success &&
       !tokenForm.skipModelFetch
     ) {
-      toast.error("请先验证 Token 成功后再添加账号");
+      toast.error(managed ? addAccountPrereqHint : "请先验证 Token 成功后再添加账号");
       return;
     }
     const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
@@ -540,7 +564,11 @@ export default function Accounts() {
             ? Number.parseInt(tokenForm.tokenExpiresAt.trim(), 10)
             : undefined,
         credentialMode,
-        skipModelFetch: tokenForm.skipModelFetch,
+        ...(managed && credentialMode === "session" ? {
+          autoCreateModelKey: tokenForm.autoCreateModelKey,
+          ...(tokenForm.autoCreateModelKey ? modelKeyCreation(tokenForm.limitUsd, tokenForm.creationId) : {}),
+        } : {}),
+        skipModelFetch: !managed && tokenForm.skipModelFetch,
         proxyUrl: tokenForm.proxyUrl.trim() || undefined,
       });
       if (result?.batch) {
@@ -822,6 +850,9 @@ export default function Accounts() {
         reason: account.runtimeHealth?.reason || "连接凭证已过期，请更新凭证",
       };
     }
+    if (account.hasModelKey === false && account.status === "active" && account.site?.status === "active") {
+      return { ...runtimeHealthMap.degraded, label: "待配置", reason: "还没有可用于转发的模型 Key" };
+    }
     const capabilities = resolveAccountCapabilities(account);
     const fallbackState =
       account.status === "disabled" || account.site?.status === "disabled"
@@ -994,8 +1025,8 @@ export default function Accounts() {
         unitCost: editForm.unitCost.trim()
           ? Number(editForm.unitCost.trim())
           : null,
-        accessToken: editForm.accessToken.trim(),
-        apiToken: editForm.apiToken.trim() || null,
+        accessToken: editForm.accessToken.trim() || (editingManaged ? undefined : ""),
+        apiToken: editForm.apiToken.trim() || (editingManaged ? undefined : null),
         isPinned: editForm.isPinned,
         refreshToken: editForm.refreshToken.trim() || null,
         tokenExpiresAt: editForm.tokenExpiresAt.trim()
@@ -1321,7 +1352,7 @@ export default function Accounts() {
     if (
       openRebind &&
       target.status === "expired" &&
-      !resolveAccountCapabilities(target).proxyOnly
+      !usesManagementKey(target.site?.platform) && !resolveAccountCapabilities(target).proxyOnly
     ) {
       setShowAdd(false);
       if (!rebindTarget || rebindTarget.id !== target.id) {
@@ -1409,7 +1440,7 @@ export default function Accounts() {
                     placeholder="自定义排序"
                   />
                 </div>
-                {activeSegment === "session" && (
+                {activeSegment === "session" && !onlyManagementPlatform && (
                   <button
                     onClick={() =>
                       withLoading(
@@ -1491,7 +1522,7 @@ export default function Accounts() {
                 placeholder="自定义排序"
               />
             </div>
-            {activeSegment === "session" && (
+            {activeSegment === "session" && !onlyManagementPlatform && (
               <button
                 onClick={async () => {
                   setShowMobileTools(false);
@@ -1553,7 +1584,7 @@ export default function Accounts() {
             key={segment.value}
             type="button"
             onClick={() => setSegment(segment.value)}
-            data-tooltip={segment.tooltip}
+            data-tooltip={hasManagementSite && segment.managementTooltip ? tr(segment.managementTooltip) : segment.tooltip}
             data-tooltip-side={segment.tooltipSide}
             data-tooltip-align={segment.tooltipAlign}
             style={{
@@ -1666,7 +1697,7 @@ export default function Accounts() {
                 ? "添加 API Key 连接"
                 : addMode === "login"
                   ? "账号密码登录"
-                  : "添加 Session 连接"
+                  : managed ? "添加管理 Key" : "添加 Session 连接"
             }
             maxWidth={860}
             bodyStyle={{ display: "flex", flexDirection: "column", gap: 12 }}
@@ -1678,7 +1709,7 @@ export default function Accounts() {
           >
             {activeSegment === "session" ? (
               <>
-                <div
+                {!managed && <div
                   style={{
                     display: "flex",
                     gap: 0,
@@ -1744,7 +1775,7 @@ export default function Accounts() {
                   >
                     账号密码登录
                   </button>
-                </div>
+                </div>}
 
                 {addMode === "token" ? (
                   <div
@@ -1754,7 +1785,7 @@ export default function Accounts() {
                       gap: 12,
                     }}
                   >
-                    <div className="info-tip">
+                    {!managed && <div className="info-tip">
                       <div>
                         <div style={{ fontWeight: 600, marginBottom: 4 }}>
                           当前分段仅创建 Session 连接
@@ -1804,12 +1835,17 @@ export default function Accounts() {
                           </a>
                         </div>
                       </div>
-                    </div>
+                    </div>}
                     <ModernSelect
                       value={String(tokenForm.siteId)}
                       onChange={(nextValue) => {
                         const nextSiteId = Number.parseInt(nextValue, 10) || 0;
-                        setTokenForm((f) => ({ ...f, siteId: nextSiteId }));
+                        const changesManagement = managed || usesManagementKey(sites.find((site) => site.id === nextSiteId)?.platform);
+                        setTokenForm((f) => ({
+                          ...f,
+                          siteId: nextSiteId,
+                          ...(changesManagement ? { accessToken: "", platformUserId: "", creationId: createUuid(), limitUsd: "", autoCreateModelKey: true } : {}),
+                        }));
                         setVerifyResult(null);
                       }}
                       options={siteSelectOptions}
@@ -1832,6 +1868,15 @@ export default function Accounts() {
                       }
                       style={inputStyle}
                     />
+                    {managed ? <>
+                      <label>管理 Key
+                        <input type="password" style={inputStyle} value={tokenForm.accessToken} autoComplete="off"
+                          onChange={(event) => setTokenForm({ ...tokenForm, accessToken: event.target.value.trim() })} />
+                      </label>
+                      <ModelKeyFields create={tokenForm.autoCreateModelKey} limit={tokenForm.limitUsd}
+                        onCreate={(autoCreateModelKey) => setTokenForm({ ...tokenForm, autoCreateModelKey })}
+                        onLimit={(limitUsd) => setTokenForm({ ...tokenForm, limitUsd })} />
+                    </> : <>
                     <textarea
                       placeholder="粘贴 Session Access Token 或浏览器 Cookie"
                       value={tokenForm.accessToken}
@@ -1877,6 +1922,7 @@ export default function Accounts() {
                         若站点要求 New-Api-User / User-ID，请在这里提前填写。
                       </div>
                     </div>
+                    </>}
                     {isSub2ApiSelected && (
                       <>
                         <div
@@ -1972,9 +2018,9 @@ export default function Accounts() {
                                 d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
                               />
                             </svg>
-                            Session 凭证有效（Access Token / Cookie）
+                            {managed ? "管理 Key 验证成功" : "Session 凭证有效（Access Token / Cookie）"}
                           </div>
-                          <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+                          {!managed && <div style={{ fontSize: 12, lineHeight: 1.8 }}>
                             <div>
                               用户名:{" "}
                               <strong>
@@ -2007,7 +2053,7 @@ export default function Accounts() {
                                   : "未找到"}
                               </span>
                             </div>
-                          </div>
+                          </div>}
                         </div>
                       )}
                     {verifyResult &&
@@ -2038,7 +2084,7 @@ export default function Accounts() {
                               verifyResult.message,
                             ) || "Token 无效或已过期"}
                           </div>
-                          <div
+                          {!managed && <div
                             style={{
                               fontSize: 12,
                               color: "var(--color-text-muted)",
@@ -2046,7 +2092,7 @@ export default function Accounts() {
                             }}
                           >
                             {verifyFailureHint || "请检查 Token 是否正确"}
-                          </div>
+                          </div>}
                         </div>
                       )}
                     <div style={{ display: "flex", gap: 8 }}>
@@ -2069,7 +2115,7 @@ export default function Accounts() {
                             验证中...
                           </>
                         ) : (
-                          "验证 Token"
+                          managed ? "验证管理 Key" : "验证 Token"
                         )}
                       </button>
                       <button
@@ -2205,11 +2251,13 @@ export default function Accounts() {
               <div
                 style={{ display: "flex", flexDirection: "column", gap: 12 }}
               >
-                <div className="info-tip">
+                {managed ? (
+                  <button className="btn btn-ghost" onClick={() => navigate(`/accounts?create=1&siteId=${tokenForm.siteId}`)}>改用管理 Key</button>
+                ) : <div className="info-tip">
                   API Key
                   连接只用于代理转发，不会自动派生账号令牌。系统会按站点平台能力自动引导到
                   Session 或 API Key 创建流程。
-                </div>
+                </div>}
                 {createIntentPreset && (
                   <div className="alert alert-info animate-scale-in">
                     <div className="alert-title">
@@ -2266,6 +2314,8 @@ export default function Accounts() {
                     setTokenForm((f) => ({
                       ...f,
                       siteId: nextSiteId,
+                      ...(managed || usesManagementKey(sites.find((site) => site.id === nextSiteId)?.platform)
+                        ? { accessToken: "", platformUserId: "", skipModelFetch: false } : {}),
                       credentialMode: "apikey",
                     }));
                     setVerifyResult(null);
@@ -2329,6 +2379,7 @@ export default function Accounts() {
                 <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
                   支持换行、空格、逗号批量粘贴多个 API Key。
                 </div>
+                {!managed && <>
                 <div
                   style={{ display: "flex", flexDirection: "column", gap: 4 }}
                 >
@@ -2374,6 +2425,7 @@ export default function Accounts() {
                   />
                   <span>跳过模型验证（直接添加 API Key）</span>
                 </label>
+                </>}
                 {verifyResult &&
                   verifyResult.success &&
                   verifyResult.tokenType === "apikey" && (
@@ -2402,7 +2454,7 @@ export default function Accounts() {
                         </svg>
                         API Key 验证成功
                       </div>
-                      <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+                      {!managed && <div style={{ fontSize: 12, lineHeight: 1.8 }}>
                         <div>
                           可用模型:{" "}
                           <strong>{verifyResult.modelCount} 个</strong>
@@ -2413,7 +2465,7 @@ export default function Accounts() {
                             {verifyResult.modelCount > 10 ? " ..." : ""}
                           </div>
                         )}
-                      </div>
+                      </div>}
                     </div>
                   )}
                 {verifyResult &&
@@ -2442,7 +2494,7 @@ export default function Accounts() {
                         {normalizeVerifyFailureMessage(verifyResult.message) ||
                           "Token 无效或已过期"}
                       </div>
-                      <div
+                      {!managed && <div
                         style={{
                           fontSize: 12,
                           color: "var(--color-text-muted)",
@@ -2450,7 +2502,7 @@ export default function Accounts() {
                         }}
                       >
                         {verifyFailureHint || "请检查 Token 是否正确"}
-                      </div>
+                      </div>}
                     </div>
                   )}
                 <div style={{ display: "flex", gap: 8 }}>
@@ -2912,6 +2964,18 @@ export default function Accounts() {
                   }
                   style={inputStyle}
                 />
+                {editingManaged ? <>
+                  {resolveAccountCredentialMode(editingAccount) === "session" && (
+                    <label>管理 Key
+                      <input type="password" autoComplete="off" placeholder="留空则不修改" style={inputStyle}
+                        value={editForm.accessToken} onChange={(event) => setEditForm({ ...editForm, accessToken: event.target.value })} />
+                    </label>
+                  )}
+                  <label>API Key
+                    <input type="password" autoComplete="off" placeholder="留空则不修改" style={inputStyle}
+                      value={editForm.apiToken} onChange={(event) => setEditForm({ ...editForm, apiToken: event.target.value })} />
+                  </label>
+                </> : <>
                 <label
                   style={{
                     display: "flex",
@@ -2954,6 +3018,7 @@ export default function Accounts() {
                   }
                   style={{ ...inputStyle, fontFamily: "var(--font-mono)" }}
                 />
+                </>}
                 <input
                   placeholder="代理地址（可选，如 http://127.0.0.1:7890）"
                   value={editForm.proxyUrl}
@@ -3016,7 +3081,7 @@ export default function Accounts() {
                     const health = resolveRuntimeHealth(a);
                     const isExpanded = expandedAccountIds.includes(a.id);
                     const hintMessage =
-                      a.status === "expired" && !capabilities.proxyOnly
+                      a.status === "expired" && !capabilities.proxyOnly && !usesManagementKey(a.site?.platform)
                         ? "账号已过期，请重新绑定"
                         : health.reason || "-";
                     return (
@@ -3048,7 +3113,7 @@ export default function Accounts() {
                             >
                               {connectionMode === "apikey"
                                 ? "API Key"
-                                : "Session"}
+                                : usesManagementKey(a.site?.platform) ? "管理 Key" : "Session"}
                             </span>
                             {parseAccountExtraConfig(a).proxyUrl && (
                               <span
@@ -3124,6 +3189,7 @@ export default function Accounts() {
                               >
                                 {health.reason}
                               </span>
+                              {missingKeyAction(a)}
                             </div>
                           }
                         />
@@ -3137,9 +3203,9 @@ export default function Accounts() {
                                   color: "var(--color-text-primary)",
                                 }}
                               >
-                                ${(a.balance || 0).toFixed(2)}
+                                {usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balance || 0).toFixed(2)}`}
                               </div>
-                              <div
+                              {!usesManagementKey(a.site?.platform) && <div
                                 style={{
                                   fontSize: 11,
                                   color:
@@ -3150,16 +3216,16 @@ export default function Accounts() {
                                 }}
                               >
                                 +{(a.todayReward || 0).toFixed(2)}
-                              </div>
+                              </div>}
                             </div>
                           }
                         />
                         <MobileField
-                          label="已用"
+                          label={usesManagementKey(a.site?.platform) ? "累计消费" : "已用"}
                           value={
                             <div>
-                              <div>${(a.balanceUsed || 0).toFixed(2)}</div>
-                              <div
+                              <div>{usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balanceUsed || 0).toFixed(2)}`}</div>
+                              {!usesManagementKey(a.site?.platform) && <div
                                 style={{
                                   fontSize: 11,
                                   color:
@@ -3170,7 +3236,7 @@ export default function Accounts() {
                                 }}
                               >
                                 -{(a.todaySpend || 0).toFixed(2)}
-                              </div>
+                              </div>}
                             </div>
                           }
                         />
@@ -3186,7 +3252,7 @@ export default function Accounts() {
                                 />
                               }
                             />
-                            <MobileField
+                            {!usesManagementKey(a.site?.platform) && <MobileField
                               label="签到"
                               value={
                                 capabilities.canCheckin ? (
@@ -3225,7 +3291,7 @@ export default function Accounts() {
                                   </span>
                                 )
                               }
-                            />
+                            />}
                             <MobileField
                               label="账号状态"
                               value={
@@ -3318,7 +3384,7 @@ export default function Accounts() {
                                 </button>
                               )}
                               {a.status === "expired" &&
-                                !capabilities.proxyOnly && (
+                                !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
                                     className="btn btn-link btn-link-warning"
@@ -3367,8 +3433,8 @@ export default function Accounts() {
                       <th>站点</th>
                       <th>运行健康状态</th>
                       <th>余额</th>
-                      <th>已用</th>
-                      <th>签到</th>
+                      <th>{onlyManagementPlatform ? "累计消费" : "已用"}</th>
+                      {!onlyManagementPlatform && <th>签到</th>}
                       <th
                         className="accounts-actions-col"
                         style={{ textAlign: "right" }}
@@ -3417,7 +3483,7 @@ export default function Accounts() {
                               >
                                 {connectionMode === "apikey"
                                   ? "API Key"
-                                  : "Session"}
+                                  : usesManagementKey(a.site?.platform) ? "管理 Key" : "Session"}
                               </span>
                               {parseAccountExtraConfig(a).proxyUrl && (
                                 <span
@@ -3476,6 +3542,7 @@ export default function Accounts() {
                                   >
                                     {health.reason}
                                   </span>
+                                  {missingKeyAction(a)}
                                 </div>
                               );
                             })()}
@@ -3487,9 +3554,9 @@ export default function Accounts() {
                                 color: "var(--color-text-primary)",
                               }}
                             >
-                              ${(a.balance || 0).toFixed(2)}
+                              {usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balance || 0).toFixed(2)}`}
                             </div>
-                            <div
+                            {!usesManagementKey(a.site?.platform) && <div
                               style={{
                                 fontSize: 11,
                                 color:
@@ -3500,7 +3567,7 @@ export default function Accounts() {
                               }}
                             >
                               +{(a.todayReward || 0).toFixed(2)}
-                            </div>
+                            </div>}
                           </td>
                           <td
                             style={{
@@ -3508,8 +3575,8 @@ export default function Accounts() {
                               fontSize: 12,
                             }}
                           >
-                            <div>${(a.balanceUsed || 0).toFixed(2)}</div>
-                            <div
+                            <div>{usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balanceUsed || 0).toFixed(2)}`}</div>
+                            {!usesManagementKey(a.site?.platform) && <div
                               style={{
                                 fontSize: 11,
                                 color:
@@ -3520,9 +3587,9 @@ export default function Accounts() {
                               }}
                             >
                               -{(a.todaySpend || 0).toFixed(2)}
-                            </div>
+                            </div>}
                           </td>
-                          <td>
+                          {!onlyManagementPlatform && <td>
                             {capabilities.canCheckin ? (
                               <button
                                 type="button"
@@ -3558,7 +3625,7 @@ export default function Accounts() {
                                 不支持
                               </span>
                             )}
-                          </td>
+                          </td>}
                           <td
                             className="accounts-actions-cell"
                             style={{ textAlign: "right" }}
@@ -3649,7 +3716,7 @@ export default function Accounts() {
                                 </button>
                               )}
                               {a.status === "expired" &&
-                                !capabilities.proxyOnly && (
+                                !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
                                     className="btn btn-link btn-link-warning"

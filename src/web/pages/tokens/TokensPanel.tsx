@@ -1,5 +1,7 @@
 import { useRowLoading } from '../../components/useRowLoading.js';
-import { copyToClipboard } from '../../browser.js';
+import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
+import { modelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
+import { copyToClipboard, createUuid } from '../../browser.js';
 import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -110,6 +112,10 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     group: 'default',
     unlimitedQuota: true,
     remainQuota: '',
+    creationId: createUuid(),
+    limitUsd: '',
+    paste: false,
+    token: '',
     expiredTime: '',
     allowIps: '',
   };
@@ -151,6 +157,12 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const [groupOptions, setGroupOptions] = useState<string[]>(['default']);
   const [groupLoading, setGroupLoading] = useState(false);
   const [editGroupOptions, setEditGroupOptions] = useState<string[]>(['default']);
+  const managed = usesManagementKey(accounts.find((account) => account.id === form.accountId)?.site?.platform);
+  const editingManaged = usesManagementKey(editingToken?.site?.platform);
+  const deleting = deleteConfirm ? tokens.filter((token) =>
+    deleteConfirm.mode === 'single' ? token.id === deleteConfirm.tokenId : selectedTokenIds.includes(token.id)) : [];
+  const deletingManaged = deleting.some((token) => usesManagementKey(token.site?.platform));
+  const hasManagementConnection = accounts.some((account) => isAccountSyncable(account) && usesManagementKey(account.site?.platform));
   const [editGroupLoading, setEditGroupLoading] = useState(false);
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -203,7 +215,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   }, []);
 
   useEffect(() => {
-    if (!showAdd || !form.accountId) {
+    if (managed || !showAdd || !form.accountId) {
       setGroupLoading(false);
       setGroupOptions(['default']);
       return;
@@ -239,10 +251,10 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     return () => {
       cancelled = true;
     };
-  }, [showAdd, form.accountId]);
+  }, [showAdd, form.accountId, managed]);
 
   useEffect(() => {
-    if (!editingToken?.id || !editingToken?.accountId) {
+    if (editingManaged || !editingToken?.id || !editingToken?.accountId) {
       setEditGroupLoading(false);
       setEditGroupOptions(['default']);
       return;
@@ -277,7 +289,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     return () => {
       cancelled = true;
     };
-  }, [editingToken?.id, editingToken?.accountId]);
+  }, [editingToken?.id, editingToken?.accountId, editingManaged]);
 
   const accountClusteredTokens = useMemo(() => {
     const accountLabel = (token: any) => String(token?.account?.username || `account-${token?.accountId || 0}`).toLowerCase();
@@ -466,7 +478,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       isDefault: !!token?.isDefault,
     });
 
-    if (isMaskedPendingToken(token)) {
+    if (usesManagementKey(token.site?.platform) || isMaskedPendingToken(token)) {
       setEditingTokenValueLoading(false);
       return;
     }
@@ -519,7 +531,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         expectedRevision: editingToken.revision,
         name: editForm.name.trim() || editingToken.name,
         token: editForm.token.trim() || undefined,
-        group: editForm.group || 'default',
+        group: editingManaged ? undefined : editForm.group || 'default',
         enabled: editForm.enabled,
         isDefault: editForm.enabled && editForm.isDefault,
       });
@@ -568,7 +580,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
 
   const handleAddToken = async () => {
     if (!form.accountId) return;
-    if (!form.unlimitedQuota) {
+    if (!managed && !form.unlimitedQuota) {
       const remainQuota = Number.parseInt(form.remainQuota, 10);
       if (!Number.isFinite(remainQuota) || remainQuota <= 0) {
         toast.error('有限额度令牌请填写正整数额度');
@@ -580,7 +592,11 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       const remainQuota = form.unlimitedQuota
         ? undefined
         : Number.parseInt(form.remainQuota, 10);
-      await api.addAccountToken({
+      if (managed && form.paste && !form.token.trim()) throw new Error('请填写模型 Key');
+      await api.addAccountToken(managed ? {
+        accountId: form.accountId, name: form.name,
+        ...(form.paste ? { token: form.token.trim() } : modelKeyCreation(form.limitUsd, form.creationId)),
+      } : {
         accountId: form.accountId,
         name: form.name,
         group: form.group || 'default',
@@ -589,7 +605,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         expiredTime: form.expiredTime || undefined,
         allowIps: form.allowIps,
       });
-      toast.success('已在站点创建并同步令牌');
+      toast.success(managed ? '模型 Key 已保存' : '已在站点创建并同步令牌');
       setForm(initialCreateForm);
       setShowAdd(false);
       setCreateHintModelName('');
@@ -629,7 +645,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         }
         return;
       } else if (status === 'skipped') {
-        toast.info(`同步已跳过：${resolveSyncMessage(res, '账号缺少可用 Session Cookie')}`);
+        toast.info(res.reason === 'metadata_only' ? resolveSyncMessage(res, 'OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌') : `同步已跳过：${resolveSyncMessage(res, '账号缺少可用 Session Cookie')}`);
       } else {
         toast.success(`同步完成：新增 ${res.created || 0}，更新 ${res.updated || 0}`);
       }
@@ -702,6 +718,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   }, [load, toast]);
 
   const handleToggleAdd = useCallback(() => {
+    setForm((previous) => ({ ...previous, creationId: createUuid(), token: '', paste: false, limitUsd: '' }));
     setShowAdd((prev) => {
       const nextOpen = !prev;
       if (!nextOpen) setCreateHintModelName('');
@@ -863,7 +880,9 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       />
 
       <div className="info-tip" style={{ marginBottom: 12 }}>
-        新增令牌会调用站点 API 创建新密钥，再自动同步到本地。支持设置分组、额度、过期时间和 IP 白名单；已存在密钥可直接用“同步站点令牌”读取。
+        {hasManagementConnection
+          ? 'OpenRouter 不返回已有 Key 的完整内容，请新建或粘贴模型 Key'
+          : '新增令牌会调用站点 API 创建新密钥，再自动同步到本地。支持设置分组、额度、过期时间和 IP 白名单；已存在密钥可直接用“同步站点令牌”读取。'}
       </div>
 
       <DeleteConfirmModal
@@ -873,7 +892,11 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         title="确认删除令牌"
         confirmText="确认删除"
         loading={batchActionLoading || (deleteConfirm?.mode === 'single' && !!rowLoading[`token-${deleteConfirm.tokenId}-delete`])}
-        description={deleteConfirm?.mode === 'single'
+        description={deletingManaged
+          ? deleting.every((token) => usesManagementKey(token.site?.platform))
+            ? '仅移除本地记录，OpenRouter 上的 Key 仍然存在'
+            : 'OpenRouter 令牌仅从本地移除，其他站点的令牌会同时从上游删除'
+          : deleteConfirm?.mode === 'single'
           ? <>确定要删除令牌 <strong>{deleteConfirm.tokenName || `#${deleteConfirm.tokenId}`}</strong> 吗？</>
           : <>确定要删除选中的 <strong>{deleteConfirm?.count || 0}</strong> 个令牌吗？</>}
       />
@@ -933,7 +956,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                     style={inputStyle}
                   />
                 </div>
-                <div>
+                {!editingManaged && <div>
                   <div className="field-label">分组</div>
                   <ModernSelect
                     value={editForm.group || 'default'}
@@ -945,10 +968,17 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                     placeholder={editGroupLoading ? '分组加载中...' : '选择分组'}
                     disabled={editGroupLoading}
                   />
-                </div>
+                </div>}
                 <div style={{ gridColumn: '1 / -1' }}>
-                  <div className="field-label">令牌值</div>
-                  <textarea
+                  <div className="field-label">{editingManaged ? '模型 Key' : '令牌值'}</div>
+                  {editingManaged ? <input
+                    type="password"
+                    autoComplete="off"
+                    value={editForm.token}
+                    onChange={(event) => setEditForm({ ...editForm, token: event.target.value })}
+                    placeholder="留空则不修改"
+                    style={inputStyle}
+                  /> : <textarea
                     placeholder={editingTokenValueLoading ? '令牌加载中...' : '令牌值'}
                     value={editForm.token}
                     onChange={(e) => setEditForm((prev) => ({ ...prev, token: e.target.value }))}
@@ -960,7 +990,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                       lineHeight: 1.5,
                     }}
                     disabled={editingTokenValueLoading}
-                  />
+                  />}
                 </div>
               </ResponsiveFormGrid>
             </div>
@@ -1032,7 +1062,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                 setForm((prev) => ({
                   ...prev,
                   accountId: Number.parseInt(nextValue, 10) || 0,
-                  group: '',
+                  group: '', token: '', paste: false, creationId: createUuid(), limitUsd: '',
                 }));
               }}
               options={[
@@ -1068,6 +1098,18 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
               style={inputStyle}
             />
           </div>
+          {managed ? <>
+            <label>
+              <input type="checkbox" checked={form.paste} onChange={(event) => setForm({ ...form, paste: event.target.checked, token: '' })} />
+              粘贴已有模型 Key
+            </label>
+            {form.paste ? (
+              <label>模型 Key
+                <input type="password" autoComplete="off" style={inputStyle} value={form.token}
+                  onChange={(event) => setForm({ ...form, token: event.target.value })} />
+              </label>
+            ) : <ModelKeyFields create limit={form.limitUsd} onLimit={(limitUsd) => setForm({ ...form, limitUsd })} />}
+          </> : <>
           <div>
             <div className="field-label">分组</div>
             <ModernSelect
@@ -1120,6 +1162,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', fontSize: 12, color: 'var(--color-text-muted)' }}>
             将在选中账号所属站点直接创建新密钥
           </div>
+          </>}
         </ResponsiveFormGrid>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>
@@ -1129,7 +1172,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
             disabled={saving || !form.accountId}
             className="btn btn-primary"
           >
-            {saving ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 创建中...</> : '创建并同步令牌'}
+            {saving ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 创建中...</> : managed ? '保存模型 Key' : '创建并同步令牌'}
           </button>
         </div>
       </CenteredModal>
@@ -1169,7 +1212,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                         >
                           {isExpanded ? '收起' : '详情'}
                         </button>
-                        {!isPending ? (
+                        {!isPending && !usesManagementKey(token.site?.platform) ? (
                           <button
                             onClick={() => handleCopyToken(token.id, token.name || '')}
                             disabled={!!rowLoading[`${loadingPrefix}-copy`]}
@@ -1365,7 +1408,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                             {rowLoading[`${loadingPrefix}-default`] ? <span className="spinner spinner-sm" /> : '设默认'}
                           </button>
                         )}
-                        {!isPending ? (
+                        {!isPending && !usesManagementKey(token.site?.platform) ? (
                           <button
                             onClick={() => handleCopyToken(token.id, token.name || '')}
                             disabled={!!rowLoading[`${loadingPrefix}-copy`]}
@@ -1413,7 +1456,9 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           <div className="empty-state">
             <svg className="empty-state-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" /></svg>
             <div className="empty-state-title">暂无令牌</div>
-            <div className="empty-state-desc">可先同步站点令牌，或直接在站点创建新令牌。</div>
+            <div className="empty-state-desc">
+              {hasManagementConnection ? 'OpenRouter 不返回已有 Key 的完整内容，请新建或粘贴模型 Key' : '可先同步站点令牌，或直接在站点创建新令牌。'}
+            </div>
           </div>
         )}
       </div>

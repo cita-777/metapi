@@ -21,7 +21,7 @@ function lampsOf(
 ): ConnectionLamp[] {
   const peak = Math.log10(Math.max(0, ...accounts.map((account) => account.balance ?? 0)) + 1);
   return [...accounts]
-    .sort((left, right) => (right.balance ?? -1) - (left.balance ?? -1))
+    .sort((left, right) => (right.balance ?? -Infinity) - (left.balance ?? -Infinity))
     .map((account) => {
       const problem = connectionProblem(account);
       return {

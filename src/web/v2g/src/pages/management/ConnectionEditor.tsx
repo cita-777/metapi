@@ -1,3 +1,5 @@
+import { modelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
@@ -122,6 +124,8 @@ export function ConnectionEditor({
     provider: oauthMode ? (value?.oauthProvider ?? initialProvider) : "",
     projectId: "",
     accessToken: "",
+    autoCreateModelKey: true,
+    limitUsd: "",
     platformUserId: value?.platformUserId ? String(value.platformUserId) : "",
     proxyUrl: "",
     clearProxy: false,
@@ -178,7 +182,8 @@ export function ConnectionEditor({
       mode !== "password" || !value || (hasSiteTokens(value) && value.siteId === site.id),
     ) : [];
   const modes = availableModes(selectedSite);
-  const panel = modes.includes("session");
+  const managed = usesManagementKey(selectedSite?.platform);
+  const panel = !managed && modes.includes("session");
   const sub2api = selectedSite?.platform === "sub2api";
   // 编程套餐类站点没有模型列表接口：按预设填好推荐模型并跳过验证，否则无法添加或编辑。
   const detectedPreset =
@@ -188,7 +193,7 @@ export function ConnectionEditor({
   const preset =
     !value && detectedPreset?.recommendedSkipModelFetch ? detectedPreset : null;
   const skipModelFetch =
-    apiKeyMode &&
+    apiKeyMode && !managed &&
     (draft.skipModelFetch ??
       Boolean(detectedPreset?.recommendedSkipModelFetch));
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
@@ -196,7 +201,7 @@ export function ConnectionEditor({
   const batch = !value && !saved && keys.length > 1;
   // 普通连接的编号不包含同址的订阅账号。
   const linked = selectedSite ? selectedSite.accountCount - (selectedSite.oauthAccountCount ?? 0) : 0;
-  const defaultName = !value && !saved && apiKeyMode && selectedSite
+  const defaultName = !value && !saved && (apiKeyMode || managed) && selectedSite
     ? ordinarySiteName(selectedSite) + (linked > 0 && !batch ? ` #${linked + 1}` : "")
     : "";
   // 单独的代理优先于系统代理，改用系统代理时要一起清掉。
@@ -262,7 +267,7 @@ export function ConnectionEditor({
   const changeTarget = (change: Partial<typeof draft>) => {
     // 切换站点或凭据类型时，上一份凭据和手填模型不能带到新的目标。
     patch({
-      accessToken: "", username: "", password: "", platformUserId: "",
+      autoCreateModelKey: true, limitUsd: "", accessToken: "", username: "", password: "", platformUserId: "",
       refreshToken: "", tokenExpiresAt: "", skipModelFetch: undefined, projectId: "",
       ...change,
     });
@@ -309,7 +314,7 @@ export function ConnectionEditor({
       sortOrder: draft.sortOrder,
       unitCost: draft.unitCost === "" ? null : Number(draft.unitCost),
       ...(draft.status === "expired" ? {} : { status: draft.status }),
-      checkinEnabled: draft.checkin && !apiKeyMode && draft.mode !== "oauth",
+      checkinEnabled: !managed && draft.checkin && !apiKeyMode && draft.mode !== "oauth",
     };
     // 服务器没有在这次保存里读取模型时补上这一步，否则启用后仍是 0 个模型。
     const finish = async (
@@ -393,7 +398,7 @@ export function ConnectionEditor({
 
     if (!selectedSite) throw new Error("请选择所属站点");
     if (!modes.some((mode) => mode === draft.mode)) throw new Error("请选择站点支持的连接方式");
-    if (apiKeyMode && keys.some(isNewApiAccessToken))
+    if (!managed && apiKeyMode && keys.some(isNewApiAccessToken))
       throw new Error("这是站点级访问令牌，不是 API Key");
     const accessToken = draft.accessToken.trim();
     if (draft.mode !== "password" && !accessToken) {
@@ -401,7 +406,7 @@ export function ConnectionEditor({
         throw new Error("更换站点或连接方式后，请填写新的凭据");
       if (!currentAccountId)
         throw new Error(
-          apiKeyMode ? "请填写 API Key" : "请填写访问令牌或 Cookie",
+          apiKeyMode ? "请填写 API Key" : managed ? "请填写管理 Key" : "请填写访问令牌或 Cookie",
         );
     }
     if (currentAccountId && keys.length > 1)
@@ -603,6 +608,10 @@ export function ConnectionEditor({
               {
                 ...credential,
                 ...metadata,
+                ...(managed && !apiKeyMode ? {
+                  autoCreateModelKey: draft.autoCreateModelKey,
+                  ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd, operationKey.current) : {}),
+                } : {}),
                 // 批量添加时由服务器按“名称 #1”编号，不能让每条都用同一个显示名。
                 ...(batch ? { displayName: undefined, accessTokens: keys } : {}),
                 ...(skipModelFetch ? { skipModelFetch } : {}),
@@ -679,6 +688,7 @@ export function ConnectionEditor({
   };
 
   const savedMessage = (completed: Record<string, unknown>) => {
+    if (managed && !apiKeyMode && !draft.autoCreateModelKey && !value) return "还没有可用于转发的模型 Key，请到令牌页新建或粘贴";
     if (completed.reusedAccount === true)
       return "这个账号已有连接，凭据已更新";
     const label = value ? "连接已保存" : "连接已添加";
@@ -831,14 +841,14 @@ export function ConnectionEditor({
           </Field>
         ))}
       {!oauthMode && modes.length > 1 && (
-        <Field group label="连接方式" hint={MODE_HINTS[draft.mode]}>
+        <Field group label="连接方式" hint={managed ? undefined : MODE_HINTS[draft.mode]}>
           <Choice
             tiles
             label="连接方式"
             value={draft.mode}
             options={modes.map((mode) => ({
               value: mode,
-              label: mode === "apikey" ? "API Key" : mode === "session" ? "站点级访问令牌" : "账号密码",
+              label: mode === "apikey" ? "API Key" : mode === "session" ? managed ? "管理 Key" : "站点级访问令牌" : "账号密码",
             }))}
             onChange={(mode) => {
               if (mode !== draft.mode) changeTarget({ mode, username: value?.username ?? "" });
@@ -942,6 +952,24 @@ export function ConnectionEditor({
         </>
       ) : (
         <>
+          {managed && !apiKeyMode ? (
+            <>
+              <Field label="管理 Key">
+                <Input type="password" autoComplete="off" value={draft.accessToken}
+                  placeholder={value && !identityChanged ? "留空则不修改" : undefined}
+                  onChange={(event) => patch({ accessToken: event.target.value })} />
+              </Field>
+              {!currentAccountId && (
+                <>
+                  <Toggle label="自动创建模型 Key" checked={draft.autoCreateModelKey}
+                    onChange={(autoCreateModelKey) => patch({ autoCreateModelKey })} />
+                  {draft.autoCreateModelKey
+                    ? <ModelKeyLimit value={draft.limitUsd} onChange={(limitUsd) => patch({ limitUsd })} />
+                    : <p className="text-sm">还没有可用于转发的模型 Key，请到令牌页新建或粘贴</p>}
+                </>
+              )}
+            </>
+          ) : (
           <Field label={apiKeyMode ? "API Key" : "站点级访问令牌"}>
             <Textarea
               autoComplete="off"
@@ -965,7 +993,8 @@ export function ConnectionEditor({
               onChange={(event) => patch({ accessToken: event.target.value })}
             />
           </Field>
-          {apiKeyMode && keys.some(isNewApiAccessToken) && (
+          )}
+          {!managed && apiKeyMode && keys.some(isNewApiAccessToken) && (
             <div className="cb-well flex flex-wrap items-center justify-between gap-3 rounded-control py-2 pr-2 pl-4 text-sm">
               <p role="status">
                 {keys.length === 1
@@ -1028,7 +1057,7 @@ export function ConnectionEditor({
             patch({ status: enabled ? "active" : "disabled" })
           }
         />
-        {!apiKeyMode && draft.mode !== "oauth" && (
+        {!managed && !apiKeyMode && draft.mode !== "oauth" && (
           <Toggle
             label="自动签到"
             checked={draft.checkin}
@@ -1042,7 +1071,7 @@ export function ConnectionEditor({
             onChange={setEditedModels}
           />
         )}
-        {apiKeyMode &&
+        {!managed && apiKeyMode &&
           (!value || (!identityChanged && draft.accessToken.trim() !== "")) && (
           <Toggle
             label="跳过模型列表验证"

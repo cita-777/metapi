@@ -80,8 +80,8 @@
 **Metapi** 作为这些中转站之上的**元聚合层（Meta-Aggregation Layer）**，把多个站点统一到 **一个入口（可按项目配置多个下游 API Key）**——下游所有工具（Cursor、Claude Code、Codex、Open WebUI 等）即可无感接入全部模型。当前支持的上游范围已经不止传统聚合面板，还包括：
 
 - 聚合面板： [New API](https://github.com/QuantumNous/new-api)、[AnyRouter](https://anyrouter.top)、[Sub2API](https://github.com/Wei-Shaw/sub2api)
-- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OrcaRouter](https://www.orcarouter.ai)、[Cheaper Inference](https://cheaperinference.com)、[Nodecode](https://nodecode.ai/abliterated)
-- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference，Nodecode
+- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OpenRouter](https://openrouter.ai)、[OrcaRouter](https://www.orcarouter.ai)、[Cheaper Inference](https://cheaperinference.com)、[Nodecode](https://nodecode.ai/abliterated)
+- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OpenRouter，OrcaRouter，无限星河，Cheaper Inference，Nodecode
 - OAuth 连接：Codex、Claude、Antigravity
 
 详细接法见 [上游接入](./docs/upstream-integration.md) 与 [OAuth 管理](./docs/oauth.md)。
@@ -235,6 +235,7 @@
 | **New API**   | `new-api`   | 新一代大模型网关     |
 | **AnyRouter** | `anyrouter` | 通用路由平台         |
 | **Sub2API**   | `sub2api`   | 订阅制中转平台       |
+| **OpenRouter** | `openrouter` | 支持 Chat、Messages 和 Responses，发现可用模型，查询美元余额和累计消费，可用管理 Key 新建模型 Key |
 | **OrcaRouter** | `orcarouter` | 官方 OpenAI 兼容网关 |
 | **Cheaper Inference** | `cheaperinference` | 官方 OpenAI 兼容网关 |
 | **Nodecode** | `nodecode` | 官方 OpenAI 兼容网关 |
