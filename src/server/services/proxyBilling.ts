@@ -29,6 +29,7 @@ function toPricingOverride(meta: SelfLogBillingMeta | null): ProxyBillingPricing
   if (!meta) return null;
   return {
     modelRatio: meta.modelRatio,
+    nonInputModelRatio: meta.nonInputModelRatio,
     completionRatio: meta.completionRatio,
     cacheRatio: meta.cacheRatio,
     cacheCreationRatio: meta.cacheCreationRatio,

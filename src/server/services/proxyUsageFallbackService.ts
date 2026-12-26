@@ -48,7 +48,7 @@ interface ProxyUsageFallbackInput {
   requestEndedAtMs: number;
   localLatencyMs: number;
   upstreamUsagePresent?: boolean;
-  isStream?: boolean;
+  streamEnded?: boolean;
   clientRequestId?: string;
   usage: ProxyUsage & Partial<ParsedProxyUsage>;
 }
@@ -62,6 +62,7 @@ export interface ProxyUsageFallbackResult extends ProxyUsage {
 
 export interface SelfLogBillingMeta {
   modelRatio: number;
+  nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio: number;
   cacheCreationRatio: number;
@@ -263,10 +264,13 @@ function parseSub2ApiBillingMeta(
     const amount = parseFiniteNumber(cost);
     return tokens > 0 && amount != null && amount >= 0 ? amount / tokens : fallback;
   };
-  const basePrice = unitPrice(row.input_cost, inputTokens, 0) || 1 / QUOTA_PER_UNIT;
-  const ratio = (cost: unknown, tokens: number) => unitPrice(cost, tokens, basePrice) / basePrice;
+  const inputPrice = unitPrice(row.input_cost, inputTokens, 1 / QUOTA_PER_UNIT);
+  // 输入免费时，输出和缓存仍可收费。仅这些分项使用标准单价作倍率分母。
+  const ratioBase = inputPrice === 0 ? 1 / QUOTA_PER_UNIT : inputPrice;
+  const ratio = (cost: unknown, tokens: number) => unitPrice(cost, tokens, inputPrice) / ratioBase;
   return {
-    modelRatio: basePrice * QUOTA_PER_UNIT,
+    modelRatio: inputPrice * QUOTA_PER_UNIT,
+    ...(inputPrice === 0 ? { nonInputModelRatio: 1 } : {}),
     completionRatio: ratio(row.output_cost, outputTokens),
     cacheRatio: ratio(row.cache_read_cost, cacheReadTokens),
     cacheCreationRatio: ratio(row.cache_creation_cost, cacheCreationTokens),
@@ -433,7 +437,7 @@ async function fetchSelfLogMatch(input: ProxyUsageFallbackInput, matchInput: Sel
     if (!sub2api && !items.length) continue;
     const matched = findBestSelfLogMatch(items, matchInput, claim);
     // Sub2API 在转发完成后异步批量写入。只对已结束的流补查，复用成功凭据和原查询预算。
-    if (!sub2api || matched || !input.isStream || deadline - Date.now() <= SUB2API_RECHECK_MS) return matched;
+    if (!sub2api || matched || !input.streamEnded || deadline - Date.now() <= SUB2API_RECHECK_MS) return matched;
     await sleep(SUB2API_RECHECK_MS);
     const timeout = Math.min(deadline - Date.now(), SUB2API_RECHECK_TIMEOUT_MS);
     if (timeout <= 0) return null;
@@ -481,16 +485,15 @@ function matchesSub2ApiUsage(item: SelfLogItem, input: SelfLogMatchInput): boole
       && item.requestTimeMs <= input.localLatencyMs + SUB2API_DURATION_TOLERANCE_MS;
   }
   if (delta > MATCH_MAX_CREATED_DELTA_MS || usage.completionTokens !== item.completionTokens) return false;
-  if (isUsageMissing(usage) && !usage.cacheReadTokens && !usage.cacheCreationTokens) return item.totalTokens === 0;
+  const reported = usage.reportedCache ?? { read: usage.cacheReadTokens, creation: usage.cacheCreationTokens };
+  if (isUsageMissing(usage) && !reported.read && !reported.creation) return item.totalTokens === 0;
   const read = item.billingMeta?.cacheReadTokens ?? 0;
   const created = item.billingMeta?.cacheCreationTokens ?? 0;
-  // 分离计数时零也是有效用量。只给出了总输入时，解析器用零填充缺失的缓存明细。
-  const cacheMatches = (local: number | undefined, remote: number) => (
-    local == null || (local === 0 && usage.promptTokensIncludeCache !== false) || local === remote
-  );
-  if (!cacheMatches(usage.cacheReadTokens, read) || !cacheMatches(usage.cacheCreationTokens, created)) return false;
-  return (usage.promptTokensIncludeCache !== false && usage.promptTokens === item.promptTokens)
-    || (usage.promptTokensIncludeCache !== true && usage.promptTokens === item.promptTokens - read - created);
+  if (reported.read != null && reported.read !== read) return false;
+  if (reported.creation != null && reported.creation !== created) return false;
+  const included = usage.promptTokensIncludeCache ?? reported.includedInPrompt;
+  return (included !== false && usage.promptTokens === item.promptTokens)
+    || (included !== true && usage.promptTokens === item.promptTokens - read - created);
 }
 
 export function findBestSelfLogMatch(

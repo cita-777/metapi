@@ -145,7 +145,7 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
         const latency = Date.now() - startTime;
         const parsedUsage = parseProxyUsage(data);
         await recordProxyAttemptSuccess({
-          ...attempt, parsedUsage, httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs,
+          ...attempt, parsedUsage, upstreamHeaders: upstream.headers, httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs,
         });
         return reply.code(upstream.status).send(data);
       } catch (err: any) {

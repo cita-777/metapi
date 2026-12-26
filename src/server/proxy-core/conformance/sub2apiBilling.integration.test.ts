@@ -119,3 +119,78 @@ it('两个同用量的并发流按请求标识分别入账，免费请求也计�
     await upstream.close();
   }
 });
+
+it.each([
+  ['completions', false], ['completions', true], ['embeddings', false],
+] as const)('%s (stream=%s) 按上游响应头区分两条用量相同的账单', async (format, stream) => {
+  const upstream = Fastify({ forceCloseConnections: true });
+  const model = 'fixture-' + format;
+  const output = format === 'completions' ? 1_000_000 : 0;
+  const usage = { prompt_tokens: 1_000_000, completion_tokens: output, total_tokens: 1_000_000 + output };
+  upstream.post('/v1/' + format, (_request, reply) => {
+    reply.header('X-Client-Request-ID', 'second');
+    const payload = format === 'completions' ? { choices: [{ text: 'ok' }], usage } : { data: [{ embedding: [1] }], usage };
+    return stream ? reply.type('text/event-stream').send(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`) : payload;
+  });
+  let lookups = 0;
+  upstream.get('/api/v1/usage', () => {
+    lookups++;
+    return { code: 0, data: { items: ['first', 'second'].map((id, i) => ({
+      model, id: i + 1, request_id: 'client:' + id, api_key: { key: 'fake' },
+      input_tokens: usage.prompt_tokens, output_tokens: output, created_at: Date.now(), duration_ms: 20,
+      input_cost: output ? 0 : 1, output_cost: output ? 1 : 0, actual_cost: i ? 1 : 3, rate_multiplier: 1,
+    })) } };
+  });
+  upstream.get('/api/pricing', () => ({ data: [] }));
+  try {
+    const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    const created = await harness.fixture('sub2api', [{ url, sourceModel: model }]);
+    const response = await harness.send(format, created.model, created.key.key, stream);
+    const body = await response.text();
+    expect(response.status, body).toBe(200);
+    expect(body).toContain(stream ? '[DONE]' : 'usage');
+    await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
+    const [log] = await created.logs();
+    expect(log.estimatedCost).toBe(1);
+    expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('self-log');
+    expect(lookups).toBe(1);
+    if (format === 'completions') {
+      expect(JSON.parse(log.billingDetails!).breakdown).toMatchObject({
+        inputPerMillion: 0, inputCost: 0, outputPerMillion: 1, outputCost: 1, totalCost: 1,
+      });
+    }
+  } finally {
+    await upstream.close();
+  }
+});
+
+it('Chat 流只有用量没有内容时，发送 502 之前仅查一次账单', async () => {
+  const { config } = await import('../../config.js');
+  const previous = config.proxyEmptyContentFailEnabled;
+  const upstream = Fastify({ forceCloseConnections: true });
+  const model = 'fixture-empty-chat';
+  const usage = { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 };
+  upstream.post('/v1/chat/completions', (_request, reply) => reply.type('text/event-stream').send(
+    `data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`,
+  ));
+  let lookups = 0;
+  upstream.get('/api/v1/usage', () => {
+    lookups++;
+    return { code: 0, data: { items: [] } };
+  });
+  upstream.get('/api/pricing', () => ({ data: [{ model_name: model, model_ratio: 1, completion_ratio: 1 }] }));
+  try {
+    config.proxyEmptyContentFailEnabled = true;
+    const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    const created = await harness.fixture('sub2api', [{ url, sourceModel: model }]);
+    const response = await harness.send('chat', created.model, created.key.key, true);
+    const raw = await response.text();
+    expect(response.status, raw).toBe(502);
+    expect(raw).toContain('empty content');
+    expect(lookups).toBe(1);
+    expect(await created.logs()).toMatchObject([{ status: 'failed', promptTokens: 100, completionTokens: 5 }]);
+  } finally {
+    config.proxyEmptyContentFailEnabled = previous;
+    await upstream.close();
+  }
+});

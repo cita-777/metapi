@@ -1,4 +1,6 @@
 import { fetchMock } from '../test-fixtures/undiciMock.js';
+import { mergeProxyUsage, parseProxyUsage } from './proxyUsageParser.js';
+import { resolveProxyLogBilling } from './proxyBilling.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { readFileSync } from 'node:fs';
@@ -247,6 +249,69 @@ describe('Sub2API 账单归属', () => {
     fetchMock.mockReset();
   });
 
+  it.each([
+    ['OpenAI 显式零读取', { input_tokens: 100, input_tokens_details: { cached_tokens: 0 } }, false],
+    ['OpenAI 读写都缺失', { input_tokens: 100 }, true],
+    ['OpenAI 仅读取', { input_tokens: 100, input_tokens_details: { cached_tokens: 80 } }, true],
+    ['OpenAI 显式零写入', { input_tokens: 100, input_tokens_details: { cached_tokens: 80, cache_creation_tokens: 0 } }, false],
+    ['Anthropic 仅读取', { input_tokens: 10, cache_read_input_tokens: 80 }, true],
+    ['Anthropic 仅写入', { input_tokens: 10, cache_creation_input_tokens: 10 }, true],
+    ['Anthropic 显式零读取', { input_tokens: 10, cache_read_input_tokens: 0 }, false],
+    ['Anthropic 分时写入为零', { input_tokens: 10, cache_creation: { ephemeral_5m_input_tokens: 0 } }, false],
+  ] as const)('%s 时读写缓存独立匹配', async (_label, input, expected) => {
+    respond({ input_tokens: 10, cache_read_tokens: 80, cache_creation_tokens: 10, output_tokens: 5 });
+    const parsed = parseProxyUsage({ usage: { ...input, output_tokens: 5 } });
+    expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).recoveredFromSelfLog).toBe(expected);
+  });
+
+  it('OpenAI 后续帧缺失缓存时保留早先的零读取，排除另一个同用量请求', async () => {
+    respond(
+      { input_tokens: 10, cache_read_tokens: 90, output_tokens: 5, actual_cost: 2 },
+      { input_tokens: 100, cache_read_tokens: 0, output_tokens: 5, actual_cost: 1 },
+    );
+    const first = parseProxyUsage({ usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0 } } });
+    const parsed = mergeProxyUsage(first, parseProxyUsage({ usage: { output_tokens: 5 } }));
+    expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).estimatedCostFromQuota).toBe(1);
+  });
+
+  it('仅带缓存的 Anthropic 帧参与账单匹配，不改变其他平台使用的计费数值', async () => {
+    const parsed = mergeProxyUsage(
+      parseProxyUsage({ usage: { cache_read_input_tokens: 90 } }),
+      parseProxyUsage({ usage: { input_tokens: 100, output_tokens: 5 } }),
+    );
+    expect(parsed).toMatchObject({
+      promptTokens: 100, completionTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null,
+    });
+    respond(
+      { input_tokens: 10, cache_read_tokens: 90, output_tokens: 5, actual_cost: 2 },
+      { input_tokens: 100, cache_read_tokens: 80, output_tokens: 5, actual_cost: 3 },
+      { input_tokens: 100, cache_read_tokens: 90, output_tokens: 5, actual_cost: 1 },
+    );
+    expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: parsed })).estimatedCostFromQuota).toBe(1);
+  });
+
+  it.each([
+    [0, 0], [undefined, 2],
+  ])('输入费用为 %s 时独立保留输出与缓存价格', async (input_cost, expectedInput) => {
+    const million = 1_000_000;
+    respond({
+      input_tokens: million, output_tokens: million, cache_read_tokens: million, cache_creation_tokens: million,
+      input_cost, output_cost: 1, cache_read_cost: 0.25, cache_creation_cost: 0.5, rate_multiplier: 1, actual_cost: 1.75,
+    });
+    const parsedUsage = parseProxyUsage({ usage: { input_tokens: 3 * million, output_tokens: million } });
+    const input = request();
+    const resolvedUsage = await resolveProxyUsageWithSelfLogFallback({ ...input, usage: parsedUsage });
+    const bill = await resolveProxyLogBilling({
+      site: { ...input.site, id: serial }, account: { id: serial }, modelName: input.modelName, parsedUsage, resolvedUsage,
+    });
+    expect(bill.estimatedCost).toBe(1.75);
+    expect(bill.billingDetails?.breakdown).toEqual({
+      inputPerMillion: expectedInput, inputCost: expectedInput, outputPerMillion: 1, outputCost: 1,
+      cacheReadPerMillion: 0.25, cacheReadCost: 0.25, cacheCreationPerMillion: 0.5, cacheCreationCost: 0.5, totalCost: 1.75,
+    });
+    expect(Object.values(bill.billingDetails!.pricing).every(Number.isFinite)).toBe(true);
+  });
+
   it('输入含读写缓存时按总输入和输出匹配，允许上游比本地短很多', async () => {
     respond({ cache_read_tokens: 213800, cache_creation_tokens: 88, cache_creation_5m_tokens: 88 });
     const result = await resolveProxyUsageWithSelfLogFallback(request());
@@ -376,7 +441,7 @@ describe('Sub2API 账单归属', () => {
     vi.useFakeTimers();
     try {
       respond({ output_tokens: 300 });
-      const pending = resolveProxyUsageWithSelfLogFallback({ ...request(), isStream: true });
+      const pending = resolveProxyUsageWithSelfLogFallback({ ...request(), streamEnded: true });
       await vi.advanceTimersByTimeAsync(1000);
       expect(await pending).toMatchObject({ ...usage, recoveredFromSelfLog: false });
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -394,7 +459,7 @@ describe('Sub2API 账单归属', () => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       }));
       const pending = resolveProxyUsageWithSelfLogFallback({
-        ...request(), account: { accessToken: 'panel', apiToken: 'other' }, isStream: true,
+        ...request(), account: { accessToken: 'panel', apiToken: 'other' }, streamEnded: true,
       });
       await vi.advanceTimersByTimeAsync(1150);
       expect(await pending).toMatchObject({ ...usage, recoveredFromSelfLog: false });

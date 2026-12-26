@@ -13,6 +13,7 @@ import {
   type AttemptBillingInput,
   type NoChannelProxyLog,
   type SurfaceProxyLog,
+  type UsageResponseContext,
 } from '../proxyAccounting.js';
 
 export { writeNoChannelProxyLog, type NoChannelProxyLog };
@@ -24,6 +25,7 @@ import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertSe
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
+import type { ParsedProxyUsage as SurfaceUsageSummary } from '../../services/proxyUsageParser.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
 import { dispatchRuntimeRequest } from '../executors/runtimeExecutor.js';
 import type { BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
@@ -93,15 +95,6 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
   };
   tokenValue: string;
   tokenName?: string | null;
-};
-
-type SurfaceUsageSummary = {
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  promptTokensIncludeCache: boolean | null;
 };
 
 type SurfaceResolvedUsageSummary = Awaited<ReturnType<typeof resolveSurfaceUsage>>;
@@ -371,11 +364,10 @@ function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, 
 }
 
 /** 上游流中断后，仍须结算已实际收到的用量；没有用量的失败只记尝试日志。 */
-export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, 'status' | 'errorMessage'> & {
+export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, 'status' | 'errorMessage'> & UsageResponseContext & {
   selected: SurfaceSuccessSelectedChannel;
   modelActual: string;
   requestStartedAtMs: number;
-  upstreamHeaders?: { get(name: string): string | null };
   parsedUsage: SurfaceUsageSummary;
   upstreamUsagePresent: boolean;
   recordDownstreamCost: (cost: number) => void | Promise<void>;
@@ -427,7 +419,7 @@ export async function recordProxyAttemptFailure(input: RouteAttempt & {
   errorText: string;
   firstByteLatencyMs?: number | null;
   latencyMs?: number;
-  stream?: { parsedUsage: SurfaceUsageSummary; upstreamUsagePresent: boolean };
+  stream?: UsageResponseContext & { parsedUsage: SurfaceUsageSummary; upstreamUsagePresent: boolean };
   malformedResponse?: boolean;
   attemptTimedOut?: boolean;
 }) {
@@ -463,13 +455,12 @@ type SurfaceLogEntry = Omit<SurfaceProxyLog,
   'warningScope' | 'selected' | 'modelActual' | 'clientContext' | 'downstreamApiKeyId' | 'downstreamPath'
 > & { selected: SurfaceSelectedChannel };
 
-export async function recordSurfaceSuccess(input: {
+export async function recordSurfaceSuccess(input: UsageResponseContext & {
   selected: SurfaceSuccessSelectedChannel;
   requestedModel: string;
   modelName: string;
   parsedUsage: SurfaceUsageSummary;
   upstreamUsagePresent?: boolean;
-  upstreamHeaders?: { get(name: string): string | null } | null;
   requestStartedAtMs: number;
   isStream?: boolean | null;
   firstByteLatencyMs?: number | null;
@@ -762,7 +753,7 @@ export function createSurfaceFailureToolkit(input: {
       return finalizeRetryAsExecutionFailure(args.errorMessage || 'network failure');
     },
 
-    async recordStreamFailure(args: {
+    async recordStreamFailure(args: UsageResponseContext & {
       selected: SurfaceSuccessSelectedChannel;
       requestedModel: string;
       modelName: string;
@@ -775,7 +766,6 @@ export function createSurfaceFailureToolkit(input: {
       firstByteLatencyMs: number | null;
       parsedUsage: SurfaceUsageSummary;
       upstreamUsagePresent: boolean;
-      upstreamHeaders?: { get(name: string): string | null };
       recordDownstreamCost: (cost: number) => void;
     }) {
       const failure = args.errorMessage || 'stream processing failed';

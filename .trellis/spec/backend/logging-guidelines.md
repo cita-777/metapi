@@ -12,16 +12,21 @@
 
 ## 自助日志回填
 
-`resolveSurfaceUsage` 把本次尝试的起止时间、上游用量、缓存口径和可用的响应标识传给 `resolveProxyUsageWithSelfLogFallback`。New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗时筛选和额度换算。Sub2API 有用量时也查 `/api/v1/usage`，用同一条记录的扣费和缓存明细结算。
+`resolveSurfaceUsage` 把本次尝试的起止时间、上游用量、缓存口径和可用的响应标识传给 `resolveProxyUsageWithSelfLogFallback`。凡是经过该入口记账的成功或失败请求，都要传入上游响应头。没有 HTTP 响应时显式传 `null`。
+
+New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗时筛选和额度换算。Sub2API 有用量时也查 `/api/v1/usage`，用同一条记录的扣费和缓存明细结算。
 
 | Sub2API 条件 | 处理 |
 | --- | --- |
 | 有响应标识和对应的 `client:` 记录 | 用响应头 `X-Client-Request-ID` 与 `request_id` 关联。仍校验模型、时间窗口、可比的令牌和用量。完整令牌值优先于名称。 |
-| 有上游用量 | 输出必须相等。输入已含缓存时比较 `input_tokens + cache_read_tokens + cache_creation_tokens`，未含时比较 `input_tokens`。有明确的缓存数量时核对读写分项，保留响应的输入口径。耗时差不能否决一致的用量。 |
+| 有上游用量 | 输出必须相等。输入已含缓存时比较 `input_tokens + cache_read_tokens + cache_creation_tokens`，未含时比较 `input_tokens`。保留响应的输入口径。耗时差不能否决一致的用量。 |
+| 缓存字段 | 读、写分别核对。显式零值必须相等，缺项不参与比较。合并流帧时保留此前已上报的分项，不能把用于计费的补零当成上游报告的零。 |
 | 无上游用量 | 要求令牌或请求标识能确认归属，创建时间靠近请求结束。上游耗时可以短于本地用时，缺失或明显超过本地用时则放弃回填。 |
 | 多条记录仍可匹配 | 只有费用、用量和计费明细等价时才可互换。进程内按面板和记录标识限时去重，不能依赖返回顺序。冲突时保留本地结果。 |
-| 流结束时暂未查到 | 在结束下游响应后，用已成功的凭据限时补查一次，计入同一查询预算。首次命中和非流请求不补查。 |
+| 流结束时暂未查到 | 仅当下游响应已结束，才用已成功的凭据限时补查一次，计入同一查询预算。首次命中、非流请求和仍需发送错误响应的流式请求均不补查。 |
 
 `actual_cost` 为零时按免费结算，字段缺失时保留估价，不能拿倍率前的 `total_cost` 当扣费。用 `rate_multiplier` 记录分组倍率，不再对实际扣费乘一次倍率。日志、计费明细总额、下游密钥和渠道成本共用同一个结算值。回填只影响当前尝试。
 
-回归用 `proxyUsageFallbackService.sub2api.test.ts` 核对候选归属与补查预算，用 `sub2apiBilling.integration.test.ts` 核对 Responses 流终帧、日志明细、渠道累计和路由实测均价。
+有输入用量时，`input_cost` 为零表示输入免费，缺失才用默认输入价。输出与缓存按各自的费用和用量换算单价，输入免费时须使用非零基准计算这些分项的倍率。
+
+回归用 `proxyUsageFallbackService.sub2api.test.ts` 核对候选归属、分项价格与补查预算，用 `sub2apiBilling.integration.test.ts` 核对响应标识、流结束时机、日志明细、渠道累计和路由实测均价。

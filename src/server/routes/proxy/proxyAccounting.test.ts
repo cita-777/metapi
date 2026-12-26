@@ -52,6 +52,7 @@ const zero = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 const parsed = {
   promptTokens: 4, completionTokens: 2, totalTokens: 6,
   cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null,
+  reportedCache: {},
 };
 const resolved = { promptTokens: 9, completionTokens: 3, totalTokens: 12 };
 const billingDetails = { source: 'catalog' };
@@ -242,10 +243,13 @@ describe('代理接口的日志、用量与路由记账', () => {
     fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
       start(controller) { controller.enqueue(new TextEncoder().encode(sse)); },
       pull(controller) { controller.error(new Error('stream interrupted')); },
-    })));
+    }), { headers: { 'X-Client-Request-ID': 'interrupted' } }));
     const response = await inject('/v1/completions', true);
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(sse);
+    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({
+      clientRequestId: 'interrupted', streamEnded: true,
+    }));
     await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...resolved, status: 'failed', terminationReason: 'upstream_error', isStream: true, httpStatus: 200, estimatedCost: 0.75,
     })));

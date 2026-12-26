@@ -133,7 +133,10 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         });
 
         if (isStream) {
-          const stream = await forwardCompletionsStream(upstream, reply);
+          const stream = {
+            ...await forwardCompletionsStream(upstream, reply),
+            upstreamHeaders: upstream.headers, downstreamEnded: reply.raw.writableEnded,
+          };
           const latencyMs = Date.now() - startTime;
           if (stream.failure !== undefined) {
             await recordProxyAttemptFailure({
@@ -141,7 +144,7 @@ export async function completionsProxyRoute(app: FastifyInstance) {
             });
           } else {
             await recordProxyAttemptSuccess({
-              ...attempt, parsedUsage: stream.parsedUsage, httpStatus: 200, latencyMs, firstByteLatencyMs,
+              ...attempt, ...stream, httpStatus: 200, latencyMs, firstByteLatencyMs,
             });
           }
           return;
@@ -179,7 +182,7 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         }
 
         await recordProxyAttemptSuccess({
-          ...attempt, parsedUsage, httpStatus: 200, latencyMs: latency, firstByteLatencyMs,
+          ...attempt, parsedUsage, upstreamHeaders: upstream.headers, httpStatus: 200, latencyMs: latency, firstByteLatencyMs,
         });
         return reply.send(data);
       } catch (err: any) {

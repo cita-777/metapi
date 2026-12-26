@@ -154,14 +154,18 @@ type BillingChannel = {
   tokenName?: string | null;
 };
 
-type UsageInput = {
+export type UsageResponseContext = {
+  upstreamHeaders: { get(name: string): string | null } | null;
+  downstreamEnded?: boolean;
+};
+
+type UsageInput = UsageResponseContext & {
   selected: BillingChannel;
   modelName: string;
   parsedUsage: ParsedUsage;
   requestStartedAtMs: number;
   latencyMs: number;
   isStream?: boolean | null;
-  upstreamHeaders?: { get(name: string): string | null } | null;
 };
 
 export function resolveSurfaceUsage(
@@ -180,7 +184,7 @@ export function resolveSurfaceUsage(
     requestEndedAtMs: requestStartedAtMs + latencyMs,
     localLatencyMs: latencyMs,
     ...(upstreamUsagePresent === undefined ? {} : { upstreamUsagePresent }),
-    ...(input.isStream ? { isStream: true } : {}),
+    ...(input.isStream && input.downstreamEnded ? { streamEnded: true } : {}),
     ...(clientRequestId ? { clientRequestId } : {}),
     usage: parsedUsage,
   });
