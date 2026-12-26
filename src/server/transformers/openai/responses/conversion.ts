@@ -558,19 +558,11 @@ export function convertOpenAiBodyToResponsesBody(
       ).trim();
       const reasoningSignature = asTrimmedString(item.reasoning_signature);
       if (reasoningContent || reasoningSignature) {
-        const reasoningItem: Record<string, unknown> = {
+        inputItems.push({
           type: 'reasoning',
-        };
-        if (reasoningContent) {
-          reasoningItem.summary = [{
-            type: 'summary_text',
-            text: reasoningContent,
-          }];
-        }
-        if (reasoningSignature) {
-          reasoningItem.encrypted_content = reasoningSignature;
-        }
-        inputItems.push(reasoningItem);
+          summary: reasoningContent ? [{ type: 'summary_text', text: reasoningContent }] : [],
+          ...(reasoningSignature ? { encrypted_content: reasoningSignature } : {}),
+        });
       }
 
       const normalizedContent = normalizeResponsesMessageContent('assistant', item.content);
@@ -978,7 +970,7 @@ export function convertResponsesBodyToOpenAiBody(
 
     if (itemType === 'reasoning') {
       flushPendingToolCalls();
-      const reasoningContent = toOpenAiMessageContent(item.summary ?? item.content ?? item);
+      const reasoningContent = toOpenAiMessageContent(item.summary ?? item.content);
       const reasoningSignature = asTrimmedString(item.encrypted_content);
       const hasReasoningContent = typeof reasoningContent === 'string'
         ? reasoningContent.trim().length > 0
@@ -999,7 +991,9 @@ export function convertResponsesBodyToOpenAiBody(
     flushPendingToolCalls();
     const role = asTrimmedString(item.role).toLowerCase() || 'user';
     const normalizedRole = role === 'developer' ? 'system' : role;
-    const content = toOpenAiMessageContent(item.content ?? item.input ?? item);
+    const content = toOpenAiMessageContent(
+      itemType === 'message' ? item.content : item.content ?? item.input ?? item,
+    );
 
     if (normalizedRole === 'tool') {
       const toolCallId = asTrimmedString(item.tool_call_id ?? item.call_id ?? item.id);
