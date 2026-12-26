@@ -4,6 +4,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
+import { isAnyRouterAccessToken, sharedAnyRouterReceipt } from './platforms/anyrouter.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
@@ -11,7 +12,14 @@ import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
-import { isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import {
+  isAlreadyCheckedInMessage,
+  isCloudflareChallenge,
+  isCloudflareTunnelError,
+  isManualVerificationRequiredMessage,
+  isTokenExpiredError,
+  isUnsupportedCheckinMessage,
+} from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
@@ -20,6 +28,7 @@ import {
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
+  readBoundPlatformUserId,
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
 } from './accountExtraConfig.js';
@@ -61,35 +70,6 @@ function disabledCheckinOutcome(): CheckinOutcome {
     logMessage: message,
     health: { state: 'disabled', reason: '站点已禁用' },
   };
-}
-
-function isAlreadyCheckedInMessage(message?: string | null): boolean {
-  if (!message) return false;
-  const text = message.trim();
-  if (!text) return false;
-  const normalized = text.toLowerCase();
-  return (
-    normalized.includes('already checked in') ||
-    normalized.includes('already signed') ||
-    normalized.includes('already sign in') ||
-    text.includes('\u4eca\u65e5\u5df2\u7b7e\u5230') ||
-    text.includes('\u4eca\u5929\u5df2\u7b7e\u5230') ||
-    text.includes('\u4eca\u5929\u5df2\u7ecf\u7b7e\u5230') ||
-    text.includes('\u4eca\u65e5\u5df2\u7ecf\u7b7e\u5230') ||
-    text.includes('\u5df2\u7ecf\u7b7e\u5230') ||
-    text.includes('\u5df2\u7b7e\u5230') ||
-    text.includes('\u91cd\u590d\u7b7e\u5230') ||
-    text.includes('\u7b7e\u5230\u8fc7')
-  );
-}
-
-function isManualVerificationRequiredMessage(message?: string | null): boolean {
-  if (!message) return false;
-  const text = message.toLowerCase();
-  return (
-    text.includes('turnstile token \u4e3a\u7a7a') ||
-    (text.includes('turnstile') && (text.includes('token') || text.includes('\u6821\u9a8c') || text.includes('\u9a8c\u8bc1')))
-  );
 }
 
 /** Translate a legacy adapter reply into a check-in outcome and its side effects. */
@@ -169,6 +149,68 @@ function inferRewardFromBalanceDelta(previousBalance: unknown, latestBalance: un
 
 type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
 type CheckinSiteRecord = typeof schema.sites.$inferSelect;
+type CheckinOptions = {
+  skipEvent?: boolean;
+  scheduleMode?: 'cron' | 'interval';
+  trigger?: 'manual' | 'batch';
+};
+type CheckinTask = Promise<CheckinResult & {
+  status: CheckinOutcome['status'];
+  skipped?: boolean;
+  reason?: string;
+}>;
+type PendingClaim = { accountId: number; task: CheckinTask };
+type BoundCheckin = {
+  userId: number | undefined;
+  reserveClaim: () => boolean;
+  shared?: PendingClaim;
+};
+
+/** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
+async function readClaimContext(
+  account: CheckinAccountRecord,
+  site: CheckinSiteRecord,
+  accessToken: string,
+  accountProxyUrl: string | null,
+  options?: CheckinOptions,
+) {
+  const authorized = await db.select().from(schema.accounts)
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
+  const latest: CheckinSiteRecord | undefined = authorized?.sites;
+  const credential: CheckinAccountRecord | undefined = authorized?.accounts;
+  // 旧调用只传 scheduleMode 表示定时任务，单连接路由显式声明手动触发。
+  const trigger = options?.trigger ?? (options?.scheduleMode ? 'batch' : 'manual');
+  if (!latest || latest.status === 'disabled' || latest.url !== site.url || latest.platform !== site.platform
+    || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
+    || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
+    || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
+    || !credential || credential.identityRevision !== account.identityRevision
+    || credential.status === 'disabled' || !hasCheckinSession(credential)
+    || credential.accessToken !== accessToken
+    || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
+    // 批量签到始终遵守自动签到开关。手动签到只在读取期间由开转关时中止。
+    || ((trigger === 'batch' || account.checkinEnabled) && !credential.checkinEnabled)) return null;
+  return { site: latest, account: credential };
+}
+
+/** 只使用已绑定的 ID，回执不明确时不自动重登再提交。 */
+async function runBoundCheckin(
+  account: CheckinAccountRecord,
+  site: CheckinSiteRecord,
+  adapter: PlatformAdapter,
+  bound: BoundCheckin,
+  options?: CheckinOptions,
+) {
+  const { userId } = bound;
+  const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
+  const canSubmitClaim = async () => {
+    const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, options);
+    return !!current && readBoundPlatformUserId(current.account.extraConfig) === userId
+      && bound.reserveClaim();
+  };
+  return withAccountProxyOverride(accountProxyUrl, () => adapter.checkin(site.url, account.accessToken, userId, canSubmitClaim));
+}
 
 /** Run the adapter's check-in, retrying once if automatic re-login succeeds. */
 async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, adapter: PlatformAdapter) {
@@ -202,7 +244,7 @@ async function resolvePresetOutcome(
   account: CheckinAccountRecord,
   site: CheckinSiteRecord,
   platform: string,
-  scheduleMode?: 'cron' | 'interval',
+  options?: CheckinOptions,
 ): Promise<CheckinOutcome> {
   let setting = site.checkinPreset;
   let execution: PresetExecution | { kind: 'preset_pending'; message: string };
@@ -271,20 +313,9 @@ async function resolvePresetOutcome(
         presetId: setting, platform, site, accessToken: currentAccount.accessToken, accountProxyUrl,
         refreshSession,
         async canSubmitClaim() {
-          const authorized = await db.select().from(schema.accounts)
-            .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-            .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
-          const latest: CheckinSiteRecord | undefined = authorized?.sites;
-          const credential: CheckinAccountRecord | undefined = authorized?.accounts;
-          if (!latest || latest.status === 'disabled' || latest.url !== site.url || latest.platform !== site.platform
-            || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
-            || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
-            || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
-            || !credential || credential.identityRevision !== account.identityRevision
-            || credential.status === 'disabled' || !hasCheckinSession(credential)
-            || credential.accessToken !== currentAccount.accessToken
-            || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
-            || ((!!scheduleMode || account.checkinEnabled) && !credential.checkinEnabled)) return false;
+          const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, options);
+          if (!context) return false;
+          const { site: latest } = context;
           if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
           const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
           return detection?.state === 'matched' && detection.presetId === setting;
@@ -343,13 +374,20 @@ async function resolvePresetOutcome(
     refreshedBalance: 'refreshedBalance' in execution ? execution.refreshedBalance : undefined,
     // Preset balance reads are origin-pinned; do not use legacy refresh or reward heuristics.
     refreshBalance: false,
-    advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && scheduleMode !== 'interval'),
+    advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && options?.scheduleMode !== 'interval'),
     inferReward: false,
     updateLegacyAccount: false,
   };
 }
 
-export async function checkinAccount(accountId: number, options?: { skipEvent?: boolean; scheduleMode?: 'cron' | 'interval' }) {
+const pendingCheckins = new Map<string, CheckinTask>();
+type ClaimGroup = {
+  participants: number;
+  owner?: PendingClaim;
+};
+const pendingClaims = new Map<string, ClaimGroup>();
+
+export async function checkinAccount(accountId: number, options?: CheckinOptions) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -360,6 +398,49 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
 
   const { accounts: account, sites: site } = rows[0];
+  if (!isAnyRouterAccessToken(site.platform, site.url, account.accessToken)) {
+    return runAccountCheckin(account, site, options);
+  }
+
+  // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
+  const userId = readBoundPlatformUserId(account.extraConfig) ?? undefined;
+  const key = `${account.id}:${account.identityRevision}:${site.id}:${userId}`;
+  const pending = pendingCheckins.get(key);
+  if (pending) return pending;
+
+  // 换令牌也会递增代次。仅在原请求已核实上游身份并进入提交阶段后，才允许同账号跨代次合并。
+  const claimKey = `${site.id}:${userId}`;
+  const group: ClaimGroup = pendingClaims.get(claimKey) ?? { participants: 0 };
+  if (group.owner?.accountId === accountId) return group.owner.task;
+  group.participants++;
+  pendingClaims.set(claimKey, group);
+  const bound: BoundCheckin = {
+    userId,
+    reserveClaim() {
+      if (!userId) return false;
+      // 不同连接即使保存了同一 ID 也要各自通过身份核对，再共享重叠的提交。
+      if (group.owner) {
+        bound.shared = group.owner;
+        return false;
+      }
+      group.owner = { accountId, task };
+      return true;
+    },
+  };
+  const task: CheckinTask = runAccountCheckin(account, site, options, bound).finally(() => {
+    pendingCheckins.delete(key);
+    // 已经在读状态的请求仍持有本组回执。提交结束后发起的新请求必须重新查询。
+    group.participants--;
+    if ((group.participants === 0 || group.owner?.task === task) && pendingClaims.get(claimKey) === group) {
+      pendingClaims.delete(claimKey);
+    }
+  });
+  pendingCheckins.set(key, task);
+  return task;
+}
+
+async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin) {
+  const accountId = account.id;
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
     accountId: account.id,
@@ -373,7 +454,13 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
     if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
 
     if (!adapter.supportsCheckinPresets) {
-      outcome = classifyLegacyCheckin(await runLegacyCheckin(account, site, adapter), options?.scheduleMode);
+      const result = boundCheckin
+        ? await runBoundCheckin(account, site, adapter, boundCheckin, options)
+        : await runLegacyCheckin(account, site, adapter);
+      const shared = boundCheckin?.shared;
+      if (shared?.accountId === accountId) return shared.task;
+      // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
+      outcome = classifyLegacyCheckin(shared ? sharedAnyRouterReceipt(await shared.task) : result, options?.scheduleMode);
     } else if (site.checkinPreset === 'none') {
       const message = '该站点已关闭签到';
       outcome = {
@@ -388,7 +475,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
         updateLegacyAccount: false,
       };
     } else {
-      outcome = await resolvePresetOutcome(account, site, adapter.platformName, options?.scheduleMode);
+      outcome = await resolvePresetOutcome(account, site, adapter.platformName, options);
     }
   }
 
@@ -444,7 +531,8 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
       }
     }
 
-    if (outcome.inferReward && !(parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message))) {
+    if (outcome.inferReward && !(boundCheckin && logReward === '0')
+      && !(parseCheckinRewardAmount(logReward) || parseCheckinRewardAmount(result.message))) {
       const balanceAge = Date.now() - Date.parse(account.lastBalanceRefresh ?? '');
       const inferredReward = balanceAge >= 0 && balanceAge <= REWARD_BALANCE_MAX_AGE_MS
         ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance)
@@ -545,6 +633,7 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
   const promises = Array.from(grouped.entries()).map(async ([_, siteRows]) => {
     for (const row of siteRows) {
       const r = await checkinAccount(row.accounts.id, {
+        trigger: 'batch',
         skipEvent: true,
         scheduleMode: options?.scheduleMode,
       });

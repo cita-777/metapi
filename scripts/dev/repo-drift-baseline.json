@@ -193,7 +193,7 @@
       "any": 5
     },
     "src/server/routes/api/accounts.ts": {
-      "any": 9
+      "any": 8
     },
     "src/server/routes/api/checkin.ts": {
       "any": 8
@@ -331,7 +331,7 @@
       "any": 2
     },
     "src/server/services/platforms/newApi.ts": {
-      "any": 35
+      "any": 33
     },
     "src/server/services/platforms/oneApi.ts": {
       "any": 9

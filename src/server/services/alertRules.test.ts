@@ -34,6 +34,13 @@ describe('alertRules', () => {
     })).toBe(false);
   });
 
+  it('已知回执状态时可忽略消息中的编号，仍识别明确的失效提示', () => {
+    const response = { status: 503, inferStatusFromMessage: false };
+    expect(isTokenExpiredError({ ...response, message: 'Service unavailable, request id: 401' })).toBe(false);
+    expect(isTokenExpiredError({ ...response, message: 'access token expired' })).toBe(true);
+    expect(isTokenExpiredError({ status: 503, message: 'upstream HTTP 401' })).toBe(true);
+  });
+
   it.each([
     [400, "Error code: 400 - {'error': {'code': 'invalid_argument', 'message': 'input token limit is 202752', 'type': 'invalid_request_error'}}"],
     [401, 'Model minimax-m3-free is not supported for format openai'],

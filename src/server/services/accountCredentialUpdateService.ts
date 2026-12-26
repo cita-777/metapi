@@ -6,6 +6,8 @@ import { commitVerifiedAccountIdentity, ResourceIdentityError } from './accountI
 import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
+import type { ApiTokenInfo } from './platforms/base.js';
+import { prepareAccountTokenVerification } from './accountTokenVerification.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { normalizeTokenForDisplay } from './accountTokenService.js';
@@ -33,9 +35,13 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   if (!adapter) throw new ResourceIdentityError(400, `不支持的平台：${site.platform}`);
   const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
-  const verified = await withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(
-    site.url, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
-  )).catch((error: unknown) => {
+  const verification = prepareAccountTokenVerification(
+    site, adapter, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
+  );
+  let discoveredTokens: ApiTokenInfo[] | undefined;
+  const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement((tokens) => {
+    discoveredTokens = tokens;
+  })).catch((error: unknown) => {
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
@@ -55,7 +61,8 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   // 同一个账号只换凭据时保留正在使用的 Key，站点返回的 Key 只用来补空缺，或替换站点上已经删除的 Key。
   let currentApiToken = sameIdentity && !isMaskedTokenValue(account.apiToken) ? account.apiToken?.trim() || null : null;
   if (currentApiToken && input.updates?.apiToken === undefined && verified.apiToken?.trim()) {
-    const listed = await withAccountProxyOverride(proxyUrl, async () => adapter.getApiTokens(site.url, input.accessToken, platformUserId)).catch(() => []);
+    const listed = discoveredTokens ?? await withAccountProxyOverride(proxyUrl,
+      () => adapter.getApiTokens(site.url, input.accessToken, platformUserId)).catch(() => []);
     if (isKeyRemovedUpstream(currentApiToken, listed)) currentApiToken = null;
   }
   const apiToken = input.updates?.apiToken === null ? null

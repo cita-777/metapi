@@ -1,0 +1,260 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { deferNextFetch, fetchMock } from '../../test-fixtures/undiciMock.js';
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ background: vi.fn(), converge: vi.fn(), diagnose: vi.fn() }));
+vi.mock('../../services/backgroundTaskService.js', () => ({ startBackgroundTask: mocks.background }));
+vi.mock('../../services/accountMutationWorkflow.js', () => ({
+  convergeAccountMutation: mocks.converge, rebuildRoutesBestEffort: vi.fn(),
+}));
+vi.mock('../../services/accountVerificationDiagnostics.js', () => ({ diagnoseAccountVerificationFailure: mocks.diagnose }));
+vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() }));
+
+const origin = 'https://anyrouter.top';
+const accessToken = `nap_${'C'.repeat(43)}`;
+const profile = { id: 7, username: 'test_456', status: 1, quota: 500_000 };
+const preview = '/api/accounts/verify-token';
+let app: FastifyInstance;
+let database: typeof import('../../db/index.js');
+let siteId: number;
+let requestId = 0;
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  const { accountsRoutes } = await import('./accounts.js');
+  const { checkinRoutes } = await import('./checkin.js');
+  app = await createRouteApp(accountsRoutes, checkinRoutes);
+});
+
+beforeEach(async () => {
+  fetchMock.mockReset();
+  mocks.diagnose.mockReset().mockResolvedValue({ reason: 'needs-user-id' });
+  mocks.background.mockReset().mockReturnValue({ task: { id: 'init' } });
+  mocks.converge.mockReset().mockResolvedValue({ refreshedModels: true, rebuiltRoutes: true });
+  const { db, schema } = database;
+  await db.delete(schema.resourceIdentityOperations).run();
+  await db.delete(schema.checkinLogs).run();
+  await db.delete(schema.events).run();
+  await db.delete(schema.sites).run();
+  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'anyrouter', url: origin }).returning().get();
+  siteId = site.id;
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function request(url: string, extra: Record<string, unknown> = {}) {
+  return app.inject({
+    method: 'POST', url, remoteAddress: `192.0.2.${++requestId}`,
+    payload: { siteId, accessToken, credentialMode: 'session', ...extra },
+  });
+}
+
+function verifyReplies(keys: string[] = []) {
+  fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
+  fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { items: keys.map((key) => ({ key, status: 1 })) } }));
+}
+
+describe('AnyRouter 站点级访问令牌验证和保存', () => {
+  it('预览与新建各自验证一次，跳过额外诊断，保存认证 ID 并继续发现模型', async () => {
+    verifyReplies(['sk-first']);
+    expect((await request(preview)).json()).toMatchObject({
+      success: true, tokenType: 'session', platformUserId: 7, apiToken: 'sk-first',
+    });
+    verifyReplies();
+    const saved = await request('/api/accounts', { platformUserId: 999 });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(JSON.parse(saved.json().extraConfig)).toMatchObject({ platformUserId: 7, credentialMode: 'session' });
+    expect(saved.json()).toMatchObject({ queued: true, apiTokenFound: false });
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/api/user/self', '/api/token/', '/api/user/self', '/api/token/',
+    ]);
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { items: [] } }));
+    await mocks.background.mock.calls[0][1]();
+    expect(mocks.converge).toHaveBeenCalledWith(expect.objectContaining({
+      refreshBalance: true, refreshModels: true, rebuildRoutes: true,
+    }));
+  });
+
+  it('预览成功后凭据过期，保存仍会拒绝且不入库', async () => {
+    verifyReplies();
+    expect((await request(preview)).json().success).toBe(true);
+    fetchMock.mockResolvedValueOnce(Response.json({ success: false, code: 'ACCESS_TOKEN_EXPIRED' }, { status: 401 }));
+    const created = await request('/api/accounts');
+    expect(created.statusCode).toBe(400);
+    expect(created.json().message).toContain('已过期');
+    expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
+    expect(mocks.background).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['PUT', 7, false], ['POST', 7, false], ['PUT', 999, true], ['POST', 999, true],
+    ['PUT', undefined, true], ['POST', undefined, true],
+  ] as const)('%s 换凭据时已有 ID %s 不会覆盖认证身份', async (method, previousId, changed) => {
+    const { db, schema } = database;
+    const account = await db.insert(schema.accounts).values({
+      siteId, username: 'previous_999', accessToken: 'old', apiToken: 'sk-keep', status: 'expired',
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: previousId }),
+    }).returning().get();
+    const key = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'existing', token: 'sk-keep', isDefault: true,
+    }).returning().get();
+    verifyReplies(changed ? ['sk-new'] : []);
+    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
+    const response = await app.inject({ method, url: path, payload: { accessToken } });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ success: true, identityChanged: changed });
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(current).toMatchObject({ status: 'active', accessToken, apiToken: changed ? 'sk-new' : 'sk-keep' });
+    expect(JSON.parse(current.extraConfig)).toMatchObject({ platformUserId: 7 });
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, key.id)).get())
+      .toMatchObject({ identityStatus: changed ? 'quarantined' : 'active', enabled: !changed });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('New-API-User');
+    expect(mocks.converge).toHaveBeenCalledWith(expect.objectContaining({ refreshModels: true }));
+  });
+
+  it.each([
+    ['PUT', 7], ['POST', 7], ['PUT', 456], ['POST', 456],
+  ] as const)('%s 换令牌时原用户为 %s，只有不同用户能在前一次签到返回前另行领取', async (method, previousId) => {
+    const { db, schema } = database;
+    const changed = previousId !== profile.id;
+    const account = await db.insert(schema.accounts).values({
+      siteId, username: 'test_456', accessToken: `nap_${'D'.repeat(43)}`,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: previousId }),
+    }).returning().get();
+    const trigger = () => app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+    const reply = (data: unknown) => fetchMock.mockResolvedValueOnce(Response.json({ success: true, data }));
+    const ready = { enabled: true, stats: { checked_in_today: false } };
+    reply({ ...profile, id: previousId });
+    reply(ready);
+    const claim = deferNextFetch();
+    const first = trigger();
+    await claim.started;
+    verifyReplies();
+    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
+    const replaced = await app.inject({ method, url: path, payload: { accessToken } });
+    expect(replaced.json()).toMatchObject({ success: true, identityChanged: changed });
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(current.identityRevision).toBe(account.identityRevision + 1);
+    reply(profile);
+    reply(ready);
+    reply({ quota_awarded: 0 });
+    reply({ ...profile, today_income: 0 });
+    const checkin = vi.spyOn(await import('../../services/checkinService.js'), 'checkinAccount');
+    const second = trigger();
+    const claims = () => fetchMock.mock.calls.filter(([url, init]) => url.endsWith('/api/user/checkin') && init.method === 'POST');
+    try {
+      // 确认第二个路由已开始读取新绑定，再放行原请求。
+      await vi.waitFor(() => expect(checkin).toHaveBeenCalled());
+      if (changed) await vi.waitFor(() => expect(claims()).toHaveLength(2));
+    } finally {
+      claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+    }
+    expect((await first).json()).toMatchObject({ status: 'success', reward: '0.5' });
+    expect((await second).json()).toMatchObject({ status: 'success', reward: changed ? '0' : '0.5' });
+    expect(claims()).toHaveLength(changed ? 2 : 1);
+    const logs = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all();
+    expect(logs.map((row) => row.reward).sort()).toEqual(changed ? ['0', '0.5'] : ['0.5']);
+  });
+
+  it.each([
+    ['PUT', ['sk-found', 'sk-keep'], 'sk-keep'],
+    ['POST', ['sk-found'], 'sk-found'],
+    ['PUT', ['sk-found', 'sk-k***ep'], 'sk-keep'],
+    ['POST', Array.from({ length: 10 }, (_, index) => `sk-row-${index}`), 'sk-keep'],
+  ] as const)('%s 轮换凭据只取一次 Key 列表，按完整性保留或替换原 Key（%j）', async (method, keys, expected) => {
+    const { db, schema } = database;
+    const account = await db.insert(schema.accounts).values({
+      siteId, username: profile.username, accessToken: 'original', apiToken: 'sk-keep',
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: profile.id }),
+    }).returning().get();
+    verifyReplies([...keys]);
+    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
+    const response = await app.inject({ method, url: path, payload: { accessToken } });
+    expect(response.json()).toMatchObject({ success: true, identityChanged: false });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/user/self', '/api/token/']);
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(current.apiToken).toBe(expected);
+  });
+
+  it.each([
+    ['preview', 25], ['create', 25], ['update', 25], ['rebind', 25], ['other-site', 10],
+  ] as const)('%s 使用 %s 秒验证上限，超时后不重复诊断或写入凭据', async (operation, seconds) => {
+    const { db, schema } = database;
+    if (operation === 'other-site') {
+      await db.update(schema.sites).set({ url: 'https://anyrouter.example.test' }).where(eq(schema.sites.id, siteId)).run();
+    }
+    const existing = operation === 'update' || operation === 'rebind'
+      ? await db.insert(schema.accounts).values({ siteId, accessToken: 'original' }).returning().get()
+      : null;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = deferNextFetch();
+    const response = existing ? app.inject({
+      method: operation === 'update' ? 'PUT' : 'POST',
+      url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
+    }) : request(operation === 'preview' ? preview : '/api/accounts');
+    await pending.started;
+    await vi.advanceTimersByTimeAsync(seconds * 1000);
+    expect((await response).json()).toMatchObject({ message: `令牌验证超时（${seconds}s）` });
+    pending.respond(Response.json({ success: false }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+    expect(mocks.background).not.toHaveBeenCalled();
+    expect(await db.select({ accessToken: schema.accounts.accessToken }).from(schema.accounts).all())
+      .toEqual(existing ? [{ accessToken: 'original' }] : []);
+  });
+
+  it.each([
+    ['anyrouter', origin, 'nap_fixture'], ['anyrouter', origin + '.example.test', accessToken], ['new-api', origin, accessToken],
+  ])('保留其他凭据和地址的用户 ID 诊断（%s %s）', async (platform, url, credential) => {
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform, url }).where(eq(schema.sites.id, siteId)).run();
+    expect((await request(preview, { accessToken: credential })).json()).toMatchObject({ success: false, needsUserId: true });
+    expect(mocks.diagnose).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['preview', 'create', 'update', 'rebind'] as const)('%s 验证超时要取消 Key 读取，迟到的掩码列表不再触发补全', async (operation) => {
+    const { db, schema } = database;
+    const existing = operation === 'update' || operation === 'rebind'
+      ? await db.insert(schema.accounts).values({ siteId, accessToken: 'original' }).returning().get()
+      : null;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
+    const pending = deferNextFetch();
+    const response = existing ? app.inject({
+      method: operation === 'update' ? 'PUT' : 'POST',
+      url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
+    }) : request(operation === 'preview' ? preview : '/api/accounts');
+    await pending.started;
+    const [profileCall, listCall] = fetchMock.mock.calls;
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect((await response).json()).toMatchObject({ message: '令牌验证超时（25s）' });
+    pending.respond(Response.json({ success: true, data: { items: [{ id: 5, key: 'main********test', status: 1 }] } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(profileCall[1].signal.aborted).toBe(true);
+    expect(listCall[1].signal.aborted).toBe(true);
+    expect(mocks.diagnose).not.toHaveBeenCalled();
+    expect(mocks.converge).not.toHaveBeenCalled();
+    expect(await db.select({ accessToken: schema.accounts.accessToken }).from(schema.accounts).all())
+      .toEqual(existing ? [{ accessToken: 'original' }] : []);
+  });
+
+  it('保留独立 API Key 的模型发现，站点令牌误填时不发请求', async () => {
+    const invalid = await request(preview, { credentialMode: 'apikey' });
+    expect(invalid.json().message).toContain('站点级访问令牌');
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'test-model' }] }));
+    const key = await request(preview, { accessToken: 'sk-separate', credentialMode: 'apikey', platformUserId: 7 });
+    expect(key.json()).toMatchObject({ success: true, tokenType: 'apikey', models: ['test-model'] });
+    expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/v1/models');
+  });
+});

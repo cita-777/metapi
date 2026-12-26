@@ -101,6 +101,15 @@ export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput)
   return parsePositiveInteger(parsed.platformUserId);
 }
 
+/** 核对已绑定身份时区分未保存（undefined）和已保存但无效（null），不能截取数字前缀。 */
+export function readBoundPlatformUserId(extraConfig?: ExtraConfigInput): number | null | undefined {
+  const parsed = parseRecordOrEmpty(extraConfig);
+  if (!Object.hasOwn(parsed, 'platformUserId')) return undefined;
+  const raw = parsed.platformUserId;
+  const id = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 export function getCredentialModeFromExtraConfig(extraConfig?: ExtraConfigInput): AccountCredentialMode | undefined {
   const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   return normalizeCredentialMode(parsed.credentialMode);

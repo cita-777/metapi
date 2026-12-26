@@ -65,9 +65,8 @@ import {
   buildBatchApiKeyConnectionName,
   parseBatchApiKeys,
 } from "../../services/shared/apiKeyBatchCore.js";
+import { prepareAccountTokenVerification } from "../../services/accountTokenVerification.js";
 import {
-  ACCOUNT_VERIFY_TIMEOUT_MS,
-  buildAccountVerifyTimeoutMessage,
   createManualAccount,
   getModelsWithSiteApiEndpointPool,
 } from "../../services/manualAccountCreationService.js";
@@ -437,11 +436,13 @@ export async function accountsRoutes(app: FastifyInstance) {
       const hasProvidedUserId = parsedPlatformUserId !== undefined;
       const misuse = credentialMode === "apikey" ? adapter.describeApiKeyMisuse?.(accessToken) : null;
       if (misuse) return { success: false, message: misuse };
+      const verification = prepareAccountTokenVerification(site, adapter, accessToken, parsedPlatformUserId);
       const skipRawShieldDetection =
         normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter";
       const diagnoseVerificationFailure = async (
         options: { useApiEndpointPool?: boolean } = {},
       ): Promise<AccountVerificationFailureReason> => {
+        if (verification.skipDiagnostics) return null;
         let diagnosticBaseUrl: string;
         try {
           diagnosticBaseUrl = options.useApiEndpointPool
@@ -553,14 +554,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
       }
 
-      let result: any;
+      let result;
       try {
-        result = await withTimeout(
-          () =>
-            withAccountProxyOverride(proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
-          ACCOUNT_VERIFY_TIMEOUT_MS,
-          buildAccountVerifyTimeoutMessage(),
-        );
+        result = await withAccountProxyOverride(proxyUrl, verification.verify);
       } catch (err: any) {
         if (isVerificationTimeoutError(err)) {
           const failure = buildVerificationFailureResponse(

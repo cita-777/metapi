@@ -6,6 +6,7 @@ import { AccountUpdateConflictError, withAccountIdentityTransaction } from './ac
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
+import { ANYROUTER_INVALID_PROFILE, isAnyRouterAccessToken } from './platforms/anyrouter.js';
 import { eq } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
@@ -13,6 +14,7 @@ import {
   buildStoredSub2ApiSubscriptionSummary,
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
+  readBoundPlatformUserId,
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
   isApiKeyConnection,
@@ -247,7 +249,10 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     };
   }
 
-  let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
+  const storedUserId = isAnyRouterAccessToken(site.platform, site.url, account.accessToken)
+    ? readBoundPlatformUserId(account.extraConfig)
+    : resolvePlatformUserId(account.extraConfig, account.username);
+  let platformUserId = storedUserId ?? undefined;
   let activeAccessToken = account.accessToken;
   let activeExtraConfig = account.extraConfig;
   let balanceInfo: BalanceInfo | null = null;
@@ -293,6 +298,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     throw new Error(message);
   };
 
+  if (storedUserId === null) return handleBalanceError(new Error(ANYROUTER_INVALID_PROFILE));
   try {
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {

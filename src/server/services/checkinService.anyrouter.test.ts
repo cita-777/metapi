@@ -1,0 +1,359 @@
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
+import { eq } from 'drizzle-orm';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const relogin = vi.hoisted(() => vi.fn());
+vi.mock('./accountAutoRelogin.js', () => ({ tryAutoRelogin: relogin }));
+vi.mock('./notifyService.js', () => ({ sendNotification: vi.fn() }));
+
+const url = 'https://anyrouter.top';
+const accessToken = `nap_${'B'.repeat(43)}`;
+const profile = { id: 123, status: 1, quota: 4_000_000, today_income: 0 };
+const ready = { enabled: true, stats: { checked_in_today: false } };
+let database: typeof import('../db/index.js');
+let checkinAccount: typeof import('./checkinService.js').checkinAccount;
+let checkinAll: typeof import('./checkinService.js').checkinAll;
+let app: Awaited<ReturnType<typeof createRouteApp>>;
+let refreshBalance: typeof import('./balanceService.js').refreshBalance;
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  ({ checkinAccount, checkinAll } = await import('./checkinService.js'));
+  ({ refreshBalance } = await import('./balanceService.js'));
+  const { checkinRoutes } = await import('../routes/api/checkin.js');
+  app = await createRouteApp(checkinRoutes);
+});
+
+beforeEach(async () => {
+  fetchMock.mockReset();
+  relogin.mockReset().mockResolvedValue({ accessToken: 'replacement', platformUserId: 123 });
+  const { db, schema } = database;
+  await db.delete(schema.checkinLogs).run();
+  await db.delete(schema.events).run();
+  await db.delete(schema.sites).run();
+});
+
+async function fixture(platformUserId: unknown = 123) {
+  const { db, schema } = database;
+  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'anyrouter', url }).returning().get();
+  const account = await db.insert(schema.accounts).values({
+    siteId: site.id, username: 'test_123', accessToken, balance: 1, lastBalanceRefresh: new Date().toISOString(),
+    extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId }),
+  }).returning().get();
+  return {
+    id: account.id,
+    current: () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get(),
+    logs: () => db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all(),
+  };
+}
+
+function ok(data: unknown) {
+  fetchMock.mockResolvedValueOnce(Response.json({ success: true, data }));
+}
+
+function submitted() {
+  return fetchMock.mock.calls.filter(([target, init]) => target === url + '/api/user/checkin' && init.method === 'POST');
+}
+
+describe('AnyRouter 站点级令牌的签到与余额', () => {
+  it.each([null, '123x', 123.5])('不将用户名后缀或不完整的配置 %s 用作绑定身份', async (value) => {
+    const account = await fixture(value);
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'failed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await account.current()).lastCheckinAt).toBeNull();
+  });
+
+  it('已绑定 ID 不匹配时不刷新余额，也不把连接记为凭据失效', async () => {
+    const account = await fixture(456);
+    ok(profile);
+    await expect(refreshBalance(account.id)).rejects.toThrow('用户 ID');
+    expect(await account.current()).toMatchObject({ balance: 1, status: 'active' });
+    expect(relogin).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['123x', 123.5, 0, ''])('已存 ID %j 无效时保留余额，不能当作未绑定处理', async (value) => {
+    const account = await fixture(value);
+    ok(profile);
+    await expect(refreshBalance(account.id)).rejects.toThrow('用户 ID');
+    expect(await account.current()).toMatchObject({ balance: 1, status: 'active' });
+    expect(relogin).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('没有保存用户 ID 时允许查余额，不将用户名推断值当作绑定身份', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ credentialMode: 'session' }) })
+      .where(eq(schema.accounts.id, account.id)).run();
+    ok({ ...profile, id: 456 });
+    expect(await refreshBalance(account.id)).toMatchObject({ balance: 8 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['零奖励', false, { success: true, data: { quota_awarded: 0 } }, '0'],
+    ['本次领取', false, { success: true, data: { quota_awarded: 250_000 } }, '0.5'],
+    ['已签到', true, null, '0'],
+    ['提交前已由其他客户端领取', false, { success: false, message: '今天已经签到过啦' }, '0'],
+  ] as const)('%s 时以回执记账，余额差额不能覆盖奖励', async (_label, checked, claim, reward) => {
+    const account = await fixture('123');
+    ok(profile);
+    ok({ enabled: true, stats: { checked_in_today: checked } });
+    if (claim) fetchMock.mockResolvedValueOnce(Response.json(claim));
+    ok(profile);
+    expect(await checkinAccount(account.id, { scheduleMode: 'interval' })).toMatchObject({ status: 'success', reward });
+    expect(submitted()).toHaveLength(checked ? 0 : 1);
+    expect(await account.logs()).toMatchObject([{ status: 'success', reward }]);
+    expect(await account.current()).toMatchObject({ balance: 8, lastCheckinAt: claim?.success ? expect.any(String) : null });
+  });
+
+  it.each(['cron', 'interval'] as const)('%s 模式下，关闭自动签到的连接可以手动签到，批量任务仍跳过', async (scheduleMode) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    expect(await checkinAll({ scheduleMode })).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const { config } = await import('../config.js');
+    const previous = config.checkinScheduleMode;
+    try {
+      config.checkinScheduleMode = scheduleMode;
+      ok(profile);
+      ok(ready);
+      ok({ quota_awarded: 250_000 });
+      ok(profile);
+      const response = await app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+      expect(response.json()).toMatchObject({ status: 'success', reward: '0.5' });
+      expect(submitted()).toHaveLength(1);
+      expect(await account.logs()).toMatchObject([{ status: 'success', reward: '0.5' }]);
+      expect((await account.current()).checkinEnabled).toBe(false);
+    } finally {
+      config.checkinScheduleMode = previous;
+    }
+  });
+
+  it.each(['cron', 'interval'] as const)('旧调用仅传 %s 时仍按自动任务检查已关闭的开关', async (scheduleMode) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    ok(profile);
+    ok(ready);
+    await checkinAccount(account.id, { scheduleMode });
+    expect(submitted()).toHaveLength(0);
+    expect((await account.current()).lastCheckinAt).toBeNull();
+  });
+
+  it.each(['manual', 'batch'])('%s 读取状态期间关闭自动签到时不再提交', async (trigger) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    ok(profile);
+    const status = deferNextFetch();
+    const pending = trigger === 'batch'
+      ? checkinAll({ scheduleMode: 'cron' })
+      : app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+    await status.started;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    status.respond(Response.json({ success: true, data: ready }));
+    await pending;
+    expect(submitted()).toHaveLength(0);
+    expect(await account.logs()).toMatchObject([{ status: 'failed', message: expect.stringContaining('设置已变更') }]);
+  });
+
+  it('手动和定时签到重叠时只领取并记账一次，结束后可重新查询', async () => {
+    const account = await fixture();
+    ok(profile);
+    ok(ready);
+    const claim = deferNextFetch();
+    ok(profile);
+    const manual = checkinAccount(account.id);
+    const scheduled = checkinAccount(account.id, { trigger: 'batch', scheduleMode: 'cron', skipEvent: true });
+    await claim.started;
+    expect(submitted()).toHaveLength(1);
+    claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+    for (const result of await Promise.all([manual, scheduled])) {
+      expect(result).toMatchObject({ status: 'success', reward: '0.5' });
+    }
+    expect(await account.logs()).toMatchObject([{ status: 'success', reward: '0.5' }]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    ok(profile);
+    ok({ enabled: true, stats: { checked_in_today: true } });
+    ok(profile);
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0' });
+    expect(submitted()).toHaveLength(1);
+    expect(await account.logs()).toHaveLength(2);
+  });
+
+  it.each([123, 456])('读取状态期间更换令牌绑定 %s，旧请求不再提交，新的签到也不复用旧请求', async (id) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    ok(profile);
+    const waiting = deferNextFetch();
+    const old = checkinAccount(account.id);
+    await waiting.started;
+    const next = { ...profile, id };
+    await db.update(schema.accounts).set({
+      accessToken: `nap_${'D'.repeat(43)}`, identityRevision: 2,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: next.id }),
+    }).where(eq(schema.accounts.id, account.id)).run();
+
+    ok(next);
+    ok(ready);
+    ok({ quota_awarded: 250_000 });
+    ok(next);
+    const current = checkinAccount(account.id);
+    waiting.respond(Response.json({ success: true, data: ready }));
+    expect(await old).toMatchObject({ status: 'failed' });
+    expect(await current).toMatchObject({ status: 'success', reward: '0.5' });
+    expect(submitted()).toHaveLength(1);
+    expect(submitted()[0][1].headers.Authorization).not.toBe(`Bearer ${accessToken}`);
+  });
+
+  it.each([123, 456])('同站另一连接仍须核对身份，只有确认同一用户才合并在途领取（返回 ID %s）', async (id) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId, extraConfig } = await account.current();
+    const other = await db.insert(schema.accounts).values({
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig, status: 'expired',
+    }).returning().get();
+    ok(profile);
+    ok(ready);
+    const claim = deferNextFetch();
+    const first = checkinAccount(account.id);
+    await claim.started;
+    ok({ ...profile, id });
+    const same = id === profile.id;
+    if (same) ok(ready);
+    ok(profile);
+    if (same) ok(profile);
+    const second = checkinAccount(other.id);
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(same ? 5 : 4));
+    } finally {
+      claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+    }
+    expect(await first).toMatchObject({ status: 'success', reward: '0.5' });
+    expect(await second).toMatchObject(same
+      ? { status: 'success', message: '今日已签到', reward: '0' }
+      : { status: 'failed', message: expect.stringContaining('用户 ID') });
+    expect(submitted()).toHaveLength(1);
+    const logs = await db.select().from(schema.checkinLogs).all();
+    expect(logs.filter((entry) => Number(entry.reward) > 0)).toMatchObject([{ accountId: account.id, reward: '0.5' }]);
+    expect(logs.find((entry) => entry.accountId === other.id)).toMatchObject(same
+      ? { status: 'success', message: '今日已签到', reward: '0' }
+      : { status: 'failed', reward: null });
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get();
+    expect(current).toMatchObject(same
+      ? { status: 'active', lastCheckinAt: expect.any(String), balance: 8 }
+      : { status: 'expired', lastCheckinAt: null });
+    if (same) expect(JSON.parse(current.extraConfig).runtimeHealth.state).toBe('healthy');
+  });
+
+  it('并发查询中迟到的未签状态不能在另一连接已完成领取后触发第二次提交', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId, extraConfig } = await account.current();
+    const other = await db.insert(schema.accounts).values({
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
+    }).returning().get();
+    ok(profile);
+    const pending = deferNextFetch();
+    const slow = checkinAccount(other.id);
+    await pending.started;
+    ok(profile);
+    ok(ready);
+    ok({ quota_awarded: 250_000 });
+    ok(profile);
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0.5' });
+    ok(profile);
+    pending.respond(Response.json({ success: true, data: ready }));
+    expect(await slow).toMatchObject({ status: 'success', message: '今日已签到', reward: '0' });
+    expect(submitted()).toHaveLength(1);
+    const logs = await db.select().from(schema.checkinLogs).all();
+    expect(logs.map((row) => row.reward).sort()).toEqual(['0', '0.5']);
+  });
+
+  it('提交方令牌过期时，另一连接单独记录未确认结果并保留重试资格', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId, extraConfig } = await account.current();
+    const other = await db.insert(schema.accounts).values({
+      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
+    }).returning().get();
+    ok(profile);
+    ok(ready);
+    const claim = deferNextFetch();
+    const first = checkinAccount(account.id);
+    await claim.started;
+    ok(profile);
+    ok(ready);
+    const second = checkinAccount(other.id);
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+    } finally {
+      claim.respond(Response.json({ success: false, code: 'ACCESS_TOKEN_EXPIRED' }, { status: 403 }));
+    }
+    expect(await first).toMatchObject({ status: 'failed', message: expect.stringContaining('过期') });
+    expect(await second).toMatchObject({ status: 'failed', message: expect.stringContaining('未确认') });
+    expect((await account.current()).status).toBe('expired');
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get())
+      .toMatchObject({ status: 'active', lastCheckinAt: null });
+    expect(submitted()).toHaveLength(1);
+    const records = (await app.inject({ method: 'GET', url: '/api/checkin/logs?view=query' })).json();
+    expect(records).toMatchObject({ retryAccountIds: [other.id], summary: { failed: 2, success: 0 } });
+  });
+
+  it.each([
+    [403, 'ACCESS_TOKEN_EXPIRED', 'expired'],
+    [403, 'ACCESS_TOKEN_LEGACY_RETIRED', 'expired'],
+    [403, 'ACCESS_TOKEN_SCOPE_DENIED', 'active'],
+    [401, 'ACCESS_TOKEN_SCOPE_DENIED', 'active'],
+    [403, undefined, 'active'],
+  ] as const)('提交遇到 HTTP %s 和 %s 时按明确代码判定凭据，不暴露正文', async (status, code, expected) => {
+    const account = await fixture();
+    ok(profile);
+    ok(ready);
+    const response = Response.json({ success: false, code, message: 'private diagnostic' }, { status });
+    fetchMock.mockResolvedValueOnce(response);
+    const result = await checkinAccount(account.id);
+    expect(result).toMatchObject({ status: 'failed', success: false });
+    expect(result.message).not.toContain('private diagnostic');
+    expect(response.bodyUsed).toBe(true);
+    if (code === 'ACCESS_TOKEN_SCOPE_DENIED') expect(result.message).toContain('权限');
+    expect(submitted()).toHaveLength(1);
+    expect(relogin).not.toHaveBeenCalled();
+    expect(await account.current()).toMatchObject({ status: expected, lastCheckinAt: null });
+    expect(await account.logs()).toMatchObject([{ status: 'failed', message: result.message, reward: null }]);
+  });
+
+  it.each([401, 307, 503, 'lost'] as const)('提交后遇到 %s 不重登或重放，保留失败分类', async (status) => {
+    const account = await fixture();
+    ok(profile);
+    ok(ready);
+    if (status === 'lost') fetchMock.mockRejectedValueOnce(new Error('private diagnostic, request id 401'));
+    else fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'private diagnostic' }, { status }));
+    const result = await checkinAccount(account.id);
+    expect(result).toMatchObject({ status: 'failed', success: false });
+    expect(result.message).not.toContain('private diagnostic');
+    expect(relogin).not.toHaveBeenCalled();
+    expect(submitted()).toHaveLength(1);
+    expect(submitted()[0][1].redirect).toBe('error');
+    expect(await account.current()).toMatchObject({ status: status === 401 ? 'expired' : 'active', lastCheckinAt: null });
+    expect(await account.logs()).toMatchObject([{ status: 'failed', reward: null }]);
+  });
+
+  it.each([
+    ['Turnstile token 为空', 'skipped', '人工签到'],
+    ['checkin endpoint not found', 'skipped', '不支持签到'],
+    ['不确定是否已经签到', 'failed', '未确认'],
+  ])('提交回执“%s”按 %s 处理，不计为已签', async (message, status, expected) => {
+    const account = await fixture();
+    ok(profile);
+    ok(ready);
+    fetchMock.mockResolvedValueOnce(Response.json({ success: false, message }));
+    expect(await checkinAccount(account.id)).toMatchObject({ status });
+    expect(await account.logs()).toMatchObject([{ status, message: expect.stringContaining(expected), reward: null }]);
+    expect(await account.current()).toMatchObject({ status: 'active', lastCheckinAt: null });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});

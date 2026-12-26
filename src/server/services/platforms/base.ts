@@ -97,6 +97,12 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
+/** 验证中发现的 Key 仅交给本次换绑使用，不添加到对外的验证结果。 */
+export interface TokenVerificationOptions {
+  signal?: AbortSignal;
+  onApiTokens?: (tokens: ApiTokenInfo[]) => void;
+}
+
 /** 新建令牌没有填名称时，在站点上使用的名称。 */
 export const DEFAULT_API_TOKEN_NAME = 'metapi';
 
@@ -140,10 +146,11 @@ export interface PlatformAdapter {
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
-  verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
+  verifyToken(baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult>;
   /** 凭据明显不是模型 API Key 时返回原因，保存前就能说明，不必请求站点。 */
   describeApiKeyMisuse?(token: string): string | null;
-  checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
+  /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */
+  checkin(baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
@@ -305,7 +312,8 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     return false;
   }
 
-  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
+  /** 需要同时判断 HTTP 状态与业务错误码时，由调用方读取一次响应体。 */
+  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit) {
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -315,7 +323,11 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       },
     };
     const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
-    const res = await fetch(url, proxiedRequestOptions);
+    return fetch(url, proxiedRequestOptions);
+  }
+
+  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
+    const res = await this.fetchJsonResponse(url, options);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }

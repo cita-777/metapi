@@ -202,7 +202,7 @@ function mergeSetCookiePairs(cookieHeader: string, setCookieHeaders: string[]): 
 export async function fetchJsonWithShieldCookieRetry<T>(
   url: string,
   options?: UndiciRequestInit,
-): Promise<{ data: T | null; cookieHeader: string }> {
+): Promise<{ data: T | null; cookieHeader: string; status: number }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'User-Agent': SHIELD_USER_AGENT,
@@ -215,6 +215,7 @@ export async function fetchJsonWithShieldCookieRetry<T>(
     delete headers.cookie;
   }
 
+  let status = 0;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const requestOptions: UndiciRequestInit = {
       ...options,
@@ -222,29 +223,32 @@ export async function fetchJsonWithShieldCookieRetry<T>(
       headers,
     };
     const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
+    proxiedRequestOptions.signal?.throwIfAborted();
     const response = await fetch(url, proxiedRequestOptions);
+    status = response.status;
     const text = await response.text();
+    proxiedRequestOptions.signal?.throwIfAborted();
 
     cookieHeader = mergeSetCookiePairs(cookieHeader, response.headers.getSetCookie());
     const parsed = parseJsonSafe<T>(text);
-    if (parsed) return { data: parsed, cookieHeader };
+    if (parsed) return { data: parsed, cookieHeader, status };
 
     if (isAliyunEsaBrowserChallenge(text)) throw new Error(NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE);
     if (!isShieldChallenge(response.headers.get('content-type') || '', text)) {
-      return { data: null, cookieHeader };
+      return { data: null, cookieHeader, status };
     }
     if (!cookieHeader) {
-      return { data: null, cookieHeader };
+      return { data: null, cookieHeader, status };
     }
 
     const acwScV2 = solveNewApiAcwScV2(text);
     if (!acwScV2) {
-      return { data: null, cookieHeader };
+      return { data: null, cookieHeader, status };
     }
 
     cookieHeader = upsertCookie(cookieHeader, 'acw_sc__v2', acwScV2);
     headers.Cookie = cookieHeader;
   }
 
-  return { data: null, cookieHeader };
+  return { data: null, cookieHeader, status };
 }

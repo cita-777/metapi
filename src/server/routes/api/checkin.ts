@@ -112,7 +112,7 @@ export async function checkinRoutes(app: FastifyInstance) {
   // Trigger check-in for a specific account
   app.post<{ Params: { id: string } }>('/api/checkin/trigger/:id', async (request) => {
     const id = parseInt(request.params.id, 10);
-    const result = await checkinAccount(id, { scheduleMode: config.checkinScheduleMode });
+    const result = await checkinAccount(id, { trigger: 'manual', scheduleMode: config.checkinScheduleMode });
     return result;
   });
 

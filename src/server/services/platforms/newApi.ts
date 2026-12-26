@@ -1,4 +1,4 @@
-import { parseJsonSafe } from '../../shared/values.js';
+import { asRecord, asTrimmedString, parseJsonSafe } from '../../shared/values.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
@@ -13,6 +13,7 @@ import {
   type CreateApiTokenOptions,
   type LoginResult,
   type SiteAnnouncement,
+  type TokenVerificationOptions,
   type TokenVerifyResult,
   type UserInfo,
 } from './base.js';
@@ -47,6 +48,12 @@ const TOKEN_PAGE_SIZE = 100;
 type ApiTokenItem = { id?: number; key?: string };
 type PanelReply = { success?: boolean; data?: { items?: ApiTokenItem[]; keys?: Record<string, unknown> } | null };
 type PanelRequest = (path: string, options?: UndiciRequestInit) => Promise<PanelReply | null>;
+type AccessTokenProfile = {
+  success?: boolean;
+  code?: string;
+  message?: string;
+  data?: { id?: number; status?: number; quota?: number };
+};
 
 const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_EXPIRED: '访问令牌已过期，请在站点重新创建',
@@ -54,9 +61,14 @@ const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_SCOPE_DENIED: '访问令牌缺少读取个人资料的权限（profile:read），请在站点修改令牌权限',
 };
 
+export function newApiAccessTokenFailure(code: unknown): string | undefined {
+  return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
+}
+
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
+  protected readonly unitsPerCredit = 500_000;
 
   async detect(url: string): Promise<boolean> {
     try {
@@ -85,7 +97,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return null;
   }
 
-  private authHeaders(accessToken: string, userId?: number): Record<string, string> {
+  protected authHeaders(accessToken: string, userId?: number): Record<string, string> {
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     this.appendUserIdCompatibilityHeaders(headers, userId);
     return headers;
@@ -333,7 +345,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return code ? `${title} (Error ${code})` : title;
   }
 
-  private formatRequestErrorMessage(err: unknown): string | null {
+  protected formatRequestErrorMessage(err: unknown): string | null {
     if (err instanceof Error && isAliyunEsaBrowserChallenge(err.message)) {
       return NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE;
     }
@@ -354,17 +366,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return raw;
   }
 
-  private extractResponseMessage(payload: any): string {
-    if (typeof payload?.message === 'string' && payload.message.trim()) {
-      return payload.message.trim();
-    }
-    if (typeof payload?.error?.message === 'string' && payload.error.message.trim()) {
-      return payload.error.message.trim();
-    }
-    if (typeof payload?.msg === 'string' && payload.msg.trim()) {
-      return payload.msg.trim();
-    }
-    return '';
+  protected extractResponseMessage(payload: unknown): string {
+    const body = asRecord(payload);
+    return asTrimmedString(body?.message)
+      || asTrimmedString(asRecord(body?.error)?.message)
+      || asTrimmedString(body?.msg);
   }
 
   private isHtmlJsonParseErrorMessage(message?: string | null): boolean {
@@ -736,6 +742,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     token: string,
     payload: any,
     userId: number | null,
+    options?: TokenVerificationOptions,
   ): Promise<TokenVerifyResult> {
     return {
       tokenType: 'session',
@@ -743,8 +750,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
       userInfo: this.parseUserInfo(payload.data),
       balance: parseFiniteNumber(payload.data.quota) === undefined
         ? null
-        : parseOneApiBalance(payload.data, 500_000, 'remaining'),
-      apiToken: await this.getApiTokenWithUser(baseUrl, token, userId),
+        : parseOneApiBalance(payload.data, this.unitsPerCredit, 'remaining'),
+      apiToken: await this.getApiTokenWithUser(baseUrl, token, userId, options),
     };
   }
 
@@ -754,14 +761,22 @@ export class NewApiAdapter extends BasePlatformAdapter {
       : null;
   }
 
-  private async verifyAccessToken(baseUrl: string, token: string): Promise<TokenVerifyResult> {
-    const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers: this.authHeaders(token) });
-    if (res?.success && res?.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id);
-    throw new Error(ACCESS_TOKEN_FAILURES[res?.code] || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
+  protected async readAccessTokenProfile(baseUrl: string, token: string, options?: UndiciRequestInit) {
+    return fetchJsonWithShieldCookieRetry<AccessTokenProfile>(`${baseUrl}/api/user/self`, {
+      ...options, headers: this.authHeaders(token),
+    });
   }
 
-  override async verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult> {
-    if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token);
+  private async verifyAccessToken(baseUrl: string, token: string, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
+    const signal = options?.signal;
+    const { data: res } = await this.readAccessTokenProfile(baseUrl, token, { signal });
+    signal?.throwIfAborted();
+    if (res?.success && res?.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id ?? null, options);
+    throw new Error(newApiAccessTokenFailure(res?.code) || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
+  }
+
+  override async verifyToken(baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
+    if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token, options);
 
     const openAiModels = await this.getOpenAiModels(baseUrl, token);
     if (openAiModels.length > 0) {
@@ -773,7 +788,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const directRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      retiredReason = ACCESS_TOKEN_FAILURES[directRes?.code];
+      retiredReason = newApiAccessTokenFailure(directRes?.code);
       if (directRes?.success && directRes?.data) {
         return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
       }
@@ -967,7 +982,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
       if (res?.success && res?.data) {
-        return parseOneApiBalance(res.data, 500_000, 'remaining');
+        return parseOneApiBalance(res.data, this.unitsPerCredit, 'remaining');
       }
       rememberFailure(typeof res?.message === 'string' ? res.message : null);
     } catch (err) {
@@ -981,14 +996,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
       rememberFailure,
     );
     if (cookieRes?.success && cookieRes?.data) {
-      return parseOneApiBalance(cookieRes.data, 500_000, 'remaining');
+      return parseOneApiBalance(cookieRes.data, this.unitsPerCredit, 'remaining');
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, resolvedUserId);
     if (cookieUserId) {
       const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, cookieUserId, rememberFailure);
       if (cookieRetry?.success && cookieRetry?.data) {
-        return parseOneApiBalance(cookieRetry.data, 500_000, 'remaining');
+        return parseOneApiBalance(cookieRetry.data, this.unitsPerCredit, 'remaining');
       }
     }
 
@@ -1041,8 +1056,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return this.getApiTokensWithUser(baseUrl, accessToken, userId);
   }
 
-  private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<string | null> {
-    const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId);
+  private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null, options?: TokenVerificationOptions): Promise<string | null> {
+    const tokens = await this.getApiTokensWithUser(baseUrl, accessToken, userId, options?.signal);
+    options?.signal?.throwIfAborted();
+    options?.onApiTokens?.(tokens);
     // 停用的 Key 不能调用模型，也不能当成可用的导入。
     return selectApiTokenKey(tokens.filter((token) => token.enabled !== false && !isMaskedTokenValue(token.key)));
   }
@@ -1188,14 +1205,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return !tokenId && confirmedAbsent;
   }
 
-  private async getApiTokensWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<ApiTokenInfo[]> {
+  private async getApiTokensWithUser(baseUrl: string, accessToken: string, userId: number | null, signal?: AbortSignal): Promise<ApiTokenInfo[]> {
     try {
       const headers = this.authHeaders(accessToken, userId || undefined);
-      const { items, success } = await this.listApiTokenItems((path, options) =>
-        this.fetchPanelJson(accessToken, `${baseUrl}${path}`, { ...options, headers }));
+      const { items, success } = await this.listApiTokenItems((path, options) => {
+        signal?.throwIfAborted();
+        return this.fetchPanelJson(accessToken, `${baseUrl}${path}`, { ...options, headers, signal });
+      });
       if (items) return normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
       if (success) return [];
-    } catch {}
+    } catch {
+      signal?.throwIfAborted();
+    }
 
     const cookieTokens = await this.getApiTokensByCookie(baseUrl, accessToken, userId);
     if (cookieTokens.length > 0) return cookieTokens;

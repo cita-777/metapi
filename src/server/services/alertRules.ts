@@ -25,7 +25,7 @@ function containsHttpStatus(message: string | null | undefined, status: number):
   return new RegExp(`(?:^|\\b)(?:http\\s*)?${status}(?:\\b|:)`, 'i').test(message);
 }
 
-export function isTokenExpiredError(input: { status?: number; message?: string | null }): boolean {
+export function isTokenExpiredError(input: { status?: number; message?: string | null; inferStatusFromMessage?: boolean }): boolean {
   const rawMessage = input.message || '';
   const text = rawMessage.toLowerCase();
   if (isEndpointDispatchDeniedMessage(rawMessage)) return false;
@@ -56,7 +56,9 @@ export function isTokenExpiredError(input: { status?: number; message?: string |
     || /(?:余额不足|额度不足|模型不支持|不支持的模型|上下文.{0,12}(?:超出|超过))/.test(text)
   ) return false;
 
-  if (input.status === 401 || containsHttpStatus(rawMessage, 401) || /\bauthentication_error\b/.test(text)) return true;
+  // 结构化回执可关闭状态码推断，避免将请求编号误判为 HTTP 状态。保留旧调用的嵌套错误识别。
+  if (input.status === 401 || (input.inferStatusFromMessage !== false && containsHttpStatus(rawMessage, 401))
+    || /\bauthentication_error\b/.test(text)) return true;
   return false;
 }
 
@@ -92,5 +94,39 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
     text.includes('签到接口不存在') ||
     text.includes('签到端点不存在') ||
     text.includes('不支持签到')
+  );
+}
+
+export function isAlreadyCheckedInMessage(message?: string | null, mode: 'legacy' | 'confirmed' = 'legacy'): boolean {
+  if (!message) return false;
+  const text = message.trim();
+  if (!text) return false;
+  // 有状态接口的站点只接受明确的重复签到回执，不能把“无法确认是否已签到”计作成功。
+  if (mode === 'confirmed') {
+    return /^(?:重复签到|(?:您|你)?(?:今日|今天)?已(?:经)?签到(?:过)?(?:啦|了)?)[。.!！]?$/.test(text)
+      || /^(?:you (?:have )?)?already (?:checked in(?: today)?|signed in today)[.!]?$/i.test(text);
+  }
+  const normalized = text.toLowerCase();
+  return (
+    normalized.includes('already checked in') ||
+    normalized.includes('already signed') ||
+    normalized.includes('already sign in') ||
+    text.includes('今日已签到') ||
+    text.includes('今天已签到') ||
+    text.includes('今天已经签到') ||
+    text.includes('今日已经签到') ||
+    text.includes('已经签到') ||
+    text.includes('已签到') ||
+    text.includes('重复签到') ||
+    text.includes('签到过')
+  );
+}
+
+export function isManualVerificationRequiredMessage(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.toLowerCase();
+  return (
+    text.includes('turnstile token 为空') ||
+    (text.includes('turnstile') && (text.includes('token') || text.includes('校验') || text.includes('验证')))
   );
 }
