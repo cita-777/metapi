@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import type { ProtocolParseResult } from '../contracts.js';
 import { extractTextAndReasoning, joinNonEmpty } from './messageText.js';
-import { asTrimmedString, isNonEmptyString, isNonNullObject, parseJsonOrValue } from '../../shared/values.js';
+import {
+  asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
+} from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
 import {
@@ -31,6 +34,8 @@ export type StreamTransformContext = {
   toolCalls: Record<number, { id?: string; name?: string; arguments?: string }>;
   responsesToolCallIndexByOutputIndex: Record<number, number>;
   responsesToolCallIndexById: Record<string, number>;
+  // 自定义工具的完成帧可能没有新参数，仍须通知需要等待完整原文的下游。
+  responsesCustomTools?: Record<number, 'open' | 'done'>;
   nextResponsesToolCallIndex: number;
   responsesTextByIndex: Record<number, string>;
   responsesReasoningByIndex: Record<number, string>;
@@ -351,12 +356,14 @@ function unwrapTerminalResponsesEnvelope(
   };
 }
 
-function stringifyUnknownValue(value: unknown): string {
+export function stringifyToolInput(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
-  if (value === undefined || value === null) return '';
+  return isNonNullObject(value) ? JSON.stringify(value) : undefined;
+}
+
+function stringifyUnknownValue(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (isNonNullObject(value)) return JSON.stringify(value);
-  return '';
+  return stringifyToolInput(value) ?? '';
 }
 
 function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name: string; arguments: string }> {
@@ -479,11 +486,14 @@ function collectToolCallsFromGeminiParts(parts: unknown): Array<{ id: string; na
   return toolCalls;
 }
 
-function collectIndexedToolCallsFromResponsesPayload(
-  payload: Record<string, unknown>,
-): Array<{ id: string; name: string; arguments: string; outputIndex: number }> {
+type IndexedResponsesToolCall = NormalizedFinalResponse['toolCalls'][number] & {
+  outputIndex: number;
+  type: 'function_call' | 'custom_tool_call';
+};
+
+function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unknown>): IndexedResponsesToolCall[] {
   const output = Array.isArray(payload.output) ? payload.output : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string; outputIndex: number }> = [];
+  const toolCalls: IndexedResponsesToolCall[] = [];
 
   for (let index = 0; index < output.length; index += 1) {
     const item = output[index];
@@ -508,17 +518,28 @@ function collectIndexedToolCallsFromResponsesPayload(
       name,
       arguments: argumentsText,
       outputIndex: index,
+      type: item.type,
     });
   }
 
   return toolCalls;
 }
 
-function computeNovelResponsesDelta(existingText: string, incomingText: string): string {
+function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
   if (!incomingText) return '';
   if (!existingText) return incomingText;
-  if (incomingText.startsWith(existingText)) return incomingText.slice(existingText.length);
+  if (incomingText.startsWith(existingText)) {
+    const suffix = incomingText.slice(existingText.length);
+    if (compareObjects && suffix && !suffix.trim() && existingText.trimEnd().endsWith('}')) return '';
+    return suffix;
+  }
   if (existingText.endsWith(incomingText)) return '';
+
+  // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
+  if (compareObjects) {
+    const existing = parseJsonSafe(existingText);
+    if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
+  }
 
   const maxOverlap = Math.min(existingText.length, incomingText.length);
   for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
@@ -608,6 +629,7 @@ function buildResponsesToolCallDeltaFromItem(
   item: Record<string, unknown>,
   outputIndex: number,
   context: StreamTransformContext,
+  done: boolean,
 ): NormalizedStreamEvent | null {
   const itemType = asTrimmedString(item.type).toLowerCase();
   if (itemType !== 'function_call' && itemType !== 'custom_tool_call') return null;
@@ -625,8 +647,11 @@ function buildResponsesToolCallDeltaFromItem(
     itemId: item.id,
     callId: item.call_id,
   });
+  if (itemType === 'custom_tool_call') {
+    (context.responsesCustomTools ??= {})[canonicalIndex] = done ? 'done' : 'open';
+  }
   const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-  const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments);
+  const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
   const knownTool = context.toolCalls[canonicalIndex] || {};
   const shouldBackfillId = !!toolCallId && !knownTool.id;
   const shouldBackfillName = !!toolName && !knownTool.name;
@@ -1298,9 +1323,7 @@ export function normalizeUpstreamStreamEvent(
         const name = typeof functionPart.name === 'string' && functionPart.name.trim().length > 0
           ? functionPart.name
           : undefined;
-        const argumentsDelta = typeof functionPart.arguments === 'string'
-          ? functionPart.arguments
-          : undefined;
+        const argumentsDelta = stringifyToolInput(functionPart.arguments);
 
         if (!id && !name && argumentsDelta === undefined) return null;
         return {
@@ -1399,7 +1422,7 @@ export function normalizeUpstreamStreamEvent(
         reasoningDelta: novelReasoning || undefined,
       };
     }
-    const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context);
+    const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context, type === 'response.output_item.done');
     if (toolCallEvent) {
       return toolCallEvent;
     }
@@ -1416,91 +1439,37 @@ export function normalizeUpstreamStreamEvent(
     }
   }
 
-  if (type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done') {
-    const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
+  if (
+    type === 'response.function_call_arguments.delta' || type === 'response.function_call_arguments.done'
+    || type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done'
+  ) {
     const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex,
-      itemId: (payload as any).item_id,
-      callId: (payload as any).call_id,
+      outputIndex: extractResponsesOutputIndex(payload),
+      itemId: payload.item_id,
+      callId: payload.call_id,
     });
-    const toolCallId = (
-      isNonEmptyString((payload as any).call_id) ? (payload as any).call_id
-        : (isNonEmptyString((payload as any).item_id) ? (payload as any).item_id : undefined)
-    );
-    const toolName = isNonEmptyString((payload as any).name) ? (payload as any).name : undefined;
-    const rawArguments = (
-      type === 'response.function_call_arguments.done'
-        ? (typeof (payload as any).arguments === 'string' ? (payload as any).arguments : undefined)
-        : (
-          typeof payload.delta === 'string'
-            ? payload.delta
-            : (typeof (payload as any).arguments === 'string' ? (payload as any).arguments : undefined)
-        )
-    );
-    let argumentsDelta = rawArguments;
-    if (type === 'response.function_call_arguments.done' && typeof rawArguments === 'string') {
-      const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-      if (existingArguments && rawArguments.startsWith(existingArguments)) {
-        const missingSuffix = rawArguments.slice(existingArguments.length);
-        argumentsDelta = missingSuffix.length > 0 ? missingSuffix : undefined;
-      } else if (existingArguments === rawArguments) {
-        argumentsDelta = undefined;
-      }
-    }
-
     const knownTool = context.toolCalls[canonicalIndex] || {};
-    const shouldBackfillId = !!toolCallId && !knownTool.id;
-    const shouldBackfillName = !!toolName && !knownTool.name;
-    if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) {
-      return {};
+    const toolCallId = isNonEmptyString(payload.call_id) ? payload.call_id : payload.item_id;
+    const toolName = payload.name;
+    const isFunction = type.startsWith('response.function_call_arguments.');
+    if (!isFunction) {
+      (context.responsesCustomTools ??= {})[canonicalIndex] = type.endsWith('.done') ? 'done' : 'open';
     }
+    const snapshot = isFunction ? payload.arguments : payload.input;
+    // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
+    const argumentsDelta = type.endsWith('.delta') && payload.delta != null
+      ? stringifyToolInput(payload.delta)
+      : computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined;
+    const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
+    const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
+    if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) return {};
 
     return {
       toolCallDeltas: [{
         index: canonicalIndex,
-        ...(shouldBackfillId && toolCallId ? { id: toolCallId } : {}),
-        ...(shouldBackfillName && toolName ? { name: toolName } : {}),
+        ...(shouldBackfillId ? { id: toolCallId } : {}),
+        ...(shouldBackfillName ? { name: toolName } : {}),
         ...(argumentsDelta !== undefined ? { argumentsDelta } : {}),
-      }],
-    };
-  }
-
-  if (type === 'response.custom_tool_call_input.delta' || type === 'response.custom_tool_call_input.done') {
-    const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
-    const canonicalIndex = resolveResponsesToolCallIndex(context, {
-      outputIndex,
-      itemId: (payload as any).item_id,
-      callId: (payload as any).call_id,
-    });
-    const toolCallId = (
-      isNonEmptyString((payload as any).call_id) ? (payload as any).call_id
-        : (isNonEmptyString((payload as any).item_id) ? (payload as any).item_id : undefined)
-    );
-    const toolName = isNonEmptyString((payload as any).name) ? (payload as any).name : undefined;
-    const rawArguments = (
-      type === 'response.custom_tool_call_input.done'
-        ? (typeof (payload as any).input === 'string' ? (payload as any).input : stringifyUnknownValue((payload as any).input))
-        : (
-          typeof payload.delta === 'string'
-            ? payload.delta
-            : stringifyUnknownValue((payload as any).input)
-        )
-    );
-    const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-    const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments);
-    const knownTool = context.toolCalls[canonicalIndex] || {};
-    const shouldBackfillId = !!toolCallId && !knownTool.id;
-    const shouldBackfillName = !!toolName && !knownTool.name;
-    if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {
-      return {};
-    }
-
-    return {
-      toolCallDeltas: [{
-        index: canonicalIndex,
-        ...(shouldBackfillId && toolCallId ? { id: toolCallId } : {}),
-        ...(shouldBackfillName && toolName ? { name: toolName } : {}),
-        ...(argumentsDelta ? { argumentsDelta } : {}),
       }],
     };
   }
@@ -1532,8 +1501,13 @@ export function normalizeUpstreamStreamEvent(
           outputIndex: toolCall.outputIndex,
           callId: toolCall.id,
         });
+        if (toolCall.type === 'custom_tool_call') {
+          (context.responsesCustomTools ??= {})[canonicalIndex] = 'done';
+        }
         const knownTool = context.toolCalls[canonicalIndex] || {};
-        const argumentsDelta = computeNovelResponsesDelta(knownTool.arguments || '', toolCall.arguments);
+        const argumentsDelta = computeNovelResponsesDelta(
+          knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
+        );
         const shouldBackfillId = !!toolCall.id && !knownTool.id;
         const shouldBackfillName = !!toolCall.name && !knownTool.name;
         if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {
@@ -1685,6 +1659,20 @@ export function normalizeUpstreamStreamEvent(
   };
 }
 
+// 各下游只在接受增量时累计一次，归一化完成快照时只读取这里的进度。
+export function accumulateToolCallDelta(
+  context: StreamTransformContext,
+  delta: NonNullable<NormalizedStreamEvent['toolCallDeltas']>[number],
+): number {
+  const index = normalizeToolContentIndex(delta.index);
+  const call = context.toolCalls[index] ??= {};
+  // 生成的占位 ID 仅用于序列化，给上游后续补充真实 ID 留出空间。
+  if (delta.id) call.id = delta.id;
+  if (delta.name) call.name = delta.name;
+  call.arguments = (call.arguments ?? '') + (delta.argumentsDelta ?? '');
+  return index;
+}
+
 function buildOpenAiStreamChunk(
   context: StreamTransformContext,
   event: NormalizedStreamEvent,
@@ -1717,18 +1705,7 @@ function buildOpenAiStreamChunk(
 
   if (event.toolCallDeltas?.length) {
     const toolCalls = event.toolCallDeltas.map((toolDelta) => {
-      const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
-      const existing = context.toolCalls[index] || {};
-      const id = toolDelta.id || existing.id;
-      const name = toolDelta.name || existing.name;
-      const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
-      // Keep synthetic call_meta_* ids as serialization-only fallbacks so later real ids can still backfill.
-      context.toolCalls[index] = {
-        ...(id ? { id } : {}),
-        ...(name ? { name } : {}),
-        arguments: nextArguments,
-      };
-
+      const index = accumulateToolCallDelta(context, toolDelta);
       const fn: Record<string, unknown> = {};
       if (toolDelta.name) fn.name = toolDelta.name;
       if (toolDelta.argumentsDelta !== undefined) fn.arguments = toolDelta.argumentsDelta;

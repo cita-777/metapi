@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isRecord, cloneJsonValue, parseJsonSafe } from '../../../shared/values.js';
 import { ensureClaudeStartEvents, serializeSse } from '../../shared/streamEvents.js';
 import {
+  accumulateToolCallDelta,
   createClaudeDownstreamContext,
   toClaudeStopReason,
   createStreamTransformContext,
@@ -15,24 +16,27 @@ import {
 } from '../../shared/normalized.js';
 import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
 import { type AnthropicExtendedStreamEvent } from './aggregator.js';
+import { toAnthropicCustomToolInput } from './responseBridge.js';
 
 type AnthropicStreamPayload = Record<string, unknown>;
 type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
   nativeContent?: AnthropicStreamPayload[];
 };
 
-type AnthropicBlockKind = 'thinking' | 'text' | 'tool_use' | 'redacted_thinking';
-
-type ExtendedToolBlockState = {
-  contentIndex: number;
-  id: string;
-  name: string;
-  open: boolean;
-  sourceIndex: number | null;
+type NativeFrame = { name: string; payload: AnthropicStreamPayload };
+type NativeBlock = {
+  frames: NativeFrame[];
+  index?: number;
+  stopped: boolean;
+  tool: boolean;
 };
+type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame };
+type MessagesStreamContext = StreamTransformContext & { nativeBlocks?: Map<number, NativeBlock> };
+type ContentEvent = Pick<AnthropicExtendedStreamEvent,
+  'anthropic' | 'contentDelta' | 'reasoningDelta' | 'reasoningSignature' | 'redactedReasoningContent'
+> & { native?: NativeBlock };
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
-  toolBlocks: Record<number, ExtendedToolBlockState>;
   thinkingBlockIndex?: number | null;
   thinkingSourceIndex?: number | null;
   redactedBlockIndex?: number | null;
@@ -40,6 +44,10 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   textSourceIndex?: number | null;
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
+  explicitToolIndex?: number | null;
+  // Set 记住插入顺序。数字是尚未打开的调用槽位，内容片段各自独立，即使它们的文本相同。
+  pendingOutput?: Set<number | ContentEvent>;
+  toolInputScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
 };
 
 export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
@@ -249,41 +257,22 @@ function closeRedactedBlock(context: ExtendedClaudeDownstreamContext): string[] 
   ];
 }
 
-function closeToolBlocks(context: ExtendedClaudeDownstreamContext): string[] {
-  const openBlocks = Object.values(context.toolBlocks)
-    .filter((item) => item.open)
-    .sort((a, b) => a.contentIndex - b.contentIndex);
-
-  if (openBlocks.length <= 0) return [];
-
-  const events: string[] = [];
-  for (const block of openBlocks) {
-    block.open = false;
-    events.push(serializeSse('content_block_stop', {
-      type: 'content_block_stop',
-      index: block.contentIndex,
-    }));
-  }
+function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext, stream: StreamTransformContext): string[] {
+  const slot = context.activeToolSlot;
+  if (slot == null) return [];
+  const block = context.toolBlocks[slot];
+  assert(block);
+  block.open = false;
   context.activeToolSlot = null;
-  return events;
-}
-
-function emitPendingSignatureAsThinkingBlock(
-  context: ExtendedClaudeDownstreamContext,
-): string[] {
-  if (!context.pendingSignature) return [];
-  const events = ensureThinkingBlockStart(context);
-  events.push(...emitPendingSignature(context));
-  events.push(...closeThinkingBlock(context));
-  return events;
-}
-
-function closeAllBlocks(context: ExtendedClaudeDownstreamContext): string[] {
+  context.explicitToolIndex = null;
+  context.toolInputScan = undefined;
+  // 自由文本需要等完成后才能决定是否包装。异常退出时不能把前缀当作完整输入。
+  const input = stream.responsesCustomTools?.[slot]
+    ? JSON.stringify(toAnthropicCustomToolInput(stream.toolCalls[slot].arguments))
+    : undefined;
   return [
-    ...closeTextBlock(context),
-    ...closeThinkingBlock(context),
-    ...closeRedactedBlock(context),
-    ...closeToolBlocks(context),
+    ...emitToolInput(block.contentIndex, input),
+    serializeSse('content_block_stop', { type: 'content_block_stop', index: block.contentIndex }),
   ];
 }
 
@@ -296,10 +285,8 @@ function allocateContentIndex(
   context: ExtendedClaudeDownstreamContext,
   preferredIndex?: number | null,
 ): number {
-  if (preferredIndex != null) {
-    if (context.nextContentBlockIndex <= preferredIndex) {
-      context.nextContentBlockIndex = preferredIndex + 1;
-    }
+  if (preferredIndex != null && preferredIndex >= context.nextContentBlockIndex) {
+    context.nextContentBlockIndex = preferredIndex + 1;
     return preferredIndex;
   }
 
@@ -315,7 +302,7 @@ function ensureTextBlockStart(
   if (context.textBlockIndex !== null) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.textBlockIndex = index;
-  context.textSourceIndex = index;
+  context.textSourceIndex = preferredIndex ?? index;
   context.contentBlockStarted = true;
   return [
     serializeSse('content_block_start', {
@@ -336,7 +323,7 @@ function ensureThinkingBlockStart(
   if (context.thinkingBlockIndex !== null && context.thinkingBlockIndex !== undefined) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.thinkingBlockIndex = index;
-  context.thinkingSourceIndex = index;
+  context.thinkingSourceIndex = preferredIndex ?? index;
   return [
     serializeSse('content_block_start', {
       type: 'content_block_start',
@@ -357,7 +344,7 @@ function ensureRedactedBlockStart(
   if (context.redactedBlockIndex !== null && context.redactedBlockIndex !== undefined) return [];
   const index = allocateContentIndex(context, preferredIndex);
   context.redactedBlockIndex = index;
-  context.redactedSourceIndex = index;
+  context.redactedSourceIndex = preferredIndex ?? index;
   return [
     serializeSse('content_block_start', {
       type: 'content_block_start',
@@ -370,99 +357,244 @@ function ensureRedactedBlockStart(
   ];
 }
 
-function ensureToolBlockStart(
-  context: ExtendedClaudeDownstreamContext,
-  toolDelta: NonNullable<AnthropicExtendedStreamEvent['toolCallDeltas']>[number],
-): { events: string[]; contentIndex: number } {
-  const toolSlot = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
-  let state = context.toolBlocks[toolSlot];
-  if (!state) {
-    state = {
-      contentIndex: allocateContentIndex(context),
-      id: toolDelta.id || `toolu_${toolSlot}`,
-      name: toolDelta.name || `tool_${toolSlot}`,
-      open: false,
-      sourceIndex: toolSlot,
-    };
-    context.toolBlocks[toolSlot] = state;
-  } else {
-    if (toolDelta.id) state.id = toolDelta.id;
-    if (toolDelta.name) state.name = toolDelta.name;
-  }
+function emitToolInput(index: number, partialJson?: string): string[] {
+  if (!partialJson) return [];
+  return [serializeSse('content_block_delta', {
+    type: 'content_block_delta',
+    index,
+    delta: { type: 'input_json_delta', partial_json: partialJson },
+  })];
+}
 
-  const events: string[] = [];
-  if (!state.open) {
-    state.open = true;
-    events.push(serializeSse('content_block_start', {
+function startToolBlock(
+  stream: StreamTransformContext,
+  context: ExtendedClaudeDownstreamContext,
+  slot: number,
+  preferredIndex?: number | null,
+): string[] {
+  const call = stream.toolCalls[slot];
+  assert(call);
+  const block = {
+    contentIndex: allocateContentIndex(context, preferredIndex),
+    id: call.id || `toolu_${slot}`,
+    name: call.name || `tool_${slot}`,
+    open: true,
+  };
+  context.toolBlocks[slot] = block;
+  context.activeToolSlot = slot;
+  context.explicitToolIndex = preferredIndex;
+  return [
+    ...closeRedactedBlock(context),
+    ...closeTextBlock(context),
+    ...closeThinkingBlock(context),
+    serializeSse('content_block_start', {
       type: 'content_block_start',
-      index: state.contentIndex,
-      content_block: {
-        type: 'tool_use',
-        id: state.id,
-        name: state.name,
-        input: {},
-      },
-    }));
-  }
-
-  context.activeToolSlot = toolSlot;
-  return { events, contentIndex: state.contentIndex };
+      index: block.contentIndex,
+      content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+    }),
+    ...emitToolInput(block.contentIndex, stream.responsesCustomTools?.[slot] ? undefined : call.arguments),
+  ];
 }
 
-function closePreviousToolBlockIfNeeded(
+function hasCompleteFunctionInput(context: ExtendedClaudeDownstreamContext, args: string, delta = ''): boolean {
+  const scan = context.toolInputScan ??= { offset: 0, depth: 0, inString: false, escaped: false, closed: false };
+  if (scan.closed || scan.offset === args.length) return false;
+  // 出现等待者或刚切换工具时读一次已有前缀，之后直接扫描新片段，避免反复展开拼接中的长字符串。
+  const part = scan.offset > 0 && scan.offset + delta.length === args.length ? delta : args.slice(scan.offset);
+  scan.offset = args.length;
+  for (const char of part) {
+    if (scan.inString) {
+      if (scan.escaped) scan.escaped = false;
+      else if (char === '\\') scan.escaped = true;
+      else if (char === '"') scan.inString = false;
+    } else if (char === '"') {
+      scan.inString = true;
+    } else if (char === '{' || char === '[') {
+      scan.depth++;
+    } else if (char === '}' || char === ']') {
+      scan.depth--;
+      if (scan.depth === 0) {
+        // 顶层已闭合，若当前整段语法错误，继续追加也无法使它成为单个合法对象。
+        scan.closed = true;
+        return char === '}' && isRecord(parseJsonSafe(args));
+      }
+    }
+  }
+  return false;
+}
+
+function hasCompleteToolInput(
+  stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
-  toolSlot: number,
-): string[] {
-  const activeToolSlot = context.activeToolSlot;
-  if (activeToolSlot === null || activeToolSlot === undefined || activeToolSlot === toolSlot) {
-    return [];
-  }
-  return closeToolBlocks(context);
-}
-
-function isMatchingBlockIndex(
-  targetIndex: number,
-  contentIndex: number | null | undefined,
-  sourceIndex: number | null | undefined,
+  slot: number,
+  delta?: string,
 ): boolean {
-  return (sourceIndex ?? contentIndex) === targetIndex;
+  const custom = stream.responsesCustomTools?.[slot];
+  if (custom) return custom === 'done';
+  return hasCompleteFunctionInput(context, stream.toolCalls[slot].arguments ?? '', delta);
 }
 
-function handleExplicitBlockStart(
-  kind: AnthropicBlockKind,
-  sourceIndex: number | null,
+// 没有原生 start 的独立增量仍走已有转换，例如 Chat 思考之后的 signature_delta。
+function isNativeBlockFrame(stream: MessagesStreamContext, name: string, payload: AnthropicStreamPayload): boolean {
+  return name === 'content_block_start'
+    || ((name === 'content_block_delta' || name === 'content_block_stop')
+      && !!stream.nativeBlocks?.has(normalizeBlockIndex(payload.index) ?? 0));
+}
+
+// 原生块在队列中只占一个位置。它的源索引与 Chat 工具槽位各自独立。
+function enqueueNativeFrame(
+  stream: MessagesStreamContext,
+  queue: Set<number | ContentEvent>,
+  frame: NativeFrame,
+): void {
+  const source = normalizeBlockIndex(frame.payload.index) ?? 0;
+  const blocks = stream.nativeBlocks ??= new Map<number, NativeBlock>();
+  if (frame.name === 'content_block_start') {
+    const block = frame.payload.content_block;
+    const kind = isRecord(block) ? asTrimmedString(block.type) : '';
+    const native: NativeBlock = {
+      frames: [frame], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
+    };
+    blocks.set(source, native);
+    queue.add({ native });
+    return;
+  }
+  const native = blocks.get(source);
+  if (!native) return;
+  native.frames.push(frame);
+  if (frame.name === 'content_block_stop') {
+    native.stopped = true;
+    blocks.delete(source);
+  }
+}
+
+function emitContent(context: ExtendedClaudeDownstreamContext, event: ContentEvent): string[] {
+  const events: string[] = [];
+  const native = event.native;
+  if (native) {
+    if (native.index == null) {
+      events.push(...closeTextBlock(context), ...closeThinkingBlock(context), ...closeRedactedBlock(context));
+      native.index = allocateContentIndex(context);
+    }
+    for (const { name, payload } of native.frames) {
+      events.push(serializeSse(name, { ...payload, index: native.index }));
+    }
+    native.frames.length = 0;
+    return events;
+  }
+  const start = event.anthropic?.startBlock;
+  const index = normalizeBlockIndex(start?.index);
+  const redacted = event.anthropic?.redactedThinkingData ?? event.redactedReasoningContent;
+  const signature = cleanAnthropicReasoningSignature(event.anthropic?.signatureDelta ?? event.reasoningSignature);
+  if (redacted != null) {
+    events.push(...closeTextBlock(context), ...closeThinkingBlock(context), ...closeRedactedBlock(context));
+    events.push(...ensureRedactedBlockStart(context, redacted, index));
+  }
+  if (start?.kind === 'thinking' || event.reasoningDelta || signature) {
+    events.push(...closeRedactedBlock(context), ...closeTextBlock(context), ...ensureThinkingBlockStart(context, index));
+    if (signature) bufferPendingSignature(context, signature);
+    if (event.reasoningDelta) {
+      events.push(serializeSse('content_block_delta', {
+        type: 'content_block_delta', index: context.thinkingBlockIndex,
+        delta: { type: 'thinking_delta', thinking: event.reasoningDelta },
+      }));
+    }
+  }
+  if (start?.kind === 'text' || event.contentDelta) {
+    events.push(...closeRedactedBlock(context), ...closeThinkingBlock(context), ...ensureTextBlockStart(context, index));
+    if (event.contentDelta) {
+      events.push(serializeSse('content_block_delta', {
+        type: 'content_block_delta', index: context.textBlockIndex,
+        delta: { type: 'text_delta', text: event.contentDelta },
+      }));
+    }
+  }
+  const stop = event.anthropic?.stopBlockIndex;
+  if (stop != null) {
+    if (context.thinkingSourceIndex === stop) events.push(...closeThinkingBlock(context));
+    if (context.textSourceIndex === stop) events.push(...closeTextBlock(context));
+    if (context.redactedSourceIndex === stop) events.push(...closeRedactedBlock(context));
+  }
+  return events;
+}
+
+function flushOutput(
+  stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
+  event: MessagesStreamEvent,
+  finishing: boolean,
 ): string[] {
-  if (kind === 'thinking') {
-    return [
-      ...closeRedactedBlock(context),
-      ...closeToolBlocks(context),
-      ...closeTextBlock(context),
-      ...ensureThinkingBlockStart(context, sourceIndex),
-    ];
-  }
+  const events: string[] = [];
+  const queue = context.pendingOutput ??= new Set<number | ContentEvent>();
+  const wasWaiting = queue.size > 0;
+  const { anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent, contentDelta } = event;
+  const start = anthropic?.startBlock;
+  const stop = anthropic?.stopBlockIndex;
+  const toolStop = stop != null && stop === context.explicitToolIndex;
 
-  if (kind === 'text') {
-    return [
-      ...closeRedactedBlock(context),
-      ...closeToolBlocks(context),
-      ...closeThinkingBlock(context),
-      ...ensureTextBlockStart(context, sourceIndex),
-    ];
+  // 已打开的函数实时续写。其余工具只登记槽位，参数由 stream.toolCalls 持有一份。
+  let scannedDelta: string | undefined;
+  const scanSlot = context.activeToolSlot ?? queue.values().next().value;
+  for (const delta of event.toolCallDeltas ?? []) {
+    const slot = accumulateToolCallDelta(stream, delta);
+    if (slot === scanSlot) scannedDelta = delta.argumentsDelta;
+    const block = context.toolBlocks[slot];
+    if (!block) queue.add(slot);
+    else if (block.open && !stream.responsesCustomTools?.[slot]) {
+      events.push(...emitToolInput(block.contentIndex, delta.argumentsDelta));
+    }
   }
-
-  if (kind === 'tool_use') {
-    const toolSlot = sourceIndex ?? 0;
-    return [
-      ...closeRedactedBlock(context),
-      ...closeTextBlock(context),
-      ...closeThinkingBlock(context),
-      ...closePreviousToolBlockIfNeeded(context, toolSlot),
-      ...ensureToolBlockStart(context, { index: toolSlot }).events,
-    ];
+  if (reasoningDelta || reasoningSignature || redactedReasoningContent
+    || (anthropic && start?.kind !== 'tool_use' && !toolStop)) {
+    queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent });
   }
+  if (contentDelta) queue.add({ contentDelta });
+  if (event.nativeFrame) enqueueNativeFrame(stream, queue, event.nativeFrame);
+  if (event.finishReason === 'error') return events;
 
-  return [];
+  const ready = (slot: number) => hasCompleteToolInput(stream, context, slot, slot === scanSlot ? scannedDelta : undefined);
+  const release = () => {
+    const slot = context.activeToolSlot;
+    if (slot == null) return true;
+    if (!finishing && !(toolStop && slot === stop)) {
+      if (!queue.size && stream.responsesCustomTools?.[slot] !== 'done') return false;
+      if (!ready(slot)) return false;
+    }
+    events.push(...closeActiveToolBlock(context, stream));
+    return true;
+  };
+  if (!release()) return events;
+
+  const open = (slot: number) => {
+    queue.delete(slot);
+    const sourceIndex = start?.kind === 'tool_use' ? normalizeBlockIndex(start.index) : null;
+    events.push(...startToolBlock(stream, context, slot, sourceIndex));
+  };
+  // 思考优先于尚未打开的调用。正文只让排在它前面且已收全的连续调用先行。
+  const head = queue.values();
+  let next = head.next().value;
+  let emittedContent = false;
+  for (const item of queue) {
+    if (typeof item === 'number') continue;
+    while (item.contentDelta && typeof next === 'number' && ready(next)) {
+      open(next);
+      events.push(...closeActiveToolBlock(context, stream));
+      next = head.next().value;
+    }
+    events.push(...emitContent(context, item));
+    if (item.native && !item.native.stopped) return events;
+    queue.delete(item);
+    if (next === item) next = head.next().value;
+    emittedContent = true;
+  }
+  // 已经在等待的工具不要分割连续的正文或思考。恢复工具流或正常结束时按声明顺序继续。
+  if (!finishing && wasWaiting && emittedContent) return events;
+  while (typeof next === 'number') {
+    open(next);
+    if (!release()) break;
+    next = head.next().value;
+  }
+  return events;
 }
 
 function buildDoneEvents(
@@ -474,8 +606,9 @@ function buildDoneEvents(
 
   const events = [
     ...ensureClaudeStartEvents(streamContext, context),
-    ...closeAllBlocks(context),
-    ...emitPendingSignatureAsThinkingBlock(context),
+    ...closeTextBlock(context),
+    ...closeThinkingBlock(context),
+    ...closeRedactedBlock(context),
     serializeSse('message_delta', {
       type: 'message_delta',
       delta: {
@@ -580,18 +713,15 @@ export function serializeAnthropicFinalAsStream(
 
     if (blockType === 'tool_use') {
       const argumentsDelta = serializeToolInputDelta(block.input);
-      lines.push(...anthropicMessagesStream.serializeEvent(
-        {
-          toolCallDeltas: [{
-            index,
-            id: asTrimmedString(block.id) || undefined,
-            name: asTrimmedString(block.name) || undefined,
-            ...(argumentsDelta !== null ? { argumentsDelta } : {}),
-          }],
-        },
-        streamContext,
-        downstreamContext,
-      ));
+      lines.push(...serializeAnthropicEvent({
+        anthropic: { startBlock: { kind: 'tool_use', index } },
+        toolCallDeltas: [{
+          index,
+          id: asTrimmedString(block.id) || undefined,
+          name: asTrimmedString(block.name) || undefined,
+          ...(argumentsDelta !== null ? { argumentsDelta } : {}),
+        }],
+      }));
       lines.push(...serializeAnthropicEvent(
         {
           anthropic: {
@@ -670,11 +800,15 @@ function asUntouchedString(value: unknown): string {
 
 function normalizeAnthropicRawEvent(
   payload: AnthropicStreamPayload,
-  context: StreamTransformContext,
+  context: MessagesStreamContext,
   fallbackModel: string,
-): AnthropicExtendedStreamEvent | null {
+): MessagesStreamEvent | null {
   const type = asTrimmedString(payload.type);
   if (!type) return null;
+
+  if (context.nativeBlocks && isNativeBlockFrame(context, type, payload)) {
+    return { nativeFrame: { name: type, payload } };
+  }
 
   if (type === 'message_start' && isRecord(payload.message)) {
     const message = payload.message;
@@ -824,7 +958,17 @@ export function consumeAnthropicSseEvent(
       ? eventBlock.event
       : (isAnthropicRawSseEventName(payloadType) ? payloadType : '');
 
-    if (claudeEventName) {
+    // 有序转换开始后，SSE 事件名也要保留。部分上游不会在 data 中重复 type。
+    if (context.nextContentBlockIndex && isNativeBlockFrame(streamContext, claudeEventName, parsedPayload)) {
+      const nativeFrame = { name: claudeEventName, payload: parsedPayload };
+      return {
+        handled: true,
+        lines: flushOutput(streamContext, context, { nativeFrame }, false),
+        done: context.doneSent,
+        parsedPayload,
+      };
+    }
+    if (claudeEventName && (!context.nextContentBlockIndex || claudeEventName === 'ping' || claudeEventName === 'error')) {
       syncAnthropicRawStreamStateFromEvent(
         claudeEventName,
         parsedPayload,
@@ -855,12 +999,16 @@ export const anthropicMessagesStream = {
   createDownstreamContext(): ClaudeDownstreamContext {
     return ensureContext(createClaudeDownstreamContext());
   },
-  normalizeEvent(payload: unknown, context: StreamTransformContext, modelName: string): AnthropicExtendedStreamEvent {
+  normalizeEvent(payload: unknown, context: MessagesStreamContext, modelName: string): MessagesStreamEvent {
     if (isRecord(payload)) {
       const anthropicEvent = normalizeAnthropicRawEvent(payload, context, modelName);
       if (anthropicEvent) return anthropicEvent;
     }
-    return normalizeUpstreamStreamEvent(payload, context, modelName) as AnthropicExtendedStreamEvent;
+    const event = normalizeUpstreamStreamEvent(payload, context, modelName);
+    if (event.contentDelta || event.reasoningDelta || event.reasoningSignature || event.toolCallDeltas?.length) {
+      context.nativeBlocks ??= new Map<number, NativeBlock>();
+    }
+    return event;
   },
   serializeEvent(
     event: NormalizedStreamEvent,
@@ -868,139 +1016,39 @@ export const anthropicMessagesStream = {
     downstreamContext: ClaudeDownstreamContext,
   ): string[] {
     const context = ensureContext(downstreamContext);
-    const anthropicEvent = event as AnthropicExtendedStreamEvent;
+    if (context.doneSent) return [];
+    const anthropicEvent = event as MessagesStreamEvent;
     const events: string[] = [];
-    const startBlock = anthropicEvent.anthropic?.startBlock;
-    const normalizedStartIndex = normalizeBlockIndex(startBlock?.index);
-
-    const needsStart = (
-      event.role === 'assistant'
-      || !!event.contentDelta
-      || !!event.reasoningDelta
-      || event.toolCallDeltas?.length
-      || !!anthropicEvent.anthropic
-      || !!event.finishReason
-      || !!event.done
-    );
-    if (needsStart) {
+    if (event.role || event.contentDelta || event.reasoningDelta || event.reasoningSignature
+      || event.redactedReasoningContent || event.toolCallDeltas?.length || anthropicEvent.anthropic
+      || event.finishReason || event.done) {
       events.push(...ensureClaudeStartEvents(streamContext, context));
     }
-
-    if (startBlock && startBlock.kind !== 'redacted_thinking') {
-      events.push(...handleExplicitBlockStart(startBlock.kind, normalizedStartIndex, context));
-    }
-
-    const signatureDelta = anthropicEvent.anthropic?.signatureDelta ?? event.reasoningSignature;
-    const cleanSignatureDelta = cleanAnthropicReasoningSignature(signatureDelta);
-    if (cleanSignatureDelta) {
-      bufferPendingSignature(context, cleanSignatureDelta);
-    }
-
-    if (anthropicEvent.anthropic?.redactedThinkingData) {
-      events.push(...closeToolBlocks(context));
-      events.push(...closeTextBlock(context));
-      events.push(...closeThinkingBlock(context));
-      events.push(...ensureRedactedBlockStart(
-        context,
-        anthropicEvent.anthropic.redactedThinkingData,
-        normalizedStartIndex,
-      ));
-    }
-
-    if (event.reasoningDelta) {
-      events.push(...closeRedactedBlock(context));
-      events.push(...closeToolBlocks(context));
-      events.push(...closeTextBlock(context));
-      events.push(...ensureThinkingBlockStart(context, normalizedStartIndex));
-      assert(context.thinkingBlockIndex != null);
-      events.push(serializeSse('content_block_delta', {
-        type: 'content_block_delta',
-        index: context.thinkingBlockIndex,
-        delta: {
-          type: 'thinking_delta',
-          thinking: event.reasoningDelta,
-        },
-      }));
-    }
-
-    if (event.toolCallDeltas?.length) {
-      events.push(...closeRedactedBlock(context));
-      events.push(...closeTextBlock(context));
-      events.push(...closeThinkingBlock(context));
-      for (const toolDelta of event.toolCallDeltas) {
-        events.push(...closePreviousToolBlockIfNeeded(
-          context,
-          Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0,
-        ));
-        const toolBlock = ensureToolBlockStart(context, toolDelta);
-        events.push(...toolBlock.events);
-        if (toolDelta.argumentsDelta) {
-          events.push(serializeSse('content_block_delta', {
-            type: 'content_block_delta',
-            index: toolBlock.contentIndex,
-            delta: {
-              type: 'input_json_delta',
-              partial_json: toolDelta.argumentsDelta,
-            },
-          }));
-        }
-      }
-    }
-
-    if (event.contentDelta) {
-      events.push(...closeRedactedBlock(context));
-      events.push(...closeToolBlocks(context));
-      events.push(...closeThinkingBlock(context));
-      events.push(...ensureTextBlockStart(context, normalizedStartIndex));
-      assert(context.textBlockIndex !== null);
-      events.push(serializeSse('content_block_delta', {
-        type: 'content_block_delta',
-        index: context.textBlockIndex,
-        delta: {
-          type: 'text_delta',
-          text: event.contentDelta,
-        },
-      }));
-    }
-
-    if (
-      anthropicEvent.anthropic?.stopBlockIndex !== undefined
-      && anthropicEvent.anthropic.stopBlockIndex !== null
-    ) {
-      const targetIndex = anthropicEvent.anthropic.stopBlockIndex;
-      if (isMatchingBlockIndex(targetIndex, context.thinkingBlockIndex, context.thinkingSourceIndex)) {
-        events.push(...closeThinkingBlock(context));
-      }
-      if (isMatchingBlockIndex(targetIndex, context.textBlockIndex, context.textSourceIndex)) {
-        events.push(...closeTextBlock(context));
-      }
-      if (isMatchingBlockIndex(targetIndex, context.redactedBlockIndex, context.redactedSourceIndex)) {
-        events.push(...closeRedactedBlock(context));
-      }
-      const matchingToolBlock = Object.values(context.toolBlocks).find((item) => (
-        item.open
-        && isMatchingBlockIndex(targetIndex, item.contentIndex, item.sourceIndex)
-      ));
-      if (matchingToolBlock) {
-        matchingToolBlock.open = false;
-        if (typeof context.activeToolSlot === 'number') {
-          const activeState = context.toolBlocks[context.activeToolSlot];
-          assert(activeState);
-          if (activeState.contentIndex === matchingToolBlock.contentIndex) {
-            context.activeToolSlot = null;
-          }
-        }
-        events.push(serializeSse('content_block_stop', {
-          type: 'content_block_stop',
-          index: matchingToolBlock.contentIndex,
-        }));
-      }
-    }
-
-    if (event.finishReason || event.done) {
+    const interrupted = event.finishReason === 'error';
+    const finishing = !interrupted && !!(event.finishReason || event.done);
+    events.push(...flushOutput(streamContext, context, anthropicEvent, finishing));
+    if (interrupted) events.push(...anthropicMessagesStream.flushInterrupted(streamContext, context));
+    if (finishing) {
       events.push(...buildDoneEvents(streamContext, context, event.finishReason));
     }
-
+    return events;
+  },
+  flushInterrupted(stream: StreamTransformContext, downstreamContext: ClaudeDownstreamContext): string[] {
+    const context = ensureContext(downstreamContext);
+    const slot = context.activeToolSlot;
+    // stop 会被客户端视为调用已完成。宁可舍弃中断后的尾部内容，也不能让残缺参数成为可执行的调用。
+    if (slot != null && !hasCompleteToolInput(stream, context, slot)) {
+      context.pendingOutput?.clear();
+      return [];
+    }
+    const events = closeActiveToolBlock(context, stream);
+    for (const item of context.pendingOutput ?? []) {
+      if (typeof item === 'number' || (item.native?.tool && item.native.index == null)) continue;
+      events.push(...emitContent(context, item));
+      if (item.native && !item.native.stopped) break;
+    }
+    context.pendingOutput?.clear();
+    events.push(...emitPendingSignature(context));
     return events;
   },
   serializeDone(
@@ -1008,7 +1056,7 @@ export const anthropicMessagesStream = {
     downstreamContext: ClaudeDownstreamContext,
   ): string[] {
     const context = ensureContext(downstreamContext);
-    return buildDoneEvents(streamContext, context, 'stop');
+    return anthropicMessagesStream.serializeEvent({ finishReason: 'stop' }, streamContext, context);
   },
   pullSseEvents(buffer: string) {
     return pullSseEventsWithDone(buffer);

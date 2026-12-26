@@ -35,7 +35,7 @@ let primary: Fake;
 let backup: Fake;
 
 beforeAll(async () => {
-  primary = await startMockUpstream({ delayMs: 100, models: ['matrix-answer'] });
+  primary = await startMockUpstream({ delayMs: 100, models: ['matrix-answer', 'mock-skill'] });
   backup = await startMockUpstream();
 });
 afterAll(async () => {
@@ -78,6 +78,38 @@ async function checkSuccess(row: Combination, stream: boolean) {
 }
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
+
+it('通过 /v1/messages 接收 Responses 完整工具事件序列时只输出一份参数并计费一次', async () => {
+  const created = await fixture('openai', 'mock-skill');
+  const response = await send('messages', created.model, created.key.key, true, {
+    body: {
+      tools: [{
+        name: 'Skill',
+        input_schema: {
+          type: 'object', properties: { skill: { type: 'string' }, args: { type: 'string' } },
+          required: ['skill'], additionalProperties: false,
+        },
+      }],
+    },
+  });
+  const raw = await response.text();
+  expect(response.status, raw).toBe(200);
+  expect(primary.requests).toMatchObject([{ path: '/v1/responses', model: 'mock-skill', stream: true }]);
+  const events = sseData(raw);
+  expect(events).toMatchObject([
+    { type: 'message_start' },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call_skill', name: 'Skill', input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    { type: 'message_stop' },
+  ]);
+  expect(JSON.parse(events[2].delta.partial_json + events[3].delta.partial_json)).toEqual({ skill: 'demo:review' });
+  await harness.expectBilledOnce(created, {
+    channelId: created.first, stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+});
 
 describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
   it.each([false, true])('returns content and bills once (stream=%s)', (stream) => checkSuccess(row, stream));
@@ -162,13 +194,19 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
 });
 
 describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %s 转发', (platform) => {
-  it.each([false, true])('保留 reasoning、空消息与工具调用历史 (stream=%s)', async (stream) => {
+  it.each([
+    { stream: false, parallel: false },
+    { stream: true, parallel: false },
+    { stream: true, parallel: true },
+  ])('保留 reasoning、空消息与工具调用历史 (stream=$stream, 本轮并行调用=$parallel)', async ({ stream, parallel }) => {
     const upstream = Fastify({ forceCloseConnections: true });
     const path = platform === 'codex' ? '/responses' : '/v1/responses';
     const reasoning = { type: 'reasoning', id: 'rs_test', encrypted_content: 'synthetic', summary: [] };
-    const calls = [1, 2].map((n) => ({
+    const inspect = (n: number) => ({
       type: 'function_call', call_id: 'call_' + n, name: 'inspect', arguments: JSON.stringify({ n }),
-    }));
+    });
+    const calls = [1, 2].map(inspect);
+    const nextCalls = parallel ? [3, 4].map(inspect) : [];
     type Input = Record<string, unknown>[];
     const seen: Input[] = [];
     upstream.get('/api/pricing', async () => ({ data: [] }));
@@ -185,6 +223,7 @@ describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %
       }
       const output = seen.length === 1 ? [reasoning, ...calls] : [
         { type: 'message', id: 'msg_done', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok' }] },
+        ...nextCalls,
       ];
       const response = {
         object: 'response', id: 'resp_' + seen.length, model, status: 'completed', output,
@@ -216,7 +255,7 @@ describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %
       const assistant = { role: 'assistant', content: '' };
       const results = previousCalls.map(({ call_id }) => ({ type: 'function_call_output', call_id, output: 'ok' }));
       const second = await turn([user, previousReasoning, assistant, ...previousCalls, ...results]);
-      expect(second.output).toMatchObject([{ role: 'assistant', content: [{ text: 'ok' }] }]);
+      expect(second.output).toMatchObject([{ role: 'assistant', content: [{ text: 'ok' }] }, ...nextCalls]);
       expect(seen).toEqual([[user], [user, previousReasoning, { ...assistant, type: 'message' }, ...previousCalls, ...results]]);
     } finally {
       await upstream.close();

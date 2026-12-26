@@ -1,7 +1,7 @@
 import { asTrimmedString, isRecord } from '../../../shared/values.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
-  createStreamTransformContext, normalizeUpstreamStreamEvent, pullSseEventsWithDone,
+  accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, pullSseEventsWithDone,
   type NormalizedFinalResponse,
 } from '../../shared/normalized.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
@@ -367,25 +367,6 @@ export function serializeNormalizedFinalToGemini(input: {
   return response;
 }
 
-function syncContextToolCalls(
-  context: ReturnType<typeof createStreamTransformContext>,
-  toolCallDeltas: NonNullable<ReturnType<typeof normalizeUpstreamStreamEvent>['toolCallDeltas']> | undefined,
-) {
-  if (!toolCallDeltas?.length) return;
-  for (const toolDelta of toolCallDeltas) {
-    const index = Number.isFinite(toolDelta.index) ? Math.max(0, Math.trunc(toolDelta.index)) : 0;
-    const existing = context.toolCalls[index] || {};
-    const id = toolDelta.id || existing.id;
-    const name = toolDelta.name || existing.name;
-    const nextArguments = `${existing.arguments || ''}${toolDelta.argumentsDelta ?? ''}`;
-    context.toolCalls[index] = {
-      ...(id ? { id } : {}),
-      ...(name ? { name } : {}),
-      arguments: nextArguments,
-    };
-  }
-}
-
 /** 兼容上游的增量不能当作一整段 JSON 解析；工具参数和用量要等末帧才完整。 */
 export async function streamCompatibleGemini(input: {
   model: string;
@@ -431,7 +412,7 @@ export async function streamCompatibleGemini(input: {
         throw new Error(payload.response?.error?.message || payload.error?.message || 'Upstream stream failed');
       }
       const delta = normalizeUpstreamStreamEvent(payload, context, input.model);
-      syncContextToolCalls(context, delta.toolCallDeltas);
+      for (const toolDelta of delta.toolCallDeltas ?? []) accumulateToolCallDelta(context, toolDelta);
       applyOpenAiChatStreamEvent(aggregate, {
         toolCallDeltas: delta.toolCallDeltas,
         ...(typeof delta.finishReason === 'string' && delta.finishReason.length > 0
