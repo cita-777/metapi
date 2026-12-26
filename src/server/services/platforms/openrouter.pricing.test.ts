@@ -137,6 +137,26 @@ describe('OpenRouter 长上下文计费', () => {
     expect(bill(101)?.breakdown).toMatchObject({ inputPerMillion: 2, outputPerMillion: 8, totalCost: 0.000282 });
   });
 
+  it('输入免费时按命中档分别结算输出和缓存，跨档后只继承基础单价', async () => {
+    const bill = await price([
+      { min_prompt_tokens: 100, completion: '0', input_cache_read: '0.000004' },
+      { min_prompt_tokens: 200, prompt: rates.prompt, input_cache_write: '0' },
+    ], { ...rates, prompt: '0' });
+    const cache = { promptTokensIncludeCache: false, cacheReadTokens: 20, cacheCreationTokens: 10 };
+    expect(bill(70, cache)?.breakdown).toEqual({
+      inputPerMillion: 0, outputPerMillion: 8, cacheReadPerMillion: 1, cacheCreationPerMillion: 2,
+      inputCost: 0, outputCost: 0.00008, cacheReadCost: 0.00002, cacheCreationCost: 0.00002, totalCost: 0.00012,
+    });
+    expect(bill(71, cache)?.breakdown).toEqual({
+      inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 4, cacheCreationPerMillion: 2,
+      inputCost: 0, outputCost: 0, cacheReadCost: 0.00008, cacheCreationCost: 0.00002, totalCost: 0.0001,
+    });
+    expect(bill(171, cache)?.breakdown).toEqual({
+      inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 1, cacheCreationPerMillion: 0,
+      inputCost: 0.000342, outputCost: 0.00008, cacheReadCost: 0.00002, cacheCreationCost: 0, totalCost: 0.000442,
+    });
+  });
+
   it('免费基础档可以切换到独立的非零输入、输出和缓存价', async () => {
     const bill = await price([{ min_prompt_tokens: 100, ...rates }], { prompt: '0', completion: '0' });
     expect(bill(100)?.breakdown.totalCost).toBe(0);

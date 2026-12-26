@@ -1,5 +1,6 @@
-import { isNonNullObject, isRecord } from '../shared/values.js';
-import { roundNonNegativeInteger } from '../shared/numbers.js';
+import { asRecord, isNonNullObject, isRecord } from '../shared/values.js';
+import { parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+
 export interface ParsedProxyUsage {
   promptTokens: number;
   completionTokens: number;
@@ -7,6 +8,8 @@ export interface ParsedProxyUsage {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   promptTokensIncludeCache: boolean | null;
+  // 账单匹配只看上游实际报告的分项。通用计费仍沿用原来的计数和缺省值。
+  reportedCache?: { read?: number; creation?: number; includedInPrompt?: boolean | null };
 }
 
 const ZERO_USAGE: ParsedProxyUsage = {
@@ -16,7 +19,26 @@ const ZERO_USAGE: ParsedProxyUsage = {
   cacheReadTokens: 0,
   cacheCreationTokens: 0,
   promptTokensIncludeCache: null,
+  reportedCache: {},
 };
+
+const CACHE_READ_KEYS = [
+  'cache_read_input_tokens',
+  'cacheReadInputTokens',
+  'prompt_cache_hit_tokens',
+  'promptCacheHitTokens',
+  'cached_tokens',
+  'cachedTokens',
+  'cache_read_tokens',
+  'cacheReadTokens',
+] as const;
+
+const CACHE_CREATION_KEYS = [
+  'cache_creation_input_tokens',
+  'cacheCreationInputTokens',
+  'cache_creation_tokens',
+  'cacheCreationTokens',
+] as const;
 
 const USAGE_DIRECT_KEYS = [
   'prompt_tokens',
@@ -41,18 +63,8 @@ const USAGE_DIRECT_KEYS = [
   'totalTokens',
   'total_token_count',
   'totalTokenCount',
-  'cache_read_input_tokens',
-  'cacheReadInputTokens',
-  'prompt_cache_hit_tokens',
-  'promptCacheHitTokens',
-  'cached_tokens',
-  'cachedTokens',
-  'cache_read_tokens',
-  'cacheReadTokens',
-  'cache_creation_input_tokens',
-  'cacheCreationInputTokens',
-  'cache_creation_tokens',
-  'cacheCreationTokens',
+  ...CACHE_READ_KEYS,
+  ...CACHE_CREATION_KEYS,
   'claude_cache_creation_5_m_tokens',
   'claudeCacheCreation5mTokens',
   'claude_cache_creation_1_h_tokens',
@@ -133,7 +145,7 @@ function collectUsageCandidates(payload: unknown): Array<Record<string, unknown>
   return candidates;
 }
 
-function firstPositiveInt(record: Record<string, unknown>, keys: string[]): number {
+function firstPositiveInt(record: Record<string, unknown>, keys: readonly string[]): number {
   for (const key of keys) {
     const value = roundNonNegativeInteger(record[key]);
     if (value > 0) return value;
@@ -174,57 +186,45 @@ function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolea
   return null;
 }
 
-function getCacheReadTokens(record: Record<string, unknown>): number {
-  const direct = firstPositiveInt(record, [
-    'cache_read_input_tokens',
-    'cacheReadInputTokens',
-    'prompt_cache_hit_tokens',
-    'promptCacheHitTokens',
-    'cached_tokens',
-    'cachedTokens',
-    'cache_read_tokens',
-    'cacheReadTokens',
-  ]);
-  if (direct > 0) return direct;
-
-  return Math.max(
-    roundNonNegativeInteger((record.prompt_tokens_details as any)?.cached_tokens),
-    roundNonNegativeInteger((record.promptTokensDetails as any)?.cachedTokens),
-    roundNonNegativeInteger((record.input_tokens_details as any)?.cached_tokens),
-    roundNonNegativeInteger((record.inputTokensDetails as any)?.cachedTokens),
-  );
+function isReportedCacheCount(value: unknown): boolean {
+  return (parseFiniteNumber(value) ?? -1) >= 0;
 }
 
-function getCacheCreationTokens(record: Record<string, unknown>): number {
-  const direct = firstPositiveInt(record, [
-    'cache_creation_input_tokens',
-    'cacheCreationInputTokens',
-    'cache_creation_tokens',
-    'cacheCreationTokens',
-  ]);
-  if (direct > 0) return direct;
-
-  const split = Math.max(
-    roundNonNegativeInteger((record.cache_creation as any)?.ephemeral_5m_input_tokens)
-      + roundNonNegativeInteger((record.cache_creation as any)?.ephemeral_1h_input_tokens),
-    roundNonNegativeInteger((record.cacheCreation as any)?.ephemeral5mInputTokens)
-      + roundNonNegativeInteger((record.cacheCreation as any)?.ephemeral1hInputTokens),
-    roundNonNegativeInteger(record.claude_cache_creation_5_m_tokens)
-      + roundNonNegativeInteger(record.claude_cache_creation_1_h_tokens),
-    roundNonNegativeInteger(record.claudeCacheCreation5mTokens)
-      + roundNonNegativeInteger(record.claudeCacheCreation1hTokens),
-  );
-  if (split > 0) return split;
-
-  return Math.max(
-    roundNonNegativeInteger((record.prompt_tokens_details as any)?.cache_creation_tokens),
-    roundNonNegativeInteger((record.promptTokensDetails as any)?.cacheCreationTokens),
-    roundNonNegativeInteger((record.input_tokens_details as any)?.cache_creation_tokens),
-    roundNonNegativeInteger((record.inputTokensDetails as any)?.cacheCreationTokens),
-  );
+function getCacheUsage(record: Record<string, unknown>) {
+  const prompt = asRecord(record.prompt_tokens_details);
+  const input = asRecord(record.input_tokens_details);
+  const promptCamel = asRecord(record.promptTokensDetails);
+  const inputCamel = asRecord(record.inputTokensDetails);
+  const creation = asRecord(record.cache_creation);
+  const creationCamel = asRecord(record.cacheCreation);
+  const readDetails = [prompt?.cached_tokens, promptCamel?.cachedTokens, input?.cached_tokens, inputCamel?.cachedTokens];
+  const creationDetails = [
+    prompt?.cache_creation_tokens, promptCamel?.cacheCreationTokens, input?.cache_creation_tokens, inputCamel?.cacheCreationTokens,
+  ];
+  const splits = [
+    [creation?.ephemeral_5m_input_tokens, creation?.ephemeral_1h_input_tokens],
+    [creationCamel?.ephemeral5mInputTokens, creationCamel?.ephemeral1hInputTokens],
+    [record.claude_cache_creation_5_m_tokens, record.claude_cache_creation_1_h_tokens],
+    [record.claudeCacheCreation5mTokens, record.claudeCacheCreation1hTokens],
+  ];
+  const cacheReadTokens = firstPositiveInt(record, CACHE_READ_KEYS) || Math.max(...readDetails.map(roundNonNegativeInteger));
+  const cacheCreationTokens = firstPositiveInt(record, CACHE_CREATION_KEYS)
+    || Math.max(...splits.map(([a, b]) => roundNonNegativeInteger(a) + roundNonNegativeInteger(b)))
+    || Math.max(...creationDetails.map(roundNonNegativeInteger));
+  const readReported = CACHE_READ_KEYS.some((key) => isReportedCacheCount(record[key])) || readDetails.some(isReportedCacheCount);
+  const creationReported = CACHE_CREATION_KEYS.some((key) => isReportedCacheCount(record[key]))
+    || creationDetails.some(isReportedCacheCount) || splits.some((pair) => pair.some(isReportedCacheCount));
+  return {
+    cacheReadTokens,
+    cacheCreationTokens,
+    reportedCache: {
+      read: readReported ? cacheReadTokens : undefined,
+      creation: creationReported ? cacheCreationTokens : undefined,
+    },
+  };
 }
 
-function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
+function parseUsageRecord(record: Record<string, unknown>) {
   let promptTokens = firstPositiveInt(record, [
     'prompt_tokens',
     'promptTokens',
@@ -253,9 +253,6 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
     'total_token_count',
     'totalTokenCount',
   ]);
-  const cacheReadTokens = getCacheReadTokens(record);
-  const cacheCreationTokens = getCacheCreationTokens(record);
-  const promptTokensIncludeCache = detectPromptTokensIncludeCache(record);
 
   if (promptTokens <= 0) {
     promptTokens = Math.max(
@@ -290,9 +287,8 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
     promptTokens,
     completionTokens,
     totalTokens: Math.max(totalTokens, promptTokens + completionTokens),
-    cacheReadTokens,
-    cacheCreationTokens,
-    promptTokensIncludeCache,
+    ...getCacheUsage(record),
+    promptTokensIncludeCache: detectPromptTokensIncludeCache(record),
   };
 }
 
@@ -304,11 +300,18 @@ export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
   let bestScore = -1;
 
   for (const candidate of candidates) {
+    if (!USAGE_DIRECT_KEYS.some((key) => hasOwn(candidate, key))
+      && !USAGE_DETAIL_KEYS.some((key) => hasOwn(candidate, key))) continue;
     const parsed = parseUsageRecord(candidate);
-    const score = parsed.totalTokens > 0
-      ? (parsed.totalTokens * 10_000 + parsed.promptTokens + parsed.completionTokens)
-      : (parsed.promptTokens + parsed.completionTokens);
-    if (score > bestScore) {
+    const score = parsed.totalTokens * 10_000 + parsed.promptTokens + parsed.completionTokens;
+    if (parsed.totalTokens === 0 && candidate !== candidates[0]) {
+      // 仅带缓存的嵌套帧不参与通用计费，仍须保留它对账单归属的约束。
+      const cache = parsed.reportedCache;
+      if (bestScore <= 0 && (cache.read != null || cache.creation != null)
+        && best.reportedCache?.read == null && best.reportedCache?.creation == null) {
+        best.reportedCache = { ...cache, includedInPrompt: parsed.promptTokensIncludeCache };
+      }
+    } else if (score > bestScore) {
       best = parsed;
       bestScore = score;
     }
@@ -327,17 +330,6 @@ export function hasProxyUsagePayload(payload: unknown): boolean {
 }
 
 export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsage): ParsedProxyUsage {
-  const normalizeUsage = (usage: ParsedProxyUsage): ParsedProxyUsage => ({
-    promptTokens: roundNonNegativeInteger(usage.promptTokens),
-    completionTokens: roundNonNegativeInteger(usage.completionTokens),
-    totalTokens: Math.max(
-      roundNonNegativeInteger(usage.totalTokens),
-      roundNonNegativeInteger(usage.promptTokens) + roundNonNegativeInteger(usage.completionTokens),
-    ),
-    cacheReadTokens: roundNonNegativeInteger(usage.cacheReadTokens),
-    cacheCreationTokens: roundNonNegativeInteger(usage.cacheCreationTokens),
-    promptTokensIncludeCache: usage.promptTokensIncludeCache ?? null,
-  });
   const baseCacheReadTokens = roundNonNegativeInteger(base.cacheReadTokens);
   const baseCacheCreationTokens = roundNonNegativeInteger(base.cacheCreationTokens);
   const incomingCacheReadTokens = roundNonNegativeInteger(incoming.cacheReadTokens);
@@ -353,15 +345,23 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
   const cacheReadTokens = Math.max(baseCacheReadTokens, incomingCacheReadTokens);
   const cacheCreationTokens = Math.max(baseCacheCreationTokens, incomingCacheCreationTokens);
   const promptTokensIncludeCache = incoming.promptTokensIncludeCache ?? base.promptTokensIncludeCache;
+  const mergeReported = (count: number, a?: number, b?: number) => (
+    count > 0 || a != null || b != null ? Math.max(count, a ?? 0, b ?? 0) : undefined
+  );
 
-  return normalizeUsage({
+  return {
     promptTokens,
     completionTokens,
     totalTokens,
     cacheReadTokens,
     cacheCreationTokens,
-    promptTokensIncludeCache,
-  });
+    promptTokensIncludeCache: promptTokensIncludeCache ?? null,
+    reportedCache: {
+      read: mergeReported(cacheReadTokens, base.reportedCache?.read, incoming.reportedCache?.read),
+      creation: mergeReported(cacheCreationTokens, base.reportedCache?.creation, incoming.reportedCache?.creation),
+      includedInPrompt: incoming.reportedCache?.includedInPrompt ?? base.reportedCache?.includedInPrompt,
+    },
+  };
 }
 
 export function pullSseDataEvents(buffer: string): { events: string[]; rest: string } {

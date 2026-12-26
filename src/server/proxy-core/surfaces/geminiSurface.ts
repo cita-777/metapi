@@ -1181,6 +1181,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           await recordMeteredSurfaceOutcome({
             ...attemptLog, upstreamHeaders: upstream.headers,
             parsedUsage: usage, upstreamUsagePresent: present, failure,
+            downstreamEnded: reply.raw.writableEnded,
             httpStatus: failure ? 502 : upstream.status, latencyMs: Date.now() - startTime,
             upstreamPath, firstByteLatencyMs,
           });

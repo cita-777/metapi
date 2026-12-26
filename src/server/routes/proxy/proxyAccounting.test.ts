@@ -49,7 +49,11 @@ const selected = {
   tokenName: 'key', tokenValue: 'test-token', actualModel: 'mapped',
 };
 const zero = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-const parsed = { promptTokens: 4, completionTokens: 2, totalTokens: 6 };
+const parsed = {
+  promptTokens: 4, completionTokens: 2, totalTokens: 6,
+  cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null,
+  reportedCache: {},
+};
 const resolved = { promptTokens: 9, completionTokens: 3, totalTokens: 12 };
 const billingDetails = { source: 'catalog' };
 const geminiPath = '/v1beta/models/requested:generateContent';
@@ -111,7 +115,7 @@ describe('代理接口的日志、用量与路由记账', () => {
         site: selected.site, account: selected.account, tokenValue: selected.tokenValue, tokenName: selected.tokenName,
         modelName: 'mapped', requestStartedAtMs: expect.any(Number), requestEndedAtMs: expect.any(Number),
         localLatencyMs: mocks.success.mock.calls[0][1], usage: parsed,
-        ...(scope === 'gemini' ? { upstreamUsagePresent: true } : {}),
+        upstreamUsagePresent: true,
       });
       expect(mocks.bill).toHaveBeenCalledExactlyOnceWith({
         site: selected.site, account: selected.account, tokenValue: selected.tokenValue, modelName: 'mapped',
@@ -226,6 +230,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     mocks.resolveUsage.mockResolvedValue({ ...zero, usageSource: 'unknown' });
     fetchMock.mockImplementation(() => Response.json({ choices: [{ text: 'ok' }] }));
     await inject(path);
+    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ upstreamUsagePresent: false }));
     expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
       ...zero, errorMessage: '[downstream:' + path + '] [usage:unknown]',
     }));
@@ -234,15 +239,19 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 0, errorText: 'billing unavailable', modelName: 'mapped' }, 33, sourceSnapshot);
   });
 
-  it('Completions 流中断后只结算已观察的 usage，保留已经发出的响应', async () => {
-    const sse = 'data: ' + JSON.stringify(successBody) + '\n\n';
+  it.each([successBody.usage, { total_tokens: 0 }])('Completions 流中断后只结算已观察的 usage %j，保留已经发出的响应', async (usage) => {
+    const sse = 'data: ' + JSON.stringify({ ...successBody, usage }) + '\n\n';
     fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
       start(controller) { controller.enqueue(new TextEncoder().encode(sse)); },
       pull(controller) { controller.error(new Error('stream interrupted')); },
-    })));
+    }), { headers: { 'X-Client-Request-ID': 'interrupted' } }));
     const response = await inject('/v1/completions', true);
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(sse);
+    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({
+      clientRequestId: 'interrupted', streamEnded: true, upstreamUsagePresent: true,
+      usage: expect.objectContaining({ totalTokens: usage.total_tokens }),
+    }));
     await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...resolved, status: 'failed', terminationReason: 'upstream_error', isStream: true, httpStatus: 200, estimatedCost: 0.75,
     })));
@@ -259,7 +268,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...resolved, httpStatus: 200, isStream: true, firstByteLatencyMs: expect.any(Number), estimatedCost: 0.75,
     })));
-    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ usage: parsed }));
+    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ usage: parsed, upstreamUsagePresent: true }));
   });
 
   it.each(cases.filter(({ scope }) => scope === 'images' || scope === 'videos'))('$path 估价异常遵循各自的失败策略', async ({ scope, path }) => {

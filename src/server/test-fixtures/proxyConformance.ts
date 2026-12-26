@@ -8,6 +8,7 @@ import { parseProxyLogMessageMeta } from '../services/proxyLogMessage.js';
 // tempDb 必须保持为第一个导入，测试文件也要先导入本模块。
 export const downstreamFormats = ['chat', 'responses', 'messages', 'gemini'] as const;
 export type DownstreamFormat = typeof downstreamFormats[number];
+type RequestFormat = DownstreamFormat | 'completions' | 'embeddings' | 'rerank';
 
 export interface ChannelSpec {
   url: string;
@@ -21,7 +22,7 @@ export interface ExpectedUsage {
   totalTokens: number;
 }
 
-export function downstreamPath(format: DownstreamFormat, model: string, stream: boolean) {
+export function downstreamPath(format: RequestFormat, model: string, stream: boolean) {
   if (format === 'gemini') return `/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
   return '/v1/' + (format === 'chat' ? 'chat/completions' : format);
 }
@@ -124,7 +125,7 @@ export function useProxyConformance() {
   }
 
   function send(
-    format: DownstreamFormat, model: string, token: string, stream = false,
+    format: RequestFormat, model: string, token: string, stream = false,
     options: { signal?: AbortSignal; body?: Record<string, unknown> } = {},
   ) {
     const headers = new Headers({ 'content-type': 'application/json' });
@@ -134,6 +135,9 @@ export function useProxyConformance() {
       else headers.set('authorization', 'Bearer ' + token);
     }
     const body = format === 'gemini' ? { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }
+      : format === 'completions' ? { model, stream, prompt: 'ping' }
+      : format === 'embeddings' ? { model, input: 'ping' }
+      : format === 'rerank' ? { model, query: 'ping', documents: ['pong'] }
       : format === 'responses' ? { model, stream, input: 'ping' }
       : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
     return fetch(address + downstreamPath(format, model, stream), {

@@ -26,6 +26,7 @@ const ROUTING_REFERENCE_USAGE = {
 
 export interface TokenPricing {
   modelRatio: number;
+  nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
@@ -57,6 +58,7 @@ export interface PricingData {
 
 export interface ProxyBillingPricingOverride {
   modelRatio: number;
+  nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
@@ -542,6 +544,7 @@ function buildPricingOverrideModel(
       modelName,
       quotaType: 0,
       modelRatio: normalizeRatio(pricingOverride.modelRatio, 1),
+      nonInputModelRatio: pricingOverride.nonInputModelRatio,
       completionRatio: normalizeRatio(pricingOverride.completionRatio, 1),
       cacheRatio: normalizeRatio(pricingOverride.cacheRatio, 1),
       cacheCreationRatio: normalizeRatio(pricingOverride.cacheCreationRatio, 1),
@@ -586,11 +589,13 @@ function normalizeUsageBreakdownInput(usage: {
 
 function pricesPerMillion(price: TokenPricing, multiplier: number) {
   const { modelRatio, completionRatio, cacheRatio, cacheCreationRatio, directPrices } = price;
+  // 输入免费时，输出和缓存可按独立美元单价或非输入倍率收费。
+  const nonInputRatio = price.nonInputModelRatio ?? modelRatio;
   return {
     inputPerMillion: roundCost(modelRatio * 2 * multiplier),
-    outputPerMillion: roundCost((directPrices?.outputPerMillion ?? modelRatio * completionRatio * 2) * multiplier),
-    cacheReadPerMillion: roundCost((directPrices?.cacheReadPerMillion ?? modelRatio * (cacheRatio ?? 1) * 2) * multiplier),
-    cacheCreationPerMillion: roundCost((directPrices?.cacheCreationPerMillion ?? modelRatio * (cacheCreationRatio ?? 1) * 2) * multiplier),
+    outputPerMillion: roundCost((directPrices?.outputPerMillion ?? nonInputRatio * completionRatio * 2) * multiplier),
+    cacheReadPerMillion: roundCost((directPrices?.cacheReadPerMillion ?? nonInputRatio * (cacheRatio ?? 1) * 2) * multiplier),
+    cacheCreationPerMillion: roundCost((directPrices?.cacheCreationPerMillion ?? nonInputRatio * (cacheCreationRatio ?? 1) * 2) * multiplier),
   };
 }
 

@@ -1,4 +1,5 @@
 import type { ProxySourceSnapshot } from '../services/proxySourceSnapshot.js';
+import { getResponseHeader } from '../shared/headers.js';
 import { getCurrentRequestLifecycle } from './logicalRequestLifecycle.js';
 import { formatUtcSqlDateTime } from '../services/localTimeService.js';
 import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
@@ -153,19 +154,26 @@ type BillingChannel = {
   tokenName?: string | null;
 };
 
-type UsageInput = {
+export type UsageResponseContext = {
+  parsedUsage: ParsedUsage;
+  upstreamUsagePresent: boolean;
+  upstreamHeaders: { get(name: string): string | null } | null;
+  downstreamEnded?: boolean;
+};
+
+type UsageInput = UsageResponseContext & {
   selected: BillingChannel;
   modelName: string;
-  parsedUsage: ParsedUsage;
   requestStartedAtMs: number;
   latencyMs: number;
+  isStream?: boolean | null;
 };
 
 export function resolveSurfaceUsage(
   input: UsageInput,
-  upstreamUsagePresent?: boolean,
 ): ReturnType<typeof resolveProxyUsageWithSelfLogFallback> {
   const { selected, modelName, parsedUsage, requestStartedAtMs, latencyMs } = input;
+  const clientRequestId = input.upstreamHeaders && getResponseHeader(input.upstreamHeaders, 'x-client-request-id');
   return resolveProxyUsageWithSelfLogFallback({
     site: selected.site,
     account: selected.account,
@@ -175,12 +183,10 @@ export function resolveSurfaceUsage(
     requestStartedAtMs,
     requestEndedAtMs: requestStartedAtMs + latencyMs,
     localLatencyMs: latencyMs,
-    ...(upstreamUsagePresent === undefined ? {} : { upstreamUsagePresent }),
-    usage: {
-      promptTokens: parsedUsage.promptTokens,
-      completionTokens: parsedUsage.completionTokens,
-      totalTokens: parsedUsage.totalTokens,
-    },
+    upstreamUsagePresent: input.upstreamUsagePresent,
+    ...(input.isStream && input.downstreamEnded ? { streamEnded: true } : {}),
+    ...(clientRequestId ? { clientRequestId } : {}),
+    usage: parsedUsage,
   });
 }
 
