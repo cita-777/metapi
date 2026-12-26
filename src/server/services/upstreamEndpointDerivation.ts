@@ -4,7 +4,7 @@ import {
 } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { getAdapter } from './platforms/index.js';
-import { fetchModelPricingCatalog } from './modelPricingService.js';
+import { fetchModelPricingCatalog, type EstimateProxyCostInput } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
   buildEndpointCapabilityProfile,
@@ -25,11 +25,7 @@ type ChannelContext = {
     platform: string;
     apiKey?: string | null;
   };
-  account: {
-    id: number;
-    accessToken?: string | null;
-    apiToken?: string | null;
-  };
+  account: EstimateProxyCostInput['account'];
 };
 
 function normalizePlatformName(platform?: string): string {
@@ -256,6 +252,7 @@ export async function resolveUpstreamEndpointCandidates(
       id: context.account.id,
       accessToken: context.account.accessToken ?? null,
       apiToken: context.account.apiToken ?? null,
+      extraConfig: context.account.extraConfig,
     },
     modelName,
     totalTokens: 0,

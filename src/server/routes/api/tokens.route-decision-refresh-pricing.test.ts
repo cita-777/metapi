@@ -12,7 +12,8 @@ const { withSiteProxyRequestInitMock } = vi.hoisted(() => ({
   withSiteProxyRequestInitMock: vi.fn(),
 }));
 
-vi.mock('../../services/siteProxy.js', () => ({
+vi.mock('../../services/siteProxy.js', async (original) => ({
+  ...await original<typeof import('../../services/siteProxy.js')>(),
   withSiteProxyRequestInit: (...args: unknown[]) => withSiteProxyRequestInitMock(...args),
 }));
 
@@ -164,6 +165,7 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
         id: accountA.id,
         accessToken: accountA.accessToken,
         apiToken: accountA.apiToken,
+        extraConfig: accountA.extraConfig,
       },
       modelName: 'gpt-4o-mini',
     });
@@ -178,6 +180,7 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
         id: accountB.id,
         accessToken: accountB.accessToken,
         apiToken: accountB.apiToken,
+        extraConfig: accountB.extraConfig,
       },
       modelName: 'gpt-4o-mini',
     });

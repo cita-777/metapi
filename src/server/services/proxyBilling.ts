@@ -1,6 +1,7 @@
 import {
   buildProxyBillingDetails,
   estimateProxyCost,
+  type EstimateProxyCostInput,
   type ProxyBillingDetails,
   type ProxyBillingPricingOverride,
 } from './modelPricingService.js';
@@ -31,11 +32,7 @@ interface ResolveProxyLogBillingInput {
     platform: string;
     apiKey?: string | null;
   };
-  account: {
-    id: number;
-    accessToken?: string | null;
-    apiToken?: string | null;
-  };
+  account: EstimateProxyCostInput['account'];
   tokenValue?: string;
   modelName: string;
   parsedUsage: ProxyBillingUsageSummary;

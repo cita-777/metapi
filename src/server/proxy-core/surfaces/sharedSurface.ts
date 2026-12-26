@@ -79,7 +79,7 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
     username?: string | null;
     accessToken?: string | null;
     apiToken?: string | null;
-    extraConfig?: string | null;
+    extraConfig: string | null;
     platformUserId?: number | null;
   };
   site: Record<string, unknown> & {

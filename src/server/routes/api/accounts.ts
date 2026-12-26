@@ -321,7 +321,9 @@ export async function accountsRoutes(app: FastifyInstance) {
     try {
       return await changeAccountIdentity(accountId, parsed.data);
     } catch (error) {
-      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      if (error instanceof ResourceIdentityError || error instanceof AccountUpdateConflictError) {
+        return reply.code(error.statusCode).send({ message: error.message });
+      }
       throw error;
     }
   });

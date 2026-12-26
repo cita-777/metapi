@@ -108,12 +108,7 @@ export async function commitVerifiedAccountIdentity(
   const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, managementPrincipal: input.managementPrincipal, credentialMode: input.credentialMode, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
   const managed = usesManagementKey(target.platform);
   const result = await db.transaction(async (tx) => {
-    if (managed) {
-      await requireUnchangedSite(tx, target, 'active');
-    } else {
-      const targetNow = await tx.select().from(schema.sites).where(and(eq(schema.sites.id, target.id), exactTextMatch(schema.sites.url, target.url, runtimeDbDialect), eq(schema.sites.platform, target.platform), eq(schema.sites.status, 'active'))).get();
-      if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
-    }
+    await requireUnchangedSite(tx, target, 'active');
     const update = await tx.update(schema.accounts).set({
       siteId: target.id, username: input.username, accessToken: input.accessToken, apiToken: input.apiToken,
       status: input.status || (source.status === 'expired' ? 'active' : source.status),

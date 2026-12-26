@@ -1273,45 +1273,30 @@ function stopBackupWebdavScheduler() {
   backupWebdavTask = null;
 }
 
-async function exportAccountsSection(): Promise<AccountsBackupSection> {
-  const [
-    sites,
-    siteApiEndpoints,
-    accounts,
-    accountTokens,
-    tokenRoutes,
-    routeChannels,
-    routeGroupSources,
-    siteDisabledModels,
-    manualModels,
-    downstreamApiKeys,
-    identityOperations, oauthRouteUnits, oauthRouteUnitMembers,
-  ] = await Promise.all([
-    db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all() as Promise<SiteRow[]>,
-    db.select().from(schema.siteApiEndpoints)
-      .orderBy(
-        asc(schema.siteApiEndpoints.siteId),
-        asc(schema.siteApiEndpoints.sortOrder),
-        asc(schema.siteApiEndpoints.id),
-      )
-      .all() as Promise<SiteApiEndpointRow[]>,
-    db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all() as Promise<AccountRow[]>,
-    db.select().from(schema.accountTokens).orderBy(asc(schema.accountTokens.id)).all() as Promise<AccountTokenRow[]>,
-    db.select().from(schema.tokenRoutes).orderBy(asc(schema.tokenRoutes.id)).all() as Promise<TokenRouteRow[]>,
-    db.select().from(schema.routeChannels).orderBy(asc(schema.routeChannels.id)).all() as Promise<RouteChannelRow[]>,
-    db.select().from(schema.routeGroupSources).orderBy(asc(schema.routeGroupSources.id)).all() as Promise<RouteGroupSourceRow[]>,
-    db.select().from(schema.siteDisabledModels)
-      .orderBy(asc(schema.siteDisabledModels.siteId), asc(schema.siteDisabledModels.modelName))
-      .all() as Promise<SiteDisabledModelRow[]>,
-    db.select().from(schema.modelAvailability)
-      .where(eq(schema.modelAvailability.isManual, true))
-      .orderBy(asc(schema.modelAvailability.accountId), asc(schema.modelAvailability.modelName))
-      .all() as Promise<ModelAvailabilityRow[]>,
-    db.select().from(schema.downstreamApiKeys).orderBy(asc(schema.downstreamApiKeys.id)).all() as Promise<DownstreamApiKeyRow[]>,
-    db.select().from(schema.resourceIdentityOperations).all(),
-    db.select().from(schema.oauthRouteUnits).all(),
-    db.select().from(schema.oauthRouteUnitMembers).all(),
-  ]);
+function exportAccountsSection(): Promise<AccountsBackupSection> {
+  return db.transaction(readAccountsSection, { isolationLevel: 'repeatable read' });
+}
+
+// 同一连接顺序读取，避免令牌、创建登记和通道分属一次提交前后的两个快照。
+async function readAccountsSection(tx: typeof db): Promise<AccountsBackupSection> {
+  const sites: SiteRow[] = await tx.select().from(schema.sites).orderBy(asc(schema.sites.id)).all();
+  const siteApiEndpoints: SiteApiEndpointRow[] = await tx.select().from(schema.siteApiEndpoints)
+    .orderBy(asc(schema.siteApiEndpoints.siteId), asc(schema.siteApiEndpoints.sortOrder), asc(schema.siteApiEndpoints.id)).all();
+  const accounts: AccountRow[] = await tx.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all();
+  const accountTokens: AccountTokenRow[] = await tx.select().from(schema.accountTokens).orderBy(asc(schema.accountTokens.id)).all();
+  const tokenRoutes: TokenRouteRow[] = await tx.select().from(schema.tokenRoutes).orderBy(asc(schema.tokenRoutes.id)).all();
+  const routeChannels: RouteChannelRow[] = await tx.select().from(schema.routeChannels).orderBy(asc(schema.routeChannels.id)).all();
+  const routeGroupSources: RouteGroupSourceRow[] = await tx.select().from(schema.routeGroupSources).orderBy(asc(schema.routeGroupSources.id)).all();
+  const siteDisabledModels: SiteDisabledModelRow[] = await tx.select().from(schema.siteDisabledModels)
+    .orderBy(asc(schema.siteDisabledModels.siteId), asc(schema.siteDisabledModels.modelName)).all();
+  const manualModels: ModelAvailabilityRow[] = await tx.select().from(schema.modelAvailability)
+    .where(eq(schema.modelAvailability.isManual, true))
+    .orderBy(asc(schema.modelAvailability.accountId), asc(schema.modelAvailability.modelName)).all();
+  const downstreamApiKeys: DownstreamApiKeyRow[] = await tx.select().from(schema.downstreamApiKeys)
+    .orderBy(asc(schema.downstreamApiKeys.id)).all();
+  const identityOperations = await tx.select().from(schema.resourceIdentityOperations).all();
+  const oauthRouteUnits = await tx.select().from(schema.oauthRouteUnits).all();
+  const oauthRouteUnitMembers = await tx.select().from(schema.oauthRouteUnitMembers).all();
 
   return {
     identityOperations, oauthRouteUnits, oauthRouteUnitMembers,

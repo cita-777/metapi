@@ -22,6 +22,7 @@ export const serverTranslations: Record<string, string> = {
   'OpenRouter 令牌仅从本地移除，其他站点的令牌会同时从上游删除': 'OpenRouter keys will only be removed locally. Other tokens will also be deleted upstream',
   '请填写管理 Key': 'Enter the management key',
   '请填写模型 Key': 'Enter a model key',
+  '该模型 Key 已停用，请先在令牌管理中启用': 'This model key is disabled. Enable it on the Tokens page first.',
   '新建或粘贴': 'Create or paste',
   '添加管理 Key': 'Add a management key',
   '改用管理 Key': 'Use a management key',

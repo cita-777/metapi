@@ -264,7 +264,7 @@ export async function getPreferredAccountToken(accountId: number) {
 async function ensureDefaultTokenForAccountInTransaction(
   accountId: number,
   tokenValue: string,
-  options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; chosenByUser?: boolean } | undefined,
+  options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; chosenByUser?: boolean; rejectDisabled?: boolean } | undefined,
   database: typeof db,
   owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
 ): Promise<number | null> {
@@ -281,6 +281,9 @@ async function ensureDefaultTokenForAccountInTransaction(
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
+  if (options?.rejectDisabled && target && !target.enabled) {
+    throw new AccountUpdateConflictError('该模型 Key 已停用，请先在令牌管理中启用');
+  }
   // 自动发现不能覆盖停用记录，也不能仅凭一个值认领占位。用户明确填写的完整 Key 仍按原流程处理。
   const keepDisabled = target && !target.enabled && options?.enabled === undefined && options?.tokenGroup === undefined;
   if (!options?.chosenByUser && (keepDisabled || (!target && mayAlreadyHaveToken(currentTokens, normalizedToken)))) {
@@ -343,7 +346,7 @@ export async function savePastedModelKey(
   tx: typeof db, owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>, token: string,
 ) {
   const id = await ensureDefaultTokenForAccountInTransaction(
-    owner.id, token, { source: 'manual', chosenByUser: true }, tx, owner,
+    owner.id, token, { source: 'manual', chosenByUser: true, rejectDisabled: true }, tx, owner,
   );
   if (id == null) throw new Error('创建令牌失败');
 }

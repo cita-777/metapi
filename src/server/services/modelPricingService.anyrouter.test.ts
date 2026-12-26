@@ -12,7 +12,8 @@ const ANYROUTER_CHALLENGE_HTML = readFileSync(
 );
 const ANYROUTER_CHALLENGE_ACW = '699dbedad126579b6bc0ebb91eaae8d7af3548b5';
 
-vi.mock('./siteProxy.js', () => ({
+vi.mock('./siteProxy.js', async (original) => ({
+  ...await original<typeof import('./siteProxy.js')>(),
   withSiteProxyRequestInit: (...args: unknown[]) => withSiteProxyRequestInitMock(...args),
 }));
 
@@ -59,6 +60,7 @@ describe('modelPricingService anyrouter pricing', () => {
       account: {
         id: 77,
         accessToken: 'challenge-seed',
+        extraConfig: null,
       },
       modelName: 'claude-haiku-4-5-20251001',
       totalTokens: 0,
@@ -92,7 +94,7 @@ describe('modelPricingService anyrouter pricing', () => {
     });
     const catalog = await fetchModelPricingCatalog({
       site: { id: platform === 'anyrouter' ? 99004 : 99005, url: 'https://pricing.example.test', platform },
-      account: { id: token === 'fixture' ? 1 : 2, accessToken: token }, modelName: 'fixture-model',
+      account: { id: token === 'fixture' ? 1 : 2, accessToken: token, extraConfig: null }, modelName: 'fixture-model',
     });
     expect(catalog?.models[0].groupPricing[cookieFirst ? 'member' : 'default']?.inputPerMillion).toBe(cookieFirst ? 1 : 2);
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -108,7 +110,7 @@ describe('modelPricingService anyrouter pricing', () => {
     }));
     const result = await fetchModelPricingCatalog({
       site: { id: 99003, url: 'https://pricing.example.test', platform: 'new-api' },
-      account: { id: 1, accessToken: 'ordinary=' }, modelName: 'fixture-model',
+      account: { id: 1, accessToken: 'ordinary=', extraConfig: null }, modelName: 'fixture-model',
     });
     expect(result).not.toBeNull();
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -127,7 +129,7 @@ describe('modelPricingService anyrouter pricing', () => {
     ));
     const catalog = await fetchModelPricingCatalog({
       site: { id, url: 'https://pricing.example.test', platform: 'anyrouter' },
-      account: { id: 1, accessToken: 'fixture' }, modelName: 'fixture-model',
+      account: { id: 1, accessToken: 'fixture', extraConfig: null }, modelName: 'fixture-model',
     });
     expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
     expect(fetchMock.mock.calls.map(([url, init]) => [init.method, new URL(url).pathname, init.headers.Cookie, init.headers.Authorization]))
@@ -145,7 +147,7 @@ describe('modelPricingService anyrouter pricing', () => {
       }
       return new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403, headers: { 'content-type': 'text/html' } });
     });
-    const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'anyrouter' }, account: { id: 1, accessToken: 'session=fixture' }, modelName: 'fixture-model' });
+    const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'anyrouter' }, account: { id: 1, accessToken: 'session=fixture', extraConfig: null }, modelName: 'fixture-model' });
     expect(result).not.toBeNull();
     expect(fetchMock.mock.calls.some(([, init]) => init?.headers?.Cookie === 'token=session=fixture')).toBe(true);
     expect(fetchMock.mock.calls.every(([, init]) => !!init?.headers?.Cookie && !init?.headers?.Authorization)).toBe(true);
@@ -167,7 +169,7 @@ describe('modelPricingService anyrouter pricing', () => {
         .mockResolvedValueOnce(Response.json({ data: [] }));
       const catalog = await fetchModelPricingCatalog({
         site: { id: 99009, url: 'https://pricing.example.test', platform: 'anyrouter' },
-        account: { id: 1, accessToken: 'fixture' }, modelName: 'fixture-model',
+        account: { id: 1, accessToken: 'fixture', extraConfig: null }, modelName: 'fixture-model',
       });
       expect(catalog?.models[0].groupPricing.default.inputPerMillion).toBe(6);
       expect(timeout.mock.calls).toEqual([[8_000], [8_000]]);

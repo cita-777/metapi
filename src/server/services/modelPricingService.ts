@@ -5,7 +5,9 @@ import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.j
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
-import { withSiteProxyRequestInit } from './siteProxy.js';
+import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
+import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
 import { readNewApiPanelJson } from './platforms/newApiShield.js';
@@ -85,6 +87,7 @@ export interface EstimateProxyCostInput {
     id: number;
     accessToken?: string | null;
     apiToken?: string | null;
+    extraConfig: string | null;
   };
   /** 仅供支持按模型 Key 读取目录的适配器取价，不进入缓存或计费明细。 */
   tokenValue?: string;
@@ -380,8 +383,8 @@ async function fetchCommonPricingData(input: EstimateProxyCostInput): Promise<Pr
     try {
       const data = await fetchCommonPricing(baseUrl, token, input.site.platform);
       if (data) return data;
-    } catch (error) {
-      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`, error);
+    } catch {
+      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`);
     }
   }
 
@@ -389,22 +392,23 @@ async function fetchCommonPricingData(input: EstimateProxyCostInput): Promise<Pr
   try {
     const data = await fetchCommonPricing(baseUrl, undefined, input.site.platform);
     if (data) return data;
-  } catch (error) {
-    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`, error);
+  } catch {
+    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`);
   }
 
   return null;
 }
 
 function expireFailedPricingKey(key: string, digest: string, until: number) {
-  const failures = pricingCache.get(key)?.failedKeyUntil;
+  const entry = pricingCache.get(key);
+  const failures = entry?.failedKeyUntil;
   if (failures?.get(digest) !== until) return;
   failures.delete(digest);
-  if (!failures.size) pricingCache.delete(key);
+  if (!failures.size && !entry?.data) pricingCache.delete(key);
 }
 
 function getPricingCredential(input: EstimateProxyCostInput) {
-  const managementKey = input.account.accessToken?.trim();
+  const managementKey = usesManagementKey(input.site.platform) ? input.account.accessToken?.trim() : undefined;
   const channelKey = input.tokenValue?.trim();
   const token = channelKey && channelKey !== managementKey ? channelKey : input.account.apiToken?.trim();
   if (!token || token === managementKey) return null;
@@ -417,13 +421,15 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
   let credential: ReturnType<typeof getPricingCredential> | undefined;
   let pending = pendingModelCatalogs.get(key);
   while (pending) {
-    const failures = pricingCache.get(key)?.failedKeyUntil;
+    const current = pricingCache.get(key);
+    if (!refresh && current?.data && Date.now() - current.fetchedAt < current.ttlMs) return current.data;
+    const failures = current?.failedKeyUntil;
     if (failures) {
       credential ??= getPricingCredential(input);
       if (credential && (failures.get(credential.digest) ?? 0) > Date.now()) return null;
     }
-    await pending;
-    refresh = false;
+    // 强制刷新只由成功的请求满足，其他 Key 失败时仍可补查。
+    if (await pending) refresh = false;
     pending = pendingModelCatalogs.get(key);
   }
   const now = Date.now();
@@ -442,30 +448,38 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
     syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
     return data;
   };
+  const read = (query: () => Promise<PricingData | null>) =>
+    withAccountProxyOverride(resolveProxyUrlFromExtraConfig(input.account.extraConfig), query);
   const adapter = getAdapter(input.site.platform);
-  if (!adapter?.getModelPricing) {
+  const getModelPricing = adapter?.getModelPricing?.bind(adapter);
+  if (!getModelPricing) {
     if (!refresh && active) return active.data;
-    return store(await fetchCommonPricingData(input), now);
+    return store(await read(() => fetchCommonPricingData(input)), now);
   }
 
   credential ??= getPricingCredential(input);
   if (!credential) return null;
   const { token, digest } = credential;
-  const failures = active?.failedKeyUntil ?? new Map<string, number>();
+  const failures = cached?.failedKeyUntil ?? new Map<string, number>();
   // 各 Key 独立到期。满额时等待最早的记录到期，不能驱逐仍在冷却的 Key。
   for (const [id, until] of failures) {
     if (until <= now) failures.delete(id);
   }
   if (failures.has(digest) || failures.size >= MAX_FAILED_PRICING_KEYS_PER_ACCOUNT) return null;
 
-  const request = adapter.getModelPricing(stripTrailingSlashes(input.site.url), token)
+  const request = read(() => getModelPricing(stripTrailingSlashes(input.site.url), token))
     .catch(() => null)
     .then((data) => {
-      if (data) return store(data, now);
+      if (data) return store(data, now, failures.size ? failures : undefined);
       const failedAt = Date.now();
       const until = failedAt + PRICE_CACHE_FAILURE_TTL_MS;
       failures.set(digest, until);
       setTimeout(expireFailedPricingKey, PRICE_CACHE_FAILURE_TTL_MS, key, digest, until).unref();
+      // 刷新失败只让本次 Key 冷却，已有目录和参考价仍按原来的时间过期。
+      if (active?.data && failedAt - active.fetchedAt < active.ttlMs) {
+        active.failedKeyUntil = failures;
+        return null;
+      }
       return store(null, failedAt, failures);
     })
     .finally(() => pendingModelCatalogs.delete(key));
@@ -756,8 +770,8 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
     }
 
     return calculateModelUsageCost(model, usage, pricingData.groupRatio);
-  } catch (error) {
-    console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算', error);
+  } catch {
+    console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算');
     return fallbackTokenCost(totalTokens);
   }
 }
@@ -788,8 +802,8 @@ export async function buildProxyBillingDetails(input: EstimateProxyCostInput): P
     if (!model) return null;
 
     return calculateModelUsageBreakdown(model, usage, pricingData.groupRatio);
-  } catch (error) {
-    console.warn('[model-pricing] 代理计费明细生成失败', error);
+  } catch {
+    console.warn('[model-pricing] 代理计费明细生成失败');
     return null;
   }
 }

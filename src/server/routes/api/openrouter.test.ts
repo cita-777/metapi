@@ -282,7 +282,7 @@ describe('OpenRouter', () => {
     expect(await typed.getModels(url, modelKey, undefined, 'example')).toEqual([model, 'vendor/text', 'vendor/variable', 'vendor/invalid']);
     expect(getModelContextLength(model, 'example')).toBe(64000);
     const pricing = await fetchModelPricingCatalog({
-      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management },
+      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management, extraConfig: null },
       modelName: model,
     });
     expect(pricing?.models.map((row) => row.groupPricing.default)).toEqual([
@@ -292,7 +292,7 @@ describe('OpenRouter', () => {
     expect(pricing?.models[1].groupPricing.default.cacheCreationPerMillion).toBeUndefined();
     const { estimateProxyCost } = await import('../../services/modelPricingService.js');
     const estimate = (modelName: string) => estimateProxyCost({
-      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management },
+      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management, extraConfig: null },
       modelName, promptTokens: 1_000_000, completionTokens: 1_000_000,
     });
     expect(await estimate(model)).toBe(0);
@@ -306,7 +306,7 @@ describe('OpenRouter', () => {
     const { resolveAttemptBilling } = await import('../../proxy-core/proxyAccounting.js');
     const { getCachedModelRoutingReferenceCost } = await import('../../services/modelPricingService.js');
     const input = {
-      site: { id: 120, url, platform: 'openrouter' }, account: { id: 120, apiToken: modelKey, accessToken: management },
+      site: { id: 120, url, platform: 'openrouter' }, account: { id: 120, apiToken: modelKey, accessToken: management, extraConfig: null },
       modelName: 'vendor/text',
     };
     modelStatus = 429;
@@ -329,7 +329,7 @@ describe('OpenRouter', () => {
   it('补查也失败时不按转发次数重复请求目录', async () => {
     const { estimateProxyCost } = await import('../../services/modelPricingService.js');
     const input = {
-      site: { id: 121, url, platform: 'openrouter' }, account: { id: 121, apiToken: modelKey, accessToken: management },
+      site: { id: 121, url, platform: 'openrouter' }, account: { id: 121, apiToken: modelKey, accessToken: management, extraConfig: null },
       modelName: 'vendor/text', totalTokens: 1_000_000,
     };
     modelStatus = 503;
@@ -344,7 +344,7 @@ describe('OpenRouter', () => {
     const { estimateProxyCost, getCachedModelRoutingReferenceCost } = await import('../../services/modelPricingService.js');
     const id = concurrent ? 123 : 122;
     const input = {
-      site: { id, url, platform: 'openrouter' }, account: { id, apiToken: modelKey, accessToken: management },
+      site: { id, url, platform: 'openrouter' }, account: { id, apiToken: modelKey, accessToken: management, extraConfig: null },
       modelName: 'vendor/text', completionTokens: 1_000_000,
     };
     modelStatus = 503;
@@ -699,6 +699,50 @@ describe('OpenRouter', () => {
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
   });
 
+  it('普通平台身份验证期间空站点先切换为 OpenRouter，迁入返回 409 并保留原连接', async () => {
+    const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const id = await finish(await create());
+    const { db, schema } = database;
+    await db.insert(schema.sites).values({ id: 2, name: 'target', url: url + '/other', platform: 'openai' }).run();
+    const verify = vi.spyOn(getAdapter('openai')!, 'getModels').mockImplementationOnce(async () => {
+      expect((await updateSiteConfiguration(2, { platform: 'openrouter' })).success).toBe(true);
+      return [model];
+    });
+    try {
+      const response = await post('/api/accounts/' + id + '/identity-change', {
+        siteId: 2, expectedRevision: 1, credentialMode: 'apikey', accessToken: modelKey, operationKey: randomUUID(),
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect((await account(id)).siteId).toBe(1);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('令牌迁移的目标已有连接，核对归属期间不能把站点切换为 OpenRouter', async () => {
+    const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    await finish(await create({ apiToken: modelKey }));
+    const [token] = await tokens();
+    const { db, schema } = database;
+    await db.insert(schema.sites).values({ id: 2, name: 'target', url: url + '/other', platform: 'new-api' }).run();
+    const target = await db.insert(schema.accounts).values({ siteId: 2, accessToken: 'example-session' }).returning().get();
+    const list = vi.spyOn(getAdapter('new-api')!, 'getApiTokens').mockImplementationOnce(async () => {
+      expect(await updateSiteConfiguration(2, { platform: 'openrouter' })).toMatchObject({ success: false, reason: 'conflict' });
+      return [{ name: 'example', key: otherModelKey, enabled: true }];
+    });
+    try {
+      const response = await post('/api/account-tokens/' + token.id + '/reassign', {
+        accountId: target.id, token: otherModelKey, expectedRevision: token.revision,
+        targetIdentityRevision: target.identityRevision, operationKey: randomUUID(),
+      });
+      expect(response.statusCode).toBe(200);
+      expect((await tokens())[0].accountId).toBe(target.id);
+    } finally {
+      list.mockRestore();
+    }
+  });
+
   it('连接先完成写入，站点不能再切换管理 Key 类型', async () => {
     const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
     await finish(await create({ autoCreateModelKey: false }));
@@ -779,6 +823,27 @@ describe('OpenRouter', () => {
       expect(JSON.stringify(await tokens()) === JSON.stringify(rows)).toBe(true);
     },
   );
+
+  it('编辑连接选中停用的模型 Key 时明确拒绝，并回滚连接和默认项', async () => {
+    const id = await finish(await create({ apiToken: modelKey }));
+    expect((await post('/api/account-tokens', { accountId: id, token: otherModelKey, enabled: false })).statusCode).toBe(200);
+    const snapshot = async () => JSON.stringify([await account(id), await tokens()]);
+    const before = await snapshot();
+    const result = await app.inject({ method: 'PUT', url: '/api/accounts/' + id,
+      payload: { apiToken: otherModelKey, displayName: '不应保存' } });
+    expect(result.statusCode).toBe(409);
+    expect(result.json().message).toBe('该模型 Key 已停用，请先在令牌管理中启用');
+    expect(result.body.includes(otherModelKey)).toBe(false);
+    expect(await snapshot() === before).toBe(true);
+  });
+
+  it.each([null, ''])('编辑连接清空 apiToken（%s）不验证模型 Key', async (apiToken) => {
+    const id = await finish(await create({ apiToken: modelKey }));
+    calls.length = 0;
+    const response = await app.inject({ method: 'PUT', url: '/api/accounts/' + id, payload: { apiToken } });
+    expect(response.statusCode).toBe(200);
+    expect(calls.some((call) => call.endsWith('GET /key'))).toBe(false);
+  });
 
   it('地址未变时依次粘贴、替换和编辑模型 Key，同步更新默认项', async () => {
     const accountId = await finish(await create());

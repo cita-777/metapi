@@ -38,7 +38,7 @@ it('已缓存失败的 Key 不等待其他取价，未失败的 Key 仍合并请
     .mockRejectedValueOnce(new Error('unavailable')).mockReturnValue(gate.promise);
   const load = (tokenValue: string) => fetchModelPricingCatalog({
     site: { id: 10, url: 'https://example.org/api/v1', platform: 'openrouter' },
-    account: { id: 10, apiToken: 'example-a' }, modelName: 'vendor/text', tokenValue,
+    account: { id: 10, apiToken: 'example-a', extraConfig: null }, modelName: 'vendor/text', tokenValue,
   });
   try {
     expect(await load('example-a')).toBeNull();
@@ -63,7 +63,7 @@ it('取价失败按各自的 60 秒到期，轮换和达到上限都不会提前
   const read = vi.spyOn(getAdapter('openrouter')!, 'getModelPricing').mockRejectedValue(new Error('unavailable'));
   const load = (key: number) => fetchModelPricingCatalog({
     site: { id: 9, url: 'https://example.org/api/v1', platform: 'openrouter' },
-    account: { id: 9, apiToken: 'example-0' }, modelName: 'vendor/text', tokenValue: 'example-' + key,
+    account: { id: 9, apiToken: 'example-0', extraConfig: null }, modelName: 'vendor/text', tokenValue: 'example-' + key,
   });
   vi.useFakeTimers();
   try {
