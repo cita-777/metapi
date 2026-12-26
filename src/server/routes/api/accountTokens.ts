@@ -23,7 +23,6 @@ import {
   isMaskedPendingAccountToken,
   isReadyAccountToken,
   isMaskedTokenValue,
-  isUsableAccountToken,
   listTokensWithRelations,
   normalizeTokenForDisplay,
   maskToken,
@@ -31,6 +30,9 @@ import {
   repairDefaultToken,
   resolveAccountTokenValueStatus,
   setDefaultToken,
+  staleTokenMessage,
+  tokenVersionWhere,
+  updateManualAccountToken,
   withAccountTokenSyncLock,
   AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
@@ -67,15 +69,6 @@ function managementTokenReceipt(token: AccountTokenRow) {
   return { success: true, id: token.id, accountId: token.accountId, revision: token.revision };
 }
 
-function tokenVersionWhere(token: AccountTokenRow) {
-  return and(
-    eq(schema.accountTokens.id, token.id),
-    eq(schema.accountTokens.accountId, token.accountId),
-    eq(schema.accountTokens.revision, token.revision),
-  );
-}
-
-const staleTokenMessage = '令牌已被另一操作变更，请重新读取';
 const inactiveIdentityMessage = '旧身份令牌已隔离，需通过所属连接迁移验证后才能启用';
 
 type SyncExecutionResult = {
@@ -560,13 +553,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       let tokenId: number;
       try {
         tokenId = await insertManualAccountToken(row.accounts, {
-          verified: managed, token: tokenValue, name: body.name, group: body.group, source: body.source,
+          verifiedSite: managed ? row.sites : undefined, token: tokenValue, name: body.name, group: body.group, source: body.source,
           enabled: body.enabled, isDefault: body.isDefault,
           modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
         });
       } catch (error) {
         if (error instanceof AccountUpdateConflictError) {
-          return reply.code(error.statusCode).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
         }
         throw error;
       }
@@ -977,24 +970,17 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     if ((body.enabled === true || body.isDefault === true) && !isAccountTokenCurrentIdentity(existing, owner)) {
       return reply.code(409).send({ success: false, message: inactiveIdentityMessage });
     }
-    const updated = await db.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
-    if (updated.changes !== 1) return reply.code(409).send({ success: false, message: staleTokenMessage });
+    let latest: AccountTokenRow | undefined;
+    try {
+      latest = await updateManualAccountToken(owner, existing, updates, body.isDefault,
+        managed && updates.token !== undefined ? site : undefined);
+    } catch (error) {
+      if (error instanceof AccountUpdateConflictError) {
+        return reply.code(error.statusCode).send({ success: false, message: error.message });
+      }
+      throw error;
+    }
     invalidateTokenRouterCache();
-
-    let latest = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
-    if (!latest) {
-      return reply.code(500).send({ success: false, message: '更新失败' });
-    }
-
-    if ((body.isDefault || latest.isDefault) && isUsableAccountToken(latest)) {
-      await setDefaultToken(tokenId);
-    } else if (existing.isDefault && !isUsableAccountToken(latest)) {
-      await repairDefaultToken(existing.accountId);
-    } else if (body.isDefault === false && existing.isDefault) {
-      await repairDefaultToken(existing.accountId);
-    }
-
-    latest = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
     if (!latest) {
       return reply.code(500).send({ success: false, message: '更新失败' });
     }

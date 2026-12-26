@@ -10,6 +10,7 @@ import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { isMaskedTokenValue, normalizeTokenForDisplay, repairDefaultTokenForDatabase, savePastedModelKey } from './accountTokenService.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
+import { requireUnchangedSite } from './siteWriteScope.js';
 import { buildAccountModelContextLengthScope, clearModelContextLengthCache } from './modelContextLengthCache.js';
 
 export class ResourceIdentityError extends Error {
@@ -105,16 +106,21 @@ export async function commitVerifiedAccountIdentity(
   const nextRevision = source.identityRevision + 1;
   const metadata = { ...getAccountDisplayMetadata(source.extraConfig), ...input.displayMetadata };
   const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, managementPrincipal: input.managementPrincipal, credentialMode: input.credentialMode, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
+  const managed = usesManagementKey(target.platform);
   const result = await db.transaction(async (tx) => {
-    const targetNow = await tx.select().from(schema.sites).where(and(eq(schema.sites.id, target.id), exactTextMatch(schema.sites.url, target.url, runtimeDbDialect), eq(schema.sites.platform, target.platform), eq(schema.sites.status, 'active'))).get();
-    if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
+    if (managed) {
+      await requireUnchangedSite(tx, target, 'active');
+    } else {
+      const targetNow = await tx.select().from(schema.sites).where(and(eq(schema.sites.id, target.id), exactTextMatch(schema.sites.url, target.url, runtimeDbDialect), eq(schema.sites.platform, target.platform), eq(schema.sites.status, 'active'))).get();
+      if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
+    }
     const update = await tx.update(schema.accounts).set({
       siteId: target.id, username: input.username, accessToken: input.accessToken, apiToken: input.apiToken,
       status: input.status || (source.status === 'expired' ? 'active' : source.status),
       identityRevision: nextRevision, extraConfig, oauthProvider: input.oauthProvider ?? null, oauthAccountKey: input.oauthAccountKey ?? null, oauthProjectId: input.oauthProjectId ?? null,
       balance: 0, balanceUsed: 0, quota: 0, lastBalanceRefresh: null, lastCheckinAt: null,
       ...input.metadataUpdates,
-      checkinEnabled: !usesManagementKey(target.platform) && input.credentialMode === 'session' && (input.metadataUpdates?.checkinEnabled ?? source.checkinEnabled) === true, updatedAt: new Date().toISOString(),
+      checkinEnabled: !managed && input.credentialMode === 'session' && (input.metadataUpdates?.checkinEnabled ?? source.checkinEnabled) === true, updatedAt: new Date().toISOString(),
     }).where(and(
       eq(schema.accounts.id, accountId),
       eq(schema.accounts.identityRevision, input.expectedRevision),
@@ -131,7 +137,7 @@ export async function commitVerifiedAccountIdentity(
     await tx.update(schema.modelAvailability).set({ available: false, latencyMs: null }).where(eq(schema.modelAvailability.accountId, accountId)).run();
     const tokenIds = await tx.select({ id: schema.accountTokens.id }).from(schema.accountTokens).where(eq(schema.accountTokens.accountId, accountId)).all();
     if (tokenIds.length > 0) await tx.update(schema.tokenModelAvailability).set({ available: false }).where(inArray(schema.tokenModelAvailability.tokenId, tokenIds.map((token) => token.id))).run();
-    if (usesManagementKey(target.platform) && input.credentialMode === 'session' && input.apiToken) {
+    if (managed && input.credentialMode === 'session' && input.apiToken) {
       await savePastedModelKey(tx, { id: accountId, identityRevision: nextRevision }, input.apiToken);
     }
     const committed: IdentityResult = { committed: true, resourceId: accountId, revision: nextRevision, quarantinedTokens: tokens.changes, disabledChannels: channels.changes, detachedOAuthUnits: units.changes, coverage: 'pending' };

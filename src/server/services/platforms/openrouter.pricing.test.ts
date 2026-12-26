@@ -1,7 +1,7 @@
 import '../../test-fixtures/isolatedDb.js';
 import { Response } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
-import { calculateModelUsageBreakdown, fetchModelPricingCatalog } from '../modelPricingService.js';
+import { calculateModelUsageBreakdown, fetchModelPricingCatalog, type PricingData } from '../modelPricingService.js';
 import { getAdapter } from './index.js';
 import { OpenRouterAdapter } from './openrouter.js';
 
@@ -31,6 +31,33 @@ async function price(overrides: unknown[], base: Record<string, unknown> = rates
     promptTokens, completionTokens: 10, totalTokens: promptTokens + 10, ...extra,
   }, catalog.groupRatio);
 }
+
+it('已缓存失败的 Key 不等待其他取价，未失败的 Key 仍合并请求', async () => {
+  const gate = Promise.withResolvers<PricingData>();
+  const read = vi.spyOn(getAdapter('openrouter')!, 'getModelPricing')
+    .mockRejectedValueOnce(new Error('unavailable')).mockReturnValue(gate.promise);
+  const load = (tokenValue: string) => fetchModelPricingCatalog({
+    site: { id: 10, url: 'https://example.org/api/v1', platform: 'openrouter' },
+    account: { id: 10, apiToken: 'example-a' }, modelName: 'vendor/text', tokenValue,
+  });
+  try {
+    expect(await load('example-a')).toBeNull();
+    const pending = Promise.all([load('example-b'), load('example-c')]);
+    const done = vi.fn();
+    const cached = load('example-a').then(done);
+    try {
+      await vi.waitFor(() => expect(done).toHaveBeenCalledWith(null));
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      gate.resolve({ models: new Map(), groupRatio: { default: 1 } });
+      await cached;
+    }
+    expect((await pending).every(Boolean)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    read.mockRestore();
+  }
+});
 
 it('取价失败按各自的 60 秒到期，轮换和达到上限都不会提前重查失败的 Key', async () => {
   const read = vi.spyOn(getAdapter('openrouter')!, 'getModelPricing').mockRejectedValue(new Error('unavailable'));

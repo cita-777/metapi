@@ -18,6 +18,7 @@ const management = 'sk-or-v1-example-management';
 const modelKey = 'sk-or-v1-example-model';
 const otherModelKey = 'example-other-model';
 const otherManagement = 'example-other-management';
+const rotatedManagement = 'example-rotated-management';
 const model = 'openai/gpt-x:free';
 let typed: NonNullable<ReturnType<typeof getAdapter>>;
 let app: Awaited<ReturnType<typeof createRouteApp>>;
@@ -35,7 +36,7 @@ let onCreate: (() => Promise<void>) | undefined;
 let creationBody: Record<string, unknown> | undefined;
 const upstream = createServer(async (req, res) => {
   const key = req.headers.authorization;
-  const role = key === 'Bearer ' + management || key === 'Bearer ' + otherManagement ? 'management'
+  const role = [management, otherManagement, rotatedManagement].some((value) => key === 'Bearer ' + value) ? 'management'
     : key === 'Bearer ' + modelKey ? 'model' : key === 'Bearer ' + otherModelKey ? 'other-model' : 'unknown';
   const path = req.url?.replace(/^\/api\/v1/, '');
   calls.push(`${role} ${req.method} ${path}`);
@@ -540,6 +541,59 @@ describe('OpenRouter', () => {
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
   });
 
+  it.each([
+    ['新连接', '缺少登记'], ['已有连接', '缺少登记'], ['已有连接', '登记已完成'],
+    ['已有连接', '另一笔提交'], ['已有连接', '登记归属变更'], ['已有连接', '原登记'],
+  ])('%s 创建期间恢复账号备份（%s），只接受本次未完成的登记', async (kind, state) => {
+    const { exportBackup, importBackup } = await import('../../services/backupService.js');
+    const { db, schema } = database;
+    const accountId = kind === '新连接' ? null : await finish(await create({ apiToken: otherModelKey }));
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    onCreate = () => { entered.resolve(); return release.promise; };
+    const request = accountId === null ? create({ autoCreateModelKey: true })
+      : post('/api/account-tokens', { accountId, creationId: randomUUID(), isDefault: true });
+    const response = request.then((result) => result);
+    const operations = () => db.select().from(schema.resourceIdentityOperations).all();
+    const snapshot = async () => JSON.stringify({
+      accounts: await db.select().from(schema.accounts).all(), tokens: await tokens(), operations: await operations(),
+    });
+    let restored: string;
+    try {
+      await entered.promise;
+      const backup = await exportBackup('accounts');
+      if (!('accounts' in backup)) throw new Error('缺少账号备份');
+      const registration = backup.accounts.identityOperations?.[0];
+      if (!registration) throw new Error('缺少创建登记');
+      expect(JSON.parse(registration.result).submitted).toBe(true);
+      if (state === '缺少登记') backup.accounts.identityOperations = [];
+      if (state === '登记归属变更') registration.resourceId++;
+      if (state === '登记已完成') registration.result = JSON.stringify({ committed: true });
+      if (state === '另一笔提交') registration.result = JSON.stringify({ submitted: true, submissionId: randomUUID() });
+      await importBackup(JSON.parse(JSON.stringify(backup)));
+      // 恢复会另起后台任务刷新模型，等它完成后再比较本次创建有无改动。
+      const { getRunningTaskByDedupeKey } = await import('../../services/backgroundTaskService.js');
+      await vi.waitFor(() => expect(getRunningTaskByDedupeKey('refresh-models-and-rebuild-routes')).toBeNull());
+      if (accountId !== null) expect((await account(accountId)).identityRevision).toBe(1);
+      restored = await snapshot();
+    } finally {
+      release.resolve();
+    }
+    const result = await response;
+    expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+    expect(result.body.includes(modelKey)).toBe(false);
+    if (state === '原登记') {
+      expect(result.statusCode).toBe(200);
+      expect((await tokens()).filter((row) => row.token === modelKey && row.isDefault).length).toBe(1);
+      expect(JSON.parse((await operations())[0].result)).toEqual({ committed: true, tokenId: result.json().id });
+    } else {
+      expect(result.statusCode).toBe(400);
+      expect(result.json().message).toContain('OpenRouter 已创建模型 Key「metapi」');
+      expect(result.json().message).toContain('核对并移除');
+      expect(await snapshot() === restored).toBe(true);
+    }
+  });
+
   it('换到另一管理身份时保存请求中校验过的模型 Key 并隔离旧令牌', async () => {
     const id = await finish(await create({ autoCreateModelKey: true }));
     const change = (apiToken: string) => app.inject({
@@ -691,6 +745,56 @@ describe('OpenRouter', () => {
     expect((await account(accountId)).apiToken).toBeFalsy();
   });
 
+  it.each(['粘贴', '替换', '编辑管理连接', '编辑普通连接', '轮换管理 Key', '更换管理身份', '换绑普通连接'])(
+    '%s 验证期间地址变更返回 409，原模型 Key 和默认项不变', async (action) => {
+      const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+      const accountId = await finish(await create(action === '编辑普通连接'
+        ? { credentialMode: 'apikey', accessToken: modelKey } : { apiToken: modelKey }));
+      const rows = await tokens();
+      let changed = false;
+      onVerify = async () => {
+        onVerify = undefined;
+        changed = (await updateSiteConfiguration(1, { url: url + '/other' })).success;
+      };
+      const token = { token: otherModelKey, isDefault: true };
+      const write = () => {
+        if (action === '粘贴') return post('/api/account-tokens', { accountId, ...token });
+        if (action === '替换') return app.inject({ method: 'PUT', url: '/api/account-tokens/' + rows[0].id, payload: token });
+        if (action === '换绑普通连接') return post('/api/accounts/' + accountId + '/identity-change', {
+          siteId: 1, credentialMode: 'apikey', accessToken: otherModelKey, expectedRevision: 1, operationKey: randomUUID(),
+        });
+        return app.inject({ method: 'PUT', url: '/api/accounts/' + accountId, payload: {
+          apiToken: otherModelKey,
+          ...(action === '更换管理身份' ? { accessToken: otherManagement } : {}),
+          ...(action === '轮换管理 Key' ? { accessToken: rotatedManagement } : {}),
+        } });
+      };
+      const response = await write();
+      expect(changed).toBe(true);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toContain('验证期间站点已变更');
+      const owner = await account(accountId);
+      expect(owner.identityRevision).toBe(1);
+      expect(owner.apiToken === modelKey).toBe(true);
+      expect(JSON.stringify(await tokens()) === JSON.stringify(rows)).toBe(true);
+    },
+  );
+
+  it('地址未变时依次粘贴、替换和编辑模型 Key，同步更新默认项', async () => {
+    const accountId = await finish(await create());
+    const added = await post('/api/account-tokens', { accountId, token: modelKey });
+    expect(added.statusCode).toBe(200);
+    const replaced = await app.inject({ method: 'PUT', url: '/api/account-tokens/' + added.json().id,
+      payload: { token: otherModelKey, expectedRevision: added.json().revision } });
+    expect(replaced.statusCode).toBe(200);
+    expect((await account(accountId)).apiToken === otherModelKey).toBe(true);
+    expect((await tokens()).some((row) => row.isDefault && row.token === otherModelKey)).toBe(true);
+    const updated = await app.inject({ method: 'PUT', url: '/api/accounts/' + accountId, payload: { apiToken: modelKey } });
+    expect(updated.statusCode).toBe(200);
+    expect((await account(accountId)).apiToken === modelKey).toBe(true);
+    expect((await tokens()).filter((row) => row.isDefault).map((row) => row.token === modelKey)).toEqual([true]);
+  });
+
   it('粘贴未传代次时兼容旧客户端，保留默认项、启用状态和模型范围', async () => {
     const accountId = await finish(await create());
     const add = (payload: Record<string, unknown>) => post('/api/account-tokens', { accountId, ...payload });
@@ -738,6 +842,8 @@ describe('OpenRouter', () => {
     const input = { accountId, name: 'example', creationId: randomUUID() };
     const result = await post('/api/account-tokens', input);
     expect(result.json().message).toContain('已创建模型 Key「example」');
+    const operation = await db.select().from(schema.resourceIdentityOperations).get();
+    expect(JSON.parse(operation.result).submitted).toBe(true);
     expect(result.body.includes(modelKey)).toBe(false);
     expect((await post('/api/account-tokens', input)).json().message).toContain('已提交过本次操作');
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);

@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { lockAccountIdentity } from './accountIdentityTransaction.js';
@@ -58,13 +59,23 @@ export async function createManagedModelKey(input: CreateInput) {
       .update(JSON.stringify([site.id, account?.id, managementKey, name, limitUsd, Math.floor(Date.now() / 30_000)]))
       .digest('hex'));
     const operations = schema.resourceIdentityOperations;
-    const submitted = JSON.stringify({ submitted: true });
+    // 恢复备份后，同一表单 ID 可能已被另一笔提交复用。
+    const registration = {
+      operationKey, resourceType: account ? 'model-key' : 'site-model-key', resourceId: account?.id ?? site.id,
+      expectedRevision: account?.identityRevision ?? 0, beforeIdentity: '{}', afterIdentity: '{}',
+      result: JSON.stringify({ submitted: true, submissionId: randomUUID() }), createdAt: new Date().toISOString(),
+    };
+    const submitted = and(
+      eq(operations.operationKey, operationKey),
+      eq(operations.resourceId, registration.resourceId), eq(operations.expectedRevision, registration.expectedRevision),
+      exactTextMatch(operations.resourceType, registration.resourceType, runtimeDbDialect),
+      exactTextMatch(operations.beforeIdentity, registration.beforeIdentity, runtimeDbDialect),
+      exactTextMatch(operations.afterIdentity, registration.afterIdentity, runtimeDbDialect),
+      exactTextMatch(operations.result, registration.result, runtimeDbDialect),
+      exactTextMatch(operations.createdAt, registration.createdAt, runtimeDbDialect),
+    );
     try {
-      await db.insert(operations).values({
-        operationKey, resourceType: account ? 'model-key' : 'site-model-key', resourceId: account?.id ?? site.id,
-        expectedRevision: account?.identityRevision ?? 0, beforeIdentity: '{}', afterIdentity: '{}',
-        result: submitted,
-      }).run();
+      await db.insert(operations).values(registration).run();
     } catch {
       if (await db.select({ key: operations.operationKey }).from(operations).where(eq(operations.operationKey, operationKey)).get()) {
         throw new Error(duplicateMessage);
@@ -77,9 +88,7 @@ export async function createManagedModelKey(input: CreateInput) {
     } catch (error) {
       if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') {
         try {
-          await db.delete(operations).where(and(
-            eq(operations.operationKey, operationKey), eq(operations.result, submitted),
-          )).run();
+          await db.delete(operations).where(submitted).run();
         } catch {
           // 释放失败时保留登记，仍向用户返回本次创建的原始错误。
         }
@@ -89,6 +98,9 @@ export async function createManagedModelKey(input: CreateInput) {
     if (typeof created === 'boolean') throw new Error('可能已创建，请先到 OpenRouter 核对，勿重复提交');
     try {
       return await db.transaction(async (tx: typeof db) => {
+        // 与账号恢复一样先写登记，再触碰站点、账号和令牌。后续任一步失败都会回滚这次状态变更。
+        const claimed = await tx.update(operations).set({ result: JSON.stringify({ committed: true }) }).where(submitted).run();
+        if (claimed.changes !== 1) throw new Error();
         await requireUnchangedSite(tx, site);
         const owner = 'insertAccount' in input ? await input.insertAccount(tx)
           : await lockAccountIdentity(tx, input.account.id, input.account.identityRevision);
@@ -106,10 +118,11 @@ export async function createManagedModelKey(input: CreateInput) {
           insertErrorMessage: '保存模型 Key 失败',
         });
         await repairDefaultTokenForDatabase(owner.id, tx);
-        await tx.update(operations).set({
+        const saved = await tx.update(operations).set({
           afterIdentity: JSON.stringify({ accountId: owner.id, tokenId: token.id, hash: created.hash }),
           result: JSON.stringify({ committed: true, tokenId: token.id }),
         }).where(eq(operations.operationKey, operationKey)).run();
+        if (saved.changes !== 1) throw new Error();
         return { account: owner, token };
       });
     } catch {

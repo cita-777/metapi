@@ -954,12 +954,6 @@ export async function accountsRoutes(app: FastifyInstance) {
         typeof updates.accessToken === "string"
           ? updates.accessToken
           : account.accessToken;
-      const nextApiToken = Object.prototype.hasOwnProperty.call(
-        updates,
-        "apiToken",
-      )
-        ? updates.apiToken
-        : account.apiToken;
       const nextExtraConfig =
         typeof updates.extraConfig === "string"
           ? updates.extraConfig
@@ -1018,9 +1012,10 @@ export async function accountsRoutes(app: FastifyInstance) {
         accountId: id,
         expectedIdentityRevision: account.identityRevision,
         expectedAccount: account,
+        expectedSite: managed && body.apiToken?.trim() ? site : undefined,
         updates,
         preferredApiToken:
-          nextCredentialMode !== "apikey" && body.apiToken !== undefined ? nextApiToken : null,
+          nextCredentialMode !== "apikey" && body.apiToken !== undefined ? updates.apiToken : null,
         preferredApiTokenChosenByUser: body.apiToken !== undefined,
         refreshModels: needsModelRefresh,
         preserveExpiredStatus: isExpiredApiKeyAccount,

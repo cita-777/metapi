@@ -1,7 +1,8 @@
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
-import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
+import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
+import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import type { ApiTokenInfo } from './platforms/base.js';
 import { getInsertedRowId, insertAndGetById } from '../db/insertHelpers.js';
@@ -337,7 +338,7 @@ async function ensureDefaultTokenForAccountInTransaction(
   return target.id;
 }
 
-// 新增连接和更换管理身份共用所属事务，不能留下只有账号字段、没有令牌记录的模型 Key。
+// 已验证的手填模型 Key 与所属连接共用事务，不能留下只有账号字段、没有令牌记录的状态。
 export async function savePastedModelKey(
   tx: typeof db, owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>, token: string,
 ) {
@@ -354,15 +355,26 @@ async function setDefaultInTransaction(database: typeof db, token: AccountTokenR
   await updateAccountApiToken(token.accountId, token.token, database);
 }
 
-/** 令牌页允许粘贴非默认项。需要远端验证时，按验证前读取的连接代次锁定写入及默认项变更。 */
+type TokenOwner = Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>;
+
+/** 需要远端验证时，先复核站点，再锁验证前的连接代次，最后写令牌及默认项。 */
+function writeManualToken<T>(owner: TokenOwner, site: SiteSnapshot | undefined, save: (tx?: typeof db) => Promise<T>) {
+  if (!site) return save();
+  return withUnchangedSite(site, async (tx) => {
+    const current = await lockAccountIdentity(tx, owner.id, owner.identityRevision);
+    if (current.siteId !== site.id) throw new AccountUpdateConflictError('连接身份已变更，请重新读取并验证');
+    return save(tx);
+  });
+}
+
 export async function insertManualAccountToken(
-  owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
+  owner: TokenOwner,
   input: {
     token: string; name?: string; group?: string; source?: string; modelAllowlist: string | null;
-    enabled?: boolean; isDefault?: boolean; verified: boolean;
+    enabled?: boolean; isDefault?: boolean; verifiedSite?: SiteSnapshot;
   },
 ) {
-  const save = async (tx?: typeof db) => {
+  return writeManualToken(owner, input.verifiedSite, async (tx) => {
     const now = new Date().toISOString();
     const existing: AccountTokenRow[] = await (tx ?? db).select().from(schema.accountTokens)
       .where(eq(schema.accountTokens.accountId, owner.id)).all();
@@ -386,8 +398,39 @@ export async function insertManualAccountToken(
       else await setDefaultToken(created.id);
     }
     return created.id;
-  };
-  return input.verified ? withTokenOwnerTransaction(owner.id, owner.identityRevision, save) : save();
+  });
+}
+
+export function tokenVersionWhere(token: AccountTokenRow) {
+  return and(
+    eq(schema.accountTokens.id, token.id),
+    eq(schema.accountTokens.accountId, token.accountId),
+    eq(schema.accountTokens.revision, token.revision),
+  );
+}
+
+export const staleTokenMessage = '令牌已被另一操作变更，请重新读取';
+
+export function updateManualAccountToken(
+  owner: TokenOwner, existing: AccountTokenRow, updates: Partial<typeof schema.accountTokens.$inferInsert>,
+  isDefault?: boolean, verifiedSite?: SiteSnapshot,
+) {
+  return writeManualToken(owner, verifiedSite, async (tx) => {
+    const database = tx ?? db;
+    const updated = await database.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
+    if (updated.changes !== 1) throw new AccountUpdateConflictError(staleTokenMessage);
+    const read = () => database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, existing.id)).get();
+    const latest = await read();
+    if (!latest) return undefined;
+    if ((isDefault || latest.isDefault) && isUsableAccountToken(latest)) {
+      if (!tx) await setDefaultToken(existing.id);
+      else if (isAccountTokenCurrentIdentity(latest, owner)) await setDefaultInTransaction(tx, latest);
+    } else if (existing.isDefault && (!isUsableAccountToken(latest) || isDefault === false)) {
+      if (tx) await repairDefaultTokenForDatabase(existing.accountId, tx);
+      else await repairDefaultToken(existing.accountId);
+    }
+    return read();
+  });
 }
 
 export async function setDefaultToken(tokenId: number): Promise<boolean> {

@@ -8,15 +8,16 @@ export const sharedOAuthSiteMessage = '站点还有订阅账号，无法从普�
 // SQLite 的顶层事务已串行。外部数据库先锁同一站点行，再检查或写入关联账号。
 export async function lockSiteForWrite(tx: typeof db, id: number) {
   const { sites } = schema;
-  const query = tx.select({ platform: sites.platform, url: sites.url }).from(sites).where(eq(sites.id, id));
+  const query = tx.select({ platform: sites.platform, url: sites.url, status: sites.status }).from(sites).where(eq(sites.id, id));
   return (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
 }
 
-type SiteSnapshot = Pick<typeof schema.sites.$inferSelect, 'id' | 'platform' | 'url'>;
+export type SiteSnapshot = Pick<typeof schema.sites.$inferSelect, 'id' | 'platform' | 'url'>;
 
-export async function requireUnchangedSite(tx: typeof db, site: SiteSnapshot) {
+export async function requireUnchangedSite(tx: typeof db, site: SiteSnapshot, expectedStatus?: string | null) {
   const current = await lockSiteForWrite(tx, site.id);
-  if (!current || current.platform !== site.platform || current.url !== site.url) {
+  if (!current || current.platform !== site.platform || current.url !== site.url
+    || (expectedStatus !== undefined && current.status !== expectedStatus)) {
     throw new AccountUpdateConflictError('验证期间站点已变更，请重新打开表单');
   }
 }

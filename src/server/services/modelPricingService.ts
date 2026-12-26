@@ -403,11 +403,25 @@ function expireFailedPricingKey(key: string, digest: string, until: number) {
   if (!failures.size) pricingCache.delete(key);
 }
 
+function getPricingCredential(input: EstimateProxyCostInput) {
+  const managementKey = input.account.accessToken?.trim();
+  const channelKey = input.tokenValue?.trim();
+  const token = channelKey && channelKey !== managementKey ? channelKey : input.account.apiToken?.trim();
+  if (!token || token === managementKey) return null;
+  return { token, digest: createHash('sha256').update(token).digest('hex') };
+}
+
 async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
   const key = getCacheKey(input);
   // 同一目录只保留一个进行中的请求。其他等待者可能先发起了补查，醒来后仍需复核。
+  let credential: ReturnType<typeof getPricingCredential> | undefined;
   let pending = pendingModelCatalogs.get(key);
   while (pending) {
+    const failures = pricingCache.get(key)?.failedKeyUntil;
+    if (failures) {
+      credential ??= getPricingCredential(input);
+      if (credential && (failures.get(credential.digest) ?? 0) > Date.now()) return null;
+    }
     await pending;
     refresh = false;
     pending = pendingModelCatalogs.get(key);
@@ -434,11 +448,9 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
     return store(await fetchCommonPricingData(input), now);
   }
 
-  const managementKey = input.account.accessToken?.trim();
-  const channelKey = input.tokenValue?.trim();
-  const token = channelKey && channelKey !== managementKey ? channelKey : input.account.apiToken?.trim();
-  if (!token || token === managementKey) return null;
-  const digest = createHash('sha256').update(token).digest('hex');
+  credential ??= getPricingCredential(input);
+  if (!credential) return null;
+  const { token, digest } = credential;
   const failures = active?.failedKeyUntil ?? new Map<string, number>();
   // 各 Key 独立到期。满额时等待最早的记录到期，不能驱逐仍在冷却的 Key。
   for (const [id, until] of failures) {
