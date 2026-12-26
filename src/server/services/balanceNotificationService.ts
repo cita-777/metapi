@@ -13,7 +13,7 @@ const stateSchema = z.object({ revision: z.number().int(), identity: z.string(),
 /** 仅消费本次成功读取、平台已确认币种的货币余额；持久状态按账号身份代次隔离。 */
 export async function observeAccountBalance(account: typeof schema.accounts.$inferSelect, siteName: string, balance: BalanceInfo) {
   if (balance.currency !== 'USD' || !Number.isFinite(balance.balance) || getOauthInfoFromAccount(account)) return;
-  const identity = createHash('sha256').update(JSON.stringify([account.siteId, account.accessToken, account.oauthProvider, account.oauthAccountKey])).digest('hex');
+  const identity = createHash('sha256').update(JSON.stringify([account.siteId, account.accessToken || account.apiToken, account.oauthProvider, account.oauthAccountKey])).digest('hex');
   const threshold = config.notifyBalanceThresholdUsd;
   const below = balance.balance < threshold;
   const key = `balance_alert_state:${account.id}`;

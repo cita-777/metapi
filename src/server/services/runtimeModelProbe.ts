@@ -1,3 +1,4 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withTimeout } from '../shared/async.js';
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -78,7 +79,7 @@ export async function probeRuntimeModel(input: {
 
   const oauth = getOauthInfoFromAccount(input.account);
   const tokenValue = (input.tokenValue || (oauth ? input.account.accessToken : input.account.apiToken))?.trim();
-  if (!tokenValue) {
+  if (!tokenValue || (usesManagementKey(input.site.platform) && tokenValue === input.account.accessToken.trim())) {
     return {
       status: 'inconclusive',
       latencyMs: null,

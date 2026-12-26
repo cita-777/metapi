@@ -1,4 +1,5 @@
-﻿import assert from 'node:assert/strict';
+﻿import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import assert from 'node:assert/strict';
 import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
@@ -3164,8 +3165,10 @@ export class TokenRouter {
   }
 
   private resolveRouteUnitMemberTokenValue(candidate: {
+    site: typeof schema.sites.$inferSelect;
     account: typeof schema.accounts.$inferSelect;
   }): string | null {
+    if (usesManagementKey(candidate.site.platform)) return null;
     const oauthAccessToken = candidate.account.accessToken.trim();
     if (oauthAccessToken) return oauthAccessToken;
     const apiToken = candidate.account.apiToken?.trim();
@@ -3345,6 +3348,10 @@ export class TokenRouter {
     site?: typeof schema.sites.$inferSelect | null;
     token: typeof schema.accountTokens.$inferSelect | null;
   }, actualModel?: string): string | null {
+    if (usesManagementKey(candidate.site?.platform)) {
+      const selected = candidate.channel.tokenId ? candidate.token?.token : candidate.account.apiToken;
+      if (!selected?.trim() || selected.trim() === candidate.account.accessToken.trim() || getOauthInfoFromAccount(candidate.account)) return null;
+    }
     if (candidate.token && !isAccountTokenCurrentIdentity(candidate.token, candidate.account)) return null;
     if (candidate.token && !isUsableAccountToken(candidate.token)) return null;
     if (candidate.token && actualModel !== undefined && !isAccountTokenModelAllowed(candidate.token.modelAllowlist, actualModel)) return null;

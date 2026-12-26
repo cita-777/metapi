@@ -12,6 +12,7 @@ export type DownstreamFormat = typeof downstreamFormats[number];
 export interface ChannelSpec {
   url: string;
   sourceModel: string;
+  managementOnly?: boolean;
 }
 
 export interface ExpectedUsage {
@@ -81,7 +82,7 @@ export function useProxyConformance() {
   afterAll(() => app.close());
 
   /** 每次重建路由：一个下游密钥、一条路由，按顺序为每个上游建站点、账户和通道。 */
-  async function fixture(platform: string, channels: ChannelSpec[]) {
+  async function fixture(platform: string, channels: ChannelSpec[], requestedModel?: string) {
     const { db, schema } = database;
     const { insertAndGetById } = await import('../db/insertHelpers.js');
     // 走跨方言的插入辅助函数，与服务端代码遵守同一条 drift 规则。
@@ -93,16 +94,20 @@ export function useProxyConformance() {
     );
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.sites).run();
-    const model = 'matrix-' + ++serial;
+    const fixtureId = 'matrix-' + ++serial;
+    const model = requestedModel ?? fixtureId;
     const key = await insert<{ id: number; key: string }>('downstreamApiKeys', {
-      key: 'fixture-' + model, name: model, supportedModels: JSON.stringify([model]),
+      key: 'fixture-' + fixtureId, name: model, supportedModels: JSON.stringify([model]),
     });
     const route = await insert<{ id: number }>('tokenRoutes', { modelPattern: model, displayName: model });
     const channelIds: number[] = [];
-    for (const [priority, { url, sourceModel }] of channels.entries()) {
+    for (const [priority, { url, sourceModel, managementOnly }] of channels.entries()) {
       const site = await insert<{ id: number }>('sites', { name: model + '-' + priority, url, platform });
       const account = await insert<{ id: number }>('accounts', {
-        siteId: site.id, accessToken: 'fake', apiToken: 'fake', extraConfig: '{"credentialMode":"apikey"}',
+        siteId: site.id,
+        accessToken: managementOnly ? 'fake-management' : platform === 'openrouter' ? '' : 'fake',
+        apiToken: managementOnly ? null : 'fake',
+        extraConfig: JSON.stringify({ credentialMode: managementOnly ? 'session' : 'apikey' }),
       });
       channelIds.push((await insert<{ id: number }>('routeChannels', {
         accountId: account.id, routeId: route.id, sourceModel, priority,

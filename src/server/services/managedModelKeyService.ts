@@ -1,0 +1,108 @@
+import { createHash } from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { insertAndGetById } from '../db/insertHelpers.js';
+import { lockAccountIdentity } from './accountIdentityTransaction.js';
+import { repairDefaultTokenForDatabase } from './accountTokenService.js';
+import { verifyTypedKey } from './accountTokenVerification.js';
+import { DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
+
+type Account = typeof schema.accounts.$inferSelect;
+type Site = typeof schema.sites.$inferSelect;
+type CreateInput = {
+  site: Site;
+  adapter: PlatformAdapter;
+  managementKey: string;
+  creationId?: string;
+  limitUsd?: number;
+  name?: string;
+  enabled?: boolean;
+  isDefault?: boolean;
+  modelAllowlist?: string | null;
+} & ({ account: Account } | { insertAccount: (tx: typeof db) => Promise<Account> });
+
+const pending = new Set<string>();
+const duplicateMessage = '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交';
+
+/** 同一管理 Key 的并发请求在验证前合并，避免慢验证在首次创建完成后再发起一次。 */
+export async function withModelKeyCreationLock<T>(managementKey: string, action: () => Promise<T>): Promise<T> {
+  const fingerprint = createHash('sha256').update(managementKey).digest('hex');
+  if (pending.has(fingerprint)) throw new Error(duplicateMessage);
+  pending.add(fingerprint);
+  try {
+    return await action();
+  } finally {
+    pending.delete(fingerprint);
+  }
+}
+
+/** 只有两个显式创建入口可调用。提交前登记操作，网络调用不占用数据库事务。 */
+export async function createManagedModelKey(input: CreateInput) {
+  const { site, adapter, managementKey, limitUsd } = input;
+  const account = 'account' in input ? input.account : undefined;
+  const name = input.name?.trim() || DEFAULT_API_TOKEN_NAME;
+  if (name.includes(managementKey) || /sk-or-/i.test(name)) throw new Error('请填写不含 Key 的名称');
+  if (account) {
+    return withModelKeyCreationLock(managementKey, async () => {
+      await verifyTypedKey(site, adapter, managementKey, 'session');
+      return submit();
+    });
+  }
+  // 新连接从校验开始就在 createManualAccount 的同一把锁中。
+  return submit();
+
+  async function submit() {
+    // UI 每次打开表单生成一次 ID。旧客户端没有 ID 时也合并同一短时间内的重复提交。
+    const operationKey = 'model-key:' + (input.creationId ?? createHash('sha256')
+      .update(JSON.stringify([site.id, account?.id, managementKey, name, limitUsd, Math.floor(Date.now() / 30_000)]))
+      .digest('hex'));
+    const operations = schema.resourceIdentityOperations;
+    try {
+      await db.insert(operations).values({
+        operationKey, resourceType: account ? 'model-key' : 'site-model-key', resourceId: account?.id ?? site.id,
+        expectedRevision: account?.identityRevision ?? 0, beforeIdentity: '{}', afterIdentity: '{}',
+        result: JSON.stringify({ submitted: true }),
+      }).run();
+    } catch {
+      if (await db.select({ key: operations.operationKey }).from(operations).where(eq(operations.operationKey, operationKey)).get()) {
+        throw new Error(duplicateMessage);
+      }
+      throw new Error('无法登记操作，未创建模型 Key');
+    }
+    const created = await adapter.createApiToken(site.url, managementKey, undefined, { name, limitUsd });
+    if (typeof created === 'boolean') throw new Error('可能已创建，请先到 OpenRouter 核对，勿重复提交');
+    try {
+      return await db.transaction(async (tx: typeof db) => {
+        const bound = await tx.select({ id: schema.sites.id }).from(schema.sites).where(and(
+          eq(schema.sites.id, site.id), eq(schema.sites.platform, site.platform),
+          exactTextMatch(schema.sites.url, site.url, runtimeDbDialect),
+        )).get();
+        if (!bound) throw new Error();
+        const owner = 'insertAccount' in input ? await input.insertAccount(tx)
+          : await lockAccountIdentity(tx, input.account.id, input.account.identityRevision);
+        if (owner.siteId !== site.id || owner.accessToken !== managementKey) throw new Error();
+        if (input.isDefault && input.enabled !== false) {
+          await tx.update(schema.accountTokens).set({ isDefault: false }).where(eq(schema.accountTokens.accountId, owner.id)).run();
+        }
+        const token = await insertAndGetById<typeof schema.accountTokens.$inferSelect>({
+          txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
+          values: {
+            accountId: owner.id, accountIdentityRevision: owner.identityRevision,
+            token: created.key, name, enabled: input.enabled ?? true, isDefault: input.isDefault ?? false,
+            modelAllowlist: input.modelAllowlist, source: 'manual',
+          },
+          insertErrorMessage: '保存模型 Key 失败',
+        });
+        await repairDefaultTokenForDatabase(owner.id, tx);
+        await tx.update(operations).set({
+          afterIdentity: JSON.stringify({ accountId: owner.id, tokenId: token.id, hash: created.hash }),
+          result: JSON.stringify({ committed: true, tokenId: token.id }),
+        }).where(eq(operations.operationKey, operationKey)).run();
+        return { account: owner, token };
+      });
+    } catch {
+      throw new Error(`OpenRouter 已创建模型 Key「${name}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`);
+    }
+  }
+}

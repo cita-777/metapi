@@ -3,6 +3,7 @@ import { AnyRouterAdapter } from './anyrouter.js';
 import { NewApiAdapter } from './newApi.js';
 import { Sub2ApiAdapter } from './sub2api.js';
 import { OpenAiAdapter } from './openai.js';
+import { OpenRouterAdapter } from './openrouter.js';
 import { OrcaRouterAdapter } from './orcarouter.js';
 import { CheaperInferenceAdapter } from './cheaperinference.js';
 import { NodecodeAdapter } from './nodecode.js';
@@ -22,6 +23,7 @@ const adapters: PlatformAdapter[] = [
   new GeminiAdapter(),
   new AntigravityAdapter(),
   new CliProxyApiAdapter(),
+  new OpenRouterAdapter(),
   new OrcaRouterAdapter(),
   new CheaperInferenceAdapter(),
   new NodecodeAdapter(),

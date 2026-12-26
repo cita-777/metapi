@@ -1,0 +1,306 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { eq } from 'drizzle-orm';
+import { getBrand } from '../../shared/modelBrand.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../../shared/platformIdentity.js';
+
+let getAdapter: typeof import('../../services/platforms/index.js').getAdapter;
+let refreshBalance: typeof import('../../services/balanceService.js').refreshBalance;
+let getBackgroundTask: typeof import('../../services/backgroundTaskService.js').getBackgroundTask;
+let getModelContextLength: typeof import('../../services/modelContextLengthCache.js').getModelContextLength;
+let refreshModelsForAccount: typeof import('../../services/modelService.js').refreshModelsForAccount;
+let fetchModelPricingCatalog: typeof import('../../services/modelPricingService.js').fetchModelPricingCatalog;
+let detectSite: typeof import('../../services/siteDetector.js').detectSite;
+
+const management = 'sk-or-v1-example-management';
+const modelKey = 'sk-or-v1-example-model';
+const model = 'openai/gpt-x:free';
+let typed: NonNullable<ReturnType<typeof getAdapter>>;
+let app: Awaited<ReturnType<typeof createRouteApp>>;
+let database: Awaited<ReturnType<typeof migrateTestDb>>;
+let url: string;
+const calls: string[] = [];
+let credits: unknown;
+let creditStatus = 200;
+let verificationStatus = 200;
+let expired = false;
+let creationStatus = 201;
+let modelStatus = 200;
+let onCreate: (() => Promise<void>) | undefined;
+let creationBody: Record<string, unknown> | undefined;
+const upstream = createServer(async (req, res) => {
+  const key = req.headers.authorization;
+  const role = key === 'Bearer ' + management ? 'management' : key === 'Bearer ' + modelKey ? 'model' : 'unknown';
+  const path = req.url?.replace(/^\/api\/v1/, '');
+  calls.push(`${role} ${req.method} ${path}`);
+  const send = (status: number, data: unknown) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+  if (path === '/key') return send(verificationStatus, { data: { is_management_key: role === 'management', creator_user_id: 'example', expires_at: expired ? '2000-01-01T00:00:00Z' : null }, error: key });
+  if (path === '/credits') return send(creditStatus, { data: credits, error: key });
+  if (path === '/keys' && req.method === 'POST') {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    creationBody = JSON.parse(text);
+    await onCreate?.();
+    if (creationStatus === 0) return req.socket.destroy();
+    if (creationStatus === 202) return res.writeHead(201).end('{');
+    if (creationStatus === 203) return send(201, { data: { hash: 'example-id', label: 'masked' } });
+    return send(creationStatus, { key: modelKey, data: { hash: 'example-id', label: 'masked' } });
+  }
+  if (path === '/models/user') {
+    const architecture = { input_modalities: ['text', 'image'], output_modalities: ['text'] };
+    return send(modelStatus, { data: [
+      { id: model, architecture, context_length: 64000, pricing: { prompt: '0', completion: '0' } },
+      { id: 'vendor/text', architecture, pricing: { prompt: '0.000002', completion: '0.000006', input_cache_read: '0' } },
+      { id: 'vendor/variable', architecture, pricing: { prompt: '-1', completion: '-1' } },
+      { id: 'vendor/invalid', architecture, pricing: { prompt: 'bad', completion: '0' } },
+      { id: 'vendor/image', architecture: { modality: 'text->image' } },
+      { id: 'vendor/video', architecture: { output_modalities: ['video'] } },
+    ], error: key });
+  }
+  return send(404, { error: key });
+});
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  ({ getAdapter } = await import('../../services/platforms/index.js'));
+  ({ refreshBalance } = await import('../../services/balanceService.js'));
+  ({ getBackgroundTask } = await import('../../services/backgroundTaskService.js'));
+  ({ getModelContextLength } = await import('../../services/modelContextLengthCache.js'));
+  ({ refreshModelsForAccount } = await import('../../services/modelService.js'));
+  ({ fetchModelPricingCatalog } = await import('../../services/modelPricingService.js'));
+  ({ detectSite } = await import('../../services/siteDetector.js'));
+  typed = getAdapter('openrouter')!;
+  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./accountTokens.js')).accountTokensRoutes);
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('测试地址无效');
+  url = `http://127.0.0.1:${address.port}/api/v1`;
+});
+afterAll(async () => {
+  await new Promise<void>((resolve) => upstream.close(() => resolve()));
+});
+beforeEach(async () => {
+  const { db, schema } = database;
+  await db.delete(schema.sites).run();
+  await db.insert(schema.sites).values({ id: 1, name: 'example', url, platform: 'openrouter' }).run();
+  creditStatus = verificationStatus = modelStatus = 200;
+  creationStatus = 201;
+  expired = false;
+  onCreate = undefined;
+  credits = { total_credits: 30, total_usage: 12.25, grant_credits: 99, grant_usage: 20 };
+  calls.length = 0;
+  creationBody = undefined;
+});
+
+const post = (path: string, payload: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload });
+const create = (body: Record<string, unknown> = {}) => post('/api/accounts', {
+  siteId: 1, accessToken: management, credentialMode: 'session', creationId: randomUUID(), ...body,
+});
+const account = async (id: number) => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)).get();
+const tokens = async () => database.db.select().from(database.schema.accountTokens).all();
+const finish = async (response: Awaited<ReturnType<typeof create>>) => {
+  expect(response.statusCode).toBe(200);
+  expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
+  const { id, jobId } = response.json();
+  await vi.waitFor(() => expect(getBackgroundTask(jobId)?.status).toBe('succeeded'));
+  return id as number;
+};
+
+describe('OpenRouter', () => {
+  it('按官方主机识别并保留原有兼容站点的身份', async () => {
+    for (const address of ['openrouter.ai', 'https://openrouter.ai/api/', OPENROUTER_URL, 'openrouter.ai/api/v1/messages']) {
+      expect(await detectSite(address)).toMatchObject({ platform: 'openrouter', url: OPENROUTER_URL });
+    }
+    for (const address of ['api.openrouter.ai', 'openrouter.ai.example.org', 'example.org/openrouter.ai', 'example.org?q=openrouter.ai', 'https://openrouter.ai@example.org']) {
+      expect(detectPlatformByUrlHint(address)).not.toBe('openrouter');
+    }
+    expect(getAdapter('openai')?.supportsApiKeyBalance).toBeFalsy();
+    expect(getBrand('openrouter')?.icon).toBe('openrouter');
+    expect(getBrand(model)?.name).toBe('OpenAI');
+  });
+
+  it('预览和提交均核对类型，即使跳过模型发现也不能混用两类 Key', async () => {
+    for (const [accessToken, credentialMode] of [[management, 'apikey'], [modelKey, 'session']]) {
+      const body = { siteId: 1, accessToken, credentialMode, skipModelFetch: true, autoCreateModelKey: true };
+      expect((await post('/api/accounts/verify-token', body)).json()).toMatchObject({ success: false, message: expect.stringContaining('切换') });
+      expect((await create(body)).json()).toMatchObject({ success: false, message: expect.stringContaining('切换') });
+    }
+    expect(calls.every((call) => call.endsWith('GET /key'))).toBe(true);
+    expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
+  });
+
+  it('校验成功只返回凭据类别，过期管理 Key 和无效限额都不会触发新建', async () => {
+    for (const [key, mode] of [[management, 'session'], [modelKey, 'apikey']]) {
+      const result = await post('/api/accounts/verify-token', { siteId: 1, accessToken: key, credentialMode: mode });
+      expect(result.json()).toMatchObject({ success: true, tokenType: mode });
+      expect(result.body.includes(key)).toBe(false);
+    }
+    expect((await create({ autoCreateModelKey: true, limitUsd: -0.5 })).statusCode).toBe(400);
+    expired = true;
+    expect((await create({ autoCreateModelKey: true })).json().message).toContain('已过期');
+    expect(calls.every((call) => call.endsWith('GET /key'))).toBe(true);
+  });
+
+  it.each([401, 403, 429, 503])('校验 HTTP %i 不误报、不泄露凭据、不创建', async (status) => {
+    verificationStatus = status;
+    const response = await create({ autoCreateModelKey: true });
+    expect(response.statusCode).toBe(400);
+    expect(response.body.includes(management)).toBe(false);
+    expect(response.json().message.includes('无效')).toBe(status === 401);
+    expect(calls).toEqual(['management GET /key']);
+  });
+
+  it('普通 Key 读取美元余额和累计消费；余额错误保留原值和转发健康', async () => {
+    const id = await finish(await create({ accessToken: modelKey, credentialMode: 'apikey' }));
+    const saved = await account(id);
+    expect(!saved.accessToken && saved.apiToken === modelKey).toBe(true);
+    expect(saved).toMatchObject({ balance: 17.75, balanceUsed: 12.25, quota: 30, checkinEnabled: false });
+    expect(calls).toContain('model GET /credits');
+    const list = await app.inject({ url: '/api/accounts?view=management' });
+    expect(list.body.includes(modelKey)).toBe(false);
+    expect(list.json().accounts[0]).toMatchObject({ balance: 17.75, balanceUsed: 12.25, capabilities: { canCheckin: false, canRefreshBalance: true } });
+    for (const status of [403, 401, 429, 503]) {
+      creditStatus = status;
+      if (status === 403) {
+        expect((await post('/api/accounts/' + id + '/balance', {})).json().message).toContain('此 Key 无权查看账户余额');
+      }
+      await expect(refreshBalance(id)).rejects.toThrow(status === 403 ? /无权查看账户余额/ : /OpenRouter/);
+      expect(await account(id)).toMatchObject({ balance: 17.75, status: 'active', extraConfig: saved.extraConfig, lastBalanceRefresh: saved.lastBalanceRefresh });
+    }
+    expect((await app.inject({ method: 'PUT', url: '/api/accounts/' + id, payload: { apiToken: management } })).statusCode).toBe(400);
+    expect((await account(id)).apiToken === modelKey).toBe(true);
+  });
+
+  it('其他 API Key 连接不新增余额请求', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.sites).values({ id: 2, name: 'legacy', url, platform: 'openai' }).run();
+    await db.insert(schema.accounts).values({ id: 400, siteId: 2, accessToken: '', apiToken: modelKey }).run();
+    expect(await refreshBalance(400)).toMatchObject({ skipped: true, reason: 'proxy_only' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('允许负余额，拒绝缺失或非数字字段，不合计赠送额度', async () => {
+    credits = { total_credits: 1, total_usage: 2, grant_credits: 100 };
+    expect(await typed.getBalance(url, modelKey)).toEqual({ currency: 'USD', balance: -1, used: 2, quota: 1 });
+    for (credits of [{}, { total_credits: 1 }, { total_credits: null, total_usage: 0 }, { total_credits: 1, total_usage: 'NaN' }]) {
+      await expect(typed.getBalance(url, management)).rejects.toThrow('有效余额');
+    }
+  });
+
+  it('仅发布用户可用的对话模型、上下文和可靠的单价，失败不读取公开目录', async () => {
+    expect(await typed.getModels(url, modelKey, undefined, 'example')).toEqual([model, 'vendor/text', 'vendor/variable', 'vendor/invalid']);
+    expect(getModelContextLength(model, 'example')).toBe(64000);
+    const pricing = await fetchModelPricingCatalog({
+      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management },
+      modelName: model,
+    });
+    expect(pricing?.models.map((row) => row.groupPricing.default)).toEqual([
+      expect.objectContaining({ inputPerMillion: 0, outputPerMillion: 0 }),
+      expect.objectContaining({ inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0 }),
+    ]);
+    expect(pricing?.models[1].groupPricing.default.cacheCreationPerMillion).toBeUndefined();
+    const { estimateProxyCost } = await import('../../services/modelPricingService.js');
+    const estimate = (modelName: string) => estimateProxyCost({
+      site: { id: 100, url, platform: 'openrouter' }, account: { id: 100, apiToken: modelKey, accessToken: management },
+      modelName, promptTokens: 1_000_000, completionTokens: 1_000_000,
+    });
+    expect(await estimate(model)).toBe(0);
+    expect(await estimate('vendor/text')).toBe(8);
+    modelStatus = 503;
+    await expect(typed.getModels(url, modelKey)).rejects.toThrow('503');
+    expect(calls.every((call) => call === 'model GET /models/user')).toBe(true);
+  });
+
+  it('同一操作只提交一次，模型发现失败后仍能用已保存的 Key 恢复', async () => {
+    modelStatus = 503;
+    const input = { creationId: randomUUID(), autoCreateModelKey: true, limitUsd: 0.25 };
+    const results = await Promise.all([create(input), create(input)]);
+    expect(results.map((row) => row.statusCode).sort()).toEqual([200, 400]);
+    const id = await finish(results.find((row) => row.statusCode === 200)!);
+    expect(creationBody).toEqual({ name: 'metapi', limit: 0.25 });
+    expect((await account(id)).apiToken === modelKey).toBe(true);
+    expect((await tokens())[0].token === modelKey).toBe(true);
+    expect(calls).toContain('management GET /credits');
+    expect(calls).toContain('model GET /models/user');
+    expect(calls).not.toContain('management GET /models/user');
+    modelStatus = 200;
+    expect((await refreshModelsForAccount(id)).refreshed).toBe(true);
+    expect((await create(input)).statusCode).toBe(400);
+    expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
+    const operation = await database.db.select().from(database.schema.resourceIdentityOperations)
+      .where(eq(database.schema.resourceIdentityOperations.operationKey, 'model-key:' + input.creationId)).get();
+    expect(JSON.parse(operation.afterIdentity)).toMatchObject({ accountId: id, hash: 'example-id' });
+    expect(JSON.stringify(operation).includes(modelKey) || JSON.stringify(operation).includes(management)).toBe(false);
+    const result = await post('/api/account-tokens/sync/' + id, {});
+    expect(result.json()).toMatchObject({ status: 'skipped', synced: false, reason: 'metadata_only' });
+    const token = (await tokens())[0];
+    expect(token.token === modelKey && token.enabled && token.isDefault).toBe(true);
+    const batch = await post('/api/account-tokens/sync-all', { wait: true });
+    expect(batch.json().summary).toMatchObject({ synced: 0, skipped: 1, failed: 0 });
+    expect((await tokens())[0].token === modelKey).toBe(true);
+    expect(calls.some((call) => call.includes('GET /keys'))).toBe(false);
+    for (const path of ['/api/accounts?refresh=1', '/api/account-tokens', '/api/account-tokens/' + token.id + '/value']) {
+      const response = await app.inject({ url: path });
+      expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
+    }
+  });
+
+  it.each([0, 202, 203, 408, 503])('断线或响应异常 %i 时不重发，提示先去核对', async (status) => {
+    creationStatus = status;
+    const input = { creationId: randomUUID(), autoCreateModelKey: true };
+    expect((await create(input)).json().message).toContain('可能已创建');
+    expect(await tokens()).toHaveLength(0);
+    expect((await create(input)).statusCode).toBe(400);
+    expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
+  });
+
+  it('不勾选时可保存管理 Key，不尝试模型探测。令牌页新建、手填、移除只影响本地记录', async () => {
+    const accountId = await finish(await create({ autoCreateModelKey: false }));
+    await refreshModelsForAccount(accountId);
+    const { db, schema } = database;
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const owner = await account(accountId);
+    const { probeRuntimeModel } = await import('../../services/runtimeModelProbe.js');
+    expect(await probeRuntimeModel({ site, account: owner, modelName: model, timeoutMs: 1000, tokenValue: management }))
+      .toMatchObject({ status: 'inconclusive' });
+    expect(await fetchModelPricingCatalog({ site, account: owner, modelName: model })).toBeNull();
+    expect(calls).toEqual(['management GET /key', 'management GET /credits']);
+    const add = (body: Record<string, unknown>) => post('/api/account-tokens', { accountId, ...body });
+    expect((await add({ token: management })).statusCode).toBe(400);
+    expect((await add({ token: ' ' })).statusCode).toBe(400);
+    expect((await add({ limitUsd: 0 })).statusCode).toBe(400);
+    expect((await add({ remainQuota: 1 })).statusCode).toBe(400);
+    const result = await add({ name: 'custom', creationId: randomUUID() });
+    expect(result.json()).toMatchObject({ success: true, createdViaUpstream: true });
+    expect(creationBody).toEqual({ name: 'custom' });
+    const id = result.json().id;
+    expect((await app.inject({ method: 'PUT', url: '/api/account-tokens/' + id, payload: { token: management } })).statusCode).toBe(400);
+    const removed = await app.inject({ method: 'DELETE', url: '/api/account-tokens/' + id });
+    expect(removed.json().message).toContain('仅移除本地');
+    expect((await account(accountId)).apiToken).toBeNull();
+    expect((await add({ token: modelKey })).statusCode).toBe(200);
+    expect((await account(accountId)).apiToken === modelKey).toBe(true);
+    expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
+  });
+
+  it('不同表单并发为同一管理 Key 新建时也只提交一次', async () => {
+    const accountId = await finish(await create());
+    const add = () => post('/api/account-tokens', { accountId, creationId: randomUUID() });
+    const responses = await Promise.all([add(), add()]);
+    expect(responses.map((entry) => entry.statusCode).sort()).toEqual([200, 400]);
+    expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
+    expect(await tokens()).toHaveLength(1);
+  });
+
+  it('上游回执到达前身份变化，拒绝保存并说明已创建的名称', async () => {
+    const accountId = await finish(await create());
+    const { db, schema } = database;
+    onCreate = async () => { await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run(); };
+    const result = await post('/api/account-tokens', { accountId, name: 'example', creationId: randomUUID() });
+    expect(result.json().message).toContain('已创建模型 Key「example」');
+    expect(result.body.includes(modelKey)).toBe(false);
+    expect(await tokens()).toHaveLength(0);
+  });
+});

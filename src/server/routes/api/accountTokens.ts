@@ -1,4 +1,7 @@
-﻿import { isSiteDisabled } from '../../shared/siteStatus.js';
+﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
+import { verifyModelKey } from '../../services/accountTokenVerification.js';
+import { createManagedModelKey } from '../../services/managedModelKeyService.js';
+import { isSiteDisabled } from '../../shared/siteStatus.js';
 import { withTimeout } from '../../shared/async.js';
 import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
 import { asNonEmptyString } from '../../shared/values.js';
@@ -242,6 +245,14 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       updated: 0,
       total: 0,
       defaultTokenId: null,
+    };
+  }
+
+  if (usesManagementKey(row.sites.platform)) {
+    return {
+      ...base, status: 'skipped', reason: 'metadata_only', synced: false,
+      message: 'OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌',
+      created: 0, updated: 0, total: 0,
     };
   }
 
@@ -529,7 +540,18 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const tokenValue = (body.token || '').trim();
+    const managed = usesManagementKey(row.sites.platform);
+    if (managed && body.token !== undefined && !tokenValue) {
+      return reply.code(400).send({ success: false, message: '请填写模型 Key' });
+    }
     if (tokenValue) {
+      if (managed) {
+        try {
+          await verifyModelKey(row.sites, tokenValue, getProxyUrlFromExtraConfig(row.accounts.extraConfig));
+        } catch (error) {
+          return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
+        }
+      }
       const now = new Date().toISOString();
       const existing = await db.select().from(schema.accountTokens)
         .where(eq(schema.accountTokens.accountId, body.accountId))
@@ -573,7 +595,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       if (!created) {
         return reply.code(500).send({ success: false, message: '创建令牌失败' });
       }
-      if (request.query.view === 'management') {
+      if (managed || request.query.view === 'management') {
         return { ...managementTokenReceipt(created), coverageRefresh };
       }
       return { success: true, token: created, coverageRefresh };
@@ -593,6 +615,26 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const adapter = getAdapter(site.platform);
     if (!adapter) {
       return reply.code(400).send({ success: false, message: `不支持的平台: ${site.platform}` });
+    }
+
+    if (managed) {
+      if (body.remainQuota !== undefined || body.unlimitedQuota === false) {
+        return reply.code(400).send({ success: false, message: '请使用美元消费限额（USD）' });
+      }
+      let created;
+      try {
+        created = await withAccountProxyOverride(getProxyUrlFromExtraConfig(account.extraConfig), () =>
+          createManagedModelKey({
+            account, site, adapter, managementKey: account.accessToken, name: body.name,
+            creationId: body.creationId, limitUsd: body.limitUsd, enabled: body.enabled, isDefault: body.isDefault,
+            modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+          }));
+      } catch (error) {
+        return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '请先到 OpenRouter 核对' });
+      }
+      invalidateTokenRouterCache();
+      const coverageRefresh = await refreshCoverageForAccounts([account.id]).catch(() => null);
+      return { ...managementTokenReceipt(created.token), committed: true, createdViaUpstream: true, coverageRefresh };
     }
 
     const unlimitedQuota = body.unlimitedQuota === undefined
@@ -752,7 +794,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const account = row.accounts;
     const site = row.sites;
     const adapter = getAdapter(site.platform);
-    const shouldDeleteUpstream = isAccountTokenCurrentIdentity(existing, account)
+    const localOnly = usesManagementKey(site.platform);
+    const shouldDeleteUpstream = !localOnly && isAccountTokenCurrentIdentity(existing, account)
       && !isMaskedPendingAccountToken(existing)
       && !isSiteDisabled(site.status)
       && !!account.accessToken?.trim()
@@ -781,7 +824,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     if (deleted.changes !== 1) return { success: false, message: staleTokenMessage };
     if (existing.isDefault) await repairDefaultToken(existing.accountId);
 
-    return { success: true };
+    return localOnly ? { success: true, message: '仅移除本地记录，OpenRouter 上的 Key 仍然存在' } : { success: true };
   };
 
   app.post<{ Body: unknown }>('/api/account-tokens/batch', async (request, reply) => {
@@ -889,6 +932,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持管理账号令牌' });
     }
 
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, owner.siteId)).get();
+    const managed = usesManagementKey(site?.platform);
     const body = parsedBody.data;
     if ((body.expectedRevision !== undefined && body.expectedRevision !== existing.revision)
       || (body.accountId !== undefined && body.accountId !== existing.accountId)) {
@@ -909,6 +954,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       const tokenValue = body.token.trim();
       if (!tokenValue) {
         return reply.code(400).send({ success: false, message: '令牌不能为空' });
+      }
+      if (managed && site) {
+        try {
+          await verifyModelKey(site, tokenValue, getProxyUrlFromExtraConfig(owner.extraConfig));
+        } catch (error) {
+          return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
+        }
       }
       updates.token = tokenValue;
       nextValueStatus = isMaskedTokenValue(tokenValue)
@@ -964,7 +1016,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(500).send({ success: false, message: '更新失败' });
     }
 
-    if (request.query.view === 'management') return managementTokenReceipt(latest);
+    if (managed || request.query.view === 'management') return managementTokenReceipt(latest);
     return { success: true, token: latest };
   });
 
@@ -1025,6 +1077,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     reply.header("Cache-Control", "no-store");
+    if (usesManagementKey(row.sites.platform)) {
+      return reply.code(400).send({ success: false, message: 'OpenRouter 模型 Key 仅供转发，不支持查看或复制' });
+    }
     const tokenValue = normalizeTokenForDisplay(row.account_tokens.token, row.sites.platform);
     return {
       success: true,
@@ -1094,7 +1149,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(statusCode).send({ success: false, message: result.message });
     }
     invalidateTokenRouterCache();
-    return { success: true };
+    return result;
   });
 
   app.post<{ Params: { accountId: string } }>('/api/account-tokens/sync/:accountId', async (request, reply) => {
@@ -1114,6 +1169,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
 
     const result = await executeAccountTokenSync(row);
     appendTokenSyncEvent(result);
+    if (result.reason === 'metadata_only') return { success: true, ...result };
     if (result.status === 'skipped' && result.reason === 'apikey_connection') {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持同步账号令牌' });
     }

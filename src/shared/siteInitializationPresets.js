@@ -1,3 +1,4 @@
+import { OPENROUTER_URL, detectPlatformByUrlHint } from './platformIdentity.js';
 import { analyzePrimarySiteUrl } from './sitePrimaryUrl.js';
 
 function normalizeUrlCandidate(url) {
@@ -288,6 +289,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://www.volcengine.com/docs/82379/2205646?lang=zh',
     matches(url) {
       return matchesHostAndPaths(url, 'ark.cn-beijing.volces.com', ['/api/coding/v3']);
+    },
+  }),
+  Object.freeze({
+    id: 'openrouter',
+    label: 'OpenRouter',
+    providerLabel: 'OpenRouter',
+    description: '使用 API Key 转发，或用管理 Key 创建专用模型 Key。',
+    platform: 'openrouter',
+    defaultUrl: OPENROUTER_URL,
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: [],
+    docsUrl: 'https://openrouter.ai/settings/keys',
+    matches(url) {
+      return detectPlatformByUrlHint(url) === 'openrouter';
     },
   }),
   Object.freeze({

@@ -12,9 +12,10 @@ const matrix = downstreamFormats.flatMap((downstream) => [
   { downstream, platform: 'claude', upstream: 'messages' },
   ...(downstream === 'gemini' ? [{ downstream, platform: 'gemini', upstream: 'gemini' }] : []),
 ]);
+const openRouterProtocols = ['chat', 'messages', 'responses'] as const;
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
+  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
 ].map((platform) => ({ downstream: 'chat' as const, platform, upstream: platform === 'anyrouter' ? 'messages' : 'chat' }));
 const NOT_COVERED = {
   codex: '需要 OAuth 账户与 Codex 专用 Responses 传输、会话和令牌刷新。',
@@ -75,6 +76,26 @@ async function checkSuccess(row: Combination, stream: boolean) {
     channelId: created.first, stream, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
 }
+
+it.each(openRouterProtocols)('OpenRouter 保留模型 ID 和 %s 原生路径', async (format) => {
+  primary.requests.length = 0;
+  const sourceModel = 'openai/gpt-x:free';
+  const created = await harness.fixture('openrouter', [{ url: primary.url + '/api/v1', sourceModel }], sourceModel);
+  const response = await send(format, created.model, created.key.key);
+  expect(response.status).toBe(200);
+  expect(responseText(format, await response.text())).toBe('ok ' + sourceModel);
+  expect(primary.requests).toMatchObject([{ model: sourceModel, path: '/api' + downstreamPath(format, sourceModel, false) }]);
+});
+
+it('OpenRouter 只有管理 Key 时不会回退到账号凭据', async () => {
+  primary.requests.length = 0;
+  const created = await harness.fixture('openrouter', [
+    { url: primary.url + '/api/v1', sourceModel: 'openai/gpt-x:free', managementOnly: true },
+  ]);
+  const response = await send('chat', created.model, created.key.key);
+  expect(response.status).toBe(503);
+  expect(primary.requests).toHaveLength(0);
+});
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
 

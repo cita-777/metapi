@@ -237,6 +237,11 @@ export function startMockUpstream({
         if (!hasToken(request, url)) return json(401, { error: { message: 'missing token' } });
         return json(200, { models: served.map((id) => ({ name: `models/${id}` })) });
       }
+      if (path === '/api/v1/models/user' || path === '/models/user') {
+        return json(200, { data: served.map((id) => ({
+          id, architecture: { modality: 'text->text' }, pricing: { prompt: '0.000002', completion: '0.000002' },
+        })) });
+      }
       if (path === '/api/pricing') {
         return json(200, { data: served.map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })) });
       }
@@ -251,7 +256,7 @@ export function startMockUpstream({
     const native = /^\/v1(?:beta)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/.exec(path);
     const protocol = native ? gemini : {
       '/chat/completions': chat, '/responses': responses, '/messages': messages,
-    }[path.replace(/^\/(?:v1|v1beta\/openai)(?=\/)/, '')];
+    }[path.replace(/^\/(?:api\/v1|v1|v1beta\/openai)(?=\/)/, '')];
     if (request.method !== 'POST' || !protocol) return json(404, { error: 'not found' });
 
     let model, stream;

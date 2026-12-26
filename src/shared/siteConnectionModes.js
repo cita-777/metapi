@@ -1,8 +1,13 @@
 import { isRetiredPlatform, normalizePlatformAlias } from './platformIdentity.js';
 
-/** 面板可管理账号，标准 API 只接收 Key，订阅账号在 OAuth 管理中添加。 */
+// 管理 Key 占用账号凭据槽，不能代替模型 Key。两代前端与服务端共用此声明。
+export function usesManagementKey(platform) {
+  return normalizePlatformAlias(platform) === 'openrouter';
+}
+
 export function getSiteConnectionModes(platform, providerSite) {
   if (isRetiredPlatform(platform)) return [];
+  if (usesManagementKey(platform)) return ['apikey', 'session'];
   switch (normalizePlatformAlias(platform)) {
     case 'new-api':
     case 'anyrouter':

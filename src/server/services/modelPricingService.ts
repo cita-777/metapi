@@ -1,3 +1,4 @@
+import { getAdapter } from './platforms/index.js';
 import assert from 'node:assert/strict';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
@@ -36,7 +37,7 @@ export interface PricingModel {
   ownerBy?: string | null;
 }
 
-interface PricingData {
+export interface PricingData {
   models: Map<string, PricingModel>;
   groupRatio: Record<string, number>;
 }
@@ -354,6 +355,12 @@ function syncRoutingReferenceCostCache(
 
 async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
+  const adapter = getAdapter(input.site.platform);
+  if (adapter?.getModelPricing) {
+    const token = input.account.apiToken?.trim();
+    if (!token || token === input.account.accessToken?.trim()) return null;
+    return adapter.getModelPricing(baseUrl, token).catch(() => null);
+  }
   const tokenCandidates = buildTokenCandidates(input);
 
   for (const token of tokenCandidates) {
@@ -607,8 +614,9 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
           quotaType: 0,
           inputPerMillion: roundCost(model.modelRatio * 2 * multiplier),
           outputPerMillion: roundCost(model.modelRatio * model.completionRatio * 2 * multiplier),
-          cacheReadPerMillion: roundCost(model.modelRatio * (model.cacheRatio ?? 1) * 2 * multiplier),
-          cacheCreationPerMillion: roundCost(model.modelRatio * (model.cacheCreationRatio ?? 1) * 2 * multiplier),
+          // 面板自带默认倍率。独立价格目录未提供缓存单价时不要用普通输入价代填。
+          cacheReadPerMillion: model.cacheRatio === undefined ? undefined : roundCost(model.modelRatio * model.cacheRatio * 2 * multiplier),
+          cacheCreationPerMillion: model.cacheCreationRatio === undefined ? undefined : roundCost(model.modelRatio * model.cacheCreationRatio * 2 * multiplier),
         };
         return acc;
       }, {});

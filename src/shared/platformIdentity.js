@@ -9,6 +9,7 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   'new api': 'new-api',
   'new-api': 'new-api',
   sub2api: 'sub2api',
+  openrouter: 'openrouter',
   orcarouter: 'orcarouter',
   cheaperinference: 'cheaperinference',
   nodecode: 'nodecode',
@@ -75,12 +76,21 @@ export function normalizePlatformAlias(platform) {
   return getPlatformAlias(raw) ?? raw;
 }
 
+export const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
+
+/** 只给显式选择或识别出的 OpenRouter 使用，不改变旧的 OpenAI 兼容站点。 */
+export function normalizeOpenRouterUrl(url) {
+  if (detectPlatformByUrlHint(url) === 'openrouter') return OPENROUTER_URL;
+  return url;
+}
+
 export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false } = {}) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) return undefined;
   const { hostname: host, port } = parsed;
   const path = parsed.pathname.toLowerCase();
 
+  if (host === 'openrouter.ai') return 'openrouter';
   if (host === 'api.openai.com') return 'openai';
   if (host === 'chatgpt.com' && hasPathPrefix(path, '/backend-api/codex')) return 'codex';
   if (host === 'api.anthropic.com' || (host === 'anthropic.com' && hasPathPrefix(path, '/v1'))) return 'claude';

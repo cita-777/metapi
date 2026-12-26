@@ -90,7 +90,7 @@ describe('getAdapter platform aliases', () => {
   it('仅注册支持的上游，不再按历史标识返回适配器', () => {
     expect(listRegisteredPlatforms().sort()).toEqual([
       'antigravity', 'anyrouter', 'cheaperinference', 'claude', 'cliproxyapi', 'codex',
-      'gemini', 'new-api', 'nodecode', 'openai', 'orcarouter', 'sub2api',
+      'gemini', 'new-api', 'nodecode', 'openai', 'openrouter', 'orcarouter', 'sub2api',
     ]);
     for (const name of ['One API', 'one-api', 'onehub', 'one-hub', 'done-hub', 'DoneHub', 'Veloera', 'gemini-cli']) {
       expect(getAdapter(name), name).toBeUndefined();

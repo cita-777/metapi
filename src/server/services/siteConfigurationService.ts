@@ -1,3 +1,4 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
@@ -481,12 +482,13 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
-  const url = body.url === undefined || (body.url === existing.url && platform === existing.platform)
-    ? existing.url : await resolvePrimaryUrl(body.url, platform, preset);
+  const changesKeyRole = usesManagementKey(existing.platform) !== usesManagementKey(platform);
+  const url = changesKeyRole || (body.url !== undefined && (body.url !== existing.url || platform !== existing.platform))
+    ? await resolvePrimaryUrl(body.url ?? existing.url, platform, preset) : existing.url;
   const updates: Partial<SiteInsert> = {
     ...fields,
     name: body.name,
-    url: body.url === undefined ? undefined : url,
+    url: body.url === undefined && !changesKeyRole ? undefined : url,
     platform: body.platform === undefined ? undefined : platform,
     checkinPreset: body.checkinPreset === undefined ? undefined : preset,
     checkinDetection: url !== existing.url || platform !== existing.platform ? null : undefined,
@@ -496,6 +498,8 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
+      if (changesKeyRole && await tx.select({ id: schema.accounts.id }).from(schema.accounts)
+        .where(eq(schema.accounts.siteId, id)).get()) return 'key-role';
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),
@@ -511,6 +515,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       if (status) await propagateSiteStatus(tx, id, status);
       return true;
     });
+    if (saved === 'key-role') return siteError('conflict', '已有连接的站点不能直接切换管理 Key 类型，请新建站点');
     if (saved === 'shared') return siteError('conflict', sharedOAuthSiteMessage);
     if (!saved) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
   } catch (error) {

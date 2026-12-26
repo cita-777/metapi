@@ -1,8 +1,11 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { getAdapter } from './platforms/index.js';
 import { isNonEmptyString } from "../shared/values.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import {
   getCredentialModeFromExtraConfig,
+  mergeAccountExtraConfig,
   hasOauthProvider,
   type AccountCredentialMode,
 } from "./accountExtraConfig.js";
@@ -29,6 +32,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   site: typeof schema.sites.$inferSelect;
   credentialMode: AccountCredentialMode;
   capabilities: AccountCapabilities;
+  hasModelKey?: boolean;
   modelCount: number;
   todaySpend: number;
   todayReward: number;
@@ -88,7 +92,12 @@ export function buildCapabilitiesFromCredentialMode(
 
 export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
+  platform?: string,
 ): AccountCapabilities {
+  if (platform && !hasOauthProvider(account) && (usesManagementKey(platform)
+    || (resolveStoredCredentialMode(account) === 'apikey' && getAdapter(platform)?.supportsApiKeyBalance))) {
+    return { canCheckin: false, canRefreshBalance: true, proxyOnly: false };
+  }
   const credentialMode = resolveStoredCredentialMode(account);
   return buildCapabilitiesFromCredentialMode(
     credentialMode,
@@ -187,9 +196,13 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   return {
     accounts: rows.map((row) => {
       const credentialMode = resolveStoredCredentialMode(row.accounts);
-      const capabilities = buildCapabilitiesForAccount(row.accounts);
+      const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
       return {
         ...row.accounts,
+        ...(usesManagementKey(row.sites.platform) ? {
+          accessToken: '', apiToken: null, hasModelKey: !!row.accounts.apiToken,
+          extraConfig: mergeAccountExtraConfig(row.accounts.extraConfig, { managementPrincipal: undefined }),
+        } : {}),
         site: row.sites,
         credentialMode,
         capabilities,
@@ -212,7 +225,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
           accountStatus: row.accounts.status,
           siteStatus: row.sites.status,
           extraConfig: row.accounts.extraConfig,
-          sessionCapable: capabilities.canRefreshBalance,
+          sessionCapable: capabilities.canCheckin,
           hasDiscoveredModels: (modelCountByAccount[row.accounts.id] || 0) > 0,
         }),
       };

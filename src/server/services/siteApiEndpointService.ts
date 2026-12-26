@@ -1,3 +1,4 @@
+import { normalizeOpenRouterUrl } from '../../shared/platformIdentity.js';
 import { errorMessage } from '../shared/errors.js';
 import { asc, eq } from 'drizzle-orm';
 import { Headers, Response } from 'undici';
@@ -272,6 +273,7 @@ export async function selectSiteApiEndpointTarget(
   site: SiteRow,
   now?: string | Date,
 ): Promise<SiteApiEndpointTarget | null> {
+  const endpointUrl = (url: string) => normalizeSiteApiEndpointBaseUrl(site.platform === 'openrouter' ? normalizeOpenRouterUrl(url) : url);
   const nowIso = toIsoTimestamp(now);
   const endpoints = await db.select().from(schema.siteApiEndpoints)
     .where(eq(schema.siteApiEndpoints.siteId, site.id))
@@ -283,7 +285,7 @@ export async function selectSiteApiEndpointTarget(
       kind: 'site-fallback',
       siteId: site.id,
       endpointId: null,
-      baseUrl: normalizeSiteApiEndpointBaseUrl(site.url),
+      baseUrl: endpointUrl(site.url),
       configuredEndpointCount: 0,
       endpoint: null,
     };
@@ -306,7 +308,7 @@ export async function selectSiteApiEndpointTarget(
     kind: 'endpoint',
     siteId: site.id,
     endpointId: selected.id,
-    baseUrl: normalizeSiteApiEndpointBaseUrl(selected.url),
+    baseUrl: endpointUrl(selected.url),
     configuredEndpointCount: endpoints.length,
     endpoint: selected,
   };

@@ -1,3 +1,5 @@
+import { verifyTypedKey } from './accountTokenVerification.js';
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -53,6 +55,13 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
   const proxy = parseSiteProxyUrlInput(input.proxyUrl);
   if (!proxy.valid) throw new ResourceIdentityError(400, '代理地址无效');
   const verified = await withAccountProxyOverride(proxy.proxyUrl, async () => {
+    if (usesManagementKey(target.platform)) {
+      const result = await verifyTypedKey(target, adapter, input.accessToken, input.credentialMode)
+        .catch((error: unknown) => { throw new ResourceIdentityError(422, error instanceof Error ? error.message : 'OpenRouter Key 验证失败'); });
+      const apiKey = result.tokenType === 'apikey';
+      return { username: null, apiToken: apiKey ? input.accessToken : null, accessToken: apiKey ? '' : input.accessToken,
+        managementPrincipal: result.managementPrincipal, platformUserId: undefined };
+    }
     if (input.credentialMode === 'apikey') {
       const misuse = adapter.describeApiKeyMisuse?.(input.accessToken);
       if (misuse) throw new ResourceIdentityError(422, misuse);
@@ -80,6 +89,7 @@ export async function commitVerifiedAccountIdentity(
   source: typeof schema.accounts.$inferSelect,
   target: typeof schema.sites.$inferSelect,
   input: {
+    managementPrincipal?: string;
     expectedRevision: number; operationKey: string; credentialMode: 'session' | 'apikey';
     accessToken: string; apiToken: string | null; username: string | null; platformUserId?: number;
     proxyUrl?: string | null; oauthProvider?: string; oauthAccountKey?: string; oauthProjectId?: string; oauthState?: Record<string, unknown>;
@@ -94,7 +104,7 @@ export async function commitVerifiedAccountIdentity(
   if (source.identityRevision !== input.expectedRevision) throw new ResourceIdentityError(409, '连接身份已变更，请重新读取并验证');
   const nextRevision = source.identityRevision + 1;
   const metadata = { ...getAccountDisplayMetadata(source.extraConfig), ...input.displayMetadata };
-  const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, credentialMode: input.credentialMode, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
+  const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, managementPrincipal: input.managementPrincipal, credentialMode: input.credentialMode, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
   const result = await db.transaction(async (tx) => {
     const targetNow = await tx.select().from(schema.sites).where(and(eq(schema.sites.id, target.id), exactTextMatch(schema.sites.url, target.url, runtimeDbDialect), eq(schema.sites.platform, target.platform), eq(schema.sites.status, 'active'))).get();
     if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
@@ -104,7 +114,7 @@ export async function commitVerifiedAccountIdentity(
       identityRevision: nextRevision, extraConfig, oauthProvider: input.oauthProvider ?? null, oauthAccountKey: input.oauthAccountKey ?? null, oauthProjectId: input.oauthProjectId ?? null,
       balance: 0, balanceUsed: 0, quota: 0, lastBalanceRefresh: null, lastCheckinAt: null,
       ...input.metadataUpdates,
-      checkinEnabled: input.credentialMode === 'session' && (input.metadataUpdates?.checkinEnabled ?? source.checkinEnabled) === true, updatedAt: new Date().toISOString(),
+      checkinEnabled: !usesManagementKey(target.platform) && input.credentialMode === 'session' && (input.metadataUpdates?.checkinEnabled ?? source.checkinEnabled) === true, updatedAt: new Date().toISOString(),
     }).where(and(
       eq(schema.accounts.id, accountId),
       eq(schema.accounts.identityRevision, input.expectedRevision),

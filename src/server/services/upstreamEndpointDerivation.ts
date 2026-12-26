@@ -3,6 +3,7 @@ import {
   type ConversationFileInputSummary,
 } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
+import { getAdapter } from './platforms/index.js';
 import { fetchModelPricingCatalog } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
@@ -200,10 +201,11 @@ export async function resolveUpstreamEndpointCandidates(
     return finalizeCandidates(['messages', 'chat', 'responses']);
   }
 
+  const prefersNativeEndpoints = getAdapter(sitePlatform)?.prefersNativeEndpoints;
   const preferred = preferredEndpointOrder(
     downstreamFormat,
     context.site.platform,
-    preferMessagesForClaudeModel,
+    !prefersNativeEndpoints && preferMessagesForClaudeModel,
     hints,
   );
   const preferredWithCapabilities = hasNonImageFileInput
@@ -241,6 +243,8 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'gemini'
     && sitePlatform !== 'antigravity'
   );
+
+  if (prefersNativeEndpoints) return finalizeCandidates(prioritizedPreferredEndpoints);
 
   const catalog = await fetchModelPricingCatalog({
     site: {

@@ -230,7 +230,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   const adapter = getAdapter(site.platform);
   if (!adapter) return null;
 
-  if (isApiKeyConnection(account)) {
+  const apiKey = isApiKeyConnection(account);
+  if (apiKey && !adapter.supportsApiKeyBalance) {
     return {
       balance: account.balance ?? 0,
       used: account.balanceUsed ?? 0,
@@ -244,7 +245,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     ? readBoundPlatformUserId(account.extraConfig)
     : resolvePlatformUserId(account.extraConfig, account.username);
   let platformUserId = storedUserId ?? undefined;
-  let activeAccessToken = account.accessToken;
+  let activeAccessToken = apiKey ? account.apiToken?.trim() ?? '' : account.accessToken;
+  if (!activeAccessToken && adapter.supportsApiKeyBalance) throw new Error('缺少余额查询凭据');
   let activeExtraConfig = account.extraConfig;
   let balanceInfo: BalanceInfo | null = null;
 
@@ -293,6 +295,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   try {
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {
+    // 账户余额权限和模型转发是两个独立的判断。既不改健康状态，也不触发登录。
+    if (adapter.supportsApiKeyBalance) throw err;
     const message = errorMessage(err, '未知错误');
     const canTryManagedSub2ApiRefresh =
       isSub2ApiPlatform(site.platform)
@@ -369,7 +373,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       balance: observedBalance.balance,
       balanceUsed: observedBalance.used,
       quota: observedBalance.quota,
-      status: latest.status === 'expired' ? 'active' : latest.status,
+      status: !adapter.supportsApiKeyBalance && latest.status === 'expired' ? 'active' : latest.status,
       lastBalanceRefresh: new Date().toISOString(),
       extraConfig,
     }).where(eq(schema.accounts.id, account.id)).run();
@@ -383,7 +387,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   }
   const health = extractRuntimeHealth(saved.extraConfig);
   const preserveCheckin = health && isUnsupportedCheckinRuntimeHealth(health);
-  await setAccountRuntimeHealth(account.id, {
+  if (!adapter.supportsApiKeyBalance) await setAccountRuntimeHealth(account.id, {
     expectedIdentityRevision: account.identityRevision,
     state: preserveCheckin ? 'degraded' : 'healthy',
     reason: preserveCheckin ? health.reason : '余额刷新成功',
