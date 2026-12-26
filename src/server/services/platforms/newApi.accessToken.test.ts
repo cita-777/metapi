@@ -58,6 +58,35 @@ describe('New API 访问令牌', () => {
     expect(calls[2]).toMatchObject({ contentType: expect.stringContaining('application/json'), body: '{"ids":[5]}' });
   });
 
+  it('只有换绑回调能取得清单完整性，验证结果保持原有字段', async () => {
+    const { url } = await site({
+      'GET /api/user/self': self, 'GET /api/token/': maskedList, 'POST /api/token/batch/keys': revealed,
+    });
+    const adapter = new NewApiAdapter();
+    const preview = await adapter.verifyToken(url, ACCESS_TOKEN);
+    let canConfirm = false;
+    const verified = await adapter.verifyToken(url, ACCESS_TOKEN, 42, {
+      onApiTokens: (_tokens, canConfirmAbsence) => { canConfirm = canConfirmAbsence; },
+    });
+    expect(canConfirm).toBe(true);
+    expect(verified).toEqual(preview);
+    expect(verified).not.toHaveProperty('canConfirmAbsence');
+  });
+
+  it.each([
+    { data: [{ id: 1, key: 'other' }] },
+    { success: true, data: [{ key: 'other' }] },
+    { success: true, data: [{ id: 1, key: 'other' }, { id: 2 }] },
+  ])('清单缺少确认信息时，换绑和删除都不能确认缺失 %j', async (body) => {
+    const { url } = await site({ 'GET /api/token/': [200, body] });
+    const adapter = new NewApiAdapter();
+    let canConfirm: boolean | undefined;
+    const tokens = await adapter.getApiTokens(url, ACCESS_TOKEN, 42, (_, confirmed) => { canConfirm = confirmed; });
+    expect(tokens[0].key).toBe('other');
+    expect(canConfirm).toBe(false);
+    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'target', 42)).toBe(false);
+  });
+
   it('只有停用的 Key 能读到时，不当成可用的导入', async () => {
     const { url } = await site({
       'GET /api/user/self': self,

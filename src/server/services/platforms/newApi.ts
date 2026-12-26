@@ -11,6 +11,7 @@ import {
   BasePlatformAdapter,
   selectApiTokenKey,
   type ApiTokenInfo,
+  type ApiTokenListObserver,
   type BalanceInfo,
   type CheckinResult,
   type CreateApiTokenOptions,
@@ -1106,27 +1107,25 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return this.getApiTokenWithUser(baseUrl, accessToken, userId);
   }
 
-  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]> {
+  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]> {
     const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-    const { items } = await this.queryTokenList(baseUrl, accessToken, userId, 'all');
-    return normalizeNewApiTokens(items, TOKEN_GROUP_FIELDS);
+    const { items, canConfirmAbsence } = await this.queryTokenList(baseUrl, accessToken, userId, 'all');
+    const tokens = normalizeNewApiTokens(items, TOKEN_GROUP_FIELDS);
+    onApiTokens?.(tokens, canConfirmAbsence);
+    return tokens;
   }
 
   private async getApiTokenWithUser(
     baseUrl: string, accessToken: string, userId: number | null, options?: TokenVerificationOptions,
   ): Promise<string | null> {
-    let tokens: ApiTokenInfo[];
-    try {
-      // 换绑需要完整列表，其他验证只读取到第一个可用项。所有页共享本次验证的截止时间。
-      const { items } = await this.queryTokenList(baseUrl, accessToken, userId, options?.onApiTokens ? 'all' : 'preferred', options?.signal);
-      tokens = normalizeNewApiTokens(items, TOKEN_GROUP_FIELDS);
-    } catch {
-      options?.signal?.throwIfAborted();
-      // 仅能读取个人资料的令牌仍可用于账户管理。
-      return null;
-    }
+    // 换绑需要完整列表，其他验证只读取到第一个可用项。所有页共享本次验证的截止时间。
+    const list = await this.queryTokenList(baseUrl, accessToken, userId, options?.onApiTokens ? 'all' : 'preferred', options?.signal)
+      .catch(() => null);
     options?.signal?.throwIfAborted();
-    options?.onApiTokens?.(tokens);
+    // 仅能读取个人资料的令牌仍可用于账户管理。
+    if (!list) return null;
+    const tokens = normalizeNewApiTokens(list.items, TOKEN_GROUP_FIELDS);
+    options?.onApiTokens?.(tokens, list.canConfirmAbsence);
     return selectApiTokenKey(tokens);
   }
 
@@ -1211,8 +1210,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (!targetKey || isMaskedTokenValue(targetKey)) return false;
     try {
       const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-      const { targetId, confirmedAbsent, request } = await this.queryTokenList(baseUrl, accessToken, userId, { targetKey });
-      if (!targetId) return confirmedAbsent;
+      const { targetId, canConfirmAbsence, request } = await this.queryTokenList(baseUrl, accessToken, userId, { targetKey });
+      if (!targetId) return canConfirmAbsence;
       const reply = await request(`/api/token/${targetId}`, { method: 'DELETE' });
       return isRecord(reply) && reply.success === true;
     } catch {

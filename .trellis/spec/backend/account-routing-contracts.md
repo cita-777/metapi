@@ -19,7 +19,9 @@
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
-AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表，掩码或可能分页的结果不能证明原 Key 已删除。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
+同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。
+
+AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，不追加用户 ID 诊断。资料和 Key 发现共用 25 秒上限，超时取消在途请求，迟到的列表不再触发补全。换绑在本次验证内复用 Key 列表。保留 New API 的 Key 管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 
 使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。未保存 ID 时允许查余额，已保存但格式无效时拒绝刷新。签到要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
 
@@ -53,6 +55,8 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | --- | --- |
 | 平台检测失败 | HTTP 400，站点未入库，无成功提示 |
 | 无效 proxyUrl | HTTP 400，未发送上游验证或登录请求 |
+| `POST /api/accounts/:id/identity-change` 用 API Key 验证时模型获取失败或目录为空 | 端点池完成切换和健康记录后再处理错误。读取失败和空目录分别提示“模型获取失败”和“未返回可用模型”，均返回 HTTP 422，身份未变更。保留已有 `ResourceIdentityError`，普通异常不回显上游正文或凭据 |
+| `POST /api/account-tokens/:id/reassign` 读取目标令牌清单失败 | HTTP 422，原令牌保持不变，不写身份操作记录 |
 | HTTP 401 模型不支持、计费错误 | 不认定整个账户令牌过期 |
 | HTTP 400 invalid_argument/input token limit | 不认定令牌过期 |
 | 明确 invalid access token 或 token expired | 认定凭据失效，即使外层类型是 invalid_request_error |
@@ -79,6 +83,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
 - `accounts.anyrouter.test.ts`、`anyrouter.test.ts`、`checkinService.anyrouter.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
+- `accountCredentialUpdateService.test.ts`、`accounts.anyrouter.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
 - `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。
 - `alertRules.test.ts`：已知非鉴权错误反例与明确凭据错误正例。
 - `sites.detection-failure.test.ts`：400、无入库、显式指定平台后成功。

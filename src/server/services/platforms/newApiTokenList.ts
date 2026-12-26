@@ -57,7 +57,6 @@ export async function readNewApiTokenList(request: NewApiPanelRequest, query: Ne
         return id ?? (key && !isMaskedTokenValue(key) ? `key:${key}` : undefined);
       },
       stopAt(item) {
-        if (query === 'all') return false;
         const key = normalizeNewApiTokenKey(item.key);
         if (!key || isMaskedTokenValue(key)) {
           confirmed = false;
@@ -66,11 +65,12 @@ export async function readNewApiTokenList(request: NewApiPanelRequest, query: Ne
         if (query === 'preferred') return newApiTokenState(item).enabled === true;
         const id = readPanelKeyId(item.id);
         if (!id) confirmed = false;
+        if (query === 'all') return false;
         if (key === query.targetKey) targetId = id;
         return targetId !== undefined;
       },
     });
-    return { items, targetId, confirmedAbsent: completeInOnePage && confirmed && !targetId, request };
+    return { items, targetId, canConfirmAbsence: completeInOnePage && confirmed, request };
   } catch (error) {
     if (started) throw error;
     return null;

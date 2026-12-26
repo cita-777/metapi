@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { FastifyInstance } from 'fastify';
@@ -81,6 +82,22 @@ describe.each(['sub2api', 'new-api'])('%s 令牌删除与上游确认', (platfor
     expect(reply.statusCode).toBe(502);
     expect(calls.some((call) => call.startsWith('DELETE'))).toBe(false);
     expect(await database.db.select().from(database.schema.accountTokens).all()).toMatchObject([{ id: 1, enabled: true }]);
+  });
+
+  it('重新归属时目标清单第二页读取失败，返回 422 并保留原令牌', async () => {
+    await fixture(1, platform, 'complete');
+    await fixture(2, platform, 'interrupted');
+    const { db, schema } = database;
+    const before = await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all();
+    const reply = await app.inject({
+      method: 'POST', url: '/api/account-tokens/1/reassign',
+      payload: { accountId: 2, token: 'target', expectedRevision: 1, targetIdentityRevision: 1, operationKey: randomUUID() },
+    });
+    expect(reply.statusCode).toBe(422);
+    expect(reply.json()).toEqual({ message: '目标账户令牌列表获取失败，原令牌保持不变' });
+    expect(calls).toHaveLength(2);
+    expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toEqual(before);
+    expect(await db.select().from(schema.resourceIdentityOperations).all()).toEqual([]);
   });
 
   it('批量删除只有上游确认的记录报告成功', async () => {

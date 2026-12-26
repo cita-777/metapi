@@ -104,10 +104,12 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
-/** 验证中发现的 Key 仅交给本次换绑使用，不添加到对外的验证结果。 */
+/** 仅供本次换绑核对，未明确确认的列表不能用来推断缺失。 */
+export type ApiTokenListObserver = (tokens: ApiTokenInfo[], canConfirmAbsence: boolean) => void;
+
 export interface TokenVerificationOptions {
   signal?: AbortSignal;
-  onApiTokens?: (tokens: ApiTokenInfo[]) => void;
+  onApiTokens?: ApiTokenListObserver;
 }
 
 /** 新建令牌没有填名称时，在站点上使用的名称。 */
@@ -164,7 +166,7 @@ export interface PlatformAdapter {
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
-  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
+  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
   getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]>;
   createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<boolean>;

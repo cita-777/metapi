@@ -10,6 +10,7 @@ import {
   DEFAULT_API_TOKEN_NAME,
   requireBalanceNumber,
   ApiTokenInfo,
+  type ApiTokenListObserver,
   selectApiTokenKey,
   BasePlatformAdapter,
   CheckinResult,
@@ -510,7 +511,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         };
       },
     });
-    return { items, path, completeInOnePage };
+    return { items, path, canConfirmAbsence: completeInOnePage && !items.some((item) => isMaskedTokenValue(item.key)) };
   }
 
   private async fetchModelsByToken(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
@@ -994,9 +995,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
   }
 
-  override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
-    const { items } = await this.listApiKeys(stripTrailingSlashes(baseUrl), accessToken);
-    return items.map(({ id: _id, ...token }) => token);
+  override async getApiTokens(baseUrl: string, accessToken: string, _platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]> {
+    const { items, canConfirmAbsence } = await this.listApiKeys(stripTrailingSlashes(baseUrl), accessToken);
+    const tokens = items.map(({ id: _id, ...token }) => token);
+    onApiTokens?.(tokens, canConfirmAbsence);
+    return tokens;
   }
 
   override async getApiToken(baseUrl: string, accessToken: string): Promise<string | null> {
@@ -1067,9 +1070,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (!targetKey || isMaskedTokenValue(targetKey)) return false;
     const base = stripTrailingSlashes(baseUrl);
     try {
-      const { items, path, completeInOnePage } = await this.listApiKeys(base, accessToken, targetKey);
+      const { items, path, canConfirmAbsence } = await this.listApiKeys(base, accessToken, targetKey);
       const match = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey);
-      if (!match) return completeInOnePage && !items.some((item) => isMaskedTokenValue(item.key));
+      if (!match) return canConfirmAbsence;
       const endpoint = `${path}/${match.id}`;
       const response = await this.fetchJson<unknown>(base + endpoint, {
         method: 'DELETE', headers: this.buildAuthHeader(accessToken),

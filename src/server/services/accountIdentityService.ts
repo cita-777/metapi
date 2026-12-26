@@ -14,6 +14,11 @@ export class ResourceIdentityError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
 }
 
+function rejectIdentityRead(error: unknown, message: string): never {
+  if (error instanceof ResourceIdentityError) throw error;
+  throw new ResourceIdentityError(422, message);
+}
+
 type IdentityResult = {
   committed: true;
   resourceId: number;
@@ -51,7 +56,8 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
     if (input.credentialMode === 'apikey') {
       const misuse = adapter.describeApiKeyMisuse?.(input.accessToken);
       if (misuse) throw new ResourceIdentityError(422, misuse);
-      const models = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.getModels(endpoint.baseUrl, input.accessToken, input.platformUserId));
+      const models = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.getModels(endpoint.baseUrl, input.accessToken, input.platformUserId))
+        .catch((error: unknown) => rejectIdentityRead(error, '目标 API Key 模型获取失败，身份未变更'));
       if (models.length === 0) throw new ResourceIdentityError(422, '目标 API Key 未返回可用模型，身份未变更');
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };
     }
@@ -139,7 +145,9 @@ export async function reassignAccountToken(tokenId: number, input: TokenReassign
   if (hasOauthProvider(target.accounts) || isApiKeyConnection(target.accounts)) throw new ResourceIdentityError(422, '目标连接不支持上游令牌归属验证');
   const adapter = getAdapter(target.sites.platform);
   if (!adapter) throw new ResourceIdentityError(422, '目标平台不支持令牌管理');
-  const upstream = await withAccountProxyOverride(getProxyUrlFromExtraConfig(target.accounts.extraConfig), () => adapter.getApiTokens(target.sites.url, target.accounts.accessToken, getPlatformUserIdFromExtraConfig(target.accounts.extraConfig)));
+  const upstream = await withAccountProxyOverride(getProxyUrlFromExtraConfig(target.accounts.extraConfig),
+    () => adapter.getApiTokens(target.sites.url, target.accounts.accessToken, getPlatformUserIdFromExtraConfig(target.accounts.extraConfig)))
+    .catch((error: unknown) => rejectIdentityRead(error, '目标账户令牌列表获取失败，原令牌保持不变'));
   const owned = upstream.find((item) => !isMaskedTokenValue(item.key) && normalizeTokenForDisplay(item.key) === normalizeTokenForDisplay(input.token));
   if (!owned) throw new ResourceIdentityError(422, '目标账户未返回匹配的完整令牌，无法证明归属；原令牌保持不变');
   const result = await db.transaction(async (tx) => {

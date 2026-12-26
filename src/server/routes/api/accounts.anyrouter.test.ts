@@ -165,21 +165,33 @@ describe('AnyRouter 站点级访问令牌验证和保存', () => {
   });
 
   it.each([
-    ['PUT', ['sk-found', 'sk-keep'], 'sk-keep'],
-    ['POST', ['sk-found'], 'sk-found'],
-    ['PUT', ['sk-found', 'sk-k***ep'], 'sk-keep'],
-    ['POST', Array.from({ length: 10 }, (_, index) => `sk-row-${index}`), 'sk-keep'],
-  ] as const)('%s 轮换凭据只取一次 Key 列表，按完整性保留或替换原 Key（%j）', async (method, keys, expected) => {
+    ['PUT', '原 Key 仍在', ['sk-found', 'sk-keep'], 'sk-keep'],
+    ['POST', '单页确认缺失', ['sk-found'], 'sk-found'],
+    ['PUT', '有打码项', ['sk-found', 'sk-k***ep'], 'sk-keep'],
+    ['POST', '单页完整 10 条', Array.from({ length: 10 }, (_, index) => `sk-row-${index}`), 'sk-row-0'],
+    ['PUT', '两页共 101 条漏掉原 Key', Array.from({ length: 101 }, (_, index) => `sk-row-${index}`), 'sk-keep'],
+  ] as const)('%s 轮换凭据复用验证清单（%s）', async (method, _case, keys, expected) => {
     const { db, schema } = database;
     const account = await db.insert(schema.accounts).values({
       siteId, username: profile.username, accessToken: 'original', apiToken: 'sk-keep',
       extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: profile.id }),
     }).returning().get();
-    verifyReplies([...keys]);
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
+    const items = keys.map((key, index) => ({ id: index + 1, key, status: 1 }));
+    for (let offset = 0; offset < items.length; offset += 100) {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: {
+        page: 1 + offset / 100, total: items.length, page_size: 100, items: items.slice(offset, offset + 100),
+      } }));
+    }
+    const masked = keys.some((key) => key.includes('*'));
+    if (masked) fetchMock.mockResolvedValueOnce(Response.json({ success: false }, { status: 403 }));
     const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
     const response = await app.inject({ method, url: path, payload: { accessToken } });
     expect(response.json()).toMatchObject({ success: true, identityChanged: false });
-    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/api/user/self', '/api/token/']);
+    expect(response.body).not.toContain('canConfirmAbsence');
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/api/user/self', '/api/token/', ...(items.length > 100 ? ['/api/token/'] : []), ...(masked ? ['/api/token/batch/keys'] : []),
+    ]);
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(current.apiToken).toBe(expected);
   });

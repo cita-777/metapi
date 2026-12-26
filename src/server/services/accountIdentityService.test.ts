@@ -103,6 +103,15 @@ describe('resource identity operations', () => {
     expect((await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).enabled).toBe(true);
   });
 
+  it('目录读取已返回身份错误时保留原错误', async () => {
+    const { source, targetSite } = await fixture();
+    const error = new identity.ResourceIdentityError(409, '目标站点已变更');
+    mocks.models.mockRejectedValueOnce(error);
+    await expect(identity.changeAccountIdentity(source.id, {
+      siteId: targetSite.id, credentialMode: 'apikey', accessToken: 'sk-test', expectedRevision: 1, operationKey: randomUUID(),
+    })).rejects.toBe(error);
+  });
+
   it('凭据不能用时返回站点给出的原因，原连接不变', async () => {
     const { source, targetSite } = await fixture();
     const input = { siteId: targetSite.id, expectedRevision: 1, operationKey: randomUUID() };
