@@ -107,11 +107,18 @@
 |--------|------|--------|
 | `PORT` | 服务监听端口 | `4000` |
 | `DATA_DIR` | 数据目录（SQLite 数据库存储位置） | `./data` |
+| `DB_SSL_CA_PATH` | MySQL 或 PostgreSQL 使用的 CA 证书文件路径（PEM 格式），仅在启用 SSL 时读取 | 空 |
 | `UPDATE_CENTER_RUNTIME_DIR` | 应用内升级 runtime 目录 | `./runtime` |
 | `UPDATE_CENTER_RUNTIME_PERSISTENT` | 将 runtime 标记为持久化并启用升级能力 | `false` |
 | `TZ` | 时区 | `Asia/Shanghai` |
 | `ACCOUNT_CREDENTIAL_SECRET` | 账号凭证加密密钥（用于加密存储的上游账号密码） | 默认使用 `AUTH_TOKEN` |
 | `TRUSTED_PROXIES` | 可信反向代理地址（逗号分隔的 IP / CIDR）。只有来自这些地址的连接才会采用 `X-Forwarded-For`；放在反向代理后面且依赖 `ADMIN_IP_ALLOWLIST` 或按 IP 限流时必须设置 | 空（不信任任何转发头） |
+
+#### 数据库 TLS
+
+设置 `DB_SSL=true` 或在管理后台启用数据库 SSL 后，Metapi 会验证 MySQL 和 PostgreSQL 的服务器证书链及主机名。连接测试、迁移和运行库使用同一规则。连接串中的参数不能关闭这两项校验。未启用时，驱动仍按原连接串处理 TLS。SQLite 不受影响。
+
+使用私有 CA 时，将签发数据库证书的 CA 文件只读挂载到容器内，把 `DB_SSL_CA_PATH` 设为容器内的路径，然后重启后端。该文件优先于连接串中的 CA，并替代数据库连接默认信任的 CA 列表。升级前请确认 `DB_URL` 的主机名与证书匹配，且服务进程能读取证书文件，否则连接会失败。
 
 #### 鉴权失败限流
 

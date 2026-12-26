@@ -21,6 +21,7 @@ import type {
 } from './schemaContract.js';
 import { resolveMigrationsFolder } from './schemaContract.js';
 import { installPostgresJsonTextParsers } from './postgresJsonTextParsers.js';
+import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
 import {
   normalizeLogicalColumnType,
   type LogicalColumnType,
@@ -315,11 +316,7 @@ async function introspectSqliteSchema(connectionString: string): Promise<SchemaC
 }
 
 async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<SchemaContract> {
-  const connectionOptions: mysql.ConnectionOptions = { uri: input.connectionString };
-  if (input.ssl) {
-    connectionOptions.ssl = { rejectUnauthorized: false };
-  }
-  const connection = await mysql.createConnection(connectionOptions);
+  const connection = await mysql.createConnection(buildMysqlConnectionOptions(input.connectionString, input.ssl));
 
   try {
     const [tableRows] = await connection.query(`
@@ -489,12 +486,8 @@ async function introspectMySqlSchema(input: SchemaIntrospectionInput): Promise<S
 }
 
 async function introspectPostgresSchema(input: SchemaIntrospectionInput): Promise<SchemaContract> {
-  const clientOptions: pg.ClientConfig = { connectionString: input.connectionString };
-  if (input.ssl) {
-    clientOptions.ssl = { rejectUnauthorized: false };
-  }
   installPostgresJsonTextParsers();
-  const client = new pg.Client(clientOptions);
+  const client = new pg.Client(buildPostgresConnectionOptions(input.connectionString, input.ssl));
   await client.connect();
 
   try {
@@ -717,11 +710,7 @@ async function applyMySqlStatements(
   statements: string[],
   resetSchema = false,
 ): Promise<void> {
-  const connectionOptions: mysql.ConnectionOptions = { uri: connectionString };
-  if (ssl) {
-    connectionOptions.ssl = { rejectUnauthorized: false };
-  }
-  const connection = await mysql.createConnection(connectionOptions);
+  const connection = await mysql.createConnection(buildMysqlConnectionOptions(connectionString, ssl));
   try {
     if (resetSchema) {
       await resetMySqlSchema(connection);
@@ -740,12 +729,8 @@ async function applyPostgresStatements(
   statements: string[],
   resetSchema = false,
 ): Promise<void> {
-  const clientOptions: pg.ClientConfig = { connectionString };
-  if (ssl) {
-    clientOptions.ssl = { rejectUnauthorized: false };
-  }
   installPostgresJsonTextParsers();
-  const client = new pg.Client(clientOptions);
+  const client = new pg.Client(buildPostgresConnectionOptions(connectionString, ssl));
   await client.connect();
   try {
     if (resetSchema) {
