@@ -1,7 +1,10 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
-import { assertModelKeyCreationAllowed, assertSupportedModelKeyOptions, createManagedModelKey, withModelKeyCreationLock } from './managedModelKeyService.js';
+import {
+  assertModelKeyCreationAllowed, createManagedModelKey, requireModelKeyCreationOptions,
+  withModelKeyCreationLock, type ModelKeyCreationOptions,
+} from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
@@ -143,12 +146,15 @@ function buildQueuedAccountInitializationMessage(
 export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
   const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
   if (!parsedProxy.valid) throw new Error('代理地址无效');
-  const run = () => withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
-  if (!usesManagementKey(input.site.platform) || input.body.autoCreateModelKey !== true) return run();
+  const run = (creation?: ModelKeyCreationOptions) => withAccountProxyOverride(
+    parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl, creation),
+  );
+  const { body } = input;
+  if (!usesManagementKey(input.site.platform) || body.autoCreateModelKey !== true) return run();
   // 新连接在进入创建服务前就会请求上游验证管理 Key。
-  assertSupportedModelKeyOptions(input.body);
+  const creation = requireModelKeyCreationOptions(body, 'account');
   assertModelKeyCreationAllowed(input.site);
-  return withModelKeyCreationLock(input.rawAccessToken, run);
+  return withModelKeyCreationLock(input.rawAccessToken, () => run(creation));
 }
 
 async function createManualAccountWithProxy({
@@ -158,7 +164,7 @@ async function createManualAccountWithProxy({
   credentialMode,
   rawAccessToken,
   usernameOverride,
-}: CreateManualAccountParams, proxyUrl: string | null): Promise<CreateManualAccountResult> {
+}: CreateManualAccountParams, proxyUrl: string | null, creation?: ModelKeyCreationOptions): Promise<CreateManualAccountResult> {
   let username = typeof usernameOverride === 'string'
     ? usernameOverride.trim()
     : (body.username || '').trim();
@@ -175,11 +181,11 @@ async function createManualAccountWithProxy({
     tokenType = result.tokenType;
     managementPrincipal = result.managementPrincipal;
     if (tokenType === 'apikey') {
-      if (body.autoCreateModelKey) throw new Error('新建模型 Key 需要管理 Key');
+      if (creation) throw new Error('新建模型 Key 需要管理 Key');
       accessToken = '';
       apiToken = rawAccessToken;
     } else if (apiToken) {
-      if (body.autoCreateModelKey) throw new Error('请在新建和粘贴模型 Key 中选择一种');
+      if (creation) throw new Error('请在新建和粘贴模型 Key 中选择一种');
       await verifyTypedKey(site, adapter, apiToken, 'apikey');
     }
   } else if (credentialMode === 'apikey') {
@@ -276,8 +282,8 @@ async function createManualAccountWithProxy({
     loadErrorMessage: '创建账号失败',
   });
 
-  const created = managed && tokenType === 'session' && body.autoCreateModelKey === true
-    ? await createManagedModelKey({ site, adapter, managementKey: accessToken, insertAccount, limitUsd: body.limitUsd, creationId: body.creationId })
+  const created = creation && tokenType === 'session'
+    ? await createManagedModelKey({ site, adapter, managementKey: accessToken, insertAccount, ...creation })
     : undefined;
   const result = created?.account ?? await withUnchangedSite(site, async (tx) => {
     const owner = await insertAccount(tx);

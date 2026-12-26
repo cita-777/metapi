@@ -21,9 +21,11 @@
 
 OpenRouter 粘贴、替换模型 Key 和轮换管理 Key 时在事务外验证凭据，在写入事务内通过 `siteWriteScope` 复核站点。编辑连接时仅非空 `apiToken` 触发模型 Key 验证和站点复核，传 `null` 或空字符串清空时跳过这两步。手填模型 Key 与账号默认项必须一致，选中停用的 Key 返回 409 并回滚，先在令牌管理中启用才能选择。
 
-OpenRouter 新增连接自动创建和令牌页新建模型 Key 共用创建前检查。验证管理 Key 前拒绝无法落实的面板限制、分组和非 `manual` 来源，返回 400 并指出字段。空白文本、`expiredTime: -1`、`unlimitedQuota: true` 和 `modelLimitsEnabled: false` 不表示限制。美元限额使用 `limitUsd`，令牌的 `modelAllowlist` 仅在本地生效。
+OpenRouter 新增连接自动创建和令牌页新建模型 Key 都要求 UUID 格式的 `creationId`。缺少或格式错误时，在验证管理 Key、写入登记和访问上游之前返回 400。同一操作重试必须复用原值，结果不明时登记一直阻止重复创建。仅登记管理 Key、粘贴已有 Key 和其他平台无需提供。
 
-验证通过后在短事务中先插入创建登记，再用 `requireUnchangedSite(tx, site, 'active')` 复核站点仍启用且平台、地址未变。冲突返回 409 并回滚登记，可重用原 `creationId`。提交事务后才发起 `POST /keys`。保存一次性回执时仍先锁登记再核对站点，若仅变为停用则保留 Key，平台或地址变化则提示用户核对上游已创建的 Key。
+两个入口在验证前拒绝无法落实的面板限制、分组和非 `manual` 来源，返回 400 并指出字段。空白文本、`expiredTime: -1`、`unlimitedQuota: true` 和 `modelLimitsEnabled: false` 不表示限制。美元限额使用 `limitUsd`。令牌页支持仅在本地生效的 `modelAllowlist`。新增连接自动创建时，模型范围只接受省略、`null` 或空数组，非空时提示先创建再到令牌页设置。首个模型 Key 固定名为 `metapi`，启用并设为默认，拒绝自定义 `name`、`enabled: false`、`isDefault: false` 和非空 `token`。
+
+验证通过后，短事务按登记、站点、已有连接的顺序加锁。先插入创建登记，再用 `requireUnchangedSite(tx, site, 'active')` 复核站点仍启用且平台、地址未变。已有连接还须通过 `lockAccountIdentity` 锁定验证时的 `identityRevision` 并比对 `siteId` 和 `accessToken`。连接删除或任一条件冲突均返回 409，回滚登记，恢复后可重用原 `creationId`。事务提交后才发起 `POST /keys`。保存一次性回执时按相同顺序复核，若仅站点变为停用则保留 Key，平台、地址或连接身份变化则提示用户核对上游已创建的 Key。
 
 实现 `getModelPricing` 的平台按实际转发通道或路由单元成员的 Key 刷新参考价。按连接合并请求，第一个 Key 失败后允许其他 Key 补查，保留仍有效的目录和参考价。其他平台仍按连接去重。
 

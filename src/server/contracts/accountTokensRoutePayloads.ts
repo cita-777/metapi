@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createPayloadParser } from './payloadParser.js';
-import { modelKeyCreationFields, batchActionPayloadSchema } from './sharedPayloadSchemas.js';
+import { modelKeyCreationIdError, modelKeyCreationFields, batchActionPayloadSchema } from './sharedPayloadSchemas.js';
 
 const accountTokenCreatePayloadSchema = z.object({
   ...modelKeyCreationFields,
@@ -44,6 +44,7 @@ export type AccountTokenUpdatePayload = z.output<typeof accountTokenUpdatePayloa
 
 function formatAccountTokenPayloadError(error: z.ZodError): string {
   const [firstPath] = error.issues[0].path;
+  if (firstPath === 'creationId') return modelKeyCreationIdError;
   if (firstPath === 'limitUsd') return '消费限额必须是正数（USD）';
   if (firstPath === 'accountId') {
     return '连接 ID 无效，应为正整数';

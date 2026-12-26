@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { z } from 'zod';
 import { MemoryRouter } from 'react-router-dom';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -56,6 +57,7 @@ it('旧版添加 API Key 可以改用管理 Key，在确认创建之前显示 US
   fireEvent.click(submit);
   await waitFor(() => expect(addAccount).toHaveBeenCalledTimes(1));
   const [body] = addAccount.mock.calls[0]!;
+  for (const field of ['modelAllowlist', 'enabled', 'isDefault', 'name', 'token']) expect(body[field]).toBeUndefined();
   expect(body.autoCreateModelKey).toBe(true);
   expect(body.limitUsd).toBe(0.35);
   expect(body.creationId).toBeTruthy();
@@ -93,6 +95,8 @@ it('旧版添加管理连接时重选站点、切走再切回都复用对应创�
     fireEvent.click(await screen.findByRole('option', { name }));
   };
   const first = await submit();
+  expect(z.uuidv4().safeParse(first).success).toBe(true);
+  expect(await submit()).toBe(first);
   await select(/^OpenRouter/);
   expect(await submit()).toBe(first);
   await select(/^备用/);
@@ -117,6 +121,8 @@ it('旧版令牌页切走再切回同一连接时复用创建 ID，关闭后重�
     fireEvent.click(await dialog.findByRole('option', { name }));
   };
   const first = await submit();
+  expect(z.uuidv4().safeParse(first).success).toBe(true);
+  expect(await submit()).toBe(first);
   await select(/^乙/);
   expect(await submit()).not.toBe(first);
   await select(/^甲/);

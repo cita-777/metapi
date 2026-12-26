@@ -1,6 +1,6 @@
 ﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
 import { verifyModelKey } from '../../services/accountTokenVerification.js';
-import { assertSupportedModelKeyOptions, createManagedModelKey } from '../../services/managedModelKeyService.js';
+import { createManagedModelKey, requireModelKeyCreationOptions } from '../../services/managedModelKeyService.js';
 import { isSiteDisabled } from '../../shared/siteStatus.js';
 import { withTimeout } from '../../shared/async.js';
 import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
@@ -593,11 +593,11 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     if (managed) {
       let created;
       try {
-        assertSupportedModelKeyOptions(body);
+        const creation = requireModelKeyCreationOptions(body, 'token');
         created = await withAccountProxyOverride(getProxyUrlFromExtraConfig(account.extraConfig), () =>
           createManagedModelKey({
             account, site, adapter, managementKey: account.accessToken, name: body.name,
-            creationId: body.creationId, limitUsd: body.limitUsd, enabled: body.enabled, isDefault: body.isDefault,
+            ...creation, enabled: body.enabled, isDefault: body.isDefault,
             modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
           }));
       } catch (error) {

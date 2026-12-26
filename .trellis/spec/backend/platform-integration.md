@@ -40,9 +40,9 @@
 - 新建连接和更换管理身份时，已验证的手填模型 Key 与所属连接在同一事务内保存，跳过模型发现也必须有可管理的令牌记录。旧身份的令牌保持隔离，自动创建的令牌不再重复登记。
 - 普通平台和管理 Key 平台新增连接时都要先锁定并复核站点的平台和地址，改变管理 Key 类型前先锁定站点再检查连接。SQLite 复用顶层事务队列，MySQL 和 Postgres 在事务内按站点、账号顺序使用 `FOR UPDATE`。
 - 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额，其他 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
-- 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两代界面在提交前说明远端操作，同一表单按站点或连接复用 `creationId`。两代令牌页新建或粘贴时均发送首次选中连接的 `expectedIdentityRevision`，代次不符在登记和验证前返回 409。旧客户端可省略此字段，粘贴写入仍要在事务内复核验证前的连接代次，冲突时不留令牌。提交前在 `resourceIdentityOperations` 登记操作，不在后台重发。
+- 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两个创建入口必须提供 UUID 格式的 `creationId`，缺失或格式错误时在验证凭据前返回 400。两代界面在提交前说明远端操作，同一表单按站点或连接复用该 ID。两代令牌页新建或粘贴时均发送首次选中连接的 `expectedIdentityRevision`，代次不符在登记和验证前返回 409。旧客户端可省略此字段，粘贴写入仍要在事务内复核验证前的连接代次，冲突时不留令牌。提交前按[账户与路由契约](./account-routing-contracts.md)在同一事务中登记操作、复核站点和已有连接身份，不在后台重发。
 - 每次提交在 `submitted` 登记中写入独立的 `submissionId`。保存一次性 Key 的事务先按原登记快照条件更新，影响行数必须为 1，再复核站点、写入账号及令牌。账号恢复也先处理登记再替换这些数据。备份包含同一笔未完成登记时允许继续，登记缺失、已完成或被其他提交替换时整笔回滚，不覆盖恢复后的数据。明确未创建时也只释放原登记。
-- 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。未传 ID 的客户端在同一去重窗口内遵循相同规则。释放失败时仍返回原始错误。
+- 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。结果不明时保留登记，重试间隔不影响去重。释放失败时仍返回原始错误。
 - `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。此平台删除只移除本地记录，界面须明确说明。
 - 账号备份从同一事务快照导出站点、旧规则来源、账号、令牌、通道和完整的 `resourceIdentityOperations`。导出和恢复匹配都读取事务内的 `settings.legacy_payload_sites`，不依赖进程缓存。建 Key 登记中 `model-key` 归属连接，代次为正数。`site-model-key` 归属站点，代次为 0。原有 `account`、`token` 仍要求正数代次。历史清理按资源类型核对归属，不能因其他类型的编号相同删除登记。
 

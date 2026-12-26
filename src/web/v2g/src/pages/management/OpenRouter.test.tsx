@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { z } from 'zod';
 import { invalidateDomains } from '@/app/domainResources';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
@@ -153,6 +154,7 @@ it.each([true, false])('管理 Key 表单说明远端操作，自动创建为 %s
   await waitFor(() => expect(server.requests('POST /api/accounts')).toHaveLength(1));
   const body = server.requests('POST /api/accounts')[0]!.body as Record<string, unknown>;
   expect(body.credentialMode).toBe('session');
+  for (const field of ['modelAllowlist', 'enabled', 'isDefault', 'name', 'token']) expect(body[field]).toBeUndefined();
   expect(body.autoCreateModelKey).toBe(create);
   expect(body.limitUsd).toBe(create ? 1.25 : undefined);
   expect(Boolean(body.creationId)).toBe(create);
@@ -237,18 +239,19 @@ it('新建连接切换凭据类型和站点后，仍按站点复用本次创建 
     fireEvent.click(dialog.getByRole('button', { name: '添加连接' }));
     await dialog.findByRole('alert');
     const body = server.requests('POST /api/accounts').at(-1)!.body as { creationId: string };
-    expect(body.creationId).toBeTruthy();
+    expect(z.uuidv4().safeParse(body.creationId).success).toBe(true);
     return body.creationId;
   };
   await chooseOption('所属站点', 'OpenRouter');
   const first = await submit();
+  expect(await submit()).toBe(first);
   fireEvent.click(dialog.getByRole('button', { name: 'API Key' }));
   expect(await submit()).toBe(first);
   await chooseOption('所属站点', '备用网关');
   expect(await submit()).not.toBe(first);
   await chooseOption('所属站点', 'OpenRouter');
   expect(await submit()).toBe(first);
-  expect(server.requests('POST /api/accounts')).toHaveLength(4);
+  expect(server.requests('POST /api/accounts')).toHaveLength(5);
 });
 
 it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及预期代次', async () => {
@@ -269,6 +272,8 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
     return server.requests('POST /api/account-tokens').at(-1)!.body as { creationId: string; expectedIdentityRevision: number };
   };
   const first = await submit();
+  expect(z.uuidv4().safeParse(first.creationId).success).toBe(true);
+  expect((await submit()).creationId).toBe(first.creationId);
   server.on({ 'GET /api/accounts': { accounts: [
     account({ site: gateway, credentialMode: 'session', displayName: '连接甲已换绑', identityRevision: 4 }),
     account({ site: gateway, credentialMode: 'session', displayName: '连接乙', id: 2, identityRevision: 5 }),
@@ -284,7 +289,7 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
   expect(other.expectedIdentityRevision).toBe(5);
   await chooseOption('所属连接', /连接甲/);
   expect(await submit()).toMatchObject({ creationId: first.creationId, expectedIdentityRevision: 3 });
-  expect(server.requests('POST /api/account-tokens')).toHaveLength(4);
+  expect(server.requests('POST /api/account-tokens')).toHaveLength(5);
 });
 
 it('建 Key 后刷新失败保留已提交的令牌和刷新提示，不能再次新建', async () => {

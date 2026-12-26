@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
+import { modelKeyCreationIdError } from '../contracts/sharedPayloadSchemas.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
@@ -12,12 +13,11 @@ import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type CreateApiTokenResul
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
-type CreateInput = {
+export type ModelKeyCreationOptions = { creationId: string; limitUsd?: number };
+type CreateInput = ModelKeyCreationOptions & {
   site: Site;
   adapter: PlatformAdapter;
   managementKey: string;
-  creationId?: string;
-  limitUsd?: number;
   name?: string;
   enabled?: boolean;
   isDefault?: boolean;
@@ -34,14 +34,32 @@ const inactiveCreationOptions: Record<string, readonly unknown[]> = {
   source: ['manual'], // 本地创建记录固定使用 manual。
 };
 
-export function assertSupportedModelKeyOptions(body: Record<string, unknown>) {
-  for (const [field, defaults] of Object.entries(inactiveCreationOptions)) {
+// 自动创建的首个令牌会启用并成为默认项，自定义选项由令牌页处理。
+const automaticCreationOptions: Record<string, readonly unknown[]> = {
+  ...inactiveCreationOptions, enabled: [true], isDefault: [true], name: [DEFAULT_API_TOKEN_NAME], token: [],
+};
+
+export function requireModelKeyCreationOptions(
+  body: Record<string, unknown> & Partial<ModelKeyCreationOptions>,
+  entry: 'account' | 'token',
+): ModelKeyCreationOptions {
+  // 两个路由已校验 UUID 格式，只有实际新建时才要求提供。
+  if (!body.creationId) throw new Error(modelKeyCreationIdError);
+  if (entry === 'account' && body.modelAllowlist != null && (!Array.isArray(body.modelAllowlist) || body.modelAllowlist.length > 0)) {
+    throw new Error('自动创建模型 Key 不支持 modelAllowlist，请先创建，再到令牌页设置模型范围');
+  }
+  const options = entry === 'account' ? automaticCreationOptions : inactiveCreationOptions;
+  for (const [field, defaults] of Object.entries(options)) {
     const raw = body[field];
     const value = typeof raw === 'string' ? raw.trim() : raw;
     if (value === undefined || value === '' || defaults.includes(value)) continue;
+    if (!(field in inactiveCreationOptions)) {
+      throw new Error(`自动创建模型 Key 不支持字段 ${field}，请到令牌页新建或粘贴`);
+    }
     const hint = field === 'remainQuota' || field === 'unlimitedQuota' ? '，请使用美元消费限额（USD）' : '';
     throw new Error(`OpenRouter 新建模型 Key 不支持字段 ${field}${hint}`);
   }
+  return { creationId: body.creationId, limitUsd: body.limitUsd };
 }
 
 export function assertModelKeyCreationAllowed(site: Site) {
@@ -76,11 +94,14 @@ export async function createManagedModelKey(input: CreateInput) {
   // 新连接从校验开始就在 createManualAccount 的同一把锁中。
   return submit();
 
+  function requireVerifiedOwner(owner: Account) {
+    if (owner.siteId !== site.id || owner.accessToken !== managementKey) {
+      throw new AccountUpdateConflictError('连接身份已变更，请重新读取并验证');
+    }
+  }
+
   async function submit() {
-    // UI 每次打开表单生成一次 ID。旧客户端没有 ID 时也合并同一短时间内的重复提交。
-    const operationKey = 'model-key:' + (input.creationId ?? createHash('sha256')
-      .update(JSON.stringify([site.id, account?.id, managementKey, name, limitUsd, Math.floor(Date.now() / 30_000)]))
-      .digest('hex'));
+    const operationKey = 'model-key:' + input.creationId;
     const operations = schema.resourceIdentityOperations;
     // 恢复备份后，同一表单 ID 可能已被另一笔提交复用。
     const registration = {
@@ -99,9 +120,10 @@ export async function createManagedModelKey(input: CreateInput) {
     );
     try {
       await db.transaction(async (tx: typeof db) => {
-        // 与回执写入保持相同的加锁顺序。验证期间站点变更时一并回滚登记。
+        // 登记、站点、已有连接依次加锁，验证期间的变更会让登记一起回滚。
         await tx.insert(operations).values(registration).run();
         await requireUnchangedSite(tx, site, 'active');
+        if (account) requireVerifiedOwner(await lockAccountIdentity(tx, account.id, account.identityRevision));
       });
     } catch (error) {
       if (error instanceof AccountUpdateConflictError) throw error;
@@ -133,7 +155,7 @@ export async function createManagedModelKey(input: CreateInput) {
         await requireUnchangedSite(tx, site);
         const owner = 'insertAccount' in input ? await input.insertAccount(tx)
           : await lockAccountIdentity(tx, input.account.id, input.account.identityRevision);
-        if (owner.siteId !== site.id || owner.accessToken !== managementKey) throw new Error();
+        requireVerifiedOwner(owner);
         if (input.isDefault && input.enabled !== false) {
           await tx.update(schema.accountTokens).set({ isDefault: false }).where(eq(schema.accountTokens.accountId, owner.id)).run();
         }

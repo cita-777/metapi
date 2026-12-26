@@ -108,7 +108,8 @@ beforeEach(async () => {
 
 const post = (path: string, payload: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload });
 const create = (body: Record<string, unknown> = {}) => post('/api/accounts', {
-  siteId: 1, accessToken: management, credentialMode: 'session', creationId: randomUUID(), ...body,
+  siteId: 1, accessToken: management, credentialMode: 'session',
+  ...(body.autoCreateModelKey === true ? { creationId: randomUUID() } : {}), ...body,
 });
 const account = async (id: number) => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)).get();
 const tokens = async () => database.db.select().from(database.schema.accountTokens).all();
@@ -490,13 +491,64 @@ describe('OpenRouter', () => {
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
   });
 
+  it.each([
+    ['modelAllowlist', [model]], ['modelAllowlist', model], ['enabled', false], ['isDefault', false],
+    ['name', 'custom'], ['token', 'example-paste'],
+  ] as const)('自动创建在验证前拒绝无法应用的令牌选项 %s（%#）', async (field, value) => {
+    const { db, schema } = database;
+    creationStatus = 503;
+    const response = await create({ autoCreateModelKey: true, [field]: value });
+    expect(calls).toEqual([]);
+    expect(response.statusCode).toBe(400);
+    expect(response.json().message).toContain(field);
+    if (field === 'modelAllowlist') expect(response.json().message).toContain('先创建，再到令牌页设置模型范围');
+    expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
+    expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    expect(await tokens()).toHaveLength(0);
+  });
+
+  it.each([{ modelAllowlist: null }, { modelAllowlist: [] }])('自动创建接受空范围和首个令牌的默认选项 $modelAllowlist', async ({ modelAllowlist }) => {
+    await finish(await create({ autoCreateModelKey: true, modelAllowlist, enabled: true, isDefault: true, name: 'metapi' }));
+    expect(creationBody).toEqual({ name: 'metapi' });
+    expect(await tokens()).toMatchObject([{ name: 'metapi', enabled: true, isDefault: true, modelAllowlist: null }]);
+  });
+
   describe.each(['新建连接', '令牌页新建'])('%s', (entry) => {
-    async function prepareSubmit() {
-      const creationId = randomUUID();
+    async function prepareSubmit({ creationId }: { creationId?: string } = { creationId: randomUUID() }) {
       if (entry === '新建连接') return () => create({ autoCreateModelKey: true, creationId });
       const accountId = await finish(await create());
       return () => post('/api/account-tokens', { accountId, creationId });
     }
+
+    it.each([undefined, 'invalid'])('缺少或误填 creationId（%s）时不验证、不登记、不创建', async (creationId) => {
+      const { db, schema } = database;
+      const submit = await prepareSubmit({ creationId });
+      calls.length = 0;
+      creationStatus = 503;
+      const response = await submit();
+      expect(calls).toEqual([]);
+      expect(response.statusCode).toBe(400);
+      expect(response.json().message).toMatch(/UUID.*creationId.*重试.*同一个值/);
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
+      expect(await tokens()).toHaveLength(0);
+      expect(await db.select({ id: schema.accounts.id }).from(schema.accounts).all()).toHaveLength(entry === '新建连接' ? 0 : 1);
+    });
+
+    it('结果不明一分钟后重试同一 creationId，仍只创建一次', async () => {
+      const submit = await prepareSubmit();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        creationStatus = 503;
+        expect((await submit()).json().message).toContain('可能已创建');
+        vi.setSystemTime(Date.now() + 60_000);
+        creationStatus = 201;
+        expect((await submit()).json().message).toContain('已提交过本次操作');
+        expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+        expect(await tokens()).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('停用站点不登记创建操作、不请求上游，启用后可继续提交原表单', async () => {
       const { db, schema } = database;
@@ -591,22 +643,6 @@ describe('OpenRouter', () => {
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
       expect(await tokens()).toHaveLength(0);
     });
-  });
-
-  it('旧客户端未传 creationId 时，明确拒绝后也可在同一时间窗口内重试', async () => {
-    const accountId = await finish(await create());
-    const submit = () => post('/api/account-tokens', { accountId });
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
-    try {
-      creationStatus = 429;
-      expect((await submit()).json().message).toContain('请稍后再试');
-      creationStatus = 201;
-      expect((await submit()).statusCode).toBe(200);
-      expect((await submit()).json().message).toContain('已提交过本次操作');
-      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
-    } finally {
-      clock.mockRestore();
-    }
   });
 
   it('适配器在请求前拒绝无效限额时释放登记，修正限额后可用同一 ID 提交', async () => {
@@ -1053,6 +1089,42 @@ describe('OpenRouter', () => {
     expect(await tokens()).toHaveLength(1);
   });
 
+  it.each(['轮换管理 Key', '仅变更代次', '仅更换凭据', '改绑站点', '删除连接'])(
+    '令牌页验证期间%s，返回 409 并回滚登记，恢复后可重用创建 ID', async (change) => {
+      const { db, schema } = database;
+      const accountId = await finish(await create());
+      const creationId = randomUUID();
+      const submit = (id: number) => post('/api/account-tokens', { accountId: id, creationId });
+      const target = eq(schema.accounts.id, accountId);
+      calls.length = 0;
+      onVerify = async () => {
+        if (change === '删除连接') {
+          await db.delete(schema.accounts).where(target).run();
+        } else if (change === '改绑站点') {
+          await db.insert(schema.sites).values({ id: 2, name: 'other', url: url + '/other', platform: 'openrouter' }).run();
+          await db.update(schema.accounts).set({ siteId: 2 }).where(target).run();
+        } else {
+          await db.update(schema.accounts).set({
+            ...(change === '仅变更代次' ? {} : { accessToken: rotatedManagement }),
+            ...(change === '仅更换凭据' ? {} : { identityRevision: 2 }),
+          }).where(target).run();
+        }
+      };
+      const rejected = await submit(accountId);
+      expect(calls).toEqual(['management GET /key']);
+      expect(rejected.statusCode).toBe(409);
+      expect(rejected.json().message).toContain('身份已变更');
+      expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
+      expect(await tokens()).toHaveLength(0);
+      onVerify = undefined;
+      if (change === '改绑站点') await db.update(schema.accounts).set({ siteId: 1 }).where(target).run();
+      const retryId = change === '删除连接' ? await finish(await create()) : accountId;
+      expect((await submit(retryId)).json().committed).toBe(true);
+      expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      expect(await tokens()).toHaveLength(1);
+    },
+  );
+
   it('上游回执到达前身份变化，拒绝保存并说明已创建的名称', async () => {
     const accountId = await finish(await create());
     const { db, schema } = database;
@@ -1060,6 +1132,7 @@ describe('OpenRouter', () => {
     const input = { accountId, name: 'example', creationId: randomUUID() };
     const result = await post('/api/account-tokens', input);
     expect(result.json().message).toContain('已创建模型 Key「example」');
+    expect(result.json().message).toContain('请到 OpenRouter 核对并移除');
     const operation = await db.select().from(schema.resourceIdentityOperations).get();
     expect(JSON.parse(operation.result).submitted).toBe(true);
     expect(result.body.includes(modelKey)).toBe(false);
