@@ -219,7 +219,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const defaultEncryptedReasoningInclude = isCodexResponsesSurface(
       request.headers as Record<string, unknown>,
     );
-    if (!isResponsesWebsocketTransportRequest(request.headers as Record<string, unknown>)) {
+    const websocketTransportRequest = isResponsesWebsocketTransportRequest(request.headers);
+    if (!websocketTransportRequest) {
       const preflight = validateExternalResponsesHttpRequest(body, {
         allowContinuationToolOutput: defaultEncryptedReasoningInclude,
       });
@@ -283,7 +284,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       traceHint: clientContext.traceHint || null,
       requestedModel,
       downstreamApiKeyId,
-      requestHeaders: request.headers as Record<string, unknown>,
+      // 回退时注入的凭据仅用于继承本轮身份，不写入调试记录。
+      requestHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
       requestBody: request.body,
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
@@ -887,7 +889,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
               parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
               recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
             });
-          const websocketTransportRequest = isResponsesWebsocketTransportRequest(request.headers as Record<string, unknown>);
           const writer = createSurfaceStreamWriter(reply.raw);
           let sawUpstreamPayload = false;
           let initialTerminal = false;

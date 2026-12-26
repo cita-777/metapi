@@ -32,8 +32,9 @@ function reasoningPart(item: Record<string, unknown>, format: MessageTextFormat)
 export function extractTextAndReasoning(
   value: unknown,
   format: MessageTextFormat = 'mixed',
+  parseText = extractInlineThinkTags,
 ): { content: string; reasoning: string } {
-  if (typeof value === 'string') return extractInlineThinkTags(value);
+  if (typeof value === 'string') return parseText(value);
   const acceptsPart = format === 'openai-chat' ? isRecord : isNonNullObject;
   const readText = format === 'openai-chat' ? readChatPartText : readMixedPartText;
   if (Array.isArray(value)) {
@@ -49,15 +50,15 @@ export function extractTextAndReasoning(
       } else if (typeof item !== 'string') {
         continue;
       }
-      const parsed = extractInlineThinkTags(typeof item === 'string' ? item : readText(item));
+      const parsed = parseText(typeof item === 'string' ? item : readText(item));
       if (parsed.content) content.push(parsed.content);
       if (parsed.reasoning) reasoning.push(parsed.reasoning);
     }
     return { content: content.join(''), reasoning: reasoning.join('') };
   }
   if (!acceptsPart(value)) return { content: '', reasoning: '' };
-  if (format === 'mixed' && Array.isArray(value.parts)) return extractTextAndReasoning(value.parts, format);
-  const parsed = extractInlineThinkTags(readText(format === 'openai-chat' ? value.content ?? value : value));
+  if (format === 'mixed' && Array.isArray(value.parts)) return extractTextAndReasoning(value.parts, format, parseText);
+  const parsed = parseText(readText(format === 'openai-chat' ? value.content ?? value : value));
   return {
     content: parsed.content,
     reasoning: joinNonEmpty([

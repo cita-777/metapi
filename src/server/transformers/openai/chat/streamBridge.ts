@@ -1,4 +1,5 @@
 import { serializeSse } from '../../shared/streamEvents.js';
+import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   buildOpenAiStreamChunk,
@@ -30,7 +31,20 @@ function choiceContext(context: StreamTransformContext, index: number) {
   return choice;
 }
 
+// 真实结束和补发结束共用同一个出口。先把尾部计入归一化事件，聚合和序列化才能看到相同的文本。
+function flushFinishingChoices(choices: OpenAiChatChoiceDelta[], context: StreamTransformContext) {
+  for (const choice of choices) {
+    if (!choice.finishReason) continue;
+    const tail = flushThinkTaggedText(choiceContext(context, choice.index).thinkTagParser);
+    if (!tail.content && !tail.reasoning) continue;
+    if (tail.content) choice.contentDelta = (choice.contentDelta ?? '') + tail.content;
+    if (tail.reasoning) choice.reasoningDelta = (choice.reasoningDelta ?? '') + tail.reasoning;
+    choice.flushBeforeFinish = true;
+  }
+}
+
 export const openAiChatStream = {
+  flushFinishingChoices,
   createContext(modelName: string): StreamTransformContext {
     return createStreamTransformContext(modelName);
   },
@@ -66,6 +80,7 @@ export const openAiChatStream = {
       }
       return normalized;
     });
+    flushFinishingChoices(choiceEvents, context);
     const { index: choiceIndex, source: _source, ...primary } = choiceEvents[0] ?? {};
     return { ...primary, choiceIndex, choiceEvents, ...extras, chatPayload: payload };
   },
@@ -80,11 +95,17 @@ export const openAiChatStream = {
     }
 
     const deltas: OpenAiChatChoiceDelta[] = event.choiceEvents ?? [{ ...event, index: event.choiceIndex ?? 0 }];
+    const beforeFinish: Array<{ index: number; delta: Record<string, unknown> }> = [];
     const choices = deltas.flatMap((choice) => {
       const chunk = buildOpenAiStreamChunk(choiceContext(context, choice.index), choice);
       if (!chunk && !choice.source) return [];
       const { message, delta: sourceDelta, ...original } = choice.source ?? {};
-      const delta = chunk?.choices[0].delta ?? {};
+      let delta = chunk?.choices[0].delta ?? {};
+      if (choice.flushBeforeFinish) {
+        const { role, content, reasoning_content, ...rest } = delta;
+        beforeFinish.push({ index: choice.index, delta: { role, content, reasoning_content } });
+        delta = rest;
+      }
       if (choice.annotations?.length) delta.annotations = choice.annotations;
       const finish = choice.finishReason ?? original.finish_reason;
       return [{
@@ -98,16 +119,24 @@ export const openAiChatStream = {
     }).sort((left, right) => left.index - right.index);
     const usage = event.choiceEvents?.length === 0 ? event.usagePayload : undefined;
     if (!choices.length && !usage) return [];
-    return [serializeSse('', {
-      ...source,
+    const base = {
       id: context.id,
       object: 'chat.completion.chunk',
       created: context.created,
       model: context.model,
+    };
+    const lines: string[] = [];
+    if (beforeFinish.length) {
+      lines.push(serializeSse('', { ...base, choices: beforeFinish.sort((a, b) => a.index - b.index) }));
+    }
+    lines.push(serializeSse('', {
+      ...source,
+      ...base,
       choices,
       ...(usage ? { usage } : {}),
       ...(event.citations?.length ? { citations: event.citations } : {}),
-    })];
+    }));
+    return lines;
   },
   serializeError(message: string): string {
     return serializeSse('', { type: 'error', error: { message } });

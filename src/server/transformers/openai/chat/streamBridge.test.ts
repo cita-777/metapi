@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { createClaudeDownstreamContext } from '../../shared/normalized.js';
+import { applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate } from './aggregator.js';
+import { normalizeOpenAiChatFinalToNormalized } from './responseBridge.js';
 import { openAiChatStream } from './streamBridge.js';
 
 function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
@@ -10,6 +12,40 @@ function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
 }
 
 describe('openai chat stream bridge', () => {
+  it('聚合结果与结束前交付的正文和推理尾部一致', () => {
+    const context = openAiChatStream.createContext('test');
+    const state = createOpenAiChatAggregateState();
+    for (const choices of [
+      [{ index: 0, delta: { content: 'x<' } }, { index: 1, delta: { content: '<think>y' } }],
+      [{ index: 1, delta: { content: 'z</thi' }, finish_reason: 'stop' }],
+      [{ index: 0, finish_reason: 'length' }],
+    ]) {
+      const event = openAiChatStream.normalizeEvent({ choices }, context, 'test');
+      applyOpenAiChatStreamEvent(state, event);
+      openAiChatStream.serializeEvent(event, context);
+    }
+    expect(finalizeOpenAiChatAggregate(state, normalizeOpenAiChatFinalToNormalized({}, 'test')).choices).toMatchObject([
+      { index: 0, content: 'x<', reasoningContent: '', finishReason: 'length' },
+      { index: 1, content: '', reasoningContent: 'yz</thi', finishReason: 'stop' },
+    ]);
+  });
+
+  it.each(['delta', 'message'])('原生流忽略 %s 中未接受的工具列表和角色，保留旧版调用', (key) => {
+    const context = openAiChatStream.createContext('test');
+    const emit = (fields: unknown) => {
+      const event = openAiChatStream.normalizeEvent({ choices: [{ [key]: fields }] }, context, 'test');
+      return parseSsePayloads(openAiChatStream.serializeEvent(event, context))[0].choices;
+    };
+    emit({ content: 'start' });
+    expect(emit({ role: 'assistant' })).toEqual([{ index: 0, delta: { role: 'assistant' } }]);
+    const function_call = { name: 'legacy', arguments: '{}' };
+    for (const tool_calls of [[{ index: 0, tag: 'A' }], null, []]) {
+      expect(emit({ content: 'ok', role: 'user', tool_calls, function_call })).toEqual([
+        { index: 0, delta: { content: 'ok', function_call } },
+      ]);
+    }
+  });
+
   it.each(['delta', 'message'])('从 %s 过滤无效工具后仍按原始项合并扩展', (key) => {
     const context = openAiChatStream.createContext('test');
     const tool_calls = [

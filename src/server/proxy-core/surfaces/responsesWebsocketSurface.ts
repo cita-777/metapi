@@ -326,16 +326,10 @@ async function forwardResponsesRequestViaHttp(input: {
 }): Promise<unknown[] | null> {
   const injectHeaders: Record<string, string | string[]> = {
     ...buildInjectHeaders(input.headers),
+    authorization: `Bearer ${input.authToken}`,
     [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
     ...(input.preserveIncrementalMode ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
   };
-  if (
-    !headerValueToString(injectHeaders.authorization)
-    && !headerValueToString(injectHeaders['x-api-key'])
-    && !headerValueToString(injectHeaders['x-goog-api-key'])
-  ) {
-    injectHeaders.authorization = `Bearer ${input.authToken}`;
-  }
 
   const lifecycle = getCurrentRequestLifecycle();
   const response = await input.app.inject({
@@ -402,10 +396,14 @@ async function forwardResponsesRequestViaHttp(input: {
 function buildInjectHeaders(source: IncomingMessage['headers']): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {};
   for (const [rawKey, rawValue] of Object.entries(source)) {
-    const key = rawKey.toLowerCase();
+    const key = rawKey.trim().toLowerCase();
     if (!rawValue) continue;
     if (
       key === 'host'
+      // 内部请求只使用本轮验证的密钥，避免按过滤后的握手头再次选择身份。
+      || key === 'authorization'
+      || key === 'x-api-key'
+      || key === 'x-goog-api-key'
       || key === 'connection'
       || key === 'upgrade'
       || key === 'sec-websocket-key'
@@ -729,7 +727,7 @@ export async function handleResponsesWebsocketConnection(
             headers,
             payload: normalized.request,
             preserveIncrementalMode: supportsIncrementalInput,
-            authToken: authContext.token,
+            authToken: currentAuth.token,
           });
           if (forwarded) {
             lastResponseOutput = forwarded;

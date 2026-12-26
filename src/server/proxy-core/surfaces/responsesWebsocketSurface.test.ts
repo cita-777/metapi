@@ -109,6 +109,20 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>, head
 describe('Responses WebSocket 调度与背压', () => {
   afterEach(() => vi.clearAllMocks());
 
+  it('WebSocket 转 HTTP 时只注入当前轮验证的身份', async () => {
+    const { downstream, httpHeaders, close } = await setup('openai', undefined, {
+      connection: 'Upgrade, Authorization', authorization: 'Bearer managed-key',
+      'x-api-key': 'another-key', 'X-Goog-Api-Key': 'another-key',
+    });
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      expect(httpHeaders()?.authorization).toBe('Bearer managed-key');
+      expect(httpHeaders()).not.toHaveProperty('x-api-key');
+      expect(httpHeaders()).not.toHaveProperty('x-goog-api-key');
+    } finally { await close(); }
+  });
+
   it('WebSocket 转 HTTP 时先排除 Connection 指定的头，保留其余标识', async () => {
     const { downstream, httpHeaders, close } = await setup('openai', undefined, {
       connection: 'Upgrade, Thread-ID', upgrade: 'websocket', 'thread-id': 'one-hop',

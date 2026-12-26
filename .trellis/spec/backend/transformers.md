@@ -24,8 +24,8 @@
 | 输入 | 客户端输出与判断 | 回归检查 |
 | --- | --- | --- |
 | 原生 Chat 的普通块、结束块或 `{"choices":[],"usage":{"total_tokens":9}}` | 保留用量位置和扩展，区分缺省和显式 `null`。流式请求收到整包 JSON 时，扩展随正文发送，用量只随结束块发送。`choiceEvents: []` 不创建第 0 个 choice，不覆盖已有结束原因。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 核对乱序 choice、对数概率、工具调用和用量明细。 |
-| Chat 推理分段、跨块标签 | 每个 choice 使用独立的标签解析状态和 `openai-chat` 内容分类。`getChatMessageContent` 只取正文来源，独立的推理字段不进入标签解析器。跨协议事件保留原来的 `mixed` 分类。 | `openai/chat/streamBridge.test.ts` 同时检查主次 choice、跨块标签和其他协议的分类。 |
-| 工具项缺少、重复或乱序使用 `index` | 在过滤时为每个保留项记录自己的 `source`，用 `mergeOpenAiToolCall` 合并该项及其函数扩展。不能按过滤后的位置或工具下标回查原数组。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 覆盖首项无效、后续下标缺省或重复的情况。 |
+| Chat 推理分段、跨块标签 | 每个 choice 的正文只经过自己的流式标签解析器一次。独立推理字段不进入解析器，跨协议事件保留 `mixed` 分类。收到结束原因或在 EOF、`[DONE]` 补发结束块时，`flushFinishingChoices` 按当前模式将暂存字符计入聚合，并在该 choice 结束前交付一次。 | `openai/chat/streamBridge.test.ts`、`proxyStream.test.ts` 核对交错结束、未闭合标签、空响应判断与聚合结果。`protocol.integration.test.ts` 对比调试记录和客户端正文。 |
+| 工具项缺少、重复或乱序使用 `index` | 在过滤时为每个保留项记录自己的 `source`，用 `mergeOpenAiToolCall` 合并该项及其函数扩展。消息的 `role` 和 `tool_calls` 只采用归一化结果。工具列表为 `null`、空数组或没有有效项时省略。旧版 `function_call` 作为独立字段保留。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 覆盖全部无效、首项无效、后续下标缺省或重复的情况。 |
 | `content: null`，只有拒答或音频 | `hasChatRefusalOrAudio` 在整包、流式聚合和代理失败判断中共用。非空白的 `refusal`、`audio.data` 或 `audio.transcript` 均算输出，单独的音频标识和用量不算。 | `openai/chat/proxyStream.test.ts`、`services/proxyFailureJudge.test.ts` 覆盖有效输出与空值。 |
-| 转换其他协议到 Chat，客户端请求 `stream_options.include_usage` | 只在成功结束时读取 `getStreamUsage()`，有上游计数才在结束块和唯一的 `[DONE]` 之间发一个空 choices 用量块。未请求或上游未报告时省略。 | `proxy-core/conformance/protocol.integration.test.ts` 对比响应、代理日志、计费明细和下游累计。 |
+| 转换其他协议到 Chat，客户端请求 `stream_options.include_usage` | 收到 Messages 的 `message_stop`、Responses 的 `response.completed`、Gemini 的 `finishReason`（适配后为 `finish_reason`）或完整 JSON 后，才读取 `getStreamUsage()`。有上游计数才在结束块和唯一的 `[DONE]` 之间发一个空 choices 用量块。单独的 EOF、`[DONE]`、`response.incomplete`、错误和读取异常均不触发补发。 | `openai/chat/proxyStream.test.ts` 核对完成条件。`proxy-core/conformance/protocol.integration.test.ts` 对比响应、代理日志、计费明细和下游累计。 |
 | 只有用量或元数据、缺失结束块、错误事件 | 附加字段不触发首个有效输出。开启空响应失败时仍能返回 HTTP 错误。正常流仅为未结束的下标补发结束原因，失败流不补成功结束块。 | `openai/chat/proxyStream.test.ts` 检查写入顺序、空响应和失败状态。 |

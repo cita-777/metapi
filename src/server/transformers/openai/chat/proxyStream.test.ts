@@ -91,19 +91,74 @@ it('preserves failed status when cascading another Metapi emitting finish_reason
   expect(writes.join('')).toContain('"finish_reason":"error"');
 });
 
-async function replayChat(frames: unknown[]) {
+const streamUsage = { promptTokens: 3, completionTokens: 1, totalTokens: 4 };
+
+async function replayChat(frames: unknown[], { done = true, path = '/v1/chat/completions' } = {}) {
   const writes: string[] = [];
   const session = createChatProxyStreamSession({
-    downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+    downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: path,
+    getStreamUsage: () => streamUsage,
     writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
   });
-  const input = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n';
+  const input = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + (done ? 'data: [DONE]\n\n' : '');
   const result = await session.run(new Response(input).body!.getReader(), { end() {} });
   return { result, output: writes.map((line) => line.includes('[DONE]') ? '[DONE]' : JSON.parse(line.slice(6))) };
 }
 
 describe('Chat 同协议流', () => {
   const usage = { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, provider_detail: { unit: 'tokens' } };
+
+  it.each(['same', 'separate', 'EOF', 'DONE'])('逐个 choice 在结束前交付暂存文本，结束方式 %s', async (end) => {
+    const pieces = ['x<', 'x<th', '<think>plan</thi', 'plain</thi', '<think>open'];
+    const choices = pieces.map((content, index) => ({
+      index, delta: { content }, ...(end === 'same' ? { finish_reason: 'stop' } : {}),
+    }));
+    const frames: unknown[] = [{ choices, ...(end === 'same' ? { usage } : {}) }];
+    if (end === 'separate') {
+      frames.push({ choices: choices.map(({ index }) => ({ index, finish_reason: 'stop' })), usage });
+    }
+    const { output } = await replayChat(frames, { done: end !== 'EOF' });
+    expect(output.filter((item) => item === '[DONE]')).toHaveLength(1);
+    expect(output.filter((item) => item.usage).map((item) => item.usage)).toEqual(
+      end === 'same' || end === 'separate' ? [usage] : [],
+    );
+    for (const index of pieces.keys()) {
+      const updates = output.flatMap((item) => item.choices ?? []).filter((choice) => choice.index === index);
+      expect(updates.filter((choice) => choice.finish_reason)).toHaveLength(1);
+      expect(updates.at(-1).finish_reason).toBe('stop');
+      expect(updates.map((choice) => choice.delta?.content).join('')).toBe(['x<', 'x<th', '', 'plain</thi', ''][index]);
+      expect(updates.map((choice) => choice.delta?.reasoning_content).join('')).toBe(['', '', 'plan</thi', '', 'open'][index]);
+      if (index < 3) {
+        expect(updates.at(-1).delta?.content || updates.at(-1).delta?.reasoning_content).toBeFalsy();
+      }
+    }
+  });
+
+  it('不同时间结束的 choice 不串用标签状态，已结束的尾部不重发', async () => {
+    const { output } = await replayChat([
+      { choices: [{ index: 1, delta: { content: 'x<' } }, { index: 0, delta: { content: '<think>y' } }] },
+      { choices: [{ index: 0, delta: { content: 'z</thi' } }, { index: 1, delta: {}, finish_reason: 'length' }] },
+      { choices: [{ index: 0, delta: { content: 'nk>text<th' } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    ]);
+    const updates = output.flatMap((item) => item.choices ?? []);
+    const primary = updates.filter((item) => item.index === 0);
+    expect(primary.map((item) => item.delta.content).join('')).toBe('text<th');
+    expect(primary.map((item) => item.delta.reasoning_content).join('')).toBe('yz');
+    expect(updates.filter((item) => item.index === 1)).toMatchObject([
+      { delta: { content: 'x' } }, { delta: { content: '<' } }, { finish_reason: 'length' },
+    ]);
+    expect(updates.filter((item) => item.finish_reason).map((item) => item.index)).toEqual([1, 0]);
+  });
+
+  it('只有暂存字符时先计入聚合再判断空响应', async () => {
+    withConfig({ proxyEmptyContentFailEnabled: true });
+    const { output, result } = await replayChat([{ choices: [{ index: 1, delta: { content: '<' } }] }], { done: false });
+    expect(result.status).toBe('completed');
+    expect(output.slice(-3)).toMatchObject([
+      { choices: [{ index: 1, delta: { content: '<' } }] }, { choices: [{ index: 1, finish_reason: 'stop' }] }, '[DONE]',
+    ]);
+  });
 
   it.each([
     { kind: 'refusal', fields: { refusal: 'declined' } },
@@ -225,5 +280,91 @@ describe('Chat 同协议流', () => {
     } finally {
       config.proxyEmptyContentFailEnabled = previous;
     }
+  });
+});
+
+describe('转换为 Chat 的流式用量', () => {
+  const messages = [
+    { type: 'message_start', message: { usage: { input_tokens: 3 } } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } },
+  ];
+  const responses = [
+    { type: 'response.created', response: { usage: { input_tokens: 3 } } },
+    { type: 'response.output_text.delta', delta: 'partial' },
+  ];
+  const gemini = '/v1beta/models/test:streamGenerateContent';
+  const geminiText = { choices: [{ index: 0, delta: { content: 'partial' } }] };
+
+  it.each([
+    { path: '/v1/messages', frames: messages, done: false },
+    { path: '/v1/messages', frames: [...messages, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }], done: true },
+    { path: '/v1/responses', frames: responses, done: false },
+    { path: '/v1/responses', frames: [...responses, { type: 'response.output_text.done', text: 'partial' }], done: true },
+    { path: '/v1/responses', frames: [...responses, { type: 'response.incomplete', response: {} }], done: false },
+    { path: gemini, frames: [geminiText], done: true },
+  ])('未确认完成不补用量，仍补结束块 $path %#', async ({ path, frames, done }) => {
+    const { result, output } = await replayChat(frames, { path, done });
+    expect(result.status).toBe('completed');
+    expect(output.filter((item) => item.usage)).toEqual([]);
+    expect(output.filter((item) => item.choices?.[0].finish_reason)).toHaveLength(1);
+    expect(output.at(-1)).toBe('[DONE]');
+  });
+
+  it.each([
+    { path: '/v1/messages', frames: [...messages, { type: 'message_stop' }] },
+    { path: '/v1/responses', frames: [...responses, { type: 'response.completed', response: { status: 'completed' } }] },
+    { path: gemini, frames: [{ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }] },
+    { path: gemini, frames: [geminiText, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }] },
+  ])('确认完成后只在结束块与 DONE 之间发送用量 $path %#', async ({ path, frames }) => {
+    const { output } = await replayChat(frames, { path, done: false });
+    expect(output.filter((item) => item.usage)).toHaveLength(1);
+    expect(output.slice(-3)).toMatchObject([
+      { choices: [{ finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } },
+      '[DONE]',
+    ]);
+  });
+
+  it('上游报错不发送用量', async () => {
+    const { output, result } = await replayChat([...responses, { type: 'response.failed' }], { path: '/v1/responses' });
+    expect(result.status).toBe('failed');
+    expect(output.filter((item) => item.usage)).toEqual([]);
+  });
+
+  it('上游读取异常不发送用量', async () => {
+    const writes: string[] = [];
+    const session = createChatProxyStreamSession({
+      downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/messages',
+      getStreamUsage: () => streamUsage,
+      writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+    });
+    let read = false;
+    await expect(session.run({
+      async read() {
+        if (read) throw new Error('read interrupted');
+        read = true;
+        const sse = messages.map((item) => frame(item.type, item)).join('');
+        return { done: false, value: new TextEncoder().encode(sse) };
+      },
+      async cancel() {}, releaseLock() {},
+    }, { end() {} })).rejects.toThrow('read interrupted');
+    expect(writes.join('')).toContain('partial');
+    expect(writes.join('')).not.toContain('"usage"');
+  });
+
+  it('整包 JSON 转流视为已完成', () => {
+    const writes: string[] = [];
+    const session = createChatProxyStreamSession({
+      downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: '/v1/messages',
+      getStreamUsage: () => streamUsage,
+      writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+    });
+    session.consumeUpstreamFinalPayload({
+      type: 'message', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 3, output_tokens: 1 },
+    }, '');
+    expect(JSON.parse(writes.at(-2)!.slice(6))).toMatchObject({
+      choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+    });
+    expect(writes.at(-1)?.trim()).toBe('data: [DONE]');
   });
 });

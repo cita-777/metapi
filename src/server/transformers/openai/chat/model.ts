@@ -71,6 +71,7 @@ export type OpenAiChatNormalizedFinalResponse = NormalizedFinalResponse & {
 export type OpenAiChatChoiceDelta = {
   index: number;
   source?: Record<string, unknown>;
+  flushBeforeFinish?: boolean;
   role?: 'assistant';
   contentDelta?: string;
   reasoningDelta?: string;

@@ -127,6 +127,21 @@ describe('openai chat response bridge', () => {
     ]);
   });
 
+  it.each([null, [], [{ index: 0, tag: 'A' }]].map((tool_calls) => ({ tool_calls })))(
+    '整包和合成流都不恢复未接受的工具列表 $tool_calls', ({ tool_calls }) => {
+      const function_call = { name: 'legacy', arguments: '{}' };
+      const message = { role: 'user', content: 'ok', tool_calls, function_call };
+      const normalized = normalizeOpenAiChatFinalToNormalized({ choices: [{ message }] }, 'test');
+      const expected = { role: 'assistant', content: 'ok', function_call };
+      expect(buildNormalizedFinalToOpenAiChatPayload(normalized).choices).toEqual([
+        { index: 0, message: expected, finish_reason: 'stop' },
+      ]);
+      expect(buildNormalizedFinalToOpenAiChatChunks(normalized)[0].choices).toEqual([
+        { index: 0, delta: expected, finish_reason: null },
+      ]);
+    },
+  );
+
   it('整包和流式回退过滤无效工具后按原始项保留扩展和下标', () => {
     const tool_calls = [
       { index: 0, tag: 'A' },

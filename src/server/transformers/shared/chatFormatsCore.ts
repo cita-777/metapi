@@ -126,6 +126,10 @@ function extractStreamingTextAndReasoning(
   thinkTagParser: ThinkTagParserState,
   format: MessageTextFormat = 'mixed',
 ): { content: string; reasoning: string } {
+  // 原生 Chat 的正文只经过当前 choice 的流式解析器，避免逐块预解析丢失未闭合标签的状态。
+  if (format === 'openai-chat') {
+    return extractTextAndReasoning(value, format, (text) => consumeThinkTaggedText(thinkTagParser, text));
+  }
   const parsed = extractTextAndReasoning(value, format);
   if (!parsed.content) {
     return parsed;

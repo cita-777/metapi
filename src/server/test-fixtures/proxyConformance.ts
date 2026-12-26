@@ -159,5 +159,5 @@ export function useProxyConformance() {
     }, { interval: 10 });
   }
 
-  return { fixture, send, expectBilledOnce };
+  return { fixture, send, expectBilledOnce, get address() { return address; } };
 }

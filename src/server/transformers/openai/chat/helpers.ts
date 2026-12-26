@@ -171,10 +171,10 @@ export function extractChoiceCitations(
   return Array.from(citations);
 }
 
-// 只合并当前消息的附加字段。被推理解析器消费或暂存的文本不能从原消息补回。
+// 只合并附加字段。文本、角色和工具列表由归一化结果决定，不能补回被过滤的项。
 export function mergeChatMessageFields(source: unknown, normalized: Record<string, unknown>) {
   if (!isRecord(source)) return normalized;
-  const { content, reasoning, reasoning_content, ...fields } = source;
+  const { content, reasoning, reasoning_content, role: _role, tool_calls: _toolCalls, ...fields } = source;
   const message: Record<string, unknown> = { ...fields, ...normalized };
   if (!normalized.content && (content === null || content === '')) message.content = content;
   if (normalized.content === '' && content === undefined) delete message.content;
@@ -249,6 +249,7 @@ export function extractChatChoiceEvents(
       ...event,
       source: choiceRecord,
       index: choiceIndex,
+      ...(message?.role === 'assistant' ? { role: 'assistant' as const } : {}),
       ...(message && !event.reasoningDelta ? { reasoningDelta: chatReasoning(message, '') || undefined } : {}),
       ...(typeof choiceRecord.finish_reason === 'string' && choiceRecord.finish_reason.trim()
         ? { finishReason: event.finishReason || choiceRecord.finish_reason }
