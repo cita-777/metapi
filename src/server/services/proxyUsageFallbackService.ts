@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
@@ -14,9 +15,6 @@ const MATCH_LOOKAHEAD_MS = 120_000;
 const MATCH_MAX_CREATED_DELTA_MS = 90_000;
 const MATCH_MAX_LATENCY_DELTA_MS = 12_000;
 const QUOTA_PER_UNIT = 500_000;
-const SUPPORTED_USAGE_FALLBACK_PLATFORMS = new Set(['new-api', 'anyrouter', 'sub2api']);
-const ALWAYS_LOOKUP_SELF_LOG_PLATFORMS = new Set(['anyrouter', 'sub2api']);
-const PLATFORM_REQUIRES_USER_HEADER = new Set(['new-api', 'anyrouter']);
 
 interface ProxyUsage {
   promptTokens: number;
@@ -134,9 +132,9 @@ export function shouldLookupSelfLog(
   usage: ProxyUsage,
   upstreamUsagePresent?: boolean,
 ): boolean {
-  const normalizedPlatform = platform.toLowerCase();
-  if (!SUPPORTED_USAGE_FALLBACK_PLATFORMS.has(normalizedPlatform)) return false;
-  if (ALWAYS_LOOKUP_SELF_LOG_PLATFORMS.has(normalizedPlatform)) return true;
+  const normalizedPlatform = normalizePlatformAlias(platform);
+  if (normalizedPlatform === 'sub2api') return true;
+  if (normalizedPlatform !== 'new-api') return false;
   const normalizedUsage = normalizeUsage(usage);
   const hasUpstreamUsage = upstreamUsagePresent ?? !isUsageMissing(normalizedUsage);
   return !hasUpstreamUsage;
@@ -334,7 +332,7 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
   }, SELF_LOG_FETCH_TIMEOUT_MS);
 
   try {
-    const platform = input.site.platform.toLowerCase();
+    const platform = normalizePlatformAlias(input.site.platform);
     if (platform === 'sub2api') {
       const query = new URLSearchParams({
         page: '1',
@@ -363,15 +361,12 @@ async function fetchSelfLogPayload(baseUrl: string, token: string, input: ProxyU
       }
     }
 
-    const pageSizeParam = platform === 'anyrouter'
-      ? 'page_size'
-      : 'size';
-    const query = `p=0&page=1&${pageSizeParam}=${SELF_LOG_PAGE_SIZE}&order=-created_at`;
+    const query = `p=0&page=1&page_size=${SELF_LOG_PAGE_SIZE}&size=${SELF_LOG_PAGE_SIZE}&order=-created_at`;
     const url = `${baseUrl}/api/log/self?${query}`;
-    const userId = PLATFORM_REQUIRES_USER_HEADER.has(platform) && resolveSelfLogUserId(input);
+    const userId = resolveSelfLogUserId(input);
     return await readNewApiPanelJson(url, token, {
       signal: controller.signal,
-      preferSessionCookie: prefersNewApiSessionCookie(platform),
+      preferSessionCookie: prefersNewApiSessionCookie(token),
       headers: userId ? { 'New-Api-User': String(userId) } : {},
       prepare: (options) => withSiteRecordProxyRequestInit(input.site, options),
     });
@@ -487,8 +482,7 @@ export async function resolveProxyUsageWithSelfLogFallback(
     usageSource: fallbackUsageSource,
   };
 
-  const platform = input.site.platform.toLowerCase();
-  if (!shouldLookupSelfLog(platform, normalizedUsage, hasUpstreamUsage)) {
+  if (!shouldLookupSelfLog(input.site.platform, normalizedUsage, hasUpstreamUsage)) {
     return fallback;
   }
 

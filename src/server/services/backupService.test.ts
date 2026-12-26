@@ -54,6 +54,7 @@ describe('backupService', () => {
     await db.delete(schema.tokenModelAvailability).run();
     await db.delete(schema.modelAvailability).run();
     await db.delete(schema.proxyLogs).run();
+    await db.delete(schema.insightDayUsage).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.siteAnnouncements).run();
     await db.delete(schema.siteDisabledModels).run();
@@ -65,6 +66,108 @@ describe('backupService', () => {
     await db.delete(schema.proxyVideoTasks).run();
     await db.delete(schema.events).run();
     await db.delete(schema.settings).run();
+  });
+
+  it('平台转换可重复运行，同址冲突只保留旧标识，旧规则跟随原站点 ID', async () => {
+    const { migrateSitePlatformAliases, platformForSearch } = await import('./sitePlatformAliases.js');
+    const { projectInsightSource } = await import('./proxyLogQueryService.js');
+    const { applyPayloadRules, normalizePayloadRulesConfig } = await import('./payloadRules.js');
+    const { loadSiteWithApiEndpoints, updateSiteConfiguration } = await import('./siteConfigurationService.js');
+    const url = 'https://shared.example.test';
+    const sites = [
+      { id: 11, name: 'old', platform: ' AnyRouter ', url: 'https://custom.example.test' },
+      { id: 12, name: 'old', platform: 'anyrouter', url },
+      { id: 13, name: 'new', platform: 'new-api', url },
+    ];
+    await db.insert(schema.sites).values(sites).run();
+    await db.insert(schema.accounts).values({ id: 11, siteId: 11, accessToken: 'fixture', identityRevision: 7 }).run();
+    await db.insert(schema.accountTokens).values({ id: 11, accountId: 11, name: 'fixture', token: 'fixture', accountIdentityRevision: 7 }).run();
+    await db.insert(schema.tokenRoutes).values({ id: 11, modelPattern: 'gpt-*' }).run();
+    await db.insert(schema.routeChannels).values({ id: 11, accountId: 11, tokenId: 11, routeId: 11 }).run();
+    const sourceSnapshot = JSON.stringify({ version: 1, kind: 'site', siteId: 11, platform: 'anyrouter' });
+    await db.insert(schema.proxyLogs).values({ accountId: 11, sourceSnapshot, status: 'success', modelRequested: 'gpt-test' }).run();
+    await db.insert(schema.insightDayUsage).values({
+      localDay: '2026-01-01', siteIdSnapshot: 11, platformSnapshot: 'anyrouter', model: 'gpt-test',
+    }).run();
+    const original = await backupService.exportBackup('accounts');
+    const rules = normalizePayloadRulesConfig({ override: [
+      { models: [{ name: 'gpt-*', protocol: 'AnyRouter' }], params: { legacy: true } },
+      { models: [{ name: '*', protocol: 'new-api' }], params: { panel: true } },
+    ] });
+    const match = (siteId: number) => applyPayloadRules({ siteId, protocol: 'new-api', modelName: 'gpt-test', payload: {}, rules });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (let pass = 0; pass < 2; pass++) {
+        await migrateSitePlatformAliases();
+        expect(warning).toHaveBeenCalledTimes(pass + 1);
+        expect(JSON.stringify(warning.mock.calls)).not.toMatch(/https|fixture/);
+        expect(await db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all())
+          .toMatchObject([{ ...sites[0], platform: 'new-api' }, sites[1], sites[2]]);
+        expect(match(11)).toEqual({ legacy: true, panel: true });
+        expect(match(12)).toEqual({ legacy: true, panel: true });
+        expect(match(13)).toEqual({ panel: true });
+      }
+      const filtered = await db.select({ id: schema.sites.id }).from(schema.sites)
+        .where(eq(platformForSearch(schema.sites.platform), 'new-api')).orderBy(asc(schema.sites.id)).all();
+      expect(filtered).toEqual([{ id: 11 }, { id: 12 }, { id: 13 }]);
+      expect(projectInsightSource({ sourceSnapshot, accountId: 11 })).toMatchObject({ siteId: 11, platform: 'new-api' });
+      expect(await loadSiteWithApiEndpoints(12)).toMatchObject({ platform: 'new-api' });
+      expect(await updateSiteConfiguration(12, { name: 'edited', platform: 'new-api', url }))
+        .toMatchObject({ success: true, data: { name: 'edited', platform: 'new-api' } });
+      expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: 11, siteId: 11, identityRevision: 7 }]);
+      expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ id: 11, identityStatus: 'active', enabled: true }]);
+      expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ id: 11, accountId: 11, tokenId: 11, routeId: 11 }]);
+      expect(await db.select().from(schema.proxyLogs).all()).toMatchObject([{ sourceSnapshot }]);
+      expect(await db.select().from(schema.insightDayUsage).all()).toMatchObject([{ platformSnapshot: 'anyrouter' }]);
+      await backupService.importBackup(original);
+      expect(await db.select().from(schema.proxyLogs).all()).toMatchObject([{ accountId: 11, sourceSnapshot }]);
+      const backup = await backupService.exportBackup('accounts');
+      await db.delete(schema.settings).run();
+      await migrateSitePlatformAliases();
+      expect(match(11)).toEqual({ panel: true });
+      await backupService.importBackup(backup);
+      expect(match(11)).toEqual({ legacy: true, panel: true });
+      expect(match(12)).toEqual({ legacy: true, panel: true });
+      expect(match(13)).toEqual({ panel: true });
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each(['anyrouter', 'wong-gongyi'])('原生备份往返转换 %s，保留同址站点与各自连接', async (alias) => {
+    const rows = [
+      { id: 1, name: 'single', url: 'https://single.example.test', platform: alias },
+      { id: 2, name: 'same', url: 'https://same.example.test', platform: alias },
+      { id: 3, name: 'canonical', url: 'https://same.example.test', platform: 'new-api' },
+    ];
+    for (const row of rows) {
+      await db.insert(schema.sites).values(row).run();
+      await db.insert(schema.accounts).values({
+        id: row.id, siteId: row.id, accessToken: 'fixture-' + row.id, identityRevision: 3,
+      }).run();
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      const backup = await backupService.exportBackup('accounts');
+      expect((await backupService.importBackup(backup)).allImported).toBe(true);
+      expect(await db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all())
+        .toMatchObject([{ ...rows[0], platform: 'new-api' }, rows[1], rows[2]]);
+      expect(await db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all())
+        .toMatchObject(rows.map(({ id }) => ({ id, siteId: id, accessToken: 'fixture-' + id, identityRevision: 3 })));
+    }
+  });
+
+  it('All API Hub 同址备份按旧平台保留连接和规则归属', async () => {
+    const { hasLegacyPayloadProtocol } = await import('./payloadRules.js');
+    const accounts = ['anyrouter', 'new-api'].map((site_type, id) => ({
+      authType: 'access_token', site_type, site_url: 'https://shared.example.test', site_name: 'fixture', id: String(id + 1),
+      account_info: { id: id + 1, username: 'sample', access_token: 'fixture-' + id },
+    }));
+    await backupService.importBackup({ version: '2.1', timestamp: Date.now(), accounts: { accounts } });
+    const sites = await db.select().from(schema.sites).orderBy(asc(schema.sites.id)).all();
+    expect(sites.map(hasLegacyPayloadProtocol)).toEqual([true, false]);
+    expect(await db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all()).toMatchObject([
+      { siteId: sites[0].id, accessToken: 'fixture-0' }, { siteId: sites[1].id, accessToken: 'fixture-1' },
+    ]);
   });
 
   it('exports backup-owned config in v2.1 backups and still roundtrips core connection fields', async () => {

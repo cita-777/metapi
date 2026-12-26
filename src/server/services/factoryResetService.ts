@@ -1,3 +1,4 @@
+import { setLegacyPayloadSites } from './payloadRules.js';
 import { buildConfig, config } from '../config.js';
 import { schema, switchRuntimeDatabase } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
@@ -43,6 +44,7 @@ async function clearAllBusinessData() {
     await tx.delete(schema.events).run();
     await tx.delete(schema.settings).run();
   });
+  setLegacyPayloadSites([]);
 }
 
 function captureInfrastructureState(): PreservedInfrastructureState {

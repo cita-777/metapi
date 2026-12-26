@@ -2,9 +2,10 @@ import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
-import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
+import { normalizePayloadRulesConfig, setLegacyPayloadSites } from '../../services/payloadRules.js';
+import { recordUpstreamEndpointFailure, resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
@@ -3354,54 +3355,55 @@ describe('chat proxy stream behavior', () => {
     expect(targetUrl).toContain('/v1/messages');
   });
 
-  it('forces anyrouter platform to prefer /v1/messages even when catalog says openai', async () => {
+  it.each([
+    ['/v1/chat/completions', ['/v1/chat/completions', '/v1/messages', '/v1/responses']],
+    ['/v1/messages', ['/v1/chat/completions', '/v1/messages', '/v1/responses']],
+    ['/v1/responses', ['/v1/responses']],
+    ['/v1/responses', ['/v1/chat/completions', '/v1/responses']],
+  ] as const)('%s 按模型声明回退，记住成功的 Responses 端点', async (url, expected) => {
+    const model = 'gpt-fixture';
+    setLegacyPayloadSites([42]);
+    onTestFinished(() => setLegacyPayloadSites([]));
+    withConfig({ payloadRules: normalizePayloadRulesConfig({
+      override: [{ models: [{ name: model, protocol: 'anyrouter' }], params: { temperature: 0.31 } }],
+    }) });
+    if (url === '/v1/responses' && expected.length > 1) {
+      recordUpstreamEndpointFailure({
+        siteId: 42, modelName: model, downstreamFormat: 'responses', endpoint: 'messages',
+        status: 404, errorText: 'Please use /v1/chat/completions instead',
+      });
+    }
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
-      site: { name: 'anyrouter-site', url: 'https://anyrouter.example.com', platform: 'anyrouter' },
+      site: { id: 42, name: 'panel', url: 'https://panel.example.test', platform: expected.length === 1 ? ' AnyRouter ' : 'new-api' },
       account: { id: 33, username: 'demo-user' },
-      tokenName: 'default',
-      tokenValue: 'sk-demo',
-      actualModel: 'upstream-gpt',
+      tokenName: 'default', tokenValue: 'sk-demo', actualModel: model,
     });
     fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['openai'],
-        },
-      ],
-      groupRatio: {},
+      models: [{ modelName: model, supportedEndpointTypes: ['openai', 'openai-response'] }], groupRatio: {},
     });
-
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({
-      id: 'msg_anyrouter',
-      type: 'message',
-      model: 'upstream-gpt',
-      content: [{ type: 'text', text: 'anyrouter prefers messages' }],
-      stop_reason: 'end_turn',
-      usage: { input_tokens: 6, output_tokens: 2, total_tokens: 8 },
-    }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }));
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/chat/completions',
-      payload: {
-        model: 'claude-haiku-4-5-20251001',
-        stream: false,
-        messages: [{ role: 'user', content: 'hello' }],
-      },
+    fetchMock.mockImplementation(async (target: string) => new URL(target).pathname === '/v1/responses'
+      ? Response.json({
+        id: 'resp_fixture', object: 'response', model, status: 'completed', output_text: 'ok via responses',
+        usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+      })
+      : Response.json({ error: {
+        code: 'model_not_found', type: 'new_api_error',
+        message: 'No available channel for model ' + model + ' under group default (distributor)',
+      } }, { status: 503 }));
+    const send = () => app.inject({
+      method: 'POST', url,
+      payload: url === '/v1/responses' ? { model, input: 'hello' }
+        : { model, max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] },
     });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json();
-    expect(body?.choices?.[0]?.message?.content).toContain('anyrouter prefers messages');
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
-    expect(targetUrl).toContain('/v1/messages');
+    const paths = () => fetchMock.mock.calls.map(([target]) => new URL(target).pathname);
+    const first = await send();
+    expect(first.statusCode, first.body).toBe(200);
+    expect(paths()).toEqual(expected);
+    expect(JSON.parse(fetchMock.mock.lastCall?.[1].body)).toMatchObject({ temperature: 0.31 });
+    fetchMock.mockClear();
+    expect((await send()).statusCode).toBe(200);
+    expect(paths()).toEqual(['/v1/responses']);
   });
 
   it('prefers /v1/responses on openai platform for claude-family models on /v1/chat/completions', async () => {
@@ -3531,7 +3533,7 @@ describe('chat proxy stream behavior', () => {
         },
       ))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        id: 'resp_anyrouter_fallback',
+        id: 'resp_new_api_fallback',
         object: 'response',
         model: 'claude-haiku-4-5-20251001',
         status: 'completed',

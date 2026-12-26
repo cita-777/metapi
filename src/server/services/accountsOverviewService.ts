@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isNonEmptyString } from "../shared/values.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
@@ -190,7 +191,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
       const capabilities = buildCapabilitiesForAccount(row.accounts);
       return {
         ...row.accounts,
-        site: row.sites,
+        site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
         credentialMode,
         capabilities,
         modelCount: modelCountByAccount[row.accounts.id] || 0,
@@ -217,7 +218,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         }),
       };
     }),
-    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, oauthAccountCount: oauthCounts.get(site.id) ?? 0 })),
+    sites: sites.map((site: typeof schema.sites.$inferSelect) => ({ ...site, platform: normalizePlatformAlias(site.platform), oauthAccountCount: oauthCounts.get(site.id) ?? 0 })),
   };
 }
 

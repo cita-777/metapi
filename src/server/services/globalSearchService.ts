@@ -1,3 +1,4 @@
+import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
 import {
@@ -141,7 +142,7 @@ async function searchAccounts(query: string, limit: number) {
   const matched = await selectAccounts(or(
     buildContainsIgnoreCaseCondition(schema.accounts.username, query),
     buildContainsIgnoreCaseCondition(schema.sites.name, query),
-    buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+    buildContainsIgnoreCaseCondition(platformForSearch(schema.sites.platform), query),
   ), limit);
 
   const apiKeyLabelled = matchesApiKeyDisplayLabel(query)
@@ -158,7 +159,7 @@ function searchSites(query: string, limit: number): Promise<Pick<Site, keyof typ
     .where(or(
       buildContainsIgnoreCaseCondition(schema.sites.name, query),
       buildContainsIgnoreCaseCondition(schema.sites.url, query),
-      buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+      buildContainsIgnoreCaseCondition(platformForSearch(schema.sites.platform), query),
     ))
     .limit(limit)
     .all();
@@ -181,7 +182,7 @@ async function searchAccountTokens(query: string, limit: number) {
       buildContainsIgnoreCaseCondition(schema.accountTokens.tokenGroup, query),
       buildContainsIgnoreCaseCondition(schema.accounts.username, query),
       buildContainsIgnoreCaseCondition(schema.sites.name, query),
-      buildContainsIgnoreCaseCondition(schema.sites.platform, query),
+      buildContainsIgnoreCaseCondition(platformForSearch(schema.sites.platform), query),
     ))
     .orderBy(desc(schema.accountTokens.updatedAt))
     .limit(limit)

@@ -14,8 +14,8 @@ const matrix = downstreamFormats.flatMap((downstream) => [
 ]);
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'orcarouter', 'cheaperinference', 'nodecode', 'anyrouter',
-].map((platform) => ({ downstream: 'chat' as const, platform, upstream: platform === 'anyrouter' ? 'messages' : 'chat' }));
+  'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
+].map((platform) => ({ downstream: 'chat' as const, platform, upstream: 'chat' }));
 const NOT_COVERED = {
   codex: '需要 OAuth 账户与 Codex 专用 Responses 传输、会话和令牌刷新。',
   antigravity: '需要 Google OAuth、项目绑定及 Cloud Code 内部端点。',

@@ -58,6 +58,9 @@ import {
   normalizeNewApiTokens,
   parseNewApiBalance,
   prefersNewApiSessionCookie,
+  isLegacyNewApiToken,
+  NEW_API_ACCESS_TOKEN_TIMEOUT_MS,
+  NEW_API_INVALID_PROFILE,
   readNewApiGroupMapKeys,
   DEFAULT_QUOTA_PER_UNIT,
   newApiQuotaPerUnit,
@@ -76,6 +79,7 @@ const STATUS_CACHE_LIMIT = 128;
 const CHECKIN_PATH = '/api/user/checkin';
 const SIGN_IN_PATH = '/api/user/sign_in';
 const CHECKIN_TIMEOUT_MS = 12_000;
+const INVALID_ACCESS_TOKEN = '访问令牌无效或已过期';
 const CHECKIN_DISABLED = '站点未开启签到';
 const CHECKIN_ID_MISMATCH = '用户 ID 与登录用户不匹配，请核对连接';
 const UNKNOWN_CHECKIN = '无法确认签到状态，未提交签到';
@@ -115,7 +119,7 @@ const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_SCOPE_DENIED: '访问令牌缺少读取个人资料的权限（profile:read），请在站点修改令牌权限',
 };
 
-export function newApiAccessTokenFailure(code: unknown): string | undefined {
+function newApiAccessTokenFailure(code: unknown): string | undefined {
   return typeof code === 'string' && Object.hasOwn(ACCESS_TOKEN_FAILURES, code) ? ACCESS_TOKEN_FAILURES[code] : undefined;
 }
 
@@ -187,11 +191,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return newApiQuotaPerUnit(asRecordOrEmpty(data).quota_per_unit) ?? (await this.readPublicStatus(baseUrl))?.quotaPerUnit;
   }
 
-  protected async readBalance(baseUrl: string, data: unknown): Promise<BalanceInfo> {
+  private async readBalance(baseUrl: string, data: unknown): Promise<BalanceInfo> {
     return parseNewApiBalance(data, await this.quotaPerUnit(baseUrl, data));
   }
 
-  private async successfulCheckin(baseUrl: string, payload: unknown, flat: boolean): Promise<CheckinResult> {
+  private async successfulCheckin(baseUrl: string, payload: unknown, flat: boolean, siteToken: boolean): Promise<CheckinResult> {
     const reply = asRecordOrEmpty(payload);
     const data = asRecordOrEmpty(reply.data);
     // 旧 reward 已是展示值。只有状态明确采用 checked_in 时，quota 才是本次领取额。
@@ -206,7 +210,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
         if (Number.isFinite(value)) reward = String(value);
       }
     }
-    return { success: true, message: this.extractResponseMessage(reply) || '签到成功', reward };
+    const message = this.extractResponseMessage(reply);
+    if (siteToken) {
+      return { success: true, message: '签到成功', reward: reward ?? readCheckinRewardAmount(message)?.toString() };
+    }
+    return { success: true, message: message || '签到成功', reward };
   }
 
   override async getSiteAnnouncements(baseUrl: string, _accessToken: string): Promise<SiteAnnouncement[]> {
@@ -227,7 +235,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return null;
   }
 
-  protected authHeaders(accessToken: string, userId?: number): Record<string, string> {
+  private authHeaders(accessToken: string, userId?: number): Record<string, string> {
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     this.appendUserIdCompatibilityHeaders(headers, userId);
     return headers;
@@ -525,7 +533,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     );
   }
 
-  private classifyCheckinFailure({ status, data }: NewApiResponse): CheckinFailure {
+  private classifyCheckinFailure({ status, data }: NewApiResponse, siteToken: boolean): CheckinFailure {
     const code = asRecordOrEmpty(data).code;
     const message = newApiResponseMessage(data);
     if (status >= 500) return { kind: 'known', message: `签到服务异常（HTTP ${status}）` };
@@ -537,9 +545,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (credentialError) return { kind: 'auth', message: credentialError };
     const verification = checkinVerificationKind(message);
     if (verification) return { kind: 'known', message: MANUAL_CHECKIN_MESSAGES[verification] };
-    if (isCloudflareTunnelError(message)) return { kind: 'known', message };
+    if (isCloudflareTunnelError(message)) return { kind: 'known', message: NEW_API_TUNNEL_ERROR };
     if (isCloudflareChallenge(message)) return { kind: 'known', message: '需要 Cloudflare 验证' };
-    if (isUnsupportedCheckinMessage(message)) return { kind: 'known', message: CHECKIN_DISABLED };
+    if (isUnsupportedCheckinMessage(message)) return { kind: 'known', message: siteToken ? '站点不支持签到' : CHECKIN_DISABLED };
+    if (siteToken) {
+      if (isTokenExpiredError({ status, message, inferStatusFromMessage: false })) {
+        return { kind: 'auth', message: INVALID_ACCESS_TOKEN };
+      }
+      if (status >= 200 && status < 300 && isAlreadyCheckedInMessage(message, 'confirmed')) {
+        return { kind: 'known', message: '今日已签到' };
+      }
+      return { kind: status === 403 ? 'known' : 'unknown', message: '未确认签到成功' };
+    }
     if (status === 401 || status === 403 || this.isCookieSessionFailureMessage(message)
       || isTokenExpiredError({ message, inferStatusFromMessage: false })) {
       return { kind: 'auth', message: message || `HTTP ${status}` };
@@ -669,7 +686,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   ): Promise<string[] | null> {
     if (isNewApiAccessToken(token)) return null;
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
-    const cookies = prefersNewApiSessionCookie(this.platformName) || isNewApiCookieCredential(token)
+    const cookies = prefersNewApiSessionCookie(token) || isNewApiCookieCredential(token)
       ? this.buildCookieCandidates(token) : [];
     const url = `${baseUrl}/v1/models`;
     return readModelCandidates([...cookies, null], async (cookie) => {
@@ -833,22 +850,42 @@ export class NewApiAdapter extends BasePlatformAdapter {
       : null;
   }
 
-  protected async readAccessTokenProfile(baseUrl: string, token: string, options?: UndiciRequestInit) {
-    return fetchJsonWithShieldCookieRetry<AccessTokenProfile>(`${baseUrl}/api/user/self`, {
-      ...options, redirect: 'error', headers: this.authHeaders(token),
+  // 验证新凭据须接受新身份。只有使用已保存的绑定时才与本地 ID 比较。
+  private async readAccessTokenProfile(baseUrl: string, token: string, expectedId?: number, signal?: AbortSignal) {
+    const { data: profile, status, cookieHeader } = await fetchJsonWithShieldCookieRetry<AccessTokenProfile>(
+      stripTrailingSlashes(baseUrl) + '/api/user/self', {
+        method: 'GET', redirect: 'error', headers: this.authHeaders(token),
+        signal: signal ?? AbortSignal.timeout(NEW_API_ACCESS_TOKEN_TIMEOUT_MS),
+      },
+    ).catch((error: unknown) => {
+      signal?.throwIfAborted();
+      const message = this.formatRequestErrorMessage(error);
+      if (message === NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE || message === NEW_API_TUNNEL_ERROR) throw new Error(message);
+      if (/^HTTP 401(?:$|:)/.test(message ?? '')) throw new Error(INVALID_ACCESS_TOKEN);
+      if (error instanceof Error && error.name === 'TimeoutError') throw new Error('账号资料读取超时');
+      throw new Error('账号资料读取失败，请检查站点连接');
     });
-  }
-
-  private async verifyAccessToken(baseUrl: string, token: string, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
-    const signal = options?.signal;
-    const { data: res, status } = await this.readAccessTokenProfile(baseUrl, token, { signal });
     signal?.throwIfAborted();
-    if (status >= 200 && status < 300 && res?.success === true && res.data) return this.buildVerifiedSession(baseUrl, token, res, res.data.id ?? null, options);
-    throw new Error(newApiAccessTokenFailure(res?.code) || this.extractResponseMessage(res) || '站点没有返回用户信息，请稍后重试');
+    const failure = newApiAccessTokenFailure(profile?.code);
+    if (failure) throw new Error(failure);
+    if (status < 200 || status >= 300 || profile?.success !== true) {
+      if (isTokenExpiredError({ status, message: newApiResponseMessage(profile), inferStatusFromMessage: false })) {
+        throw new Error(INVALID_ACCESS_TOKEN);
+      }
+      throw new Error('站点未返回有效的账号资料');
+    }
+    const user = profile.data;
+    if (!user?.id || !Number.isSafeInteger(user.id) || user.id <= 0
+      || (user.status !== undefined && user.status !== 1)
+      || (expectedId !== undefined && user.id !== expectedId)) throw new Error(NEW_API_INVALID_PROFILE);
+    return { profile, user, userId: user.id, cookieHeader };
   }
 
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
-    if (isNewApiAccessToken(token)) return this.verifyAccessToken(baseUrl, token, options);
+    if (isNewApiAccessToken(token)) {
+      const { profile, userId } = await this.readAccessTokenProfile(baseUrl, token, undefined, options?.signal);
+      return this.buildVerifiedSession(baseUrl, token, profile, userId, options);
+    }
 
     const openAiModels = await this.getOpenAiModels(baseUrl, token).catch(() => null);
     if (openAiModels?.length) {
@@ -885,7 +922,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
     } catch {}
     // 旧版令牌停用后，站点对 Cookie 也会这样回答。旧令牌只有 32 位左右，更长的或带等号的仍按 Cookie 试一次。
-    if (retiredReason && token.length <= 64 && !token.includes('=')) throw new Error(retiredReason);
+    if (retiredReason && isLegacyNewApiToken(token)) throw new Error(retiredReason);
 
     const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
     if (cookieRes?.success && cookieRes?.data) {
@@ -930,11 +967,29 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
   }
 
-  async checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult> {
+  async checkin(
+    baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>,
+  ): Promise<CheckinResult> {
+    baseUrl = stripTrailingSlashes(baseUrl);
+    const siteToken = isNewApiAccessToken(accessToken);
+    let profileCookie = '';
+    if (siteToken && (platformUserId !== undefined || canSubmitClaim)) {
+      if (!platformUserId || !Number.isSafeInteger(platformUserId) || platformUserId <= 0) {
+        return { success: false, message: '签到缺少有效的用户 ID' };
+      }
+      try {
+        // 兼容面板未必校验 New-API-User，先用令牌本身核实身份。
+        profileCookie = (await this.readAccessTokenProfile(baseUrl, accessToken, platformUserId)).cookieHeader;
+      } catch (error) {
+        return { success: false, message: error instanceof Error ? error.message : NEW_API_INVALID_PROFILE };
+      }
+    }
     const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
     const candidates: CheckinHeaders[] = [];
     if (!isNewApiCookieCredential(normalizeNewApiTokenKey(accessToken))) {
-      candidates.push(this.authHeaders(accessToken, userId || undefined));
+      const headers = this.authHeaders(accessToken, userId || undefined);
+      if (profileCookie) headers.Cookie = profileCookie;
+      candidates.push(headers);
     }
     for (const cookie of this.buildCookieCandidates(accessToken)) {
       const headers: CheckinHeaders = { Cookie: cookie };
@@ -964,8 +1019,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const state = readNewApiCheckinStatus(body.data);
       if (!legacy) {
         if (status >= 200 && status < 300 && state.enabled === false) return { success: false, message: CHECKIN_DISABLED };
-        if (status < 200 || status >= 300 || body.success !== true) {
-          const { kind, message } = this.classifyCheckinFailure(reply);
+        if (status < 200 || status >= 300 || body.success !== true || newApiAccessTokenFailure(body.code)) {
+          const { kind, message } = this.classifyCheckinFailure(reply, siteToken);
           // 有状态接口时，只有读取遭到明确拒绝才换用同一 ID 的其他凭据形式。
           if (kind === 'auth') {
             statusAuth ??= { authFailure: message, status };
@@ -979,10 +1034,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
 
       // 兼容只有 POST 的旧面板。只有明确缺少接口才继续下一条路径。
-      const paths = legacy && headers.Cookie ? [SIGN_IN_PATH, CHECKIN_PATH] : [CHECKIN_PATH];
+      const paths = legacy && !siteToken && headers.Cookie ? [SIGN_IN_PATH, CHECKIN_PATH] : [CHECKIN_PATH];
       if (cookieHeader) headers.Cookie = cookieHeader;
       for (const path of paths) {
-        const result = await this.submitNewApiCheckin(baseUrl, path, headers, read, !legacy && state.format === 'checked_in');
+        if (canSubmitClaim && !await canSubmitClaim()) {
+          return { success: false, message: '签到期间连接或站点设置已变更，未提交签到' };
+        }
+        const result = await this.submitNewApiCheckin(baseUrl, path, headers, read, !legacy && state.format === 'checked_in', siteToken);
         if (result && 'authFailure' in result) {
           if (!legacy) return { success: false, message: checkinAuthMessage(result), claimState: 'rejected' };
           // 旧面板可能直到提交才校验凭据。明确拒绝后换凭据，不用同一凭据再试其他路径。
@@ -991,7 +1049,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         }
         if (result) return result;
         if (!legacy) return { success: false, message: '站点不支持签到', claimState: 'rejected' };
-        failure ??= isUnsupportedCheckinMessage(statusMessage) ? statusMessage : '站点不支持签到';
+        failure ??= !siteToken && isUnsupportedCheckinMessage(statusMessage) ? statusMessage : '站点不支持签到';
       }
     }
     const auth = legacyAuth ?? statusAuth;
@@ -1013,7 +1071,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   // null 仅表示接口明确不存在。提交不用带重试的读取函数，不跟随重定向。
   private async submitNewApiCheckin(
-    baseUrl: string, path: string, headers: CheckinHeaders, read: ReadCheckin, flat: boolean,
+    baseUrl: string, path: string, headers: CheckinHeaders, read: ReadCheckin, flat: boolean, siteToken: boolean,
   ): Promise<CheckinResult | CheckinAuthRejection | null> {
     let reply: NewApiResponse | undefined;
     try {
@@ -1031,24 +1089,25 @@ export class NewApiAdapter extends BasePlatformAdapter {
       }
       reply.data = data ?? text;
     } catch {
+      if (reply?.status === 401) return { authFailure: 'HTTP 401', status: 401 };
       // 已收到 5xx 响应头时，即使正文中断也沿用下方的状态码和回读逻辑。
       if (!reply || reply.status < 500) return this.confirmNewApiCheckin(read);
     }
     if (isMissingNewApiEndpoint(reply, path)) return null;
     const { status, data } = reply;
     const body = asRecordOrEmpty(data);
-    const ok = status >= 200 && status < 300;
+    const ok = status >= 200 && status < 300 && !newApiAccessTokenFailure(body.code);
     if (ok && typeof body.success === 'boolean' && isAlreadyCheckedInMessage(newApiResponseMessage(data), 'confirmed')) {
       return { success: true, message: '今日已签到', reward: '0' };
     }
-    if (ok && body.success === true) return this.successfulCheckin(baseUrl, body, flat);
+    if (ok && body.success === true) return this.successfulCheckin(baseUrl, body, flat, siteToken);
     const verification = checkinVerificationKind(newApiResponseMessage(data));
     if (verification) return { success: false, message: MANUAL_CHECKIN_MESSAGES[verification], claimState: 'rejected' };
     if ((ok && typeof body.success !== 'boolean') || status === 408) {
       return this.confirmNewApiCheckin(read);
     }
 
-    const { kind, message } = this.classifyCheckinFailure(reply);
+    const { kind, message } = this.classifyCheckinFailure(reply, siteToken);
     // 5xx 即使带 JSON 错误也无法确定写入结果，只允许回读状态。
     if (status >= 500) return this.confirmNewApiCheckin(read, message);
     if (kind === 'auth') return { authFailure: message, status };
@@ -1070,6 +1129,10 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   async getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo> {
+    if (isNewApiAccessToken(accessToken)) {
+      const { user } = await this.readAccessTokenProfile(baseUrl, accessToken, platformUserId);
+      return this.readBalance(baseUrl, user);
+    }
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
     let failureMessage: string | null = null;
     const rememberFailure = (message?: string | null) => {

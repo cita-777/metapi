@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import type { MarketplaceAccount, MarketplaceModel } from '../shared/modelsMarketplace.js';
@@ -90,7 +91,7 @@ export async function getKnownModelsMarketplace(
       site: site.name,
       siteId: site.id,
       siteUrl: site.url,
-      platform: site.platform,
+      platform: normalizePlatformAlias(site.platform),
       status: account.status ?? 'unknown',
       siteStatus: site.status ?? 'unknown',
       credentialMode: getCredentialModeFromExtraConfig(account.extraConfig) ?? 'auto',

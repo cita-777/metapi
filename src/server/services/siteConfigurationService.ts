@@ -1,4 +1,5 @@
-import { isRetiredPlatform } from '../../shared/platformIdentity.js';
+import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { findCanonicalSite } from './sitePlatformAliases.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -40,7 +41,7 @@ function siteError(reason: SiteErrorReason, error: string, existingSiteId?: numb
 }
 
 function normalizePlatform(value: string | undefined): string | undefined {
-  return value?.trim().toLowerCase() || undefined;
+  return normalizePlatformAlias(value) || undefined;
 }
 
 function normalizeBoolean(input: unknown): boolean | null {
@@ -240,6 +241,7 @@ export async function attachSiteApiEndpoints<T extends { id: number; platform: s
   }
   return siteRows.map((row) => ({
     ...row,
+    platform: normalizePlatformAlias(row.platform),
     apiEndpoints: bySiteId.get(row.id) ?? [],
     checkinDetection: parseCheckinDetection(row.checkinDetection, row.platform),
   }));
@@ -475,27 +477,31 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   if (!normalized.success) return normalized;
   const { fields, status, apiEndpoints } = normalized.data;
 
-  const platform = body.platform === undefined ? existing.platform : normalizePlatform(body.platform);
+  const currentPlatform = normalizePlatformAlias(existing.platform);
+  const platform = body.platform === undefined ? currentPlatform : normalizePlatform(body.platform);
   if (platform === undefined) return siteError('invalid', '平台类型无效，应为非空字符串');
   if (isRetiredPlatform(platform)) return siteError('invalid', retiredPlatformMessage);
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
-  const url = body.url === undefined || (body.url === existing.url && platform === existing.platform)
+  const url = body.url === undefined || (body.url === existing.url && platform === currentPlatform)
     ? existing.url : await resolvePrimaryUrl(body.url, platform, preset);
   const updates: Partial<SiteInsert> = {
     ...fields,
     name: body.name,
     url: body.url === undefined ? undefined : url,
-    platform: body.platform === undefined ? undefined : platform,
+    platform: body.platform === undefined && url === existing.url ? undefined : platform,
     checkinPreset: body.checkinPreset === undefined ? undefined : preset,
-    checkinDetection: url !== existing.url || platform !== existing.platform ? null : undefined,
+    checkinDetection: url !== existing.url || platform !== currentPlatform ? null : undefined,
     updatedAt: new Date().toISOString(),
   };
 
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
+      // 表单回传规范平台时，仅在同址冲突仍然存在的情况下保留旧标识。
+      if (updates.platform && existing.platform !== platform && currentPlatform === platform && url === existing.url
+        && await findCanonicalSite(tx, id, url, platform)) updates.platform = undefined;
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),

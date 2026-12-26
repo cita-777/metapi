@@ -14,14 +14,16 @@
 
 ## 3. 契约
 
-- 普通平台共 12 项，面板为 `new-api`、`anyrouter`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
+- 普通平台共 11 项，面板为 `new-api`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
 - 分清授权账号身份与宿主。Claude 宿主可同时有 API Key 和订阅。创建订阅由服务端按提供方归属，切换身份要核对账号代次与目标站点，旧参数不得把普通连接直接变为订阅。V2g 规则见 [连接与路由筛选](../frontend/account-route-controls.md#v2g-站点与连接)。
 - `GET /api/oauth/connections` 的 `status` 表示综合健康，`accountStatus` 和 `site.status` 分别表示账号和站点开关。`PUT /api/sites/:id?view=management&scope=oauth` 仅接受 `{"status":"active"}`，在事务中按 `findOauthProviderForSite()` 复核平台与地址，恢复站点不改变账号状态。重复恢复不重复记事件。普通站点管理不使用此操作。
 - New API 的 `/api/status` 读取按站点复用并发请求和成功结果。失败、内容无效或显式额度单位无效时，下一次查询立即重试。旧请求返回较迟时不得驱逐新结果。已识别的旧站未声明单位时沿用默认换算。
 - 仅当已得到上游删除确认，或单次响应覆盖整份清单且确定目标不存在时，删除当前身份的本地 Key。换绑和删除共用适配器的缺失判断。打码条目、无效条目和多次偏移分页未命中都不能作为缺失证据，即使总数不变也一样。命中目标仍按其编号提交删除。优先选可用且完整的 Key，全部停用时返回空。同步保留本地停用状态，对明确过期、额度耗尽的凭据不再作为默认项。
 - New API 打码 Key 优先用 `POST /api/token/batch/keys`。仅在 404、405 或明确的 Invalid URL 回执时，依次试单条 `POST /api/token/{id}/key`、同路径 GET。本次同步跨页复用已选方式，逐条串行读取，沿用原凭据、截止时间和取消信号。批量缺项不得转单条。鉴权失败、需要二次验证、限流、超时或服务异常后停止补全，保留未读取的打码值，禁止记录完整 Key。任一项未读全时 `canConfirmAbsence` 为假。
 - New API 系模型、定价和用量读取根据实际响应识别已知防护页，正常 JSON 不多发请求，普通 HTML 不触发验证页重试。无法处理的验证页只给固定提示，不回显正文、不据此标记凭据过期。沿用各自的代理、取消信号和日志分页参数。
-- 三处读取共用 `prefersNewApiSessionCookie`。AnyRouter 裸会话优先用 Cookie 获取账号分组和模型上下文，普通 New API 裸凭据先用 Bearer。显式 Cookie 仍按会话处理，站点级访问令牌只作 Bearer。
+- 模型、定价和用量共用 `prefersNewApiSessionCookie`。裸会话优先用 Cookie，长度不超过 64 且不含等号的旧系统令牌先用 Bearer。JWT、API Key 和显式 Cookie 保留原处理，站点级访问令牌只作 Bearer。New API 仅在缺少用量时回查，同时传 `page_size` 和 `size`。
+- `anyrouter` 是 `new-api` 的别名。启动在路由重建前调用 `migrateSitePlatformAliases()`，备份按原平台分配 ID 后共用事务转换。同址冲突保留原行和绑定，提示不含站点信息。读取、筛选和统计按归一化平台，历史快照不改写。端点按 New API 的模型声明和运行时记忆选择。
+- 旧 Payload 协议仅匹配原站点 ID，转发和探测都须传入 `siteId`。归属保存在 `settings.legacy_payload_sites`，随站点的 `legacyPayloadProtocol` 导出，导入提交后更新内存。偏好备份不得覆盖站点归属。两代编辑器仅在编辑旧规则时提供原选项。
 - 定价读取用 `normalizeCommonPricingPayload` 判断响应是否包含可用价格表。Cookie 返回的 JSON 无可用模型时，直接用同一凭据尝试 Bearer。价格表有效时不再请求。每份凭据的 Cookie 候选和验证页重试共用 8 秒，切换 Bearer 时另计 8 秒。Cookie 超时或网络失败时不再尝试同一凭据的 Bearer。自助日志各阶段仍共用调用方的时限和取消信号。
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。

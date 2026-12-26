@@ -1,6 +1,18 @@
 import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
-import { isRetiredPlatform } from '../../shared/platformIdentity.js';
+import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { minimatch } from 'minimatch';
+
+// 迁移前的规则按原平台划分，不能用 URL 推断归属（同址站点和自定义域名均可能存在）。
+export const LEGACY_PAYLOAD_PROTOCOL = 'anyrouter';
+let legacySites = new Set<number>();
+
+export function setLegacyPayloadSites(ids: number[]) {
+  legacySites = new Set(ids);
+}
+
+export function hasLegacyPayloadProtocol(site: { id: number; platform: string }) {
+  return normalizePlatformAlias(site.platform) === 'new-api' && legacySites.has(site.id);
+}
 
 export type PayloadRuleModel = {
   name: string;
@@ -181,16 +193,11 @@ function normalizePayloadFilterRules(value: unknown): PayloadFilterRule[] {
     .filter((item): item is PayloadFilterRule => !!item);
 }
 
-function modelRuleMatches(rule: PayloadRuleModel, protocol: string, candidates: string[]): boolean {
+function modelRuleMatches(rule: PayloadRuleModel, protocols: string[], candidates: string[]): boolean {
   if (!rule.name || candidates.length <= 0) return false;
   const ruleProtocol = rule.protocol?.trim().toLowerCase();
-  if (ruleProtocol && protocol && ruleProtocol !== protocol) return false;
+  if (ruleProtocol && !protocols.includes(ruleProtocol) && (protocols[0] || ruleProtocol === LEGACY_PAYLOAD_PROTOCOL)) return false;
   return candidates.some((candidate) => minimatch(candidate, rule.name, { nocase: true }));
-}
-
-function rulesMatch(models: PayloadRuleModel[], protocol: string, candidates: string[]): boolean {
-  if (models.length <= 0 || candidates.length <= 0) return false;
-  return models.some((rule) => modelRuleMatches(rule, protocol, candidates));
 }
 
 function parseRawRuleValue(value: unknown): unknown {
@@ -393,6 +400,7 @@ export function applyPayloadRules(input: {
   modelName?: string;
   requestedModel?: string;
   protocol?: string;
+  siteId?: number;
 }): Record<string, unknown> {
   const candidates = Array.from(new Set(
     [input.modelName, input.requestedModel]
@@ -409,13 +417,18 @@ export function applyPayloadRules(input: {
     || rules.filter.length > 0;
   if (!hasAnyRules) return input.payload;
 
-  const protocol = input.protocol?.trim().toLowerCase() ?? '';
+  const raw = input.protocol?.trim().toLowerCase() ?? '';
+  const protocols = [raw, normalizePlatformAlias(raw)];
+  if (input.siteId && hasLegacyPayloadProtocol({ id: input.siteId, platform: raw })) {
+    protocols.push(LEGACY_PAYLOAD_PROTOCOL);
+  }
+  const matches = (models: PayloadRuleModel[]) => models.some((rule) => modelRuleMatches(rule, protocols, candidates));
   const original = cloneJsonValue(input.payload);
   const output = cloneJsonValue(input.payload);
   const appliedDefaults = new Set<string>();
 
   for (const rule of rules.default) {
-    if (!rulesMatch(rule.models, protocol, candidates)) continue;
+    if (!matches(rule.models)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
       const normalizedPath = path.trim();
       if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
@@ -425,7 +438,7 @@ export function applyPayloadRules(input: {
   }
 
   for (const rule of rules.defaultRaw) {
-    if (!rulesMatch(rule.models, protocol, candidates)) continue;
+    if (!matches(rule.models)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
       const normalizedPath = path.trim();
       if (!normalizedPath || hasPath(original, normalizedPath) || appliedDefaults.has(normalizedPath)) continue;
@@ -437,7 +450,7 @@ export function applyPayloadRules(input: {
   }
 
   for (const rule of rules.override) {
-    if (!rulesMatch(rule.models, protocol, candidates)) continue;
+    if (!matches(rule.models)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
       const normalizedPath = path.trim();
       if (!normalizedPath) continue;
@@ -446,7 +459,7 @@ export function applyPayloadRules(input: {
   }
 
   for (const rule of rules.overrideRaw) {
-    if (!rulesMatch(rule.models, protocol, candidates)) continue;
+    if (!matches(rule.models)) continue;
     for (const [path, value] of Object.entries(rule.params)) {
       const normalizedPath = path.trim();
       if (!normalizedPath) continue;
@@ -457,7 +470,7 @@ export function applyPayloadRules(input: {
   }
 
   for (const rule of rules.filter) {
-    if (!rulesMatch(rule.models, protocol, candidates)) continue;
+    if (!matches(rule.models)) continue;
     for (const path of rule.params) {
       const normalizedPath = path.trim();
       if (!normalizedPath) continue;

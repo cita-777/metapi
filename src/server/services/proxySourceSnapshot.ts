@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { z } from 'zod';
 import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -46,7 +47,7 @@ export function captureProxySourceSnapshot(input: {
   return Object.freeze({
     version: 1,
     siteId: input.site.id,
-    platform: input.site.platform,
+    platform: normalizePlatformAlias(input.site.platform),
     siteName: input.site.name,
     credentialType: provider
       ? 'oauth'

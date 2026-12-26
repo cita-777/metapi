@@ -508,6 +508,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             tokenValue: selected.tokenValue,
             oauthProvider: oauth?.provider,
             oauthProjectId: oauth?.projectId,
+            siteId: selected.site.id,
             sitePlatform: selected.site.platform,
             siteUrl: siteApiBaseUrl,
             openaiBody: openAiBody,

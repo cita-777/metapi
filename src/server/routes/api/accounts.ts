@@ -437,8 +437,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       const misuse = credentialMode === "apikey" ? adapter.describeApiKeyMisuse?.(accessToken) : null;
       if (misuse) return { success: false, message: misuse };
       const verification = prepareAccountTokenVerification(site, adapter, accessToken, parsedPlatformUserId);
-      const skipRawShieldDetection =
-        normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter";
+      const skipRawShieldDetection = normalizedPlatform === "new-api";
       const diagnoseVerificationFailure = async (
         options: { useApiEndpointPool?: boolean } = {},
       ): Promise<AccountVerificationFailureReason> => {
@@ -499,10 +498,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         return null;
       };
 
-      if (
-        !hasProvidedUserId &&
-        (normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter")
-      ) {
+      if (!hasProvidedUserId && normalizedPlatform === "new-api") {
         const preflightReason = await diagnoseVerificationFailure({
           useApiEndpointPool: credentialMode === "apikey",
         });

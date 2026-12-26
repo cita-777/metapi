@@ -19,7 +19,7 @@ import {
   type VisualPayloadRuleValueMode,
   visualRulesToPayloadRules,
 } from './settings/payloadRulesVisual.js';
-import { PAYLOAD_RULE_PROTOCOL_OPTIONS } from './settings/payloadRuleProtocolOptions.js';
+import { payloadRuleProtocolOptions } from './settings/payloadRuleProtocolOptions.js';
 import UpdateCenterSection from './settings/UpdateCenterSection.js';
 import { getSettingsSurfaceStyles } from './settings/settingsSurfaceStyles.js';
 import {
@@ -1522,7 +1522,7 @@ export default function Settings() {
                         data-testid={`payload-rule-protocol-${index + 1}`}
                         value={rule.protocol}
                         onChange={(value) => updatePayloadVisualRule(rule.id, { protocol: value })}
-                        options={PAYLOAD_RULE_PROTOCOL_OPTIONS}
+                        options={payloadRuleProtocolOptions(rule.protocol)}
                         placeholder="全部协议"
                       />
                     </div>

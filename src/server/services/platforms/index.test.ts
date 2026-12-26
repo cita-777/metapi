@@ -40,9 +40,9 @@ async function withHttpServer(
 }
 
 describe('getAdapter platform aliases', () => {
-  it('returns dedicated anyrouter adapter for anyrouter alias', () => {
-    const adapter = getAdapter('anyrouter');
-    expect(adapter?.platformName).toBe('anyrouter');
+  it('旧标识与 New API 共用同一适配器', () => {
+    const adapter = getAdapter('  AnyRouter  ');
+    expect(adapter).toBe(getAdapter('new-api'));
   });
 
   it('handles case-insensitive platform strings', () => {
@@ -82,14 +82,14 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('nodecode')?.platformName).toBe('nodecode');
   });
 
-  it('detects anyrouter URL before generic new-api adapter', async () => {
-    const result = await detectPlatform('https://anyrouter.top');
-    expect(result?.adapter.platformName).toBe('anyrouter');
+  it('从旧品牌的 URL 直接识别 New API', async () => {
+    const result = await detectPlatform('https://anyrouter.example.test');
+    expect(result?.adapter.platformName).toBe('new-api');
   });
 
   it('仅注册支持的上游，不再按历史标识返回适配器', () => {
     expect(listRegisteredPlatforms().sort()).toEqual([
-      'antigravity', 'anyrouter', 'cheaperinference', 'claude', 'cliproxyapi', 'codex',
+      'antigravity', 'cheaperinference', 'claude', 'cliproxyapi', 'codex',
       'gemini', 'new-api', 'nodecode', 'openai', 'orcarouter', 'sub2api',
     ]);
     for (const name of ['One API', 'one-api', 'onehub', 'one-hub', 'done-hub', 'DoneHub', 'Veloera', 'gemini-cli']) {
@@ -204,11 +204,11 @@ describe('getAdapter platform aliases', () => {
     },
   );
 
-  it('falls back to new-api by title when api/status is unavailable', async () => {
+  it.each(['Super-API', 'AnyRouter', 'Any Router'])('从 %s 标题识别 New API', async (title) => {
     await withHttpServer((req, res) => {
       if (req.url === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<html><head><title>Super-API Dashboard</title></head><body></body></html>');
+        res.end(`<html><head><title>${title} Dashboard</title></head><body></body></html>`);
         return;
       }
       res.writeHead(404).end();

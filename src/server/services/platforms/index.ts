@@ -1,5 +1,4 @@
 import type { PlatformAdapter } from './base.js';
-import { AnyRouterAdapter } from './anyrouter.js';
 import { NewApiAdapter } from './newApi.js';
 import { Sub2ApiAdapter } from './sub2api.js';
 import { OpenAiAdapter } from './openai.js';
@@ -25,7 +24,6 @@ const adapters: PlatformAdapter[] = [
   new OrcaRouterAdapter(),
   new CheaperInferenceAdapter(),
   new NodecodeAdapter(),
-  new AnyRouterAdapter(),
   new NewApiAdapter(),
   new Sub2ApiAdapter(),
 ];
@@ -34,19 +32,10 @@ export function listRegisteredPlatforms(): string[] {
   return adapters.map((adapter) => adapter.platformName);
 }
 
-function normalizePlatform(platform: string): string {
-  return normalizePlatformAlias(platform);
-}
-
 export function getAdapter(platform: string): PlatformAdapter | undefined {
-  const normalized = normalizePlatform(platform);
+  const normalized = normalizePlatformAlias(platform);
   return adapters.find((a) => a.platformName === normalized);
 }
-
-const titleFirstPlatforms = new Set<string>([
-  'anyrouter',
-  'sub2api',
-]);
 
 type PlatformDetection = { adapter: PlatformAdapter; primaryUrl?: string };
 
@@ -63,7 +52,7 @@ export async function detectPlatform(url: string): Promise<PlatformDetection | u
 
   const titleHint = await detectPlatformByTitle(url);
   if (titleHint === 'retired') return undefined;
-  if (titleHint && titleFirstPlatforms.has(titleHint)) return fromHint(titleHint);
+  if (titleHint === 'sub2api') return fromHint(titleHint);
 
   for (const adapter of adapters) {
     if (adapter.detectPrimaryUrl) {
