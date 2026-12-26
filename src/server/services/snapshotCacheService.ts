@@ -44,8 +44,17 @@ type ReadSnapshotOptions<T> = {
 };
 
 const SNAPSHOT_CACHE_MAX_ENTRIES = 64;
-const reportRefreshFailure = createBackgroundErrorReporter('SnapshotCache');
+const failureReporters = new Map<string, ReturnType<typeof createBackgroundErrorReporter>>();
 const snapshotCache = new Map<string, SnapshotCacheEntry<unknown>>();
+
+function reportSnapshotFailure(namespace: string, error: unknown) {
+  let report = failureReporters.get(namespace);
+  if (!report) {
+    report = createBackgroundErrorReporter(`SnapshotCache/${namespace}`);
+    failureReporters.set(namespace, report);
+  }
+  report(error);
+}
 
 function getSnapshotCacheEntry<T>(cacheKey: string) {
   const cached = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
@@ -75,10 +84,8 @@ function buildCacheKey(namespace: string, key: string) {
 
 async function loadAndStoreSnapshot<T>(
   cacheKey: string,
-  loader: () => Promise<T>,
-  ttlMs: number,
+  { namespace, loader, ttlMs, persistence }: ReadSnapshotOptions<T>,
   staleMs: number,
-  persistence?: SnapshotPersistenceAdapter<T>,
 ) {
   const payload = await loader();
   const nowMs = Date.now();
@@ -105,10 +112,7 @@ async function loadAndStoreSnapshot<T>(
     try {
       await persistence.write(persistedRecord);
     } catch (error) {
-      console.warn(
-        `[snapshotCache] persistence write failed for ${cacheKey}:`,
-        error,
-      );
+      reportSnapshotFailure(namespace, error);
     }
   }
   return envelope;
@@ -149,10 +153,7 @@ export async function readSnapshotCache<T>(
         setSnapshotCacheEntry(cacheKey, cached);
       }
     } catch (error) {
-      console.warn(
-        `[snapshotCache] persistence read failed for ${cacheKey}; falling back to loader:`,
-        error,
-      );
+      reportSnapshotFailure(options.namespace, error);
     }
   }
 
@@ -176,17 +177,11 @@ export async function readSnapshotCache<T>(
     cached.staleUntilMs > nowMs
   ) {
     if (!cached.inFlight) {
-      cached.inFlight = loadAndStoreSnapshot(
-        cacheKey,
-        options.loader,
-        options.ttlMs,
-        staleMs,
-        options.persistence,
-      ).finally(() => {
-          const next = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
-          if (next) delete next.inFlight;
-        });
-      void cached.inFlight.catch(reportRefreshFailure);
+      cached.inFlight = loadAndStoreSnapshot(cacheKey, options, staleMs).finally(() => {
+        const next = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
+        if (next) delete next.inFlight;
+      });
+      void cached.inFlight.catch((error) => reportSnapshotFailure(options.namespace, error));
       setSnapshotCacheEntry(cacheKey, cached);
     }
 
@@ -220,13 +215,7 @@ export async function readSnapshotCache<T>(
     };
   }
 
-  const inFlight = loadAndStoreSnapshot(
-    cacheKey,
-    options.loader,
-    options.ttlMs,
-    staleMs,
-    options.persistence,
-  ).finally(() => {
+  const inFlight = loadAndStoreSnapshot(cacheKey, options, staleMs).finally(() => {
     const next = snapshotCache.get(cacheKey) as
       | SnapshotCacheEntry<T>
       | undefined;

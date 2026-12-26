@@ -75,7 +75,7 @@ function validateIdentifier(identifier: string): string {
   return identifier;
 }
 
-function createLegacySchemaInspector(client: RuntimeSchemaClient): LegacySchemaCompatInspector {
+export function createLegacySchemaInspector(client: RuntimeSchemaClient): LegacySchemaCompatInspector {
   if (client.dialect === 'sqlite') {
     return {
       dialect: 'sqlite',
@@ -358,7 +358,6 @@ async function createSqliteClient(connectionString: string): Promise<RuntimeSche
     mkdirSync(dirname(filePath), { recursive: true });
   }
   const sqlite = new Database(filePath);
-  sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
 
   return {
@@ -435,6 +434,8 @@ export async function ensureRuntimeDatabaseSchema(
   let statements: string[];
 
   if (client.dialect === 'sqlite') {
+    // WAL 会持久化到数据库文件，复制前探测已有数据时不能提前切换。
+    await client.execute('PRAGMA journal_mode = WAL');
     statements = splitSqlStatements(generateBootstrapSql('sqlite', currentContract));
   } else {
     const liveContract = await resolveLiveContract(client, options.liveContract);

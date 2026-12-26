@@ -1,3 +1,4 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
 import currentContract from './generated/schemaContract.json' with { type: 'json' };
 import mysql from 'mysql2/promise';
@@ -80,6 +81,29 @@ describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () 
   for (const dialect of ['mysql', 'postgres'] as const) {
     const isMysql = dialect === 'mysql';
     const run = isMysql ? mysqlRuntime : postgresRuntime;
+    run(`${dialect} 拒绝复制到已有数据的旧库后列类型未变`, async () => {
+      await migrateTestDb();
+      const { migrateCurrentDatabase } = await import('../services/databaseMigrationService.js');
+      const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const input = { dialect, connectionString, overwrite: false };
+      const previous = buildSchemaContractFromSqliteMigrations(undefined, '0036_detached_checkin_owner.sql');
+      await (isMysql ? resetMySqlSchema : resetPostgresSchema)(connectionString);
+      await (isMysql ? applyMySqlStatements : applyPostgresStatements)(connectionString, [
+        ...__schemaIntrospectionTestUtils.splitSqlStatements(generateBootstrapSql(dialect, previous)),
+        'INSERT INTO proxy_logs (total_tokens) VALUES (123)',
+      ]);
+      const before = await introspectLiveSchema(input);
+      expect(before.tables.site_day_usage.columns.total_tokens.logicalType).toBe('integer');
+      await expect(migrateCurrentDatabase(input)).rejects.toThrow('目标数据库已包含数据');
+      expect(await introspectLiveSchema(input)).toEqual(before);
+      const client = await createRuntimeSchemaClient(input);
+      try {
+        expect(await client.queryScalar('SELECT total_tokens FROM proxy_logs')).toBe(123);
+      } finally {
+        await client.close();
+      }
+    });
+
     run(`${dialect} 从 0036 扩容两次，保留旧值、约束、默认值、索引并按 number 读取`, async () => {
       const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
       const input = { dialect, connectionString };

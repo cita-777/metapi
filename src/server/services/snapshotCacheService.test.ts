@@ -8,6 +8,38 @@ import {
 describe("snapshotCacheService", () => {
   beforeEach(() => clearSnapshotCache());
 
+  it("后台刷新按 namespace 独立限频，日志不包含 key、参数或原始错误", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const snapshots = [
+      { namespace: "dashboard-summary", key: "private-one" },
+      { namespace: "dashboard-summary", key: "private-two" },
+      { namespace: "site-stats", key: "private-three" },
+    ];
+    const loader = vi.fn(async () => 42);
+    const read = (snapshot: typeof snapshots[number]) =>
+      readSnapshotCache({ ...snapshot, ttlMs: 1, staleMs: 120_000, loader });
+    try {
+      await Promise.all(snapshots.map(read));
+      await vi.advanceTimersByTimeAsync(2);
+      loader.mockRejectedValue(Object.assign(new Error("SELECT private_value, params: secret"), { code: "22003" }));
+      const stale = await Promise.all(snapshots.map(read));
+      expect(stale.every((entry) => entry.cacheStatus === "stale" && entry.payload === 42)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("dashboard-summary"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("site-stats"));
+      expect(warn.mock.calls.flat().join(" ")).not.toMatch(/private|SELECT|params|secret/);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await read(snapshots[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warn).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("degrades persistence read and write failures without breaking the read path", async () => {
     const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const result = await readSnapshotCache({
@@ -27,7 +59,8 @@ describe("snapshotCacheService", () => {
 
     expect(result.payload).toEqual({ ok: true });
     expect(result.cacheStatus).toBe("miss");
-    expect(consoleWarn).toHaveBeenCalled();
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining("test"));
+    expect(consoleWarn.mock.calls.flat().join(" ")).not.toMatch(/persistence-failure|read failed|write failed/);
     consoleWarn.mockRestore();
   });
 
