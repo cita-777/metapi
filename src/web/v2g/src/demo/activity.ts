@@ -172,7 +172,9 @@ function readQuery(params: URLSearchParams) {
 export function listCheckins(records: readonly CheckinItem[], params: URLSearchParams): z.infer<typeof checkinQuerySchema> {
   const query = readQuery(params);
   const status = query.choice('status');
+  const includeDetached = params.get('includeDetached') === '1';
   const inWindow = records.filter((item) =>
+    (includeDetached || item.accountId != null) &&
     query.sameId('accountId', item.accountId) && query.sameId('siteId', item.siteId) && query.inTime(item.createdAt) &&
     query.matches(item.accountName, item.siteName, item.message, item.reward));
   const rows = inWindow.filter((item) => !status || item.status === status);

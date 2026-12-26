@@ -19,7 +19,7 @@ import { formatDateTimeLocal, formatTimeLocal } from '../../../domain/displayFor
 import type { CheckinItem, RuntimeSettingsView } from '../../../domain/operationsContracts';
 import { CheckinDetail } from './checkin/CheckinDetail';
 import { CheckinPanel } from './checkin/CheckinPanel';
-import { CheckinReward, checkinLamp, checksIn } from './checkin/checkinPresentation';
+import { CheckinReward, checkinLamp, checksIn, useCheckinName } from './checkin/checkinPresentation';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { useAccounts, useSites } from './management/resourceQueries';
 import { cronLabel, readCron } from './operations/CronField';
@@ -33,14 +33,16 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]['id'];
 
-/** 今天的全部签到记录，从新到旧。每天签到很多次的实例最多读 500 条。 */
+/** 今日状态只统计仍有关联的记录，按时间从新到旧最多读 500 条。 */
 async function readToday(options: ApiRequestOptions): Promise<CheckinItem[]> {
   const from = new Date();
   from.setHours(0, 0, 0, 0);
   const items: CheckinItem[] = [];
   let total = 1;
   while (items.length < total && items.length < 500) {
-    const page = await api.getCheckinQuery({ from: from.toISOString(), limit: 100, offset: items.length }, options);
+    const page = await api.getCheckinQuery({
+      from: from.toISOString(), limit: 100, offset: items.length, includeDetached: false,
+    }, options);
     if (page.items.length === 0) break;
     items.push(...page.items);
     total = page.total;
@@ -81,7 +83,7 @@ function CheckinRow({
   const { isNarrow } = useSidebar();
   const errorText = useErrorText();
   const lamp = checkinLamp(item.status);
-  const name = item.accountName ?? (item.accountId == null ? '连接已移除' : `#${item.accountId}`);
+  const name = useCheckinName(item);
   const time = item.createdAt && (
     <time title={formatDateTimeLocal(item.createdAt)} className="tabular-nums">{formatTimeLocal(item.createdAt)}</time>
   );

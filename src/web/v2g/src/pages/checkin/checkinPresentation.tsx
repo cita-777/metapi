@@ -1,11 +1,18 @@
 import { Money } from '@/components/shared/Money';
 import type { LampItem, LampState } from '@/components/shared/Lamps';
+import { useI18n } from '@/i18n';
 import { readCheckinLogReward } from '../../../../../shared/checkinReward.js';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
 import type { ManagementAccount } from '../management/resourceQueries';
 
 /** 余额之外的奖励单位各不相同，不能折算成金额。 */
 const REWARD_UNITS: Record<string, string> = { points: '积分', welfare: '福利', expiring: '限时额度' };
+
+export function useCheckinName(item: CheckinItem): string {
+  const { t } = useI18n();
+  if (item.accountName?.trim()) return item.accountName;
+  return item.accountId == null ? t('连接已移除') : `#${item.accountId}`;
+}
 
 /** 灯色：亮=已签到，红=失败，暗=没有签到，例如站点不支持或需要人工验证。 */
 export function checkinLamp(status: string): LampState {

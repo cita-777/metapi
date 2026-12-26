@@ -67,4 +67,37 @@ describe('buildCustomReorderUpdates', () => {
     ], 1, 'down', [1, 3]);
     expect(updates).toEqual([{ id: 3, sortOrder: 0 }, { id: 1, sortOrder: 2 }]);
   });
+
+  it.each([
+    [10, 20, 30],
+    [10, 10, 10],
+    [10, 10, 20],
+    [10, 20, 20],
+  ])('保留不可写行及其他置顶组的顺序，排序号为 %i、%i、%i', (a, middle, b) => {
+    const items = [
+      { id: 1, sortOrder: a, isPinned: true },
+      { id: 2, sortOrder: middle, isPinned: true },
+      { id: 3, sortOrder: b, isPinned: true },
+      { id: 4, sortOrder: 0 },
+    ];
+    const updates = buildCustomReorderUpdates(items, 3, 'up', [1, 3, 4]);
+    expect(updates.every((item) => item.id === 1 || item.id === 3)).toBe(true);
+    const saved = items.map((item) => ({ ...item, ...updates.find(({ id }) => item.id === id) }));
+    expect(ids(sortItemsForDisplay(saved, 'custom', () => 0))).toEqual([3, 2, 1, 4]);
+    expect(buildCustomReorderUpdates(items, 3, 'down', [1, 3, 4])).toEqual([]);
+  });
+
+  it('同一排序值的可写项仍可调整，保留无关的稀疏排序号', () => {
+    const items = [{ id: 1, sortOrder: 0 }, { id: 2, sortOrder: 0 }, { id: 3, sortOrder: 0 }, { id: 4, sortOrder: 900 }];
+    const updates = buildCustomReorderUpdates(items, 1, 'down');
+    const saved = items.map((item) => ({ ...item, ...updates.find(({ id }) => item.id === id) }));
+    expect(ids(sortItemsForDisplay(saved, 'custom', () => 0))).toEqual([2, 1, 3, 4]);
+    expect(saved[3].sortOrder).toBe(900);
+  });
+
+  it('前方固定行占据最小排序号且 ID 顺序不允许交换时，不提交部分移动', () => {
+    const items = [1, 2, 3].map((id) => ({ id, sortOrder: 0 }));
+    expect(buildCustomReorderUpdates(items, 1, 'down', [1, 3])).toEqual([]);
+    expect(buildCustomReorderUpdates(items, 2, 'down', [1, 3])).toEqual([]);
+  });
 });

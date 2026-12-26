@@ -60,9 +60,9 @@ it.each([375, 1440])('宽度 %i 下共享站点仍能添加 Key，整站操作�
 it('移动普通站点时跳过夹在中间的共享站点，保留其排序位置', async () => {
   await resizeViewport(1440);
   vi.mocked(fetch).mockResolvedValueOnce(Response.json([
-    { ...regular, sortOrder: 0 },
-    { ...shared, sortOrder: 1 },
-    { ...regular, id: 3, name: 'Third', sortOrder: 2 },
+    { ...regular, sortOrder: 10 },
+    { ...shared, sortOrder: 20 },
+    { ...regular, id: 3, name: 'Third', sortOrder: 30 },
   ]));
   const page = within(await renderPage(<Sites />, '/sites'));
   const actions = within(page.getByRole('row', { name: /Shared/ }));
@@ -72,9 +72,23 @@ it('移动普通站点时跳过夹在中间的共享站点，保留其排序位�
   const panel = within(page.getByRole('row', { name: /Panel/ }));
   await act(async () => panel.getByRole('button', { name: '↓' }).click());
   expect(requests.filter((r) => r.method === 'PUT')).toEqual([
-    { method: 'PUT', url: '/api/sites/3?scope=ordinary', body: { sortOrder: 0 } },
-    { method: 'PUT', url: '/api/sites/2?scope=ordinary', body: { sortOrder: 2 } },
+    { method: 'PUT', url: '/api/sites/3?scope=ordinary', body: { sortOrder: 10 } },
+    { method: 'PUT', url: '/api/sites/2?scope=ordinary', body: { sortOrder: 30 } },
   ]);
+});
+
+it('仅授权站点虽不显示，排序也不得跨越无法保留的固定位置', async () => {
+  await resizeViewport(1440);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([
+    { ...regular, id: 1, sortOrder: 0 },
+    { ...shared, id: 2, name: 'Codex', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', sortOrder: 0 },
+    { ...regular, id: 3, name: 'Third', sortOrder: 0 },
+  ]));
+  const page = within(await renderPage(<Sites />, '/sites'));
+  expect(page.queryByText('Codex')).toBeNull();
+  const panel = within(page.getByRole('row', { name: /Panel/ }));
+  await act(async () => panel.getByRole('button', { name: '↓' }).click());
+  expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
 });
 
 it('普通站点的探测保留模型范围并携带独立的站点范围', async () => {

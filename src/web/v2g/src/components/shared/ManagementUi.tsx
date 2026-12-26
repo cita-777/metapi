@@ -283,6 +283,7 @@ function plainText(node: ReactNode): string | undefined {
 
 export function Editor({
   title,
+  translateTitle = true,
   avatar,
   description,
   children,
@@ -298,6 +299,8 @@ export function Editor({
   footerStart,
 }: {
   title: string;
+  /** 标题是用户命名或已翻译的文案时，跳过自动翻译。 */
+  translateTitle?: boolean;
   /** 正在编辑或查看的对象，放在标题左侧。 */
   avatar?: ReactNode;
   description?: ReactNode;
@@ -343,7 +346,7 @@ export function Editor({
         <SheetHeader className={cn(avatar && "flex-row items-center gap-3.5")}>
           {avatar}
           <div className="grid min-w-0 gap-0.5">
-            <SheetTitle>{title}</SheetTitle>
+            <SheetTitle translate={translateTitle ? undefined : 'no'}>{title}</SheetTitle>
             {description && (
               <SheetDescription title={plainText(description)} className="truncate">
                 {description}

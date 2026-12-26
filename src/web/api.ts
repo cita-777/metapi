@@ -1564,7 +1564,11 @@ export const api = {
       method: "DELETE",
     }) as Promise<{ success: true }>,
 
-  getCheckinQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(checkinQuerySchema, await request<unknown>(`/api/checkin/logs${buildQueryString({ ...query, view: 'query', includeDetached: 1 })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
+  getCheckinQuery: async (query: RecordQuery & { includeDetached?: boolean }, options: ApiRequestOptions = {}) =>
+    parseContract(checkinQuerySchema, await request<unknown>(
+      `/api/checkin/logs${buildQueryString({ ...query, view: 'query', includeDetached: query.includeDetached === false ? 0 : 1 })}`,
+      options,
+    ), ZOD_RESPONSE_ERROR_MESSAGE),
   triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
   getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(eventsQuerySchema, await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
   getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => parseContract(announcementItemSchema, await request<unknown>(`/api/site-announcements/${id}`, options), ZOD_RESPONSE_ERROR_MESSAGE),

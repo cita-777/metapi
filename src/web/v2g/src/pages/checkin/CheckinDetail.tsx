@@ -11,7 +11,7 @@ import { api } from '../../../../api';
 import { formatDateTimeLocal } from '../../../../domain/displayFormat';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
 import { editConnectionPath } from '../management/siteSetup';
-import { CheckinReward, checkinLamp } from './checkinPresentation';
+import { CheckinReward, checkinLamp, useCheckinName } from './checkinPresentation';
 
 const RESULTS = { on: '已签到', warn: '已签到', error: '签到失败', off: '已跳过' } as const;
 
@@ -34,10 +34,12 @@ export function CheckinDetail({
     enabled: item.presetId !== null,
   });
   const lamp = checkinLamp(item.status);
+  const name = useCheckinName(item);
   const preset = item.presetId && (presets.data?.find((entry) => entry.id === item.presetId)?.label ?? item.presetId);
   return (
     <Editor
-      title={item.accountName ?? (item.accountId == null ? '连接已移除' : `#${item.accountId}`)}
+      title={name}
+      translateTitle={false}
       description={item.createdAt ? formatDateTimeLocal(item.createdAt) : undefined}
       onClose={onClose}
       footer={

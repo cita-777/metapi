@@ -447,9 +447,9 @@ export default function Sites() {
   const load = async () => {
     try {
       const rows = await api.getSites();
-      const sites: SiteRow[] = (rows || []).filter((row: SiteRow) => !requiresOAuth(row));
-      setSites(sites);
-      setSelectedSiteIds((current) => current.filter((id) => sites.some((site) => site.id === id)));
+      if (!Array.isArray(rows)) throw new Error('加载站点列表失败');
+      // 隐藏行仍有排序位置。只在显示与选择时过滤，排序时保留完整分组。
+      setSites(rows);
     } catch {
       toast.error('加载站点列表失败');
     } finally {
@@ -480,7 +480,11 @@ export default function Sites() {
   }, [editor]);
 
   const sortedSites = useMemo(
-    () => sortItemsForDisplay(sites.filter((site) => !enabledOnly || site.status !== 'disabled'), sortMode, (site) => site.totalBalance || 0),
+    () => sortItemsForDisplay(
+      sites.filter((site) => !requiresOAuth(site) && (!enabledOnly || site.status !== 'disabled')),
+      sortMode,
+      (site) => site.totalBalance || 0,
+    ),
     [sites, sortMode, enabledOnly],
   );
   const editableSiteIds = useMemo(
@@ -1116,8 +1120,7 @@ export default function Sites() {
   };
 
   const handleMoveCustomOrder = async (site: SiteRow, direction: 'up' | 'down') => {
-    const updates = buildCustomReorderUpdates(sites, site.id, direction, [...editableSiteIds])
-      .filter(({ id }) => editableSiteIds.has(id));
+    const updates = buildCustomReorderUpdates(sites, site.id, direction, [...editableSiteIds]);
     if (updates.length === 0) return;
 
     setOrderingSiteId(site.id);
