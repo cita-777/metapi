@@ -243,27 +243,15 @@ export function normalizeResponsesMessageItem(item: Record<string, unknown>): Re
     return normalizeResponsesToolLifecycleItem(item) ?? item;
   }
 
-  const role = asTrimmedString(item.role).toLowerCase() || 'user';
-  const normalizedContent = normalizeResponsesMessageContent(
-    firstMeaningfulValue(item.content, item.text),
-    role,
-  );
-
-  if (type === 'message') {
-    return withNormalizedResponsesInputStatus({
-      ...item,
-      role,
-      content: normalizedContent,
-    });
-  }
-
-  if (asTrimmedString(item.role)) {
-    return withNormalizedResponsesInputStatus({
-      ...item,
-      type: 'message',
-      role,
-      content: normalizedContent,
-    });
+  const rawRole = asTrimmedString(item.role);
+  if (type === 'message' || rawRole) {
+    const role = rawRole.toLowerCase() || 'user';
+    const message: Record<string, unknown> = { ...item, role };
+    if (type !== 'message') message.type = 'message';
+    // 没有可替代的 text 时保留原始空字符串，避免序列化时丢失必填的 content。
+    const content = firstMeaningfulValue(item.content, item.text);
+    if (content !== undefined) message.content = normalizeResponsesMessageContent(content, role);
+    return withNormalizedResponsesInputStatus(message);
   }
 
   if (typeof item.content === 'string' || typeof item.text === 'string') {

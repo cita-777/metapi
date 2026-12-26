@@ -118,7 +118,10 @@ export function useProxyConformance() {
     };
   }
 
-  function send(format: DownstreamFormat, model: string, token: string, stream = false, signal?: AbortSignal) {
+  function send(
+    format: DownstreamFormat, model: string, token: string, stream = false,
+    options: { signal?: AbortSignal; body?: Record<string, unknown> } = {},
+  ) {
     const headers = new Headers({ 'content-type': 'application/json' });
     if (token) {
       if (format === 'messages') headers.set('x-api-key', token);
@@ -129,7 +132,7 @@ export function useProxyConformance() {
       : format === 'responses' ? { model, stream, input: 'ping' }
       : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
     return fetch(address + downstreamPath(format, model, stream), {
-      method: 'POST', headers, signal, body: JSON.stringify(body),
+      method: 'POST', headers, signal: options.signal, body: JSON.stringify({ ...body, ...options.body }),
     });
   }
 
