@@ -1,4 +1,4 @@
-import { asTrimmedString, isRecord, parseJsonOrValue, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isRecord, parseJsonOrValue, parseJsonSafe, cloneJsonValue } from '../../../shared/values.js';
 import { buildClaudeMessageId } from '../../shared/streamEvents.js';
 import { normalizeUpstreamFinalResponse, toClaudeStopReason, type NormalizedFinalResponse } from '../../shared/normalized.js';
 import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
@@ -72,7 +72,15 @@ function extractNativeAnthropicContent(payload: unknown): AnthropicRecord[] | un
   return content.length > 0 ? content : undefined;
 }
 
+export function toAnthropicCustomToolInput(input: unknown): AnthropicRecord {
+  if (isRecord(input)) return cloneJsonValue(input);
+  const raw = typeof input === 'string' ? input : JSON.stringify(input) ?? '';
+  const parsed = parseJsonSafe(raw);
+  return isRecord(parsed) ? parsed : { value: raw };
+}
+
 function extractAnthropicContentFromResponsesPayload(payload: unknown): AnthropicRecord[] | undefined {
+  if (isRecord(payload) && payload.type === 'response.completed') payload = payload.response;
   if (!isRecord(payload) || !Array.isArray(payload.output)) return undefined;
 
   const contentBlocks: AnthropicRecord[] = [];
@@ -122,7 +130,9 @@ function extractAnthropicContentFromResponsesPayload(payload: unknown): Anthropi
         type: 'tool_use',
         id: toolUseId,
         name: asTrimmedString(outputItem.name) || 'tool',
-        input: isRecord(input) ? cloneJsonValue(input) : parseJsonOrValue(typeof input === 'string' ? input : ''),
+        input: itemType === 'custom_tool_call'
+          ? toAnthropicCustomToolInput(input)
+          : isRecord(input) ? cloneJsonValue(input) : parseJsonOrValue(typeof input === 'string' ? input : ''),
       });
       continue;
     }

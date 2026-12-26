@@ -174,6 +174,12 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     return true;
   };
 
+  const flushInterruptedClaude = () => {
+    if (input.downstreamFormat !== 'claude' || claudeContext.doneSent) return;
+    const lines = anthropicMessagesTransformer.stream.flushInterrupted(claudeContext);
+    if (lines.length) input.writeLines(lines);
+  };
+
   const finalize = () => {
     if (finalized) return;
     finalized = true;
@@ -192,10 +198,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       flushPendingWrites();
     }
 
-    // For native Anthropic streams, EOF without message_stop is not a clean
-    // completion. Forward the partial stream as-is instead of fabricating an
-    // end_turn/message_stop pair that makes clients think the run finished.
+    // 中途结束时只交付等待中的内容。原生 Messages 直通时没有待输出事件。
     if (input.downstreamFormat === 'claude' && !claudeContext.doneSent) {
+      flushInterruptedClaude();
       return;
     }
 
@@ -247,6 +252,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (consumed.handled) {
         if (eventBlock.event === 'error' || (parsedPayload as { type?: string } | null)?.type === 'error') {
           markFailed(parsedPayload);
+          finalize();
           input.writeLines(consumed.lines);
           return true;
         }
@@ -272,6 +278,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (isFailurePayload) {
         markFailed(parsedPayload);
         if (input.downstreamFormat === 'claude') {
+          finalize();
           const error = { type: 'api_error', message: terminalResult.errorMessage };
           input.writeLines([`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`]);
           return true;
@@ -357,6 +364,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         pullEvents: (buffer) => downstreamTransformer.pullSseEvents(buffer),
         handleEvent: handleEventBlock,
         onEof: finalize,
+        onReadError: input.downstreamFormat === 'claude' ? flushInterruptedClaude : undefined,
       });
       await lifecycle.run();
       return terminalResult;

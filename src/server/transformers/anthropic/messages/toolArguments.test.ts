@@ -229,8 +229,12 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
       { type: event + '.done', ...pos, [field]: full },
       { type: 'response.completed', response: { status: 'completed', output: [item] } },
     ];
-    expect(argumentDeltas(downstream, frames)).toEqual(['', prefix, suffix, '', '', '']);
-    expect(read(frames)).toBe(full);
+    const buffered = downstream === 'Messages' && type === 'custom_tool_call';
+    const expected = buffered ? JSON.stringify({ value: full }) : full;
+    expect(argumentDeltas(downstream, frames)).toEqual(buffered
+      ? ['', '', '', '', expected, '']
+      : ['', prefix, suffix, '', '', '']);
+    expect(read(frames)).toBe(expected);
   });
 
   it.each([['custom_tool_call', 'input'], ['function_call', 'arguments']])(
@@ -241,7 +245,14 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
       const frames = parts.map((delta) => ({
         type: `response.${type}_${field}.delta`, output_index: 0, item_id: call.id, delta, [field]: full,
       }));
-      expect(argumentDeltas(downstream, frames)).toEqual(parts);
+      if (downstream === 'Messages' && type === 'custom_tool_call') {
+        expect(argumentDeltas(downstream, [
+          ...frames,
+          { type: 'response.custom_tool_call_input.done', output_index: 0, item_id: call.id, input: full },
+        ])).toEqual(['', '', '', '', full]);
+      } else {
+        expect(argumentDeltas(downstream, frames)).toEqual(parts);
+      }
     },
   );
 
@@ -260,7 +271,8 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
 
   it.each(['arguments.done', 'output_item.done', 'completed'])('%s 保留自定义工具的原始文本差异', (source) => {
     const text = JSON.stringify(expected);
-    expect(read(snapshotFrames(source, original, text, true))).toBe(original + text);
+    const raw = read(snapshotFrames(source, original, text, true));
+    expect(downstream === 'Messages' ? JSON.parse(raw).value : raw).toBe(original + text);
   });
 
   it('数组顺序变化或占位对象被改写时仍传递差异，前缀匹配时只传后缀', () => {
@@ -271,14 +283,13 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
   });
 });
 
-it('函数参数前缀匹配和自定义工具的文本快照均无需解析 JSON', () => {
+it('函数参数前缀匹配无需解析 JSON，自定义工具仅在完成时解析一次', () => {
   const parse = vi.spyOn(JSON, 'parse');
   try {
     for (const frames of [
       snapshotFrames('arguments.done', args.slice(0, 2), args),
       snapshotFrames('output_item.done', args, args),
       snapshotFrames('completed', args, args + '\n'),
-      snapshotFrames('completed', args, '{ "skill": "demo:review" }', true),
     ]) {
       const context = messages.createStreamContext('gpt-test');
       const downstream = messages.createDownstreamContext();
@@ -288,6 +299,14 @@ it('函数参数前缀匹配和自定义工具的文本快照均无需解析 JSO
       }
     }
     expect(parse).not.toHaveBeenCalled();
+    const context = messages.createStreamContext('gpt-test');
+    const downstream = messages.createDownstreamContext();
+    const tail = '{ "skill": "demo:review" }';
+    for (const payload of snapshotFrames('completed', args, tail, true)) {
+      const event = messages.transformStreamEvent(payload, context, 'gpt-test');
+      messages.serializeStreamEvent(event, context, downstream);
+    }
+    expect(parse).toHaveBeenCalledExactlyOnceWith(args + tail);
   } finally {
     parse.mockRestore();
   }
@@ -437,7 +456,7 @@ it.each(['arguments.done', 'output_item.done', 'completed'])('Responses 仅通�
   ])).toEqual([[0, args]]);
 });
 
-it('custom_tool_call 的相邻相同分片原样输出，各完成事件都不再追加', () => {
+it('custom_tool_call 的相邻相同分片收全后输出一次，各完成事件都不再追加', () => {
   const item = { ...call, type: 'custom_tool_call', id: 'ct_a', input: calls[1].arguments };
   const pos = { output_index: 0, item_id: item.id };
   const fragments = [item.input.slice(0, -2), '}', '}'];
@@ -450,7 +469,7 @@ it('custom_tool_call 的相邻相同分片原样输出，各完成事件都不�
   ];
   const send = stream();
   expect(frames.map((frame) => send(frame).find((event) => event.delta?.partial_json)?.delta.partial_json))
-    .toEqual([undefined, ...fragments, undefined, undefined, undefined]);
+    .toEqual([undefined, undefined, undefined, undefined, item.input, undefined, undefined]);
   expect(toolBlocks(frames)).toEqual([[0, item.input]]);
 });
 
@@ -500,4 +519,88 @@ it('Chat 对象参数和包含自定义工具的 Responses 完整响应都保留
     { type: 'tool_use', id: call.call_id, name: call.name, input },
     { type: 'tool_use', id: 'call_b', name: 'Nested', input: inputs[1] },
   ]);
+});
+
+describe('Responses 自定义工具到 Messages', () => {
+  const custom = { ...call, type: 'custom_tool_call' };
+  const pos = { output_index: 0, item_id: custom.id };
+
+  it.each(['input.done', 'output_item.done', 'completed'])('JSON 形状的前缀等待 %s 才确定输入', (source) => {
+    const prefix = '{"a":1}';
+    const raw = prefix + ' tail';
+    const item = { ...custom, input: raw };
+    const frames = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...custom, input: '' } },
+      { type: 'response.custom_tool_call_input.delta', ...pos, delta: prefix },
+      { type: 'response.output_item.added', output_index: 1, item: calls[1] },
+      { type: 'response.custom_tool_call_input.delta', ...pos, delta: ' tail' },
+      ...(source === 'input.done' ? [{ type: 'response.custom_tool_call_input.done', ...pos, input: raw }] : []),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: [item, calls[1]] } },
+    ];
+    const chunks = frames.map(stream());
+    expect(chunks.slice(0, 4).flat().some((e) => e.type === 'content_block_stop' || e.delta?.partial_json)).toBe(false);
+    expect(chunks[4].some((e) => e.content_block?.id === calls[1].call_id)).toBe(true);
+    expect(toolBlocks(frames)).toEqual([[0, JSON.stringify({ value: raw })], [1, calls[1].arguments]]);
+  });
+
+  it.each(['42', '"x"', 'true', 'null', '[1]', ' text\n', '  ', '', '{"a":1}'])(
+    '流式与非流式都将 %j 转成对象并保留原文',
+    (raw) => {
+      const item = { ...custom, input: raw };
+      const response = { object: 'response', status: 'completed', output: [item] };
+      const expected = raw === '{"a":1}' ? { a: 1 } : { value: raw };
+      const completed = { type: 'response.completed', response };
+      for (const payload of [response, completed]) {
+        const final = messages.transformFinalResponse(payload, 'gpt-test');
+        expect(messages.serializeFinalResponse(final, undefined).content).toEqual([
+          { type: 'tool_use', id: custom.call_id, name: custom.name, input: expected },
+        ]);
+      }
+      expect(toolBlocks([completed])).toEqual([[0, JSON.stringify(expected)]]);
+    },
+  );
+});
+
+it('完整的函数输入立即放行等待的内容，工具之间的正文和思考不等结束帧', () => {
+  const send = stream();
+  expect(send(chat({ content: 'before' }))).toContainEqual(expect.objectContaining({ delta: { type: 'text_delta', text: 'before' } }));
+  send(chat({ tool_calls: [{ index: 0, function: { arguments: '{"a":' } }] }));
+  expect(send(chat({ reasoning_content: 'plan' }))).toEqual([]);
+  expect(send(chat({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] })))
+    .toMatchObject([
+      { delta: { partial_json: '1}' } }, { type: 'content_block_stop' },
+      { content_block: { type: 'thinking' } }, { delta: { thinking: 'plan' } },
+    ]);
+  expect(send(chat({ content: 'after' })).at(-1)?.delta).toEqual({ type: 'text_delta', text: 'after' });
+});
+
+it('独立的思考与正文等待正在接收的 custom 输入，正常结束时也可确认原文', () => {
+  const custom = { ...call, type: 'custom_tool_call' };
+  const pos = { output_index: 0, item_id: custom.id };
+  const send = stream();
+  send({ type: 'response.output_item.added', output_index: 0, item: { ...custom, input: '' } });
+  send({ type: 'response.custom_tool_call_input.delta', ...pos, delta: '{}' });
+  expect(send({ type: 'response.reasoning_summary_text.delta', output_index: 1, delta: 'plan' })).toEqual([]);
+  expect(send({ type: 'response.output_text.delta', output_index: 2, delta: 'text' })).toEqual([]);
+  send({ type: 'response.custom_tool_call_input.delta', ...pos, delta: ' tail' });
+  const end = send({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  expect(end.filter((e) => e.type === 'content_block_delta').map((e) => e.delta)).toEqual([
+    { type: 'input_json_delta', partial_json: JSON.stringify({ value: '{} tail' }) },
+    { type: 'thinking_delta', thinking: 'plan' },
+    { type: 'text_delta', text: 'text' },
+  ]);
+});
+
+it('后到的完整工具不能越过等待首个调用的正文', () => {
+  const frames = [
+    chat({ tool_calls: [{ index: 0, id: 'call_a', function: { arguments: '{"a":' } }] }),
+    chat({ content: 'before' }),
+    chat({ tool_calls: [{ index: 1, id: 'call_b', function: { arguments: '{"b":2}' } }] }),
+    chat({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] }),
+    chat({}, 'tool_calls'),
+  ];
+  expect(toolBlocks(frames)).toEqual([[0, '{"a":1}'], [2, '{"b":2}']]);
+  const starts = frames.flatMap(stream()).filter((e) => e.type === 'content_block_start');
+  expect(starts.map((e) => e.content_block.id ?? e.content_block.type)).toEqual(['call_a', 'text', 'call_b']);
 });

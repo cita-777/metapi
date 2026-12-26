@@ -34,6 +34,8 @@ export type StreamTransformContext = {
   toolCalls: Record<number, { id?: string; name?: string; arguments?: string }>;
   responsesToolCallIndexByOutputIndex: Record<number, number>;
   responsesToolCallIndexById: Record<string, number>;
+  // 自定义工具的完成帧可能没有新参数，仍须通知需要等待完整原文的下游。
+  responsesCustomTools?: Record<number, 'open' | 'done'>;
   nextResponsesToolCallIndex: number;
   responsesTextByIndex: Record<number, string>;
   responsesReasoningByIndex: Record<number, string>;
@@ -627,6 +629,7 @@ function buildResponsesToolCallDeltaFromItem(
   item: Record<string, unknown>,
   outputIndex: number,
   context: StreamTransformContext,
+  done: boolean,
 ): NormalizedStreamEvent | null {
   const itemType = asTrimmedString(item.type).toLowerCase();
   if (itemType !== 'function_call' && itemType !== 'custom_tool_call') return null;
@@ -644,6 +647,9 @@ function buildResponsesToolCallDeltaFromItem(
     itemId: item.id,
     callId: item.call_id,
   });
+  if (itemType === 'custom_tool_call') {
+    (context.responsesCustomTools ??= {})[canonicalIndex] = done ? 'done' : 'open';
+  }
   const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
   const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
   const knownTool = context.toolCalls[canonicalIndex] || {};
@@ -1416,7 +1422,7 @@ export function normalizeUpstreamStreamEvent(
         reasoningDelta: novelReasoning || undefined,
       };
     }
-    const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context);
+    const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context, type === 'response.output_item.done');
     if (toolCallEvent) {
       return toolCallEvent;
     }
@@ -1446,6 +1452,9 @@ export function normalizeUpstreamStreamEvent(
     const toolCallId = isNonEmptyString(payload.call_id) ? payload.call_id : payload.item_id;
     const toolName = payload.name;
     const isFunction = type.startsWith('response.function_call_arguments.');
+    if (!isFunction) {
+      (context.responsesCustomTools ??= {})[canonicalIndex] = type.endsWith('.done') ? 'done' : 'open';
+    }
     const snapshot = isFunction ? payload.arguments : payload.input;
     // 显式 delta 逐片追加。部分兼容上游在 .delta 事件中仅发送累计快照，按完成快照补差。
     const argumentsDelta = type.endsWith('.delta') && payload.delta != null
@@ -1492,6 +1501,9 @@ export function normalizeUpstreamStreamEvent(
           outputIndex: toolCall.outputIndex,
           callId: toolCall.id,
         });
+        if (toolCall.type === 'custom_tool_call') {
+          (context.responsesCustomTools ??= {})[canonicalIndex] = 'done';
+        }
         const knownTool = context.toolCalls[canonicalIndex] || {};
         const argumentsDelta = computeNovelResponsesDelta(
           knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
