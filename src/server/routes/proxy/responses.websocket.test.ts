@@ -1,3 +1,4 @@
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -28,10 +29,9 @@ const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) =>
 }));
 const trackedClientSockets = new Set<WebSocket>();
 let siteApiEndpointRows: Array<Record<string, unknown>> = [];
+const logValues = vi.fn((_: { errorMessage: string }) => ({ run: () => undefined }));
 const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: () => ({
-    run: () => undefined,
-  }),
+  values: logValues,
 }));
 
 vi.mock('../../services/tokenRouter.js', () => ({
@@ -378,6 +378,7 @@ describe('responses websocket transport', () => {
     reportTokenExpiredMock.mockReset();
     resolveProxyUsageWithSelfLogFallbackMock.mockClear();
     dbInsertMock.mockClear();
+    logValues.mockClear();
     siteApiEndpointRows = [];
 
     const selectedChannel = createSelectedChannel();
@@ -1018,6 +1019,9 @@ describe('responses websocket transport', () => {
       ],
     });
     expect(upstreamRequests[1]?.previous_response_id).toBeUndefined();
+    await vi.waitFor(() => expect(parseProxyLogMetadata(logValues.mock.calls.at(-1)?.[0].errorMessage ?? '').protocol)
+      .toMatchObject({ downstreamTransport: 'websocket', upstreamTransport: 'websocket',
+        dispatchCount: 2, retryReasons: ['previous_response'] }));
   });
 
   it('falls back to the HTTP responses executor when the upstream codex websocket upgrade returns 426', async () => {
@@ -1051,6 +1055,8 @@ describe('responses websocket transport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(message?.type).toBe('response.completed');
     expect(message?.response?.id).toBe('resp_http_fallback');
+    await vi.waitFor(() => expect(parseProxyLogMetadata(logValues.mock.calls.at(-1)?.[0].errorMessage ?? '').protocol)
+      .toMatchObject({ downstreamTransport: 'websocket', upstreamTransport: 'sse', dispatchCount: 1 }));
   });
 
   it('treats response.incomplete as a terminal HTTP fallback payload without appending websocket error', async () => {

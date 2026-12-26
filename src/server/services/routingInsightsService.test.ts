@@ -83,6 +83,55 @@ describe('routing insights persisted facts', () => {
     expect(await models({ clientFamily: 'codex' })).toEqual(['a', 'c']);
     expect(await models({ downstreamApiKeyId: 7, clientFamily: 'codex' })).toEqual(['a']);
   });
+  it('搜索排除协议元信息，仍能匹配原有前缀和报错正文', async () => {
+    const wire = '[wire:1|responses|sse|completed|/v1/responses,http,|/v1/responses,sse,oauth_refresh]';
+    const createdAt = '2026-12-07 04:00:00';
+    await db.insert(schema.proxyLogs).values({
+      modelRequested: 'alpha', status: 'success', createdAt, errorMessage: wire,
+    }).run();
+    for (const search of ['http', 'sse', 'completed', 'responses', 'oauth_refresh', '1']) {
+      const page = await query.queryInsightLogs({ search });
+      expect(page, search).toMatchObject({ items: [], total: 0, summary: { totalCount: 0 } });
+    }
+
+    const legacy = '[client:codex] [session:turn-x] [downstream:/v1/responses] [upstream:/messages] [usage:self-log]';
+    const error = 'HTTP 502 ] [wire:provider] gateway failed';
+    await db.insert(schema.proxyLogs).values([
+      { modelRequested: 'beta', status: 'failed', createdAt, errorMessage: `${wire} ${legacy} ${error}` },
+      { modelRequested: 'gamma', status: 'failed', createdAt, errorMessage: `${legacy} ${error}` },
+    ]).run();
+    for (const search of ['codex', 'turn-x', 'responses', '/messages', 'self-log', 'HTTP 502', '[wire:provider]', 'gateway']) {
+      const page = await query.queryInsightLogs({ search, limit: 1, offset: 1 });
+      expect(page, search).toMatchObject({
+        items: [{ modelRequested: 'beta', errorMessage: `${legacy} ${error}` }],
+        total: 2, summary: { totalCount: 2, failedCount: 2, successCount: 0 },
+      });
+    }
+    for (const [search, count] of [['oauth_refresh', 0], ['HTTP 502', 2]] as const) {
+      const prepared = await query.prepareInsightLogExport({ search }, Date.parse('2026-12-08T00:00:00Z'));
+      const rows: string[] = [];
+      for await (const row of prepared.csv) rows.push(row);
+      expect(prepared.count).toBe(count);
+      expect(rows).toHaveLength(count + 1);
+      if (count) expect(rows.slice(1).map((row) => row.split(',')[2])).toEqual(['"beta"', '"gamma"']);
+    }
+  });
+
+  it('格式错误、版本未知、出现在正文中的 wire 文本保持可搜索', async () => {
+    for (const errorMessage of [
+      '[wire:1|responses|sse|completed|/v1/messages,http,invalid] bad request',
+      '[wire:1|responses|sse|completed',
+      '[wire:2|responses|sse|completed] old',
+      'HTTP 502 [wire:1|responses|sse|completed] in body',
+      '[wire:1|chat|http|] [downstream:/chat] [wire:1|responses|sse|completed] in body',
+    ]) {
+      await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
+    }
+    const page = await query.queryInsightLogs({ search: 'completed' });
+    expect(page.total).toBe(5);
+    expect(page.items.every((item) => item.errorMessage?.includes('completed'))).toBe(true);
+  });
+
   it('密钥和客户端条件从查询串读取，非法值会被拒绝', async () => {
     const { insightLogQuerySchema } = await import('../contracts/insightLogQuery.js');
     expect(insightLogQuerySchema.parse({ downstreamApiKeyId: '7', clientFamily: 'codex' })).toEqual({
@@ -259,6 +308,9 @@ describe('routing insights persisted facts', () => {
       .values(
         Array.from({ length: 1002 }, (_, index) => ({
           status: 'failed',
+          errorMessage: index === 0
+            ? '[wire:1|chat|sse|upstream_error|/v1/messages,http,|/v1/messages,sse,body] [downstream:/v1/chat/completions]'
+            : '[downstream:/v1/chat/completions]',
           modelRequested: index === 0 ? ' =HYPERLINK("bad")' : 'matched',
           createdAt: '2026-12-07 04:00:00',
           totalTokens: 10,
@@ -281,6 +333,9 @@ describe('routing insights persisted facts', () => {
     for await (const part of prepared.csv) parts.push(part);
     expect(prepared.count).toBe(1002);
     expect(parts).toHaveLength(1003);
+    expect(parts[0]).toContain('downstreamProtocol,upstreamProtocol,upstreamEndpoint');
+    expect(parts[1]).toContain('"chat","messages","/v1/messages","sse","sse","true","2","body","upstream_error"');
+    expect(parts[2].trim()).toMatch(/(?:,""){9}$/);
     expect(parts.join('')).toContain('\' =HYPERLINK(""bad"")');
     expect(parts.join('')).not.toContain('late-backdated');
     await expect(

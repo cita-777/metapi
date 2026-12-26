@@ -178,6 +178,19 @@ describe('模型详情', () => {
     return { ...view, panel: within(await screen.findByRole('dialog', { name: 'gpt-a' })) };
   };
 
+  it('按客户端协议区分支持、未知和不支持的通道数', async () => {
+    const empty = { supported: 0, unknown: 0, unsupported: 0 };
+    serve([marketplaceModel('gpt-a', { protocolCounts: {
+      chat: empty, messages: empty, gemini: empty, responses: { supported: 2, unknown: 3, unsupported: 4 },
+    } })]);
+    const { panel } = await open();
+    expect(panel.getByText('同协议通道')).toBeTruthy();
+    const table = within(panel.getByRole('table'));
+    expect(table.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['协议', '支持', '未知', '不支持']);
+    const row = within(table.getByRole('row', { name: /Responses/ }));
+    expect(row.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['2', '3', '4']);
+  });
+
   it('从列表打开后写进地址，关闭后恢复', async () => {
     serve([marketplaceModel('gpt-a')]);
     const { address } = renderPage(<ModelsPage />, { path: '/models' });

@@ -8,7 +8,10 @@ import { introspectLiveSchema, materializeFreshSchema } from './schemaIntrospect
 import mysql from 'mysql2/promise';
 import { and, sql } from 'drizzle-orm';
 import { MySqlDialect } from 'drizzle-orm/mysql-core';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { exactTextMatch } from './textComparison.js';
+import { createRuntimeSchemaClient } from './runtimeSchemaBootstrap.js';
+import { proxyLogSearchText } from './proxyLogSearch.js';
 
 const dbDir = dirname(fileURLToPath(import.meta.url));
 const schemaContractPath = resolve(dbDir, 'generated/schemaContract.json');
@@ -21,6 +24,33 @@ const postgresParity = process.env.DB_PARITY_POSTGRES_URL ? it : it.skip;
 
 // Keep external database DDL budgets separate from the default unit-test timeout.
 describe('live schema parity', { timeout: 120_000 }, () => {
+  for (const dialect of ['mysql', 'postgres'] as const) {
+    const run = dialect === 'mysql' ? mysqlParity : postgresParity;
+    run(`${dialect} 日志搜索仅忽略开头有效的协议元信息`, async () => {
+      const connectionString = dialect === 'mysql' ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const client = await createRuntimeSchemaClient({ dialect, connectionString });
+      const driver = dialect === 'mysql' ? new MySqlDialect() : new PgDialect();
+      const prefix = '[wire:1|responses|sse|completed|/v1/responses,http,|/v1/responses,sse,oauth_refresh]';
+      try {
+        for (const [raw, visible] of [
+          [prefix, ''],
+          [`${prefix} [client:codex] HTTP 502 ] [wire:provider]`, '[client:codex] HTTP 502 ] [wire:provider]'],
+          [`${prefix} ${prefix} error`, `${prefix} error`],
+          ['[wire:1|chat|http|] [usage:upstream]', '[usage:upstream]'],
+          ['[wire:1|chat|HTTP|] error', '[wire:1|chat|HTTP|] error'],
+          ['[wire:1|chat|http|invalid] error', '[wire:1|chat|http|invalid] error'],
+          ['[wire:1|chat|http|', '[wire:1|chat|http|'],
+        ]) {
+          const text = proxyLogSearchText(sql`${raw}`, dialect);
+          const query = driver.sqlToQuery(sql`select case when ${text} = ${visible} then 1 else 0 end`);
+          expect(await client.queryScalar(query.sql, query.params), raw).toBe(1);
+        }
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
   sqliteParity('matches the contract for sqlite', async () => {
     isolateTestTmpdir();
     const sqliteUrl = await materializeFreshSchema('sqlite');

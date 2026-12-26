@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseProxyLogMetadata } from '../../shared/proxyLogMeta.js';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +79,23 @@ describe('1.x ProxyLogs 无账号和站点失败记录展示', () => {
 
   afterEach(cleanup);
 
+  it('列表只标出协议转换与多次发送，详情给出发送原因', async () => {
+    const entry = {
+      ...noChannelLog, modelRequested: 'gpt-example',
+      protocol: parseProxyLogMetadata('[wire:1|responses|sse|upstream_error|/v1/messages,http,|/v1/messages,http,body]').protocol,
+    };
+    apiMock.getProxyLogsQuery.mockResolvedValue({ items: [entry], total: 1, page: 1, pageSize: 50 });
+    apiMock.getProxyLogDetail.mockResolvedValue(entry);
+    render(<MemoryRouter><ToastProvider><ProxyLogs /></ToastProvider></MemoryRouter>);
+    expect(await screen.findByText('已转换')).toBeTruthy();
+    expect(screen.getByText('发送 2 次')).toBeTruthy();
+    expect(screen.queryByText('调整请求字段')).toBeNull();
+    fireEvent.click(screen.getByText('gpt-example'));
+    expect(await screen.findByText('Responses → Messages')).toBeTruthy();
+    expect(screen.getByText('调整请求字段')).toBeTruthy();
+    expect(screen.getByText('SSE → HTTP')).toBeTruthy();
+  });
+
   it('正常展示没有账号和站点的无通道失败记录并在展开详情后显示错误原因', async () => {
     render(
       <MemoryRouter>
@@ -101,6 +119,7 @@ describe('1.x ProxyLogs 无账号和站点失败记录展示', () => {
       expect(apiMock.getProxyLogDetail).toHaveBeenCalledWith(5031);
       expect(screen.getByText('No available channels for this model')).toBeTruthy();
     });
+    expect(screen.queryByText('发送次数')).toBeNull();
     expect(screen.getByText('未知站点')).toBeTruthy();
     expect(screen.getByText('未知账号')).toBeTruthy();
     expect(screen.getByText('/v1/chat/completions')).toBeTruthy();

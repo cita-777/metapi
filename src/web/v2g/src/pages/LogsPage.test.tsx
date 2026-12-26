@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { settings } from '@/demo/fixtures/settings';
@@ -177,6 +178,26 @@ describe('使用日志', () => {
     const items = await screen.findAllByRole('listitem');
     expect(within(items[0]!).getByText('命令行')).toBeTruthy();
     expect(within(items[1]!).queryByText('命令行')).toBeNull();
+  });
+
+  it('只标记转换或多次发送，展开后显示实际协议和传输方式', async () => {
+    const entry = log({
+      protocol: parseProxyLogMetadata('[wire:1|messages|websocket|completed|/v1/responses,sse,|/v1/responses,sse,oauth_refresh]').protocol,
+    });
+    serve(page([entry, log({ id: 2 }), log({
+      id: 3, protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol,
+    })]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs', width: 375 });
+    expect(await screen.findAllByText('已转换')).toHaveLength(1);
+    expect(screen.getAllByText('发送 2 次')).toHaveLength(1);
+    expect(screen.queryByText('未转换')).toBeNull();
+    fireEvent.click(screen.getByText('已转换'));
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    expect(drawer.getByText('Messages → Responses')).toBeTruthy();
+    expect(drawer.getByText('WebSocket → SSE')).toBeTruthy();
+    expect(drawer.getByText('刷新凭据')).toBeTruthy();
+    expect(drawer.getByText('发送次数')).toBeTruthy();
   });
 
   it('从链接打开一条失败记录：先说原因，再列调用信息和计费明细；关闭后地址复原', async () => {

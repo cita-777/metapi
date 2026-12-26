@@ -1,3 +1,4 @@
+import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
@@ -421,6 +422,7 @@ export type ProxyLogBillingDetails = {
 } | null;
 
 export type ProxyLogListItem = {
+  protocol?: ProxyProtocolLog;
   id: number;
   createdAt: string;
   modelRequested: string;

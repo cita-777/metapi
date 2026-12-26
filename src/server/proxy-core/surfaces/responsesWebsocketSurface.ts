@@ -1,3 +1,4 @@
+import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { randomUUID } from 'node:crypto';
@@ -491,6 +492,7 @@ async function forwardCodexWebsocketTurn(input: {
           headers: prepared.headers,
           body: prepared.body,
           credentialRevision: source && [source.accountIdentityRevision, source.tokenId, source.tokenRevision].join('/'),
+          onDispatch: (recovered) => lifecycle?.websocketTrace?.websocket(prepared.path, recovered ? 'previous_response' : undefined),
           onIntermediateEvent: forward,
         });
       } catch (error) {
@@ -642,7 +644,7 @@ export async function handleResponsesWebsocketConnection(
         keyId: currentAuth.key?.id ?? null,
         keyName: currentAuth.key?.name ?? 'global',
         policy: currentAuth.policy,
-      });
+      }, new ProxyDispatchTrace());
       if (!lifecycle.admitted) {
         lifecycle.release();
         await writeResponsesWebsocketError(socket, 429, 'Proxy busy: global concurrency limit reached');

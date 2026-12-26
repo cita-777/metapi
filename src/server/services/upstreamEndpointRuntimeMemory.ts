@@ -1,4 +1,5 @@
 import { isClaudeFamilyModel } from '../shared/modelBrand.js';
+import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { createHash } from 'node:crypto';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { DownstreamFormat } from '../transformers/shared/normalized.js';
@@ -40,7 +41,10 @@ export type EndpointCapabilityProfile = {
   wantsContinuationAwareResponses: boolean;
 };
 
+type AccountEvidence = { support: 'supported' | 'unsupported'; expiresAt: number };
 type EndpointRuntimeState = {
+  // 调度仍然按站点排序。展示时只采信这个账户实际观察到的结果，不能把错误中的建议当成成功。
+  accountEvidence: Map<number, Partial<Record<UpstreamEndpointRuntimeEndpoint, AccountEvidence>>>;
   preferredEndpoint: UpstreamEndpointRuntimeEndpoint | null;
   preferredUpdatedAtMs: number;
   lastTouchedAtMs: number;
@@ -166,6 +170,7 @@ function getOrCreateEndpointRuntimeState(key: string, nowMs = Date.now()): Endpo
   }
 
   const initial: EndpointRuntimeState = {
+    accountEvidence: new Map(),
     preferredEndpoint: null,
     preferredUpdatedAtMs: nowMs,
     lastTouchedAtMs: nowMs,
@@ -222,6 +227,31 @@ function shouldRememberSuccessfulEndpoint(input: {
 }): boolean {
   if (input.downstreamFormat !== 'responses') return true;
   return input.endpoint === 'responses';
+}
+
+function recordAccountEvidence(
+  state: EndpointRuntimeState,
+  input: { accountId?: number; endpoint: UpstreamEndpointRuntimeEndpoint; requestPath?: string },
+  support: AccountEvidence['support'],
+  expiresAt: number,
+) {
+  if (!input.accountId) return;
+  // 候选名称可能经过提供方适配。只有实际派发到该协议，才能作为同协议能力的依据。
+  if (input.requestPath && classifyProxyEndpoint(input.requestPath)?.protocol !== input.endpoint) return;
+  const previous = state.accountEvidence.get(input.accountId);
+  state.accountEvidence.set(input.accountId, { ...previous, [input.endpoint]: { support, expiresAt } });
+}
+
+export function getAccountEndpointEvidence(input: {
+  siteId: number;
+  accountId: number;
+  modelName: string;
+  downstreamFormat: UpstreamEndpointRuntimePreference;
+  endpoint: UpstreamEndpointRuntimeEndpoint;
+}) {
+  const key = buildEndpointRuntimeStateKey({ ...input, capabilityProfile: buildEndpointCapabilityProfile(input) });
+  const evidence = endpointRuntimeStates.get(key)?.accountEvidence.get(input.accountId)?.[input.endpoint];
+  return evidence && evidence.expiresAt > Date.now() ? evidence.support : 'unknown';
 }
 
 export function getUpstreamEndpointRuntimeStateSnapshot(input: {
@@ -327,6 +357,8 @@ export function resetUpstreamEndpointRuntimeState(): void {
 }
 
 export function recordUpstreamEndpointSuccess(input: {
+  accountId?: number;
+  requestPath?: string;
   siteId: number;
   endpoint: UpstreamEndpointRuntimeEndpoint;
   downstreamFormat: UpstreamEndpointRuntimePreference;
@@ -354,6 +386,7 @@ export function recordUpstreamEndpointSuccess(input: {
     capabilityProfile,
   });
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
+  recordAccountEvidence(state, input, 'supported', nowMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS);
   state.preferredEndpoint = input.endpoint;
   state.preferredUpdatedAtMs = nowMs;
   delete state.blockedUntilMsByEndpoint[input.endpoint];
@@ -367,6 +400,8 @@ export function recordUpstreamEndpointSuccess(input: {
 }
 
 export function recordUpstreamEndpointFailure(input: {
+  accountId?: number;
+  requestPath?: string;
   siteId: number;
   endpoint: UpstreamEndpointRuntimeEndpoint;
   downstreamFormat: UpstreamEndpointRuntimePreference;
@@ -396,6 +431,7 @@ export function recordUpstreamEndpointFailure(input: {
     capabilityProfile,
   });
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
+  recordAccountEvidence(state, input, 'unsupported', nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS);
   state.blockedUntilMsByEndpoint[input.endpoint] = nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS;
 
   const suggestedEndpoint = inferSuggestedEndpointFromError(input.endpoint, input.errorText);

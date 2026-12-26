@@ -18,7 +18,9 @@ import {
   normalizeTokenRouterFailureCooldownMaxSec,
   TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
 } from '../config.js';
-import { getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
+import type { ModelProtocolCounts } from '../shared/modelsMarketplace.js';
+import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence } from './channelProtocolSupport.js';
+import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
 import {
   MODEL_UNSUPPORTED_PATTERNS,
@@ -1413,6 +1415,24 @@ function channelSupportsRequestedModel(channelSourceModel: string | null | undef
   return false;
 }
 
+function matchEnabledRoute(routes: RouteRow[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
+  const matchedSupportedPattern = downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern));
+
+  if (downstreamPolicy.allowedRouteIds.length > 0 && !matchedSupportedPattern) {
+    const allowSet = new Set(downstreamPolicy.allowedRouteIds);
+    routes = routes.filter((route) => allowSet.has(route.id));
+  }
+
+  return routes.find((route) => isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
+    || routes.find((route) => (
+      !isExplicitGroupRoute(route)
+      && isExactTokenRouteModelPattern(route.modelPattern)
+      && route.modelPattern.trim() === model
+    ))
+    || routes.find((route) => !isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
+    || routes.find((route) => !isExplicitGroupRoute(route) && matchesModelPattern(model, route.modelPattern));
+}
+
 function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: DownstreamRoutingPolicy): boolean {
   const supportedPatterns = policy.supportedModels;
   const hasSupportedPatterns = supportedPatterns.length > 0;
@@ -1956,6 +1976,66 @@ export class TokenRouter {
       downstreamPolicy,
       excludeChannelIds,
     );
+  }
+
+  /** 仅为管理端批量读取快照，不探测上游、不触发选路或写入健康状态。 */
+  async countModelProtocolChannels(
+    models: string[],
+    downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
+  ): Promise<Record<string, ModelProtocolCounts>> {
+    const enabled = await loadEnabledRoutes();
+    const routes = new Map<number, RouteRow>();
+    const matched = new Map<string, RouteRow | undefined>();
+    for (const model of new Set(models)) {
+      const route = isModelAllowedByDownstreamPolicy(model, downstreamPolicy)
+        ? matchEnabledRoute(enabled, model, downstreamPolicy)
+        : undefined;
+      if (route) routes.set(route.id, route);
+      matched.set(model, route);
+    }
+    const matches = await loadRouteMatches([...routes.values()], enabled);
+    const nowIso = new Date().toISOString();
+    return Object.fromEntries([...matched].map(([requestedModel, route]) => {
+      const counts = this.countProtocolChannelsForMatch(
+        route && matches.get(route.id), requestedModel, downstreamPolicy, nowIso,
+      );
+      return [requestedModel, counts];
+    }));
+  }
+
+  private countProtocolChannelsForMatch(
+    match: RouteMatch | undefined,
+    requestedModel: string,
+    downstreamPolicy: DownstreamRoutingPolicy,
+    nowIso: string,
+  ): ModelProtocolCounts {
+    const counts = Object.fromEntries(conversationProtocols.map((protocol) =>
+      [protocol, { supported: 0, unknown: 0, unsupported: 0 }])) as ModelProtocolCounts;
+    if (!match) return counts;
+    const mapped = resolveMappedModel(requestedModel, match.route.modelMapping);
+    const bypassSourceModelCheck = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
+    const seen = new Set<number>();
+    for (const candidate of match.channels) {
+      if (seen.has(candidate.channel.id)) continue;
+      const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mapped, candidate.channel.sourceModel);
+      const options = { requestedModel, actualModel, bypassSourceModelCheck, downstreamPolicy, nowIso };
+      if (this.getCandidateEligibilityReasons(candidate, options).length) continue;
+      seen.add(candidate.channel.id);
+      const members = isOauthRouteUnitCandidate(candidate) ? this.getEligibleRouteUnitMembers(candidate, options) : [candidate];
+      const evidence = members.map(({ site, account }) => ({
+        siteId: site.id, accountId: account.id, modelName: actualModel, platform: site.platform,
+        supportedEndpointTypes: getCachedModelEndpointTypes({ site, account, modelName: actualModel }),
+      }));
+      for (const protocol of conversationProtocols) {
+        const states = evidence.map((member) => channelProtocolSupport({
+          ...member, runtime: readChannelProtocolEvidence(member, protocol),
+        }, protocol));
+        // OAuth 池始终按一个外层通道计数。
+        const support = states.includes('supported') ? 'supported' : states.includes('unknown') ? 'unknown' : 'unsupported';
+        counts[protocol][support] += 1;
+      }
+    }
+    return counts;
   }
 
   async explainSelection(
@@ -3126,24 +3206,7 @@ export class TokenRouter {
   }
 
   private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy): Promise<RouteMatch | null> {
-    let routes = await loadEnabledRoutes();
-
-    const matchedSupportedPattern = downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern));
-
-    if (downstreamPolicy.allowedRouteIds.length > 0 && !matchedSupportedPattern) {
-      const allowSet = new Set(downstreamPolicy.allowedRouteIds);
-      routes = routes.filter((route) => allowSet.has(route.id));
-    }
-
-    const matchedRoute = routes.find((route) => isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
-      || routes.find((route) => (
-        !isExplicitGroupRoute(route)
-        && isExactTokenRouteModelPattern(route.modelPattern)
-        && route.modelPattern.trim() === model
-      ))
-      || routes.find((route) => !isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
-      || routes.find((route) => !isExplicitGroupRoute(route) && matchesModelPattern(model, route.modelPattern));
-
+    const matchedRoute = matchEnabledRoute(await loadEnabledRoutes(), model, downstreamPolicy);
     if (!matchedRoute) return null;
 
     return await this.loadRouteMatch(matchedRoute);

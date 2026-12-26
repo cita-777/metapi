@@ -1,3 +1,5 @@
+import type { ProxyRetryReason } from '../../../shared/proxyLogMeta.js';
+import type { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import {
@@ -22,6 +24,7 @@ import {
 } from 'undici';
 
 export type ProxyRuntimeRequest = {
+  retryReason?: ProxyRetryReason;
   endpoint: 'chat' | 'messages' | 'responses';
   path: string;
   headers: Record<string, string>;
@@ -30,6 +33,7 @@ export type ProxyRuntimeRequest = {
 };
 
 export type RuntimeDispatchInput = {
+  dispatchTrace?: ProxyDispatchTrace;
   siteUrl: string;
   request: ProxyRuntimeRequest;
   targetUrl?: string;
@@ -70,10 +74,10 @@ export async function performFetch(
   const combinedSignal = input.signal && init.signal
     ? AbortSignal.any([input.signal, init.signal as AbortSignal])
     : (input.signal ?? init.signal);
-  return fetch(requestUrl, {
-    ...init,
-    signal: combineRequestSignal(combinedSignal),
-  });
+  const options = { ...init, signal: combineRequestSignal(combinedSignal) };
+  return input.dispatchTrace
+    ? input.dispatchTrace.fetch(request.path, requestUrl, options, request.retryReason)
+    : fetch(requestUrl, options);
 }
 
 function hasZstdContentEncoding(contentEncoding: string | null): boolean {

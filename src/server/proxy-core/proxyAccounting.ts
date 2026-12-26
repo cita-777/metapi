@@ -1,3 +1,5 @@
+import type { ProxyTransport, StreamEndReason } from '../../shared/proxyLogMeta.js';
+import { ProxyDispatchTrace } from './proxyDispatchTrace.js';
 import type { ProxySourceSnapshot } from '../services/proxySourceSnapshot.js';
 import { getResponseHeader } from '../shared/headers.js';
 import { getCurrentRequestLifecycle } from './logicalRequestLifecycle.js';
@@ -11,6 +13,8 @@ import type { parseProxyUsage } from '../services/proxyUsageParser.js';
 import type { DownstreamClientContext } from './downstreamClientContext.js';
 
 export type SurfaceProxyLog = {
+  dispatchTrace?: ProxyDispatchTrace;
+  downstreamTransport?: ProxyTransport;
   warningScope: string;
   selected: {
     sourceSnapshot?: ProxySourceSnapshot;
@@ -47,7 +51,12 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     const stopped = termination === 'client_abort' || termination === 'timeout';
     const sourceSnapshot = input.selected.sourceSnapshot;
     const createdAt = formatUtcSqlDateTime(new Date());
+    const terminationReason: StreamEndReason = stopped ? termination
+      : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error';
+    const trace = input.dispatchTrace ?? lifecycle?.websocketTrace ?? new ProxyDispatchTrace();
+    const transport = lifecycle?.websocketTrace ? 'websocket' : input.downstreamTransport ?? (input.isStream ? 'sse' : 'http');
     const normalizedErrorMessage = composeProxyLogMessage({
+      protocol: trace.take(input.downstreamPath, transport, terminationReason),
       clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'
         ? input.clientContext.clientKind
         : null,
@@ -61,7 +70,7 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     await insertProxyLog({
       sourceSnapshot: sourceSnapshot ?? null,
       accessTypeSnapshot: sourceSnapshot ? (sourceSnapshot.credentialType === 'oauth' ? 'oauth' : 'account') : null,
-      terminationReason: stopped ? termination : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error',
+      terminationReason,
       routeId: input.selected.channel.routeId,
       channelId: input.selected.channel.id,
       accountId: input.selected.account.id,

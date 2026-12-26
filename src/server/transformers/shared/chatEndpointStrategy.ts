@@ -66,7 +66,8 @@ export function createChatEndpointStrategy(input: CreateChatEndpointStrategyInpu
           endpoint: ctx.request.endpoint,
           forceNormalizeClaudeBody: true,
         });
-        const normalizedResponse = await input.dispatchRequest(normalizedClaudeRequest);
+        const retry = { ...normalizedClaudeRequest, retryReason: 'body' as const };
+        const normalizedResponse = await input.dispatchRequest(retry);
 
         if (normalizedResponse.ok) {
           return {
@@ -99,6 +100,7 @@ export function createChatEndpointStrategy(input: CreateChatEndpointStrategyInpu
 
       const minimalRequest = {
         ...ctx.request,
+        retryReason: 'media_type' as const,
         headers: minimalHeaders,
       };
       const minimalResponse = await input.dispatchRequest(minimalRequest, ctx.targetUrl);

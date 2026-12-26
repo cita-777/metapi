@@ -1,3 +1,4 @@
+import { protocolLabels } from '../../../../domain/proxyProtocolPresentation';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight, Copy, Play, Plus, Power, PowerOff } from 'lucide-react';
@@ -39,6 +40,7 @@ export function ModelInspector({
   resources: ModelsResources;
   onClose: () => void;
 }) {
+  const { protocolCounts } = model.detail;
   const { routesByModelId, modelAccess, toggleAccounts, saving } = resources;
   const [query, setQuery] = useState('');
   const access = modelAccess.get(model.id);
@@ -124,6 +126,33 @@ export function ModelInspector({
           },
         ]}
       />
+      {protocolCounts && (
+        <Field group label="同协议通道">
+          <table className="w-full table-fixed text-right text-sm tabular-nums [&_th]:font-medium [&_th]:py-1">
+            <thead className="cb-muted text-xs">
+              <tr>
+                <th scope="col" className="w-1/3 text-left">协议</th>
+                <th scope="col">支持</th>
+                <th scope="col">未知</th>
+                <th scope="col">不支持</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(['chat', 'responses', 'messages', 'gemini'] as const).map((protocol) => {
+                const counts = protocolCounts[protocol];
+                return (
+                  <tr key={protocol} className="break-words">
+                    <th scope="row" className="text-left" translate="no">{protocolLabels[protocol]}</th>
+                    <td>{counts.supported}</td>
+                    <td>{counts.unknown}</td>
+                    <td>{counts.unsupported}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </Field>
+      )}
       {model.detail.description && (
         <p translate="no" className="cb-muted text-sm leading-relaxed">
           {model.detail.description}

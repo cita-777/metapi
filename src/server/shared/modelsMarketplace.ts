@@ -1,3 +1,11 @@
+import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
+
+export type ModelProtocolCounts = Record<ConversationProtocol, {
+  supported: number;
+  unknown: number;
+  unsupported: number;
+}>;
+
 export type ModelGroupPrice = {
   quotaType: number;
   inputPerMillion?: number;
@@ -44,6 +52,7 @@ export type MarketplaceAccount = {
 };
 
 export type MarketplaceModel = {
+  protocolCounts?: ModelProtocolCounts;
   name: string;
   accountCount: number;
   tokenCount: number;

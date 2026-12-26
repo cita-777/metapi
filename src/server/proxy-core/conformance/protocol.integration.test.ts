@@ -1,3 +1,4 @@
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
@@ -75,6 +76,13 @@ async function checkSuccess(row: Combination, stream: boolean) {
   await harness.expectBilledOnce(created, {
     channelId: created.first, stream, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
+  const [log] = await created.logs();
+  expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({
+    downstreamProtocol: row.downstream, upstreamProtocol: row.upstream,
+    converted: row.downstream !== row.upstream, dispatchCount: 1,
+    downstreamTransport: stream ? 'sse' : 'http', upstreamTransport: stream ? 'sse' : 'http',
+    streamEndReason: stream ? 'completed' : null,
+  });
 }
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
@@ -96,7 +104,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
       expect(primary.requests).toMatchObject([{
         ...expectedRequest(row, 'mock-slow', true), aborted: true,
       }]);
-      expect(await logs()).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'client_abort' }]);
+      const entries = await logs();
+      expect(entries).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'client_abort' }]);
+      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.streamEndReason).toBe('client_abort');
     }, { interval: 10, timeout: 2000 });
   });
 
@@ -116,7 +126,10 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(primary.requests).toMatchObject(paths.map((path) => ({ path, model: source, status, stream: false })));
     expect(backup.requests).toMatchObject([expectedRequest(row, 'recovered', false)]);
     await vi.waitFor(async () => {
-      expect(await logs()).toMatchObject([
+      const entries = await logs();
+      expect(entries.map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol?.dispatchCount))
+        .toEqual([...(row.downstream === 'gemini' ? [paths.length] : paths.map(() => 1)), 1]);
+      expect(entries).toMatchObject([
         // Gemini 汇总同站端点尝试，其余协议逐端点落库。
         ...(row.downstream === 'gemini' ? [source] : paths).map(() => ({
           channelId: first, httpStatus: status, terminationReason: 'upstream_error', retryCount: 0,
@@ -147,7 +160,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
       expect(raw).not.toMatch(/message_stop|"finishReason":"STOP"/);
     }
     await vi.waitFor(async () => {
-      expect(await logs()).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
+      const entries = await logs();
+      expect(entries).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
+      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.streamEndReason).toBe('upstream_error');
     }, { interval: 10 });
   });
 

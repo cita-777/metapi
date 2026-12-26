@@ -1,6 +1,7 @@
 export type ProxyLogUsageSource = 'upstream' | 'self-log' | 'unknown' | null;
 
 export type ParsedProxyLogMetadata = {
+  protocol?: ProxyProtocolLog;
   clientKind: string | null;
   sessionId: string | null;
   downstreamPath: string | null;
@@ -10,3 +11,33 @@ export type ParsedProxyLogMetadata = {
 };
 
 export declare function parseProxyLogMetadata(rawMessage: string): ParsedProxyLogMetadata;
+export declare const proxyProtocolPrefix: RegExp;
+
+export type ConversationProtocol = 'chat' | 'messages' | 'responses' | 'gemini';
+export type ProxyProtocol = ConversationProtocol | 'completions' | 'embeddings' | 'images' | 'search' | 'rerank' | 'videos';
+export type ProxyTransport = 'http' | 'sse' | 'websocket';
+export type ProxyRetryReason = 'body' | 'headers' | 'media_type' | 'oauth_refresh' | 'previous_response'
+  | 'compact' | 'transport' | 'endpoint' | 'address' | 'capacity';
+export type StreamEndReason = 'completed' | 'upstream_error' | 'client_abort' | 'timeout';
+export type ProxyDispatch = {
+  endpoint: string;
+  transport: ProxyTransport;
+  retryReason?: ProxyRetryReason;
+};
+export type ProxyProtocolObservation = {
+  downstreamProtocol: ProxyProtocol;
+  downstreamTransport: ProxyTransport;
+  dispatches: ProxyDispatch[];
+  streamEndReason: StreamEndReason | null;
+};
+export type ProxyProtocolLog = ProxyProtocolObservation & {
+  upstreamProtocol: ProxyProtocol | null;
+  upstreamEndpoint: string | null;
+  upstreamTransport: ProxyTransport | null;
+  converted: boolean | null;
+  dispatchCount: number;
+  retryReasons: ProxyRetryReason[];
+};
+
+export declare function classifyProxyEndpoint(path: string): { endpoint: string; protocol: ProxyProtocol } | null;
+export declare function serializeProxyProtocol(observation: ProxyProtocolObservation): string;

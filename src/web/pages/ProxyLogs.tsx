@@ -1,3 +1,4 @@
+import { protocolFacts, protocolMarkers } from "../domain/proxyProtocolPresentation.js";
 import { formatDateTimeInputValue } from "../dateTime.js";
 import { copyToClipboard } from "../browser.js";
 import React, {
@@ -37,6 +38,10 @@ import { formatDateTimeLocal } from "./helpers/checkinLogTime.js";
 import ModernSelect from "../components/ModernSelect.js";
 import { parseProxyLogPathMeta } from "./helpers/proxyLogPathMeta.js";
 import { tr } from "../i18n.js";
+
+const logSiteBadgeStyle: React.CSSProperties = {
+  fontSize: 11, whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "min(180px, 100%)",
+};
 
 type ProxyLogRenderItem = ProxyLogListItem & {
   billingDetails?: ProxyLogBillingDetails;
@@ -2618,12 +2623,15 @@ export default function ProxyLogs() {
                   }
                 >
                   <div className="mobile-inline-meta-row">
+                    {protocolMarkers(detailLog.protocol).map((marker) => (
+                      <span key={marker} className="badge badge-muted">{marker}</span>
+                    ))}
                     <SiteBadgeLink
                       siteId={siteIdByName.get(
                         (log.siteName || "").trim(),
                       )}
                       siteName={log.siteName}
-                      badgeStyle={{ fontSize: 11 }}
+                      badgeStyle={logSiteBadgeStyle}
                     />
                     {clientDisplay.primary ? (
                       <span
@@ -2709,7 +2717,7 @@ export default function ProxyLogs() {
                               (log.siteName || "").trim(),
                             )}
                             siteName={log.siteName}
-                            badgeStyle={{ fontSize: 11 }}
+                            badgeStyle={logSiteBadgeStyle}
                           />
                         }
                       />
@@ -2722,8 +2730,11 @@ export default function ProxyLogs() {
                           value={firstByteLabel.replace(/^首字\s*/, "")}
                         />
                       ) : null}
+                      {protocolFacts(detailLog.protocol).map(({ label, value }) => (
+                        <MobileField key={label} label={label} value={<span style={{ overflowWrap: "anywhere" }}>{value}</span>} />
+                      ))}
                       <MobileField
-                        label="重试"
+                        label="换通道次数"
                         value={log.retryCount > 0 ? log.retryCount : 0}
                       />
                       <MobileField
@@ -2776,7 +2787,7 @@ export default function ProxyLogs() {
                         </div>
                       )}
                       {detail && pathMeta.errorMessage.trim().length > 0 && (
-                        <div style={{ color: "var(--color-danger)" }}>
+                        <div style={{ color: "var(--color-danger)", overflowWrap: "anywhere" }}>
                           {pathMeta.errorMessage}
                         </div>
                       )}
@@ -2800,7 +2811,7 @@ export default function ProxyLogs() {
                 <th style={{ textAlign: "right" }}>输入</th>
                 <th style={{ textAlign: "right" }}>输出</th>
                 <th style={{ textAlign: "right" }}>花费</th>
-                <th style={{ textAlign: "center" }}>重试</th>
+                <th style={{ textAlign: "center" }}>换通道次数</th>
               </tr>
             </thead>
             <tbody>
@@ -2810,6 +2821,7 @@ export default function ProxyLogs() {
                 const detailLog: ProxyLogRenderItem = detail
                   ? { ...log, ...detail }
                   : log;
+                const markers = protocolMarkers(detailLog.protocol);
                 const pathMeta = parseProxyLogPathMeta(
                   detailLog.errorMessage ?? undefined,
                 );
@@ -2884,7 +2896,7 @@ export default function ProxyLogs() {
                         >
                           <ModelBadge
                             model={log.modelRequested}
-                            style={{ alignSelf: "flex-start" }}
+                            style={{ alignSelf: "flex-start", whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: 230 }}
                           />
                           {downstreamKeySummary ? (
                             <div
@@ -2897,7 +2909,7 @@ export default function ProxyLogs() {
                               {downstreamKeySummary}
                             </div>
                           ) : null}
-                          {streamModeLabel || firstByteLabel ? (
+                          {streamModeLabel || firstByteLabel || markers.length > 0 ? (
                             <div
                               style={{
                                 display: "flex",
@@ -2905,6 +2917,9 @@ export default function ProxyLogs() {
                                 flexWrap: "wrap",
                               }}
                             >
+                              {markers.map((marker) => (
+                                <span key={marker} className="badge badge-muted">{marker}</span>
+                              ))}
                               {streamModeLabel ? (
                                 <span
                                   className="badge badge-muted"
@@ -2945,7 +2960,7 @@ export default function ProxyLogs() {
                             (log.siteName || "").trim(),
                           )}
                           siteName={log.siteName}
-                          badgeStyle={{ fontSize: 11 }}
+                          badgeStyle={logSiteBadgeStyle}
                         />
                       </td>
                       <td
@@ -3057,6 +3072,8 @@ export default function ProxyLogs() {
                                     "1px solid var(--color-border-light)",
                                   fontSize: 12,
                                   lineHeight: 1.9,
+                                  whiteSpace: "normal",
+                                  overflowWrap: "anywhere",
                                   color: "var(--color-text-secondary)",
                                 }}
                               >
@@ -3349,6 +3366,12 @@ export default function ProxyLogs() {
                                   )}
                                 </div>
 
+                                {protocolFacts(detailLog.protocol).map(({ label, value }) => (
+                                  <div key={label} style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                    <strong style={{ color: "var(--color-primary)" }}>{label}</strong>
+                                    <span style={{ overflowWrap: "anywhere" }}>{value}</span>
+                                  </div>
+                                ))}
                                 <div
                                   style={{
                                     display: "flex",
