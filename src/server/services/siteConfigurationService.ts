@@ -1,6 +1,6 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
-import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
+import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
@@ -498,8 +498,11 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
-      if (changesKeyRole && await tx.select({ id: schema.accounts.id }).from(schema.accounts)
-        .where(eq(schema.accounts.siteId, id)).get()) return 'key-role';
+      if (changesKeyRole) {
+        if (!ordinaryOnly) await lockSiteForWrite(tx, id);
+        const accounts = tx.select({ id: schema.accounts.id }).from(schema.accounts).where(eq(schema.accounts.siteId, id));
+        if (await (runtimeDbDialect === 'sqlite' ? accounts : accounts.for('update')).get()) return 'key-role';
+      }
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),

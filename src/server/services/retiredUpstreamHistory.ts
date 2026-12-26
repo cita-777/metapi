@@ -223,7 +223,8 @@ export async function purgeRetiredIdentityOperations(tx: Tx, ids: RetirementIds)
     }
   }
   for (const op of operations) {
-    const owner = op.resourceType === 'account' ? ids.accounts : ids.tokens;
+    const owner = op.resourceType === 'site-model-key' ? ids.sites
+      : op.resourceType === 'model-key' || op.resourceType === 'account' ? ids.accounts : ids.tokens;
     if (owner.has(op.resourceId) || belongsToRetiredUpstream(ids, op.beforeIdentity) || belongsToRetiredUpstream(ids, op.afterIdentity)) {
       await tx.delete(table).where(eq(table.operationKey, op.operationKey)).run();
     }

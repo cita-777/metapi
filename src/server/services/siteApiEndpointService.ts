@@ -1,4 +1,4 @@
-import { normalizeOpenRouterUrl } from '../../shared/platformIdentity.js';
+import { resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { errorMessage } from '../shared/errors.js';
 import { asc, eq } from 'drizzle-orm';
 import { Headers, Response } from 'undici';
@@ -273,7 +273,7 @@ export async function selectSiteApiEndpointTarget(
   site: SiteRow,
   now?: string | Date,
 ): Promise<SiteApiEndpointTarget | null> {
-  const endpointUrl = (url: string) => normalizeSiteApiEndpointBaseUrl(site.platform === 'openrouter' ? normalizeOpenRouterUrl(url) : url);
+  const endpointUrl = (url: string) => normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, url));
   const nowIso = toIsoTimestamp(now);
   const endpoints = await db.select().from(schema.siteApiEndpoints)
     .where(eq(schema.siteApiEndpoints.siteId, site.id))

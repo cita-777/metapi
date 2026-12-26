@@ -7,6 +7,7 @@ import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { buildEndpointModelContextLengthScope, extractContextLengthsFromPayload, setModelContextLengths } from '../modelContextLengthCache.js';
 import type { PricingModel } from '../modelPricingService.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type BalanceInfo, type CreateApiTokenOptions, type TokenVerifyResult } from './base.js';
+import { resolveOpenRouterApiUrl } from './openrouterUrl.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
 
 function uncertainCreation() {
@@ -64,7 +65,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
 
   // 禁止重定向和自动重试。尤其不能在 POST /keys 结果不明时重发或回显响应正文。
   private async request(baseUrl: string, path: string, token: string, body?: object) {
-    const url = await this.resolvePrimaryUrl(baseUrl);
+    const url = stripTrailingSlashes(resolveOpenRouterApiUrl(this.platformName, baseUrl));
     const signal = AbortSignal.timeout(10_000);
     const response = await this.fetchJsonResponse(`${url}${path}`, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal,

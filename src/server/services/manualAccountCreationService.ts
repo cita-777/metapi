@@ -1,4 +1,6 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { requireUnchangedSite } from './siteWriteScope.js';
+import { savePastedModelKey } from './accountTokenService.js';
 import { createManagedModelKey, withModelKeyCreationLock } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
@@ -275,7 +277,13 @@ async function createManualAccountWithProxy({
   const created = managed && tokenType === 'session' && body.autoCreateModelKey === true
     ? await createManagedModelKey({ site, adapter, managementKey: accessToken, insertAccount, limitUsd: body.limitUsd, creationId: body.creationId })
     : undefined;
-  const result = created?.account ?? await insertAccount();
+  const saveManagedAccount = () => db.transaction(async (tx: typeof db) => {
+    await requireUnchangedSite(tx, site);
+    const owner = await insertAccount(tx);
+    if (tokenType === 'session' && apiToken) await savePastedModelKey(tx, owner, apiToken);
+    return owner;
+  });
+  const result = created?.account ?? await (managed ? saveManagedAccount() : insertAccount());
   if (created) apiToken = created.token.token;
   const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || adapter.supportsApiKeyBalance;
   let queuedTaskId: string | undefined;

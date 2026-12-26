@@ -1,4 +1,4 @@
-import { modelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
 import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useRef, useState } from "react";
 import { ApiError } from "../../../../api";
@@ -131,6 +131,9 @@ export function TokenEditor({
     (account) => String(account.id) === accountId,
   );
   const managed = usesManagementKey(target?.site.platform);
+  const modelKeyCreation = useModelKeyCreation(managed ? Number(accountId) : 0, {
+    expectedIdentityRevision: target?.identityRevision,
+  });
   const createsUpstream = !savedTokenId && draft.mode === "upstream";
   // 站点只返回了带星号的令牌时，填好完整令牌就直接启用；平时的启用和停用在列表里操作。
   const incomplete = value !== undefined && value.valueStatus !== "ready";
@@ -217,7 +220,7 @@ export function TokenEditor({
                 isDefault: canBeDefault && draft.isDefault,
                 modelAllowlist: draft.modelAllowlist,
                 ...(draft.token ? { token: draft.token } : {}),
-                ...(createsUpstream && managed ? modelKeyCreation(draft.limitUsd, operationKey.current) : createsUpstream
+                ...(createsUpstream && managed ? modelKeyCreation(draft.limitUsd) : createsUpstream
                   ? {
                       unlimitedQuota: draft.unlimitedQuota,
                       remainQuota: draft.unlimitedQuota

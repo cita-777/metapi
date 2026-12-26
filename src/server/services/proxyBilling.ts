@@ -36,6 +36,7 @@ interface ResolveProxyLogBillingInput {
     accessToken?: string | null;
     apiToken?: string | null;
   };
+  tokenValue?: string;
   modelName: string;
   parsedUsage: ProxyBillingUsageSummary;
   resolvedUsage: ResolvedProxyUsageSummary;
@@ -65,6 +66,7 @@ export async function resolveProxyLogBilling(
   const billingInput = {
     site: input.site,
     account: input.account,
+    tokenValue: input.tokenValue,
     modelName: input.modelName,
     promptTokens: input.resolvedUsage.promptTokens,
     completionTokens: input.resolvedUsage.completionTokens,

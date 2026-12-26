@@ -1,7 +1,7 @@
 import { useRowLoading } from '../../components/useRowLoading.js';
 import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
-import { modelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
-import { copyToClipboard, createUuid } from '../../browser.js';
+import { useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
+import { copyToClipboard } from '../../browser.js';
 import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -15,7 +15,8 @@ import { formatDateTimeLocal } from '../helpers/checkinLogTime.js';
 import {
   isTruthyFlag,
   parsePositiveInt,
-  resolveAccountCredentialMode,
+  isAccountSyncable,
+  type SyncableAccount,
 } from '../helpers/accountConnection.js';
 import ModernSelect from '../../components/ModernSelect.js';
 import { MobileCard, MobileField } from '../../components/MobileCard.js';
@@ -49,27 +50,7 @@ type AccountTokenSyncResult = {
   };
 };
 
-type SyncableAccount = {
-  id: number;
-  username?: string | null;
-  accessToken?: string | null;
-  status?: string | null;
-  credentialMode?: string | null;
-  capabilities?: {
-    proxyOnly?: boolean;
-  } | null;
-  site?: {
-    status?: string | null;
-    name?: string | null;
-  } | null;
-};
-
 const ACCOUNT_SELECT_SEARCH_PLACEHOLDER = '筛选账号（名称 / 站点）';
-
-const isAccountSyncable = (account: any) =>
-  resolveAccountCredentialMode(account) === 'session'
-  && account?.status === 'active'
-  && account?.site?.status !== 'disabled';
 
 const resolveSyncStatus = (result: AccountTokenSyncResult | null | undefined): SyncStatus => {
   const raw = String(result?.status || '').toLowerCase();
@@ -112,7 +93,6 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     group: 'default',
     unlimitedQuota: true,
     remainQuota: '',
-    creationId: createUuid(),
     limitUsd: '',
     paste: false,
     token: '',
@@ -158,6 +138,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const [groupLoading, setGroupLoading] = useState(false);
   const [editGroupOptions, setEditGroupOptions] = useState<string[]>(['default']);
   const managed = usesManagementKey(accounts.find((account) => account.id === form.accountId)?.site?.platform);
+  const modelKeyCreation = useModelKeyCreation(managed ? form.accountId : 0, { open: showAdd });
   const editingManaged = usesManagementKey(editingToken?.site?.platform);
   const deleting = deleteConfirm ? tokens.filter((token) =>
     deleteConfirm.mode === 'single' ? token.id === deleteConfirm.tokenId : selectedTokenIds.includes(token.id)) : [];
@@ -595,7 +576,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       if (managed && form.paste && !form.token.trim()) throw new Error('请填写模型 Key');
       await api.addAccountToken(managed ? {
         accountId: form.accountId, name: form.name,
-        ...(form.paste ? { token: form.token.trim() } : modelKeyCreation(form.limitUsd, form.creationId)),
+        ...(form.paste ? { token: form.token.trim() } : modelKeyCreation(form.limitUsd)),
       } : {
         accountId: form.accountId,
         name: form.name,
@@ -718,7 +699,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   }, [load, toast]);
 
   const handleToggleAdd = useCallback(() => {
-    setForm((previous) => ({ ...previous, creationId: createUuid(), token: '', paste: false, limitUsd: '' }));
+    setForm((previous) => ({ ...previous, token: '', paste: false, limitUsd: '' }));
     setShowAdd((prev) => {
       const nextOpen = !prev;
       if (!nextOpen) setCreateHintModelName('');
@@ -1062,7 +1043,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                 setForm((prev) => ({
                   ...prev,
                   accountId: Number.parseInt(nextValue, 10) || 0,
-                  group: '', token: '', paste: false, creationId: createUuid(), limitUsd: '',
+                  group: '', token: '', paste: false, limitUsd: '',
                 }));
               }}
               options={[

@@ -4,14 +4,25 @@ import { hasOauthProvider } from './accountExtraConfig.js';
 
 export const sharedOAuthSiteMessage = '站点还有订阅账号，无法从普通连接页面更改整站设置';
 
+// SQLite 的顶层事务已串行。外部数据库先锁同一站点行，再检查或写入关联账号。
+export async function lockSiteForWrite(tx: typeof db, id: number) {
+  const { sites } = schema;
+  const query = tx.select({ platform: sites.platform, url: sites.url }).from(sites).where(eq(sites.id, id));
+  return (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+}
+
+export async function requireUnchangedSite(tx: typeof db, site: Pick<typeof schema.sites.$inferSelect, 'id' | 'platform' | 'url'>) {
+  const current = await lockSiteForWrite(tx, site.id);
+  if (!current || current.platform !== site.platform || current.url !== site.url) {
+    throw new Error('验证期间站点已变更，请重新打开表单');
+  }
+}
+
 /** 普通页整站修改在提交时复核。外部数据库按站点、账号顺序锁定，与其他整站更新保持一致。 */
 export async function siteHasOAuthAccounts(id: number, tx?: typeof db): Promise<boolean> {
   const database = tx ?? db;
   const lock = tx !== undefined && runtimeDbDialect !== 'sqlite';
-  if (lock) {
-    await database.select({ id: schema.sites.id }).from(schema.sites)
-      .where(eq(schema.sites.id, id)).for('update').get();
-  }
+  if (lock) await lockSiteForWrite(database, id);
   const query = database.select({
     oauthProvider: schema.accounts.oauthProvider, extraConfig: schema.accounts.extraConfig,
   }).from(schema.accounts).where(eq(schema.accounts.siteId, id)).orderBy(schema.accounts.id);

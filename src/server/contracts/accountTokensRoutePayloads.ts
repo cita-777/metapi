@@ -4,6 +4,7 @@ import { modelKeyCreationFields, batchActionPayloadSchema } from './sharedPayloa
 
 const accountTokenCreatePayloadSchema = z.object({
   ...modelKeyCreationFields,
+  expectedIdentityRevision: z.number().int().positive().optional(),
   accountId: z.number().int().positive(),
   name: z.string().optional(),
   modelAllowlist: z.array(z.string().trim().min(1).max(256)).max(1000).nullable().optional(),

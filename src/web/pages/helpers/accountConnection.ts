@@ -10,6 +10,28 @@ export function resolveAccountCredentialMode(account: any): 'session' | 'apikey'
     : 'apikey';
 }
 
+export type SyncableAccount = {
+  id: number;
+  hasModelKey?: boolean;
+  username?: string | null;
+  accessToken?: string | null;
+  status?: string | null;
+  credentialMode?: string | null;
+  capabilities?: {
+    proxyOnly?: boolean;
+  } | null;
+  site?: {
+    status?: string | null;
+    name?: string | null;
+  } | null;
+};
+
+export function isAccountSyncable(account: SyncableAccount): boolean {
+  return resolveAccountCredentialMode(account) === 'session'
+    && account.status === 'active'
+    && account.site?.status !== 'disabled';
+}
+
 export function parsePositiveInt(input: string | null): number {
   const normalized = (input || '').trim();
   if (!/^\d+$/.test(normalized)) return 0;

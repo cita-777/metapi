@@ -54,6 +54,7 @@ interface PricingCacheEntry {
   fetchedAt: number;
   ttlMs: number;
   data: PricingData | null;
+  triedChannelKey: boolean;
 }
 
 interface RoutingReferenceCostCacheEntry {
@@ -74,6 +75,8 @@ export interface EstimateProxyCostInput {
     accessToken?: string | null;
     apiToken?: string | null;
   };
+  /** 仅供支持按模型 Key 读取目录的适配器取价，不进入缓存或计费明细。 */
+  tokenValue?: string;
   modelName: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -141,6 +144,7 @@ export interface ProxyBillingDetails {
 }
 
 const pricingCache = new Map<string, PricingCacheEntry>();
+const pendingModelCatalogs = new Map<string, Promise<PricingData | null>>();
 const routingReferenceCostCache = new Map<string, RoutingReferenceCostCacheEntry>();
 
 function normalizeModelPrice(value: unknown): number | null {
@@ -353,11 +357,17 @@ function syncRoutingReferenceCostCache(
   });
 }
 
-async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
+function alternatePricingKey(input: EstimateProxyCostInput): string | undefined {
+  const key = input.tokenValue?.trim();
+  return key && key !== input.account.accessToken?.trim() && key !== input.account.apiToken?.trim()
+    && getAdapter(input.site.platform)?.getModelPricing ? key : undefined;
+}
+
+async function fetchPricingData(input: EstimateProxyCostInput, channelKey?: string): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
   const adapter = getAdapter(input.site.platform);
   if (adapter?.getModelPricing) {
-    const token = input.account.apiToken?.trim();
+    const token = channelKey ?? input.account.apiToken?.trim();
     if (!token || token === input.account.accessToken?.trim()) return null;
     return adapter.getModelPricing(baseUrl, token).catch(() => null);
   }
@@ -385,38 +395,36 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
 
 async function getPricingDataCached(input: EstimateProxyCostInput): Promise<PricingData | null> {
   const key = getCacheKey(input);
-  const now = Date.now();
+  // 默认 Key 的查询可能正在进行。等它写入缓存，再决定是否需要用实际转发 Key 补查。
+  const pending = pendingModelCatalogs.get(key);
+  if (pending) await pending;
   const cached = pricingCache.get(key);
-  if (cached && now - cached.fetchedAt < cached.ttlMs) {
+  if (cached && Date.now() - cached.fetchedAt < cached.ttlMs) {
     if (cached.data && !routingReferenceCostCache.has(key)) {
       syncRoutingReferenceCostCache(key, cached.fetchedAt, cached.ttlMs, cached.data);
     }
-    return cached.data;
+    if (cached.data || cached.triedChannelKey || !alternatePricingKey(input)) return cached.data;
   }
-
-  const data = await fetchPricingData(input);
-  const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-  pricingCache.set(key, {
-    fetchedAt: now,
-    ttlMs,
-    data,
-  });
-  syncRoutingReferenceCostCache(key, now, ttlMs, data);
-  return data;
+  return refreshPricingDataCache(input);
 }
 
 async function refreshPricingDataCache(input: EstimateProxyCostInput): Promise<PricingData | null> {
   const key = getCacheKey(input);
-  const now = Date.now();
-  const data = await fetchPricingData(input);
-  const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-  pricingCache.set(key, {
-    fetchedAt: now,
-    ttlMs,
-    data,
-  });
-  syncRoutingReferenceCostCache(key, now, ttlMs, data);
-  return data;
+  const pending = pendingModelCatalogs.get(key);
+  if (pending) return pending;
+  const load = async () => {
+    const now = Date.now();
+    const channelKey = alternatePricingKey(input);
+    const data = await fetchPricingData(input, channelKey);
+    const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
+    pricingCache.set(key, { fetchedAt: now, ttlMs, data, triedChannelKey: !!channelKey });
+    syncRoutingReferenceCostCache(key, now, ttlMs, data);
+    return data;
+  };
+  if (!getAdapter(input.site.platform)?.getModelPricing) return load();
+  const request = load().finally(() => pendingModelCatalogs.delete(key));
+  pendingModelCatalogs.set(key, request);
+  return request;
 }
 
 export function getCachedModelRoutingReferenceCost(input: {

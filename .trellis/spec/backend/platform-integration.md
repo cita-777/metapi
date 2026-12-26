@@ -25,11 +25,16 @@
 ### OpenRouter 与模型 Key
 
 - 只按解析后的精确主机名 `openrouter.ai` 识别，预设和转发目标统一使用 `https://openrouter.ai/api/v1`。保留已显式选择其他平台的站点。适配器声明 `prefersNativeEndpoints` 时，三种对话协议按下游格式选择原生端点，仍经过共享能力排序和回退。
+- OpenRouter 的凭据请求、模型探测和代理转发在发出请求前统一检查目标地址，包含站点备用端点。允许自定义 HTTPS 地址，HTTP 仅供本机回环使用。
 - `usesManagementKey()` 声明管理凭据语义。普通 API Key 连接仅写 `apiToken`，管理 Key 使用 `accessToken`。新建、编辑、换绑和手填令牌用 `GET /key` 核对 `is_management_key`。管理 Key 不参与模型发现、探测、定价或转发回退。用模型 Key 读 `GET /models/user`，按文本输入和输出筛选，保留模型 ID 及上下文，失败不得回退到公开目录。`getModelPricing` 只发布可换算的固定单价，允许零价。
+- 计费按连接缓存价格。冷缓存优先用实际转发的模型 Key。默认 Key 的查询失败后，在 60 秒失败缓存内可用不同的转发 Key 补查一次，并发请求复用同一次查询。成功后同步更新路由参考价，缓存不保存 Key。
+- 新建连接和更换管理身份时，已验证的手填模型 Key 与所属连接在同一事务内保存，跳过模型发现也必须有可管理的令牌记录。旧身份的令牌保持隔离，自动创建的令牌不再重复登记。
+- 管理 Key 平台新增连接时先锁定并复核站点的平台和地址，改变管理 Key 类型前先锁定站点再检查连接。SQLite 复用顶层事务队列，MySQL 和 Postgres 在事务内按站点、账号顺序使用 `FOR UPDATE`。
 - 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额，其他 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
-- 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两代界面在提交前说明远端操作，同一表单复用 `creationId`。提交前在 `resourceIdentityOperations` 登记操作，不在后台重发。
+- 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两代界面在提交前说明远端操作，同一表单按站点或连接复用 `creationId`。V2g 令牌页还发送首次选中连接时的 `expectedIdentityRevision`，代次不符在操作登记和请求上游前返回 409。提交前在 `resourceIdentityOperations` 登记操作，不在后台重发。
 - 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。未传 ID 的客户端在同一去重窗口内遵循相同规则。释放失败时仍返回原始错误。
 - `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。此平台删除只移除本地记录，界面须明确说明。
+- 账号备份完整保留 `resourceIdentityOperations`。建 Key 登记中 `model-key` 归属连接，代次为正数。`site-model-key` 归属站点，代次为 0。原有 `account`、`token` 仍要求正数代次。历史清理按资源类型核对归属，不能因其他类型的编号相同删除登记。
 
 ## 4. 错误与处理
 
@@ -40,6 +45,7 @@
 | 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
 | 新建断线、超时、408、5xx 或 2xx 回执异常 | 保留登记，提示先核对，同一操作不得再次发出 POST。未分类错误也保留登记 |
 | 上游已创建但本地保存失败或连接身份已变化 | 保留登记，提示名称和远端清理步骤 |
+| 模型 Key 已保存但模型发现或路由重建失败 | 返回已提交的令牌回执和脱敏的 `coverageRefresh` 失败项，提示用户单独刷新模型 |
 | 已移除上游或别名 | 拒绝创建和修改，旧备份在覆盖前拒绝，不转入其他平台 |
 | 目标宿主不匹配 | 拒绝变更身份，保留原连接 |
 | 普通页对有订阅的站点整站操作 | 单条返回 409，批量列入失败项，其余逐项执行 |
@@ -56,6 +62,7 @@
 ## 6. 必需回归
 
 - `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
+- 通过正式导出与导入回读两类建 Key 登记，覆盖默认 Key 失败后的并发取价、主备地址与探测校验、验证期间站点变更、手填令牌、连接代次冲突和提交后的刷新失败。
 - `platforms/index.test.ts`、`platformIdentity.test.ts`、`retiredPlatforms.test.ts` 检查注册、别名、标题、地址、管理视图与批量边界。
 - `newApi.accessToken.test.ts` 覆盖状态恢复、额度换算和并发刷新。`oauth.test.ts` 与 `retiredPlatforms.test.ts` 验证空宿主、已停用的混合宿主、拒绝错误地址与账号开关不变。
 - `platforms/keyPagination.test.ts`、`accountTokens.upstream.test.ts`、`accountTokens.sync.test.ts` 检查页码、远端请求和最终本地状态。

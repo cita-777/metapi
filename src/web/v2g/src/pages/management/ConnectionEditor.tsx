@@ -1,4 +1,4 @@
-import { modelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
 import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -183,6 +183,7 @@ export function ConnectionEditor({
     ) : [];
   const modes = availableModes(selectedSite);
   const managed = usesManagementKey(selectedSite?.platform);
+  const modelKeyCreation = useModelKeyCreation(managed ? Number(siteId) : 0);
   const panel = !managed && modes.includes("session");
   const sub2api = selectedSite?.platform === "sub2api";
   // 编程套餐类站点没有模型列表接口：按预设填好推荐模型并跳过验证，否则无法添加或编辑。
@@ -610,7 +611,7 @@ export function ConnectionEditor({
                 ...metadata,
                 ...(managed && !apiKeyMode ? {
                   autoCreateModelKey: draft.autoCreateModelKey,
-                  ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd, operationKey.current) : {}),
+                  ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd) : {}),
                 } : {}),
                 // 批量添加时由服务器按“名称 #1”编号，不能让每条都用同一个显示名。
                 ...(batch ? { displayName: undefined, accessTokens: keys } : {}),

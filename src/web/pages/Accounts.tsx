@@ -1,5 +1,4 @@
-import { modelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
-import { createUuid } from '../browser.js';
+import { useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
 import { ModelKeyFields } from './accounts/ModelKeyFields.js';
 import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -28,6 +27,8 @@ import {
 import {
   isTruthyFlag,
   parsePositiveInt,
+  isAccountSyncable,
+  type SyncableAccount,
   resolveAccountCredentialMode,
 } from "./helpers/accountConnection.js";
 import {
@@ -101,7 +102,6 @@ function createTokenForm(credentialMode: "session" | "apikey" = "session") {
     skipModelFetch: false,
     autoCreateModelKey: true,
     limitUsd: "",
-    creationId: createUuid(),
   };
 }
 
@@ -297,12 +297,14 @@ export default function Accounts() {
     [sites, activeSegment, addMode],
   );
   const managed = usesManagementKey(selectedTokenSite?.platform);
+  const modelKeyCreation = useModelKeyCreation(managed ? tokenForm.siteId : 0, { open: showAdd });
   const editingManaged = usesManagementKey(editingAccount?.site?.platform);
-  const missingKeyAction = (account: { id: number; hasModelKey?: boolean }) => account.hasModelKey === false && (
-    <button className="btn btn-link" onClick={() => navigate(`/accounts?segment=tokens&create=1&accountId=${account.id}`)}>
-      新建或粘贴
-    </button>
-  );
+  const missingKeyAction = (account: SyncableAccount) =>
+    account.hasModelKey === false && isAccountSyncable(account) && (
+      <button className="btn btn-link" onClick={() => navigate(`/accounts?segment=tokens&create=1&accountId=${account.id}`)}>
+        新建或粘贴
+      </button>
+    );
   const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
   const isSub2ApiSelected =
     (selectedTokenSite?.platform || "").toLowerCase() === "sub2api";
@@ -566,7 +568,7 @@ export default function Accounts() {
         credentialMode,
         ...(managed && credentialMode === "session" ? {
           autoCreateModelKey: tokenForm.autoCreateModelKey,
-          ...(tokenForm.autoCreateModelKey ? modelKeyCreation(tokenForm.limitUsd, tokenForm.creationId) : {}),
+          ...(tokenForm.autoCreateModelKey ? modelKeyCreation(tokenForm.limitUsd) : {}),
         } : {}),
         skipModelFetch: !managed && tokenForm.skipModelFetch,
         proxyUrl: tokenForm.proxyUrl.trim() || undefined,
@@ -1844,7 +1846,7 @@ export default function Accounts() {
                         setTokenForm((f) => ({
                           ...f,
                           siteId: nextSiteId,
-                          ...(changesManagement ? { accessToken: "", platformUserId: "", creationId: createUuid(), limitUsd: "", autoCreateModelKey: true } : {}),
+                          ...(changesManagement ? { accessToken: "", platformUserId: "", limitUsd: "", autoCreateModelKey: true } : {}),
                         }));
                         setVerifyResult(null);
                       }}

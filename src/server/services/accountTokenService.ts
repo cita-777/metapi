@@ -265,7 +265,7 @@ async function ensureDefaultTokenForAccountInTransaction(
   tokenValue: string,
   options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; chosenByUser?: boolean } | undefined,
   database: typeof db,
-  owner: typeof schema.accounts.$inferSelect,
+  owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
 ): Promise<number | null> {
   const normalizedToken = normalizeTokenValue(tokenValue);
   if (!normalizedToken) return null;
@@ -335,6 +335,16 @@ async function ensureDefaultTokenForAccountInTransaction(
 
   await updateAccountApiToken(accountId, normalizedToken, database);
   return target.id;
+}
+
+// 新增连接和更换管理身份共用所属事务，不能留下只有账号字段、没有令牌记录的模型 Key。
+export async function savePastedModelKey(
+  tx: typeof db, owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>, token: string,
+) {
+  const id = await ensureDefaultTokenForAccountInTransaction(
+    owner.id, token, { source: 'manual', chosenByUser: true }, tx, owner,
+  );
+  if (id == null) throw new Error('创建令牌失败');
 }
 
 export async function setDefaultToken(tokenId: number): Promise<boolean> {

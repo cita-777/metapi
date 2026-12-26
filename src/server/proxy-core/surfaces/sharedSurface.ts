@@ -520,6 +520,7 @@ export async function recordSurfaceSuccess(input: {
     const billing = await resolveProxyLogBilling({
       site: input.selected.site,
       account: input.selected.account,
+      tokenValue: input.selected.tokenValue,
       modelName: input.modelName,
       parsedUsage: input.parsedUsage,
       resolvedUsage,

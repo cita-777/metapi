@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
-import { exactTextMatch } from '../db/textComparison.js';
+import { db, schema } from '../db/index.js';
+import { requireUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
@@ -89,11 +89,7 @@ export async function createManagedModelKey(input: CreateInput) {
     if (typeof created === 'boolean') throw new Error('可能已创建，请先到 OpenRouter 核对，勿重复提交');
     try {
       return await db.transaction(async (tx: typeof db) => {
-        const bound = await tx.select({ id: schema.sites.id }).from(schema.sites).where(and(
-          eq(schema.sites.id, site.id), eq(schema.sites.platform, site.platform),
-          exactTextMatch(schema.sites.url, site.url, runtimeDbDialect),
-        )).get();
-        if (!bound) throw new Error();
+        await requireUnchangedSite(tx, site);
         const owner = 'insertAccount' in input ? await input.insertAccount(tx)
           : await lockAccountIdentity(tx, input.account.id, input.account.identityRevision);
         if (owner.siteId !== site.id || owner.accessToken !== managementKey) throw new Error();

@@ -535,12 +535,16 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(404).send({ success: false, message: '账号不存在' });
     }
 
+    const managed = usesManagementKey(row.sites.platform);
+    if (managed && body.token === undefined && body.expectedIdentityRevision !== undefined
+      && body.expectedIdentityRevision !== row.accounts.identityRevision) {
+      return reply.code(409).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
+    }
     if (isApiKeyConnection(row.accounts)) {
       return reply.code(400).send({ success: false, message: 'API Key 连接不支持创建账号令牌' });
     }
 
     const tokenValue = (body.token || '').trim();
-    const managed = usesManagementKey(row.sites.platform);
     if (managed && body.token !== undefined && !tokenValue) {
       return reply.code(400).send({ success: false, message: '请填写模型 Key' });
     }
@@ -633,7 +637,10 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '可能已创建，请先到 OpenRouter 核对，勿重复提交' });
       }
       invalidateTokenRouterCache();
-      const coverageRefresh = await refreshCoverageForAccounts([account.id]).catch(() => null);
+      const coverage = await refreshCoverageForAccounts([account.id]).catch(() => null);
+      const coverageRefresh = !coverage || coverage.rebuild?.success === false || coverage.refresh.some((row) => row.status === 'failed')
+        ? { refresh: [buildCoverageRefreshFailureItem(account.id, '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型')], rebuild: null }
+        : coverage;
       return { ...managementTokenReceipt(created.token), committed: true, createdViaUpstream: true, coverageRefresh };
     }
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { invalidateDomains } from '@/app/domainResources';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { chooseFromMenu, chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site, token } from '@/testing/records';
@@ -84,7 +85,7 @@ it.each([true, false])('管理 Key 表单说明远端操作，自动创建为 %s
 
 it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面板的额度单位', async () => {
   server.on({
-    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', hasModelKey: false })] },
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', hasModelKey: false, identityRevision: 7 })] },
     'GET /api/account-tokens': [],
     'POST /api/account-tokens': { success: true, id: 3, revision: 1, accountId: 1 },
   });
@@ -100,6 +101,7 @@ it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面�
   await waitFor(() => expect(server.requests('POST /api/account-tokens')).toHaveLength(1));
   const body = server.requests('POST /api/account-tokens')[0]!.body as Record<string, unknown>;
   expect(body.limitUsd).toBe(0.1);
+  expect(body.expectedIdentityRevision).toBe(7);
   expect(body.remainQuota).toBeUndefined();
   expect(body.creationId).toBeTruthy();
 });
@@ -115,5 +117,88 @@ it('网关返回 502 时提示先核对上游，不自动重复提交', async ()
   await dialog.findByText(notice);
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   expect((await screen.findByRole('alert')).textContent).toContain('可能已创建，请先到 OpenRouter 核对');
+  expect(server.requests('POST /api/account-tokens')).toHaveLength(1);
+});
+
+it('新建连接切换凭据类型和站点后，仍按站点复用本次创建 ID', async () => {
+  server.on({
+    'GET /api/sites': [gateway, { ...gateway, id: 2, name: '备用网关' }],
+    'GET /api/accounts': { accounts: [] },
+    'POST /api/accounts': reply(502, { message: 'Bad gateway' }),
+  });
+  renderPage(<SitesPage />, { path: '/sites?connect=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
+  const submit = async () => {
+    fireEvent.click(dialog.getByRole('button', { name: '管理 Key' }));
+    fireEvent.change(dialog.getByLabelText('管理 Key'), { target: { value: 'sk-or-v1-example-management' } });
+    fireEvent.click(dialog.getByRole('button', { name: '添加连接' }));
+    await dialog.findByRole('alert');
+    const body = server.requests('POST /api/accounts').at(-1)!.body as { creationId: string };
+    expect(body.creationId).toBeTruthy();
+    return body.creationId;
+  };
+  await chooseOption('所属站点', 'OpenRouter');
+  const first = await submit();
+  fireEvent.click(dialog.getByRole('button', { name: 'API Key' }));
+  expect(await submit()).toBe(first);
+  await chooseOption('所属站点', '备用网关');
+  expect(await submit()).not.toBe(first);
+  await chooseOption('所属站点', 'OpenRouter');
+  expect(await submit()).toBe(first);
+  expect(server.requests('POST /api/accounts')).toHaveLength(4);
+});
+
+it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及预期代次', async () => {
+  server.on({
+    'GET /api/accounts': { accounts: [
+      account({ site: gateway, credentialMode: 'session', displayName: '连接甲', identityRevision: 3 }),
+      account({ site: gateway, credentialMode: 'session', displayName: '连接乙', id: 2, identityRevision: 5 }),
+    ] },
+    'GET /api/account-tokens': [],
+    'POST /api/account-tokens': reply(502, { message: 'Bad gateway' }),
+  });
+  renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
+  await dialog.findByText(notice);
+  const submit = async () => {
+    fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
+    await dialog.findByRole('alert');
+    return server.requests('POST /api/account-tokens').at(-1)!.body as { creationId: string; expectedIdentityRevision: number };
+  };
+  const first = await submit();
+  server.on({ 'GET /api/accounts': { accounts: [
+    account({ site: gateway, credentialMode: 'session', displayName: '连接甲已换绑', identityRevision: 4 }),
+    account({ site: gateway, credentialMode: 'session', displayName: '连接乙', id: 2, identityRevision: 5 }),
+  ] } });
+  act(() => invalidateDomains(['accounts']));
+  await dialog.findByText(/连接甲已换绑/);
+  await chooseOption('创建方式', '填写已有令牌');
+  await chooseOption('创建方式', '在站点上创建');
+  expect((await submit()).creationId).toBe(first.creationId);
+  await chooseOption('所属连接', /连接乙/);
+  const other = await submit();
+  expect(other.creationId).not.toBe(first.creationId);
+  expect(other.expectedIdentityRevision).toBe(5);
+  await chooseOption('所属连接', /连接甲/);
+  expect(await submit()).toMatchObject({ creationId: first.creationId, expectedIdentityRevision: 3 });
+  expect(server.requests('POST /api/account-tokens')).toHaveLength(4);
+});
+
+it('建 Key 后刷新失败保留已提交的令牌和刷新提示，不能再次新建', async () => {
+  const warning = '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
+  server.on({
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 1 })] },
+    'GET /api/account-tokens': [],
+    'POST /api/account-tokens': {
+      id: 3, accountId: 1, revision: 1, success: true, committed: true, createdViaUpstream: true,
+      coverageRefresh: { refresh: [{ accountId: 1, status: 'failed', errorMessage: warning }], rebuild: null },
+    },
+  });
+  renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
+  await dialog.findByText(notice);
+  fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
+  expect((await dialog.findByRole('alert')).textContent).toContain(warning);
+  expect(dialog.queryByRole('button', { name: '创建令牌' })).toBeNull();
   expect(server.requests('POST /api/account-tokens')).toHaveLength(1);
 });
