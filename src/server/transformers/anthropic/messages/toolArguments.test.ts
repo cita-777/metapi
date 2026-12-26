@@ -96,6 +96,86 @@ function chat(delta: Record<string, unknown>, finish_reason: string | null = nul
   return { choices: [{ index: 0, delta, finish_reason }] };
 }
 
+describe('Messages 在工具调用之间输出思考和正文', () => {
+  const start = (index: number, args: string) => ({
+    index, id: `call_${index}`, type: 'function', function: { name: 'Skill', arguments: args },
+  });
+  const a = '{"a":1}';
+  const b = '{"b":2}';
+  const aStart = start(0, '{"a":');
+  const aEnd = { index: 0, function: { arguments: '1}' } };
+  const bStart = start(1, '{"b":');
+  const bEnd = chat({ tool_calls: [{ index: 1, function: { arguments: '2}' } }] });
+  const thinking = { reasoning_content: 'plan' };
+  const text = { content: 'result' };
+
+  function check(frames: unknown[], order: string[], inputs: Array<[number, string]>) {
+    const upstream = [...frames, chat({}, 'tool_calls')];
+    expect(toolBlocks(upstream)).toEqual(inputs);
+    const events = upstream.flatMap(stream());
+    const starts = events.filter((event) => event.type === 'content_block_start');
+    expect(starts.map(({ content_block }) => content_block.id ?? content_block.type)).toEqual(order);
+    expect(events.at(-2).delta.stop_reason).toBe('tool_use');
+    expect(events.at(-1).type).toBe('message_stop');
+  }
+
+  it.each([
+    { label: '新调用', first: start(0, a), mixed: [bStart] },
+    { label: '旧调用尾段和新调用', first: aStart, mixed: [aEnd, bStart] },
+    { label: '新调用和旧调用尾段', first: aStart, mixed: [bStart, aEnd] },
+  ])('思考与$label同帧时仅在思考前续写原调用', ({ first, mixed }) => {
+    check([
+      chat({ tool_calls: [first] }),
+      chat({ ...thinking, tool_calls: mixed }),
+      bEnd,
+    ], ['call_0', 'thinking', 'call_1'], [[0, a], [2, b]]);
+  });
+
+  describe.each([
+    { kind: 'thinking', content: thinking },
+    { kind: 'text', content: text },
+  ])('排队调用等待连续的 $kind 结束', ({ kind, content }) => {
+    it.each(['混合帧', '后续工具帧'])('第三个调用在%s出现时仍按声明顺序输出完整参数', (source) => {
+      const third = start(2, '{}');
+      const sameFrame = source === '混合帧';
+      check([
+        chat({ tool_calls: [aStart, bStart] }),
+        chat({ ...content, tool_calls: sameFrame ? [aEnd, third] : [aEnd] }),
+        chat(content),
+        ...(sameFrame ? [] : [chat({ tool_calls: [third] })]),
+        bEnd,
+      ], ['call_0', kind, 'call_1', 'call_2'], [[0, a], [2, b], [3, '{}']]);
+    });
+  });
+
+  it('redacted thinking 不提前排出未完成的工具，保留显式块索引', () => {
+    check([
+      chat({ tool_calls: [start(0, ''), bStart] }),
+      { type: 'content_block_start', index: 1, content_block: { type: 'redacted_thinking', data: 'opaque' } },
+      { type: 'content_block_stop', index: 1 },
+      bEnd,
+    ], ['call_0', 'redacted_thinking', 'call_1'], [[0, ''], [2, b]]);
+  });
+
+  it('恢复排队调用时，后一调用的等长分片不影响队首参数的完整性判断', () => {
+    const frames = [
+      chat({ tool_calls: [aStart, bStart] }),
+      chat({ ...text, tool_calls: [aEnd] }),
+      chat({ ...thinking, tool_calls: [{ index: 1, function: { arguments: '2}' } }] }),
+      chat({ tool_calls: [start(2, '{}')] }),
+    ];
+    expect(frames.flatMap(stream()).some((event) => event.content_block?.id === 'call_2')).toBe(true);
+    check(frames, ['call_0', 'text', 'thinking', 'call_1', 'call_2'], [[0, a], [3, b], [4, '{}']]);
+  });
+
+  it('正文同帧的新调用在正文之后接收后续参数，已完整的调用仍在正文之前输出', () => {
+    check([
+      chat({ ...text, tool_calls: [start(0, a), bStart] }),
+      bEnd,
+    ], ['call_0', 'text', 'call_1'], [[0, a], [2, b]]);
+  });
+});
+
 function argumentDeltas(downstream: string, frames: unknown[]) {
   if (downstream === 'Messages') {
     const send = stream();

@@ -33,7 +33,8 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   pendingSignature?: string | null;
   activeToolSlot?: number | null;
   pendingToolSlots?: Set<number>;
-  activeToolScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
+  // 正文前预先检查队首调用。若尚未闭合，保留扫描进度直到该调用开始。
+  toolInputScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
 };
 
 export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
@@ -249,7 +250,7 @@ function closeActiveToolBlock(context: ExtendedClaudeDownstreamContext): string[
   assert(block);
   block.open = false;
   context.activeToolSlot = null;
-  context.activeToolScan = undefined;
+  context.toolInputScan = undefined;
   return [serializeSse('content_block_stop', {
     type: 'content_block_stop',
     index: block.contentIndex,
@@ -375,6 +376,9 @@ function startToolBlock(
   context.toolBlocks[slot] = block;
   context.activeToolSlot = slot;
   return [
+    ...closeRedactedBlock(context),
+    ...closeTextBlock(context),
+    ...closeThinkingBlock(context),
     serializeSse('content_block_start', {
       type: 'content_block_start',
       index: block.contentIndex,
@@ -384,8 +388,8 @@ function startToolBlock(
   ];
 }
 
-function hasCompleteToolInput(context: ExtendedClaudeDownstreamContext, args: string, delta: string): boolean {
-  const scan = context.activeToolScan ??= { offset: 0, depth: 0, inString: false, escaped: false, closed: false };
+function hasCompleteToolInput(context: ExtendedClaudeDownstreamContext, args: string, delta = ''): boolean {
+  const scan = context.toolInputScan ??= { offset: 0, depth: 0, inString: false, escaped: false, closed: false };
   if (scan.closed || scan.offset === args.length) return false;
   // 出现等待者或刚切换工具时读一次已有前缀，之后直接扫描新片段，避免反复展开拼接中的长字符串。
   const part = scan.offset > 0 && scan.offset + delta.length === args.length ? delta : args.slice(scan.offset);
@@ -414,23 +418,28 @@ function hasCompleteToolInput(context: ExtendedClaudeDownstreamContext, args: st
 function drainPendingTools(
   stream: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
-  finishing = false,
+  mode: 'advance' | 'beforeText' | 'finish',
   delta = '',
 ): string[] {
   const pending = context.pendingToolSlots;
-  if (!pending?.size) return finishing ? closeActiveToolBlock(context) : [];
+  const closing = mode !== 'advance';
+  if (!pending?.size) return closing ? closeActiveToolBlock(context) : [];
   const events: string[] = [];
   for (const slot of pending) {
-    // Chat 没有单次调用的结束事件。仅在有其他调用等待，且当前参数已组成完整对象时切换。
-    if (!finishing && context.activeToolSlot != null) {
+    if (mode === 'advance' && context.activeToolSlot != null) {
       const args = stream.toolCalls[context.activeToolSlot]?.arguments;
       if (!args || !hasCompleteToolInput(context, args, delta)) break;
     }
     events.push(...closeActiveToolBlock(context));
+    if (mode === 'beforeText') {
+      // 完整调用仍在正文之前输出。遇到未收全的调用时，连同后面的调用一起保留。
+      const args = stream.toolCalls[slot]?.arguments;
+      if (!args || !hasCompleteToolInput(context, args)) break;
+    }
     pending.delete(slot);
     events.push(...startToolBlock(stream, context, slot));
   }
-  if (finishing) events.push(...closeActiveToolBlock(context));
+  if (closing) events.push(...closeActiveToolBlock(context));
   return events;
 }
 
@@ -439,29 +448,27 @@ function emitToolDeltas(
   context: ExtendedClaudeDownstreamContext,
   deltas: NonNullable<NormalizedStreamEvent['toolCallDeltas']>,
   preferredIndex: number | null,
+  deferStart: boolean,
 ): string[] {
-  const events = [
-    ...closeRedactedBlock(context),
-    ...closeTextBlock(context),
-    ...closeThinkingBlock(context),
-  ];
+  const events: string[] = [];
   for (const delta of deltas) {
     const slot = accumulateToolCallDelta(stream, delta);
     const block = context.toolBlocks[slot];
     if (block) {
       if (!block.open) continue;
       events.push(...emitToolInput(block.contentIndex, delta.argumentsDelta));
-    } else if (context.activeToolSlot == null) {
+    } else if (!deferStart && context.activeToolSlot == null && !context.pendingToolSlots?.size) {
       events.push(...startToolBlock(stream, context, slot, preferredIndex));
     } else {
       // 参数已在 stream.toolCalls 中，队列只记录尚未开始的调用顺序。
       const pending = context.pendingToolSlots ??= new Set();
       const alreadyWaiting = pending.size > 0;
       pending.add(slot);
-      if (alreadyWaiting) continue;
+      if (alreadyWaiting && context.activeToolSlot != null) continue;
     }
-    if (context.pendingToolSlots?.size) {
-      events.push(...drainPendingTools(stream, context, false, delta.argumentsDelta));
+    if (!deferStart && context.pendingToolSlots?.size) {
+      const activeDelta = context.activeToolSlot === slot ? delta.argumentsDelta : undefined;
+      events.push(...drainPendingTools(stream, context, 'advance', activeDelta));
     }
   }
   return events;
@@ -513,7 +520,7 @@ function buildDoneEvents(
     ...closeTextBlock(context),
     ...closeThinkingBlock(context),
     ...closeRedactedBlock(context),
-    ...drainPendingTools(streamContext, context, true),
+    ...drainPendingTools(streamContext, context, 'finish'),
     ...emitPendingSignatureAsThinkingBlock(context),
     serializeSse('message_delta', {
       type: 'message_delta',
@@ -935,14 +942,15 @@ export const anthropicMessagesStream = {
       bufferPendingSignature(context, cleanSignatureDelta);
     }
 
-    // 完成快照可能同时补上推理摘要和工具参数，先续写已经开始的调用。
-    const continuingTools = context.activeToolSlot != null;
-    if (continuingTools && event.toolCallDeltas?.length) {
-      events.push(...emitToolDeltas(streamContext, context, event.toolCallDeltas, normalizedStartIndex));
+    // 混合帧先续写已打开的调用，暂缓切换，避免同帧的思考或正文截断下一调用。
+    const hasContent = !!(anthropicEvent.anthropic?.redactedThinkingData || event.reasoningDelta || event.contentDelta);
+    const hadPendingTools = !!context.pendingToolSlots?.size;
+    if (event.toolCallDeltas?.length) {
+      events.push(...emitToolDeltas(streamContext, context, event.toolCallDeltas, normalizedStartIndex, hasContent));
     }
 
     if (anthropicEvent.anthropic?.redactedThinkingData) {
-      events.push(...drainPendingTools(streamContext, context, true));
+      events.push(...closeActiveToolBlock(context));
       events.push(...closeTextBlock(context));
       events.push(...closeThinkingBlock(context));
       events.push(...ensureRedactedBlockStart(
@@ -954,7 +962,7 @@ export const anthropicMessagesStream = {
 
     if (event.reasoningDelta) {
       events.push(...closeRedactedBlock(context));
-      events.push(...drainPendingTools(streamContext, context, true));
+      events.push(...closeActiveToolBlock(context));
       events.push(...closeTextBlock(context));
       events.push(...ensureThinkingBlockStart(context, normalizedStartIndex));
       assert(context.thinkingBlockIndex != null);
@@ -968,13 +976,9 @@ export const anthropicMessagesStream = {
       }));
     }
 
-    if (!continuingTools && event.toolCallDeltas?.length) {
-      events.push(...emitToolDeltas(streamContext, context, event.toolCallDeltas, normalizedStartIndex));
-    }
-
     if (event.contentDelta) {
       events.push(...closeRedactedBlock(context));
-      events.push(...drainPendingTools(streamContext, context, true));
+      events.push(...drainPendingTools(streamContext, context, 'beforeText'));
       events.push(...closeThinkingBlock(context));
       events.push(...ensureTextBlockStart(context, normalizedStartIndex));
       assert(context.textBlockIndex !== null);
@@ -986,6 +990,11 @@ export const anthropicMessagesStream = {
           text: event.contentDelta,
         },
       }));
+    }
+
+    // 本帧新建的队列可以开始输出。已有队列等工具流恢复，避免在连续的思考或正文之间打开队首。
+    if (hasContent && !hadPendingTools && context.pendingToolSlots?.size) {
+      events.push(...drainPendingTools(streamContext, context, 'advance'));
     }
 
     if (

@@ -9,7 +9,7 @@
 
 流式工具调用由各下游在接受增量时用 `accumulateToolCallDelta` 累计一次，归一化时不再累计。Responses 工具事件中的显式 `delta` 逐片追加，即使相邻片段相同也保留。兼容上游的 `*.delta` 事件仅携带累计的 `arguments` 或 `input` 时，和完成快照一样优先按文本前缀补齐后缀。文本匹配失败时，`function_call` 不重复输出语义相等的完整 JSON 对象，`custom_tool_call` 仍按原文处理。
 
-Messages 每次只打开一个内容块，每个调用只开始和结束一次。交错调用按首次出现顺序等待。有调用等待时才增量扫描当前参数，在顶层对象闭合后解析确认并切换。原生 Anthropic 事件保留显式索引。回归测试见 `src/server/transformers/anthropic/messages/toolArguments.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
+Messages 每次只打开一个内容块，每个调用只开始和结束一次。交错调用按首次出现顺序等待，切换前增量扫描参数，在顶层对象闭合后解析确认。工具增量与思考同帧时，思考前只续写已打开的调用。正文前按顺序输出参数已完整的排队调用，遇到未完成的调用就保留它和后续调用，正常结束时排空队列。原生 Anthropic 事件保留显式索引。回归测试见 `src/server/transformers/anthropic/messages/toolArguments.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
 
 对非测试源码，检查 `transformers-route-blind` 和 `transformers-runtime-import`（`scripts/dev/repo-drift-check.ts:227`、`scripts/dev/repo-drift-check.ts:234`）。新增转换用例直接传入协议数据；端点是否重试由 [编排层](proxy-runtime.md) 的测试验证。
 
