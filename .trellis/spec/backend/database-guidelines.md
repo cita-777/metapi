@@ -9,3 +9,10 @@
 默认值和列类型在 `src/server/db/schemaMetadata.ts:57` 和 `src/server/db/schemaMetadata.ts:62` 归一化。SQL 拆分复用 `splitMigrationStatements` 或 `splitSqlStatements`（`src/server/db/schemaSql.ts:17`、`src/server/db/schemaSql.ts:24`）。启动兼容逻辑只做必要的增量补齐，须关联具体功能的兼容规范（`AGENTS.md:62`）。
 
 验证迁移重建的结构、增量升级和不兼容变化的拒绝路径，见 `src/server/db/schemaContract.test.ts:9`、`src/server/db/schemaArtifactGenerator.test.ts:70` 和 `src/server/db/schemaArtifactGenerator.test.ts:200`。实库验证入口见 [质量门](quality-guidelines.md)。
+
+## 上游移除和跨站签到
+
+- 结构迁移 `0036_detached_checkin_owner` 只允许 `checkin_logs.account_id` 从非空改为可空，现有外键和普通删除的级联行为不变。SQLite 发布使用 Drizzle 的表重建迁移，MySQL 和 PostgreSQL 的升级由同一契约生成。生成器和运行时共用 `allowsDetachedCheckinOwner()`，其他不兼容列变化继续拒绝。
+- 运行库升级由 `removeRetiredUpstreams()` 持有统计维护租约并在事务内执行。清理专属账号、令牌、授权池、通道、规则与历史，保留混合路由的其他成员。不以全部清空再重算取代定向删除。只剩退出通道的白名单不能变为无限制。完成标记 `retired_upstream_cleanup_v1` 不随设置备份导入或导出，回退后若重新出现已移除站点仍需清理。
+- 代理和签到日志以记录时的身份快照为准。若当前账号将被删除而签到属于保留站点，先解除外键，保留原始快照。查询返回 `accountId: null`、`canRetry: false`，不得参与重试和当前连接统计。保留站点发生重绑时，应清理旧代次的退出平台凭据。
+- 验证 `retiredUpstreamCleanup.test.ts` 的回滚、重启、混合站点、跨页扫描与异站签到。配合 `schemaArtifactGenerator.test.ts`、三方言契约校验和 `CheckinPage.test.tsx`。升级前说明删除不可逆，应用降级不会恢复已提交的记录。

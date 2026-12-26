@@ -137,8 +137,6 @@ You only need to read this section if you want to override the default OAuth cli
 | `CODEX_CLIENT_ID` | Overrides the built-in Codex OAuth Client ID | Built-in default |
 | `CLAUDE_CLIENT_ID` | Overrides the built-in Claude OAuth Client ID | Built-in default |
 | `CLAUDE_CLIENT_SECRET` | Reserved Claude OAuth Client Secret (empty by default) | Empty |
-| `GEMINI_CLI_CLIENT_ID` | Overrides the built-in Gemini CLI OAuth Client ID | Built-in default |
-| `GEMINI_CLI_CLIENT_SECRET` | Overrides the built-in Gemini CLI OAuth Client Secret | Built-in default |
 
 Notes:
 
@@ -262,5 +260,5 @@ When both `enabled` and `autoCheck` are enabled in the Update Center, Metapi per
 - [Deployment Guide](./deployment.md) — Docker Compose and reverse proxies
 - [Client Integration](./client-integration.md) — Connect downstream applications
 - [Upstream Integration](./upstream-integration.md) — Add and manage upstream platforms
-- [OAuth Management](./oauth.md) — Authorize Codex / Claude / Gemini CLI / Antigravity
+- [OAuth Management](./oauth.md) — Authorize Codex / Claude / Antigravity
 - [Operations Manual](./operations.md) — Backups, logs, and health checks

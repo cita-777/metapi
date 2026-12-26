@@ -18,10 +18,11 @@ In the admin panel, open **Console → OAuth Management**.
 |------|------|------|------|
 | Codex | `codex` | `ChatGPT Codex OAuth` | Authorize directly with a Codex account |
 | Claude | `claude` | `Anthropic Claude OAuth` | Authorize directly with a Claude / Anthropic account |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | Reuse Gemini CLI / Google Cloud account authorization, with optional Project ID input |
 | Antigravity | `antigravity` | `Google Antigravity OAuth` | Reuse Antigravity account authorization |
 
 ---
+
+Availability depends on the provider’s terms for your account and use case. Prefer an official API key for standard model requests.
 
 ## Preparation before authorization {#授权前的准备}
 
@@ -78,12 +79,9 @@ If you can already see a callback address such as `...?code=...&state=...` in th
 2. Return to "OAuth Management"
 3. Paste it into the manual fill-in area and submit
 
-### Step 5: Confirm that both the site and connection have appeared {#步骤-5-确认站点与连接都已出现}
+### Step 5: Confirm the subscription account {#步骤-5-确认订阅账号}
 
-After success, you will usually see two results:
-
-- A new connection record appears on the "OAuth Management" page
-- A site row for the corresponding provider appears on the "Site Management" page
+Save the connection after authorization. Check its status and models under OAuth management. Signing into a relay with a third-party account still requires credentials issued by that relay for use in Metapi.
 
 ---
 
@@ -91,9 +89,9 @@ After success, you will usually see two results:
 
 | Method | Entry point | Suitable for | Typical examples |
 |------|------|------|------|
-| Ordinary site + Session | Site Management / Account Management | Has a backend panel and requires check-in, balance, and account token management | New API, One API, DoneHub, AnyRouter, Sub2API |
-| Ordinary site + API Key | Site Management / API Key Management | Only concerned with proxy calls and model lists | OpenAI-compatible, Claude-compatible, CPA |
-| OAuth connection | OAuth Management | Requires official provider authorization, refresh, and rebinding | Codex, Claude, Gemini CLI, Antigravity |
+| Ordinary site + Session | Sites and connections | Has a backend panel and requires check-in, balance, and account token management | New API, AnyRouter, Sub2API |
+| Ordinary site + API Key | Sites and connections | Only concerned with proxy calls and model lists | OpenAI-compatible, Claude-compatible, CPA |
+| OAuth connection | OAuth Management | Requires official provider authorization, refresh, and rebinding | Codex, Claude, Antigravity |
 
 For panel and compatible API setup, see [Upstream integration](/upstream-integration).
 
@@ -101,7 +99,7 @@ For panel and compatible API setup, see [Upstream integration](/upstream-integra
 
 ## What is the purpose of automatically generated sites? {#自动生成的站点有什么用}
 
-After authorization, Metapi creates or reuses a host site for the provider. The site associates the account with routes and proxy channels and supports refresh and reauthorization. Its record appears in Site Management. You do not need to create the site manually, sign in to a panel, or check in.
+Metapi creates or reuses a provider site by platform and URL for routing, refresh, and reauthorization. V2g lists subscriptions under OAuth management. The official Claude site can also host an ordinary API key. Manage each connection on its own page. Site-wide operations are unavailable from the ordinary view when they would affect subscription accounts.
 
 ---
 

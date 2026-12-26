@@ -122,11 +122,11 @@ npm run dev
 
 ### 步骤 1：添加站点
 
-进入 **站点管理**，添加你使用的上游中转站：
+在 **站点与连接** 中添加上游站点。订阅账号可直接前往 [OAuth 管理](./oauth.md)，无需手动建站。
 
 - 填写站点名称（自己想怎么取就怎么取）和 URL
 - 按你手上的上游形态选择：
-  - 有后台面板：`new-api` / `one-api` / `one-hub` / `done-hub` / `veloera` / `anyrouter` / `sub2api`
+  - 有后台面板：`new-api` / `anyrouter` / `sub2api`
   - 通用兼容接口：`openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
   - 官方入口：直接在下拉里选对应**官方预设**，例如阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference，Nodecode
 - 平台通常可自动检测；如果因为防护页、反向代理或特殊路径导致检测失败，再手动选择。
@@ -147,7 +147,7 @@ npm run dev
 
 #### 2A. 面板型站点：添加账号 / Session
 
-进入 **连接管理中的账号管理**，为每个站点添加已注册的账号：
+在站点卡片中选择 **添加连接**，按站点支持的方式填写账号或站点级访问令牌。
 
 ![账号管理](./screenshots/account-management.png)
 
@@ -164,16 +164,12 @@ npm run dev
 适合这一分支的平台：
 
 - `new-api`
-- `one-api`
-- `one-hub`
-- `done-hub`
-- `veloera`
 - `anyrouter`
 - `sub2api`
 
 #### 2B. 兼容接口 / 官方预设 / CPA：添加 API Key
 
-进入 **连接管理中的 API Key 管理**，为站点添加你的 API Key：
+在站点卡片中选择 **添加连接**，填写 API Key。
 
 ![API Key 管理](./screenshots/api-key-management.png)
 

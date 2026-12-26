@@ -5,7 +5,7 @@
 **A relay for relays — aggregate scattered AI relay stations into one unified gateway**
 
 <p>
-Bring together all your New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API sites
+Bring together all your New API / AnyRouter / Sub2API sites
 <br>
 into <strong>one API Key, one endpoint</strong>, with automatic model discovery, smart routing, and cost optimization.
 </p>
@@ -88,14 +88,14 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 
 ## About
 
-The AI ecosystem is seeing a growing number of aggregation relay stations based on New API / One API and similar projects. Managing balances, model lists, and API keys across multiple sites is scattered and time-consuming.
+The AI ecosystem is seeing a growing number of aggregation relay stations based on New API and similar projects. Managing balances, model lists, and API keys across multiple sites is scattered and time-consuming.
 
 **Metapi** acts as the **Meta-Aggregation Layer** on top of these relay stations, unifying multiple sites into **one endpoint (with configurable per-project downstream API Keys)** — all downstream tools (Cursor, Claude Code, Codex, Open WebUI, etc.) can seamlessly access all models. Supported upstream connections include:
 
-- Aggregation panels: [New API](https://github.com/QuantumNous/new-api), [One API](https://github.com/songquanpeng/one-api), [OneHub](https://github.com/MartialBE/one-hub), [DoneHub](https://github.com/deanxv/done-hub), [Veloera](https://github.com/Veloera/Veloera), [AnyRouter](https://anyrouter.top), and [Sub2API](https://github.com/Wei-Shaw/sub2api).
+- Aggregation panels: [New API](https://github.com/QuantumNous/new-api), [AnyRouter](https://anyrouter.top), and [Sub2API](https://github.com/Wei-Shaw/sub2api).
 - Compatible endpoints: OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OrcaRouter](https://www.orcarouter.ai), [Cheaper Inference](https://cheaperinference.com), and [Nodecode](https://nodecode.ai/abliterated).
 - Official presets: Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot (Kimi), MiniMax, ModelScope, OrcaRouter, Infinite Galaxy, Cheaper Inference, and Nodecode.
-- OAuth connections: Codex, Claude, Gemini CLI, and Antigravity.
+- OAuth connections: Codex, Claude, and Antigravity.
 
 For setup details, see [Upstream Integration](./docs/en/upstream-integration.md) and [OAuth Management](./docs/en/oauth.md).
 
@@ -222,7 +222,7 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 &emsp;• Format Conversion — transparent bidirectional OpenAI ⇄ Claude conversion
 &emsp;• Auto Check-in · Balance Management · Alerts & Notifications · Data Dashboard
 &emsp;↓
-**Upstream Platforms** (New API · One API · OneHub · DoneHub · Veloera · AnyRouter · Sub2API …)
+**Upstream Platforms** (New API · AnyRouter · Sub2API …)
 
 ---
 
@@ -253,10 +253,6 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 | Platform | Adapter | Description |
 | --- | --- | --- |
 | **New API** | `new-api` | Next-gen LLM gateway |
-| **One API** | `one-api` | Classic OpenAI API aggregation |
-| **OneHub** | `onehub` | Enhanced One API fork |
-| **DoneHub** | `done-hub` | Enhanced OneHub fork |
-| **Veloera** | `veloera` | API gateway platform |
 | **AnyRouter** | `anyrouter` | Universal routing platform |
 | **Sub2API** | `sub2api` | Subscription-based relay |
 | **OrcaRouter** | `orcarouter` | Official OpenAI-compatible gateway |
@@ -466,10 +462,6 @@ For installation and upgrades, see the [Deployment Guide](https://metapi.cita777
 | Project | Description |
 | --- | --- |
 | [New API](https://github.com/QuantumNous/new-api) | Next-gen LLM gateway, one of Metapi's primary upstreams |
-| [One API](https://github.com/songquanpeng/one-api) | Classic OpenAI API aggregation |
-| [OneHub](https://github.com/MartialBE/one-hub) | Enhanced One API fork |
-| [DoneHub](https://github.com/deanxv/done-hub) | Enhanced OneHub fork |
-| [Veloera](https://github.com/Veloera/Veloera) | API gateway platform |
 
 ### Referenced & Used Projects
 

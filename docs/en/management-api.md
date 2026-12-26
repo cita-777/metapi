@@ -82,7 +82,7 @@ To add a new site and link an account using a script, typically follow these ste
 4. `POST /api/accounts/verify-token` Verify the credentials
 5. `POST /api/accounts` Save the account
 
-If you're automating authorization for providers such as Codex / Claude / Gemini CLI / Antigravity, see the **OAuth Endpoints** section later in this document instead of using the standard account import workflow.
+If you're automating authorization for providers such as Codex / Claude / Antigravity, see the **OAuth Endpoints** section later in this document instead of using the standard account import workflow.
 
 Minimal workflow example:
 
@@ -131,6 +131,8 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 ### 1. List Sites {#_1-获取站点列表}
 
 `GET /api/sites`
+
+Use `GET /api/sites?view=management` for the administrative projection. Each site includes the ordinary `connectionModes`, the matching `oauthProvider` when present, and `oauthAccountCount`. An ordinary site editor should send `scope=ordinary` for site changes, model exclusions, and probes. A shared site with subscription accounts rejects such site-wide changes, with per-site errors for batches.
 
 Returns all current sites. In addition to each site's own fields, the response includes the aggregated values of `totalBalance` and `subscriptionSummary`.
 
@@ -547,7 +549,7 @@ Example success response:
 
 ## OAuth Endpoints {#oauth-接口}
 
-Use the following endpoints to automate authorization for providers such as Codex / Claude / Gemini CLI / Antigravity.
+Use the following endpoints to automate authorization for providers such as Codex / Claude / Antigravity.
 
 ### 1. Get Available Providers {#_1-获取可用-provider}
 
@@ -588,7 +590,6 @@ Request body fields:
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `projectId` | `string` | No | Optional project ID for certain providers, such as Gemini CLI |
 | `proxyUrl` | `string \| null` | No | Explicit proxy for this OAuth flow. Pass `null` to clear the inherited proxy setting |
 
 Example:
@@ -652,6 +653,8 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/oauth-state-123/manual-cal
 
 `GET /api/oauth/connections`
 
+Pass a positive `siteId` to filter by site before pagination. The response total counts subscriptions for that site. `accountId` can still target one specific account.
+
 Example:
 
 ```bash
@@ -667,6 +670,8 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 | `DELETE /api/oauth/connections/:accountId` | Delete an OAuth connection |
 
 ## Check-in Logs {#签到日志}
+
+A record retained from an earlier site after its account moved may have a null `accountId`. In the query view, use the stored display names. Such records cannot be retried.
 
 `GET /api/checkin/logs` supports `limit`, `offset`, and `accountId`. Each result's `checkin_logs` contains `presetId`, `rewardKind` (`balance`, `points`, `welfare`, or `expiring`), and `verificationState` (`verified`, `unverified`, or `not_applicable`). If no corresponding record exists, the value is `null`. Each result also includes `presetLabel` and `outcomeLabel`. Unverified balance rewards remain in the logs but are excluded from balance gains.
 

@@ -8,7 +8,7 @@ This document explains in detail how to connect different types of AI relay stat
 
 Metapi currently supports three types of upstream integration:
 
-1. **Relay aggregation platforms** — New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API / CPA, etc.
+1. **Relay aggregation platforms** — New API / AnyRouter / Sub2API / CPA, etc.
 2. **Official API endpoints** — OpenAI / Claude (Anthropic) / Gemini (Google) direct connections
 3. **Official presets and OAuth connections** — Compatible endpoints such as Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, and InfiniStar, plus provider account authorization
 
@@ -26,7 +26,7 @@ Each integration method is slightly different; this document explains them by ty
 ### General Steps {#通用步骤}
 
 1. **Log in to the admin console** — Visit `http://your-metapi-host:4000` and log in with `AUTH_TOKEN`
-2. **Go to Site Management** — Click "Site Management" in the left sidebar
+2. **Go to Sites and connections** — Click "Sites and connections" in the left sidebar
 3. **Add a site** — Click the "Add Site" button
 4. **Fill in site information** — Fill in the corresponding fields based on the site type; if it is an official endpoint, you can also select a preset directly
 5. **Add a connection** — Continue by adding an account or API Key according to your scenario, or go to "OAuth Management" to authorize
@@ -36,9 +36,9 @@ Each integration method is slightly different; this document explains them by ty
 
 | What you have | Recommended entry point | Recommended method |
 |------|------|------|
-| An aggregation site with an admin panel | Site Management | Add a site first, then add an account / Session |
-| A compatible endpoint with only Base URL + API Key | Site Management | Add a site first, then add an API Key |
-| An official Coding / API compatible endpoint | Site Management | Select an official preset directly |
+| An aggregation site with an admin panel | Sites and connections | Add a site first, then add an account / Session |
+| A compatible endpoint with only Base URL + API Key | Sites and connections | Add a site first, then add an API Key |
+| An official Coding / API compatible endpoint | Sites and connections | Select an official preset directly |
 | Provider account | [OAuth management](./oauth.md) | Browser authorization |
 
 ---
@@ -59,124 +59,20 @@ Each integration method is slightly different; this document explains them by ty
 | **Proxy URL** | (Optional) Dedicated proxy address for this site | `http://proxy.example.com:7890` |
 | **Use System Proxy** | Whether to use the global `SYSTEM_PROXY_URL` | Off by default |
 
-#### Account Credential Types {#账号凭证类型}
+#### Account credential types {#账号凭证类型}
 
-New API supports three credential types:
+For ongoing management, choose **Site access token** and use a personal access token issued by the site. New API tokens starting with `nap_` do not require a separate user ID. Permissions control which operations are available.
 
-##### 1. Username and Password Login (Recommended for AnyRouter) {#_1-用户名密码登录-推荐-anyrouter-使用}
+| Permission | Purpose |
+|---|---|
+| `profile:read` | Read the user profile, balance, models, and groups |
+| `api_key:read`, `api_key:reveal` | List API keys and retrieve complete values |
+| `api_key:write` | Create or delete API keys |
+| `wallet:write` | Check in when enabled by the site |
 
-- **Applicable scenario:** Full account permissions are available, and automatic check-in, balance queries, and account token management are needed
-- **How to fill in:**
-  - Username: `your-username`
-  - Password: `your-password`
-- **Automatically retrieved:** The system automatically logs in and retrieves the Access Token and account token
+Password sign-in depends on the site's settings. If encrypted login or additional verification is required, complete sign-in on the site and use a site access token. Some compatible panels also accept session cookies. For model calls only, choose **API Key** and enter a model key.
 
-##### 2. Access Token / Session Cookie {#_2-access-token-session-cookie}
-
-- **Applicable scenario:** You already have login credentials and do not need a password
-- **How to fill in:**
-  - Enter either of the following formats in the "Access Token" field:
-    - Session Cookie: **(Least recommended)**
-    - Can be obtained via browser F12 ![Getting Session Cookie](./screenshots/session-cookie-f12.png)
-    - It is generally in the following format: `session=MTczNjQxMjM0NXxEdi1CQUFFQ180SUFBUkFCRUFBQVB2LUNBQUVHYzNSeWFXNW5EQThBRFhObGMzTnBiMjVmZEdGaWJHVUdjM1J5YVc1bkRBSUFBQT09fGRlYWRiZWVmMTIzNDU2Nzg5MGFiY2RlZjEyMzQ1Njc4OTBhYmNkZWY=`
-    - System access token and user ID **(Recommended for New API sites other than AnyRouter)**
-    - ![](./screenshots/account-management.png)
-- **Automatic parsing:** The system automatically identifies the credential type and extracts user information
-
-##### 3. API Key (Proxy Only) {#_3-api-key-仅代理}
-
-- **Applicable scenario:** Used only for model calls; features such as balance management and automatic check-in are not needed
-- **How to fill in:**
-  - Enter the following in the "API Token" field: `sk-xxxxxxxxxxxxxx`
-- **Limitations:** Features such as check-in, balance refresh, and account token management are unavailable
-
-#### Special Notes {#特殊说明}
-
-**Automatic User ID Detection:** New API usually requires fields such as `New-API-User` / `Veloera-User` / `voapi-user` in request headers. Metapi automatically:
-
-1. Decodes the User ID from the JWT Token
-2. Extracts the User ID from the Session Cookie (supports Gob encoding parsing)
-3. Verifies availability by probing common ID ranges
-
-If the ID cannot be obtained by any of the above methods, the user must obtain it manually.
-
-**Shield Bypass:** Automatically handles JS challenges from Alibaba Cloud Shield / Cloudflare (`acw_sc__v2` / `cdn_sec_tc`), with no manual configuration required.
-
----
-
-### One API {#one-api}
-
-**Applicable platforms:** Original One API and compatible branches
-
-#### Site Configuration {#站点配置-1}
-
-| Field | Description | Example |
-|------|------|------|
-| **Site Name** | Custom name | `One API 主站` |
-| **Site URL** | One API deployment address | `https://oneapi.example.com` |
-| **Platform Type** | Select `one-api` | - |
-
-#### Account Credentials {#账号凭证}
-
-One API supports the same three credential types as New API (username and password / Access Token / API Key), with the same configuration method.
-
----
-
-### OneHub {#onehub}
-
-**Applicable platforms:** OneHub (an enhanced branch of One API)
-
-#### Site Configuration {#站点配置-2}
-
-| Field | Description | Example |
-|------|------|------|
-| **Site Name** | Custom name | `OneHub 站点` |
-| **Site URL** | OneHub deployment address | `https://onehub.example.com` |
-| **Platform Type** | Select `one-hub` | - |
-
-#### Account Credentials {#账号凭证-1}
-
-OneHub inherits One API's credential system and supports three methods: username/password, Access Token, and API Key.
-
-**Additional feature:** OneHub supports Token groups (`token_group`), and Metapi will automatically recognize and preserve the group information.
-
----
-
-### DoneHub {#donehub}
-
-**Applicable platform:** DoneHub (enhanced fork of OneHub)
-
-#### Site Configuration {#站点配置-3}
-
-| Field | Description | Example |
-|------|------|------|
-| **Site Name** | Custom name | `DoneHub 站点` |
-| **Site URL** | DoneHub deployment address | `https://donehub.example.com` |
-| **Platform Type** | Select `done-hub` | - |
-
-#### Account Credentials {#账号凭证-2}
-
-DoneHub is fully compatible with OneHub's credential system, and the configuration method is the same. The location for obtaining the DoneHub token is shown in the figure below:![DoneHub token location](./screenshots/donehub-token.png)
-
----
-
-### Veloera {#veloera}
-
-**Applicable platform:** Veloera API gateway
-
-#### Site Configuration {#站点配置-4}
-
-| Field | Description | Example |
-|------|------|------|
-| **Site Name** | Custom name | `Veloera 网关` |
-| **Site URL** | Veloera deployment address | `https://veloera.example.com` |
-| **Platform Type** | Select `veloera` | - |
-
-#### Account Credentials {#账号凭证-3}
-
-Veloera is based on the New API architecture and supports the same credential types. Special notes:
-
-- Veloera requires the `Veloera-User` request header, which Metapi will add automatically
+Metapi reads key lists across pages. If the list is incomplete or a masked value cannot be verified, it keeps the local entry until the upstream deletion can be confirmed.
 
 ---
 
@@ -194,7 +90,7 @@ Veloera is based on the New API architecture and supports the same credential ty
 
 #### Account Credentials {#账号凭证-4}
 
-If the site allows email/password sign-in, select password login in Account Management and enter the email address and password for that site. Metapi can renew the session when the upstream returns a `refresh_token`. If sign-in requires a TOTP code, bind an existing browser session.
+If the site allows email/password sign-in, select password sign-in in Sites and connections and enter the email address and password for that site. Metapi can renew the session when the upstream returns a `refresh_token`. If sign-in requires a TOTP code, bind an existing browser session.
 
 To use a session, first find the site's session fields in your browser's developer tools:
 
@@ -206,7 +102,7 @@ Then return to the Metapi account addition screen:
 
 Select Session mode, paste `auth_token`, and verify it. Optionally add `refresh_token` for automatic renewal and `token_expires_at` for the expiry timestamp in milliseconds. No user ID is required.
 
-Sub2API does not support check-in. For proxy access alone, use API Key mode. If `GET /v1/models` is empty, check that the account has a usable user API key. Metapi can use it for model discovery.
+Sub2API has no standard check-in endpoint. Some sites support check-in presets. Expired and quota-exhausted keys are excluded from default selection. For proxy access alone, use API Key mode. If `GET /v1/models` is empty, check that the account has a usable user API key. Metapi can use it for model discovery.
 
 ---
 
@@ -572,9 +468,6 @@ Automatically detected based on keywords in the URL:
 | `chatgpt.com/backend-api/codex` | Codex |
 | `127.0.0.1:8317` / `localhost:8317` / `cliproxy` | CLIProxyAPI / CPA |
 | `anyrouter` | AnyRouter |
-| `donehub` / `done-hub` | DoneHub |
-| `onehub` / `one-hub` | OneHub |
-| `veloera` | Veloera |
 | `sub2api` | Sub2API |
 
 ### 3. Page title detection {#_3-页面标题检测}
@@ -586,7 +479,6 @@ Visit the site homepage and parse the `<title>` tag to identify the platform typ
 Try each platform's characteristic endpoint in sequence:
 
 - New API: `/api/status` returns `system_name`
-- One API: `/api/status` returns a specific structure
 - OpenAI: `/v1/models` returns a model list
 - CPA: `/v0/management/openai-compatibility` returns compatibility information or a characteristic response header
 
@@ -616,7 +508,6 @@ Metapi periodically fetches announcements from connected sites and, upon first d
 Currently supported announcement sources:
 
 - `new-api`: Reads site-wide announcements from `/api/notice`
-- `done-hub`: Reads site-wide announcements from `/api/notice`
 - `sub2api`: Reads the announcement list from `/api/v1/announcements`
 
 Behavior conventions:
@@ -695,7 +586,7 @@ Choose the entry point using the [credential and use-case comparison](./oauth.md
 
 **Notes:**
 
-- New API series: The balance unit is "USD"; internally stored as `quota / 500000`
+- New API balances and quota rewards use the site’s `quota_per_unit`, with 500000 as the fallback for missing or invalid values.
 - OpenAI / Claude / Gemini / CPA: Official or compatible APIs usually have no balance query endpoint and are displayed as `N/A`
 
 ---

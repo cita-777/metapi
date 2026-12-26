@@ -18,10 +18,11 @@
 |------|------|------|------|
 | Codex | `codex` | `ChatGPT Codex OAuth` | 直接用 Codex 账号授权 |
 | Claude | `claude` | `Anthropic Claude OAuth` | 直接用 Claude / Anthropic 账号授权 |
-| Gemini CLI | `gemini-cli` | `Google Gemini CLI OAuth` | 复用 Gemini CLI / Google Cloud 账号授权，可选输入 Project ID |
 | Antigravity | `antigravity` | `Google Antigravity OAuth` | 复用 Antigravity 账号授权 |
 
 ---
+
+可用性取决于提供方对账号类型和使用方式的要求。使用第三方应用时，请先确认提供方允许该场景。仅需标准模型调用时优先使用官方 API Key。
 
 ## 授权前的准备
 
@@ -78,12 +79,9 @@ Metapi 会同时给出：
 2. 回到「OAuth 管理」
 3. 粘贴到手动回填区域提交
 
-### 步骤 5：确认站点与连接都已出现
+### 步骤 5：确认订阅账号
 
-成功后通常会看到两层结果：
-
-- 「OAuth 管理」页里出现新的连接记录
-- 「站点管理」页里出现对应 provider 的站点行
+完成授权后保存连接，在「OAuth 管理」确认账号、状态和模型。普通站点的连接表单只显示该站可用的凭据。用第三方账号登录中转站后台后，仍需该中转站签发的凭据。
 
 ---
 
@@ -91,9 +89,9 @@ Metapi 会同时给出：
 
 | 方式 | 入口 | 适合什么 | 典型例子 |
 |------|------|------|------|
-| 普通站点 + Session | 站点管理 / 账号管理 | 有后台面板，需要签到、余额、账号令牌管理 | New API、One API、DoneHub、AnyRouter、Sub2API |
-| 普通站点 + API Key | 站点管理 / API Key 管理 | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
-| OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Gemini CLI、Antigravity |
+| 普通站点 + Session | 站点与连接 | 有后台面板，需要签到、余额、账号令牌管理 | New API、AnyRouter、Sub2API |
+| 普通站点 + API Key | 站点与连接 | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
+| OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Antigravity |
 
 面板与兼容接口的配置步骤见[上游接入](/upstream-integration)。
 
@@ -101,7 +99,7 @@ Metapi 会同时给出：
 
 ## 自动生成的站点有什么用
 
-授权成功后，Metapi 自动创建或复用该 provider 的宿主站点。它把账号关联到路由和代理通道，也用于刷新与重绑。在「站点管理」可查看这条记录，无需手动建站、登录面板或签到。
+Metapi 按提供方登记的平台和地址创建或复用宿主站点，用于路由、刷新和重绑。V2g 在「OAuth 管理」展示订阅账号。Claude 官方站点也能添加普通 API Key，两种连接各自在对应页面管理。共享站点在普通页只允许管理单条连接，以免整站操作影响订阅账号。
 
 ---
 

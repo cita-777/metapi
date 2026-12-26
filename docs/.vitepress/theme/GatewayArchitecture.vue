@@ -17,7 +17,7 @@ const clients = [
   { id: "webui", name: "Open WebUI", icon: openWebUiIcon, href: "/client-integration#open-webui" },
 ];
 const upstreams = computed(() => [
-  { id: "relay", name: t("relayName"), detail: "New API · One API · OneHub", icon: "layers", href: "/upstream-integration#📦-中转聚合平台接入" },
+  { id: "relay", name: t("relayName"), detail: "New API · AnyRouter · Sub2API", icon: "layers", href: "/upstream-integration#📦-中转聚合平台接入" },
   { id: "api", name: t("apiName"), detail: "OpenAI · Claude · Gemini", icon: "globe", href: "/upstream-integration" },
   { id: "oauth", name: t("oauthName"), detail: t("oauthDetail"), icon: "key", href: "/oauth" },
 ]);

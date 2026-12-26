@@ -8,7 +8,7 @@
 
 Metapi 当前支持三类上游接入方式：
 
-1. **中转聚合平台** — New API / One API / OneHub / DoneHub / Veloera / AnyRouter / Sub2API / CPA 等
+1. **中转聚合平台** — New API / AnyRouter / Sub2API / CPA 等
 2. **官方 API 端点** — OpenAI / Claude (Anthropic) / Gemini (Google) 直连
 3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope / 无限星河等兼容入口，以及 provider 账号授权
 
@@ -26,7 +26,7 @@ Metapi 当前支持三类上游接入方式：
 ### 通用步骤
 
 1. **登录管理后台** — 访问 `http://your-metapi-host:4000`，使用 `AUTH_TOKEN` 登录
-2. **进入站点管理** — 点击左侧菜单「站点管理」
+2. **进入站点与连接** — 点击左侧菜单「站点与连接」
 3. **添加站点** — 点击「添加站点」按钮
 4. **填写站点信息** — 根据站点类型填写对应字段；如果是官方入口，也可以直接选择预设
 5. **添加连接** — 按场景继续添加账号、API Key，或改去「OAuth 管理」授权
@@ -61,132 +61,18 @@ Metapi 当前支持三类上游接入方式：
 
 #### 账号凭证类型
 
-New API 支持三种凭证类型：
+长期管理站点时，建议选择 **站点级访问令牌**，在站点的安全设置中创建个人访问令牌。新版 New API 的 `nap_` 令牌无需另填用户 ID。根据要使用的功能勾选权限。
 
-##### 1. 用户名密码登录（推荐 AnyRouter 使用）
+| 权限 | 用途 |
+|---|---|
+| `profile:read` | 验证账号，读取余额、模型和分组 |
+| `api_key:read`、`api_key:reveal` | 读取令牌列表和完整 Key |
+| `api_key:write` | 在站点创建、删除 API Key |
+| `wallet:write` | 在站点开放签到时执行签到 |
 
-- **适用场景：** 有完整账号权限，需要自动签到、余额查询、账号令牌管理
-- **填写方式：**
-  - 用户名：`your-username`
-  - 密码：`your-password`
-- **自动获取：** 系统自动登录并获取 Access Token 和账号令牌
+账号密码登录取决于站点设置。站点要求加密登录或二次确认时，请在站点完成登录后使用个人访问令牌。部分兼容面板也接受会话 Cookie。仅用于模型调用时选择 **API Key**，填写站点签发的模型调用 Key。
 
-##### 2. Access Token / Session Cookie
-
-- **适用场景：** 已有登录凭证，无需密码
-- **填写方式：**
-  - 在「Access Token」字段填入以下任一格式：
-    - Session Cookie：**（最不推荐）**
-    - 可通过浏览器 F12 获取 ![Session Cookie 获取](./screenshots/session-cookie-f12.png)
-    - 一般为如下格式：`session=MTczNjQxMjM0NXxEdi1CQUFFQ180SUFBUkFCRUFBQVB2LUNBQUVHYzNSeWFXNW5EQThBRFhObGMzTnBiMjVmZEdGaWJHVUdjM1J5YVc1bkRBSUFBQT09fGRlYWRiZWVmMTIzNDU2Nzg5MGFiY2RlZjEyMzQ1Njc4OTBhYmNkZWY=`
-    - 系统访问令牌和用户 ID **（推荐非 AnyRouter 的其他 New API 站点使用）**
-    - ![](./screenshots/account-management.png)
-- **自动解析：** 系统自动识别凭证类型并提取用户信息
-- **新版访问令牌（`nap_` 开头）：** 2026 年 9 月底之后的 New API 改用这种令牌，不需要用户 ID，旧版令牌在站点升级 30 天后停用。添加连接时选「站点级访问令牌」，不要填进「API Key」。在站点创建令牌时按需要勾选权限：
-
-  | 权限 | 用途 |
-  |------|------|
-  | `profile:read` | 验证账号，读取余额、模型和分组（必选） |
-  | `api_key:read`、`api_key:reveal` | 同步站点上的 API Key |
-  | `api_key:write` | 在 Metapi 里创建、删除站点上的 API Key |
-  | `wallet:write` | 签到 |
-
-  访问令牌默认 30 天过期，过期后在站点重新创建，再到 Metapi 更新这个连接的凭据。
-
-##### 3. API Key（仅代理）
-
-- **适用场景：** 仅用于模型调用，不需要余额管理、自动签到等功能
-- **填写方式：**
-  - 在「API Token」字段填入：`sk-xxxxxxxxxxxxxx`
-- **限制：** 无法使用签到、余额刷新、账号令牌管理等功能
-
-#### 特殊说明
-
-**User ID 自动探测：** New API 通常需要在请求头中携带 `New-API-User` / `Veloera-User` / `voapi-user` 等字段。Metapi 会自动：
-
-1. 从 JWT Token 中解码 User ID
-2. 从 Session Cookie 中提取 User ID（支持 Gob 编码解析）
-3. 通过探测常见 ID 范围验证可用性
-
-如果以上方法都不能获取到 ID，则需要用户手动获取。
-
-**防护盾穿透：** 自动处理阿里云盾 / Cloudflare 等 JS 挑战（`acw_sc__v2` / `cdn_sec_tc`），无需手动配置。
-
----
-
-### One API
-
-**适用平台：** One API 原版及兼容分支
-
-#### 站点配置
-
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| **站点名称** | 自定义名称 | `One API 主站` |
-| **站点 URL** | One API 部署地址 | `https://oneapi.example.com` |
-| **平台类型** | 选择 `one-api` | - |
-
-#### 账号凭证
-
-One API 支持与 New API 相同的三种凭证类型（用户名密码 / Access Token / API Key），配置方式相同。
-
----
-
-### OneHub
-
-**适用平台：** OneHub（One API 增强分支）
-
-#### 站点配置
-
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| **站点名称** | 自定义名称 | `OneHub 站点` |
-| **站点 URL** | OneHub 部署地址 | `https://onehub.example.com` |
-| **平台类型** | 选择 `one-hub` | - |
-
-#### 账号凭证
-
-OneHub 继承 One API 的凭证体系，支持用户名密码、Access Token、API Key 三种方式。
-
-**额外功能：** OneHub 支持 Token 分组（`token_group`），Metapi 会自动识别并保留分组信息。
-
----
-
-### DoneHub
-
-**适用平台：** DoneHub（OneHub 增强分支）
-
-#### 站点配置
-
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| **站点名称** | 自定义名称 | `DoneHub 站点` |
-| **站点 URL** | DoneHub 部署地址 | `https://donehub.example.com` |
-| **平台类型** | 选择 `done-hub` | - |
-
-#### 账号凭证
-
-DoneHub 完全兼容 OneHub 的凭证体系，配置方式相同，DoneHub 获取令牌位置如下图所示：![DoneHub 令牌位置](./screenshots/donehub-token.png)
-
----
-
-### Veloera
-
-**适用平台：** Veloera API 网关
-
-#### 站点配置
-
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| **站点名称** | 自定义名称 | `Veloera 网关` |
-| **站点 URL** | Veloera 部署地址 | `https://veloera.example.com` |
-| **平台类型** | 选择 `veloera` | - |
-
-#### 账号凭证
-
-Veloera 基于 New API 架构，支持相同的凭证类型。特别注意：
-
-- Veloera 需要 `Veloera-User` 请求头，Metapi 会自动添加
+Metapi 会分批读取令牌。列表不完整或无法核对打码值时，只有成功确认上游删除才能移除本地记录。
 
 ---
 
@@ -204,7 +90,7 @@ Veloera 基于 New API 架构，支持相同的凭证类型。特别注意：
 
 #### 账号凭证
 
-站点允许邮箱密码登录时，在账号管理中选择密码登录，填写该站点的邮箱和密码。上游返回 `refresh_token` 时，Metapi 可自动续期。若登录要求 TOTP 动态验证码，使用已登录的浏览器会话绑定。
+站点允许邮箱密码登录时，在「站点与连接」中选择账号密码，填写该站点的邮箱和密码。上游返回 `refresh_token` 时，Metapi 可自动续期。若登录要求 TOTP 动态验证码，使用已登录的浏览器会话绑定。
 
 使用 Session 时，先在浏览器开发者工具中查看该站点的会话字段：
 
@@ -216,7 +102,7 @@ Veloera 基于 New API 架构，支持相同的凭证类型。特别注意：
 
 选择 Session 凭证模式，粘贴 `auth_token` 后验证。可选填 `refresh_token` 以启用自动续期，`token_expires_at` 为可选的毫秒时间戳。无需填写用户 ID。
 
-Sub2API 不支持签到。仅用于代理调用时可直接使用 API Key 模式。若 `GET /v1/models` 为空，确认该账号下已有可用的用户 API Key，Metapi 会尝试用它发现模型。
+Sub2API 没有统一的原生签到接口，部分站点可通过预设签到。过期或额度耗尽的 Key 不会被选为默认令牌。仅用于代理调用时可直接使用 API Key 模式。若 `GET /v1/models` 为空，确认该账号下已有可用的用户 API Key，Metapi 会尝试用它发现模型。
 
 ---
 
@@ -582,9 +468,6 @@ Metapi 支持自动识别站点类型，当前检测优先级如下：
 | `chatgpt.com/backend-api/codex` | Codex |
 | `127.0.0.1:8317` / `localhost:8317` / `cliproxy` | CLIProxyAPI / CPA |
 | `anyrouter` | AnyRouter |
-| `donehub` / `done-hub` | DoneHub |
-| `onehub` / `one-hub` | OneHub |
-| `veloera` | Veloera |
 | `sub2api` | Sub2API |
 
 ### 3. 页面标题检测
@@ -596,7 +479,6 @@ Metapi 支持自动识别站点类型，当前检测优先级如下：
 依次尝试各平台的特征接口：
 
 - New API：`/api/status` 返回 `system_name`
-- One API：`/api/status` 返回特定结构
 - OpenAI：`/v1/models` 返回模型列表
 - CPA：`/v0/management/openai-compatibility` 返回兼容信息或特征响应头
 
@@ -626,7 +508,6 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 当前支持的公告来源：
 
 - `new-api`：读取 `/api/notice` 的全站公告
-- `done-hub`：读取 `/api/notice` 的全站公告
 - `sub2api`：读取 `/api/v1/announcements` 的公告列表
 
 行为约定：
@@ -705,7 +586,7 @@ Metapi 会定期抓取已接入站点的公告，并在首次发现时写入站�
 
 **说明：**
 
-- New API 系列：余额单位为「美元」，内部存储为 `quota / 500000`
+- New API 使用站点声明的 `quota_per_unit` 换算余额和额度奖励，缺失或无效时按每单位 500000 额度计算。
 - OpenAI / Claude / Gemini / CPA：官方或兼容 API 通常无余额查询接口，显示为 `N/A`
 
 ---
