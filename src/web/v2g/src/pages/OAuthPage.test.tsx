@@ -37,9 +37,11 @@ const session = (value: object = {}) => ({
   instructions: { redirectUri: 'http://localhost:1455/callback', callbackPort: 1455, callbackPath: '/callback', manualCallbackDelayMs: 0, ...value },
 });
 
+let sites: ReturnType<typeof site>[];
 let accounts: ManagementAccount[];
 let connections: ReturnType<typeof connection>[];
 beforeEach(() => {
+  sites = [site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' })];
   accounts = [subscription(1, '第一个'), subscription(2, '第二个')];
   connections = [connection(1), connection(2)];
 });
@@ -56,7 +58,7 @@ function open(path = '/oauth') {
       return { items: items.slice(offset, offset + 100), total: scope.length, limit: 100, offset };
     },
     'GET /api/oauth/providers': PROVIDERS,
-    'GET /api/sites': [site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' })],
+    'GET /api/sites': () => sites,
   });
   return renderPage(<OAuthPage />, { path });
 }
@@ -160,6 +162,54 @@ describe('添加订阅账号', () => {
     await editor.findByRole('button', { name: 'Codex' });
     expect(editor.queryByRole('button', { name: 'Antigravity' })).toBeNull();
     expect(editor.getByRole<HTMLButtonElement>('button', { name: '开始 OAuth 授权' }).disabled).toBe(true);
+  });
+});
+
+describe('停用的授权站点', () => {
+  it('没有订阅账号时也可启用登记的站点，不显示同名自建站和已启用站点', async () => {
+    accounts = [];
+    connections = [];
+    sites = [
+      site({ id: 5, name: '订阅站', status: 'disabled', platform: 'codex', oauthProvider: 'codex', accountCount: 0 }),
+      site({ id: 6, name: '订阅站', status: 'disabled', platform: 'codex', oauthProvider: null }),
+      site({ id: 7, name: '自建站', status: 'disabled', platform: 'antigravity' }),
+      site({ id: 8, name: '活跃站', status: 'active', oauthProvider: 'claude' }),
+    ];
+    server.on({
+      'PUT /api/sites/:id': () => {
+        sites = sites.map((row) => row.id === 5 ? { ...row, status: 'active' } : row);
+        return { success: true, id: 5 };
+      },
+    });
+    open();
+    await screen.findByText('还没有订阅账号');
+    expect(await screen.findAllByRole('button', { name: /^启用站点/ })).toHaveLength(1);
+    press('启用站点 订阅站');
+    await screen.findByText('启用站点不会更改账号开关。已停用的账号需单独启用。');
+    expect(server.writes()).toEqual([]);
+    press('确认启用');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^启用站点/ })).toBeNull());
+    expect(server.writes()).toEqual(['PUT /api/sites/5']);
+    const request = server.requests('PUT /api/sites/:id')[0]!;
+    expect(request.query.get('scope')).toBe('oauth');
+    expect(request.query.get('view')).toBe('management');
+    expect(request.body).toEqual({ status: 'active' });
+    expect(server.requests('GET /api/oauth/connections').length).toBeGreaterThan(1);
+  });
+
+  it('混合站点先说明整站影响，提交失败后仍能重试，账号开关保持不变', async () => {
+    sites = [site({ id: 5, name: '共享站', platform: 'claude', oauthProvider: 'claude', status: 'disabled', accountCount: 2, oauthAccountCount: 1 })];
+    accounts = [subscription(1, '订阅一', { status: 'disabled', oauthProvider: 'claude', site: sites[0]! }), account({ id: 2, siteId: 5, site: sites[0]! })];
+    connections = [connection(1, { provider: 'claude' })];
+    server.on({ 'PUT /api/sites/:id': reply(409, { error: '站点配置已被修改，请刷新页面后重试' }) });
+    open();
+    await wall();
+    press('启用站点 共享站');
+    await screen.findByText('普通连接和订阅账号共用这个站点。启用整站不会更改账号开关，已停用的账号需单独启用。');
+    press('确认启用');
+    expect((await screen.findByRole('alert')).textContent).toContain('站点配置已被修改');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用站点 共享站' }).disabled).toBe(false);
+    expect(server.writes()).toEqual(['PUT /api/sites/5']);
   });
 });
 

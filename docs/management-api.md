@@ -136,7 +136,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 
 - 普通站点编辑器执行整站修改、删除、批量操作、模型禁用时传入查询参数 `scope=ordinary`。同站有订阅账号时拒绝整站操作，批量请求逐项返回失败原因。
 - 普通编辑器探测模型时使用 `POST /api/sites/:id/probe-now?scope=ordinary`。若站点有订阅账号，接口返回 `409`。请求体中的 `scope` 可另选 `single` 或 `all` 来指定探测范围。
-- 流式接口 `GET /api/sites/:id/probe-stream` 的查询参数 `scope` 仅识别 `single` 和 `all`。`scope=ordinary` 在这里不提供共享站点保护。需要隔离普通连接时请使用上述 POST 接口。
+- 流式探测使用 `GET /api/sites/:id/probe-stream?siteScope=ordinary&scope=single`。其中 `siteScope=ordinary` 要求服务端先检查共享站点，如有订阅账号，在打开事件流前返回 `409`。探测范围 `scope` 只接受 `single` 或 `all`，误传 `scope=ordinary` 会返回 `400`。
 - 在「OAuth 管理」恢复内置授权站点时，使用 `PUT /api/sites/:id?view=management&scope=oauth`，请求体仅允许 `{"status":"active"}`。服务端按提供方登记的平台与地址核对站点，只恢复站点本身，保留各连接的启停状态。
 
 返回当前全部站点。响应除了站点自身字段，还会带上聚合出来的 `totalBalance` 和 `subscriptionSummary`。
@@ -678,7 +678,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 
 ## 签到日志
 
-若账号更换站点后被删除，原站点保留的签到记录可能没有关联账号，`accountId` 为 `null`。查询视图按签到时的快照显示名称，此类记录不能重试。
+若账号更换站点后被删除，原站点保留的签到记录可能没有关联账号。`GET /api/checkin/logs?view=query` 默认只返回仍有关联账号的记录。支持空账号 ID 的客户端可加上 `includeDetached=1`，让分页和统计包含已解除关联的记录。这些记录的 `accountId` 为 `null`，按签到时的快照显示名称，不能重试。
 
 `GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）；没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
 

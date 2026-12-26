@@ -1,5 +1,4 @@
-import { matchesOauthProviderSite } from './oauth/oauthSiteRegistry.js';
-import { listOAuthProviderDefinitions } from './oauth/providers.js';
+import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
@@ -17,7 +16,7 @@ type SiteProjectionInput = Omit<typeof schema.sites.$inferSelect, 'checkinDetect
 };
 
 export function projectManagementSite(site: SiteProjectionInput): ManagementSite {
-  const provider = listOAuthProviderDefinitions().find((definition) => matchesOauthProviderSite(site, definition));
+  const provider = findOauthProviderForSite(site);
   return {
     connectionModes: getSiteConnectionModes(site.platform, Boolean(provider)),
     oauthProvider: provider?.metadata.provider ?? null,

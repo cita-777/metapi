@@ -79,7 +79,7 @@ describe('Sites system proxy bulk actions', () => {
       expect(apiMock.batchUpdateSites).toHaveBeenCalledWith({
         ids: [1, 2],
         action: 'enableSystemProxy',
-      });
+      }, {}, 'ordinary');
     } finally {
       root?.unmount();
     }

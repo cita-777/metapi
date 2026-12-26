@@ -22,6 +22,7 @@ import {
   withAccountTokenSyncLock,
 } from './accountTokenService.js';
 import {
+  hasOauthProvider,
   isApiKeyConnection,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
@@ -420,6 +421,9 @@ export async function probeSiteModels(
     .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'), options?.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
     .get();
   if (!account) return empty('single', '该站点没有可用的活跃账号');
+  if (options?.ordinaryOnly && hasOauthProvider(account)) {
+    return { ...empty('single', sharedOAuthSiteMessage), conflict: 'shared_site' };
+  }
 
   const modelRows = await db.select({ modelName: schema.modelAvailability.modelName })
     .from(schema.modelAvailability)

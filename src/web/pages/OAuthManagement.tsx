@@ -22,7 +22,9 @@ import ModernSelect from '../components/ModernSelect.js';
 import { useToast } from '../components/Toast.js';
 import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { useIsMobile } from '../components/useIsMobile.js';
+import { useRowLoading } from '../components/useRowLoading.js';
 import OAuthModelsModal, { type OAuthModelItem } from './oauth/OAuthModelsModal.js';
+import OAuthSiteRecovery from './oauth/OAuthSiteRecovery.js';
 import {
   api,
   type OAuthConnectionInfo,
@@ -338,8 +340,10 @@ function resolveConnectionEmailLabel(connection: OAuthConnectionInfo): string {
   return asTrimmedString(connection.email);
 }
 
-function resolveConnectionStatusLabel(status?: string): string {
-  return status === 'abnormal' ? '异常' : '正常';
+function resolveConnectionStatusLabel(connection: OAuthConnectionInfo): string {
+  if (connection.site?.status === 'disabled') return '站点已停用';
+  if (connection.accountStatus === 'disabled') return '账号已停用';
+  return connection.status === 'abnormal' ? '异常' : '正常';
 }
 
 function resolveQuotaStatusLabel(status?: OAuthQuotaInfo['status']): string {
@@ -623,6 +627,7 @@ export default function OAuthManagement() {
   const rateLimitBackoffRef = useRef(0);
   const isMobile = useIsMobile();
   const toast = useToast();
+  const { rowLoading, withRowLoading } = useRowLoading();
   const createIntentHandledRef = useRef(false);
   const modelsModalRequestSeqRef = useRef(0);
   const [providers, setProviders] = useState<OAuthProviderInfo[]>([]);
@@ -1327,6 +1332,30 @@ export default function OAuthManagement() {
     }
   };
 
+  const enableAccountButton = (connection: OAuthConnectionInfo) => {
+    if (connection.accountStatus !== 'disabled' || connection.site?.status !== 'active') return null;
+    const { accountId } = connection;
+    return (
+      <button
+        type="button"
+        className="btn btn-link btn-link-primary"
+        disabled={rowLoading[accountId]}
+        onClick={() => void withRowLoading(accountId, async () => {
+          try {
+            const result = await api.updateManagementAccount(accountId, { status: 'active' });
+            if (result?.success !== true || result.id !== accountId) throw new Error('启用账号失败');
+            setSessionSuccess('账号已启用');
+            await loadConnections().catch(() => setSessionError('OAuth 连接列表刷新失败'));
+          } catch (error) {
+            setSessionError(error instanceof Error ? error.message : '启用账号失败');
+          }
+        })}
+      >
+        启用账号
+      </button>
+    );
+  };
+
   const handleRefreshQuota = async (accountId: number) => {
     const actionKey = `quota:${accountId}`;
     setActionLoadingKey(actionKey);
@@ -1868,7 +1897,7 @@ export default function OAuthManagement() {
                         {connection.provider}
                       </span>
                       <span className={`badge oauth-badge ${connection.status === 'abnormal' ? 'badge-warning' : 'badge-success'}`}>
-                        {resolveConnectionStatusLabel(connection.status)}
+                        {resolveConnectionStatusLabel(connection)}
                       </span>
                     </div>
                     {emailLabel && emailLabel !== primaryTitle ? (
@@ -1958,6 +1987,7 @@ export default function OAuthManagement() {
               ) : null}
               <td className="oauth-actions-cell">
                 <div className="oauth-row-actions">
+                  {enableAccountButton(connection)}
                   <button
                     type="button"
                     className="btn btn-link btn-link-info"
@@ -2005,7 +2035,7 @@ export default function OAuthManagement() {
           <MobileCard
             key={connection.accountId}
             title={resolveConnectionPrimaryTitle(connection)}
-            subtitle={`${connection.provider} · ${resolveConnectionStatusLabel(connection.status)}`}
+            subtitle={`${connection.provider} · ${resolveConnectionStatusLabel(connection)}`}
             headerActions={(
               <input
                 type="checkbox"
@@ -2083,6 +2113,7 @@ export default function OAuthManagement() {
               )}
             </div>
             <div className="mobile-card-actions oauth-mobile-actions">
+              {enableAccountButton(connection)}
               <button type="button" className="btn btn-link btn-link-info" onClick={() => void openModelsModal(connection)}>
                 {connection.modelCount} 个模型
               </button>
@@ -2125,6 +2156,8 @@ export default function OAuthManagement() {
           </div>
         ) : null}
       </div>
+
+      <OAuthSiteRecovery refreshConnections={loadConnections} />
 
       {sessionFeedback ? (
         <div className={`card oauth-page-message oauth-page-message-${sessionFeedback.tone}`.trim()}>

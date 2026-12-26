@@ -120,6 +120,7 @@ export const managementTranslations: Record<string, string> = {
   '启用令牌': 'Enable token',
   '启用密钥': 'Enable key',
   '启用站点': 'Enable site',
+  '确认启用': 'Confirm activation',
   '启用连接': 'Enable connection',
   '回调已提交': 'Callback submitted',
   '在上游创建': 'Create upstream',

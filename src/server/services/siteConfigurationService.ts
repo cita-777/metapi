@@ -16,6 +16,7 @@ import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
 import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
+import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
@@ -292,13 +293,16 @@ async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteSt
     .run();
 }
 
-async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus) {
+async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus, { accountsUnchanged = false } = {}) {
   const disabled = status === 'disabled';
+  const enabledMessage = accountsUnchanged
+    ? `${siteName} 已启用，关联账号状态不变`
+    : `${siteName} 已启用，关联禁用账号已恢复为活跃`;
   try {
     await writeSite((tx) => tx.insert(schema.events).values({
       type: 'status',
       title: disabled ? '站点已禁用' : '站点已启用',
-      message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : `${siteName} 已启用，关联禁用账号已恢复为活跃`,
+      message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : enabledMessage,
       level: disabled ? 'warning' : 'info',
       relatedId: siteId,
       relatedType: 'site',
@@ -307,6 +311,29 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
   } catch (error) {
     console.warn(`[SiteConfig] 站点 #${siteId} 的状态事件写入失败`, error instanceof Error ? error.name : typeof error);
   }
+}
+
+/** 恢复授权宿主只修改站点开关。账号可能在站点停用前就已单独停用。 */
+export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{ id: number }>> {
+  const result = await writeSite(async (tx) => {
+    const sites = schema.sites;
+    const query = tx.select({ name: sites.name, platform: sites.platform, url: sites.url, status: sites.status })
+      .from(sites).where(eq(sites.id, id));
+    const site = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+    if (!site) return siteError('not-found', '没有找到这个站点，请刷新页面');
+    if (!findOauthProviderForSite(site)) return siteError('conflict', '该站点与 OAuth 提供方登记的地址或平台不匹配');
+    if (site.status === 'active') return { success: true as const, changed: false, name: site.name };
+    const updated = await tx.update(sites).set({ status: 'active', updatedAt: new Date().toISOString() })
+      .where(and(eq(sites.id, id), eq(sites.status, 'disabled'))).run();
+    if (updated.changes !== 1) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
+    return { success: true as const, changed: true, name: site.name };
+  });
+  if (!result.success) return result;
+  if (result.changed) {
+    invalidateSiteCaches();
+    await logSiteStatusChange(id, result.name, 'active', { accountsUnchanged: true });
+  }
+  return { success: true, data: { id } };
 }
 
 export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {

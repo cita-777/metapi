@@ -3780,6 +3780,26 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
+  it('OAuth 列表分别返回站点、账号开关和综合状态，供管理员按需恢复', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Host', url: 'https://api.anthropic.com', platform: 'claude', status: 'disabled',
+    }).returning().get();
+    await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'chosen', oauthProvider: 'claude', accessToken: 'sample', status: 'active',
+    }).run();
+    const url = `/api/oauth/connections?siteId=${site.id}`;
+    const response = await app.inject({ method: 'GET', url });
+    expect(response.json()).toMatchObject({
+      items: [{ status: 'abnormal', accountStatus: 'active', site: { status: 'disabled' } }],
+    });
+    await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, site.id)).run();
+    await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.siteId, site.id)).run();
+    const management = await app.inject({ method: 'GET', url: url + '&view=management' });
+    expect(management.json()).toMatchObject({
+      items: [{ status: 'abnormal', accountStatus: 'disabled', site: { status: 'active' } }],
+    });
+  });
+
   it('先按站点筛选再计算 OAuth 分页总数和偏移', async () => {
     const target = await db.insert(schema.sites).values({
       name: 'first', url: 'https://first.example.test', platform: 'claude',

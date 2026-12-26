@@ -1010,6 +1010,7 @@ export async function listOauthConnections(options: {
       : null;
     return [{
       accountId: row.accounts.id,
+      accountStatus: row.accounts.status,
       siteId: row.sites.id,
       provider: oauth.provider,
       username: row.accounts.username,
@@ -1035,6 +1036,7 @@ export async function listOauthConnections(options: {
         name: row.sites.name,
         url: row.sites.url,
         platform: row.sites.platform,
+        status: row.sites.status,
       },
     }];
   });

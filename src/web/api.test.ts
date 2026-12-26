@@ -181,6 +181,34 @@ describe('api proxy test timeout handling', () => {
     await expect(api.getAccountsSnapshot()).resolves.toEqual({ accounts: [], sites: [{ id: 3 }] });
   });
 
+  it('only uses the OAuth site scope when explicitly restoring a provider site', async () => {
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true, id: 8 })));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.updateManagementSite(8, { status: 'active' });
+    await api.updateManagementSite(8, { status: 'active' }, {}, 'oauth');
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      ['/api/sites/8?view=management&scope=ordinary', 'PUT', '{"status":"active"}'],
+      ['/api/sites/8?view=management&scope=oauth', 'PUT', '{"status":"active"}'],
+    ]);
+  });
+
+  it('keeps ordinary site writes separate from global route model settings', async () => {
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.updateSite(7, { status: 'active' });
+    await api.deleteSite(7, {}, 'ordinary');
+    await api.batchUpdateSites({ ids: [7], action: 'disable' }, {}, 'ordinary');
+    await api.updateSiteDisabledModels(7, ['demo'], {}, 'ordinary');
+    await api.updateSiteDisabledModels(7, ['demo']);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/sites/7?scope=ordinary', 'PUT'],
+      ['/api/sites/7?scope=ordinary', 'DELETE'],
+      ['/api/sites/batch?scope=ordinary', 'POST'],
+      ['/api/sites/7/disabled-models?scope=ordinary', 'PUT'],
+      ['/api/sites/7/disabled-models', 'PUT'],
+    ]);
+  });
+
   it('requests the legacy route, token and settings contracts by default and uses explicit management views for V2', async () => {
     const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
     vi.stubGlobal('fetch', fetchMock);
@@ -333,6 +361,24 @@ describe('api proxy test timeout handling', () => {
   it('reuses the same proxy test implementations for legacy aliases', () => {
     expect(api.proxyTest).toBe(api.testProxy);
     expect(api.proxyTestStream).toBe(api.testProxyStream);
+  });
+
+  it('签到列表声明支持已解除关联的历史记录，保留空账号和不可重试状态', async () => {
+    const row = {
+      id: 17, accountId: null, accountName: '历史账号', siteId: 3, siteName: '保留站点', identityRevision: 1,
+      status: 'failed', message: null, reward: null, createdAt: null, presetId: null, rewardKind: null,
+      verificationState: null, canRetry: false,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+      total: 1, limit: 30, offset: 0, items: [row], summary: { success: 0, failed: 1, skipped: 0 }, retryAccountIds: [],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await api.getCheckinQuery({});
+    const params = new URL(fetchMock.mock.calls[0][0], 'https://demo.example.test').searchParams;
+    expect(params.get('view')).toBe('query');
+    expect(params.get('includeDetached')).toBe('1');
+    expect(response.items).toEqual([row]);
+    expect(response.retryAccountIds).toEqual([]);
   });
 
   it('keeps trailing request options out of query parameters and mutation payloads', async () => {

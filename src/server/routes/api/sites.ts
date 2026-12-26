@@ -9,6 +9,7 @@ import {
   parseSiteCreatePayload,
   parseSiteDetectPayload,
   parseSiteDisabledModelsPayload,
+  parseOauthSiteRestorePayload,
   parseSiteUpdatePayload,
 } from '../../contracts/siteRoutePayloads.js';
 import { probeSiteModels } from '../../services/modelService.js';
@@ -23,6 +24,7 @@ import {
   replaceSiteDisabledModels,
   isSiteBatchAction,
   loadSiteWithApiEndpoints,
+  restoreOauthProviderSite,
   updateSiteConfiguration,
 } from '../../services/siteConfigurationService.js';
 
@@ -142,6 +144,7 @@ export async function sitesRoutes(app: FastifyInstance) {
     }
     return siteRowsWithApiEndpoints.map((site) => ({
       ...site,
+      oauthAccountCount: summaries.get(site.id)?.oauthAccountCount ?? 0,
       totalBalance: summaries.get(site.id)?.totalBalance ?? 0,
       subscriptionSummary: summaries.get(site.id)?.subscriptionSummary ?? null,
     }));
@@ -192,12 +195,17 @@ export async function sitesRoutes(app: FastifyInstance) {
   app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string; scope?: string } }>('/api/sites/:id', async (request, reply) => {
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
-    if (Number.isNaN(id)) return reply.code(400).send({ error: '站点 ID 无效' });
-    const parsed = parseSiteUpdatePayload(request.body);
+    const { scope } = request.query;
+    if (scope !== undefined && scope !== 'oauth' && scope !== 'ordinary') {
+      return reply.code(400).send({ error: '站点请求参数无效' });
+    }
+    const parsed = scope === 'oauth' ? parseOauthSiteRestorePayload(request.body) : parseSiteUpdatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
-    const result = await updateSiteConfiguration(id, parsed.data, request.query.scope === 'ordinary');
+    const result = scope === 'oauth'
+      ? await restoreOauthProviderSite(id)
+      : await updateSiteConfiguration(id, parsed.data, scope === 'ordinary');
     if (!result.success) return reply.code(siteConfigurationErrorStatus[result.reason]).send({ error: result.error, reason: result.reason });
-    if (request.query.view === 'management') return { success: true, id: result.data.id };
+    if (scope === 'oauth' || request.query.view === 'management') return { success: true, id: result.data.id };
     return result.data;
   });
 
@@ -348,11 +356,19 @@ export async function sitesRoutes(app: FastifyInstance) {
   });
 
   // Streaming probe via SSE
-  app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { siteScope?: string; scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
     '/api/sites/:id/probe-stream',
     async (request, reply) => {
-    const id = parseSiteId(request.params.id);
-    if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
+      const id = parseSiteId(request.params.id);
+      if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: '站点 ID 无效' });
+      const q = request.query;
+      if ((q.siteScope !== undefined && q.siteScope !== 'ordinary') || (q.scope !== undefined && q.scope !== 'all' && q.scope !== 'single')) {
+        return reply.code(400).send({ error: '站点请求参数无效' });
+      }
+      const ordinaryOnly = q.siteScope === 'ordinary';
+      if (ordinaryOnly && await siteHasOAuthAccounts(id)) {
+        return reply.code(409).send({ error: sharedOAuthSiteMessage });
+      }
       reply.hijack();
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -360,9 +376,7 @@ export async function sitesRoutes(app: FastifyInstance) {
         'Connection': 'keep-alive',
       });
 
-
-      const q = request.query;
-      const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;
+      const scope = q.scope;
       const modelName = q.modelName?.trim() || undefined;
       const parsedThreshold = parseInt(q.latencyThresholdMs ?? '', 10);
       const latencyThresholdMs = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : undefined;
@@ -372,7 +386,7 @@ export async function sitesRoutes(app: FastifyInstance) {
       reply.raw.on('close', () => probeAbort.abort());
 
       try {
-        const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs, signal: probeAbort.signal }, (ev) => {
+        const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs, ordinaryOnly, signal: probeAbort.signal }, (ev) => {
           sseWrite(reply.raw, ev.type, ev);
         });
         if (!probeAbort.signal.aborted) {

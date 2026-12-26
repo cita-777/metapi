@@ -867,6 +867,7 @@ export const serverTranslations: Record<string, string> = {
   'Payload 规则包含已停止支持的上游平台': 'The payload rules include an upstream platform that is no longer supported',
   '该上游平台已停止支持': 'This upstream platform is no longer supported',
   '站点还有订阅账号，无法从普通连接页面更改整站设置': 'This site also has subscription accounts. Site-wide settings cannot be changed from the ordinary connections page',
+  '该站点与 OAuth 提供方登记的地址或平台不匹配': 'The site address or platform does not match the registered OAuth provider',
   '站点未返回有效令牌列表，请检查会话和 API Key 读取权限（api_key:read）': 'The site did not return a valid token list. Check the session and API key read permission (api_key:read)',
   '站点未返回完整令牌列表，请检查会话和读取权限': 'The site did not return a complete token list. Check the session and read permissions',
   '站点已关闭密码登录，请改用站点级访问令牌': 'This site has disabled password login. Use a site access token',
@@ -1017,6 +1018,7 @@ export const serverTranslations: Record<string, string> = {
   '当前站点的 API 请求地址均不可用': 'All API endpoints for this site are unavailable',
   '{0} 已禁用，关联账号已全部置为禁用': '{0} disabled; all linked accounts have been disabled',
   '{0} 已启用，关联禁用账号已恢复为活跃': '{0} enabled; linked disabled accounts restored to active',
+  '{0} 已启用，关联账号状态不变': '{0} enabled. Linked account statuses are unchanged',
   '统计投影正在其他实例运行，请稍后重试清理': 'Analytics projection is running on another instance. Retry cleanup later',
   '指定通道 #{0} 当前不可用，固定通道模式不会自动切换其他通道': 'Specified channel #{0} is unavailable; fixed-channel mode will not switch to another channel',
 

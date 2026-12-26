@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Gauge, Route } from 'lucide-react';
 import { api } from '../../../api';
 import { resolveProviderLabel } from '../../../domain/enumLabels';
+import { disabledOAuthSites, oauthSiteRestoreDescription } from '../../../domain/siteConnection';
+import { formatMessage, useI18n } from '@/i18n';
 import { useDomainResource } from '@/app/domainResources';
 import { useSearchable } from '@/components/shared/useSearchable';
 import { FacetFilter } from '@/components/shared/FacetFilter';
@@ -22,7 +24,7 @@ import { OAuthCard } from './management/OAuthCard';
 import { OAuthImport, OAuthRouteUnitEditor, type EditableRouteUnit } from './management/OAuthTools';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { editConnectionPath } from './management/siteSetup';
-import { commandResult, commandWarnings, useAccounts, type ManagementAccount } from './management/resourceQueries';
+import { commandResult, commandWarnings, useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
 import { CONNECTION_DOMAINS, useConnectionActions } from './management/useConnectionActions';
 import { useEditorParams } from './management/useEditorParams';
 
@@ -37,8 +39,12 @@ type View = 'all' | 'attention' | 'disabled';
 
 export default function OAuthPage() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const { isNarrow } = useSidebar();
   const resource = useAccounts();
+  const sites = useSites();
+  // 尚未创建账号的授权站点也能独立恢复，不依赖当前订阅列表的筛选或分页。
+  const disabledSites = disabledOAuthSites(sites.data);
   // 旧链接可以指向未显示的下一批账号，按完整的账号资源定位。
   const subscriptions = resource.data?.accounts.filter((account) => account.oauthProvider);
   const editor = useEditorParams(subscriptions, ['edit', 'focusAccountId'], 'create', ['provider']);
@@ -228,13 +234,42 @@ export default function OAuthPage() {
         }
       />
       <ResourceFeedback
-        error={resource.error ?? oauth.error ?? action.error}
+        error={resource.error ?? oauth.error ?? sites.error ?? action.error}
         notice={action.notice}
         retry={() => {
           void resource.reload({ forceRefresh: true });
           void oauth.reload();
+          void sites.reload();
         }}
       />
+      {disabledSites.length > 0 && (
+        <section className="cb-pane space-y-3 px-5 py-4 max-sm:px-4">
+          <h2 className="text-sm font-semibold">已停用的授权站点</h2>
+          {disabledSites.map((host) => (
+            <div key={host.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span translate="no" className="min-w-0 flex-1 wrap-anywhere">{host.name}</span>
+              <ConfirmButton
+                size="sm"
+                variant="secondary"
+                aria-label={formatMessage('启用站点 {0}', { 0: host.name }, t)}
+                disabled={action.busy || sites.refreshing || !!sites.error}
+                title={<span translate="no" className="wrap-anywhere">{formatMessage('启用站点“{0}”？', { 0: host.name }, t)}</span>}
+                description={oauthSiteRestoreDescription(host)}
+                confirmLabel="确认启用"
+                onConfirm={() => {
+                  void action.run(
+                    (options) => api.updateManagementSite(host.id, { status: 'active' }, options, 'oauth'),
+                    CONNECTION_DOMAINS,
+                    '站点已启用',
+                  );
+                }}
+              >
+                启用站点
+              </ConfirmButton>
+            </div>
+          ))}
+        </section>
+      )}
       <TileWall
         label="订阅账号"
         rows={rows}

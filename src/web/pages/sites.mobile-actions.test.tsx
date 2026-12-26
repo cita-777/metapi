@@ -96,7 +96,7 @@ describe('Sites mobile actions', () => {
       expect(apiMock.batchUpdateSites).toHaveBeenCalledWith({
         ids: [1, 2],
         action: 'enableSystemProxy',
-      });
+      }, {}, 'ordinary');
 
       const cards = root.root.findAllByProps({ className: 'mobile-card' });
       expect(cards).toHaveLength(2);

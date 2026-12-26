@@ -712,14 +712,17 @@ export default function Accounts() {
     });
   };
 
+  const sharedModelSite = !!sites.find((site) => site.id === modelModal.account?.siteId)?.oauthAccountCount;
   const saveModelDisabled = async () => {
-    if (!modelModal.account) return;
+    if (!modelModal.account || sharedModelSite) return;
     const siteId = modelModal.account.siteId;
     setModelModal((s) => ({ ...s, saving: true }));
     try {
       await api.updateSiteDisabledModels(
         siteId,
         Array.from(modelModal.pendingDisabled),
+        {},
+        "ordinary",
       );
       try {
         await api.rebuildRoutes(false, false);
@@ -3722,6 +3725,7 @@ export default function Accounts() {
 
       <AccountModelsModal
         modelModal={modelModal}
+        sharedSite={sharedModelSite}
         inputStyle={inputStyle}
         onClose={closeModelModal}
         onSave={saveModelDisabled}

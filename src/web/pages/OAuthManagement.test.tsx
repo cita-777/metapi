@@ -7,6 +7,7 @@ import OAuthManagement from './OAuthManagement.js';
 
 const { apiMock, openMock, focusMock, confirmMock, promptMock } = vi.hoisted(() => ({
   apiMock: {
+    getManagementSites: vi.fn(),
     getOAuthProviders: vi.fn(),
     getOAuthConnections: vi.fn(),
     startOAuthProvider: vi.fn(),
@@ -80,6 +81,7 @@ describe('OAuthManagement page', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     Object.values(apiMock).forEach((mock) => mock.mockReset());
+    apiMock.getManagementSites.mockResolvedValue([]);
     openMock.mockReturnValue({ focus: focusMock });
     confirmMock.mockReturnValue(true);
     promptMock.mockReturnValue('project-demo');

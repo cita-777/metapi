@@ -9,6 +9,7 @@ const stylesheet = readFileSync('src/web/index.css', 'utf8');
 
 vi.mock('../api.js', () => ({
   api: {
+    getManagementSites: async () => [],
     getOAuthProviders: async () => ({ providers: [] }),
     getOAuthConnections: async () => ({ items: [{
       accountId: 7, provider: 'codex', email: 'demo@example.com', modelCount: 2, status: 'healthy',

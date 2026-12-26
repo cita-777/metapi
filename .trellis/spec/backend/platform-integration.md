@@ -15,7 +15,9 @@
 
 - 普通平台共 12 项，面板为 `new-api`、`anyrouter`、`sub2api`。可登记授权的提供方为 Codex、Claude、Antigravity。密码登录和原生签到能力、签到预设是独立的能力。New API 识别密码关闭、加密或二次确认，提示使用站点个人访问令牌。额度换算优先使用有效的 `quota_per_unit`，缺省为 500000，已换算的旧奖励不再除一次。
 - 分清授权账号身份与宿主。Claude 宿主可同时有 API Key 和订阅。创建订阅由服务端按提供方归属，切换身份要核对账号代次与目标站点，旧参数不得把普通连接直接变为订阅。V2g 规则见 [连接与路由筛选](../frontend/account-route-controls.md#v2g-站点与连接)。
-- 仅当已得到上游删除确认，或已完整读完且确定目标不存在时，删除普通现身份本地 Key。打码条目不能作为缺失证据。优先选可用且完整的 Key，全部停用时返回空。同步保留本地停用状态，对明确过期、额度耗尽的凭据不再作为默认项。
+- `GET /api/oauth/connections` 的 `status` 表示综合健康，`accountStatus` 和 `site.status` 分别表示账号和站点开关。`PUT /api/sites/:id?view=management&scope=oauth` 仅接受 `{"status":"active"}`，在事务中按 `findOauthProviderForSite()` 复核平台与地址，恢复站点不改变账号状态。重复恢复不重复记事件。普通站点管理不使用此操作。
+- New API 的 `/api/status` 读取按站点复用并发请求和成功结果。失败、内容无效或显式额度单位无效时，下一次查询立即重试。旧请求返回较迟时不得驱逐新结果。已识别的旧站未声明单位时沿用默认换算。
+- 仅当已得到上游删除确认，或单次响应覆盖整份清单且确定目标不存在时，删除当前身份的本地 Key。打码条目和多次偏移分页未命中都不能作为缺失证据。命中目标仍按其编号提交删除。优先选可用且完整的 Key，全部停用时返回空。同步保留本地停用状态，对明确过期、额度耗尽的凭据不再作为默认项。
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。
 
@@ -28,6 +30,8 @@
 | 普通页对有订阅的站点整站操作 | 单条返回 409，批量列入失败项，其余逐项执行 |
 | 分页重复、页数冲突、后续请求失败 | 不发布部分列表，不误报删除，单删失败返回 502 |
 | 云端模型列表游标重复 | 停止翻页，不更新部分缓存 |
+| 恢复授权站点时传入额外字段或其他状态 | 返回 400，不改变站点或账号 |
+| 恢复时站点不存在或平台、地址与登记信息不匹配 | 不存在返回 404，不匹配返回 409 |
 
 ## 5. 验收案例
 
@@ -36,6 +40,7 @@
 ## 6. 必需回归
 
 - `platforms/index.test.ts`、`platformIdentity.test.ts`、`retiredPlatforms.test.ts` 检查注册、别名、标题、地址、管理视图与批量边界。
+- `newApi.accessToken.test.ts` 覆盖状态恢复、额度换算和并发刷新。`oauth.test.ts` 与 `retiredPlatforms.test.ts` 验证空宿主、已停用的混合宿主、拒绝错误地址与账号开关不变。
 - `platforms/keyPagination.test.ts`、`accountTokens.upstream.test.ts`、`accountTokens.sync.test.ts` 检查页码、远端请求和最终本地状态。
 - `platforms/newApi.accessToken.test.ts`、`platforms/sub2api.test.ts`、`platforms/modelPages.test.ts` 检查状态、单位、跨页结果与缓存。
 - `oauth/identityPreparation.test.ts`、`routes/api/oauth.test.ts`、`routes/proxy/gemini.test.ts` 检查授权切换、回调、下游协议和末帧。

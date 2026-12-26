@@ -15,6 +15,10 @@ export function matchesOauthProviderSite(
     && stripTrailingSlashes(site.url) === stripTrailingSlashes(definition.site.url);
 }
 
+export function findOauthProviderForSite(site: Pick<typeof schema.sites.$inferSelect, 'platform' | 'url'>) {
+  return listOAuthProviderDefinitions().find((definition) => matchesOauthProviderSite(site, definition));
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   if (!error) return false;
   const message = errorMessage(error);
