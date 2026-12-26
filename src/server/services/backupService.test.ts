@@ -1560,6 +1560,55 @@ describe('backupService', () => {
     }
   });
 
+  it('preserves apikey credential mode when importing a MartLLM ALL-API-Hub V2 account', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockImplementation(async () => {
+      throw new Error('network access should not happen during offline import');
+    });
+
+    try {
+      const payload = {
+        version: '2.0',
+        timestamp: Date.now(),
+        accounts: {
+          accounts: [
+            {
+              id: 'direct-martllm-account',
+              site_url: 'https://api.martllm.com/v1',
+              site_type: 'martllm',
+              site_name: 'MartLLM Gateway',
+              username: 'martllm-account',
+              authType: 'access_token',
+              account_info: {
+                username: 'martllm-account',
+                access_token: 'mart_imported-key',
+              },
+              created_at: '2026-02-05T00:00:00.000Z',
+              updated_at: '2026-02-06T00:00:00.000Z',
+            },
+          ],
+        },
+      } as Record<string, unknown>;
+
+      const result = await backupService.importBackup(payload);
+      expect(result.allImported).toBe(true);
+
+      const sites = await db.select().from(schema.sites).all() as SiteRow[];
+      const accounts = await db.select().from(schema.accounts).all() as AccountRow[];
+      const martllmSite = sites.find((row) => row.platform === 'martllm');
+      const martllmAccount = accounts.find((row) => row.siteId === martllmSite?.id);
+
+      expect(martllmSite?.url).toBe('https://api.martllm.com');
+      expect(martllmAccount?.accessToken).toBe('');
+      expect(martllmAccount?.apiToken).toBe('mart_imported-key');
+      expect(JSON.parse(martllmAccount?.extraConfig || '{}')).toMatchObject({
+        credentialMode: 'apikey',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('backfills oauth columns from extraConfig when importing older backups', async () => {
     const payload = {
       timestamp: Date.now(),

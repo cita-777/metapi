@@ -27,6 +27,7 @@ describe('siteInitializationPresets', () => {
       'infistar-openai',
       'cheaperinference-openai',
       'nodecode-openai',
+      'martllm-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -170,6 +171,17 @@ describe('siteInitializationPresets', () => {
       docsUrl: 'https://nodecode.ai/abliterated',
     });
     expect(nodecodePreset?.recommendedModels).toEqual(['nodecode-cyber-v1']);
+
+    const martllmPreset = getSiteInitializationPreset('martllm-openai');
+    expect(martllmPreset).toMatchObject({
+      id: 'martllm-openai',
+      platform: 'martllm',
+      defaultUrl: 'https://api.martllm.com/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://martllm.com/docs',
+    });
+    expect(martllmPreset?.recommendedModels).toEqual(['deepseek/deepseek-v4.1-flash']);
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -272,6 +284,14 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://api.nodecode.ai')).toMatchObject({
       id: 'nodecode-openai',
       platform: 'nodecode',
+    });
+    expect(detectSiteInitializationPreset('https://api.martllm.com/v1')).toMatchObject({
+      id: 'martllm-openai',
+      platform: 'martllm',
+    });
+    expect(detectSiteInitializationPreset('https://api.martllm.com')).toMatchObject({
+      id: 'martllm-openai',
+      platform: 'martllm',
     });
   });
 

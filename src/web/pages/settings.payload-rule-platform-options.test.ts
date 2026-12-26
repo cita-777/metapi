@@ -12,6 +12,7 @@ describe('payload rule platform options', () => {
       'orcarouter',
       'cheaperinference',
       'nodecode',
+      'martllm',
       'new-api',
       'one-api',
       'cliproxyapi',

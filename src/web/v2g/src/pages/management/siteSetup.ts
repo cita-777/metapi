@@ -19,6 +19,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   orcarouter: 'OrcaRouter',
   cheaperinference: 'Cheaper Inference',
   nodecode: 'Nodecode',
+  martllm: 'MartLLM',
 };
 
 /** 可以手动选择的平台。只能通过 OAuth 使用的内置平台不在这里。 */
