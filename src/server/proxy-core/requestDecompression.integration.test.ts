@@ -2,7 +2,9 @@ import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
+import { text as readText } from 'node:stream/consumers';
 import { brotliCompressSync, createGunzip, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
+import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -160,10 +162,13 @@ describe('代理 JSON 请求体解压', () => {
     }
   });
 
-  it('上传期间最后一次额度已被用完时，解析完成后不能重复使用', async () => {
+  it.each([
+    { change: '被停用', key: 'disabled-during-upload', error: 'API key is disabled', usedRequests: 0 },
+    { change: '用完最后一次额度', key: 'single-use-fixture', error: 'API key has exceeded max requests', usedRequests: 1 },
+  ])('上传期间密钥$change，解析完成后拒绝当前请求且不计次', async ({ change, key, error, usedRequests }) => {
     const { db, schema } = await import('../db/index.js');
-    const key = 'single-use-fixture';
-    await db.insert(schema.downstreamApiKeys).values({ key, name: 'single-use', maxRequests: 1 }).run();
+    await db.insert(schema.downstreamApiKeys).values({ key, name: change, maxRequests: 1 }).run();
+    const matchKey = eq(schema.downstreamApiKeys.key, key);
     const auth = { ...headers, authorization: 'Bearer ' + key };
     const upload = httpRequest(address + '/v1/responses', {
       method: 'POST', headers: { ...auth, 'content-encoding': 'gzip' },
@@ -174,13 +179,17 @@ describe('代理 JSON 请求体解压', () => {
       const received = once(upload, 'response');
       upload.write(compressed.subarray(0, 8));
       await vi.waitFor(() => expect(createGunzip).toHaveBeenCalledOnce());
-      const earlier = await app.inject({ method: 'POST', url: '/v1/responses', headers: auth, payload: json });
-      expect(earlier.statusCode).toBe(200);
+      if (change === '被停用') {
+        await db.update(schema.downstreamApiKeys).set({ enabled: false }).where(matchKey).run();
+      } else {
+        const earlier = await app.inject({ method: 'POST', url: '/v1/responses', headers: auth, payload: json });
+        expect(earlier.statusCode).toBe(200);
+      }
       upload.end(compressed.subarray(8));
       const [response] = await received;
-      response.resume();
       expect(response.statusCode).toBe(403);
-      expect(await db.select().from(schema.downstreamApiKeys).get()).toMatchObject({ usedRequests: 1 });
+      expect(JSON.parse(await readText(response))).toEqual({ error });
+      expect(await db.select().from(schema.downstreamApiKeys).where(matchKey).get()).toMatchObject({ usedRequests, usedCost: 0 });
     } finally {
       upload.destroy();
     }
