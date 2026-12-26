@@ -331,7 +331,7 @@
       "any": 2
     },
     "src/server/services/platforms/newApi.ts": {
-      "any": 34
+      "any": 33
     },
     "src/server/services/platforms/oneApi.ts": {
       "any": 9

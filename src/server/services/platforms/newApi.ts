@@ -1,4 +1,4 @@
-import { parseJsonSafe } from '../../shared/values.js';
+import { asRecord, asTrimmedString, parseJsonSafe } from '../../shared/values.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
@@ -365,17 +365,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return raw;
   }
 
-  private extractResponseMessage(payload: any): string {
-    if (typeof payload?.message === 'string' && payload.message.trim()) {
-      return payload.message.trim();
-    }
-    if (typeof payload?.error?.message === 'string' && payload.error.message.trim()) {
-      return payload.error.message.trim();
-    }
-    if (typeof payload?.msg === 'string' && payload.msg.trim()) {
-      return payload.msg.trim();
-    }
-    return '';
+  protected extractResponseMessage(payload: unknown): string {
+    const body = asRecord(payload);
+    return asTrimmedString(body?.message)
+      || asTrimmedString(asRecord(body?.error)?.message)
+      || asTrimmedString(body?.msg);
   }
 
   private isHtmlJsonParseErrorMessage(message?: string | null): boolean {

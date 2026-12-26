@@ -306,7 +306,8 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     return false;
   }
 
-  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
+  /** 需要同时判断 HTTP 状态与业务错误码时，由调用方读取一次响应体。 */
+  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit) {
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -316,7 +317,11 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       },
     };
     const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
-    const res = await fetch(url, proxiedRequestOptions);
+    return fetch(url, proxiedRequestOptions);
+  }
+
+  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
+    const res = await this.fetchJsonResponse(url, options);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }

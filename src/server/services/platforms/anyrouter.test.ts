@@ -225,14 +225,27 @@ describe('AnyRouter 站点级访问令牌', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['status', 'claim'])('%s 返回失效代码时，含糊的提示不能覆盖凭据失效', async (step) => {
+  it.each([
+    ['status', 200], ['status', 403], ['claim', 200], ['claim', 403],
+  ] as const)('%s 返回 HTTP %s 和失效代码时，含糊的提示不能覆盖凭据失效', async (step, status) => {
     reply({ success: true, data: profile });
     if (step === 'claim') reply({ success: true, data: ready });
-    reply({ success: false, code: 'ACCESS_TOKEN_EXPIRED', message: '今日已签到' });
+    reply({ success: false, code: 'ACCESS_TOKEN_EXPIRED', message: '今日已签到' }, status);
     const result = await adapter.checkin(origin, token, 7);
     expect(result.success).toBe(false);
     expect(isTokenExpiredError(result)).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(step === 'claim' ? 3 : 2);
+  });
+
+  it.each([401, 403, 503])('HTTP %s 提交失败不能根据正文的 success、已签提示或奖励记为成功', async (status) => {
+    reply({ success: true, data: profile });
+    reply({ success: true, data: ready });
+    reply({ success: true, message: '今日已签到', data: { quota_awarded: 250_000 } }, status);
+    const result = await adapter.checkin(origin, token, 7);
+    expect(result.success).toBe(false);
+    expect(result.reward).toBeUndefined();
+    expect(isTokenExpiredError(result)).toBe(status === 401);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('站点把重复签到作为成功返回时不重复计算额度', async () => {
@@ -247,5 +260,19 @@ describe('AnyRouter 站点级访问令牌', () => {
     reply({ success: true, data: ready });
     reply({ success: false, message: 'not found' }, 404);
     expect(await adapter.checkin(origin, token, 7)).toMatchObject({ success: false, message: '站点不支持签到' });
+  });
+
+  it.each([
+    [{ success: false, request_id: 401 }, '未确认'],
+    [{ error: { message: 'Turnstile token is invalid' } }, 'Turnstile'],
+    [{ msg: 'checkin endpoint not found' }, '不支持签到'],
+  ] as const)('普通 403 只从已知消息字段识别错误（%j）', async (body, message) => {
+    reply({ success: true, data: profile });
+    reply({ success: true, data: ready });
+    reply(body, 403);
+    const result = await adapter.checkin(origin, token, 7);
+    expect(result).toMatchObject({ success: false, message: expect.stringContaining(message) });
+    expect(isTokenExpiredError(result)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

@@ -10,6 +10,7 @@ vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: mocks.converge, rebuildRoutesBestEffort: vi.fn(),
 }));
 vi.mock('../../services/accountVerificationDiagnostics.js', () => ({ diagnoseAccountVerificationFailure: mocks.diagnose }));
+vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() }));
 
 const origin = 'https://anyrouter.top';
 const accessToken = `nap_${'C'.repeat(43)}`;
@@ -23,7 +24,8 @@ let requestId = 0;
 beforeAll(async () => {
   database = await migrateTestDb();
   const { accountsRoutes } = await import('./accounts.js');
-  app = await createRouteApp(accountsRoutes);
+  const { checkinRoutes } = await import('./checkin.js');
+  app = await createRouteApp(accountsRoutes, checkinRoutes);
 });
 
 beforeEach(async () => {
@@ -33,12 +35,15 @@ beforeEach(async () => {
   mocks.converge.mockReset().mockResolvedValue({ refreshedModels: true, rebuiltRoutes: true });
   const { db, schema } = database;
   await db.delete(schema.resourceIdentityOperations).run();
+  await db.delete(schema.checkinLogs).run();
+  await db.delete(schema.events).run();
   await db.delete(schema.sites).run();
   const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'anyrouter', url: origin }).returning().get();
   siteId = site.id;
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -113,6 +118,50 @@ describe('AnyRouter 站点级访问令牌验证和保存', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('New-API-User');
     expect(mocks.converge).toHaveBeenCalledWith(expect.objectContaining({ refreshModels: true }));
+  });
+
+  it.each([
+    ['PUT', 7], ['POST', 7], ['PUT', 456], ['POST', 456],
+  ] as const)('%s 换令牌时原用户为 %s，只有不同用户能在前一次签到返回前另行领取', async (method, previousId) => {
+    const { db, schema } = database;
+    const changed = previousId !== profile.id;
+    const account = await db.insert(schema.accounts).values({
+      siteId, username: 'test_456', accessToken: `nap_${'D'.repeat(43)}`,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: previousId }),
+    }).returning().get();
+    const trigger = () => app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+    const reply = (data: unknown) => fetchMock.mockResolvedValueOnce(Response.json({ success: true, data }));
+    const ready = { enabled: true, stats: { checked_in_today: false } };
+    reply({ ...profile, id: previousId });
+    reply(ready);
+    const claim = deferNextFetch();
+    const first = trigger();
+    await claim.started;
+    verifyReplies();
+    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
+    const replaced = await app.inject({ method, url: path, payload: { accessToken } });
+    expect(replaced.json()).toMatchObject({ success: true, identityChanged: changed });
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(current.identityRevision).toBe(account.identityRevision + 1);
+    reply(profile);
+    reply(ready);
+    reply({ quota_awarded: 0 });
+    reply({ ...profile, today_income: 0 });
+    const checkin = vi.spyOn(await import('../../services/checkinService.js'), 'checkinAccount');
+    const second = trigger();
+    const claims = () => fetchMock.mock.calls.filter(([url, init]) => url.endsWith('/api/user/checkin') && init.method === 'POST');
+    try {
+      // 确认第二个路由已开始读取新绑定，再放行原请求。
+      await vi.waitFor(() => expect(checkin).toHaveBeenCalled());
+      if (changed) await vi.waitFor(() => expect(claims()).toHaveLength(2));
+    } finally {
+      claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+    }
+    expect((await first).json()).toMatchObject({ status: 'success', reward: '0.5' });
+    expect((await second).json()).toMatchObject({ status: 'success', reward: changed ? '0' : '0.5' });
+    expect(claims()).toHaveLength(changed ? 2 : 1);
+    const logs = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all();
+    expect(logs.map((row) => row.reward).sort()).toEqual(changed ? ['0', '0.5'] : ['0.5']);
   });
 
   it.each([

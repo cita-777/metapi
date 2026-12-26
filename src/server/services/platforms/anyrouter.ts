@@ -1,7 +1,7 @@
 import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
 import { detectPlatformByUrlHint, normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { isNonNegativeNumber } from '../../shared/numbers.js';
-import { asTrimmedString } from '../../shared/values.js';
+import { asTrimmedString, parseJsonSafe } from '../../shared/values.js';
 import {
   isAlreadyCheckedInMessage,
   isCloudflareChallenge,
@@ -34,6 +34,13 @@ type CheckinReply = {
 
 function alreadyCheckedIn(): CheckinResult {
   return { success: true, message: '今日已签到', reward: '0' };
+}
+
+// 明确的权限不足优先于 HTTP 401，不能使整个连接过期。
+function checkinAccessFailure(code: unknown): CheckinResult | undefined {
+  const message = newApiAccessTokenFailure(code);
+  if (!message) return;
+  return { success: false, message: code === 'ACCESS_TOKEN_SCOPE_DENIED' ? 'AnyRouter 访问令牌缺少签到权限' : message };
 }
 
 /** 上游正文不进入日志，保留调度器区分凭据失效、人工签到和接口缺失所需的信号。 */
@@ -108,9 +115,10 @@ export class AnyRouterAdapter extends NewApiAdapter {
       const { data: result, status, cookieHeader: claimCookie } = await fetchJsonWithShieldCookieRetry<CheckinReply>(CHECKIN_URL, {
         method: 'GET', headers: headers(cookieHeader), redirect: 'error', signal: AbortSignal.timeout(ANYROUTER_REQUEST_TIMEOUT_MS),
       });
-      const failure = newApiAccessTokenFailure(result?.code);
-      if (failure || status < 200 || status >= 300 || result?.success !== true) {
-        return checkinFailure(failure || result?.message, unknownStatus, status);
+      const failure = checkinAccessFailure(result?.code);
+      if (failure) return failure;
+      if (status < 200 || status >= 300 || result?.success !== true) {
+        return checkinFailure(result?.message, unknownStatus, status);
       }
       const checked = result.data?.stats?.checked_in_today;
       if (result.data?.enabled !== true || typeof checked !== 'boolean') return { success: false, message: unknownStatus };
@@ -129,11 +137,17 @@ export class AnyRouterAdapter extends NewApiAdapter {
   private async submitCheckin(headers: Record<string, string>): Promise<CheckinResult> {
     const unknownResult = 'AnyRouter 未确认签到成功';
     try {
-      const claim = await this.fetchJson<CheckinReply>(CHECKIN_URL, {
+      const response = await this.fetchJsonResponse(CHECKIN_URL, {
         method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(ANYROUTER_REQUEST_TIMEOUT_MS),
       });
-      const failure = newApiAccessTokenFailure(claim?.code);
-      if (failure) return checkinFailure(failure, unknownResult);
+      const text = await response.text().catch(() => '');
+      const claim = parseJsonSafe<CheckinReply>(text);
+      const failure = checkinAccessFailure(claim?.code);
+      if (failure) return failure;
+      if (!response.ok) {
+        const message = claim ? this.extractResponseMessage(claim) : text;
+        return checkinFailure(message, unknownResult, response.status);
+      }
       if (typeof claim?.success === 'boolean' && isAlreadyCheckedInMessage(asTrimmedString(claim.message), 'confirmed')) {
         return alreadyCheckedIn();
       }

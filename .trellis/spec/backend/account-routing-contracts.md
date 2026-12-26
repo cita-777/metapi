@@ -21,7 +21,11 @@
 
 AnyRouter 官方站点的站点级访问令牌由 `isAnyRouterAccessToken(platform, url, token)` 判定，格式沿用 `isNewApiAccessToken`。预览、新建、PUT 更换凭据和 `rebind-session` 各做一次服务端验证，限时 25 秒，不追加用户 ID 诊断。保留 New API 的 Key 发现、管理和模型读取。旧 ID 只在核对已绑定连接时生效。
 
-使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。签到还要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用。同一进程内按连接 ID 和身份代次合并重叠的签到，提交后不跟随重定向、不重试、不自动重登再提交。
+使用该令牌查余额和签到时，核对 `/api/user/self` 返回的 ID 和 `status === 1`。签到还要求配置中有完整的正整数 ID，不能从用户名推测。仅当 `GET /api/user/checkin` 成功且 `enabled === true`、`stats.checked_in_today === false` 时，才复核本地绑定并提交一次。读取的 Cookie 仅在本次签到内使用，提交后不跟随重定向、不重试、不自动重登再提交。
+
+同一进程内，同一连接和身份代次共享签到过程。提交前仍须核对代次、凭据和设置。提交开始后按站点和已核实的上游用户 ID 合并重叠的领取与记账，同用户换令牌不重复提交，切换用户独立执行。
+
+单连接手动签到可在自动签到已关闭时发起，批量任务只处理启用的连接。读取期间由开转关时两者都不提交。`scheduleMode` 控制已签到时的时间记录，触发来源优先取 `trigger`。旧调用只传 `scheduleMode` 时仍视作定时任务。
 
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
 
@@ -52,6 +56,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
 | AnyRouter 已签到或明确回复重复签到 | 成功，奖励为 `0`，不按余额差额推断 |
 | AnyRouter 身份不符、状态不明确或回执含糊 | 不记成功，保留人工验证、接口不支持和凭据失效的独立分类 |
+| AnyRouter 签到接口返回非 2xx | 只读取一次正文，保留 HTTP 状态和已知令牌错误码。明确过期或已失效时标为 `expired`，普通 403 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。禁止回显上游正文 |
 | AnyRouter 成功回执含有限非负数 `quota_awarded` | 除以 `500000` 记账，`250000` 记为 `0.5`，明确的零值不被余额变化覆盖 |
 | 本地禁用 Key、上游启用 | 同步后保持本地禁用 |
 | 无下游会话 ID | 不建立粘性绑定 |
