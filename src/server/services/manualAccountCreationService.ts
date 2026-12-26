@@ -1,5 +1,5 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
-import { requireUnchangedSite } from './siteWriteScope.js';
+import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
 import { createManagedModelKey, withModelKeyCreationLock } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
@@ -254,7 +254,7 @@ async function createManualAccountWithProxy({
   const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
   const sortOrder = body.sortOrder ?? await getNextAccountSortOrder();
-  const insertAccount = (txDb = db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+  const insertAccount = (txDb: typeof db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
     txDb,
     table: schema.accounts,
     idColumn: schema.accounts.id,
@@ -277,13 +277,11 @@ async function createManualAccountWithProxy({
   const created = managed && tokenType === 'session' && body.autoCreateModelKey === true
     ? await createManagedModelKey({ site, adapter, managementKey: accessToken, insertAccount, limitUsd: body.limitUsd, creationId: body.creationId })
     : undefined;
-  const saveManagedAccount = () => db.transaction(async (tx: typeof db) => {
-    await requireUnchangedSite(tx, site);
+  const result = created?.account ?? await withUnchangedSite(site, async (tx) => {
     const owner = await insertAccount(tx);
-    if (tokenType === 'session' && apiToken) await savePastedModelKey(tx, owner, apiToken);
+    if (managed && tokenType === 'session' && apiToken) await savePastedModelKey(tx, owner, apiToken);
     return owner;
   });
-  const result = created?.account ?? await (managed ? saveManagedAccount() : insertAccount());
   if (created) apiToken = created.token.token;
   const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || adapter.supportsApiKeyBalance;
   let queuedTaskId: string | undefined;

@@ -513,6 +513,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         });
       } catch (error: any) {
         const message = error?.message || 'OAuth 导入失败';
+        if (error instanceof AccountUpdateConflictError) return reply.code(error.statusCode).send({ message });
         if (error instanceof OauthImportValidationError) {
           return reply.code(400).send({ message });
         }

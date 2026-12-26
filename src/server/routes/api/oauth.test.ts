@@ -2320,6 +2320,29 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(routeRows).toHaveLength(2);
   });
 
+  it('OAuth 导入期间目标站点变更时不写入连接', async () => {
+    const registry = await import('../../services/oauth/oauthSiteRegistry.js');
+    const ensure = registry.ensureOauthProviderSite;
+    const prepare = vi.spyOn(registry, 'ensureOauthProviderSite').mockImplementationOnce(async (definition) => {
+      const site = await ensure(definition);
+      await db.update(schema.sites).set({ platform: 'openrouter' }).where(eq(schema.sites.id, site.id)).run();
+      return site;
+    });
+    try {
+      const response = await app.inject({
+        method: 'POST', url: '/api/oauth/import',
+        payload: { items: [{ type: 'codex', access_token: 'example-session', account_id: 'example-id', disabled: true }] },
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(response.json()).toMatchObject({
+        imported: 0, failed: 1, items: [{ status: 'failed', message: '验证期间站点已变更，请重新打开表单' }],
+      });
+      expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
   it('prefers explicit identity fields from native oauth json and preserves disabled status', async () => {
     const response = await app.inject({
       method: 'POST',

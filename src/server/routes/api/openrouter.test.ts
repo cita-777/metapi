@@ -158,6 +158,57 @@ describe('OpenRouter', () => {
     expect(await requireSiteApiBaseUrl({ ...site, platform: 'openai' })).toBe(plain);
   });
 
+  it('新建和编辑 OpenRouter 站点时拒绝明文主地址及备用地址，保留原配置', async () => {
+    const { createSiteConfiguration, updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const site = { name: 'test', platform: 'openrouter', url: 'https://proxy.example.org/api/v1' };
+    const invalid = { success: false, reason: 'invalid', error: 'OpenRouter 地址必须使用 HTTPS' };
+    for (const change of [
+      { url: 'http://openrouter.ai/api' },
+      { url: 'http://plain.example.org' },
+      { apiEndpoints: [{ url }, { url: 'http://plain.example.org', enabled: false }] },
+    ]) {
+      expect(await createSiteConfiguration({ ...site, ...change })).toEqual(invalid);
+      expect(await updateSiteConfiguration(1, change)).toEqual(invalid);
+    }
+    const { db, schema } = database;
+    expect(await db.select().from(schema.sites).all()).toMatchObject([{ url }]);
+    expect(await db.select().from(schema.siteApiEndpoints).all()).toHaveLength(0);
+    expect(await createSiteConfiguration({ ...site, apiEndpoints: [{ url }, { url: 'https://example.org' }] }))
+      .toMatchObject({ success: true });
+  });
+
+  it('只改平台到 OpenRouter 时也检查原有备用地址，其他平台仍可保留 HTTP', async () => {
+    const { createSiteConfiguration, updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const original = await createSiteConfiguration({
+      name: 'other', platform: 'openai', url: 'https://proxy.example.org', apiEndpoints: [{ url: 'http://plain.example.org' }],
+    });
+    if (!original.success) throw new Error(original.error);
+    const { id } = original.data;
+    expect(await updateSiteConfiguration(id, { platform: 'openrouter' }))
+      .toMatchObject({ success: false, reason: 'invalid', error: 'OpenRouter 地址必须使用 HTTPS' });
+    expect(await updateSiteConfiguration(id, { platform: 'openrouter', apiEndpoints: [{ url }] }))
+      .toMatchObject({ success: true });
+  });
+
+  it('端点池在排序前排除遗留的明文地址，全部不合规时明确提示 HTTPS', async () => {
+    const { requireSiteApiBaseUrl, runWithSiteApiEndpointPool } = await import('../../services/siteApiEndpointService.js');
+    const { db, schema } = database;
+    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, 1)).get();
+    const plain = 'http://plain.example.org';
+    const allowed = 'https://proxy.example.org/api/v1';
+    await db.insert(schema.siteApiEndpoints).values([
+      { siteId: 1, sortOrder: 0, url: plain },
+      { siteId: 1, sortOrder: 1, url: allowed },
+    ]).run();
+    const send = vi.fn(async ({ baseUrl }: { baseUrl: string }) => baseUrl);
+    expect(await runWithSiteApiEndpointPool(site, send)).toBe(allowed);
+    expect(await requireSiteApiBaseUrl(site)).toBe(allowed);
+    await db.delete(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.url, allowed)).run();
+    await db.update(schema.siteApiEndpoints).set({ cooldownUntil: '2099-01-01T00:00:00Z' }).run();
+    await expect(runWithSiteApiEndpointPool(site, send)).rejects.toThrow('OpenRouter 地址必须使用 HTTPS');
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseUrl: allowed }));
+  });
+
   it('预览和提交均核对类型，即使跳过模型发现也不能混用两类 Key', async () => {
     for (const [accessToken, credentialMode] of [[management, 'apikey'], [modelKey, 'session']]) {
       const body = { siteId: 1, accessToken, credentialMode, skipModelFetch: true, autoCreateModelKey: true };
@@ -493,6 +544,71 @@ describe('OpenRouter', () => {
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(autoCreateModelKey ? 1 : 0);
   });
 
+  it.each(['平台', '地址'])('普通 API Key 验证期间站点%s变更时不写入连接', async (field) => {
+    const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform: 'openai' }).run();
+    const change = field === '平台' ? { platform: 'openrouter' } : { url: url + '/changed' };
+    let changed = false;
+    const verify = vi.spyOn(getAdapter('openai')!, 'getModels').mockImplementationOnce(async () => {
+      changed = (await updateSiteConfiguration(1, change)).success;
+      return ['fixture-model'];
+    });
+    try {
+      const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
+      expect(changed).toBe(true);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().jobId).toBeUndefined();
+      expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('普通平台验证成功后正常新增并初始化，连接先写入时禁止切换为 OpenRouter', async () => {
+    const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform: 'openai' }).run();
+    const verify = vi.spyOn(getAdapter('openai')!, 'getModels').mockResolvedValue(['fixture-model']);
+    try {
+      const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
+      const id = await finish(response);
+      expect(response.json()).toMatchObject({ id, success: true, queued: true, modelCount: 1, identityRevision: 1 });
+      expect((await account(id)).siteId).toBe(1);
+      expect(await updateSiteConfiguration(1, { platform: 'openrouter' })).toMatchObject({
+        success: false, reason: 'conflict', error: '已有连接的站点不能直接切换管理 Key 类型，请新建站点',
+      });
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('账号密码登录期间站点切换为 OpenRouter 时拒绝旧平台的新连接', async () => {
+    const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform: 'new-api' }).run();
+    const adapter = getAdapter('new-api')!;
+    let changed = false;
+    const login = vi.spyOn(adapter, 'login').mockImplementationOnce(async () => {
+      changed = (await updateSiteConfiguration(1, { platform: 'openrouter' })).success;
+      return { success: true, accessToken: 'example-session' };
+    });
+    const readKey = vi.spyOn(adapter, 'getApiToken').mockResolvedValue(null);
+    const readKeys = vi.spyOn(adapter, 'getApiTokens').mockResolvedValue([]);
+    try {
+      const response = await post('/api/accounts/login?view=management', { siteId: 1, username: 'example', password: 'fixture' });
+      expect(changed).toBe(true);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    } finally {
+      login.mockRestore();
+      readKey.mockRestore();
+      readKeys.mockRestore();
+    }
+  });
+
   it.each(['平台', '地址'])('验证期间站点%s变更，旧表单不能插入连接', async (field) => {
     const change = field === '平台' ? { platform: 'openai' } : { url: url + '/other' };
     const { updateSiteConfiguration } = await import('../../services/siteConfigurationService.js');
@@ -512,6 +628,8 @@ describe('OpenRouter', () => {
 
   it('旧表单的预期连接代次冲突时拒绝建 Key，不登记也不访问上游', async () => {
     const accountId = await finish(await create());
+    const snapshot = await app.inject({ method: 'GET', url: '/api/accounts?refresh=1' });
+    expect(snapshot.json().accounts).toMatchObject([{ id: accountId, identityRevision: 1 }]);
     const creationId = randomUUID();
     calls.length = 0;
     const submit = (expectedIdentityRevision: number) => post('/api/account-tokens', { accountId, creationId, expectedIdentityRevision });

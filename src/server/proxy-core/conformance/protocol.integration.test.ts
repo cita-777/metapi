@@ -87,6 +87,40 @@ it.each(openRouterProtocols)('OpenRouter 保留模型 ID 和 %s 原生路径', a
   expect(primary.requests).toMatchObject([{ model: sourceModel, path: '/api' + downstreamPath(format, sourceModel, false) }]);
 });
 
+it('OpenRouter 转发日志按整次请求的阶梯价计费，目录和路由参考价保持基础档', async () => {
+  const { getCachedModelPricingCatalog, getCachedModelRoutingReferenceCost } = await import('../../services/modelPricingService.js');
+  const sourceModel = 'vendor/tiered';
+  const upstream = await startMockUpstream({
+    models: [sourceModel],
+    openRouterPricing: {
+      prompt: '0.000002', completion: '0.000008',
+      overrides: [{ min_prompt_tokens: 2, prompt: '0.000004' }],
+    },
+  });
+  try {
+    const url = upstream.url + '/api/v1';
+    const created = await harness.fixture('openrouter', [{ url, sourceModel }], sourceModel);
+    const response = await send('chat', created.model, created.key.key);
+    expect(response.status).toBe(200);
+    expect(responseText('chat', await response.text())).toBe('ok ' + sourceModel);
+    await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
+    const [log] = await created.logs();
+    expect(log).toMatchObject({ status: 'success', promptTokens: 3, completionTokens: 1, estimatedCost: 0.00002 });
+    expect(JSON.parse(log.billingDetails)).toMatchObject({
+      pricing: { minPromptTokens: 2, modelRatio: 2, completionRatio: 2 },
+      breakdown: { inputPerMillion: 4, outputPerMillion: 8, totalCost: log.estimatedCost },
+    });
+    const { siteId, accountId } = JSON.parse(log.sourceSnapshot);
+    expect(getCachedModelRoutingReferenceCost({ siteId, accountId, modelName: sourceModel })).toBe(5);
+    const catalog = getCachedModelPricingCatalog({
+      site: { id: siteId, url, platform: 'openrouter' }, account: { id: accountId }, modelName: sourceModel,
+    });
+    expect(catalog?.models[0].groupPricing.default).toMatchObject({ inputPerMillion: 2, outputPerMillion: 8 });
+  } finally {
+    await upstream.close();
+  }
+});
+
 it('OpenRouter 只有管理 Key 时不会回退到账号凭据', async () => {
   primary.requests.length = 0;
   const created = await harness.fixture('openrouter', [

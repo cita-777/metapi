@@ -1,4 +1,4 @@
-import { resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
+import { OpenRouterUrlError, resolveOpenRouterApiUrl, tryResolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { errorMessage } from '../shared/errors.js';
 import { asc, eq } from 'drizzle-orm';
 import { Headers, Response } from 'undici';
@@ -273,9 +273,8 @@ export async function selectSiteApiEndpointTarget(
   site: SiteRow,
   now?: string | Date,
 ): Promise<SiteApiEndpointTarget | null> {
-  const endpointUrl = (url: string) => normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, url));
   const nowIso = toIsoTimestamp(now);
-  const endpoints = await db.select().from(schema.siteApiEndpoints)
+  const endpoints: SiteApiEndpointRow[] = await db.select().from(schema.siteApiEndpoints)
     .where(eq(schema.siteApiEndpoints.siteId, site.id))
     .orderBy(asc(schema.siteApiEndpoints.sortOrder), asc(schema.siteApiEndpoints.id))
     .all();
@@ -285,15 +284,20 @@ export async function selectSiteApiEndpointTarget(
       kind: 'site-fallback',
       siteId: site.id,
       endpointId: null,
-      baseUrl: endpointUrl(site.url),
+      baseUrl: normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, site.url)),
       configuredEndpointCount: 0,
       endpoint: null,
     };
   }
 
-  const eligible = endpoints
-    .filter((endpoint) => (endpoint.enabled ?? true) && !isEndpointCoolingDown(endpoint, nowIso))
-    .sort((left, right) => {
+  const valid = endpoints.flatMap((endpoint) => {
+    const url = tryResolveOpenRouterApiUrl(site.platform, endpoint.url);
+    return url === null ? [] : [{ endpoint, url }];
+  });
+  if (valid.length === 0) throw new OpenRouterUrlError();
+  const eligible = valid
+    .filter(({ endpoint }) => (endpoint.enabled ?? true) && !isEndpointCoolingDown(endpoint, nowIso))
+    .sort(({ endpoint: left }, { endpoint: right }) => {
       const sortOrder = (left.sortOrder ?? 0) - (right.sortOrder ?? 0);
       if (sortOrder !== 0) return sortOrder;
       const selectionOrder = compareNullableTimeAsc(left.lastSelectedAt, right.lastSelectedAt);
@@ -307,10 +311,10 @@ export async function selectSiteApiEndpointTarget(
   return {
     kind: 'endpoint',
     siteId: site.id,
-    endpointId: selected.id,
-    baseUrl: endpointUrl(selected.url),
+    endpointId: selected.endpoint.id,
+    baseUrl: normalizeSiteApiEndpointBaseUrl(selected.url),
     configuredEndpointCount: endpoints.length,
-    endpoint: selected,
+    endpoint: selected.endpoint,
   };
 }
 

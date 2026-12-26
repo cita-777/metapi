@@ -1,6 +1,6 @@
 import { useRowLoading } from '../../components/useRowLoading.js';
 import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
-import { useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
+import { modelKeyRefreshIncomplete, modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
 import { copyToClipboard } from '../../browser.js';
 import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -101,7 +101,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   };
 
   const [tokens, setTokens] = useState<any[]>([]);
-  const [accounts, setAccounts] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<SyncableAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState(0);
@@ -137,8 +137,11 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const [groupOptions, setGroupOptions] = useState<string[]>(['default']);
   const [groupLoading, setGroupLoading] = useState(false);
   const [editGroupOptions, setEditGroupOptions] = useState<string[]>(['default']);
-  const managed = usesManagementKey(accounts.find((account) => account.id === form.accountId)?.site?.platform);
-  const modelKeyCreation = useModelKeyCreation(managed ? form.accountId : 0, { open: showAdd });
+  const target = accounts.find((account) => account.id === form.accountId);
+  const managed = usesManagementKey(target?.site?.platform);
+  const modelKeyCreation = useModelKeyCreation(managed ? form.accountId : 0, {
+    open: showAdd, expectedIdentityRevision: target?.identityRevision,
+  });
   const editingManaged = usesManagementKey(editingToken?.site?.platform);
   const deleting = deleteConfirm ? tokens.filter((token) =>
     deleteConfirm.mode === 'single' ? token.id === deleteConfirm.tokenId : selectedTokenIds.includes(token.id)) : [];
@@ -574,7 +577,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         ? undefined
         : Number.parseInt(form.remainQuota, 10);
       if (managed && form.paste && !form.token.trim()) throw new Error('请填写模型 Key');
-      await api.addAccountToken(managed ? {
+      const receipt = await api.addAccountToken(managed ? {
         accountId: form.accountId, name: form.name,
         ...(form.paste ? { token: form.token.trim() } : modelKeyCreation(form.limitUsd)),
       } : {
@@ -586,7 +589,8 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         expiredTime: form.expiredTime || undefined,
         allowIps: form.allowIps,
       });
-      toast.success(managed ? '模型 Key 已保存' : '已在站点创建并同步令牌');
+      if (managed && modelKeyRefreshIncomplete(receipt)) toast.info(modelKeyRefreshWarning);
+      else toast.success(managed ? '模型 Key 已保存' : '已在站点创建并同步令牌');
       setForm(initialCreateForm);
       setShowAdd(false);
       setCreateHintModelName('');

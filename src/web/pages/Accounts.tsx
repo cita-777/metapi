@@ -1,4 +1,6 @@
-import { useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
+import { modelKeyRefreshIncomplete, modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
+import { waitForTask } from '../domain/commandResult.js';
+import { getAuthSession } from '../authSession.js';
 import { ModelKeyFields } from './accounts/ModelKeyFields.js';
 import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -217,13 +219,16 @@ export default function Accounts() {
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef(true);
+  const initializationRef = useRef<AbortController | null>(null);
   const focusLookupRef = useRef<{ accountId: number; token: number } | null>(null);
   const focusLookupSeqRef = useRef(0);
   const completedFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
     isMountedRef.current = true;
+    initializationRef.current = new AbortController();
     return () => {
       isMountedRef.current = false;
+      initializationRef.current?.abort();
     };
   }, []);
   const lastRebindTargetRef = useRef<any | null>(null);
@@ -613,8 +618,20 @@ export default function Accounts() {
         }
       }
       closeAddPanel();
-      if (result.queued) {
+      const createdModelKey = managed && credentialMode === "session" && tokenForm.autoCreateModelKey;
+      if (createdModelKey && modelKeyRefreshIncomplete(result)) {
+        toast.info(modelKeyRefreshWarning);
+      } else if (result.queued) {
         toast.info(result.message || "账号已添加，后台正在同步初始化信息。");
+        const { jobId } = result;
+        if (createdModelKey && typeof jobId === "string" && initializationRef.current) {
+          const signal = AbortSignal.any([initializationRef.current.signal, getAuthSession().signal]);
+          void waitForTask(() => api.getTask(jobId, { signal }), signal).then((task) => {
+            if (!signal.aborted && modelKeyRefreshIncomplete(task)) toast.info(modelKeyRefreshWarning);
+          }).catch(() => {
+            if (!signal.aborted) toast.info("模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由");
+          });
+        }
       } else if (result.tokenType === "apikey") {
         toast.success("已添加为 API Key 账号（可用于代理转发）");
       } else {

@@ -1,3 +1,4 @@
+import { withUnchangedSite } from './siteWriteScope.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -211,9 +212,9 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
       throw error;
     }
   } else {
-    const created = await insertAndGetById<
-      typeof schema.accounts.$inferSelect
-    >({
+    const sortOrder = input.sortOrder ?? await getNextAccountSortOrder();
+    const created = await withUnchangedSite(site, (txDb) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+      txDb,
       table: schema.accounts,
       idColumn: schema.accounts.id,
       values: {
@@ -225,12 +226,12 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         checkinEnabled: input.checkinEnabled ?? true,
         extraConfig,
         isPinned: input.isPinned ?? false,
-        sortOrder: input.sortOrder ?? await getNextAccountSortOrder(),
+        sortOrder,
         unitCost: input.unitCost,
       },
       insertErrorMessage: "创建连接失败",
       loadErrorMessage: "创建连接失败",
-    });
+    }));
     accountId = created.id;
     identityRevision = created.identityRevision;
   }

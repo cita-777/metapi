@@ -17,6 +17,8 @@
 
 账户代理复用 `parseSiteProxyUrlInput` 校验与规范化。空值继承站点/系统代理；非空值通过 `withAccountProxyOverride` 作用于验证、登录、初始 Token 发现与后台初始化，再保存至账户 `extraConfig.proxyUrl`。诊断请求显式使用同一代理。无效代理在发送凭据前返回 400。
 
+新增连接时先在事务外完成凭据验证和上游读取。手动添加、密码登录、OAuth 写入及旧站点 Key 迁移通过 `withUnchangedSite` 在写入事务内复核站点 ID、平台和地址。已有事务的模型 Key 创建使用 `requireUnchangedSite`。若站点已变更，拒绝旧表单并提示重新打开。切换管理 Key 类型先锁相同的站点，再确认没有关联连接。SQLite 使用同一事务队列，MySQL 和 PostgreSQL 使用行锁。备份恢复沿用整段恢复语义。
+
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
 同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。

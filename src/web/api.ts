@@ -420,6 +420,12 @@ export type ProxyLogBillingDetails = {
     cacheRatio: number;
     cacheCreationRatio: number;
     groupRatio: number;
+    minPromptTokens?: number;
+    directPrices?: {
+      outputPerMillion: number;
+      cacheReadPerMillion?: number;
+      cacheCreationPerMillion?: number;
+    };
   };
   breakdown: {
     inputPerMillion: number;

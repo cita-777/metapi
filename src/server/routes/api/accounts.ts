@@ -371,7 +371,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
         return result;
       } catch (error) {
-        if (error instanceof AccountLoginError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+        if (error instanceof AccountLoginError || error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: error.message });
+        }
         throw error;
       }
     },
@@ -815,6 +817,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         message: created.message,
       };
     } catch (err) {
+      if (err instanceof AccountUpdateConflictError) return reply.code(err.statusCode).send({ success: false, message: err.message });
       return reply.code(400).send({
         success: false,
         requiresVerification: err instanceof Error && 'requiresVerification' in err && err.requiresVerification === true,

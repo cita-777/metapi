@@ -13,6 +13,7 @@ export function resolveAccountCredentialMode(account: any): 'session' | 'apikey'
 export type SyncableAccount = {
   id: number;
   hasModelKey?: boolean;
+  identityRevision?: number;
   username?: string | null;
   accessToken?: string | null;
   status?: string | null;
@@ -21,6 +22,7 @@ export type SyncableAccount = {
     proxyOnly?: boolean;
   } | null;
   site?: {
+    platform?: string;
     status?: string | null;
     name?: string | null;
   } | null;

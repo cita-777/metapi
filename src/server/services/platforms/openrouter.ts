@@ -5,7 +5,7 @@ import { asFiniteNumber, parseFiniteNumber } from '../../shared/numbers.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { buildEndpointModelContextLengthScope, extractContextLengthsFromPayload, setModelContextLengths } from '../modelContextLengthCache.js';
-import type { PricingModel } from '../modelPricingService.js';
+import type { PricingModel, TokenPricing } from '../modelPricingService.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type BalanceInfo, type CreateApiTokenOptions, type TokenVerifyResult } from './base.js';
 import { resolveOpenRouterApiUrl } from './openrouterUrl.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
@@ -29,25 +29,59 @@ function supportsText(row: Record<string, unknown>) {
   return input?.split('+').includes('text') && output?.split('+').includes('text');
 }
 
-/** 固定单价换算到现有按百万 token 计费的倍率。浮动价、按次加价和无法表达的比例不报价。 */
+const priceKeys = new Set([
+  'prompt', 'completion', 'input_cache_read', 'input_cache_write', 'request', 'image', 'web_search', 'internal_reasoning',
+]);
+
+function unitPrice(value: unknown): number | undefined {
+  const n = parseFiniteNumber(value);
+  return n !== undefined && n >= 0 && Number.isFinite(n * 1_000_000) ? n : undefined;
+}
+
+/** 每一档都从美元单价独立换算。覆盖输入单价时，未覆盖的输出和缓存单价不随之变化。 */
+function tokenPricing(pricing: Record<string, unknown>): TokenPricing | null {
+  const prompt = unitPrice(pricing.prompt);
+  const output = unitPrice(pricing.completion);
+  if (prompt === undefined || output === undefined
+    || (pricing.request !== undefined && parseFiniteNumber(pricing.request) !== 0)) return null;
+  const read = unitPrice(pricing.input_cache_read);
+  const write = unitPrice(pricing.input_cache_write);
+  const ratio = (n: number | undefined) => n === undefined ? undefined : prompt === 0 ? 0 : asFiniteNumber(n / prompt);
+  const completionRatio = ratio(output);
+  if (completionRatio === undefined) return null;
+  const rates: TokenPricing = {
+    modelRatio: prompt * 500_000, completionRatio, cacheRatio: ratio(read), cacheCreationRatio: ratio(write),
+  };
+  if (prompt === 0 && (output || read || write)) {
+    rates.directPrices = {
+      outputPerMillion: output * 1_000_000,
+      cacheReadPerMillion: read === undefined ? undefined : read * 1_000_000,
+      cacheCreationPerMillion: write === undefined ? undefined : write * 1_000_000,
+    };
+  }
+  return rates;
+}
+
 function modelPrice(modelName: string, pricing: unknown): PricingModel | null {
   if (!isRecord(pricing)) return null;
-  const prompt = parseFiniteNumber(pricing.prompt);
-  const output = parseFiniteNumber(pricing.completion);
-  if (prompt === undefined || output === undefined || prompt < 0 || output < 0
-    || (pricing.request !== undefined && parseFiniteNumber(pricing.request) !== 0)) return null;
-  const ratio = (value: unknown) => {
-    const n = parseFiniteNumber(value);
-    if (n === undefined || n < 0 || !Number.isFinite(n * 1_000_000)) return undefined;
-    return prompt === 0 ? (n === 0 ? 0 : undefined) : asFiniteNumber(n / prompt);
-  };
-  const completionRatio = ratio(output);
-  const modelRatio = asFiniteNumber(prompt * 500_000);
-  if (completionRatio === undefined || modelRatio === undefined || !Number.isFinite(prompt * 1_000_000)) return null;
-  return {
-    modelName, quotaType: 0, modelRatio, completionRatio, modelPrice: null, enableGroups: ['default'],
-    cacheRatio: ratio(pricing.input_cache_read), cacheCreationRatio: ratio(pricing.input_cache_write),
-  };
+  const base = tokenPricing(pricing);
+  if (!base) return null;
+  const model: PricingModel = { modelName, quotaType: 0, ...base, modelPrice: null, enableGroups: ['default'] };
+  if (!Array.isArray(pricing.overrides)) return model;
+
+  // 顶层价格已经对应当前时段。只支持整次请求的输入长度条件，不猜测分段、时段组合或未知条件。
+  const tiers: NonNullable<PricingModel['promptTiers']> = [];
+  for (const entry of pricing.overrides) {
+    if (!isRecord(entry)) continue;
+    const { min_prompt_tokens: minPromptTokens, ...prices } = entry;
+    if (typeof minPromptTokens !== 'number' || !Number.isSafeInteger(minPromptTokens) || minPromptTokens < 0) continue;
+    const fields = Object.entries(prices);
+    if (!fields.length || fields.some(([key, value]) => !priceKeys.has(key) || unitPrice(value) === undefined)) continue;
+    const rates = tokenPricing({ ...pricing, ...prices });
+    if (rates) tiers.push({ minPromptTokens, ...rates });
+  }
+  if (tiers.length) model.promptTiers = tiers.sort((a, b) => b.minPromptTokens - a.minPromptTokens);
+  return model;
 }
 
 export class OpenRouterAdapter extends StandardApiProviderAdapterBase {

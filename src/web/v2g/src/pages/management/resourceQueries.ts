@@ -4,10 +4,11 @@ import { ApiError, api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { isRecord } from '../../../../valueHelpers';
+import { commandResult, commandWarnings, coverageRows, waitForTask } from '../../../../domain/commandResult';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
 
-export { api };
+export { api, commandResult, commandWarnings };
 export type { ManagementAccount, ManagementSite, ManagementToken, ManagementDownstreamKey } from '../../../../../shared/managementResources';
 
 export function useSites(enabled = true) {
@@ -21,18 +22,6 @@ export function useAccounts(enabled = true) {
 /** 只有登录类连接在站点上有令牌，API Key 和 OAuth 连接没有。 */
 export function hasSiteTokens(account: Pick<ManagementAccount, 'credentialMode' | 'oauthProvider'>): boolean {
   return account.credentialMode !== 'apikey' && !account.oauthProvider;
-}
-
-export function commandResult(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('服务器没有返回有效的操作结果');
-  const result = value as Record<string, unknown>;
-  if (result.success === false || result.error) {
-    const partialCount = [result.refreshed, result.imported, result.createdCount].some((count) => typeof count === 'number' && count > 0);
-    if (partialCount && Array.isArray(result.items)) return result;
-    const warnings = commandWarnings(result);
-    throw new Error(typeof result.message === 'string' ? result.message : typeof result.error === 'string' ? result.error : warnings.length > 0 ? warnings.join('；') : '操作失败');
-  }
-  return result;
 }
 
 export function savedResourceId(value: unknown): number {
@@ -79,36 +68,6 @@ export async function setSiteModelsDisabled(
   return saveSiteDisabledModels(siteId, disabled ? [...rest, ...models] : rest, options, scope);
 }
 
-function coverageRows(result: Record<string, unknown>): Record<string, unknown>[] {
-  if (!isRecord(result.coverageRefresh) || !Array.isArray(result.coverageRefresh.refresh)) return [];
-  return result.coverageRefresh.refresh.filter(isRecord);
-}
-
-export function commandWarnings(result: Record<string, unknown>): string[] {
-  const lists = [result.failedItems, result.items, result.results];
-  const rows = lists.flatMap((list) => Array.isArray(list) ? list : []);
-  const failed = rows.flatMap((row: unknown) => {
-    if (!row || typeof row !== 'object') return [];
-    const item = row as Record<string, unknown>;
-    if (item.status !== 'failed' && item.success !== false && !Array.isArray(result.failedItems)) return [];
-    const id = item.id ?? item.accountId;
-    // 批量添加 API Key 失败时没有连接 ID，按用户填写的行号从 1 起指出是哪一个。
-    const label = id != null ? `#${String(id)}` : typeof item.index === 'number' ? `Key #${item.index + 1}` : String(item.name ?? '#');
-    return [`${label}: ${String(item.message ?? item.error ?? '操作失败')}`];
-  });
-  const coverage = coverageRows(result);
-  for (const row of coverage) {
-    if (row.status !== 'failed') continue;
-    const reason = typeof row.errorMessage === 'string' && row.errorMessage ? row.errorMessage : '模型覆盖刷新失败，可稍后重新发现模型';
-    failed.push(coverage.length > 1 ? `#${String(row.accountId)}: ${reason}` : reason);
-  }
-  if (isRecord(result.coverageRefresh) && isRecord(result.coverageRefresh.rebuild) && result.coverageRefresh.rebuild.success === false) failed.push('资源已保存，路由重建失败');
-  if (result.taskResult && typeof result.taskResult === 'object') {
-    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>));
-  }
-  return failed;
-}
-
 /** 本次操作读到的模型数；没有触发模型发现时为 undefined。 */
 export function discoveredModelCount(result: Record<string, unknown>): number | undefined {
   if (isRecord(result.taskResult)) return discoveredModelCount(result.taskResult);
@@ -149,15 +108,6 @@ function completedMessage(result: Record<string, unknown>, message: CompletedMes
   return typeof message === 'string' ? message : message(result);
 }
 
-function taskDelay(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new DOMException('请求已取消', 'AbortError')); return; }
-    const abort = () => { clearTimeout(timer); reject(new DOMException('请求已取消', 'AbortError')); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1500);
-    signal.addEventListener('abort', abort, { once: true });
-  });
-}
-
 /** 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。 */
 export function useResourceAction() {
   const [busy, setBusy] = useState(false);
@@ -175,26 +125,14 @@ export function useResourceAction() {
     setError('');
     setNotice('');
     try {
-      const result = await action({ signal: AbortSignal.any([controller.signal, session.signal]) });
+      const signal = AbortSignal.any([controller.signal, session.signal]);
+      const result = await action({ signal });
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       const record = commandResult(result);
       invalidateDomains(domains, session);
-      const waitForTask = async (jobId: string): Promise<Record<string, unknown>> => {
-        const signal = AbortSignal.any([controller.signal, session.signal]);
-        const readTask = async (): Promise<Record<string, unknown>> => {
-          const taskResponse = commandResult(await api.getTask(jobId, { signal }));
-          const task = commandResult(taskResponse.task);
-          if (task.status === 'failed') throw new Error(typeof task.error === 'string' ? task.error : '后台任务失败');
-          if (task.status === 'succeeded') {
-            return commandResult(task.result ?? { message: task.message });
-          }
-          await taskDelay(signal);
-          return readTask();
-        };
-        return readTask();
-      };
-      if (typeof record.jobId === 'string') setNotice(typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
-      const taskResult = typeof record.jobId === 'string' ? await waitForTask(record.jobId) : null;
+      const { jobId } = record;
+      if (typeof jobId === 'string') setNotice(typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
+      const taskResult = typeof jobId === 'string' ? await waitForTask(() => api.getTask(jobId, { signal }), signal) : null;
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       if (taskResult) invalidateDomains(domains, session);
       const completed = taskResult ?? record;

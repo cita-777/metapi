@@ -22,13 +22,24 @@ const ROUTING_REFERENCE_USAGE = {
   totalTokens: 1_000_000,
 };
 
-export interface PricingModel {
-  modelName: string;
-  quotaType: number;
+export interface TokenPricing {
   modelRatio: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
+  /** 输入免费时其余价格无法用相对输入的倍率表达，保留美元单价。 */
+  directPrices?: {
+    outputPerMillion: number;
+    cacheReadPerMillion?: number;
+    cacheCreationPerMillion?: number;
+  };
+}
+
+export interface PricingModel extends TokenPricing {
+  modelName: string;
+  quotaType: number;
+  /** 各档独立继承基础价格，按输入阈值降序排列。 */
+  promptTiers?: Array<TokenPricing & { minPromptTokens: number }>;
   modelPrice: number | null;
   enableGroups: string[];
   modelDescription?: string | null;
@@ -129,6 +140,8 @@ export interface ProxyBillingDetails {
     cacheRatio: number;
     cacheCreationRatio: number;
     groupRatio: number;
+    minPromptTokens?: number;
+    directPrices?: TokenPricing['directPrices'];
   };
   breakdown: {
     inputPerMillion: number;
@@ -332,7 +345,9 @@ function normalizeModelKey(modelName: string): string {
 function buildRoutingReferenceCostMap(data: PricingData): Map<string, number> {
   const costs = new Map<string, number>();
   for (const model of data.models.values()) {
-    const cost = calculateModelUsageCost(model, ROUTING_REFERENCE_USAGE, data.groupRatio);
+    // 参考用量只用于统一比较基础价，不能按模拟的输入长度触发长上下文档。
+    const base = model.promptTiers ? { ...model, promptTiers: undefined } : model;
+    const cost = calculateModelUsageCost(base, ROUTING_REFERENCE_USAGE, data.groupRatio);
     if (!Number.isFinite(cost)) continue;
     costs.set(normalizeModelKey(model.modelName), Math.max(cost, MIN_ROUTING_REFERENCE_COST));
   }
@@ -524,6 +539,16 @@ function normalizeUsageBreakdownInput(usage: {
   };
 }
 
+function pricesPerMillion(price: TokenPricing, multiplier: number) {
+  const { modelRatio, completionRatio, cacheRatio, cacheCreationRatio, directPrices } = price;
+  return {
+    inputPerMillion: roundCost(modelRatio * 2 * multiplier),
+    outputPerMillion: roundCost((directPrices?.outputPerMillion ?? modelRatio * completionRatio * 2) * multiplier),
+    cacheReadPerMillion: roundCost((directPrices?.cacheReadPerMillion ?? modelRatio * (cacheRatio ?? 1) * 2) * multiplier),
+    cacheCreationPerMillion: roundCost((directPrices?.cacheCreationPerMillion ?? modelRatio * (cacheCreationRatio ?? 1) * 2) * multiplier),
+  };
+}
+
 export function calculateModelUsageBreakdown(
   model: PricingModel,
   usage: {
@@ -542,12 +567,11 @@ export function calculateModelUsageBreakdown(
 
   const multiplier = resolveGroupMultiplier(model, groupRatio);
   const normalizedUsage = normalizeUsageBreakdownInput(usage);
-  const cacheRatio = model.cacheRatio ?? 1;
-  const cacheCreationRatio = model.cacheCreationRatio ?? 1;
-  const inputPerMillion = roundCost(model.modelRatio * 2 * multiplier);
-  const outputPerMillion = roundCost(model.modelRatio * model.completionRatio * 2 * multiplier);
-  const cacheReadPerMillion = roundCost(model.modelRatio * cacheRatio * 2 * multiplier);
-  const cacheCreationPerMillion = roundCost(model.modelRatio * cacheCreationRatio * 2 * multiplier);
+  // 规范化后普通输入与缓存读写已互斥，三者相加可兼容上游合并或拆分上报。
+  const totalPrompt = normalizedUsage.billablePromptTokens + normalizedUsage.cacheReadTokens + normalizedUsage.cacheCreationTokens;
+  const tier = model.promptTiers?.find((entry) => totalPrompt > entry.minPromptTokens);
+  const price = tier ?? model;
+  const { inputPerMillion, outputPerMillion, cacheReadPerMillion, cacheCreationPerMillion } = pricesPerMillion(price, multiplier);
   const inputCost = roundCost((normalizedUsage.billablePromptTokens / 1_000_000) * inputPerMillion);
   const outputCost = roundCost((normalizedUsage.completionTokens / 1_000_000) * outputPerMillion);
   const cacheReadCost = roundCost((normalizedUsage.cacheReadTokens / 1_000_000) * cacheReadPerMillion);
@@ -558,11 +582,13 @@ export function calculateModelUsageBreakdown(
     quotaType: model.quotaType,
     usage: normalizedUsage,
     pricing: {
-      modelRatio: model.modelRatio,
-      completionRatio: model.completionRatio,
-      cacheRatio,
-      cacheCreationRatio,
+      modelRatio: price.modelRatio,
+      completionRatio: price.completionRatio,
+      cacheRatio: price.cacheRatio ?? 1,
+      cacheCreationRatio: price.cacheCreationRatio ?? 1,
       groupRatio: multiplier,
+      ...(tier && { minPromptTokens: tier.minPromptTokens }),
+      ...(price.directPrices && { directPrices: price.directPrices }),
     },
     breakdown: {
       inputPerMillion,
@@ -618,13 +644,13 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
           return acc;
         }
 
+        const prices = pricesPerMillion(model, multiplier);
         acc[group] = {
           quotaType: 0,
-          inputPerMillion: roundCost(model.modelRatio * 2 * multiplier),
-          outputPerMillion: roundCost(model.modelRatio * model.completionRatio * 2 * multiplier),
+          ...prices,
           // 面板自带默认倍率。独立价格目录未提供缓存单价时不要用普通输入价代填。
-          cacheReadPerMillion: model.cacheRatio === undefined ? undefined : roundCost(model.modelRatio * model.cacheRatio * 2 * multiplier),
-          cacheCreationPerMillion: model.cacheCreationRatio === undefined ? undefined : roundCost(model.modelRatio * model.cacheCreationRatio * 2 * multiplier),
+          cacheReadPerMillion: model.cacheRatio === undefined ? undefined : prices.cacheReadPerMillion,
+          cacheCreationPerMillion: model.cacheCreationRatio === undefined ? undefined : prices.cacheCreationPerMillion,
         };
         return acc;
       }, {});

@@ -210,7 +210,7 @@ function createReplayHandler({ exchanges, replaySpeed, requests }) {
 }
 
 export function startMockUpstream({
-  host = '127.0.0.1', port = 0, delayMs = 100, models, replay, replaySpeed = 0,
+  host = '127.0.0.1', port = 0, delayMs = 100, models, openRouterPricing, replay, replaySpeed = 0,
 } = {}) {
   if (!LOOPBACK_HOSTS.has(host)) throw new Error('mock upstream only binds to loopback');
   const requests = [];
@@ -239,7 +239,7 @@ export function startMockUpstream({
       }
       if (path === '/api/v1/models/user' || path === '/models/user') {
         return json(200, { data: served.map((id) => ({
-          id, architecture: { modality: 'text->text' }, pricing: { prompt: '0.000002', completion: '0.000002' },
+          id, architecture: { modality: 'text->text' }, pricing: openRouterPricing ?? { prompt: '0.000002', completion: '0.000002' },
         })) });
       }
       if (path === '/api/pricing') {

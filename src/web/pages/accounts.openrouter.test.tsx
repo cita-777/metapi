@@ -6,16 +6,18 @@ import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
 import { TokensPanel } from './tokens/TokensPanel.js';
 
-const { addAccount, addAccountToken, getAccountsSnapshot } = vi.hoisted(() => ({
+const { addAccount, addAccountToken, getAccountsSnapshot, getTask } = vi.hoisted(() => ({
   addAccount: vi.fn(),
   addAccountToken: vi.fn(),
   getAccountsSnapshot: vi.fn(),
+  getTask: vi.fn(),
 }));
 const gateway = { id: 1, name: 'OpenRouter', platform: 'openrouter', status: 'active' };
-const connection = { id: 1, siteId: 1, site: gateway, credentialMode: 'session', username: '甲', status: 'active', hasModelKey: false };
+const connection = { id: 1, identityRevision: 6, siteId: 1, site: gateway, credentialMode: 'session', username: '甲', status: 'active', hasModelKey: false };
 vi.mock('../api.js', () => ({
   api: {
     getAccountsSnapshot,
+    getTask,
     getAccountTokens: async () => [],
     addAccountToken,
     verifyToken: async () => ({ success: true, tokenType: 'session' }),
@@ -122,4 +124,56 @@ it('旧版令牌页切走再切回同一连接时复用创建 ID，关闭后重�
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
   fireEvent.click(screen.getByRole('button', { name: '+ 新增令牌' }));
   expect(await submit()).not.toBe(first);
+});
+
+it('旧版令牌页提交首次选中连接的代次，换绑冲突时保留表单且不重试', async () => {
+  getAccountsSnapshot.mockResolvedValue({ sites: [gateway], accounts: [connection] });
+  addAccountToken.mockRejectedValue(new Error('连接身份已变更，请重新读取并验证'));
+  render(<MemoryRouter initialEntries={['/accounts?segment=tokens&accountId=1&create=1']}><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '保存模型 Key' }));
+  await screen.findByText('连接身份已变更，请重新读取并验证');
+  expect(addAccountToken).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    accountId: 1, expectedIdentityRevision: 6, creationId: expect.any(String),
+  }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});
+
+const savedWarning = '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
+const incomplete = { refresh: [{ status: 'failed', accountId: 1, errorMessage: savedWarning }], rebuild: null };
+
+it.each([
+  ['模型发现', incomplete],
+  ['路由重建', { refresh: [], rebuild: { success: false } }],
+])('旧版令牌页建 Key 后%s失败，提示已保存并关闭创建表单', async (_, coverageRefresh) => {
+  getAccountsSnapshot.mockResolvedValue({ sites: [gateway], accounts: [connection] });
+  addAccountToken.mockResolvedValue({ id: 2, success: true, committed: true, coverageRefresh });
+  render(<MemoryRouter initialEntries={['/accounts?segment=tokens&accountId=1&create=1']}><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '保存模型 Key' }));
+  await screen.findByText(savedWarning);
+  expect(screen.queryByText('模型 Key 已保存')).toBeNull();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(addAccountToken).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['回执', undefined],
+  ['后台任务', { coverageRefresh: incomplete }],
+  ['后台重建状态', { refreshedModels: true, rebuiltRoutes: false }],
+  ['任务读取异常', null],
+])('旧版新增连接从%s读取刷新结果，明确模型 Key 已保存且不重复创建', async (_, taskResult) => {
+  getAccountsSnapshot.mockResolvedValue({ sites: [gateway], accounts: [] });
+  const queued = taskResult !== undefined;
+  addAccount.mockResolvedValue({ success: true, id: 1, queued, ...(queued ? { jobId: 'example-task' } : { coverageRefresh: incomplete }) });
+  if (taskResult === null) getTask.mockRejectedValue(new Error('无法读取后台任务'));
+  else getTask.mockResolvedValue({ task: { status: 'succeeded', result: taskResult } });
+  render(<MemoryRouter initialEntries={['/accounts?siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('管理 Key'), { target: { value: 'sk-or-v1-example-management' } });
+  fireEvent.click(screen.getByRole('button', { name: '验证管理 Key' }));
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: '添加连接' });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await screen.findByText(taskResult === null ? '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由' : savedWarning);
+  expect(addAccount).toHaveBeenCalledTimes(1);
+  expect(getTask).toHaveBeenCalledTimes(queued ? 1 : 0);
+  expect(screen.queryByLabelText('管理 Key')).toBeNull();
 });
