@@ -146,29 +146,35 @@ export function createInsightRemoval(tx: typeof db) {
       if (days.length) queue.add({ row, days });
     }
 
-    // Set 迭代会访问新入队的项。每次重新入队都伴随一次已确认的扣回，避免无进度循环。
-    for (const item of queue) {
-      queue.delete(item);
-      const { row, days } = item;
-      const matches = days.map((day) => changed.get(day.id) ?? day).filter((day) => canSubtract(day, row));
-      for (const old of days) {
-        const group = waiting.get(old.id);
-        if (group?.delete(item) && !group.size) waiting.delete(old.id);
-      }
-      if (matches.length > 1) {
-        item.days = matches;
-        for (const day of matches) {
-          const group = waiting.get(day.id) ?? new Set<Pending>();
-          group.add(item);
-          waiting.set(day.id, group);
+    // 同一轮内同一天可能扣回许多次。每轮结束只按最终余额唤醒一次对应的待定项。
+    while (queue.size) {
+      const changedDays = new Set<number>();
+      for (const item of queue) {
+        const { row, days } = item;
+        const matches = days.map((day) => changed.get(day.id) ?? day).filter((day) => canSubtract(day, row));
+        for (const old of days) {
+          const group = waiting.get(old.id);
+          if (group?.delete(item) && !group.size) waiting.delete(old.id);
         }
-        continue;
+        if (matches.length > 1) {
+          item.days = matches;
+          for (const day of matches) {
+            const group = waiting.get(day.id) ?? new Set<Pending>();
+            group.add(item);
+            waiting.set(day.id, group);
+          }
+          continue;
+        }
+        if (!matches.length) continue;
+        const day = matches[0];
+        for (const field of measures) day[field] = Math.max(0, day[field] - row[field]);
+        changed.set(day.id, day);
+        changedDays.add(day.id);
       }
-      if (!matches.length) continue;
-      const day = matches[0];
-      for (const field of measures) day[field] = Math.max(0, day[field] - row[field]);
-      changed.set(day.id, day);
-      for (const affected of waiting.get(day.id) ?? []) queue.add(affected);
+      queue.clear();
+      for (const id of changedDays) {
+        for (const affected of waiting.get(id) ?? []) queue.add(affected);
+      }
     }
     for (const day of changed.values()) {
       const id = eq(table.id, day.id);

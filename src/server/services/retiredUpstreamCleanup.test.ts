@@ -253,6 +253,31 @@ describe('退出上游一次性清理', () => {
     }
   });
 
+  it('同批跨日请求交错到达时，按当天最后一次扣回的结果重新判定相邻日期', async () => {
+    await site(1, 'sub2api');
+    await site(2, 'one-hub');
+    const { runUsageAggregationProjectionPass: project } = await import('./usageAggregationService.js');
+    const before = process.env.TZ;
+    try {
+      process.env.TZ = 'UTC';
+      // 先确定 12 日，再确定 11 日，最后确定 10 日。11 日的保留请求不参与扣回。
+      const logs = [10, 11, 12, 11, 10, 12].map((day) => ({
+        accountId: 2, modelActual: 'shared', totalTokens: 100, status: 'success', createdAt: `2026-01-${day} 19:30:00`,
+      }));
+      await db.insert(s.proxyLogs).values([...logs, { ...logs[1], accountId: 1, totalTokens: 7 }]).run();
+      await project();
+      process.env.TZ = 'Asia/Taipei';
+      await cleanup();
+      await cleanup();
+      expect(await db.select().from(s.insightDayUsage).all()).toMatchObject([
+        { localDay: '2026-01-11', model: 'shared', successCount: 1, totalTokens: 7 },
+      ]);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
   it('跨页重查已消除日期歧义的洞察明细，不依赖旧请求顺序', async () => {
     await site(1, 'sub2api');
     await site(2, 'one-hub');
