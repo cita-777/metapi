@@ -8,7 +8,7 @@ import { parseProxyLogMessageMeta } from '../services/proxyLogMessage.js';
 // tempDb 必须保持为第一个导入，测试文件也要先导入本模块。
 export const downstreamFormats = ['chat', 'responses', 'messages', 'gemini'] as const;
 export type DownstreamFormat = typeof downstreamFormats[number];
-type RequestFormat = DownstreamFormat | 'completions' | 'embeddings';
+type RequestFormat = DownstreamFormat | 'completions' | 'embeddings' | 'rerank';
 
 export interface ChannelSpec {
   url: string;
@@ -132,6 +132,7 @@ export function useProxyConformance() {
     const body = format === 'gemini' ? { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }
       : format === 'completions' ? { model, stream, prompt: 'ping' }
       : format === 'embeddings' ? { model, input: 'ping' }
+      : format === 'rerank' ? { model, query: 'ping', documents: ['pong'] }
       : format === 'responses' ? { model, stream, input: 'ping' }
       : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
     return fetch(address + downstreamPath(format, model, stream), {

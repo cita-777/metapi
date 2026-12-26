@@ -1,4 +1,4 @@
-import { fetchMock } from '../test-fixtures/undiciMock.js';
+import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { mergeProxyUsage, parseProxyUsage } from './proxyUsageParser.js';
 import { resolveProxyLogBilling } from './proxyBilling.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,6 +94,7 @@ describe('proxyUsageFallbackService sub2api', () => {
       requestStartedAtMs: Date.parse('2026-03-07T06:12:07.000Z'),
       requestEndedAtMs: Date.parse('2026-03-07T06:12:30.000Z'),
       localLatencyMs: 23000,
+      upstreamUsagePresent: false,
       usage: {
         promptTokens: 0,
         completionTokens: 0,
@@ -172,6 +173,7 @@ describe('proxyUsageFallbackService sub2api', () => {
     return resolveProxyUsageWithSelfLogFallback({
       site: { url: 'https://usage.example.test', platform }, account: { accessToken, platformUserId: 42 },
       modelName: 'fixture-model', requestStartedAtMs: now - 100, requestEndedAtMs: now, localLatencyMs: 100,
+      upstreamUsagePresent: false,
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     });
   }
@@ -232,17 +234,20 @@ describe('Sub2API 账单归属', () => {
     actual_cost: 0.001904835, rate_multiplier: 0.03,
   };
   let serial = 0;
-  function request() {
+  function request(upstreamUsagePresent = true) {
     return {
       site: { url: `https://usage-${serial}.example.test`, platform: 'sub2api' },
       account: { accessToken: 'fixture' }, tokenValue: 'fixture', tokenName: 'route',
       requestStartedAtMs: end - 64_000, requestEndedAtMs: end, localLatencyMs: 64_000,
-      modelName: row.model, usage,
+      modelName: row.model, upstreamUsagePresent, usage: upstreamUsagePresent ? usage : missing,
     };
   }
-  function respond(...changes: Record<string, unknown>[]) {
+  function page(...changes: Record<string, unknown>[]) {
     const items = changes.map((patch, i) => ({ id: i + 1, ...row, ...patch }));
-    fetchMock.mockImplementation(async () => Response.json({ code: 0, data: { items } }));
+    return Response.json({ code: 0, data: { items } });
+  }
+  function respond(...changes: Record<string, unknown>[]) {
+    fetchMock.mockImplementation(async () => page(...changes));
   }
   beforeEach(() => {
     serial++;
@@ -349,21 +354,21 @@ describe('Sub2API 账单归属', () => {
   it('缺少用量时允许较短上游耗时，排除超长、过早以及过晚记录', async () => {
     respond({ duration_ms: 84_000, actual_cost: 1 }, { created_at: end - 20_000, actual_cost: 2 },
       { created_at: end + 20_000, actual_cost: 3 }, {});
-    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing })).toMatchObject({
+    expect(await resolveProxyUsageWithSelfLogFallback(request(false))).toMatchObject({
       ...usage, usageSource: 'self-log', estimatedCostFromQuota: row.actual_cost,
     });
   });
 
   it('缺少用量时，即使金额相同也不能混用不同用量的候选', async () => {
     respond({}, { output_tokens: 465 });
-    expect(await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing }))
+    expect(await resolveProxyUsageWithSelfLogFallback(request(false)))
       .toMatchObject({ recoveredFromSelfLog: false, usageSource: 'unknown' });
   });
 
   it.each([{ api_key: null }, { duration_ms: null }, { input_tokens: null }, { output_tokens: null }])(
     '缺少用量时不靠不完整的账单推断费用 %j', async (patch) => {
       respond(patch);
-      expect((await resolveProxyUsageWithSelfLogFallback({ ...request(), usage: missing })).recoveredFromSelfLog).toBe(false);
+      expect((await resolveProxyUsageWithSelfLogFallback(request(false))).recoveredFromSelfLog).toBe(false);
     },
   );
 
@@ -384,7 +389,7 @@ describe('Sub2API 账单归属', () => {
 
   it('New API 沿用原来的双向耗时限制', async () => {
     respond({ model_name: row.model, prompt_tokens: 23, completion_tokens: 1, quota: 500, request_time: 14764 });
-    const input = { ...request(), site: { ...request().site, platform: 'new-api' }, usage: missing };
+    const input = { ...request(false), site: { ...request().site, platform: 'new-api' } };
     expect((await resolveProxyUsageWithSelfLogFallback(input)).recoveredFromSelfLog).toBe(false);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -418,7 +423,7 @@ describe('Sub2API 账单归属', () => {
 
   it.each([true, false])('候选费用不同且无法区分时不回填（有用量 %s）', async (known) => {
     respond({ duration_ms: 64_000 }, { duration_ms: 63_999, actual_cost: 2 });
-    const input = { ...request(), usage: known ? usage : missing };
+    const input = request(known);
     const results = await Promise.all([input, input].map(resolveProxyUsageWithSelfLogFallback));
     expect(results.map((item) => item.recoveredFromSelfLog)).toEqual([false, false]);
   });
@@ -437,6 +442,102 @@ describe('Sub2API 账单归属', () => {
     else expect(result.estimatedCostFromQuota).toBeNull();
   });
 
+  it('首个凭据返回空列表后继续查询，命中即止', async () => {
+    fetchMock.mockResolvedValueOnce(page()).mockResolvedValueOnce(page({}));
+    const result = await resolveProxyUsageWithSelfLogFallback({
+      ...request(), account: { accessToken: 'panel', apiToken: 'other' },
+    });
+    expect(result.estimatedCostFromQuota).toBe(row.actual_cost);
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual(['Bearer panel', 'Bearer fixture']);
+  });
+
+  it('流结束后优先补查返回非空列表的凭据', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(page()).mockResolvedValueOnce(page({ output_tokens: 10 })).mockResolvedValueOnce(page({}));
+      const pending = resolveProxyUsageWithSelfLogFallback({ ...request(), account: { accessToken: 'panel' }, streamEnded: true });
+      await vi.advanceTimersByTimeAsync(150);
+      expect((await pending).estimatedCostFromQuota).toBe(row.actual_cost);
+      expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([
+        'Bearer panel', 'Bearer fixture', 'Bearer fixture',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首轮全空时仅等一次，补查可覆盖最后一个凭据', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockImplementation(async () => fetchMock.mock.calls.length === 6 ? page({}) : page());
+      const pending = resolveProxyUsageWithSelfLogFallback({
+        ...request(), account: { accessToken: 'panel', apiToken: 'other' }, streamEnded: true,
+      });
+      await vi.advanceTimersByTimeAsync(149);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await pending).estimatedCostFromQuota).toBe(row.actual_cost);
+      const credentials = ['Bearer panel', 'Bearer fixture', 'Bearer other'];
+      expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([...credentials, ...credentials]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('有用量时不占用缺费记录，费用补齐后并发请求至多采用一次', async () => {
+    fetchMock.mockResolvedValueOnce(page({ actual_cost: undefined }));
+    respond({});
+    const first = await resolveProxyUsageWithSelfLogFallback(request());
+    expect(first).toMatchObject({ recoveredFromSelfLog: false, usageSource: 'upstream' });
+    const results = await Promise.all([request(), request()].map(resolveProxyUsageWithSelfLogFallback));
+    expect(results.filter((result) => result.estimatedCostFromQuota === row.actual_cost)).toHaveLength(1);
+  });
+
+  it.each([0, row.actual_cost])('同一条记录补齐实际费用 %s 后可回填，并发补查只采用一次', async (actual_cost) => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(page({ actual_cost: undefined })).mockResolvedValueOnce(page({ actual_cost: undefined }));
+      respond({ actual_cost });
+      const input = { ...request(), streamEnded: true };
+      const pending = Promise.all([input, input].map(resolveProxyUsageWithSelfLogFallback));
+      await vi.advanceTimersByTimeAsync(150);
+      const results = await pending;
+      expect(results.filter((result) => result.estimatedCostFromQuota === actual_cost)).toHaveLength(1);
+      expect(results.filter((result) => !result.recoveredFromSelfLog)).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('另一条记录有费用不能解除原记录的歧义', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchMock.mockResolvedValueOnce(page({ id: 1, actual_cost: undefined })).mockResolvedValueOnce(page({ id: 2 }));
+      const pending = resolveProxyUsageWithSelfLogFallback({ ...request(), streamEnded: true });
+      await vi.advanceTimersByTimeAsync(150);
+      expect((await pending).recoveredFromSelfLog).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('上游未报用量且补查后仍缺费用时，采用账单用量并占用记录', async () => {
+    vi.useFakeTimers();
+    try {
+      respond({ actual_cost: undefined });
+      const input = request(false);
+      const pending = resolveProxyUsageWithSelfLogFallback({ ...input, streamEnded: true });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await pending).toMatchObject({ ...usage, usageSource: 'self-log', estimatedCostFromQuota: null });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect((await resolveProxyUsageWithSelfLogFallback(input)).recoveredFromSelfLog).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('流结束后只补查一次有效但尚无匹配的列表，共用时限', async () => {
     vi.useFakeTimers();
     try {
@@ -450,11 +551,42 @@ describe('Sub2API 账单归属', () => {
     }
   });
 
+  it.each([
+    [false, 0, 1000], [true, 0, 1150], [true, 7600, 400],
+  ] as const)('空列表后的凭据回退共用剩余预算（流已结束 %s，首查 %i ms，剩余 %i ms）', async (streamEnded, elapsed, remaining) => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const first = deferNextFetch();
+      fetchMock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+      const pending = resolveProxyUsageWithSelfLogFallback({
+        ...request(), account: { accessToken: 'panel', apiToken: 'other' }, streamEnded,
+      });
+      await first.started;
+      await vi.advanceTimersByTimeAsync(elapsed);
+      first.respond(page());
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fixture');
+      expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true);
+      expect((await pending).recoveredFromSelfLog).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('补查超时后不切换凭据或继续查询', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      fetchMock.mockResolvedValueOnce(Response.json({ code: 0, data: { items: [] } }));
+      fetchMock.mockResolvedValueOnce(page({ output_tokens: 300 }));
       fetchMock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       }));

@@ -164,6 +164,40 @@ it.each([
   }
 });
 
+it.each([
+  ['completions', false], ['completions', true], ['embeddings', false], ['rerank', false],
+] as const)('%s (stream=%s) 显式零用量不认领同时完成的非零账单', async (format, stream) => {
+  const upstream = Fastify({ forceCloseConnections: true });
+  const model = 'fixture-zero-' + format;
+  const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  upstream.post('/v1/' + format, (_request, reply) => {
+    const payload = format === 'completions' ? { choices: [{ text: 'ok' }], usage }
+      : format === 'embeddings' ? { data: [{ embedding: [1] }], usage } : { results: [], usage };
+    return stream ? reply.type('text/event-stream').send(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`) : payload;
+  });
+  upstream.get('/api/v1/usage', () => ({
+    code: 0, data: { items: [{
+      id: 1, model, api_key: { key: 'fake' }, created_at: Date.now(), duration_ms: 1,
+      input_tokens: 100, output_tokens: 5, actual_cost: 1,
+    }] },
+  }));
+  upstream.get('/api/pricing', () => ({ data: [{ model_name: model, model_ratio: 1, completion_ratio: 1 }] }));
+  try {
+    const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    const created = await harness.fixture('sub2api', [{ url, sourceModel: model }]);
+    const response = await harness.send(format, created.model, created.key.key, stream);
+    expect(response.status, await response.text()).toBe(200);
+    await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
+    const [log] = await created.logs();
+    expect(log).toMatchObject({ status: 'success', promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCost: 0 });
+    expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('upstream');
+    const { db, schema } = await import('../../db/index.js');
+    expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ successCount: 1, totalCost: 0 }]);
+  } finally {
+    await upstream.close();
+  }
+});
+
 it('Chat 流只有用量没有内容时，发送 502 之前仅查一次账单', async () => {
   const { config } = await import('../../config.js');
   const previous = config.proxyEmptyContentFailEnabled;

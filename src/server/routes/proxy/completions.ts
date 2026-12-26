@@ -5,7 +5,7 @@ import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
 import { withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
@@ -182,7 +182,8 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         }
 
         await recordProxyAttemptSuccess({
-          ...attempt, parsedUsage, upstreamHeaders: upstream.headers, httpStatus: 200, latencyMs: latency, firstByteLatencyMs,
+          ...attempt, parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(data), upstreamHeaders: upstream.headers,
+          httpStatus: 200, latencyMs: latency, firstByteLatencyMs,
         });
         return reply.send(data);
       } catch (err: any) {

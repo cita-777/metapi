@@ -47,7 +47,7 @@ interface ProxyUsageFallbackInput {
   requestStartedAtMs: number;
   requestEndedAtMs: number;
   localLatencyMs: number;
-  upstreamUsagePresent?: boolean;
+  upstreamUsagePresent: boolean;
   streamEnded?: boolean;
   clientRequestId?: string;
   usage: ProxyUsage & Partial<ParsedProxyUsage>;
@@ -417,35 +417,61 @@ async function fetchSelfLogPayload(
 
 async function fetchSelfLogMatch(input: ProxyUsageFallbackInput, matchInput: SelfLogMatchInput): Promise<SelfLogItem | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
-  const tokens = buildTokenCandidates(input);
   const { sub2api } = matchInput;
-  const deadline = Date.now() + SELF_LOG_FETCH_TIMEOUT_MS;
-  const claim = (item: SelfLogItem) => claimSub2ApiLog(baseUrl, item);
-  for (const token of tokens) {
+  let deadline = Date.now() + SELF_LOG_FETCH_TIMEOUT_MS;
+  async function readPage(token: string) {
     const remaining = sub2api ? deadline - Date.now() : SELF_LOG_FETCH_TIMEOUT_MS;
-    if (remaining <= 0) break;
-    let payload: unknown;
+    if (remaining <= 0) return null;
     try {
-      payload = await fetchSelfLogPayload(baseUrl, token, input, remaining);
+      const rows = getPayloadList(await fetchSelfLogPayload(baseUrl, token, input, remaining));
+      return rows && extractSelfLogItems(rows, sub2api);
     } catch (error) {
       console.warn('[proxy-usage] 上游用量日志查询失败', error);
+      return null;
+    }
+  }
+
+  const retryTokens: string[] = [];
+  let items: SelfLogItem[] = [];
+  const key = (item: SelfLogItem) => sub2ApiLogKey(baseUrl, item);
+  const claim = (item: SelfLogItem) => claimSub2ApiLog(key(item));
+  const claimWithCost = (item: SelfLogItem) => item.recoveredCost != null && claim(item);
+  for (const token of buildTokenCandidates(input)) {
+    const page = await readPage(token);
+    if (!page) continue;
+    if (!page.length) {
+      // 空页只说明这个凭据暂时没有记录。后续凭据和补查共享短时限，不按凭据叠加。
+      if (sub2api) {
+        retryTokens.push(token);
+        const budget = SUB2API_RECHECK_TIMEOUT_MS + (input.streamEnded ? SUB2API_RECHECK_MS : 0);
+        deadline = Math.min(deadline, Date.now() + budget);
+      }
       continue;
     }
-    const rows = getPayloadList(payload);
-    if (!rows) continue;
-    const items = extractSelfLogItems(rows, sub2api);
-    if (!sub2api && !items.length) continue;
-    const matched = findBestSelfLogMatch(items, matchInput, claim);
-    // Sub2API 在转发完成后异步批量写入。只对已结束的流补查，复用成功凭据和原查询预算。
-    if (!sub2api || matched || !input.streamEnded || deadline - Date.now() <= SUB2API_RECHECK_MS) return matched;
-    await sleep(SUB2API_RECHECK_MS);
-    const timeout = Math.min(deadline - Date.now(), SUB2API_RECHECK_TIMEOUT_MS);
-    if (timeout <= 0) return null;
-    const retry = await fetchSelfLogPayload(baseUrl, token, input, timeout);
-    // 翻页挤走的候选不能让原本有歧义的账单变成唯一匹配。
-    return findBestSelfLogMatch([...items, ...extractSelfLogItems(retry, true)], matchInput, claim);
+    if (!sub2api) return findBestSelfLogMatch(page, matchInput);
+    items = page;
+    const matched = findBestSelfLogMatch(items, matchInput, claimWithCost);
+    if (matched) return matched;
+    retryTokens.unshift(token);
+    break;
   }
-  return null;
+
+  // 异步写入可能晚于转发完成。流结束后只等一次，优先补查已返回记录的凭据。
+  if (input.streamEnded && retryTokens.length && deadline - Date.now() > SUB2API_RECHECK_MS) {
+    await sleep(SUB2API_RECHECK_MS);
+    deadline = Math.min(deadline, Date.now() + SUB2API_RECHECK_TIMEOUT_MS);
+    for (const token of retryTokens) {
+      const page = await readPage(token);
+      if (!page?.length) continue;
+      // 仅替换同一笔已补齐费用的旧记录。翻页挤走的其他候选仍参与消歧。
+      const completed = new Set(page.filter((item) => item.recoveredCost != null).map(key));
+      items = items.filter((item) => item.recoveredCost != null || !completed.has(key(item))).concat(page);
+      const matched = findBestSelfLogMatch(items, matchInput, claimWithCost);
+      if (matched) return matched;
+    }
+  }
+  // 费用仍缺失时，只有本地缺用量的请求会实际采用账单的 token 数。
+  return !matchInput.usage && items.length ? findBestSelfLogMatch(items, matchInput, claim) : null;
 }
 
 export function extractSelfLogItems(payload: unknown, sub2api = false): SelfLogItem[] {
@@ -458,19 +484,22 @@ export function extractSelfLogItems(payload: unknown, sub2api = false): SelfLogI
   return items;
 }
 
-// 同一面板的并发查询会读到相同的页。检查和登记之间不能 await，也不保留令牌或账单正文。
-const claimedSub2ApiLogs = new Map<string, number>();
-function claimSub2ApiLog(baseUrl: string, item: SelfLogItem): boolean {
-  const now = Date.now();
-  for (const [key, expires] of claimedSub2ApiLogs) {
-    if (expires > now) break;
-    claimedSub2ApiLogs.delete(key);
-  }
+function sub2ApiLogKey(baseUrl: string, item: SelfLogItem): string {
   const identity = item.id || item.requestId || [
     item.modelName, item.createdAtMs, item.requestTimeMs, item.promptTokens, item.completionTokens,
     item.billingMeta?.cacheReadTokens, item.billingMeta?.cacheCreationTokens,
   ];
-  const key = JSON.stringify([baseUrl, identity]);
+  return JSON.stringify([baseUrl, identity]);
+}
+
+// 同一面板的并发查询会读到相同的页。检查和登记之间不能 await，也不保留令牌或账单正文。
+const claimedSub2ApiLogs = new Map<string, number>();
+function claimSub2ApiLog(key: string): boolean {
+  const now = Date.now();
+  for (const [claimedKey, expires] of claimedSub2ApiLogs) {
+    if (expires > now) break;
+    claimedSub2ApiLogs.delete(claimedKey);
+  }
   if (claimedSub2ApiLogs.has(key) || claimedSub2ApiLogs.size >= SUB2API_CLAIM_LIMIT) return false;
   claimedSub2ApiLogs.set(key, now + 2 * MATCH_MAX_CREATED_DELTA_MS + SELF_LOG_FETCH_TIMEOUT_MS);
   return true;
@@ -607,7 +636,6 @@ export async function resolveProxyUsageWithSelfLogFallback(
     });
 
     if (!matched) return fallback;
-    if (sub2api && hasUpstreamUsage && matched.recoveredCost === undefined) return fallback;
 
     const normalizedMatched = normalizeUsage(matched);
     const useMatchedTokens = sub2api || !isUsageMissing(normalizedMatched);

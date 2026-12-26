@@ -155,6 +155,8 @@ type BillingChannel = {
 };
 
 export type UsageResponseContext = {
+  parsedUsage: ParsedUsage;
+  upstreamUsagePresent: boolean;
   upstreamHeaders: { get(name: string): string | null } | null;
   downstreamEnded?: boolean;
 };
@@ -162,7 +164,6 @@ export type UsageResponseContext = {
 type UsageInput = UsageResponseContext & {
   selected: BillingChannel;
   modelName: string;
-  parsedUsage: ParsedUsage;
   requestStartedAtMs: number;
   latencyMs: number;
   isStream?: boolean | null;
@@ -170,7 +171,6 @@ type UsageInput = UsageResponseContext & {
 
 export function resolveSurfaceUsage(
   input: UsageInput,
-  upstreamUsagePresent?: boolean,
 ): ReturnType<typeof resolveProxyUsageWithSelfLogFallback> {
   const { selected, modelName, parsedUsage, requestStartedAtMs, latencyMs } = input;
   const clientRequestId = input.upstreamHeaders && getResponseHeader(input.upstreamHeaders, 'x-client-request-id');
@@ -183,7 +183,7 @@ export function resolveSurfaceUsage(
     requestStartedAtMs,
     requestEndedAtMs: requestStartedAtMs + latencyMs,
     localLatencyMs: latencyMs,
-    ...(upstreamUsagePresent === undefined ? {} : { upstreamUsagePresent }),
+    upstreamUsagePresent: input.upstreamUsagePresent,
     ...(input.isStream && input.downstreamEnded ? { streamEnded: true } : {}),
     ...(clientRequestId ? { clientRequestId } : {}),
     usage: parsedUsage,

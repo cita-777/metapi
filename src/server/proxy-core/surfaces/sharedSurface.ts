@@ -25,7 +25,6 @@ import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertSe
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
-import type { ParsedProxyUsage as SurfaceUsageSummary } from '../../services/proxyUsageParser.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
 import { dispatchRuntimeRequest } from '../executors/runtimeExecutor.js';
 import type { BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
@@ -368,8 +367,6 @@ export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, '
   selected: SurfaceSuccessSelectedChannel;
   modelActual: string;
   requestStartedAtMs: number;
-  parsedUsage: SurfaceUsageSummary;
-  upstreamUsagePresent: boolean;
   recordDownstreamCost: (cost: number) => void | Promise<void>;
   failure?: string;
 }) {
@@ -419,7 +416,7 @@ export async function recordProxyAttemptFailure(input: RouteAttempt & {
   errorText: string;
   firstByteLatencyMs?: number | null;
   latencyMs?: number;
-  stream?: UsageResponseContext & { parsedUsage: SurfaceUsageSummary; upstreamUsagePresent: boolean };
+  stream?: UsageResponseContext;
   malformedResponse?: boolean;
   attemptTimedOut?: boolean;
 }) {
@@ -459,8 +456,6 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
   selected: SurfaceSuccessSelectedChannel;
   requestedModel: string;
   modelName: string;
-  parsedUsage: SurfaceUsageSummary;
-  upstreamUsagePresent?: boolean;
   requestStartedAtMs: number;
   isStream?: boolean | null;
   firstByteLatencyMs?: number | null;
@@ -480,11 +475,6 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
   estimatedCost: number;
   billingDetails: unknown;
 }> {
-  const hasUpstreamUsage = input.upstreamUsagePresent ?? (
-    input.parsedUsage.totalTokens > 0
-    || input.parsedUsage.promptTokens > 0
-    || input.parsedUsage.completionTokens > 0
-  );
   let resolvedUsage: SurfaceResolvedUsageSummary = {
     promptTokens: input.parsedUsage.promptTokens,
     completionTokens: input.parsedUsage.completionTokens,
@@ -492,14 +482,14 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     recoveredFromSelfLog: false,
     estimatedCostFromQuota: 0,
     selfLogBillingMeta: null,
-    usageSource: hasUpstreamUsage ? 'upstream' : 'unknown',
+    usageSource: input.upstreamUsagePresent ? 'upstream' : 'unknown',
   };
   let estimatedCost = 0;
   let billingResolved = false;
   let billingDetails: unknown = null;
 
   try {
-    resolvedUsage = await resolveSurfaceUsage(input, hasUpstreamUsage);
+    resolvedUsage = await resolveSurfaceUsage(input);
     const billing = await resolveProxyLogBilling({
       site: input.selected.site,
       account: input.selected.account,
@@ -764,8 +754,6 @@ export function createSurfaceFailureToolkit(input: {
       requestStartedAtMs: number;
       upstreamPath: string;
       firstByteLatencyMs: number | null;
-      parsedUsage: SurfaceUsageSummary;
-      upstreamUsagePresent: boolean;
       recordDownstreamCost: (cost: number) => void;
     }) {
       const failure = args.errorMessage || 'stream processing failed';

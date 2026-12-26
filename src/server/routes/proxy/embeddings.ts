@@ -5,7 +5,7 @@ import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
 import { withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
@@ -145,7 +145,8 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
         const latency = Date.now() - startTime;
         const parsedUsage = parseProxyUsage(data);
         await recordProxyAttemptSuccess({
-          ...attempt, parsedUsage, upstreamHeaders: upstream.headers, httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs,
+          ...attempt, parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(data), upstreamHeaders: upstream.headers,
+          httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs,
         });
         return reply.code(upstream.status).send(data);
       } catch (err: any) {
