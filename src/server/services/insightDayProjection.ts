@@ -188,25 +188,26 @@ export function createInsightRemoval(tx: typeof db) {
   };
 }
 
-/** Only usageAggregationService invokes this while holding its existing projector lease. */
-export async function projectInsightDaysUnderUsageLease(maxBatches: number): Promise<number> {
+export type ProjectionWrite = (operation: (tx: typeof db) => Promise<void>) => Promise<void>;
+
+export async function projectInsightDaysUnderUsageLease(maxBatches: number, write: ProjectionWrite): Promise<number> {
   const now = new Date().toISOString();
   const checkpoint = await db
     .select()
     .from(schema.analyticsProjectionCheckpoints)
     .where(eq(schema.analyticsProjectionCheckpoints.projectorKey, INSIGHT_PROJECTOR_KEY))
     .get();
-  if (!checkpoint)
-    await db
-      .insert(schema.analyticsProjectionCheckpoints)
-      .values({
+  if (!checkpoint) {
+    await write(async (tx) => {
+      await tx.insert(schema.analyticsProjectionCheckpoints).values({
         projectorKey: INSIGHT_PROJECTOR_KEY,
         lastProxyLogId: 0,
         timeZone: getResolvedTimeZone(),
         createdAt: now,
         updatedAt: now,
-      })
-      .run();
+      }).run();
+    });
+  }
   const cursor = { id: checkpoint?.lastProxyLogId ?? 0 };
   for (let batch = 0; batch < maxBatches; batch += 1) {
     const logs: InsightLog[] = await db
@@ -219,7 +220,7 @@ export async function projectInsightDaysUnderUsageLease(maxBatches: number): Pro
     if (!logs.length) break;
     const last = logs.at(-1);
     if (!last) break;
-    await db.transaction(async (tx) => {
+    await write(async (tx) => {
       for (const row of aggregateInsightDays(logs)) {
         const where = insightBucket(row);
         const existing: Day | undefined = await tx
@@ -280,13 +281,13 @@ export async function resetInsightProjectionFromDay(
     .run();
 }
 
-export async function getInsightProjectionState() {
-  const checkpoint = await db
+export async function getInsightProjectionState(database = db) {
+  const checkpoint = await database
     .select()
     .from(schema.analyticsProjectionCheckpoints)
     .where(eq(schema.analyticsProjectionCheckpoints.projectorKey, INSIGHT_PROJECTOR_KEY))
     .get();
-  const latest = await db
+  const latest = await database
     .select({ id: sql<number>`max(${schema.proxyLogs.id})` })
     .from(schema.proxyLogs)
     .get();

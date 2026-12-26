@@ -48,13 +48,13 @@ export async function cleanupUsageLogs(retentionDays: number, nowMs = Date.now()
   }
 
   await runUsageAggregationProjectionPass();
-  const deleted = await runWithUsageAggregationMaintenance(async () => {
-    const projection = await getInsightProjectionState();
+  const deleted = await runWithUsageAggregationMaintenance(async (tx) => {
+    const projection = await getInsightProjectionState(tx);
     if (!projection.complete) throw new Error('统计投影尚未追上日志，暂缓清理以保留历史覆盖');
-    const result = await db.delete(schema.proxyLogs)
+    const result = await tx.delete(schema.proxyLogs)
       .where(and(lt(schema.proxyLogs.createdAt, cutoffUtc), lte(schema.proxyLogs.id, projection.lastId)))
       .run();
-    if (result.changes > 0) await upsertSetting('insight_raw_retained_from', cutoffUtc);
+    if (result.changes > 0) await upsertSetting('insight_raw_retained_from', cutoffUtc, tx);
     return result.changes;
   });
   return {
@@ -65,7 +65,7 @@ export async function cleanupUsageLogs(retentionDays: number, nowMs = Date.now()
 }
 
 export async function clearUsageData(): Promise<{ deletedProxyLogs: number }> {
-  return runWithUsageAggregationMaintenance(() => db.transaction(async (tx) => {
+  return runWithUsageAggregationMaintenance(async (tx) => {
     const deletedProxyLogs = (await tx.delete(schema.proxyLogs).run()).changes;
     await clearUsageAggregationData(tx);
     await tx.update(schema.routeChannels).set({
@@ -75,7 +75,7 @@ export async function clearUsageData(): Promise<{ deletedProxyLogs: number }> {
     }).run();
     await tx.update(schema.accounts).set({ balanceUsed: 0, updatedAt: new Date().toISOString() }).run();
     return { deletedProxyLogs };
-  }));
+  });
 }
 
 export async function cleanupProgramLogs(retentionDays: number, nowMs = Date.now()): Promise<{

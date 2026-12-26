@@ -177,7 +177,7 @@ async function completed(database: Tx) {
 /** 仅在活动库完成引导后运行。先清松散关联和快照，再由外键清理账号子表。 */
 export async function removeRetiredUpstreams(): Promise<void> {
   if (await completed(db)) return;
-  await runWithUsageAggregationMaintenance(() => db.transaction(async (tx: Tx) => {
+  await runWithUsageAggregationMaintenance(async (tx: Tx) => {
     if (await completed(tx)) return;
     const { ids, accountIndex, sitePlatforms } = await collectOwners(tx);
     const changes = await purgeRetiredIdentityOperations(tx, ids);
@@ -202,5 +202,5 @@ export async function removeRetiredUpstreams(): Promise<void> {
       await tx.delete(schema.adminSnapshots).run();
     }
     await upsertSetting(RETIRED_UPSTREAM_CLEANUP_KEY, true, tx);
-  }));
+  });
 }

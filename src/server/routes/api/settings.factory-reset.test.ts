@@ -47,6 +47,23 @@ describe('settings factory reset api', () => {
     });
   });
 
+  it('恢复出厂遇到统计租约冲突时返回 409，保留数据并提示重试', async () => {
+    const checkpoint = {
+      projectorKey: 'usage-aggregates-v1', leaseToken: 'held', leaseOwner: 'other', leaseExpiresAt: '2099-01-01T00:00:00.000Z',
+    };
+    await db.insert(schema.analyticsProjectionCheckpoints).values(checkpoint).run();
+    await db.insert(schema.proxyLogs).values({ status: 'success' }).run();
+    try {
+      const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/factory-reset' });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ success: false, message: expect.stringContaining('重试') });
+      expect(await db.select().from(schema.analyticsProjectionCheckpoints).get()).toMatchObject(checkpoint);
+      expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(1);
+    } finally {
+      await db.delete(schema.analyticsProjectionCheckpoints).run();
+    }
+  });
+
   it('clears business data while preserving infrastructure settings', async () => {
     const siteInsert = await db.insert(schema.sites).values({
       name: 'Reset Me',

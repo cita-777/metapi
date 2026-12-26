@@ -510,17 +510,58 @@ describe('退出上游一次性清理', () => {
     ]).run();
     await cleanup();
     const v = s.proxyVideoTasks;
-    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId }).from(v).orderBy(v.id).all()).toEqual([
-      { id: 'before-kept', account: null, channel: null },
-      { id: 'same-second-kept', account: null, channel: null },
-      { id: 'same-second-unsure', account: null, channel: null },
-      { id: 'after-kept', account: 1, channel: null },
+    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId, token: v.tokenValue }).from(v).orderBy(v.id).all()).toEqual([
+      { id: 'before-kept', account: null, channel: null, token: 'rotated' },
+      { id: 'same-second-kept', account: null, channel: null, token: 'previous-2' },
+      { id: 'same-second-unsure', account: null, channel: null, token: '' },
+      { id: 'after-kept', account: 1, channel: null, token: 'fixture' },
     ]);
     const store = await import('./proxyVideoTaskStore.js');
     const kept = await store.getProxyVideoTaskByPublicIdForOwner('before-kept', owner);
     expect(kept).toMatchObject({ siteUrl: 'https://shared.example.test', upstreamVideoId: 'upstream', accountId: null });
     expect(await store.resolveProxyVideoTaskSite(kept!.accountId)).toBeNull();
     expect(await store.getProxyVideoTaskByPublicIdForOwner('before-kept', { ...owner, ownerId: '5' })).toBeNull();
+  });
+
+  it('保留改址前的视频凭据，来源与退出地址或通道矛盾时只留原记录', async () => {
+    await site(1, 'new-api');
+    await site(2, 'one-hub');
+    await db.update(s.sites).set({ url: 'https://new.example.test' }).where(eq(s.sites.id, 1)).run();
+    await db.insert(s.siteApiEndpoints).values({ siteId: 2, url: 'https://retired.example.test/' }).run();
+    await db.update(s.accounts).set({ identityRevision: 2 }).where(eq(s.accounts.id, 2)).run();
+    await db.insert(s.accounts).values({
+      id: 3, siteId: 1, identityRevision: 2, accessToken: 'fixture', createdAt: '2025-01-01 00:00:00',
+    }).run();
+    await db.insert(s.resourceIdentityOperations).values([2, 3].map((resourceId) => ({
+      operationKey: 'move-' + resourceId, resourceType: 'account', resourceId, expectedRevision: 1,
+      beforeIdentity: '{"siteId":1}', afterIdentity: '{"siteId":2}', createdAt: '2026-03-01 02:00:00', result: '{}',
+    }))).run();
+    await db.insert(s.tokenRoutes).values({ id: 1, modelPattern: 'video' }).run();
+    await db.insert(s.routeChannels).values({ id: 1, accountId: 1, routeId: 1 }).run();
+    const task = {
+      accountId: 2, siteUrl: 'https://old.example.test', tokenValue: 'previous', createdAt: '2026-03-01 01:00:00',
+      ownerType: 'managed_key', ownerId: '4', requestedModel: 'video', actualModel: 'video-1',
+      upstreamVideoId: 'origin', statusSnapshot: '{"status":"queued"}', lastUpstreamStatus: 202,
+    };
+    await db.insert(s.proxyVideoTasks).values([
+      { ...task, publicId: 'moved' },
+      { ...task, publicId: 'retired-url', siteUrl: 'https://shared.example.test/' },
+      { ...task, publicId: 'retired-endpoint', siteUrl: 'https://retired.example.test' },
+      { ...task, publicId: 'wrong-channel', channelId: 1 },
+      {
+        ...task, publicId: 'conflicting-site', accountId: 3, createdAt: '2026-03-01 03:00:00',
+        siteUrl: 'https://shared.example.test', tokenValue: 'fixture',
+      },
+      { ...task, publicId: 'wrong-site', createdAt: '2026-03-01 03:00:00', tokenValue: 'fixture' },
+      { ...task, publicId: 'ordinary', accountId: 1, channelId: 1, siteUrl: 'https://new.example.test' },
+    ]).run();
+    const v = s.proxyVideoTasks;
+    const read = () => db.select().from(v).orderBy(v.id).all();
+    const before = await read();
+    await cleanup();
+    expect(await read()).toEqual(before.map((row: typeof v.$inferSelect) => row.publicId === 'ordinary' ? row : {
+      ...row, accountId: null, channelId: null, tokenValue: row.publicId === 'moved' ? 'previous' : '',
+    }));
   });
 
   it('视频任务不能只凭当前连接、通道或同址归属，跨页清理也核对站点的备选端点', async () => {
@@ -546,9 +587,9 @@ describe('退出上游一次性清理', () => {
     ]).run();
     await cleanup();
     const v = s.proxyVideoTasks;
-    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId }).from(v).orderBy(v.id).all())
+    expect(await db.select({ id: v.publicId, account: v.accountId, channel: v.channelId, token: v.tokenValue }).from(v).orderBy(v.id).all())
       .toEqual(['wrong-token', 'wrong-token-space', 'wrong-endpoint', 'wrong-time', 'only-url', 'missing-credential']
-        .map((id) => ({ id, account: null, channel: null })));
+        .map((id) => ({ id, account: null, channel: null, token: '' })));
   });
 
   it('多次重绑时只清理能定位到退出代次的视频，缺失前序变更不能倒推归属', async () => {
@@ -572,8 +613,8 @@ describe('退出上游一次性清理', () => {
     ]).run();
     await cleanup();
     const v = s.proxyVideoTasks;
-    expect(await db.select({ id: v.publicId, account: v.accountId }).from(v).orderBy(v.id).all())
-      .toEqual([{ id: 'unknown', account: null }, { id: 'ambiguous', account: null }]);
+    expect(await db.select({ id: v.publicId, account: v.accountId, token: v.tokenValue }).from(v).orderBy(v.id).all())
+      .toEqual([{ id: 'unknown', account: null, token: '' }, { id: 'ambiguous', account: null, token: '' }]);
   });
 
   it('跨站重绑后按当时的站点保护非目标签到，解除旧关联且不可重试', async () => {

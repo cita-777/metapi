@@ -165,6 +165,7 @@ function applyInsert(
 }
 
 const duplicateUpdate = vi.fn();
+const lockCheckpoint = vi.fn();
 
 function makeInsertChain(table: unknown) {
   let values: Record<string, unknown> | Array<Record<string, unknown>> = {};
@@ -210,6 +211,10 @@ function makeSelectChain() {
     limit() {
       return chain;
     },
+    for(mode: string) {
+      lockCheckpoint(fromTable, mode);
+      return chain;
+    },
     async get() {
       if (fromTable === analyticsProjectionCheckpoints) {
         return state.checkpoint ? { ...state.checkpoint } : undefined;
@@ -252,6 +257,10 @@ function makeUpdateChain(table: unknown) {
     },
     run: vi.fn(async () => {
       if (table === analyticsProjectionCheckpoints && state.checkpoint) {
+        // 同一毫秒申请、续期时，MySQL 可能报告零行变更。
+        if (setValues.leaseExpiresAt && setValues.leaseExpiresAt === state.checkpoint.leaseExpiresAt) {
+          return { changes: 0 };
+        }
         state.checkpoint = { ...state.checkpoint, ...setValues };
         return { changes: 1 };
       }
@@ -304,12 +313,13 @@ describe('usageAggregationService mysql conflict handling', () => {
   beforeEach(async () => {
     resetMockState();
     duplicateUpdate.mockClear();
+    lockCheckpoint.mockClear();
     vi.resetModules();
     usageAggregationModule = await import('./usageAggregationService.js');
     await usageAggregationModule.__resetUsageAggregationProjectorForTests();
   });
 
-  it('uses mysql duplicate-key upserts for checkpoint and aggregate writes', async () => {
+  it('uses mysql duplicate-key upserts for checkpoint creation and aggregate writes', async () => {
     state.proxyRows = [{
       id: 1,
       createdAt: '2026-04-08 02:10:00',
@@ -336,7 +346,6 @@ describe('usageAggregationService mysql conflict handling', () => {
       'site_day_usage',
       'site_hour_usage',
       'model_day_usage',
-      'analytics_projection_checkpoints',
     ]);
     expect(state.siteDayRows).toEqual([
       expect.objectContaining({
@@ -371,6 +380,18 @@ describe('usageAggregationService mysql conflict handling', () => {
       leaseExpiresAt: null,
       lastError: null,
     }));
+  });
+
+  it('MySQL 同值续期返回零行时加锁核实令牌，仍可提交用量', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      state.proxyRows = [{ id: 1, siteId: 7, createdAt: '2026-04-08 02:10:00', status: 'success' }];
+      expect(await usageAggregationModule.runUsageAggregationProjectionPass()).toMatchObject({ processedLogs: 1 });
+      expect(lockCheckpoint).toHaveBeenCalledWith(analyticsProjectionCheckpoints, 'update');
+      expect(state.checkpoint).toMatchObject({ lastProxyLogId: 1, leaseToken: null });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

@@ -51,15 +51,19 @@ async function purgeHistory<T extends { id: number }>(
   }
 }
 
-async function purgeRetiredVideos(tx: Tx, ids: RetirementIds, changes: AccountChanges): Promise<number> {
+async function purgeRetiredVideos(tx: Tx, { ids, changes, channelAccounts }: HistoryOwners): Promise<number> {
   const { proxyVideoTasks: videos, routeChannels, accounts, accountTokens, sites, siteApiEndpoints } = schema;
-  if (!ids.accounts.size && !ids.channels.size && !changes.size) return 0;
+  if (!ids.sites.size && !ids.accounts.size && !ids.channels.size && !changes.size) return 0;
   const addresses = new Map<number, Set<string>>();
   for (const { id, url } of await tx.select({ id: sites.id, url: sites.url }).from(sites).all()) {
     addresses.set(id, new Set([normalizeSiteApiEndpointBaseUrl(url)]));
   }
   for (const { siteId, url } of await tx.select({ siteId: siteApiEndpoints.siteId, url: siteApiEndpoints.url }).from(siteApiEndpoints).all()) {
     addresses.get(siteId)?.add(normalizeSiteApiEndpointBaseUrl(url));
+  }
+  const retiredAddresses = new Set<string>();
+  for (const id of ids.sites) {
+    for (const url of addresses.get(id) ?? []) retiredAddresses.add(url);
   }
   // 在库内按字节比对，不将任务或账号的凭据读出。通道只补充没有记录账号的旧映射。
   const accountId = sql<number | null>`coalesce(${videos.accountId}, ${routeChannels.accountId})`;
@@ -77,8 +81,12 @@ async function purgeRetiredVideos(tx: Tx, ids: RetirementIds, changes: AccountCh
     }).from(videos).leftJoin(routeChannels, eq(videos.channelId, routeChannels.id))
       .leftJoin(accounts, eq(accounts.id, accountId))
       .where(gt(videos.id, after)).orderBy(asc(videos.id)).limit(BATCH).all();
-    const candidates = rows.filter((row) => ids.accounts.has(row.accountId ?? 0)
-      || ids.channels.has(row.channelId ?? 0) || changes.has(row.accountId ?? 0));
+    const candidates = rows.filter((row) => {
+      if (ids.accounts.has(row.accountId ?? 0) || ids.channels.has(row.channelId ?? 0)
+        || changes.has(row.accountId ?? 0) || changes.has(channelAccounts.get(row.channelId ?? 0) ?? 0)) return true;
+      const url = normalizeSiteApiEndpointBaseUrl(row.siteUrl);
+      return retiredAddresses.has(url) && !addresses.get(row.siteId ?? 0)?.has(url);
+    });
     if (candidates.length) {
       // 相同值可能出现在多个代次。只在最小和最大代次相同时才能作为唯一归属证据。
       const byTask = new Map<number, Set<number>>();
@@ -92,19 +100,32 @@ async function purgeRetiredVideos(tx: Tx, ids: RetirementIds, changes: AccountCh
       for (const { id, first, last } of matched) byTask.set(id, new Set([first, last]));
       const discard = new Set<number>();
       const detach: number[] = [];
+      const uncertain: number[] = [];
       for (const row of candidates) {
         const revisions = byTask.get(row.id) ?? new Set<number>();
         if (Number(row.matchesCurrent) === 1 && row.revision) revisions.add(row.revision);
         const source = videoSourceAtCreation(row, ids, changes.get(row.accountId ?? 0) ?? [], revisions);
-        const sameAddress = source && addresses.get(source.siteId)?.has(normalizeSiteApiEndpointBaseUrl(row.siteUrl));
-        if (source?.retired && sameAddress) discard.add(row.id);
-        else if (!sameAddress || source?.revision !== row.revision || ids.accounts.has(row.accountId ?? 0)
+        const channelAccount = channelAccounts.get(row.channelId ?? 0);
+        if (!source?.siteId || (channelAccount && channelAccount !== row.accountId)
+          || (source.revision === row.revision && source.siteId !== row.siteId)) {
+          uncertain.push(row.id);
+          continue;
+        }
+        const url = normalizeSiteApiEndpointBaseUrl(row.siteUrl);
+        const sameAddress = addresses.get(source.siteId)?.has(url);
+        // 已知保留站点可能改过地址。仅当旧地址明确指向别的退出站点时才视为冲突。
+        if (source.retired && sameAddress) discard.add(row.id);
+        else if (source.retired || ids.sites.has(source.siteId)
+          || (!sameAddress && retiredAddresses.has(url))) uncertain.push(row.id);
+        else if (!sameAddress || source.revision !== row.revision || ids.accounts.has(row.accountId ?? 0)
           || ids.channels.has(row.channelId ?? 0)) detach.push(row.id);
       }
       await deleteRetiredRows(tx, videos, discard);
       removed += discard.size;
-      // 保留原所有者和创建时的地址，后续查询不可走已重绑账号的端点池。
-      if (detach.length) await tx.update(videos).set({ accountId: null, channelId: null }).where(inArray(videos.id, detach)).run();
+      // 解除关联后仍可凭原地址调用，因此来源不明的任务还要清空凭据。
+      const detached = { accountId: null, channelId: null };
+      if (uncertain.length) await tx.update(videos).set({ ...detached, tokenValue: '' }).where(inArray(videos.id, uncertain)).run();
+      if (detach.length) await tx.update(videos).set(detached).where(inArray(videos.id, detach)).run();
     }
     if (rows.length < BATCH) return removed;
     after = rows[rows.length - 1].id;
@@ -142,7 +163,7 @@ export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promis
         .where(inArray(proxyDebugTraces.id, detached)).run();
     },
   );
-  removed += await purgeRetiredVideos(tx, ids, changes);
+  removed += await purgeRetiredVideos(tx, owners);
   removed += await purgeHistory<Pick<typeof insightDayUsage.$inferSelect, 'id' | 'platformSnapshot' | 'siteIdSnapshot'>>(
     tx, insightDayUsage, {
       id: insightDayUsage.id, platformSnapshot: insightDayUsage.platformSnapshot, siteIdSnapshot: insightDayUsage.siteIdSnapshot,

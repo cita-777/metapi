@@ -115,6 +115,42 @@ describe('video task ownership through proxy auth', () => {
     expect(await store.getProxyVideoTaskByPublicIdForOwner(publicId, ownerOf())).toBeNull();
   });
 
+  it('无凭据的任务仅向所有者返回 410，查询和删除均不访问上游或改写记录', async () => {
+    const { publicId } = await store.saveProxyVideoTask({
+      ...ownerOf(), upstreamVideoId: 'video-upstream', siteUrl: UPSTREAM_BASE_URL, tokenValue: '',
+      requestedModel: 'sora-2', actualModel: 'sora-2', accountId: null, channelId: null,
+      statusSnapshot: { status: 'queued' }, lastUpstreamStatus: 202,
+    });
+    const read = () => store.getProxyVideoTaskByPublicIdForOwner(publicId, ownerOf());
+    const before = await read();
+    for (const method of ['GET', 'DELETE'] as const) {
+      const missing = await callVideo(method, 'vid_missing', OTHER_KEY);
+      const denied = await callVideo(method, publicId, OTHER_KEY);
+      expect(denied.statusCode).toBe(404);
+      expect(denied.json()).toEqual(missing.json());
+      const response = await callVideo(method, publicId, OWNER_KEY);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(response.statusCode).toBe(410);
+      expect(response.json().error.message).toMatch(/video task.*credential.*unavailable/i);
+      expect(await read()).toEqual(before);
+    }
+  });
+
+  it('已解除关联的保留任务仍用创建时的地址和凭据查询及删除', async () => {
+    const { publicId } = await store.saveProxyVideoTask({
+      ...ownerOf(), upstreamVideoId: 'video-upstream', siteUrl: UPSTREAM_BASE_URL, tokenValue: 'previous',
+      requestedModel: 'sora-2', actualModel: 'sora-2', accountId: null, channelId: null,
+    });
+    for (const method of ['GET', 'DELETE'] as const) {
+      expect((await callVideo(method, publicId, OWNER_KEY)).statusCode).toBe(200);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        `${UPSTREAM_BASE_URL}/v1/videos/video-upstream`,
+        expect.objectContaining({ method, headers: expect.objectContaining({ Authorization: 'Bearer previous' }) }),
+      );
+    }
+    expect(await store.getProxyVideoTaskByPublicIdForOwner(publicId, ownerOf())).toBeNull();
+  });
+
   it('assigns video tasks without a recorded owner to the global proxy token', async () => {
     await database.db.insert(database.schema.proxyVideoTasks).values({
       publicId: 'vid_legacy_task',

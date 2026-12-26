@@ -369,7 +369,7 @@
       "any": 3
     },
     "src/server/services/usageAggregationService.ts": {
-      "any": 4
+      "any": 2
     },
     "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
       "any": 1
