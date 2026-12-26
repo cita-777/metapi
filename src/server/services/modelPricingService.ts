@@ -1,5 +1,6 @@
 import { getAdapter } from './platforms/index.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
@@ -11,6 +12,7 @@ import { readNewApiPanelJson } from './platforms/newApiShield.js';
 
 const PRICE_CACHE_TTL_MS = 10 * 60 * 1000;
 const PRICE_CACHE_FAILURE_TTL_MS = 60 * 1000;
+const MAX_FAILED_PRICING_KEYS_PER_ACCOUNT = 64;
 const PRICING_FETCH_TIMEOUT_MS = 8_000;
 const DEFAULT_GROUP = 'default';
 const MIN_ROUTING_REFERENCE_COST = 1e-6;
@@ -63,7 +65,7 @@ interface PricingCacheEntry {
   fetchedAt: number;
   ttlMs: number;
   data: PricingData | null;
-  triedChannelKey: boolean;
+  failedKeyUntil?: Map<string, number>;
 }
 
 interface RoutingReferenceCostCacheEntry {
@@ -370,20 +372,8 @@ function syncRoutingReferenceCostCache(
   });
 }
 
-function alternatePricingKey(input: EstimateProxyCostInput): string | undefined {
-  const key = input.tokenValue?.trim();
-  return key && key !== input.account.accessToken?.trim() && key !== input.account.apiToken?.trim()
-    && getAdapter(input.site.platform)?.getModelPricing ? key : undefined;
-}
-
-async function fetchPricingData(input: EstimateProxyCostInput, channelKey?: string): Promise<PricingData | null> {
+async function fetchCommonPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
-  const adapter = getAdapter(input.site.platform);
-  if (adapter?.getModelPricing) {
-    const token = channelKey ?? input.account.apiToken?.trim();
-    if (!token || token === input.account.accessToken?.trim()) return null;
-    return adapter.getModelPricing(baseUrl, token).catch(() => null);
-  }
   const tokenCandidates = buildTokenCandidates(input);
 
   for (const token of tokenCandidates) {
@@ -406,36 +396,67 @@ async function fetchPricingData(input: EstimateProxyCostInput, channelKey?: stri
   return null;
 }
 
-async function getPricingDataCached(input: EstimateProxyCostInput): Promise<PricingData | null> {
-  const key = getCacheKey(input);
-  // 默认 Key 的查询可能正在进行。等它写入缓存，再决定是否需要用实际转发 Key 补查。
-  const pending = pendingModelCatalogs.get(key);
-  if (pending) await pending;
-  const cached = pricingCache.get(key);
-  if (cached && Date.now() - cached.fetchedAt < cached.ttlMs) {
-    if (cached.data && !routingReferenceCostCache.has(key)) {
-      syncRoutingReferenceCostCache(key, cached.fetchedAt, cached.ttlMs, cached.data);
-    }
-    if (cached.data || cached.triedChannelKey || !alternatePricingKey(input)) return cached.data;
-  }
-  return refreshPricingDataCache(input);
+function expireFailedPricingKey(key: string, digest: string, until: number) {
+  const failures = pricingCache.get(key)?.failedKeyUntil;
+  if (failures?.get(digest) !== until) return;
+  failures.delete(digest);
+  if (!failures.size) pricingCache.delete(key);
 }
 
-async function refreshPricingDataCache(input: EstimateProxyCostInput): Promise<PricingData | null> {
+async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
   const key = getCacheKey(input);
-  const pending = pendingModelCatalogs.get(key);
-  if (pending) return pending;
-  const load = async () => {
-    const now = Date.now();
-    const channelKey = alternatePricingKey(input);
-    const data = await fetchPricingData(input, channelKey);
+  // 同一目录只保留一个进行中的请求。其他等待者可能先发起了补查，醒来后仍需复核。
+  let pending = pendingModelCatalogs.get(key);
+  while (pending) {
+    await pending;
+    refresh = false;
+    pending = pendingModelCatalogs.get(key);
+  }
+  const now = Date.now();
+  const cached = pricingCache.get(key);
+  const active = cached && now - cached.fetchedAt < cached.ttlMs ? cached : undefined;
+  if (!refresh && active?.data) {
+    if (!routingReferenceCostCache.has(key)) {
+      syncRoutingReferenceCostCache(key, active.fetchedAt, active.ttlMs, active.data);
+    }
+    return active.data;
+  }
+
+  const store = (data: PricingData | null, fetchedAt: number, failedKeyUntil?: Map<string, number>) => {
     const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-    pricingCache.set(key, { fetchedAt: now, ttlMs, data, triedChannelKey: !!channelKey });
-    syncRoutingReferenceCostCache(key, now, ttlMs, data);
+    pricingCache.set(key, { fetchedAt, ttlMs, data, failedKeyUntil });
+    syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
     return data;
   };
-  if (!getAdapter(input.site.platform)?.getModelPricing) return load();
-  const request = load().finally(() => pendingModelCatalogs.delete(key));
+  const adapter = getAdapter(input.site.platform);
+  if (!adapter?.getModelPricing) {
+    if (!refresh && active) return active.data;
+    return store(await fetchCommonPricingData(input), now);
+  }
+
+  const managementKey = input.account.accessToken?.trim();
+  const channelKey = input.tokenValue?.trim();
+  const token = channelKey && channelKey !== managementKey ? channelKey : input.account.apiToken?.trim();
+  if (!token || token === managementKey) return null;
+  const digest = createHash('sha256').update(token).digest('hex');
+  const failures = active?.failedKeyUntil ?? new Map<string, number>();
+  // 各 Key 独立到期。满额时等待最早的记录到期，不能驱逐仍在冷却的 Key。
+  for (const [id, until] of failures) {
+    if (until <= now) failures.delete(id);
+  }
+  if (failures.has(digest) || failures.size >= MAX_FAILED_PRICING_KEYS_PER_ACCOUNT) return null;
+
+  const request = adapter.getModelPricing(stripTrailingSlashes(input.site.url), token)
+    .catch(() => null)
+    .then((data) => {
+      if (data) return store(data, now);
+      const failedAt = Date.now();
+      const until = failedAt + PRICE_CACHE_FAILURE_TTL_MS;
+      failures.set(digest, until);
+      setTimeout(expireFailedPricingKey, PRICE_CACHE_FAILURE_TTL_MS, key, digest, until).unref();
+      return store(null, failedAt, failures);
+    })
+    .finally(() => pendingModelCatalogs.delete(key));
   pendingModelCatalogs.set(key, request);
   return request;
 }
@@ -684,7 +705,7 @@ export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): P
 }
 
 export async function refreshModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
-  const pricingData = await refreshPricingDataCache(input);
+  const pricingData = await getPricingDataCached(input, true);
   if (!pricingData) return null;
   return buildModelPricingCatalogFromData(pricingData);
 }

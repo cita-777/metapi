@@ -220,7 +220,9 @@ export function TokenEditor({
                 isDefault: canBeDefault && draft.isDefault,
                 modelAllowlist: draft.modelAllowlist,
                 ...(draft.token ? { token: draft.token } : {}),
-                ...(createsUpstream && managed ? modelKeyCreation(draft.limitUsd) : createsUpstream
+                ...(!savedTokenId && managed
+                  ? modelKeyCreation(draft.limitUsd, createsUpstream ? "create" : "paste")
+                  : createsUpstream
                   ? {
                       unlimitedQuota: draft.unlimitedQuota,
                       remainQuota: draft.unlimitedQuota

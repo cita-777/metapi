@@ -2,7 +2,7 @@ import { asNonEmptyString, isRecord } from '../../shared/values.js';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { mapWithConcurrency } from '../../shared/async.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
-import { carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
+import { AccountUpdateConflictError, carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { createHash } from 'node:crypto';
 import { commitVerifiedAccountIdentity, ResourceIdentityError } from '../accountIdentityService.js';
 import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
@@ -792,6 +792,10 @@ export function getOauthSessionStatus(state: string) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };
+}
+
+export function isOauthIdentityError(error: unknown): error is ResourceIdentityError | AccountUpdateConflictError {
+  return error instanceof ResourceIdentityError || error instanceof AccountUpdateConflictError;
 }
 
 export async function handleOauthCallback(input: {

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo } from 'node:net';
 import { renderOauthCallbackPage } from './callbackPage.js';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
-import { handleOauthCallback } from './service.js';
+import { handleOauthCallback, isOauthIdentityError } from './service.js';
 
 type CallbackHandler = typeof handleOauthCallback;
 
@@ -102,8 +102,8 @@ async function handleCallbackRequest(
       error: requestUrl.searchParams.get('error') || undefined,
     });
     respondHtml(request, response, 200);
-  } catch {
-    respondHtml(request, response, 500);
+  } catch (error) {
+    respondHtml(request, response, isOauthIdentityError(error) && error.statusCode === 409 ? 409 : 500);
   }
 }
 

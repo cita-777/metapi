@@ -32,10 +32,12 @@ export function useModelKeyCreation(
     else if (targetId) operation();
   }, [open, targetId, operation]);
 
-  return (limit: string) => {
-    if (!limit.trim()) return operation();
+  return (limit: string, mode: 'create' | 'paste' = 'create') => {
+    const target = operation();
+    if (mode === 'paste') return { expectedIdentityRevision: target.expectedIdentityRevision };
+    if (!limit.trim()) return target;
     const limitUsd = Number(limit);
     if (!Number.isFinite(limitUsd) || limitUsd <= 0) throw new Error('消费限额必须是正数（USD）');
-    return { ...operation(), limitUsd };
+    return { ...target, limitUsd };
   };
 }

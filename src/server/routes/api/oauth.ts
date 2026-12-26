@@ -1,7 +1,5 @@
 import { renderOauthCallbackPage } from '../../services/oauth/callbackPage.js';
 import { parseIntegerIdOrNull } from '../../shared/numbers.js';
-import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
-import { ResourceIdentityError } from '../../services/accountIdentityService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { createRateLimitGuard, rateLimitClientKey } from '../../middleware/requestRateLimit.js';
@@ -13,6 +11,7 @@ import {
   importOauthConnectionsFromNativeJson,
   getOauthSessionStatus,
   handleOauthCallback,
+  isOauthIdentityError,
   listOauthConnections,
   listOauthProviders,
   OauthImportValidationError,
@@ -206,7 +205,7 @@ export async function oauthRoutes(app: FastifyInstance) {
       try {
         return await commitOauthIdentityChange(request.params.state, request.headers.authorization ?? '');
       } catch (error) {
-        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message: error.message });
         throw error;
       }
     },
@@ -253,7 +252,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           identityChange: body.identityChange ? { ...body.identityChange, adminToken: request.headers.authorization ?? "" } : undefined,
         });
       } catch (error) {
-        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message: error.message });
         return reply.code(404).send({ message: error instanceof Error ? error.message : '没有找到这个 OAuth 提供方' });
       }
     },
@@ -292,7 +291,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           callbackUrl,
         });
       } catch (error) {
-        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message: error.message });
         const message = error instanceof Error ? error.message : '提交 OAuth 回调失败';
         if (OAUTH_CALLBACK_BAD_REQUEST_MESSAGES.has(message)) {
           return reply.code(400).send({ message });
@@ -381,7 +380,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           },
         );
       } catch (error: any) {
-        if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message: error.message });
         return reply.code(404).send({ message: error?.message || '没有找到这个 OAuth 连接，请刷新页面' });
       }
     },
@@ -417,7 +416,7 @@ export async function oauthRoutes(app: FastifyInstance) {
           useSystemProxy: parsedBody.data.useSystemProxy,
         });
       } catch (error: any) {
-        if (error instanceof AccountUpdateConflictError) return reply.code(error.statusCode).send({ message: error.message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message: error.message });
         const message = error?.message || '没有找到这个 OAuth 连接，请刷新页面';
         if (OAUTH_ACCOUNT_NOT_FOUND_MESSAGES.has(message)) {
           return reply.code(404).send({ message });
@@ -513,7 +512,7 @@ export async function oauthRoutes(app: FastifyInstance) {
         });
       } catch (error: any) {
         const message = error?.message || 'OAuth 导入失败';
-        if (error instanceof AccountUpdateConflictError) return reply.code(error.statusCode).send({ message });
+        if (isOauthIdentityError(error)) return reply.code(error.statusCode).send({ message });
         if (error instanceof OauthImportValidationError) {
           return reply.code(400).send({ message });
         }
@@ -634,7 +633,8 @@ export async function oauthRoutes(app: FastifyInstance) {
           code: request.query.code,
           error: request.query.error,
         });
-      } catch {
+      } catch (error) {
+        if (isOauthIdentityError(error) && error.statusCode === 409) reply.code(409);
         succeeded = false;
       }
 

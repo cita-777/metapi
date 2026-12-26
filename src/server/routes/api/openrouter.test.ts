@@ -339,6 +339,31 @@ describe('OpenRouter', () => {
     expect(calls).toEqual(['model GET /models/user', 'unknown GET /models/user']);
   });
 
+  it.each([false, true])('默认 Key 和 B 取价失败后 C 仍能取价，同一 Key 只请求一次（并发=%s）', async (concurrent) => {
+    const { estimateProxyCost, getCachedModelRoutingReferenceCost } = await import('../../services/modelPricingService.js');
+    const id = concurrent ? 123 : 122;
+    const input = {
+      site: { id, url, platform: 'openrouter' }, account: { id, apiToken: modelKey, accessToken: management },
+      modelName: 'vendor/text', completionTokens: 1_000_000,
+    };
+    modelStatus = 503;
+    const billB = () => estimateProxyCost({ ...input, tokenValue: 'example-unavailable' });
+    const billC = () => estimateProxyCost({ ...input, tokenValue: otherModelKey });
+    if (concurrent) {
+      // 两个不同的 Key 先等同一份默认目录，再各自判断是否还要补查。
+      const [, , , first, second] = await Promise.all([fetchModelPricingCatalog(input), billB(), billB(), billC(), billC()]);
+      expect([first, second]).toEqual([6, 6]);
+    } else {
+      expect(await fetchModelPricingCatalog(input)).toBeNull();
+      await billB();
+      await billB();
+      expect(await billC()).toBe(6);
+    }
+    expect(await billB()).toBe(6);
+    expect(getCachedModelRoutingReferenceCost({ siteId: id, accountId: id, modelName: input.modelName })).toBe(4);
+    expect(calls).toEqual(['model GET /models/user', 'unknown GET /models/user', 'other-model GET /models/user']);
+  });
+
   it('同一操作只提交一次，模型发现失败后仍能用已保存的 Key 恢复', async () => {
     modelStatus = 503;
     const input = { creationId: randomUUID(), autoCreateModelKey: true, limitUsd: 0.25 };
@@ -637,6 +662,47 @@ describe('OpenRouter', () => {
     expect(calls).toEqual([]);
     expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
     expect((await submit(1)).statusCode).toBe(200);
+  });
+
+  it('粘贴前连接已换绑时返回 409，不验证模型 Key 也不写入', async () => {
+    const accountId = await finish(await create());
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run();
+    calls.length = 0;
+    const response = await post('/api/account-tokens', { accountId, token: modelKey, expectedIdentityRevision: 1 });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().message).toBe('连接身份已变更，请重新读取并验证');
+    expect(calls).toEqual([]);
+    expect(await tokens()).toHaveLength(0);
+  });
+
+  it('粘贴模型 Key 验证期间换绑时返回 409，事务不留下令牌或默认 Key', async () => {
+    const accountId = await finish(await create());
+    const { db, schema } = database;
+    calls.length = 0;
+    onVerify = async () => {
+      await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run();
+    };
+    const response = await post('/api/account-tokens', { accountId, token: modelKey, expectedIdentityRevision: 1 });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().message).toContain('身份已变更');
+    expect(calls).toEqual(['model GET /key']);
+    expect(await tokens()).toHaveLength(0);
+    expect((await account(accountId)).apiToken).toBeFalsy();
+  });
+
+  it('粘贴未传代次时兼容旧客户端，保留默认项、启用状态和模型范围', async () => {
+    const accountId = await finish(await create());
+    const add = (payload: Record<string, unknown>) => post('/api/account-tokens', { accountId, ...payload });
+    expect((await add({ token: modelKey })).statusCode).toBe(200);
+    const response = await add({ name: '备用', token: otherModelKey, enabled: false, modelAllowlist: [model] });
+    expect(response.statusCode).toBe(200);
+    expect(response.body.includes(otherModelKey)).toBe(false);
+    expect((await account(accountId)).apiToken === modelKey).toBe(true);
+    const saved = (await tokens()).find((token) => token.id === response.json().id);
+    expect(saved).toMatchObject({
+      name: '备用', enabled: false, isDefault: false, accountIdentityRevision: 1, modelAllowlist: JSON.stringify([model]),
+    });
   });
 
   it('已创建但刷新异常时回执可提示用户单独刷新，不附带内部错误', async () => {

@@ -579,7 +579,8 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       if (managed && form.paste && !form.token.trim()) throw new Error('请填写模型 Key');
       const receipt = await api.addAccountToken(managed ? {
         accountId: form.accountId, name: form.name,
-        ...(form.paste ? { token: form.token.trim() } : modelKeyCreation(form.limitUsd)),
+        ...(form.paste ? { token: form.token.trim() } : {}),
+        ...modelKeyCreation(form.limitUsd, form.paste ? 'paste' : 'create'),
       } : {
         accountId: form.accountId,
         name: form.name,

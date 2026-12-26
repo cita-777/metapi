@@ -138,6 +138,24 @@ it('旧版令牌页提交首次选中连接的代次，换绑冲突时保留表�
   expect(screen.getByRole('dialog')).toBeTruthy();
 });
 
+it('旧版粘贴模型 Key 发送首次选中连接的代次，不携带创建参数', async () => {
+  getAccountsSnapshot.mockResolvedValue({ sites: [gateway], accounts: [connection] });
+  addAccountToken.mockRejectedValue(new Error('连接身份已变更，请重新读取并验证'));
+  render(<MemoryRouter initialEntries={['/accounts?segment=tokens&accountId=1&create=1']}><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.change(dialog.getByRole('spinbutton', { name: /^消费限额/ }), { target: { value: '1' } });
+  fireEvent.click(dialog.getByLabelText('粘贴已有模型 Key'));
+  fireEvent.change(dialog.getByLabelText('模型 Key'), { target: { value: 'example-model' } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存模型 Key' }));
+  await screen.findByText('连接身份已变更，请重新读取并验证');
+  expect(addAccountToken).toHaveBeenCalledTimes(1);
+  const body = addAccountToken.mock.calls[0]![0];
+  expect(body.expectedIdentityRevision).toBe(6);
+  expect(body.token === 'example-model').toBe(true);
+  expect(body.creationId).toBeUndefined();
+  expect(body.limitUsd).toBeUndefined();
+});
+
 const savedWarning = '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
 const incomplete = { refresh: [{ status: 'failed', accountId: 1, errorMessage: savedWarning }], rebuild: null };
 

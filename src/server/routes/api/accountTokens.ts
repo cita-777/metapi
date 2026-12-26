@@ -13,12 +13,13 @@ import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } fr
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../../db/index.js';
 import { exactTextMatch } from '../../db/textComparison.js';
-import { insertAndGetById } from '../../db/insertHelpers.js';
+import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
 import {
   ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   externalAccountTokenSource,
+  insertManualAccountToken,
   isMaskedPendingAccountToken,
   isReadyAccountToken,
   isMaskedTokenValue,
@@ -536,7 +537,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const managed = usesManagementKey(row.sites.platform);
-    if (managed && body.token === undefined && body.expectedIdentityRevision !== undefined
+    if (managed && body.expectedIdentityRevision !== undefined
       && body.expectedIdentityRevision !== row.accounts.identityRevision) {
       return reply.code(409).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
     }
@@ -556,46 +557,21 @@ export async function accountTokensRoutes(app: FastifyInstance) {
           return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : 'OpenRouter Key 验证失败' });
         }
       }
-      const now = new Date().toISOString();
-      const existing = await db.select().from(schema.accountTokens)
-        .where(eq(schema.accountTokens.accountId, body.accountId))
-        .all();
-      const valueStatus = isMaskedTokenValue(tokenValue)
-        ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-        : ACCOUNT_TOKEN_VALUE_STATUS_READY;
-      const enabled = valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        ? (body.enabled ?? true)
-        : false;
-
-      let created = await insertAndGetById<typeof schema.accountTokens.$inferSelect>({
-        table: schema.accountTokens,
-        idColumn: schema.accountTokens.id,
-        values: {
-          accountId: body.accountId,
-          name: (body.name || '').trim() || (existing.length === 0 ? 'default' : `token-${existing.length + 1}`),
-          token: tokenValue,
-          tokenGroup: (body.group || '').trim() || null,
-          modelAllowlist: body.modelAllowlist === undefined ? null : serializeAccountTokenModelAllowlist(body.modelAllowlist),
-          accountIdentityRevision: row.accounts.identityRevision,
-          valueStatus,
-          source: valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && body.enabled === false
-            ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(body.source) || 'manual',
-          enabled,
-          isDefault: false,
-          createdAt: now,
-          updatedAt: now,
-        },
-        insertErrorMessage: '创建令牌失败',
-        loadErrorMessage: '创建令牌失败',
-      });
-
-      if (valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && (body.isDefault || (existing.length === 0 && enabled))) {
-        await setDefaultToken(created.id);
-      } else if (valueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && existing.every((token) => !token.isDefault) && enabled) {
-        await setDefaultToken(created.id);
+      let tokenId: number;
+      try {
+        tokenId = await insertManualAccountToken(row.accounts, {
+          verified: managed, token: tokenValue, name: body.name, group: body.group, source: body.source,
+          enabled: body.enabled, isDefault: body.isDefault,
+          modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+        });
+      } catch (error) {
+        if (error instanceof AccountUpdateConflictError) {
+          return reply.code(error.statusCode).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
+        }
+        throw error;
       }
       const coverageRefresh = await refreshCoverageForAccounts([body.accountId]);
-      created = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, created.id)).get();
+      const created = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
       if (!created) {
         return reply.code(500).send({ success: false, message: '创建令牌失败' });
       }

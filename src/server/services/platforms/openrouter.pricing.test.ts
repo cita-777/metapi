@@ -1,7 +1,8 @@
 import '../../test-fixtures/isolatedDb.js';
 import { Response } from 'undici';
-import { describe, expect, it } from 'vitest';
-import { calculateModelUsageBreakdown } from '../modelPricingService.js';
+import { describe, expect, it, vi } from 'vitest';
+import { calculateModelUsageBreakdown, fetchModelPricingCatalog } from '../modelPricingService.js';
+import { getAdapter } from './index.js';
 import { OpenRouterAdapter } from './openrouter.js';
 
 const rates = {
@@ -30,6 +31,34 @@ async function price(overrides: unknown[], base: Record<string, unknown> = rates
     promptTokens, completionTokens: 10, totalTokens: promptTokens + 10, ...extra,
   }, catalog.groupRatio);
 }
+
+it('取价失败按各自的 60 秒到期，轮换和达到上限都不会提前重查失败的 Key', async () => {
+  const read = vi.spyOn(getAdapter('openrouter')!, 'getModelPricing').mockRejectedValue(new Error('unavailable'));
+  const load = (key: number) => fetchModelPricingCatalog({
+    site: { id: 9, url: 'https://example.org/api/v1', platform: 'openrouter' },
+    account: { id: 9, apiToken: 'example-0' }, modelName: 'vendor/text', tokenValue: 'example-' + key,
+  });
+  vi.useFakeTimers();
+  try {
+    await load(0);
+    vi.advanceTimersByTime(10_000);
+    for (let i = 1; i <= 64; i++) await load(i);
+    await load(0);
+    await load(1);
+    expect(read).toHaveBeenCalledTimes(64);
+    vi.advanceTimersByTime(50_000);
+    await load(1);
+    expect(read).toHaveBeenCalledTimes(64);
+    await load(0);
+    expect(read).toHaveBeenCalledTimes(65);
+    vi.advanceTimersByTime(10_000);
+    await load(1);
+    expect(read).toHaveBeenCalledTimes(66);
+  } finally {
+    read.mockRestore();
+    vi.useRealTimers();
+  }
+});
 
 describe('OpenRouter 长上下文计费', () => {
   it('严格超过阈值才切档，整次请求采用最高命中档，缺省字段从基础价继承', async () => {

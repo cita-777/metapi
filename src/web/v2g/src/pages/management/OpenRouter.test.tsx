@@ -106,6 +106,34 @@ it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面�
   expect(body.creationId).toBeTruthy();
 });
 
+it('V2g 粘贴模型 Key 在列表刷新后仍发送首次选中的代次，不携带创建参数', async () => {
+  const target = account({ site: gateway, credentialMode: 'session', identityRevision: 7 });
+  const message = '连接身份已变更，请重新读取并验证';
+  server.on({
+    'GET /api/accounts': { accounts: [target] },
+    'GET /api/account-tokens': [],
+    'POST /api/account-tokens': reply(409, { message }),
+  });
+  renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
+  const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
+  await dialog.findByText(notice);
+  fireEvent.change(dialog.getByRole('spinbutton', { name: /^消费限额/ }), { target: { value: '1' } });
+  await chooseOption('创建方式', '填写已有令牌');
+  fireEvent.change(dialog.getByLabelText('完整令牌'), { target: { value: 'example-model' } });
+  server.on({ 'GET /api/accounts': { accounts: [{ ...target, displayName: '已换绑', identityRevision: 8 }] } });
+  act(() => invalidateDomains(['accounts']));
+  await dialog.findByText(/已换绑/);
+  fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
+  expect((await dialog.findByRole('alert')).textContent).toContain(message);
+  const requests = server.requests('POST /api/account-tokens');
+  expect(requests).toHaveLength(1);
+  const body = requests[0]!.body as Record<string, unknown>;
+  expect(body.expectedIdentityRevision).toBe(7);
+  expect(body.token === 'example-model').toBe(true);
+  expect(body.creationId).toBeUndefined();
+  expect(body.limitUsd).toBeUndefined();
+});
+
 it('网关返回 502 时提示先核对上游，不自动重复提交', async () => {
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session' })] },
