@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type MarketplaceModel, type RouteSummary } from '../../../../api';
 import { getAuthSession } from '../../../../authSession';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
 import { resolveBrand } from '@/lib/modelPresentation';
@@ -139,8 +140,8 @@ export function useModelsResources() {
         }
         toast.success(enabled ? '连接已启用' : '连接已停用');
       } catch (error) {
-        if (!controller.signal.aborted)
-          toast.error(error instanceof Error ? error.message : '账号状态更新失败');
+        if (!controller.signal.aborted && !isAbortError(error))
+          toast.error(error instanceof Error ? error : '账号状态更新失败');
       } finally {
         if (!controller.signal.aborted) setSaving(false);
         mutations.current = null;

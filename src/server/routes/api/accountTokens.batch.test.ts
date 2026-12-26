@@ -210,7 +210,7 @@ describe('account token batch routes', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('action');
+    expect((response.json() as { message?: string }).message).toBe('不支持的批量操作类型');
   });
 
   it('rejects batch payloads whose ids include non-number values', async () => {
@@ -224,6 +224,6 @@ describe('account token batch routes', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('ids');
+    expect((response.json() as { message?: string }).message).toContain('令牌 ID 列表');
   });
 });

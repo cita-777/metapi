@@ -19,6 +19,10 @@ export function evaluateStoryReadiness(storyId: string, doc: Document): StoryRea
   if (!root) {
     return { status: 'pending', reason: '路由详情未打开' };
   }
+  // 弹窗挂载时是透明的，入场动画开始后才显示；此时测量会跳过整个弹窗。
+  if (doc.defaultView?.getComputedStyle(root).opacity === '0') {
+    return { status: 'pending', reason: '弹窗尚未显示' };
+  }
 
   const alertEl = root.querySelector('[role="alert"]');
   if (isLoadingStory) {

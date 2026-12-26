@@ -97,8 +97,8 @@ function matchesMedia(query: string): boolean {
   if (max) return viewport <= Number(max[1]);
   const min = /min-width:\s*(\d+)/.exec(query);
   if (min) return viewport >= Number(min[1]);
-  // 动画直接到终点，测试不用等。
-  return /prefers-reduced-motion:\s*reduce/.test(query);
+  // 动画直接到终点，测试不用等。动画库的查询不带“: reduce”。
+  return /prefers-reduced-motion(?::\s*reduce)?\)/.test(query);
 }
 
 class Observer {

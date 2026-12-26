@@ -55,7 +55,10 @@ function isUnsupportedCheckinRuntimeHealth(health: RuntimeHealthInfo): boolean {
     reason.includes('checkin endpoint not found') ||
     reason.includes('invalid url (post /api/user/checkin)') ||
     (reason.includes('http 404') && reason.includes('/api/user/checkin')) ||
-    reason.includes('unsupported checkin endpoint')
+    reason.includes('unsupported checkin endpoint') ||
+    reason.includes('签到接口不存在') ||
+    reason.includes('签到端点不存在') ||
+    reason.includes('不支持签到')
   );
 }
 
@@ -271,7 +274,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   const readBalance = async (token: string) => withAccountProxyOverride(accountProxyUrl,
     () => adapter.getBalance(site.url, token, platformUserId));
   const handleBalanceError = async (err: unknown) => {
-    const message = appendSessionTokenRebindHint(errorMessage(err, 'unknown error'));
+    const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
@@ -293,7 +296,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   try {
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {
-    const message = errorMessage(err, 'unknown error');
+    const message = errorMessage(err, '未知错误');
     const canTryManagedSub2ApiRefresh =
       isSub2ApiPlatform(site.platform)
       && !!getSub2ApiAuthFromExtraConfig(activeExtraConfig)?.refreshToken
@@ -332,7 +335,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   }
 
   if (!balanceInfo) {
-    throw new Error('failed to fetch balance');
+    throw new Error('获取余额失败');
   }
 
   if (

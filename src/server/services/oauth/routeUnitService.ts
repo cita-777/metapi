@@ -51,7 +51,7 @@ function uniquePositiveIds(accountIds: number[]): number[] {
 function assertRouteUnitStrategy(value: unknown): OAuthRouteUnitStrategy {
   const normalized = normalizeRouteUnitStrategy(value);
   if (!normalized) {
-    throw new Error('invalid oauth route unit strategy');
+    throw new Error('路由单元调度策略无效');
   }
   return normalized;
 }
@@ -237,11 +237,11 @@ export async function createOauthRouteUnit(input: {
 }) {
   const accountIds = uniquePositiveIds(input.accountIds);
   if (accountIds.length < 2) {
-    throw new Error('oauth route unit requires at least 2 accounts');
+    throw new Error('路由单元至少需要选择 2 个连接');
   }
   const name = input.name.trim();
   if (!name) {
-    throw new Error('oauth route unit name is required');
+    throw new Error('请填写路由单元名称');
   }
   const strategy = assertRouteUnitStrategy(input.strategy);
 
@@ -251,22 +251,22 @@ export async function createOauthRouteUnit(input: {
     .where(inArray(schema.accounts.id, accountIds))
     .all();
   if (rows.length !== accountIds.length) {
-    throw new Error('oauth route unit accounts not found');
+    throw new Error('路由单元包含不存在的连接');
   }
 
   const first = rows[0]!;
   const expectedSiteId = first.accounts.siteId;
   const expectedProvider = (first.accounts.oauthProvider || '').trim();
   if (!expectedProvider) {
-    throw new Error('oauth route unit only supports oauth accounts');
+    throw new Error('路由单元仅支持 OAuth 连接');
   }
 
   for (const row of rows) {
     if (row.accounts.siteId !== expectedSiteId) {
-      throw new Error('oauth route unit accounts must belong to the same site');
+      throw new Error('路由单元中的连接必须属于同一站点');
     }
     if ((row.accounts.oauthProvider || '').trim() !== expectedProvider) {
-      throw new Error('oauth route unit accounts must share the same provider');
+      throw new Error('路由单元中的连接必须属于同一 OAuth 提供方');
     }
   }
 
@@ -279,7 +279,7 @@ export async function createOauthRouteUnit(input: {
         .where(inArray(schema.oauthRouteUnitMembers.accountId, accountIds))
         .all();
       if (existingMembers.length > 0) {
-        throw new Error('oauth route unit accounts already grouped');
+        throw new Error('所选连接已属于其他路由单元');
       }
 
       const inserted = await insertAndGetById<typeof schema.oauthRouteUnits.$inferSelect>({
@@ -293,7 +293,7 @@ export async function createOauthRouteUnit(input: {
           strategy,
           enabled: true,
         },
-        insertErrorMessage: 'oauth route unit creation failed',
+        insertErrorMessage: '创建 OAuth 路由单元失败',
       });
 
       await tx.insert(schema.oauthRouteUnitMembers).values(
@@ -306,8 +306,13 @@ export async function createOauthRouteUnit(input: {
       return inserted;
     });
   } catch (error) {
-    if (errorMessage(error, '') === 'oauth route unit accounts already grouped' || isOauthRouteUnitAccountUniqueConflict(error)) {
-      throw new Error('oauth route unit accounts already grouped');
+    const rawMessage = errorMessage(error, '');
+    if (
+      rawMessage === '所选连接已属于其他路由单元'
+      || rawMessage === 'oauth route unit accounts already grouped'
+      || isOauthRouteUnitAccountUniqueConflict(error)
+    ) {
+      throw new Error('所选连接已属于其他路由单元');
     }
     throw error;
   }
@@ -343,7 +348,7 @@ export async function updateOauthRouteUnit(input: {
     .where(eq(schema.oauthRouteUnits.id, input.routeUnitId))
     .get();
   if (!existing) {
-    throw new Error('oauth route unit not found');
+    throw new Error('没有找到这个 OAuth 路由单元，请刷新页面');
   }
 
   const updates: Partial<typeof schema.oauthRouteUnits.$inferInsert> = {
@@ -352,7 +357,7 @@ export async function updateOauthRouteUnit(input: {
   if (input.name !== undefined) {
     const nextName = input.name.trim();
     if (!nextName) {
-      throw new Error('oauth route unit name is required');
+      throw new Error('请填写路由单元名称');
     }
     updates.name = nextName;
   }
@@ -376,7 +381,7 @@ export async function updateOauthRouteUnit(input: {
     .where(eq(schema.oauthRouteUnits.id, input.routeUnitId))
     .get();
   if (!updated) {
-    throw new Error('oauth route unit not found');
+    throw new Error('没有找到这个 OAuth 路由单元，请刷新页面');
   }
 
   return {
@@ -398,7 +403,7 @@ export async function deleteOauthRouteUnit(routeUnitId: number) {
     .where(eq(schema.oauthRouteUnits.id, routeUnitId))
     .get();
   if (!existing) {
-    throw new Error('oauth route unit not found');
+    throw new Error('没有找到这个 OAuth 路由单元，请刷新页面');
   }
 
   const existingMembers = await db.select().from(schema.oauthRouteUnitMembers)

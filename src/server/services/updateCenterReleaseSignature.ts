@@ -39,7 +39,7 @@ export async function verifyOfficialReleaseChecksums(
       : failure.code === 'ENOENT' || failure.code === 'EACCES' ? 'VERIFIER_UNAVAILABLE'
         : invalid ? 'SIGNATURE_INVALID' : 'VERIFIER_FAILED';
     throw new ReleaseSignatureVerificationError(code, code === 'SIGNATURE_INVALID'
-      ? 'release checksum manifest failed signature verification'
-      : `release signature verifier failed (${code})`, error);
+      ? '发布包校验清单签名验证未通过'
+      : `发布包签名验证失败（${code}）`, error);
   } finally { clearTimeout(timer); }
 }

@@ -8,7 +8,8 @@ import { parseTokenReassign } from '../../contracts/resourceIdentityPayloads.js'
 import { reassignAccountToken, ResourceIdentityError } from '../../services/accountIdentityService.js';
 import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from '../../services/accountTokenModelPolicy.js';
 import { and, eq, inArray } from 'drizzle-orm';
-import { db, schema } from '../../db/index.js';
+import { db, runtimeDbDialect, schema } from '../../db/index.js';
+import { exactTextMatch } from '../../db/textComparison.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
@@ -20,11 +21,15 @@ import {
   listTokensWithRelations,
   normalizeTokenForDisplay,
   maskToken,
+  type NewAccountTokenOptions,
   repairDefaultToken,
   resolveAccountTokenValueStatus,
   setDefaultToken,
+  withAccountTokenSyncLock,
+  AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
+import { DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
 import {
   getProxyUrlFromExtraConfig,
   resolvePlatformUserId,
@@ -175,23 +180,47 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
-  const accountId = row.accounts.id;
-  const base = {
-    accountId,
-    accountName: row.accounts.username || `account-${accountId}`,
+function describeSyncTarget(row: AccountWithSiteRow) {
+  return {
+    accountId: row.accounts.id,
+    accountName: row.accounts.username || `account-${row.accounts.id}`,
     accountStatus: row.accounts.status,
     siteId: row.sites.id,
     siteName: row.sites.name,
     siteStatus: row.sites.status,
   };
+}
+
+async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExecutionResult> {
+  try {
+    return await withAccountTokenSyncLock(row.accounts.id, () => syncAccountTokens(row));
+  } catch (error) {
+    if (!(error instanceof AccountTokenSyncBusyError)) throw error;
+    return {
+      ...describeSyncTarget(row),
+      status: 'failed',
+      reason: 'sync_busy',
+      message: error.message,
+      synced: false,
+      created: 0,
+      updated: 0,
+      total: 0,
+      defaultTokenId: null,
+    };
+  }
+}
+
+/** 调用方要持有 `withAccountTokenSyncLock`。 */
+async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewAccountTokenOptions): Promise<SyncExecutionResult> {
+  const accountId = row.accounts.id;
+  const base = describeSyncTarget(row);
 
   if (isSiteDisabled(row.sites.status)) {
     return {
       ...base,
       status: 'skipped',
       reason: 'site_disabled',
-      message: 'site disabled',
+      message: '站点已禁用',
       synced: false,
       created: 0,
       updated: 0,
@@ -205,7 +234,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
       ...base,
       status: 'skipped',
       reason: 'apikey_connection',
-      message: 'apikey connection does not support account tokens',
+      message: 'API Key 连接不支持账号令牌',
       synced: false,
       created: 0,
       updated: 0,
@@ -220,6 +249,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
         const convergence = await convergeAccountMutation({
           accountId,
           expectedIdentityRevision: row.accounts.identityRevision,
+          holdsTokenSyncLock: true,
           preferredApiToken: row.accounts.apiToken,
           defaultTokenSource: 'legacy',
         });
@@ -228,7 +258,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
             ...base,
             status: 'synced',
             reason: 'legacy_default_token_restored',
-            message: 'restored local default token from legacy api token',
+            message: '已从旧版 API 令牌恢复本地默认令牌',
             synced: true,
             created: 0,
             updated: 0,
@@ -241,7 +271,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
           ...base,
           status: 'failed',
           reason: 'sync_error',
-          message: error?.message || 'sync failed',
+          message: error?.message || '令牌同步失败',
           synced: false,
           created: 0,
           updated: 0,
@@ -284,7 +314,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
       () => withAccountProxyOverride(accountProxyUrl,
         () => adapter.getApiTokens(row.sites.url, row.accounts.accessToken, platformUserId)),
       TOKEN_SYNC_TIMEOUT_MS,
-      `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+      `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
     );
 
     if (tokens.length === 0) {
@@ -292,7 +322,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiToken(row.sites.url, row.accounts.accessToken, platformUserId)),
         TOKEN_SYNC_TIMEOUT_MS,
-        `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+        `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
       );
       if (fallback) {
         tokens = [{ name: 'default', key: fallback, enabled: true, tokenGroup: 'default' }];
@@ -304,7 +334,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
         ...base,
         status: 'skipped',
         reason: 'no_upstream_tokens',
-        message: 'upstream returned no api tokens',
+        message: '上游未返回任何 API 令牌',
         synced: false,
         created: 0,
         updated: 0,
@@ -316,6 +346,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
     const convergence = await convergeAccountMutation({
       accountId,
       expectedIdentityRevision: row.accounts.identityRevision,
+      holdsTokenSyncLock: true,
       upstreamTokens: tokens,
       newTokenOptions,
     });
@@ -341,7 +372,7 @@ async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?
       ...base,
       status: 'failed',
       reason: 'sync_error',
-      message: error?.message || 'sync failed',
+      message: error?.message || '令牌同步失败',
       synced: false,
       created: 0,
       updated: 0,
@@ -360,7 +391,7 @@ async function appendTokenSyncEvent(result: SyncExecutionResult) {
     : (result.status === 'skipped' ? 'warning' : 'error');
   const detail = result.status === 'synced'
     ? `新增 ${result.created}，更新 ${result.updated}，待补全 ${result.maskedPending || 0}，总数 ${result.total}`
-    : (result.message || result.reason || 'sync skipped');
+    : (result.message || result.reason || '已跳过同步');
 
   try {
     await db.insert(schema.events).values({
@@ -592,34 +623,47 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
-    const createdViaUpstream = await withAccountProxyOverride(
-      getProxyUrlFromExtraConfig(account.extraConfig),
-      () => adapter.createApiToken(
-        site.url,
-        account.accessToken,
-        platformUserId,
-        {
-          name: asNonEmptyString(body.name),
-          group: asNonEmptyString(body.group),
-          unlimitedQuota,
-          remainQuota,
-          expiredTime,
-          allowIps: asNonEmptyString(body.allowIps),
-          modelLimitsEnabled,
-          modelLimits: asNonEmptyString(body.modelLimits),
-        },
-      ),
-    );
-    if (!createdViaUpstream) {
+    const name = asNonEmptyString(body.name);
+    const group = asNonEmptyString(body.group);
+    const managementView = request.query.view === 'management';
+    const needsReceipt = managementView || body.modelAllowlist !== undefined || body.enabled === false;
+    const syncing = withAccountTokenSyncLock(account.id, async () => {
+      const createdViaUpstream = await withAccountProxyOverride(
+        getProxyUrlFromExtraConfig(account.extraConfig),
+        () => adapter.createApiToken(
+          site.url,
+          account.accessToken,
+          platformUserId,
+          {
+            name,
+            group,
+            unlimitedQuota,
+            remainQuota,
+            expiredTime,
+            allowIps: asNonEmptyString(body.allowIps),
+            modelLimitsEnabled,
+            modelLimits: asNonEmptyString(body.modelLimits),
+          },
+        ),
+      );
+      if (!createdViaUpstream) return null;
+      return syncAccountTokens(row, needsReceipt ? {
+        name: name ?? DEFAULT_API_TOKEN_NAME,
+        group,
+        modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
+        keepDisabled: body.enabled === false,
+      } : undefined);
+    });
+    let syncResult: SyncExecutionResult | null;
+    try {
+      syncResult = await syncing;
+    } catch (error) {
+      if (!(error instanceof AccountTokenSyncBusyError)) throw error;
+      return reply.code(409).send({ success: false, message: '这个账号正在新建或同步令牌，本次没有新建，请稍后再试' });
+    }
+    if (!syncResult) {
       return reply.code(502).send({ success: false, message: '站点创建令牌失败' });
     }
-
-    const managementView = request.query.view === 'management';
-    const needsReceipt = managementView || body.modelAllowlist !== undefined;
-    const syncResult = await executeAccountTokenSync(row, needsReceipt ? {
-      modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
-      enabled: false,
-    } : undefined);
     await appendTokenSyncEvent(syncResult);
 
     if (syncResult.status !== 'synced') {
@@ -726,7 +770,10 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       }
     }
 
-    const deleted = await db.delete(schema.accountTokens).where(tokenVersionWhere(existing)).run();
+    // 上面按读到的 Key 决定要不要删除站点上的令牌。期间 Key 被补全就不能只删本地。
+    const deleted = await db.delete(schema.accountTokens).where(and(
+      tokenVersionWhere(existing), exactTextMatch(schema.accountTokens.token, existing.token, runtimeDbDialect),
+    )).run();
     if (deleted.changes !== 1) return { success: false, message: staleTokenMessage };
     if (existing.isDefault) await repairDefaultToken(existing.accountId);
 
@@ -742,10 +789,10 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || '').trim();
     if (ids.length === 0) {
-      return reply.code(400).send({ message: 'ids is required' });
+      return reply.code(400).send({ message: '请先选择要操作的令牌' });
     }
     if (!['enable', 'disable', 'delete'].includes(action)) {
-      return reply.code(400).send({ message: 'Invalid action' });
+      return reply.code(400).send({ message: '不支持的批量操作类型' });
     }
 
     const successIds: number[] = [];
@@ -755,13 +802,13 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       try {
         const existing = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get();
         if (!existing) {
-          failedItems.push({ id, message: 'Token not found' });
+          failedItems.push({ id, message: '令牌不存在' });
           continue;
         }
 
         const owner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.accountId)).get();
         if (!owner) {
-          failedItems.push({ id, message: 'Account not found' });
+          failedItems.push({ id, message: '连接不存在' });
           continue;
         }
         if (isApiKeyConnection(owner)) {
@@ -772,7 +819,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         if (action === 'delete') {
           const result = await deleteAccountTokenById(id);
           if (!result.success) {
-            failedItems.push({ id, message: result.message || 'Batch operation failed' });
+            failedItems.push({ id, message: result.message || '批量操作失败' });
             continue;
           }
         } else {
@@ -801,7 +848,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
 
         successIds.push(id);
       } catch (error: any) {
-        failedItems.push({ id, message: error?.message || 'Batch operation failed' });
+        failedItems.push({ id, message: error?.message || '批量操作失败' });
       }
     }
 
@@ -1101,7 +1148,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             ? `全部账号令牌同步完成：成功 ${summary.synced}，跳过 ${summary.skipped}，失败 ${summary.failed}\n${detail}`
             : `全部账号令牌同步完成：成功 ${summary.synced}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
         },
-        failureMessage: (currentTask) => `全部账号令牌同步失败：${currentTask.error || 'unknown error'}`,
+        failureMessage: (currentTask) => `全部账号令牌同步失败：${currentTask.error || '未知错误'}`,
       },
       async () => executeSyncAllAccountTokens(),
     );

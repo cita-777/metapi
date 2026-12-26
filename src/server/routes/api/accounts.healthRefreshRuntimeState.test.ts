@@ -102,7 +102,7 @@ describe('accounts health refresh runtime state', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('wait');
+    expect((response.json() as { message?: string }).message).toContain('等待参数');
   });
 
   it('rejects non-number accountId payload when refreshing health', async () => {

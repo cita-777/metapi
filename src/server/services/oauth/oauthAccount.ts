@@ -152,7 +152,7 @@ export function buildOauthIdentityBackfillPatch(
 function applyOauthInfoPatch(current: OauthInfo | null, patch: Partial<OauthInfo>): OauthInfo {
   const provider = patch.provider || current?.provider;
   if (!provider) {
-    throw new Error('oauth provider is required');
+    throw new Error('缺少 OAuth 提供方标识');
   }
   const next: OauthInfo = {
     provider,

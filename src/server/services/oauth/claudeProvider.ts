@@ -18,7 +18,7 @@ export const CLAUDE_DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
 
 function requireClaudeClientId(): string {
   if (!CLAUDE_CLIENT_ID) {
-    throw new Error('CLAUDE_CLIENT_ID is not configured');
+    throw new Error('未配置 CLAUDE_CLIENT_ID，请检查服务端环境变量');
   }
   return CLAUDE_CLIENT_ID;
 }
@@ -40,12 +40,12 @@ type ClaudeTokenResponse = {
 
 function parseClaudeTokenPayload(payload: unknown) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('claude token exchange returned invalid payload');
+    throw new Error('Claude 令牌交换返回了无效响应');
   }
   const body = payload as ClaudeTokenResponse;
   const accessToken = asNonEmptyString(body.access_token);
   if (!accessToken) {
-    throw new Error('claude token exchange response missing access token');
+    throw new Error('Claude 令牌交换响应缺少 access_token');
   }
   return {
     accessToken,
@@ -75,7 +75,7 @@ async function postClaudeToken(
   }));
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `claude token exchange failed with status ${response.status}`);
+    throw new Error(text || `Claude 令牌交换失败（HTTP ${response.status}）`);
   }
   return parseClaudeTokenPayload(await response.json());
 }

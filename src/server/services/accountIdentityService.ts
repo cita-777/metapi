@@ -49,11 +49,16 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
   if (!proxy.valid) throw new ResourceIdentityError(400, '代理地址无效');
   const verified = await withAccountProxyOverride(proxy.proxyUrl, async () => {
     if (input.credentialMode === 'apikey') {
+      const misuse = adapter.describeApiKeyMisuse?.(input.accessToken);
+      if (misuse) throw new ResourceIdentityError(422, misuse);
       const models = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.getModels(endpoint.baseUrl, input.accessToken, input.platformUserId));
       if (models.length === 0) throw new ResourceIdentityError(422, '目标 API Key 未返回可用模型，身份未变更');
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };
     }
-    const result = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.verifyToken(endpoint.baseUrl, input.accessToken, input.platformUserId));
+    const result = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.verifyToken(endpoint.baseUrl, input.accessToken, input.platformUserId))
+      .catch((error: unknown) => {
+        throw new ResourceIdentityError(422, error instanceof Error ? error.message : '目标凭据未通过 Session 验证，身份未变更');
+      });
     if (result.tokenType !== 'session') throw new ResourceIdentityError(422, '目标凭据未通过 Session 验证，身份未变更');
     return {
       username: result.userInfo?.username ?? null,

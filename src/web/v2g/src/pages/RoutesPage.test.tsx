@@ -411,8 +411,9 @@ describe('新建路由', () => {
     const pattern = editor.getByRole('textbox', { name: '正则表达式' });
     expect(document.activeElement).toBe(pattern);
     fireEvent.change(pattern, { target: { value: '^(' } });
-    const message = await editor.findByText('无效的正则');
-    expect(message.getAttribute('role')).toBe('alert');
+    await editor.findByText('无效的正则');
+    const message = editor.getByRole('alert');
+    expect(message.textContent).toBe('无效的正则');
     expect(pattern.getAttribute('aria-invalid')).toBe('true');
     expect(pattern.getAttribute('aria-describedby')).toBe(message.id);
     create();

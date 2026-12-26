@@ -127,7 +127,7 @@ class MemoryOAuthSessionStore implements OAuthSessionStore {
       ...existing,
       status: 'error',
       updatedAt: nowIso(),
-      error: error.trim() || 'OAuth failed',
+      error: error.trim() || 'OAuth 授权失败',
     };
     this.sessions.set(state, next);
     return next;

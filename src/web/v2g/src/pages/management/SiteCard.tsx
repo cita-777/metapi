@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { stripTrailingSlashes } from '../../../../../shared/urlNormalization.js';
 import { formatDateTimeMinuteLocal } from '../../../../domain/displayFormat';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { useErrorText } from '@/components/shared/ErrorText';
 import { LampRow } from '@/components/shared/Lamps';
 import { PickSlot, type TileSlot } from '@/components/shared/Ledger';
 import { Money } from '@/components/shared/Money';
@@ -45,6 +46,7 @@ function ConnectionLine({
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const errorText = useErrorText();
   const key = connectionKey(account.id);
   const label = connectionLabel(account, siteName);
   // 平时不写在卡片上的信息，指到名称时能看到。
@@ -60,7 +62,9 @@ function ConnectionLine({
     .filter(Boolean)
     .join('\n');
   const lamp = connectionLamp(account);
-  const problem = connectionProblem(account);
+  const rawProblem = connectionProblem(account);
+  const problem = rawProblem ? errorText(rawProblem) : '';
+  const statusText = problem || t(connectionStatus(account));
   // 站点停用时整张卡片已经变淡，这里只管单独停用的连接。
   const dim = (account.status === 'disabled' && account.site.status === 'active') || undefined;
   return (
@@ -71,7 +75,7 @@ function ConnectionLine({
       {slot.picking && !slot.picked && <PickSlot picking picker={slot.itemPicker(key, account.displayName)} />}
       <span
         aria-hidden="true"
-        title={connectionStatus(account)}
+        title={statusText}
         data-state={lamp}
         className="cb-lamp h-4 w-1.5 shrink-0 rounded-full"
       />
@@ -79,7 +83,7 @@ function ConnectionLine({
         type="button"
         data-line-main
         data-dim={dim}
-        aria-label={`${account.displayName}，${connectionStatus(account)}`}
+        aria-label={`${account.displayName}，${statusText}`}
         onClick={onOpen}
         className="min-w-0 flex-1"
       >
@@ -92,6 +96,7 @@ function ConnectionLine({
         </span>
         {problem && account.site.status === 'active' && (
           <span
+            translate="no"
             title={problem}
             className={cn(
               'block truncate text-xs',
@@ -137,6 +142,7 @@ export function SiteCard({
   onOpenConnection: (account: ManagementAccount) => void;
 }) {
   const { t } = useI18n();
+  const errorText = useErrorText();
   const [expanded, setExpanded] = useState(false);
   const dim = site.status !== 'active' || undefined;
   const brand = officialBrand(site.url);
@@ -234,12 +240,15 @@ export function SiteCard({
               <>
                 <LampRow
                   max={12}
-                  items={hidden.map((account) => ({
-                    id: String(account.id),
-                    name: account.displayName,
-                    state: connectionLamp(account),
-                    status: connectionStatus(account),
-                  }))}
+                  items={hidden.map((account) => {
+                    const problem = connectionProblem(account);
+                    return {
+                      id: String(account.id),
+                      name: account.displayName,
+                      state: connectionLamp(account),
+                      status: problem ? errorText(problem) : t(connectionStatus(account)),
+                    };
+                  })}
                 />
                 {`还有 ${hidden.length} 个`}
               </>

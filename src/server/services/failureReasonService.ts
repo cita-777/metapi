@@ -1,4 +1,4 @@
-import { isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
+import { isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError } from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -40,7 +40,7 @@ export function classifyFailureReason(
   const status = (input.status || '').toLowerCase();
   const httpStatus = typeof input.httpStatus === 'number' ? input.httpStatus : 0;
 
-  if (status === 'skipped' && includesAny(text, ['site disabled'])) {
+  if (status === 'skipped' && includesAny(text, ['site disabled', '站点已禁用'])) {
     return {
       code: 'site_disabled',
       category: 'site',
@@ -50,10 +50,26 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, [
+  const alreadyCheckedIn = includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到']);
+  // 成功的消息里也可能出现“超时未领取”之类的字样，不能按失败归类。
+  if (status === 'success' && !alreadyCheckedIn) {
+    return {
+      code: 'unknown_error',
+      category: 'unknown',
+      title: '执行成功',
+      actionHint: '无需操作',
+      detailHint: '任务已成功完成。',
+    };
+  }
+
+  const tokenExpired = isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage });
+  const tunnelError = isCloudflareTunnelError(rawMessage);
+  if (!tokenExpired && !tunnelError && !isCloudflareChallenge(rawMessage) && includesAny(text, [
     'checkin endpoint not found',
     '签到端点不存在',
+    '签到接口不存在',
     '站点不支持签到',
+    '不支持签到',
     'not support checkin',
     'check-in is not supported',
     'checkin is not supported',
@@ -78,7 +94,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['cloudflare tunnel error', 'error 1033', 'unable to resolve it'])) {
+  if (tunnelError) {
     return {
       code: 'cloudflare_tunnel_unavailable',
       category: 'network',
@@ -98,7 +114,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (isTokenExpiredError({ status: httpStatus > 0 ? httpStatus : undefined, message: rawMessage })) {
+  if (tokenExpired) {
     return {
       code: 'token_expired',
       category: 'auth',
@@ -108,7 +124,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['already checked in', 'already signed', '今天已经签到', '今日已签到', '已经签到'])) {
+  if (alreadyCheckedIn) {
     return {
       code: 'already_checked_in',
       category: 'state',
@@ -118,7 +134,7 @@ export function classifyFailureReason(
     };
   }
 
-  if (includesAny(text, ['timeout', 'timed out', 'etimedout', '请求超时'])) {
+  if (includesAny(text, ['timeout', 'timed out', 'etimedout', '请求超时', '超时'])) {
     return {
       code: 'network_timeout',
       category: 'network',
@@ -141,10 +157,8 @@ export function classifyFailureReason(
   return {
     code: 'unknown_error',
     category: 'unknown',
-    title: status === 'success' ? '执行成功' : '未知错误',
-    actionHint: status === 'success' ? '无需操作' : '查看详细日志后重试',
-    detailHint: status === 'success'
-      ? '任务已成功完成。'
-      : '暂未识别到明确错误类型，可根据原始信息进一步排查。',
+    title: '未知错误',
+    actionHint: '查看详细日志后重试',
+    detailHint: '暂未识别到明确错误类型，可根据原始信息进一步排查。',
   };
 }

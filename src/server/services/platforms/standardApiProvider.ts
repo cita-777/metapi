@@ -31,8 +31,8 @@ export function resolveVersionedModelsUrl(baseUrl: string): string {
 }
 
 export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter {
-  protected loginUnsupportedMessage = 'login endpoint not supported';
-  protected checkinUnsupportedMessage = 'checkin endpoint not supported';
+  protected loginUnsupportedMessage = '该平台不支持账号密码登录';
+  protected checkinUnsupportedMessage = '该平台不支持签到';
 
   override async login(_baseUrl: string, _username: string, _password: string) {
     return {
@@ -77,7 +77,7 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
         ? payload.data.map((item: any) => item?.id)
         : null;
     if (!Array.isArray(rows)) {
-      throw new Error('invalid standard models payload');
+      throw new Error('上游返回的模型列表格式无效');
     }
 
     // Cache metadata only after confirming the upstream payload is valid.

@@ -44,4 +44,14 @@ describe('translateText', () => {
       expect(translated).not.toMatch(/[\u3400-\u9fff]/);
     }
   });
+
+  it('请求层和服务端的常见提示有整句英文', () => {
+    expect(translateText('连不上 Metapi，请检查网络或确认服务正在运行', 'en')).toBe('Could not connect to Metapi. Check your network or make sure the service is running');
+    expect(translateText('服务暂时不可用（HTTP 502），请稍后重试', 'en')).toBe('Service temporarily unavailable (HTTP 502). Try again later');
+    expect(translateText('登录已失效，请重新登录', 'en')).toBe('Your session has expired. Sign in again.');
+    expect(translateText('请求已取消', 'en')).toBe('Request cancelled');
+    expect(translateText('上游未返回任何 API 令牌', 'en')).toBe('Upstream returned no API tokens');
+    expect(translateText('没有找到这条使用日志，请刷新页面', 'en')).toBe('Usage log not found. Refresh the page');
+    expect(translateText('该站点开启了反爬验证，无法使用账号密码登录，请在目标站点创建 API Key 后导入', 'en')).toMatch(/API key/i);
+  });
 });

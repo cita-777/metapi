@@ -97,6 +97,9 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
+/** 新建令牌没有填名称时，在站点上使用的名称。 */
+export const DEFAULT_API_TOKEN_NAME = 'metapi';
+
 export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
   return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
 }
@@ -104,6 +107,8 @@ export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
 export interface SiteAnnouncement {
   sourceKey: string;
   title: string;
+  /** 站点没有给标题，`title` 是适配器自动起的。 */
+  titleGenerated?: boolean;
   content: string;
   level: 'info' | 'warning' | 'error';
   sourceUrl?: string | null;
@@ -136,6 +141,8 @@ export interface PlatformAdapter {
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
+  /** 凭据明显不是模型 API Key 时返回原因，保存前就能说明，不必请求站点。 */
+  describeApiKeyMisuse?(token: string): string | null;
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;

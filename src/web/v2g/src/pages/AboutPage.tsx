@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Waiting } from '@/components/shared/Lamps';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { PageHeading } from '@/components/shared/ManagementUi';
 import { PiCapsule } from '@/components/shared/PiCapsule';
 import { cn } from '@/lib/utils';
@@ -61,7 +62,7 @@ export default function AboutPage() {
           ) : status.error ? (
             <>
               <p role="alert" className="min-w-0 flex-1 text-sm">
-                {status.error.message}
+                <ErrorText error={status.error} expandable />
               </p>
               <Button size="sm" variant="ghost" onClick={() => void status.reload()}>
                 重试

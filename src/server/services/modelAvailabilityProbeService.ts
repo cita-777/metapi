@@ -255,7 +255,7 @@ export async function executeModelAvailabilityProbe(input: {
       results.push(buildSkippedProbeAccountResult({
         accountId,
         siteId: context.site.id,
-        message: 'model availability probe already running for account',
+        message: '该连接的模型可用性探测正在进行中',
       }));
       continue;
     }
@@ -266,7 +266,7 @@ export async function executeModelAvailabilityProbe(input: {
         results.push(buildSkippedProbeAccountResult({
           accountId,
           siteId: context.site.id,
-          message: 'no discovered models to probe',
+          message: '没有可探测的已发现模型',
         }));
         continue;
       }
@@ -299,7 +299,7 @@ export async function executeModelAvailabilityProbe(input: {
               probe: {
                 status: 'inconclusive' as const,
                 latencyMs: null,
-                reason: error instanceof Error ? error.message : 'probe failed',
+                reason: error instanceof Error ? error.message : '探测失败',
               },
               touched: false,
               availabilityChanged: false,
@@ -336,8 +336,8 @@ export async function executeModelAvailabilityProbe(input: {
         skipped,
         updatedRows,
         message: failed
-          ? 'model availability probe finished with partial failures'
-          : 'model availability probe finished',
+          ? '模型可用性探测完成，存在部分失败'
+          : '模型可用性探测完成',
       });
     } finally {
       releaseProbeAccountLease(accountId);
@@ -383,7 +383,7 @@ export function queueModelAvailabilityProbeTask(input: {
         if (!summary) return `${title}已完成`;
         return `${title}完成：探测 ${summary.scanned}，可用 ${summary.supported}，不可用 ${summary.unsupported}，不确定 ${summary.inconclusive}`;
       },
-      failureMessage: (currentTask) => `${title}失败：${currentTask.error || 'unknown error'}`,
+      failureMessage: (currentTask) => `${title}失败：${currentTask.error || '未知错误'}`,
     },
     async () => executeModelAvailabilityProbe({
       accountId: accountId ?? undefined,

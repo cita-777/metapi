@@ -19,7 +19,7 @@ export const CODEX_UPSTREAM_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
 function requireCodexClientId(): string {
   if (!CODEX_CLIENT_ID) {
-    throw new Error('CODEX_CLIENT_ID is not configured');
+    throw new Error('未配置 CODEX_CLIENT_ID，请检查服务端环境变量');
   }
   return CODEX_CLIENT_ID;
 }
@@ -56,7 +56,7 @@ export async function buildCodexAuthorizationUrl(input: {
 
 function parseTokenResponsePayload(payload: unknown): CodexTokenExchangeResult {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error('codex token exchange returned invalid payload');
+    throw new Error('Codex 令牌交换返回了无效响应');
   }
   const body = payload as Record<string, unknown>;
   const accessToken = asNonEmptyString(body.access_token);
@@ -66,12 +66,12 @@ function parseTokenResponsePayload(payload: unknown): CodexTokenExchangeResult {
     ? Math.trunc(body.expires_in)
     : (typeof body.expires_in === 'string' ? Number.parseInt(body.expires_in.trim(), 10) : NaN);
   if (!accessToken || !refreshToken || !idToken || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-    throw new Error('codex token exchange response missing required fields');
+    throw new Error('Codex 令牌交换响应缺少必要字段');
   }
   const claims = decodeOauthJwtClaims(idToken);
   const accountId = asNonEmptyString(claims?.['https://api.openai.com/auth']?.chatgpt_account_id);
   if (!accountId) {
-    throw new Error('codex token exchange response missing chatgpt_account_id');
+    throw new Error('Codex 令牌交换响应缺少 chatgpt_account_id');
   }
   return {
     accessToken,
@@ -98,7 +98,7 @@ async function exchangeCodexToken(
   }));
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `codex token exchange failed with status ${response.status}`);
+    throw new Error(text || `Codex 令牌交换失败（HTTP ${response.status}）`);
   }
   return parseTokenResponsePayload(await response.json());
 }

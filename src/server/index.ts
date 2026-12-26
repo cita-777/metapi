@@ -264,7 +264,7 @@ if (existsSync(webDir)) {
     if (!isApiPath(normalizedPath) && !isProxyApiPath(normalizedPath)) {
       return reply.sendFile('index.html');
     }
-    reply.code(404).send({ error: 'Not found' });
+    reply.code(404).send({ error: isApiPath(normalizedPath) ? '接口不存在' : 'Not found' });
   });
 }
 

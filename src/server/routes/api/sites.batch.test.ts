@@ -98,7 +98,7 @@ describe('sites batch routes', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('action');
+    expect((response.json() as { message?: string }).message).toBe('不支持的批量操作类型');
   });
 
   it('rejects non-number site ids at the route boundary', async () => {
@@ -113,7 +113,7 @@ describe('sites batch routes', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: 'Invalid ids. Expected number[].',
+      message: '站点 ID 列表无效，应为正整数数组',
     });
   });
 

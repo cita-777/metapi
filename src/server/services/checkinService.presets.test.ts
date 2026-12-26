@@ -601,7 +601,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: 'summary fixture', url: baseUrl, platform: 'sub2api', checkinPreset: 'none' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', checkinEnabled: true, status: 'active' }).returning().get();
-    await db.run(sql`CREATE TRIGGER reject_summary BEFORE INSERT ON events WHEN NEW.title = 'checkin summary' BEGIN SELECT RAISE(ABORT, 'summary rejected'); END`);
+    await db.run(sql`CREATE TRIGGER reject_summary BEFORE INSERT ON events WHEN NEW.title = '签到汇总' BEGIN SELECT RAISE(ABORT, 'summary rejected'); END`);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { checkinAll } = await import('./checkinService.js');

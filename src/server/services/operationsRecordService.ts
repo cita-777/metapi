@@ -5,6 +5,8 @@ import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { getSiteAnnouncementListSelectFields } from './siteAnnouncementStore.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
+import { NOTICE_TITLE } from '../../shared/generatedAnnouncementTitle.js';
+import { matchCheckinEventTitles } from '../../shared/checkinEventTitles.js';
 
 export const operationsQuerySchema = z.object({
   view: z.string().optional(), q: z.string().max(200).default(''), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).default(0),
@@ -65,7 +67,15 @@ export async function queryEvents(query: OperationsQuery) {
   if (query.type) filters.push(eq(schema.events.type, query.type));
   if (query.level !== 'all') filters.push(eq(schema.events.level, query.level));
   if (query.read !== 'all') filters.push(eq(schema.events.read, query.read === 'true'));
-  if (query.q) filters.push(sql`(lower(${schema.events.title}) like ${`%${query.q.toLowerCase()}%`} or lower(${schema.events.message}) like ${`%${query.q.toLowerCase()}%`})`);
+  if (query.q) {
+    const needle = `%${query.q.toLowerCase()}%`;
+    const titles = matchCheckinEventTitles(query.q);
+    filters.push(or(
+      sql`lower(${schema.events.title}) like ${needle}`,
+      sql`lower(${schema.events.message}) like ${needle}`,
+      titles.length > 0 ? inArray(schema.events.title, titles) : undefined,
+    ) as SQL);
+  }
   if (query.from) filters.push(gte(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.from))));
   if (query.to) filters.push(lt(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.to))));
   const condition = and(...filters);
@@ -92,8 +102,17 @@ export async function queryAnnouncements(query: OperationsQuery) {
   if (query.status === 'expired') filters.push(and(isNull(table.dismissedAt),lt(table.endsAt,now)) as SQL);
   if (query.status === 'active') filters.push(and(isNull(table.dismissedAt),or(isNull(table.endsAt),gte(table.endsAt,now))) as SQL);
   if (query.q.trim()) {
-    const needle = `%${query.q.trim().toLowerCase()}%`;
-    filters.push(sql`(lower(${table.title}) like ${needle} or lower(${table.content}) like ${needle})`);
+    const text = query.q.trim().toLowerCase();
+    const needle = `%${text}%`;
+    const matches = [sql`lower(${table.title}) like ${needle}`, sql`lower(${table.content}) like ${needle}`];
+    // 自动起的标题按界面语言显示，中英文两种写法都要能搜到。
+    if (Object.values(NOTICE_TITLE).some((title) => title.toLowerCase().includes(text))) {
+      matches.push(sql`(${table.sourceKey} like 'notice:%' and ${inArray(table.title, Object.values(NOTICE_TITLE))})`);
+    }
+    const zh = sql`replace(${table.sourceKey}, 'announcement:', '公告 ')`;
+    const en = sql`replace(${table.sourceKey}, 'announcement:', 'announcement ')`;
+    matches.push(sql`(${table.sourceKey} like 'announcement:%' and lower(${table.title}) in (${zh}, ${en}) and (${zh} like ${needle} or ${en} like ${needle}))`);
+    filters.push(or(...matches) as SQL);
   }
   const condition = and(...filters);
   const [items,total,globalUnread] = await Promise.all([

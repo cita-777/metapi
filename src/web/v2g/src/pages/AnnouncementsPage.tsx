@@ -9,7 +9,9 @@ import { Editor, EmptyMessage, PageHeading, listStatus } from '@/components/shar
 import { RowMenu } from '@/components/shared/RowMenu';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { generatedAnnouncementTitle } from '../../../../shared/generatedAnnouncementTitle.js';
 import { useIsMobile } from '../../../components/useIsMobile';
 import { announcementPreview } from '../../../domain/announcementText';
 import { formatDateTimeMinuteLocal } from '../../../domain/displayFormat';
@@ -57,6 +59,12 @@ function SourceLink({ item }: { item: AnnouncementItem }) {
   );
 }
 
+/** 自动起的标题跟随界面语言，站点自己写的标题原样显示。 */
+function useAnnouncementTitle() {
+  const { language } = useI18n();
+  return (item: AnnouncementItem) => generatedAnnouncementTitle(item)?.[language] ?? item.title;
+}
+
 /** 收件箱里的一封：灯亮着表示没读过，灯色是公告的级别。 */
 function AnnouncementRow({
   item,
@@ -70,6 +78,7 @@ function AnnouncementRow({
   onOpen: () => void;
 }) {
   const time = publishedAt(item);
+  const title = useAnnouncementTitle()(item);
   return (
     <div className="flex items-start gap-3 px-3 py-3.5">
       <span className="grid h-5 w-2 shrink-0 place-items-center">
@@ -81,7 +90,7 @@ function AnnouncementRow({
           {time && <TimeAgo value={time} className="cb-faint shrink-0" />}
         </span>
         <span className={cn('mt-0.5 line-clamp-2 text-sm', item.readAt ? 'font-medium' : 'font-semibold')}>
-          <span translate="no">{item.title}</span>
+          <span translate="no">{title}</span>
           {!item.readAt && (
             <>
               <LampNote state={announcementLamp(item.level)} />
@@ -100,10 +109,11 @@ function AnnouncementRow({
 /** 宽屏右侧的阅读区。 */
 function AnnouncementReader({ item, siteName, action }: { item: AnnouncementItem; siteName: string; action?: ReactNode }) {
   const time = publishedAt(item);
+  const title = useAnnouncementTitle()(item);
   const lamp = announcementLamp(item.level);
   return (
     <article
-      aria-label={item.title}
+      aria-label={title}
       className="cb-pane sticky top-24 max-h-[calc(100dvh-7.5rem)] overflow-y-auto overscroll-contain px-10 py-9"
     >
       <div className="flex min-h-9 items-center justify-between gap-4">
@@ -121,7 +131,7 @@ function AnnouncementReader({ item, siteName, action }: { item: AnnouncementItem
         </div>
       </div>
       <h2 translate="no" className="mt-3 text-2xl leading-snug font-semibold tracking-[-0.025em] text-balance break-words">
-        {item.title}
+        {title}
       </h2>
       <div translate="no" className="cb-prose mt-6 max-w-[42rem]">
         <SiteAnnouncementContent content={item.content} />
@@ -186,6 +196,7 @@ export default function AnnouncementsPage() {
   const unreadIds = (data?.items ?? []).filter((item) => !item.readAt).map((item) => item.id);
   const hasRecords = !!data?.total || view !== 'all' || site !== null || status !== null || feed.query !== '';
   const time = opened && publishedAt(opened);
+  const titleOf = useAnnouncementTitle();
   return (
     <div className="space-y-5">
       <PageHeading
@@ -334,7 +345,7 @@ export default function AnnouncementsPage() {
       )}
       {!split && opened && (
         <Editor
-          title={opened.title}
+          title={titleOf(opened)}
           description={
             <>
               <span translate="no">{siteName(opened.siteId)}</span>

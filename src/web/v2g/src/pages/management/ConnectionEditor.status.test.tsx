@@ -147,7 +147,7 @@ it('过期连接默认开启，只改备注不提交状态或凭据', async () =
 
 it.each([
   { mode: 'apikey', label: /^API Key/, field: 'apiToken', value: 'sk-new' },
-  { mode: 'session', label: /^Session \/ Cookie/, field: 'accessToken', value: 'new-session' },
+  { mode: 'session', label: /^站点级访问令牌/, field: 'accessToken', value: 'new-session' },
 ] as const)('更换过期 $mode 凭据时一次保存且不指定状态', async ({ mode, label, field, value }) => {
   const { update, close } = await openEditor({ ...expired, credentialMode: mode });
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -194,4 +194,13 @@ it('过期 OAuth 连接重新授权后保存表单沿用新代次且不覆盖状
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
   expect(update.mock.calls[0][1]).toMatchObject({ expectedIdentityRevision: 2 });
   expect(update.mock.calls[0][1]).not.toHaveProperty('status');
+});
+
+it('连接异常时写明原因，不认识的英文可以查看原文', async () => {
+  const reason = 'upstream edge proxy rejected handshake';
+  await openEditor({ ...expired, status: 'active', runtimeHealth: { state: 'unhealthy', reason, checkedAt: null } });
+  expect(screen.getByText('站点返回了无法识别的错误')).toBeTruthy();
+  expect(screen.queryByText(reason)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '查看原文' }));
+  expect(screen.getByText(reason)).toBeTruthy();
 });

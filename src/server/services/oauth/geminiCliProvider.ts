@@ -36,10 +36,10 @@ export const GEMINI_CLI_ONBOARD_MAX_ATTEMPTS = 6;
 
 function requireGeminiCliOAuthConfig() {
   if (!GEMINI_CLI_CLIENT_ID) {
-    throw new Error('GEMINI_CLI_CLIENT_ID is not configured');
+    throw new Error('未配置 GEMINI_CLI_CLIENT_ID，请检查服务端环境变量');
   }
   if (!GEMINI_CLI_CLIENT_SECRET) {
-    throw new Error('GEMINI_CLI_CLIENT_SECRET is not configured');
+    throw new Error('未配置 GEMINI_CLI_CLIENT_SECRET，请检查服务端环境变量');
   }
   return {
     clientId: GEMINI_CLI_CLIENT_ID,
@@ -103,12 +103,12 @@ async function postGeminiToken(
   }));
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `gemini token exchange failed with status ${response.status}`);
+    throw new Error(text || `Gemini 令牌交换失败（HTTP ${response.status}）`);
   }
   const payload = await response.json() as GoogleOAuthTokenPayload;
   const accessToken = asNonEmptyString(payload.access_token);
   if (!accessToken) {
-    throw new Error('gemini token exchange response missing access token');
+    throw new Error('Gemini 令牌交换响应缺少 access_token');
   }
   return {
     accessToken,
@@ -158,7 +158,7 @@ async function callGeminiCliInternalApi<T>(
   );
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `api request failed with status ${response.status}`);
+    throw new Error(text || `Gemini 接口请求失败（HTTP ${response.status}）`);
   }
   return response.json() as Promise<T>;
 }
@@ -172,7 +172,7 @@ async function fetchGcpProjects(accessToken: string, proxyUrl?: string | null): 
   }));
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `project list request failed with status ${response.status}`);
+    throw new Error(text || `获取 Google Cloud 项目列表失败（HTTP ${response.status}）`);
   }
   const payload = await response.json() as { projects?: Array<{ projectId?: unknown }> };
   return (payload.projects || [])
@@ -225,7 +225,7 @@ async function checkCloudAIAPIEnabled(
   if (response.status === 400 && extractGeminiServiceErrorMessage(text).toLowerCase().includes('already enabled')) {
     return;
   }
-  throw new Error(`project activation required: ${extractGeminiServiceErrorMessage(text) || `HTTP ${response.status}`}`);
+  throw new Error(`需要启用 Google Cloud 项目服务：${extractGeminiServiceErrorMessage(text) || `HTTP ${response.status}`}`);
 }
 
 async function performGeminiCliSetup(
@@ -273,7 +273,7 @@ async function performGeminiCliSetup(
   }
 
   if (!projectId) {
-    throw new Error('gemini cli: project selection required');
+    throw new Error('Gemini CLI 需要选择或填写 Google Cloud 项目 ID');
   }
 
   let finalProjectId = projectId;
@@ -309,7 +309,7 @@ async function performGeminiCliSetup(
   if (finalProjectId) {
     return finalProjectId;
   }
-  throw new Error('gemini cli: onboarding timed out');
+  throw new Error('Gemini CLI 初始化超时，请稍后重试');
 }
 
 async function ensureGeminiProjectAndOnboard(
@@ -325,7 +325,7 @@ async function ensureGeminiProjectAndOnboard(
   const projects = await fetchGcpProjects(accessToken, proxyUrl);
   const firstProject = projects[0];
   if (!firstProject) {
-    throw new Error('no Google Cloud projects available for this account');
+    throw new Error('当前账号下没有可用的 Google Cloud 项目，请先在控制台创建或指定项目 ID');
   }
   return performGeminiCliSetup(accessToken, firstProject, proxyUrl);
 }

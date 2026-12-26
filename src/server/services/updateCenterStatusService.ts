@@ -199,7 +199,7 @@ export async function refreshUpdateCenterStatusCache(
     try {
       latestRelease = await fetchLatestGitHubRelease(config.channel);
     } catch (error) {
-      checkError = summarizeError(error, 'unknown update error');
+      checkError = summarizeError(error, '未知更新错误');
       latestRelease = cachedRelease;
     }
   } else {

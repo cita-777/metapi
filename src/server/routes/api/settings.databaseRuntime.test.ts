@@ -171,7 +171,7 @@ describe('settings database runtime config api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('ssl');
+    expect((response.json() as { message?: string }).message).toContain('SSL 开关');
   });
 
   it('includes ssl in active runtime state', async () => {

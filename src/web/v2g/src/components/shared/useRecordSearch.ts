@@ -6,6 +6,8 @@ export interface FoundRecord {
   label: string;
   kind: string;
   note?: string;
+  /** 签到记录：没有签到成功，说明是失败原因。 */
+  failed?: boolean;
   /** 打开这条记录的地址。 */
   path: string;
 }
@@ -17,7 +19,7 @@ interface SearchResponse {
   accountTokens: { id: number; name: string; site: { name: string } }[];
   models: { name: string; siteCount: number }[];
   proxyLogs: { id: number; modelRequested: string | null; createdAt: string | null }[];
-  checkinLogs: { id: number; message: string | null; account: { username: string | null } }[];
+  checkinLogs: { id: number; status: string; message: string | null; account: { username: string | null } }[];
 }
 
 interface RouteOption {
@@ -65,6 +67,7 @@ function toRecords(found: SearchResponse, routes: readonly RouteOption[]): Found
       label: log.message || '签到',
       note: log.account.username ?? undefined,
       kind: '签到记录',
+      failed: log.status !== 'success',
       path: '/checkin',
     })),
   ];

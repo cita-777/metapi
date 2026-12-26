@@ -69,7 +69,7 @@ function publishSession(
     signal: owner.controller.signal,
   };
   // 先发布新代次，避免 abort 回调把旧请求误当成当前身份。
-  previous.abort(new DOMException('Session changed', 'AbortError'));
+  previous.abort(new DOMException('登录会话已变更', 'AbortError'));
   for (const listener of [...owner.listeners]) listener();
   return owner.snapshot;
 }

@@ -46,6 +46,7 @@ import {
   ConfirmationPopoverTrigger,
   ConfirmationPopoverContent,
 } from "@/components/ui/overlays";
+import { ErrorText } from "./ErrorText";
 import { PiMascot } from "./PiMascot";
 import { CorbelRiseTitle } from "@/components/ui/corbel-dashboard";
 import { cn } from "@/lib/utils";
@@ -300,7 +301,7 @@ export function Editor({
   children?: ReactNode;
   onClose: () => void;
   onSave?: () => void;
-  error?: string;
+  error?: string | Error | null;
   /** 保存过程中的进度，或失败后还剩哪些步骤。 */
   notice?: string;
   saveLabel?: string;
@@ -370,7 +371,7 @@ export function Editor({
             role="alert"
             className="mx-7 mb-3 max-h-32 shrink-0 overflow-y-auto rounded-control bg-[var(--cb-down-soft)] px-4 py-3 text-xs font-medium break-words text-[var(--cb-down)] max-sm:mx-5"
           >
-            {error}
+            <ErrorText error={error} expandable />
           </p>
         )}
         <SheetFooter className="flex-row justify-end">

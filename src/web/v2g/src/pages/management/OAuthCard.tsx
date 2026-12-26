@@ -2,6 +2,7 @@ import { formatMessage, useI18n } from '@/i18n';
 import type { ReactNode } from 'react';
 import { Route } from 'lucide-react';
 import { ProviderLabel } from '@/components/shared/EnumLabel';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { PickSlot } from '@/components/shared/Ledger';
 import { Ring } from '@/components/shared/Ring';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
@@ -113,7 +114,7 @@ export function OAuthCard({
       {(problem || quota?.status === 'error') && (
         <div className="flex items-center justify-between gap-3">
           <p className={cn('min-w-0 text-xs leading-relaxed break-words', connectionLamp(account) === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]')}>
-            {problem || (quota?.lastError ?? '额度查询失败')}
+            <ErrorText error={problem || (quota?.lastError ?? quota?.providerMessage ?? '额度查询失败')} expandable />
           </p>
           {action}
         </div>

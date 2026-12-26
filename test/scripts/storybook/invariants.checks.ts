@@ -85,3 +85,12 @@ test('普通场景请求失败渲染 [role=alert] 时立即判定失败，空态
   }
   assert.equal(evaluateStoryReadiness('v2g-路由详情--loading', failedNormal).status, 'failed');
 });
+
+test('路由详情弹窗仍透明时继续等待，显示后才算就绪', () => {
+  const { document } = new JSDOM('<main><p>路由</p></main><div data-workbench-modal style="opacity: 0"><h2>编辑路由</h2></div>').window;
+  assert.equal(evaluateStoryReadiness('v2g-路由详情--normal', document).status, 'pending');
+
+  const modal = document.querySelector<HTMLElement>('[data-workbench-modal]')!;
+  modal.style.opacity = '1';
+  assert.deepEqual(evaluateStoryReadiness('v2g-路由详情--normal', document), { status: 'ready', root: modal });
+});

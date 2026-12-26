@@ -75,7 +75,7 @@ async function runSyncOnce(): Promise<void> {
       await saveDelivery(result);
       if (result.failedChannels.length) {
         await patchUpdateCenterRuntimeState({ pendingNotification: { candidateKey: candidate.candidateKey, failedChannels: result.failedChannels } });
-        throw new Error(`update notification delivery failed: ${result.failedChannels.join(', ')}`);
+        throw new Error(`更新提醒发送失败：${result.failedChannels.join(', ')}`);
       }
       await patchUpdateCenterRuntimeState({
         pendingNotification: null,
@@ -90,7 +90,7 @@ async function runSyncOnce(): Promise<void> {
     try {
       await patchUpdateCenterRuntimeState({
         lastCheckedAt: checkedAt,
-        lastCheckError: summarizeError(error, 'unknown update error'),
+        lastCheckError: summarizeError(error, '未知更新错误'),
       });
     } catch (stateError) {
       console.warn('[UpdateCenter] 检查失败且无法保存诊断', { error, stateError });

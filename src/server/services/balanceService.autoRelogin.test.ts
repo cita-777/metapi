@@ -503,7 +503,7 @@ describe('balanceService auto relogin', () => {
 
     const { refreshBalance } = await import('./balanceService.js');
     await expect(refreshBalance(8)).rejects.toThrow(
-      'sub2api token refresh failed: HTTP 401: invalid refresh token (REFRESH_TOKEN_INVALID)',
+      'Sub2API 令牌刷新失败（HTTP 401）：invalid refresh token（REFRESH_TOKEN_INVALID）',
     );
 
     expect(adapterMock.login).not.toHaveBeenCalled();

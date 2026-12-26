@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendSessionTokenRebindHint, isCloudflareChallenge, isTokenExpiredError } from './alertRules.js';
+import { appendSessionTokenRebindHint, isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 describe('alertRules', () => {
   it('detects cloudflare challenge messages', () => {
@@ -76,5 +76,12 @@ describe('alertRules', () => {
 
   it('does not append rebind hint for unrelated messages', () => {
     expect(appendSessionTokenRebindHint('network timeout')).toBe('network timeout');
+  });
+
+  it('recognizes both Chinese and legacy English unsupported check-in messages', () => {
+    expect(isUnsupportedCheckinMessage('站点不支持签到，未找到签到接口')).toBe(true);
+    expect(isUnsupportedCheckinMessage('Sub2API 不支持签到')).toBe(true);
+    expect(isUnsupportedCheckinMessage('checkin endpoint not found')).toBe(true);
+    expect(isUnsupportedCheckinMessage('Check-in is not supported by Sub2API')).toBe(true);
   });
 });

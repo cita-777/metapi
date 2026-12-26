@@ -36,7 +36,7 @@ describe('auth routes', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid newToken. Expected string.',
+      message: '新令牌格式无效，应为字符串',
     });
   });
 });

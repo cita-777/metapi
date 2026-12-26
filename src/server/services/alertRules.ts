@@ -4,6 +4,11 @@ export function isCloudflareChallenge(message?: string | null): boolean {
   return text.includes('cloudflare') || text.includes('cf challenge') || text.includes('challenge required');
 }
 
+export function isCloudflareTunnelError(message?: string | null): boolean {
+  const text = message?.toLowerCase() ?? '';
+  return text.includes('cloudflare tunnel error') || text.includes('error 1033') || text.includes('unable to resolve it');
+}
+
 const SESSION_TOKEN_REBIND_HINT = '请在中转站重新生成系统访问令牌后重新绑定账号';
 
 function isEndpointDispatchDeniedMessage(message?: string | null): boolean {
@@ -72,6 +77,7 @@ export function appendSessionTokenRebindHint(message?: string | null): string {
   return `${raw}，${SESSION_TOKEN_REBIND_HINT}`;
 }
 
+/** 只用于失败的签到结果：成功的消息里也可能提到“不支持签到补签”。 */
 export function isUnsupportedCheckinMessage(message?: string | null): boolean {
   if (!message) return false;
   const text = message.toLowerCase();
@@ -82,6 +88,9 @@ export function isUnsupportedCheckinMessage(message?: string | null): boolean {
     text.includes('check-in is not supported') ||
     text.includes('checkin is not supported') ||
     text.includes('does not support checkin') ||
-    text.includes('not support checkin')
+    text.includes('not support checkin') ||
+    text.includes('签到接口不存在') ||
+    text.includes('签到端点不存在') ||
+    text.includes('不支持签到')
   );
 }

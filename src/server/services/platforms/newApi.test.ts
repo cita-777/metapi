@@ -945,7 +945,8 @@ describe('NewApiAdapter', () => {
     expect(rows).toEqual([
       {
         sourceKey: `notice:${createHash('sha1').update('Welcome to the site').digest('hex')}`,
-        title: 'Site notice',
+        title: '站点公告',
+        titleGenerated: true,
         content: 'Welcome to the site',
         level: 'info',
         sourceUrl: '/api/notice',

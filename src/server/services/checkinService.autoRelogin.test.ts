@@ -480,6 +480,60 @@ describe('checkinService auto relogin', () => {
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
   });
 
+  it('签到成功的消息提到不支持补签时，仍按成功处理', async () => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 31, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
+      sites: { id: 31, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue({ success: true, message: '签到成功，本站不支持签到补签' });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(31, { scheduleMode: 'interval' })).status).toBe('success');
+    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
+  });
+
+  it('失败消息同时提到不支持签到和令牌过期时，提醒凭据失效', async () => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 32, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
+      sites: { id: 32, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue({ success: false, message: '不支持签到：令牌已过期' });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(32)).status).toBe('failed');
+    expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 32 }));
+  });
+
+  it.each(['Cloudflare challenge：不支持签到', 'error 1033：不支持签到'])('“%s”算签到失败，不因为提到不支持签到就跳过', async (message) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 34, username: 'alice', accessToken: 'token', status: 'active', extraConfig: null },
+      sites: { id: 34, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    adapterMock.checkin.mockResolvedValue({ success: false, message });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    expect((await checkinAccount(34)).status).toBe('failed');
+  });
+
+  it.each([
+    [{ success: false, message: 'Sub2API 不支持签到' }, false],
+    [{ success: false, message: 'Turnstile token 为空' }, false],
+    [{ success: true, message: '签到成功' }, true],
+    [{ success: false, message: '今日已签到' }, true],
+  ])('过期的连接签到得到 %o 时，是否恢复为可用：%s', async (reply, recovered) => {
+    selectAllMock.mockReturnValue([{
+      accounts: { id: 33, username: 'alice', accessToken: 'token', status: 'expired', extraConfig: null },
+      sites: { id: 33, name: 'demo', url: 'https://example.com', platform: 'new-api' },
+    }]);
+    selectGetMock.mockReturnValue({ status: 'expired', extraConfig: null });
+    adapterMock.checkin.mockResolvedValue(reply);
+
+    const { checkinAccount } = await import('./checkinService.js');
+    await checkinAccount(33);
+    const restored = updateSetMock.mock.calls.some(([value]) => (value as { status?: string }).status === 'active');
+    expect(restored).toBe(recovered);
+  });
+
   it('treats unsupported checkin endpoint responses as skipped', async () => {
     selectAllMock.mockReturnValue([
       {
@@ -602,8 +656,8 @@ describe('checkinService auto relogin', () => {
 
     expect(result.status).toBe('failed');
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 20, status: 'failed' }));
-    expect(notifyMock).toHaveBeenCalledWith('Cloudflare challenge', expect.any(String), 'warning');
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('触发 Cloudflare 验证', expect.any(String), 'warning');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('reports token-expired checkin failures and sends an error notification', async () => {
@@ -620,7 +674,7 @@ describe('checkinService auto relogin', () => {
 
     expect(result.status).toBe('failed');
     expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 21 }));
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('records a generic checkin failure and sends an error notification', async () => {
@@ -636,7 +690,7 @@ describe('checkinService auto relogin', () => {
     const result = await checkinAccount(22);
 
     expect(result.status).toBe('failed');
-    expect(notifyMock).toHaveBeenCalledWith('checkin failed', expect.any(String), 'error');
+    expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
   it('records a disabled site as skipped without checking in', async () => {
@@ -656,16 +710,16 @@ describe('checkinService auto relogin', () => {
     });
     try {
       const result = await checkinAccount(25);
-      expect(result).toEqual({ success: true, status: 'skipped', skipped: true, reason: 'site_disabled', message: 'site disabled' });
+      expect(result).toEqual({ success: true, status: 'skipped', skipped: true, reason: 'site_disabled', message: '站点已禁用' });
     } finally {
       vi.useRealTimers();
     }
 
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'skipped', message: 'site disabled', createdAt: '2026-01-01 12:00:00',
+      status: 'skipped', message: '站点已禁用', createdAt: '2026-01-01 12:00:00',
     }));
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'checkin skipped', level: 'info', createdAt: '2026-01-01 12:00:00',
+      title: '跳过签到', level: 'info', createdAt: '2026-01-01 12:00:00',
     }));
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
       extraConfig: expect.stringContaining('"state":"disabled"'),

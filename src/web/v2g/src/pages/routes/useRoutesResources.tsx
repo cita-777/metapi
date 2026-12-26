@@ -14,6 +14,7 @@ import {
   type MarketplaceModel,
 } from '../../../../api';
 import { getAuthSession } from '../../../../authSession';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
@@ -368,7 +369,9 @@ function useRoutesResourceState() {
           }),
         );
         const failures = results.flatMap((result, index) =>
-          result.status === 'rejected' ? [`${action.ids[index]}: ${String(result.reason)}`] : [],
+          result.status === 'rejected'
+            ? [`${action.ids[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+            : [],
         );
         if (failures.length)
           throw new Error(
@@ -406,8 +409,8 @@ function useRoutesResourceState() {
       toast.success(DONE[action.type]);
       return true;
     } catch (error) {
-      if (!controller.signal.aborted)
-        toast.error(error instanceof Error ? error.message : '操作失败');
+      if (!controller.signal.aborted && !isAbortError(error))
+        toast.error(error instanceof Error ? error : '操作失败');
       return false;
     } finally {
       invalidateDomains(['routes', 'models', 'accounts', 'tokens', 'oauth'], session);

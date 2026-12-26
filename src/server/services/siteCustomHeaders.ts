@@ -25,10 +25,10 @@ function normalizeSiteCustomHeadersRecord(input: Record<string, unknown>): SiteC
   for (const [rawKey, rawValue] of Object.entries(input)) {
     const key = rawKey.trim();
     if (!key) {
-      throw new Error('Header name cannot be empty.');
+      throw new Error('请求头名称不能为空');
     }
     if (typeof rawValue !== 'string') {
-      throw new Error(`Header "${key}" must use a string value.`);
+      throw new Error(`请求头 "${key}" 的值必须是字符串`);
     }
     normalized.set(key, rawValue);
   }
@@ -63,7 +63,7 @@ export function parseSiteCustomHeadersInput(input: unknown): ParsedSiteCustomHea
         valid: false,
         customHeaders: null,
         headers: null,
-        error: 'Invalid customHeaders. Expected a JSON object like {"x-header":"value"}.',
+        error: '自定义请求头格式无效，应为 JSON 对象，例如 {"x-header":"value"}',
       };
     }
   }
@@ -74,7 +74,7 @@ export function parseSiteCustomHeadersInput(input: unknown): ParsedSiteCustomHea
       valid: false,
       customHeaders: null,
       headers: null,
-      error: 'Invalid customHeaders. Expected a JSON object like {"x-header":"value"}.',
+      error: '自定义请求头格式无效，应为 JSON 对象，例如 {"x-header":"value"}',
     };
   }
 
@@ -93,8 +93,8 @@ export function parseSiteCustomHeadersInput(input: unknown): ParsedSiteCustomHea
       customHeaders: null,
       headers: null,
       error: error instanceof Error
-        ? `Invalid customHeaders. ${error.message}`
-        : 'Invalid customHeaders. Expected a JSON object like {"x-header":"value"}.',
+        ? `自定义请求头格式无效：${error.message}`
+        : '自定义请求头格式无效，应为 JSON 对象，例如 {"x-header":"value"}',
     };
   }
 }

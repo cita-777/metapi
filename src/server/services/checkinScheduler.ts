@@ -295,15 +295,15 @@ export function updateCheckinSchedule(input: {
 }) {
   const nextMode = input.mode;
   if (nextMode !== 'cron' && nextMode !== 'interval') {
-    throw new Error(`Invalid checkin schedule mode: ${String(nextMode)}`);
+    throw new Error(`签到调度模式无效：${String(nextMode)}`);
   }
 
   const nextCronExpr = input.cronExpr ?? config.checkinCron;
-  if (!cron.validate(nextCronExpr)) throw new Error(`Invalid cron: ${nextCronExpr}`);
+  if (!cron.validate(nextCronExpr)) throw new Error(`Cron 表达式无效：${nextCronExpr}`);
 
   const nextIntervalHours = input.intervalHours ?? config.checkinIntervalHours;
   if (!Number.isFinite(nextIntervalHours) || nextIntervalHours < 1 || nextIntervalHours > 24) {
-    throw new Error(`Invalid interval hours: ${String(nextIntervalHours)}`);
+    throw new Error(`签到间隔小时数无效：${String(nextIntervalHours)}`);
   }
 
   config.checkinScheduleMode = nextMode;
@@ -313,7 +313,7 @@ export function updateCheckinSchedule(input: {
 }
 
 export function updateBalanceRefreshCron(cronExpr: string) {
-  if (!cron.validate(cronExpr)) throw new Error(`Invalid cron: ${cronExpr}`);
+  if (!cron.validate(cronExpr)) throw new Error(`Cron 表达式无效：${cronExpr}`);
   config.balanceRefreshCron = cronExpr;
   balanceTask?.stop();
   balanceTask = createBalanceTask(cronExpr);
@@ -326,7 +326,7 @@ export function updateLogCleanupSettings(input: {
   retentionDays?: number;
 }) {
   const cronExpr = input.cronExpr ?? config.logCleanupCron;
-  if (!cron.validate(cronExpr)) throw new Error(`Invalid cron: ${cronExpr}`);
+  if (!cron.validate(cronExpr)) throw new Error(`Cron 表达式无效：${cronExpr}`);
 
   const retentionDays = normalizeLogCleanupRetentionDays(input.retentionDays ?? config.logCleanupRetentionDays);
 

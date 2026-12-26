@@ -57,7 +57,7 @@ describe('managed refresh persistence', () => {
       await db.update(schema.accounts).set({ identityRevision: input.account.identityRevision + 1 })
         .where(eq(schema.accounts.id, input.account.id)).run();
     };
-    await expect(refresh(input)).rejects.toThrow('credentials changed');
+    await expect(refresh(input)).rejects.toThrow('Sub2API 凭据已变更');
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.account.id)).get();
     expect(saved).toMatchObject({ accessToken: input.currentAccessToken, extraConfig: input.currentExtraConfig });
   });
@@ -67,7 +67,7 @@ describe('managed refresh persistence', () => {
     onRefresh = async () => {
       await db.update(schema.accounts).set(field === 'accessToken' ? { accessToken: 'manual' } : { extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'manual' } }) }).where(eq(schema.accounts.id, input.account.id)).run();
     };
-    await expect(refresh(input)).rejects.toThrow('credentials changed');
+    await expect(refresh(input)).rejects.toThrow('Sub2API 凭据已变更');
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.account.id)).get();
     expect(saved!.accessToken).toBe(field === 'accessToken' ? 'manual' : 'old');
     if (field === 'refreshToken') expect(JSON.parse(saved!.extraConfig!).sub2apiAuth.refreshToken).toBe('manual');

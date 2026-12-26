@@ -25,6 +25,7 @@ const tokenFields = {
 const checkinLogFields = {
   id: schema.checkinLogs.id,
   accountId: schema.checkinLogs.accountId,
+  status: schema.checkinLogs.status,
   message: schema.checkinLogs.message,
   createdAt: schema.checkinLogs.createdAt,
 };

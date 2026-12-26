@@ -16,8 +16,8 @@ export function summarizeTaskError(error: unknown): string {
     try {
       return JSON.stringify(error);
     } catch {
-      return 'unknown error';
+      return '未知错误';
     }
   }
-  return 'unknown error';
+  return '未知错误';
 }

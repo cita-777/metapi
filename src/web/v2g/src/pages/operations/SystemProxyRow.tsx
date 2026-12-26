@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ErrorText } from '@/components/shared/ErrorText';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { formatDurationMs } from '../../../../domain/displayFormat';
@@ -33,7 +34,7 @@ export function SystemProxyRow({ field, form }: { field: SettingsField; form: Se
       hint={
         action.error && tested === url ? (
           <span role="alert" className="font-medium text-[var(--cb-down)]">
-            {action.error}
+            <ErrorText error={action.error} expandable />
           </span>
         ) : undefined
       }

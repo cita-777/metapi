@@ -6,10 +6,12 @@ import { managementTranslations } from './pages/management/translations';
 import { operationsTranslations } from './pages/operations/translations';
 import { playgroundTranslations } from './pages/playground/translations';
 import { routingTranslations } from './pages/routing/translations';
+import { serverTranslations } from '../../serverTranslations';
 
-export { formatMessage, useI18n } from '../../i18n';
+export { formatMessage, useI18n, useOptionalI18n } from '../../i18n';
 
 export const messages: Readonly<Record<string, string>> = {
+  ...serverTranslations,
   ...managementTranslations,
   ...operationsTranslations,
   ...routingTranslations,
@@ -134,7 +136,6 @@ export const messages: Readonly<Record<string, string>> = {
   '网络中断，或服务刚升级过版本。刷新后会重新加载。': 'The network dropped, or the service was just upgraded. Reload the page to try again.',
   '可以重试，或先去其他页面。错误信息：': 'Retry, or go to another page. Error: ',
   '登录失败，请检查服务状态': 'Sign-in failed. Check the service status.',
-  '登录已失效，请重新登录': 'Your session has expired. Sign in again.',
   '今天': 'Today',
   '排序': 'Sort',
   '关闭筛选': 'Close filters',

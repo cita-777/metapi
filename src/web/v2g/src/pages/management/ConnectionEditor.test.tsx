@@ -147,7 +147,7 @@ async function credential(value: string) {
       .find(
         (node) =>
           node.props.label === "API Key" ||
-          node.props.label === "Session / Cookie",
+          node.props.label === "站点级访问令牌",
       )!
       .findByType("textarea")
       .props.onChange({ target: { value } }),

@@ -66,70 +66,70 @@ function formatTokenRoutePayloadError(error: z.ZodError): string {
     return '请求体必须是对象';
   }
   if (firstPath === 'routeMode') {
-    return 'Invalid routeMode. Expected string.';
+    return '路由模式无效，应为字符串';
   }
   if (firstPath === 'modelPattern') {
-    return 'Invalid modelPattern. Expected string.';
+    return '模型匹配规则无效，应为字符串';
   }
   if (firstPath === 'displayName') {
-    return 'Invalid displayName. Expected string or null.';
+    return '显示名称无效，应为字符串或空值';
   }
   if (firstPath === 'displayIcon') {
-    return 'Invalid displayIcon. Expected string or null.';
+    return '显示图标无效，应为字符串或空值';
   }
   if (firstPath === 'modelMapping') {
-    return 'Invalid modelMapping. Expected string or null.';
+    return '模型映射无效，应为字符串或空值';
   }
-  if (firstPath === 'routingPreset') return 'Invalid routingPreset. Expected balanced, stable or cost.';
+  if (firstPath === 'routingPreset') return '路由预设无效，仅支持 balanced、stable 或 cost';
   if (firstPath === 'routingStrategy') {
-    return 'Invalid routingStrategy. Expected string.';
+    return '路由策略无效，应为字符串';
   }
   if (firstPath === 'enabled') {
-    return 'Invalid enabled. Expected boolean.';
+    return '启用状态无效，应为布尔值';
   }
   if (firstPath === 'sourceRouteIds') {
-    return 'Invalid sourceRouteIds. Expected number[].';
+    return '来源路由列表无效，应为正整数数组';
   }
   if (firstPath === 'ids') {
-    return 'Invalid ids. Expected number[].';
+    return '路由 ID 列表无效，应为正整数数组';
   }
   if (firstPath === 'action') {
-    return 'Invalid action. Expected string.';
+    return '批量操作类型无效，应为字符串';
   }
   if (firstPath === 'accountId') {
-    return 'Invalid accountId. Expected positive number.';
+    return '连接 ID 无效，应为正整数';
   }
   if (firstPath === 'tokenId') {
-    return 'Invalid tokenId. Expected positive number or null.';
+    return '账号令牌 ID 无效，应为正整数或空值';
   }
   if (firstPath === 'sourceModel') {
-    return 'Invalid sourceModel. Expected string or null.';
+    return '来源模型无效，应为字符串或空值';
   }
   if (firstPath === 'priority') {
-    return 'Invalid priority. Expected number.';
+    return '优先级无效，应为数字';
   }
   if (firstPath === 'weight') {
-    return 'Invalid weight. Expected number.';
+    return '权重无效，应为数字';
   }
   if (firstPath === 'refreshModels') {
-    return 'Invalid refreshModels. Expected boolean.';
+    return '刷新模型开关无效，应为布尔值';
   }
   if (firstPath === 'wait') {
-    return 'Invalid wait. Expected boolean.';
+    return '等待参数无效，应为布尔值';
   }
   if (firstPath === 'channels' && thirdPath === 'accountId') {
-    return 'Invalid channels[].accountId. Expected positive number.';
+    return '通道连接 ID 无效，应为正整数';
   }
   if (firstPath === 'channels' && thirdPath === 'tokenId') {
-    return 'Invalid channels[].tokenId. Expected positive number or null.';
+    return '通道令牌 ID 无效，应为正整数或空值';
   }
   if (firstPath === 'channels' && thirdPath === 'sourceModel') {
-    return 'Invalid channels[].sourceModel. Expected string.';
+    return '通道来源模型无效，应为字符串';
   }
   if (firstPath === 'channels') {
-    return 'Invalid channels. Expected channel array.';
+    return '通道列表格式无效，应为通道数组';
   }
-  return 'Invalid token route payload.';
+  return '路由请求参数无效';
 }
 
 const parserOptions = { formatError: formatTokenRoutePayloadError };

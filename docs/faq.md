@@ -25,7 +25,7 @@
 
 **A:** 入口已经分成两条：
 
-1. **普通站点**：在「账号管理 / API Key 管理」里选择 Session 或 API Key
+1. **普通站点**：在「账号管理 / API Key 管理」里选择站点级访问令牌或 API Key
 2. **OAuth provider**：在左侧「OAuth 管理」里完成授权
 
 如果你不确定该去哪一页，先看 [上游接入](/upstream-integration)。
@@ -33,6 +33,8 @@
 ### Q: 以 NewAPI 为例，Access Token 在哪里生成？
 
 **A:** 通常路径是：**控制台 → 个人设置 → 安全设置 → 系统访问令牌**。  
+新版 New API 的访问令牌以 `nap_` 开头，添加连接时选「站点级访问令牌」，权限怎么勾选见 [上游接入](./upstream-integration.md#账号凭证类型)。
+
 如果你确实需要 Cookie 兜底，可在浏览器 `F12 → Application → Cookie` 获取对应登录态。
 
 ### Q: 什么情况下应该直接走 OAuth？
@@ -43,7 +45,7 @@
 
 **A:** AnyRouter 在 Metapi 中按 NewAPI 兼容站点处理，但不少实例会隐藏 Access Token 入口，或额外加登录盾。建议：
 
-1. 如果站点后台能生成系统访问令牌，优先用 Session 模式 + Access Token
+1. 如果站点后台能生成系统访问令牌，优先选「站点级访问令牌」
 2. 如果没有 Access Token 入口，或验证时被盾/认证页拦截，再改用 Cookie 导入
 3. 若返回 HTML 盾页错误，先在浏览器完成验证后再重新绑定
 

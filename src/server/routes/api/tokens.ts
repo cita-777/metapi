@@ -892,7 +892,7 @@ export async function tokensRoutes(app: FastifyInstance) {
           const wildcardRouteCount = result?.wildcardRouteCount ?? 0;
           return `路由选中概率刷新完成：精确模型 ${exactModelCount}，通配符路由 ${wildcardRouteCount}`;
         },
-        failureMessage: (currentTask) => `路由选中概率刷新失败：${currentTask.error || 'unknown error'}`,
+        failureMessage: (currentTask) => `路由选中概率刷新失败：${currentTask.error || '未知错误'}`,
       },
       async () => {
         await Promise.resolve();

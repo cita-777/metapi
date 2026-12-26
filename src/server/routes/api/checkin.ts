@@ -85,7 +85,7 @@ export async function checkinRoutes(app: FastifyInstance) {
             ? `全部账号签到完成：成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}\n${detail}`
             : `全部账号签到完成：成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
         },
-        failureMessage: (currentTask) => `全部账号签到任务失败：${currentTask.error || 'unknown error'}`,
+        failureMessage: (currentTask) => `全部账号签到任务失败：${currentTask.error || '未知错误'}`,
       },
       async () => {
         const results = await checkinAll({ accountIds, scheduleMode: config.checkinScheduleMode });

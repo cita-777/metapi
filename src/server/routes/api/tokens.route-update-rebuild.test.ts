@@ -480,7 +480,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid displayName. Expected string or null.',
+      message: '显示名称无效，应为字符串或空值',
     });
   });
 
@@ -498,7 +498,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid sourceRouteIds. Expected number[].',
+      message: '来源路由列表无效，应为正整数数组',
     });
   });
 
@@ -519,7 +519,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid enabled. Expected boolean.',
+      message: '启用状态无效，应为布尔值',
     });
   });
 
@@ -542,7 +542,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid accountId. Expected positive number.',
+      message: '连接 ID 无效，应为正整数',
     });
   });
 
@@ -574,7 +574,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid enabled. Expected boolean.',
+      message: '启用状态无效，应为布尔值',
     });
   });
 
@@ -601,7 +601,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
       success: false,
-      message: 'Invalid channels[].accountId. Expected positive number.',
+      message: '通道连接 ID 无效，应为正整数',
     });
   });
 

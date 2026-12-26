@@ -64,7 +64,7 @@ describe('authentication admission limits', () => {
     const blocked = await app.inject(invalidAdmin);
     expect(blocked.statusCode).toBe(429);
     expect(blocked.headers['retry-after']).toBe('50');
-    expect(blocked.json()).toEqual({ error: expect.stringContaining('authentication') });
+    expect(blocked.json()).toEqual({ error: '验证尝试次数过多，请稍后再试' });
     now += 50_000;
     expect((await app.inject(invalidAdmin)).statusCode).toBe(403);
   });
@@ -72,7 +72,7 @@ describe('authentication admission limits', () => {
   it('treats an empty admin Authorization header as missing', async () => {
     const response = await app.inject({ url: '/api/ping', headers: { authorization: '' } });
     expect(response.statusCode).toBe(401);
-    expect(response.json()).toEqual({ error: 'Missing Authorization header' });
+    expect(response.json()).toEqual({ error: '缺少管理员授权令牌' });
   });
 
   it('does not charge missing admin credentials or IP allowlist rejections', async () => {

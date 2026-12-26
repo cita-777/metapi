@@ -82,6 +82,16 @@ New API 支持三种凭证类型：
     - 系统访问令牌和用户 ID **（推荐非 AnyRouter 的其他 New API 站点使用）**
     - ![](./screenshots/account-management.png)
 - **自动解析：** 系统自动识别凭证类型并提取用户信息
+- **新版访问令牌（`nap_` 开头）：** 2026 年 9 月底之后的 New API 改用这种令牌，不需要用户 ID，旧版令牌在站点升级 30 天后停用。添加连接时选「站点级访问令牌」，不要填进「API Key」。在站点创建令牌时按需要勾选权限：
+
+  | 权限 | 用途 |
+  |------|------|
+  | `profile:read` | 验证账号，读取余额、模型和分组（必选） |
+  | `api_key:read`、`api_key:reveal` | 同步站点上的 API Key |
+  | `api_key:write` | 在 Metapi 里创建、删除站点上的 API Key |
+  | `wallet:write` | 签到 |
+
+  访问令牌默认 30 天过期，过期后在站点重新创建，再到 Metapi 更新这个连接的凭据。
 
 ##### 3. API Key（仅代理）
 

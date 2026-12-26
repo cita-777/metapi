@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import { ErrorText } from './ErrorText';
 
 /** 浮在页面底部的墨色操作条，例如批量操作、保存没有保存的改动。要直接放在长内容的容器里，才能一直吸在底部。 */
 export function InkDock({
@@ -16,7 +17,7 @@ export function InkDock({
   /** 固定在最右边的按钮。按钮多的时候只有中间的部分横向滚动。 */
   end?: ReactNode;
   /** 操作失败的原因，显示在操作条上方。 */
-  alert?: ReactNode;
+  alert?: ReactNode | Error | null;
   className?: string;
   children: ReactNode;
 }) {
@@ -32,7 +33,11 @@ export function InkDock({
           role="alert"
           className="cb-float pointer-events-auto max-h-40 max-w-[min(36rem,100%)] overflow-y-auto rounded-[18px] px-5 py-3 text-xs leading-relaxed font-medium break-words text-[var(--cb-down)]"
         >
-          {alert}
+          {typeof alert === 'string' || alert instanceof Error ? (
+            <ErrorText error={alert} expandable />
+          ) : (
+            alert
+          )}
         </p>
       )}
       <div
