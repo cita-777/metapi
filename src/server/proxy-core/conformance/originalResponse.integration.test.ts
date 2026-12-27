@@ -210,16 +210,37 @@ it('Messages 原文被拒后首次规范化重发成功，原样返回 SSE 且�
   expect((await f.logs())[0].firstByteLatencyMs).toBeGreaterThanOrEqual(0);
 });
 
-const partial = {
-  chat: 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
-  responses: 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n',
-  messages: firstMessage,
-  gemini: 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n',
+const textDelta = {
+  chat: (content: string) => ({ choices: [{ delta: { content } }] }),
+  responses: (delta: string) => ({ type: 'response.output_text.delta', output_index: 0, delta }),
+  messages: (text: string) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),
+  gemini: (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] }),
 };
+function textFrames(format: DownstreamFormat, chunks: string[]) {
+  return chunks.map(text => 'data: ' + JSON.stringify(textDelta[format](text)) + '\r\n\r\n').join('');
+}
+
+it.each(downstreamFormats)('%s 原样流保留独立和跨帧思考标签、重复字符，只记一次用量', async (format) => {
+  withConfig({ proxyEmptyContentFailEnabled: true });
+  const f = await fixture(format);
+  const chunks = ['<think>', '想', '想</thi', 'nk>答', '答'];
+  const frames = textFrames(format, chunks);
+  const body = format === 'messages' ? streams.messages.replace(firstMessage, firstMessage + frames)
+    : format === 'responses' ? frames + streams.responses.replace('"text":"雪"', '"text":"' + chunks.join('') + '"')
+      : frames + streams[format];
+  respond = (res) => { writeHeaders(res, true); res.end(body); };
+  const response = await harness.send(format, model, f.key.key, true);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from(body));
+  expect(response.status).toBe(201);
+  expect(requests).toBe(1);
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
+});
+
 for (const error of [false, true]) {
   it.each(downstreamFormats)('%s 已写出后遇到' + (error ? '错误事件' : '无终止事件就结束') + '只记失败，既不补帧也不重放', async (format) => {
     const f = await fixture(format, true, 2);
-    const body = partial[format] + (error ? 'event: error\ndata: {"error":{"message":"interrupted"}}\n\n' : '');
+    const body = (format === 'messages' ? firstMessage : '') + textFrames(format, ['<think>', 'partial</thi'])
+      + (error ? 'event: error\ndata: {"error":{"message":"interrupted"}}\n\n' : '');
     respond = (res) => { writeHeaders(res, true); res.end(body); };
     const response = await harness.send(format, model, f.key.key, true);
     expect(await response.text()).toBe(body);
@@ -534,12 +555,22 @@ it.each([true, false])('观察异常后到达 EOF，保留原字节和原绑定�
   expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, successCount: 0 });
 });
 
-it('Chat 空内容判断先于原样提交，仍返回错误并保留上游用量', async () => {
+it('Chat 仅有半截标签和 [DONE] 时，原样返回且不误判为空回复', async () => {
+  withConfig({ proxyEmptyContentFailEnabled: true });
+  const f = await fixture('chat');
+  const body = textFrames('chat', ['<th']) + 'data: [DONE]\n\n';
+  respond = (res) => { writeHeaders(res, true); res.end(body); };
+  const response = await harness.send('chat', model, f.key.key, true);
+  expect(await response.text()).toBe(body);
+  await vi.waitFor(async () => expect(await f.logs()).toMatchObject([{ status: 'success', totalTokens: null }]));
+});
+
+it.each(['', textFrames('chat', ['<thi', 'nk>', '</think>'])])('Chat 空内容判断先于原样提交，仍返回错误并保留上游用量 %#', async (prefix) => {
   withConfig({ proxyEmptyContentFailEnabled: true });
   const f = await fixture('chat');
   respond = (res) => {
     writeHeaders(res, true);
-    res.end('data: {"choices":[],"usage":{"prompt_tokens":3}}\n\ndata: [DONE]\n\n');
+    res.end(prefix + 'data: {"choices":[],"usage":{"prompt_tokens":3}}\n\ndata: [DONE]\n\n');
   };
   const response = await harness.send('chat', model, f.key.key, true);
   expect(response.status).toBe(502);
@@ -810,7 +841,7 @@ it.each(['messages', 'gemini', 'responses'] as const)('%s 只跳过横跨多个�
   const array = format === 'gemini';
   const head = array ? '[{"usageMetadata":{"promptTokenCount":3}},{"inlineData":{"data":"'
     : format === 'messages' ? firstMessage + 'data: {"type":"future","payload":"'
-      : partial.responses + 'event: response.completed\r\ndata: {"type":"response.completed","response":{"instructions":"';
+      : textFrames('responses', ['partial']) + 'event: response.completed\r\ndata: {"type":"response.completed","response":{"instructions":"';
   const tail = array ? ',\\"[]{}"}},{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":1,"totalTokenCount":4}}]'
     : format === 'messages' ? '"}\r\n\r\n' + streams.messages.slice(firstMessage.length)
       : '","usage":{"input_tokens":3,"output_tokens":1}}}\r\n\r\n';

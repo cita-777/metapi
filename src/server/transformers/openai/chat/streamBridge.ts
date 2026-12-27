@@ -43,13 +43,21 @@ function flushFinishingChoices(choices: OpenAiChatChoiceDelta[], context: Stream
   }
 }
 
+function* choiceParsers(context: StreamTransformContext) {
+  yield [0, context.thinkTagParser] as const;
+  for (const [index, choice] of choiceContexts.get(context) ?? []) {
+    yield [index, choice.thinkTagParser] as const;
+  }
+}
+
 export const openAiChatStream = {
   flushFinishingChoices,
+  choiceParsers,
   flushPending(context: StreamTransformContext): string[] {
     const tails: OpenAiChatChoiceDelta[] = [];
-    for (const [index, choice] of [[0, context] as const, ...(choiceContexts.get(context) ?? [])]) {
+    for (const [index, parser] of choiceParsers(context)) {
       const tail: OpenAiChatChoiceDelta = { index };
-      if (flushThinkTagDelta(choice.thinkTagParser, tail)) tails.push(tail);
+      if (flushThinkTagDelta(parser, tail)) tails.push(tail);
     }
     return tails.length ? openAiChatStream.serializeEvent({ choiceEvents: tails }, context) : [];
   },

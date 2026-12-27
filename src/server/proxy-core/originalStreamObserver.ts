@@ -157,6 +157,8 @@ export function createOriginalStreamObserver(
   let failure: string | undefined;
   let gap: string | undefined;
   let disabled = false;
+  let chat = protocol === 'chat' ? openAiChatStream.createContext('') : undefined;
+  let pendingChatText = false;
   const geminiState = gemini.createStreamState();
   const messages: Parameters<typeof consumeAnthropicSseEvent>[1] = createStreamTransformContext('');
   const downstream = createClaudeDownstreamContext();
@@ -232,11 +234,28 @@ export function createOriginalStreamObserver(
       completed ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
       ready = true;
     } else {
-      // 每帧独立判断是否已有输出，不在聚合器中累积回答或工具参数。
-      const normalized = openAiChatStream.normalizeEvent(payload, openAiChatStream.createContext(''), '', true);
+      // 首段内按 choice 跨帧识别标签。聚合器只看当前帧，不累积回答或工具参数。
+      const choices = Array.isArray(payload.choices);
+      const context = choices && chat ? chat : openAiChatStream.createContext('');
+      const normalized = openAiChatStream.normalizeEvent(payload, context, '', true);
       if (normalized.finishReason === 'error') failure ??= getResponsesStreamFailureMessage(payload);
       output ||= hasMeaningfulChatAggregateOutput(applyOpenAiChatStreamEvent(createOpenAiChatAggregateState(), normalized));
-      completed ||= Array.isArray(payload.choices) && hasUpstreamCompletion(payload, event.event);
+      if (output) chat = undefined;
+      if (chat && choices) {
+        pendingChatText = false;
+        let count = 0;
+        for (const [, parser] of openAiChatStream.choiceParsers(chat)) {
+          if (++count > 1024) {
+            gap ??= '候选数量超过观察上限';
+            chat = undefined;
+            break;
+          }
+          // 前导空白最终总会交还。原样流已保留原文，观察时只需记住它存在。
+          if (parser.leading) parser.leading = ' ';
+          pendingChatText ||= !!(parser.leading || parser.pending);
+        }
+      }
+      completed ||= choices && hasUpstreamCompletion(payload, event.event);
       ready ||= output;
     }
   };
@@ -283,7 +302,8 @@ export function createOriginalStreamObserver(
         stop(error);
       }
 
-      const empty = protocol === 'chat' && !output && config.proxyEmptyContentFailEnabled && !failure && !gap;
+      // 只有 [DONE] 或 EOF 时，半截标签仍是有效输出。这里只判断有无文字，不向原始字节流补帧。
+      const empty = protocol === 'chat' && !output && !pendingChatText && config.proxyEmptyContentFailEnabled && !failure && !gap;
       if (protocol === 'gemini') {
         const reason = gemini.getStreamFailure(geminiState);
         completed = !reason && !disabled;
