@@ -653,6 +653,8 @@ export const managementTranslations: Record<string, string> = {
   '{0}没有停用': '{0} not disabled',
   '正在撤销…': 'Undoing…',
   '已撤销': 'Undone',
+  '状态已变化，未撤销': 'The status changed, so nothing was undone',
+  '其余改动已撤销': 'The remaining changes were undone',
   '路由没有更新': 'Routes were not updated',
   '站点没有返回模型': 'The site returned no models',
   '正在读取模型': 'Loading models',

@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { persistAuthSession } from '../../../../authSession';
 import { deferred } from '../../../../test-utils/deferred';
 import { subscribeDomains } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
 import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
-import { site } from '@/testing/records';
+import { account, site } from '@/testing/records';
 import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
 import { SiteEditor } from './SiteEditor';
+import { useConnectionActions } from './useConnectionActions';
+import { useConnectionSwitches } from './useConnectionSwitches';
 
 setupPageTests();
 
@@ -173,6 +175,56 @@ describe('保存和批量操作的结果', () => {
     expect(result.current.error).toBe(message);
     expect(success).not.toHaveBeenCalled();
     end();
+  });
+});
+
+describe('连接检测回执', () => {
+  const connections = ['主力', '备用'].map((displayName, index) => account({
+    id: index + 1,
+    displayName,
+    credentialMode: 'session',
+    capabilities: { canCheckin: false, canRefreshBalance: true, proxyOnly: false },
+  }));
+  const unhealthy = { accountId: 1, status: 'failed', state: 'unhealthy', message: '站点健康检查超时' };
+
+  function Check({ quota = false, batch = false }) {
+    const power = useConnectionSwitches(connections, { view: '' });
+    const { check } = useConnectionActions({ power, quota, onEdit: vi.fn(), onModels: vi.fn() });
+    return <button onClick={() => void check(batch ? connections : connections.slice(0, 1))}>开始检测</button>;
+  }
+
+  it.each([
+    { quota: false, reason: unhealthy.message },
+    { quota: true, reason: '授权已过期' },
+  ])('单条检测已完成但失败时仍刷新连接，并直接显示原因“$reason”', async ({ quota, reason }) => {
+    server.on({
+      'POST /api/accounts/health/refresh': { success: true, results: [unhealthy] },
+      'POST /api/oauth/connections/quota/refresh-batch': {
+        success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: reason }],
+      },
+    });
+    const invalidated = vi.fn();
+    onTestFinished(subscribeDomains(['accounts'], invalidated));
+    renderPage(<Check quota={quota} />);
+    fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(reason);
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/状态检测已完成|额度已刷新/)).toBeNull();
+  });
+
+  it('批量检测保留每个异常连接的名字和原因，包括需要重试的连接', async () => {
+    const changed = {
+      accountId: 2, status: 'skipped', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
+    };
+    server.on({
+      'POST /api/accounts/health/refresh': ({ body }: { body: { accountId: number } }) => ({
+        success: true, results: [body.accountId === 1 ? unhealthy : changed],
+      }),
+    });
+    renderPage(<Check batch />);
+    fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(`部分操作未完成主力${unhealthy.message}备用${changed.message}`);
+    expect(screen.queryByText(/状态检测已完成/)).toBeNull();
   });
 });
 

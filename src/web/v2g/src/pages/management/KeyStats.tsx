@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useDomainResource } from "@/app/domainResources";
 import { LampBoard } from "@/components/shared/Lamps";
+import { GuardedLink, useEditorLeave } from "@/components/shared/ManagementUi";
 import { RowFailure } from "@/components/shared/RowFailure";
 import { SpecFigures } from "@/components/shared/Specs";
 import { formatDateTimeInputValue } from "../../../../dateTime";
@@ -35,6 +36,7 @@ const DARK: TrendSlot[] = Array.from({ length: 24 }, (_, index) => ({
 /** 一把密钥用了多少。灯柱是每个时段的请求数，颜色是有没有失败；指到哪一根，所有读数都换成那一段。 */
 export function KeyStats({ id }: { id: number }) {
   const navigate = useNavigate();
+  const leave = useEditorLeave();
   const [range, setRange] = useState<TrendRange>("24h");
   const [active, setActive] = useState<TrendSlot | null>(null);
   const resource = useDomainResource(
@@ -62,13 +64,13 @@ export function KeyStats({ id }: { id: number }) {
           <p className="cb-muted min-w-0 truncate text-control font-semibold tabular-nums">
             {active ? <span translate="no">{active.name}</span> : "请求"}
           </p>
-          <Link
+          <GuardedLink
             to={logs}
             className="cb-muted -my-1 -mr-2 flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium outline-none hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)] focus-visible:ring-2 focus-visible:ring-ring"
           >
             使用日志
             <ArrowRight aria-hidden="true" className="size-3.5" />
-          </Link>
+          </GuardedLink>
         </div>
         <p className="cb-kept mt-3 flex items-baseline gap-3">
           <span className="text-[2.125rem] leading-none font-semibold tracking-[-0.035em]">
@@ -94,7 +96,7 @@ export function KeyStats({ id }: { id: number }) {
           onOpen={(slot) => {
             if (slot.end === 0) return;
             const at = (time: number) => encodeURIComponent(formatDateTimeInputValue(new Date(time)));
-            void navigate(`${logs}&from=${at(slot.start)}&to=${at(slot.end)}`);
+            leave(() => void navigate(`${logs}&from=${at(slot.start)}&to=${at(slot.end)}`));
           }}
           className="cb-kept mt-5 h-20"
         />

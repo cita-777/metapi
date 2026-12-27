@@ -61,7 +61,7 @@ const GLOBAL = '0';
 
 const OUTCOMES: readonly { lamp: LampState; label: string; view: string }[] = [
   { lamp: 'on', label: '成功', view: 'success' },
-  { lamp: 'warn', label: '换过通道', view: 'failed' },
+  { lamp: 'warn', label: '换过通道', view: 'retried' },
   { lamp: 'error', label: '失败', view: 'failed' },
   { lamp: 'off', label: '客户端断开', view: 'stopped' },
 ];

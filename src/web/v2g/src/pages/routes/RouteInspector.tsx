@@ -154,8 +154,9 @@ export function RouteInspector({
     [],
   );
 
-  /** 新建时动过通道没有。没动过就跟着模型走，换一个模型重新列。 */
-  const [taken, setTaken] = useState(false);
+  /** 新建时动过通道没有。换模型后若还留着手动添加的其他来源，也按草稿保存。 */
+  const [editedChannels, setEditedChannels] = useState(false);
+  const taken = editedChannels || draft.channels.length > 0;
   const setExactModel = useCallback(
     (modelId: string) => {
       setTyped((prev) => ({ ...prev, exact: modelId }));
@@ -164,7 +165,7 @@ export function RouteInspector({
         // 新建时换了模型，按原来的模型加的通道就用不上了。
         ...(create && { channels: prev.channels.filter(({ sourceModel }) => sourceModel !== prev.modelId) }),
       }));
-      setTaken(false);
+      setEditedChannels(false);
     },
     [create, patch],
   );
@@ -214,23 +215,25 @@ export function RouteInspector({
   /** 新建时选好模型，会自动加入的通道就先列出来，马上能看到请求怎么分，也能直接改。 */
   const planned = useMemo(
     () =>
-      create && !taken && !grouped && draft.channels.length === 0 && isExact(draft.modelId)
+      create && !taken && !grouped && isExact(draft.modelId)
         ? candidates
-            .filter(({ sourceModel, status, offered }) => sourceModel === draft.modelId && status === 'ok' && offered)
+            .filter((connection) =>
+              connection.sourceModel === draft.modelId && isReachable(connection, connection) && connection.offered,
+            )
             .map((connection, index) =>
               newChannel(connection, `new:${connection.accountId}:${connection.tokenId ?? 'direct'}`, index),
             )
         : [],
-    [create, taken, grouped, draft.channels.length, draft.modelId, candidates],
+    [create, taken, grouped, draft.modelId, candidates],
   );
-  /** 画面上的这条路由，保存的也是它。 */
+  /** 自动加入的通道只供预览，手动调整后才由 setChannels 写入草稿。 */
   const shown = useMemo(
     () => (planned.length > 0 ? { ...draft, channels: planned } : draft),
     [draft, planned],
   );
   const setChannels = (next: (channels: RouteChannel[]) => RouteChannel[]) => {
     patch((prev) => ({ channels: next(prev.channels.length > 0 ? prev.channels : planned) }));
-    setTaken(true);
+    setEditedChannels(true);
   };
   const preview = useRoutePreview({ route: shown, model: requestModel, connById, data: resource.data, settled });
 
@@ -374,7 +377,7 @@ export function RouteInspector({
     try {
       await settled();
       if (controller.signal.aborted) return;
-      await persistRouteDraft(shown, controller.signal);
+      await persistRouteDraft(draft, controller.signal, { manageChannels: !create || taken });
       invalidateDomains(['routes', 'models'], session);
       await resource.reload({ silent: true });
       if (controller.signal.aborted) return;
@@ -514,9 +517,10 @@ export function RouteInspector({
       return taken ? '不选则自动加入提供这个模型的连接' : '没有可用的连接提供这个模型，请求会失败';
     }
     if (shown.channels.length === 1) return '只有一条通道，它不可用时请求会失败';
-    if (draft.strategy !== 'weighted' || grouped) return '';
+    if (draft.strategy === 'round_robin' || grouped) return '';
     // 有两条以上的通道在同一档里才有分界线。触屏上不能拖动通道。
-    const divided = buildChannelPriorityBuckets(shown.channels).some(({ channels }) => channels.length > 1);
+    const divided = draft.strategy === 'weighted' &&
+      buildChannelPriorityBuckets(shown.channels).some(({ channels }) => channels.length > 1);
     return (
       <>
         <span className="[@media(hover:none)]:hidden">
@@ -588,7 +592,9 @@ export function RouteInspector({
                   </SegmentedControlItem>
                 ))}
               </SegmentedControl>
-              <p className="cb-faint text-xs leading-5">{ROUTE_MODES[mode].desc}</p>
+              <p className="cb-faint text-xs leading-5">
+                {mode === 'stable_first' ? '优先使用近期成功率高的站点，健康站点按优先级轮转' : ROUTE_MODES[mode].desc}
+              </p>
             </div>
 
             {/* 合并路由的通道在来源路由里维护，这里只展示。 */}

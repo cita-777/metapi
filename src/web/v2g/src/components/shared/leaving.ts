@@ -4,9 +4,11 @@
  * 浏览器通知后退时地址已经变了，所以抢在路由前面接住，把历史推回原位，等用户决定。
  */
 interface Guard {
-  ask: () => void;
+  ask: (resume: () => void) => void;
   /** 表单所在的那条历史。 */
   at: number | null;
+  /** 等浏览器推回表单以后，再询问是否继续去这个位置。 */
+  target?: number;
 }
 
 const guards: Guard[] = [];
@@ -23,10 +25,21 @@ function intercept(event: PopStateEvent) {
   // 去了不是路由写的地址，算不出该推回几步，照常放行。
   if (!guard || guard.at === null || to === null) return;
   event.stopImmediatePropagation();
-  // 相等就是刚推回来的这一次。
-  if (to === guard.at) return;
-  window.history.go(guard.at - to);
-  guard.ask();
+  if (to !== guard.at) {
+    guard.target = to;
+    window.history.go(guard.at - to);
+    return;
+  }
+  // 历史移动是异步的。回到表单后再允许确认，避免用户立即放弃时误以为已经到了目标页。
+  const target = guard.target;
+  if (target === undefined) return;
+  guard.target = undefined;
+  guard.ask(() => {
+    releaseBack();
+    // 保存成功关闭抽屉时可能已经退过一步，按现在的位置补齐剩下的步数。
+    const nowAt = indexOf(window.history.state);
+    if (nowAt !== null && target !== nowAt) window.history.go(target - nowAt);
+  });
 }
 
 /**
@@ -37,8 +50,8 @@ export function watchBack(): void {
   window.addEventListener('popstate', intercept);
 }
 
-/** 表单改过以后调用，返回的函数取消守卫。用户按后退时留在原地，改为调用 ask。 */
-export function guardBack(ask: () => void): () => void {
+/** 表单改过以后调用，返回的函数取消守卫。用户按后退时留在原地，确认离开后调用 resume。 */
+export function guardBack(ask: Guard['ask']): () => void {
   const guard: Guard = { ask, at: indexOf(window.history.state) };
   guards.push(guard);
   return () => {

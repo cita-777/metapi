@@ -43,7 +43,10 @@ it('找不到通道的模型按名称合并并保留最新时间，只有一次�
   const matching = { ...route({ modelPattern: 'model-*' }), requestCount: 0, siteNames: [], channelCount: 1, enabledChannelCount: 0 };
   expect(queue({ stranded, routes: [matching] })).toMatchObject([{ route: { id: matching.id } }]);
   expect(queue({ stranded, routes: [{ ...matching, enabledChannelCount: 1 }] })).toEqual([]);
-  expect(queue({ stranded, routes: [{ ...matching, routeMode: 'explicit_group' }] })).toEqual([]);
+  const group = { ...matching, routeMode: 'explicit_group' as const };
+  expect(queue({ stranded, routes: [group] })).toMatchObject([{ kind: 'model', route: { id: group.id } }]);
+  expect(queue({ stranded, routes: [{ ...group, enabledChannelCount: 1 }] })).toEqual([]);
+  expect(queue({ stranded, routes: [{ ...group, enabled: false, enabledChannelCount: 1 }] })).toHaveLength(1);
 });
 
 it('密钥已耗尽时优先提示当前限制，恰好剩三天也会提醒', () => {
@@ -63,4 +66,11 @@ it('提高额度以限额和已用量中较大者为准，保留两位有效数�
   expect(higherLimits(0, 0)).toEqual([15, 20]);
   expect(higherLimits(100, 127)).toEqual([200, 260]);
   expect(higherLimits(0.015, 0.01)).toEqual([0.023, 0.03]);
+  expect(higherLimits(1, 1, 'cost')).toEqual([1.5, 2]);
+});
+
+it('提高请求次数时先向上取整再去重，上限要大于已用次数', () => {
+  expect(higherLimits(1, 1, 'requests')).toEqual([2]);
+  expect(higherLimits(2, 2, 'requests')).toEqual([3, 4]);
+  expect(higherLimits(1, 3, 'requests')).toEqual([5, 6]);
 });

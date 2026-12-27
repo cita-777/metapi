@@ -132,10 +132,11 @@ export function demoLog(index: number, timeOf: (index: number) => number, routes
   const { id: accountId } = channel.account;
   const id = DEMO_LOG_COUNT - index;
   const clientFamily = clientFamilyOf(roll(origin, 7));
-  const session = clientFamily ? `[client:${clientFamily}] [session:demo-${DEMO_LOG_COUNT - origin}] ` : '';
+  const client = clientFamily ? `[client:${clientFamily}] ` : '';
+  const session = `[session:demo-${DEMO_LOG_COUNT - origin}]`;
   const called = CALLED.get(clientFamily) ?? '/v1/chat/completions';
   const note = (upstream: string | null, message = '') =>
-    `${session}[downstream:${called}] ${upstream ? `[upstream:${upstream}] [usage:upstream] ` : ''}${message}`.trim();
+    `${client}${session} [downstream:${called}] ${upstream ? `[upstream:${upstream}] [usage:upstream] ` : ''}${message}`.trim();
   const base: InsightLog = {
     ...usageLog(scenario, 0, entity),
     id, routeId: record.id, retryCount: tries, clientFamily,
@@ -177,7 +178,7 @@ export function demoLog(index: number, timeOf: (index: number) => number, routes
         }
       : nothing),
     createdAt: secondOf(tries === 0 ? timeOf(index) : before + latencyMs + 400),
-    status: done ? 'success' : 'failed',
+    status: done ? 'success' : handedOn(index, routes) ? 'retried' : 'failed',
     httpStatus: failed ? (limited ? 429 : 503) : 200,
     terminationReason: left ? 'client_abort' : done ? 'completed' : 'upstream_error',
     errorMessage: note(upstream, left ? '客户端断开了连接' : done ? '' : limited ? '模拟上游限流，请稍后再试' : '模拟上游暂不可用'),

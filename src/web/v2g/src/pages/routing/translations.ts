@@ -768,6 +768,8 @@ export const routingTranslations: Record<string, string> = {
   '拖到这里，设为最优先': 'Drop here for top priority',
   '拖动调整优先级': 'Drag to change priority',
   '优先使用': 'Used first',
+  '顺位 P{0}': 'Rotation order P{0}',
+  '优先使用近期成功率高的站点，健康站点按优先级轮转': 'Prefers sites with a high recent success rate and rotates through healthy sites in priority order',
   'P{0} 都不可用时使用': 'Used when all of P{0} is unavailable',
   '{0}，P{1} 第 {2} 条{3}': '{0}, P{1}, position {2}{3}',
   '，按上下方向键调整顺序': ', press the up or down arrow key to reorder',

@@ -23,10 +23,11 @@ const day = (offset: number) => {
 const items = (count: number, from = 1): Item[] =>
   Array.from({ length: count }, (_, index) => ({ id: from + index, at: day(0) }));
 
-function Page({ load, narrowed = false, onClear = () => {} }: {
+function Page({ load, narrowed = false, onClear = () => {}, aside }: {
   load: (query: { q: string; offset: number; limit: number }) => Result;
   narrowed?: boolean;
   onClear?: () => void;
+  aside?: (rows: readonly Item[], whole: boolean) => string;
 }) {
   const feed = useFeedState({ pageSize: 25 });
   const { rows, total, status } = load(feed);
@@ -38,6 +39,7 @@ function Page({ load, narrowed = false, onClear = () => {} }: {
       total={total}
       status={status}
       dateOf={(row) => row.at}
+      aside={aside}
       narrowed={narrowed}
       onClear={onClear}
       empty="还没有记录"
@@ -73,6 +75,22 @@ it('翻页改变请求的位置，换搜索词回到第一页', async () => {
   fireEvent.change(screen.getByRole('searchbox', { name: '搜索记录' }), { target: { value: '超时' } });
   expect(await screen.findByText('第 1 条')).toBeTruthy();
   expect(load.mock.lastCall![0]).toMatchObject({ q: '超时', offset: 0 });
+});
+
+it('回到第一页还在读取时，留在屏幕上的第二页首日仍然不是整天', () => {
+  const rows = [{ id: 26, at: day(0) }, { id: 27, at: day(1) }];
+  const page = renderPage(
+    <Page
+      load={({ offset }) => offset ? { rows, total: 27, status: 'ready' } : { status: 'loading' }}
+      aside={(_, whole) => whole ? '全天' : '部分'}
+    />,
+    { path: '/list?page=2' },
+  );
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+  expect(page.address()).toBe('/list');
+  expect(screen.getByText('第 26 条')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '今天' })).getByText('部分')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '昨天' })).getByText('全天')).toBeTruthy();
 });
 
 it('记录变少、当前页已经不存在时，跳到最后一页', async () => {

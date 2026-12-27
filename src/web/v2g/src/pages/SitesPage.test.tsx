@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
+import { clearAuthSession } from '../../../authSession';
+import { inTurn } from '@/components/shared/inTurn';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { pause } from '@/testing/pause';
 import { account, site } from '@/testing/records';
 import SitesPage from './SitesPage';
 // 页面按需加载这些抽屉，先加载好，测试不用等。
@@ -433,9 +436,49 @@ describe('批量操作', () => {
         'POST /api/routes/rebuild',
       ]),
     );
+    expect(await screen.findByText('已撤销')).toBeTruthy();
     expect([powered('晨星'), line('主力'), line('备用')]).toEqual([true, '可用', '已停用']);
     // 服务器上也回到了原来的样子。
     expect(stored.accounts.filter(({ siteId }) => siteId === 1).map(({ status }) => status)).toEqual(['active', 'disabled']);
+  });
+
+  it('一起撤销站点和连接时又拨回了站点，只确认其余改动', async () => {
+    server.on(switching);
+    open();
+    await wall();
+    pick('远山', '主力');
+    batch('停用');
+    await screen.findByText('已停用 1 个站点和 1 个连接');
+    await reread();
+    const before = pause();
+    void inTurn(() => before.done);
+    press('撤销');
+    fireEvent.click(screen.getByRole('switch', { name: '启用站点 远山' }));
+    before.finish();
+    expect(await screen.findByText('其余改动已撤销')).toBeTruthy();
+    expect([powered('远山'), line('主力')]).toEqual([false, '可用']);
+    expect(server.requests('POST /api/sites/batch')).toHaveLength(1);
+    expect(screen.queryByText('已撤销')).toBeNull();
+  });
+
+  it('撤销站点还在排队时退出登录，关闭进度，不提示撤销成功', async () => {
+    server.on(switching);
+    open();
+    await wall();
+    pick('远山');
+    batch('停用');
+    await screen.findByText('已停用 1 个站点');
+    const before = pause();
+    void inTurn(() => before.done);
+    press('撤销');
+    await act(async () => {
+      clearAuthSession();
+      before.finish();
+      await inTurn(async () => {});
+    });
+    await vi.waitFor(() => expect(screen.queryByText('正在撤销…')).toBeNull());
+    expect(screen.queryByText('已撤销')).toBeNull();
+    expect(server.writes()).toEqual(['POST /api/sites/batch']);
   });
 
   it('批量使用系统代理只作用于站点', async () => {
@@ -550,6 +593,32 @@ describe('启用和停用', () => {
     await waitFor(async () => expect(await names()).toHaveLength(6));
     press(/^需要处理/);
     await waitFor(async () => expect(await names()).toEqual(['云雀']));
+  });
+
+  it('没有模型的连接启用成功后，紧接着的停用失败，仍会读取模型', async () => {
+    const enabled = pause();
+    const waiting = connection({ id: 13, siteId: 1, displayName: '新连接', status: 'disabled', modelCount: 0 });
+    server.on({
+      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
+        if (request.body.status === 'disabled') return reply(500, { message: '数据库忙' });
+        await enabled.done;
+        return switching['PUT /api/accounts/:id'](request);
+      },
+      'POST /api/accounts/:id/coverage': () => {
+        stored.accounts = [{ ...waiting, status: 'active', modelCount: 5 }];
+        return { success: true, result: { status: 'success', modelCount: 5 } };
+      },
+    });
+    open('/sites', { accounts: [waiting] });
+    await wall();
+    await chooseFromMenu('新连接', '启用');
+    await vi.waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(1));
+    await chooseFromMenu('新连接', '停用');
+    enabled.finish();
+    expect(await alertText()).toContain('没有停用：数据库忙');
+    expect(await screen.findByTitle('5 个模型')).toBeTruthy();
+    expect(line('新连接')).toBe('可用');
+    expect(server.writes()).toEqual(['PUT /api/accounts/13', 'PUT /api/accounts/13', 'POST /api/accounts/13/coverage']);
   });
 
   it('启用还没有模型的连接后接着读取，没读到就写在这一行，可以重试', async () => {

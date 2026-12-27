@@ -1,5 +1,7 @@
 import {
+  createContext,
   isValidElement,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -10,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, Pencil, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -40,11 +43,12 @@ import {
   ConfirmationPopoverTrigger,
   ConfirmationPopoverContent,
 } from "@/components/ui/overlays";
+import { afterDrawerClose } from "./address";
 import { useDock } from "./dock";
 import { InnerDrawers, Leave, useShell } from "./Drawers";
 import { ErrorText } from "./ErrorText";
 import { LeaveBar } from "./LeaveBar";
-import { guardBack } from "./leaving";
+import { guardBack, releaseBack } from "./leaving";
 import { PiMascot } from "./PiMascot";
 import { openRecord } from "./records";
 import { pressUnder, RecordSteps } from "./RecordSteps";
@@ -462,6 +466,38 @@ function TitleField({
   );
 }
 
+const EditorLeave = createContext<(go: () => void) => void>((go) => go());
+
+/** 面板内的跳转和关闭面板一样，先处理没保存的改动。面板外直接跳转。 */
+export function useEditorLeave() {
+  return useContext(EditorLeave);
+}
+
+/** 只接管当前窗口里的站内跳转，另开标签页等操作仍交给浏览器。 */
+export function GuardedLink({
+  to,
+  onClick,
+  ...props
+}: Pick<ComponentProps<typeof Link>, "to" | "target" | "onClick" | "className" | "children">) {
+  const leave = useEditorLeave();
+  const navigate = useNavigate();
+  return (
+    <Link
+      {...props}
+      to={to}
+      onClick={(event) => {
+        onClick?.(event);
+        if (
+          event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+          event.shiftKey || event.altKey || (props.target && props.target !== "_self")
+        ) return;
+        event.preventDefault();
+        leave(() => void navigate(to));
+      }}
+    />
+  );
+}
+
 export function Editor({
   title,
   name,
@@ -510,6 +546,7 @@ export function Editor({
 }) {
   const id = useId();
   const shell = useShell();
+  const location = useLocation();
   const dockedWidth = useDock(shell.present);
   const docked = dockedWidth !== null;
   const content = JSON.stringify(draft);
@@ -523,8 +560,12 @@ export function Editor({
   /** 有没保存的内容又要离开时先问一句，这里记着要去哪。只是关上面板时没有 next。 */
   const [leaving, setLeaving] = useState<{ next?: () => void } | null>(null);
   const leave = (next: () => void) => (dirty ? setLeaving({ next }) : next());
+  const leaveEditor = (go: () => void) => leave(() => {
+    releaseBack();
+    go();
+  });
   const shut = () => (dirty ? setLeaving({}) : onClose());
-  useEffect(() => (dirty ? guardBack(() => setLeaving({})) : undefined), [dirty]);
+  useEffect(() => (dirty ? guardBack((resume) => setLeaving({ next: resume })) : undefined), [dirty]);
   /** 选了“保存”，存好、面板关上以后去刚才要去的地方。没存成或者又接着改，就留在这里。 */
   const next = useRef<(() => void) | undefined>(undefined);
   const saveThenGo = () => {
@@ -533,18 +574,19 @@ export function Editor({
     next.current = leaving?.next;
     form.current.requestSubmit();
   };
+  const previousContent = useRef(content);
   useEffect(() => {
-    if (error && !saving) next.current = undefined;
-  }, [error, saving]);
-  useEffect(() => {
-    next.current = undefined;
-  }, [content]);
+    // 分步保存会暂时撤下草稿。恢复同一份草稿时，仍要去用户选好的下一条。
+    const edited = content !== undefined && content !== previousContent.current;
+    if (content !== undefined) previousContent.current = content;
+    if (!saving && (error || edited)) next.current = undefined;
+  }, [content, error, saving]);
   useEffect(() => {
     if (shell.present) return;
     const go = next.current;
     next.current = undefined;
-    go?.();
-  }, [shell.present]);
+    if (go) afterDrawerClose(location, go);
+  }, [shell.present, location]);
   /** 接着改：问的话收起来，焦点回到刚才在填的地方。 */
   const field = useRef<HTMLElement | null>(null);
   const stay = () => {
@@ -586,7 +628,7 @@ export function Editor({
   useEffect(() => {
     if (error && !saving && document.activeElement === document.body) saveButton.current?.focus();
   }, [error, saving]);
-  return (
+  const panel = (
     <InnerDrawers>
       <Sheet
         open={shell.present}
@@ -731,6 +773,7 @@ export function Editor({
       </Sheet>
     </InnerDrawers>
   );
+  return <EditorLeave value={leaveEditor}>{panel}</EditorLeave>;
 }
 /**
  * 进到第二层时从头看起，回来时停在原来的位置，焦点也跟着走。返回有没有换过层，换过才放动画。

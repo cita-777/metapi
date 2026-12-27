@@ -176,6 +176,7 @@ export const dashboardTranslations: Record<string, string> = {
   '模型详情': 'Model details',
   '打开密钥': 'Open key',
   '{0} 件事需要处理': '{0} {0|thing|things} to fix',
+  '未能核对待处理事项': 'Could not check for issues',
   '还有 {0} 件': '{0} more',
   '经常失败': 'Fails often',
   '最近 {0} 次调用失败 {1} 次': '{1} of the last {0} {0|call|calls} failed',

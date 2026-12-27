@@ -227,7 +227,7 @@ function KeyItem({ item }: { item: ItemOf<'key'> }) {
       { label: '永不过期', onSelect: () => queue.editKey(key, '没有延长', { expiresAt: null }) },
     ]
     : [
-      ...higherLimits(max, used).map((value): RowAction => ({
+      ...higherLimits(max, used, limit).map((value): RowAction => ({
         label: `提高到 ${spends ? formatUsd(value, { compact: true }) : `${formatInteger(value)} 次`}`,
         onSelect: () => queue.editKey(key, '没有提高', { [field]: value }),
       })),
@@ -309,9 +309,15 @@ export function AttentionList(desk: Desk) {
         aria-label={t('需要处理')}
         className={cn(
           '@container/queue [transition:margin_0.42s_cubic-bezier(0.16,1,0.3,1)]',
-          items.length > 0 ? '-mt-2 mb-8' : 'mb-0 delay-[900ms]',
+          items.length > 0 || queue.checkError ? '-mt-2 mb-8' : 'mb-0 delay-[900ms]',
         )}
       >
+        {queue.checkError && (
+          <RowFailure
+            failure={{ what: '未能核对待处理事项', error: queue.checkError, retry: queue.retryChecks }}
+            className="py-2 text-sm"
+          />
+        )}
         {/* 各列的宽度由几行一起决定，名称短时后面的话就跟得近。 */}
         <ul className="@2xl/queue:grid @2xl/queue:grid-cols-[auto_auto_fit-content(16rem)_minmax(0,1fr)_auto_auto_auto] @2xl/queue:gap-x-3">
           <AnimatePresence custom={queue.isSolved}>

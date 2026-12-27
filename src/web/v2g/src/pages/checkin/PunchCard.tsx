@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useLampCursor } from '@/components/shared/Lamps';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,7 @@ interface Line {
 /** 打卡表：亮着的孔是签到成功，越亮奖励越多；红的是失败，暗的是跳过，小点是没有签到。 */
 export function PunchCard({
   rows,
-  days,
+  days: allDays,
   selected,
   active,
   onActive,
@@ -40,12 +40,28 @@ export function PunchCard({
   onSelect: (accountId: string | null) => void;
 }) {
   const { t, language } = useI18n();
+  const container = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const node = container.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (width <= 0) return;
+      const rootFontSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setNarrow(width < 34 * rootFontSize);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // 与 @container punch 的断点一致。首帧由 data-old 隐藏，量到宽度后键盘也只遍历可见日期。
+  const named = rows.length <= MAX_NAMED;
+  const days = named && narrow ? allDays.slice(-NARROW_DAYS) : allDays;
   const last = days.length - 1;
   const dayName = (index: number) =>
     index === last
       ? t('今天')
       : new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric' }).format(days[index]);
-  const named = rows.length <= MAX_NAMED;
   const activeDay = active ? days.indexOf(active.day) : -1;
   const lines: Line[] = named
     ? rows.map((cells) => {
@@ -55,7 +71,7 @@ export function PunchCard({
         const lit = active ? active.account.id === account.id : id === selected;
         return {
           id,
-          cells,
+          cells: narrow ? cells.slice(-NARROW_DAYS) : cells,
           dim: selected !== null && id !== selected,
           label: (
             <button
@@ -93,7 +109,7 @@ export function PunchCard({
   /** 窄的时候不显示的一列。 */
   const old = (index: number) => (named && index < size - NARROW_DAYS ? '' : undefined);
   return (
-    <div className="@container/punch flex min-w-0 flex-col justify-center">
+    <div ref={container} className="@container/punch flex min-w-0 flex-col justify-center">
       <div
         style={{ '--all': size, '--fewer': named ? Math.min(size, NARROW_DAYS) : size } as CSSProperties}
         className={cn('cb-punch', !named && 'cb-punch-days')}

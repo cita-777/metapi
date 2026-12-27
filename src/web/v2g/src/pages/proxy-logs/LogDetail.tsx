@@ -26,6 +26,7 @@ const rescued = (name: string, last: InsightLog) =>
 export function LogDetail({
   id,
   rows,
+  filtered,
   accounts,
   keys,
   clients,
@@ -35,6 +36,8 @@ export function LogDetail({
   id: number;
   /** 列表这一页的日志。先用它显示，不用等读取；也用来找同一次请求的其他尝试。 */
   rows: readonly InsightLog[];
+  /** 列表可能缺少同一请求的其他尝试，不能据此关联。 */
+  filtered: boolean;
   accounts: Parameters<typeof resolveLogConnectionLabel>[1];
   /** 现有的下游密钥，还没读到时为 undefined。 */
   keys: readonly ManagementDownstreamKey[] | undefined;
@@ -53,7 +56,7 @@ export function LogDetail({
   const seen = useRef<readonly InsightLog[]>([]);
   const listed = rows.find((log) => log.id === id) ?? seen.current.find((log) => log.id === id);
   const detail = (resource.data?.id === id ? resource.data : null) ?? listed ?? null;
-  const attempts = useAttempts(detail, rows);
+  const attempts = useAttempts(detail, rows, filtered);
   seen.current = attempts;
   const place = attempts.findIndex((log) => log.id === id);
   const next = attempts[place + 1];
@@ -95,7 +98,7 @@ export function LogDetail({
       <ResourceFeedback loading={resource.loading && !detail} error={resource.error} retry={() => void resource.reload()} />
       {detail && (
         <>
-          {failure ? (
+          {failure && (
             <div className="cb-trip-text">
               <span aria-hidden="true" data-state={lamp} className="cb-lamp cb-trip-lamp" />
               <p className="text-2xl leading-8 font-semibold tracking-[-0.03em]">{failure.short}</p>
@@ -103,11 +106,12 @@ export function LogDetail({
                 {next ? rescued(resolveLogConnectionLabel(next, accounts).label, last) : failure.hint}
               </p>
             </div>
-          ) : (
+          )}
+          {(!failure || detail.latencyMs !== null || detail.estimatedCost !== null) && (
             <div className="cb-trip-text">
               <SpecFigures
                 items={[
-                  { label: '耗时', value: formatDurationMs(detail.latencyMs) },
+                  { label: '耗时', value: (!failure || detail.latencyMs !== null) && formatDurationMs(detail.latencyMs) },
                   {
                     label: '费用',
                     value: detail.estimatedCost !== null && formatUsd(detail.estimatedCost),
@@ -115,7 +119,7 @@ export function LogDetail({
                   },
                 ]}
               />
-              {whole && <p className="cb-muted mt-3 text-xs tabular-nums">{`连同前面失败的，一共等了 ${formatDurationMs(whole)}`}</p>}
+              {!failure && whole && <p className="cb-muted mt-3 text-xs tabular-nums">{`连同前面失败的，一共等了 ${formatDurationMs(whole)}`}</p>}
             </div>
           )}
           <RequestTrip

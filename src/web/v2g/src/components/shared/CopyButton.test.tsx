@@ -28,6 +28,23 @@ it('点了才读取内容，复制好以后在原处说明，过一会儿收起'
   expect(screen.queryByText('已复制')).toBeNull();
 });
 
+it('读取中标为忙碌，不能重复点击，复制完成后恢复可用', async () => {
+  let finish!: (text: string) => void;
+  const read = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+  renderPage(<CopyButton aria-label="复制密钥" value={read} />);
+  press();
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: '复制密钥' });
+  expect(button.getAttribute('aria-busy')).toBe('true');
+  expect(button.disabled).toBe(true);
+  press();
+  expect(read).toHaveBeenCalledOnce();
+  finish('sk-full');
+  expect(await screen.findByText('已复制')).toBeTruthy();
+  expect(button.hasAttribute('aria-busy')).toBe(false);
+  expect(button.disabled).toBe(false);
+  expect(copied()).toEqual(['sk-full']);
+});
+
 it('没读到内容时写明原因，不说已复制', async () => {
   renderPage(<CopyButton aria-label="复制密钥" value={() => Promise.reject(new Error('密钥已被删除'))} />);
   press();

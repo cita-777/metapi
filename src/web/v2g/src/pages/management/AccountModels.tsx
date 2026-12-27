@@ -67,7 +67,7 @@ export function AccountModels({
     ? models.filter(({ name }) => needles.some((needle) => name.toLowerCase().includes(needle)))
     : models;
   const missing = resource.data
-    ? names.filter((_, index) => models.every(({ name }) => name.toLowerCase() !== needles[index]))
+    ? names.filter((candidate) => models.every(({ name }) => name !== candidate))
     : [];
   const setDisabled = (name: string, disabled: boolean) => {
     void action.run(

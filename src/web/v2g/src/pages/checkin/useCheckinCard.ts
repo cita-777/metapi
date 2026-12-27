@@ -77,7 +77,7 @@ export function useCheckinCard(accounts: readonly ManagementAccount[] | undefine
   const card = useMemo(() => {
     // 以前的读不到时，先只看今天。
     const ready = now.data && (past.data || past.error);
-    const first = past.data ? firstWholeDay(past.data, today) : midnight(today, CARD_DAYS - 1);
+    const first = past.data ? firstWholeDay(past.data, today) : past.error ? today : midnight(today, CARD_DAYS - 1);
     const days: number[] = [];
     for (let ago = CARD_DAYS - 1; ago >= 0; ago -= 1) {
       const day = midnight(today, ago);

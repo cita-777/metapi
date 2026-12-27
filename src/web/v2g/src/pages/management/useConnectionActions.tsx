@@ -60,16 +60,15 @@ export function useConnectionActions({
     const stopping = new AbortController();
     const options = { signal: signal ? AbortSignal.any([signal, stopping.signal]) : stopping.signal };
     const failedItems: { name: string; message: string }[] = [];
-    let troubled = 0;
     let done = 0;
     const [only] = accounts.length === 1 ? accounts : [];
     if (only) say(label());
     for (const [index, account] of accounts.entries()) {
       if (!only) say(label(`${index + 1}/${accounts.length}`), () => stopping.abort());
       try {
-        const [trouble] = commandFailures(commandResult(await request(account, options)));
-        if (trouble && only) throw new Error(trouble.error);
-        if (trouble) troubled += 1;
+        // 检测失败也会更新连接状态。把回执交给 useResourceAction 刷新数据后再提示。
+        const failures = commandFailures(commandResult(await request(account, options)));
+        for (const { error } of failures) failedItems.push({ name: account.displayName, message: error });
       } catch (error) {
         if (stopping.signal.aborted) break;
         if (only || signal?.aborted) throw error;
@@ -77,8 +76,7 @@ export function useConnectionActions({
       }
       done += 1;
     }
-    const message = [finish(done, stopping.signal.aborted), troubled > 0 && `${troubled} 个异常`].filter(Boolean).join('，');
-    return { success: true, failedItems, message };
+    return { success: true, failedItems, message: finish(done, stopping.signal.aborted) };
   };
 
   const refreshQuotas = async (accounts: readonly ManagementAccount[], options: ApiRequestOptions, say: Say) => {
@@ -91,8 +89,6 @@ export function useConnectionActions({
         name: accounts.find(({ id }) => id === item.accountId)?.displayName ?? `#${item.accountId}`,
         message: item.error ?? '额度查询失败',
       }));
-    const [failure] = failedItems;
-    if (failure && accounts.length === 1) throw new Error(failure.message);
     return { success: true, failedItems };
   };
 
@@ -114,6 +110,7 @@ export function useConnectionActions({
             ),
       ['accounts', 'oauth', 'models', 'routes'],
       '额度已刷新',
+      { single: accounts.length === 1 },
     );
 
   const refreshBalances = (accounts: readonly ManagementAccount[]) =>
@@ -130,6 +127,8 @@ export function useConnectionActions({
           say,
         ),
       ['accounts', 'sites'],
+      undefined,
+      { single: accounts.length === 1 },
     );
 
   /** withPower 为 true 时菜单里带启用和停用，用在没有开关的地方。 */

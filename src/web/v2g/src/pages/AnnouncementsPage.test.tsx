@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { chooseFromMenu, confirmWith, renderPage, server, setupPageTests } from '@/testing/page';
 import { site } from '@/testing/records';
 import type { AnnouncementItem } from '../../../domain/operationsContracts';
@@ -55,8 +55,8 @@ describe('站点公告', () => {
     expect(server.writes()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: /公告 2/ }));
     expect(await screen.findByRole('dialog', { name: '公告 2' })).toBeTruthy();
-    await waitFor(() => expect(server.requests(READ)).toHaveLength(1));
-    expect(server.requests(READ)[0]!.body).toEqual({ ids: [2] });
+    await vi.waitFor(() => expect(server.requests(LIST)).toHaveLength(2));
+    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ ids: [2] }]);
   });
 
   it('正文按 Markdown 排版，脚本和不安全的链接去掉', async () => {
@@ -79,13 +79,31 @@ describe('站点公告', () => {
     expect(screen.queryByText('查看原文')).toBeNull();
   });
 
-  it('从别处跳来的公告不在当前页时单独读取，并标为已读', async () => {
+  it.each(['detail', 'focusAnnouncementId'])('通过 %s 打开页外未读公告，等到详情后只标记一次', async (param) => {
     serve([notice({ id: 1 })]);
-    server.on({ 'GET /api/site-announcements/:id': notice({ id: 30, title: '较早的公告' }), [READ]: { success: true } });
-    renderPage(<AnnouncementsPage />, { path: '/site-announcements?focusAnnouncementId=30' });
+    const detail = 'GET /api/site-announcements/:id';
+    let load!: (value: AnnouncementItem) => void;
+    const pending = new Promise<AnnouncementItem>((resolve) => { load = resolve; });
+    server.on({
+      [detail]: () => pending,
+      [READ]: { success: true },
+    });
+    renderPage(<AnnouncementsPage />, { path: `/site-announcements?${param}=30` });
+    await vi.waitFor(() => expect(server.requests(detail)).toHaveLength(1));
+    expect(server.writes()).toEqual([]);
+    load(notice({ id: 30, title: '较早的公告', readAt: null }));
     expect(await screen.findByRole('dialog', { name: '较早的公告' })).toBeTruthy();
-    await waitFor(() => expect(server.requests(READ)[0]?.body).toEqual({ ids: [30] }));
-    expect(server.requests(READ)).toHaveLength(1);
+    await vi.waitFor(() => expect(server.requests(LIST)).toHaveLength(2));
+    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ ids: [30] }]);
+  });
+
+  it('通过链接打开已读公告、切换到另一条已读公告时都不重复标记', async () => {
+    serve([notice({ id: 30 }), notice({ id: 31 })]);
+    renderPage(<AnnouncementsPage />, { path: '/site-announcements?focusAnnouncementId=30' });
+    await screen.findByRole('dialog', { name: '公告 30' });
+    fireEvent.click(screen.getByRole('button', { name: '下一条' }));
+    await screen.findByRole('dialog', { name: '公告 31' });
+    expect(server.writes()).toEqual([]);
   });
 
   it('正在读的公告写进地址，关闭后再筛选不会带上旧详情', async () => {

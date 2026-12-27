@@ -151,7 +151,7 @@ function IdleLabel({ idle, hidden }: { idle: readonly SplitPart[]; hidden: boole
   const first = idle[0];
   if (!first) return null;
   const word = idleWord(first);
-  const same = idle.filter((part) => part.state === first.state);
+  const same = idle.filter((part) => idleWord(part) === word);
   return (
     <span data-hidden={hidden || undefined} className="cb-split-idle cb-faint block h-5 truncate leading-5">
       <span

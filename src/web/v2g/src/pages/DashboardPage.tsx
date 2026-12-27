@@ -70,10 +70,10 @@ export function DashboardPage() {
     view: place,
     enabled: called,
     accounts: data?.accounts ?? NO_ACCOUNTS,
-    recent: recent.calls?.logs ?? (recent.error ? null : undefined),
+    recent,
     loadedAt: data?.loadedAt,
     power: resources.power,
-    keys: keys.data ?? (keys.error ? null : undefined),
+    keys,
   });
   const editors = useDashboardEditors({ accounts: data?.accounts, keys: keys.data, sites: data?.sites, queue: attention });
   const status = statusOf(called ? projection?.corbel : undefined, attention, resources.stale);
@@ -200,7 +200,7 @@ function statusOf(
   if (corbel && known && waiting > 0) {
     return { lamp: worst ?? 'off', title: `${waiting} 件事需要处理`, asks: corbel.healthScore < 80 };
   }
-  if (!corbel || !ready) return { asks: !!corbel && !stale };
+  if (!corbel || !ready) return { asks: false };
   const { healthScore: score, healthHeadline: title } = corbel;
   if (stale || !Number.isFinite(score)) return { lamp: 'off', asks: true };
   return { lamp: score < 40 ? 'error' : score < 70 ? 'warn' : 'on', title, asks: false };

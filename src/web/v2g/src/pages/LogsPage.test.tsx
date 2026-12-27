@@ -7,6 +7,7 @@ import { renderPage, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { InsightLog, InsightLogsResponse } from '../../../api';
 import LogsPage from './LogsPage';
+import { Streak } from './proxy-logs/Streak';
 
 setupPageTests();
 
@@ -180,6 +181,62 @@ describe('使用日志', () => {
     expect(within(items[1]!).queryByText('命令行')).toBeNull();
   });
 
+  it('打开详情时只给正在看的日志行加上选中标记，关闭后移除', async () => {
+    const entry = log({ id: 2, modelRequested: 'model-selected' });
+    serve(page([log(), entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />);
+    const [first, second] = await screen.findAllByRole('listitem');
+    const button = within(second!).getByRole('button');
+    fireEvent.click(button);
+    const drawer = await screen.findByRole('dialog', { name: 'model-selected' });
+    expect(button.getAttribute('aria-current')).toBe('true');
+    expect(second!.querySelector('[data-open-mark="row"]')).toBeTruthy();
+    expect(first!.querySelector('[data-open-mark]')).toBeNull();
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭model-selected' }));
+    await vi.waitFor(() => expect(second!.querySelector('[data-open-mark]')).toBeNull());
+  });
+
+  it('站点筛选下不猜测接手关系，详情脱离筛选核对后有多个候选也不连', async () => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const other = { ...first, id: 3, channelId: 3, siteId: 2 };
+    const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
+    serve((query) => page(query.has('siteId') ? [next, first] : [next, first, other]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    renderPage(<LogsPage />, { path: '/logs?siteId=1' });
+    const [success, failure] = await screen.findAllByRole('listitem');
+    expect(failure!.textContent).not.toContain('已换');
+    fireEvent.click(within(success!).getByRole('button'));
+    const drawer = within(await screen.findByRole('dialog'));
+    await vi.waitFor(() => expect(lastQuery()).toHaveProperty('from'));
+    expect(lastQuery()).not.toHaveProperty('siteId');
+    expect(lastQuery()).not.toHaveProperty('accountId');
+    expect(drawer.getByText('之前还试过 1 次')).toBeTruthy();
+    expect(drawer.queryByText('上游出错')).toBeNull();
+  });
+
+  it('单独筛选连接时，详情能从附近的完整记录找回另一条连接的尝试', async () => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
+    serve((query) => page(query.has('accountId') ? [next] : [next, first]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    renderPage(<LogsPage />, { path: '/logs?accountId=2&detail=2' });
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(await drawer.findByRole('button', { name: /主账号.*上游出错/ })).toBeTruthy();
+    expect(drawer.queryByText('之前还试过 1 次')).toBeNull();
+  });
+
+  it('没有计费明细的失败尝试仍能在详情看到记录的费用', async () => {
+    const entry = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, estimatedCost: 0.05 });
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    expect(drawer.getByText('上游出错')).toBeTruthy();
+    expect(drawer.getByText('费用')).toBeTruthy();
+    expect(drawer.getByText('$0.05')).toBeTruthy();
+  });
+
   it('只标记转换或多次发送，展开后显示实际协议和传输方式', async () => {
     const model = 'long-model-name-for-protocol-observations-2026-12-25';
     const entry = log({
@@ -294,5 +351,23 @@ describe('使用日志', () => {
     fireEvent.click(within(drawer).getByRole('button', { name: '停止记录' }));
     expect(await screen.findByText('已停止记录')).toBeTruthy();
     expect(server.requests('PUT /api/settings/runtime')[0]!.body).toEqual({ proxyDebugTraceEnabled: false });
+  });
+});
+
+describe('最近调用的结果', () => {
+  const success = log();
+  const stopped = log({ status: 'failed', terminationReason: 'client_abort' });
+  const failed = log({ status: 'failed', terminationReason: 'upstream_error' });
+  const retried = log({ status: 'retried', terminationReason: 'upstream_error' });
+  it.each([
+    ['最近 4 次都成功了', [success, success, success, success]],
+    ['最近 4 次没有失败', [stopped, stopped, stopped, stopped]],
+    ['最近 4 次没有失败', [success, stopped, success, stopped]],
+    ['最近 4 次全部失败', [failed, failed, failed, failed]],
+    ['最近 4 次失败了 2 次', [failed, stopped, retried, success]],
+  ] as const)('%s', async (text, calls) => {
+    serve(page(calls.map((call, index) => ({ ...call, id: index + 1 }))));
+    renderPage(<Streak of={{ accountId: 1 }} />);
+    expect(await screen.findByRole('link', { name: text })).toBeTruthy();
   });
 });

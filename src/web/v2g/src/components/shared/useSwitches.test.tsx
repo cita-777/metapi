@@ -118,6 +118,47 @@ it('太多时分几次保存，哪一次没成功只算那一次的，成功的�
   ]);
 });
 
+it('等待第一批时拨回的行不再发送，跳过空批次，后续保存用刚读到的记录', async () => {
+  const first = pause();
+  const stored = things('甲', '乙', '丙', '丁', '戊');
+  const save = vi.fn(async (rows: Thing[], _on: boolean) => {
+    if (rows[0]?.name === '甲') await first.done;
+  });
+  renderPage(<List stored={stored} save={save} atOnce={2} />);
+  press('全部停用');
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  flip('丙');
+  flip('丁');
+  stored[4] = { ...stored[4]!, name: '戊改名' };
+  press('重新读取');
+  first.finish();
+  await settled();
+  expect(shown()).toEqual([false, false, true, true, false]);
+  expect(save.mock.calls.map(([rows, on]) => [rows.map(({ name }) => name), on])).toEqual([
+    [['甲', '乙'], false],
+    [['戊改名'], false],
+  ]);
+  expect(await screen.findByText('已停用 3 条')).toBeTruthy();
+});
+
+it('启用已提交，排队的停用失败，回到启用并执行启用后的回调', async () => {
+  const first = pause();
+  const stored = [{ id: 1, name: '甲', on: false }];
+  const onSaved = vi.fn();
+  const save = vi.fn(async (_rows: Thing[], on: boolean) => {
+    if (!on) throw new Error('数据库正忙');
+    await first.done;
+  });
+  renderPage(<List stored={stored} save={save} onSaved={onSaved} />);
+  flip('甲');
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  flip('甲');
+  first.finish();
+  expect(await alertText()).toContain('没有停用：数据库正忙');
+  expect(shown()).toEqual([true]);
+  expect(onSaved).toHaveBeenCalledExactlyOnceWith(stored, true);
+});
+
 it('停用已经保存，接着启用没成功，就显示停用', async () => {
   const first = pause();
   const save = vi.fn(async (_rows: Thing[], on: boolean) => {
@@ -143,6 +184,69 @@ it('一条都没保存上时，不接着做保存以后的事', async () => {
   expect(shown()).toEqual([true, true]);
   expect(onSaved).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+});
+
+it.each([
+  { changed: ['甲', '乙'], message: '状态已变化，未撤销', expected: [false, false] },
+  { changed: ['甲'], message: '其余改动已撤销', expected: [false, true] },
+])('撤销还在排队时又拨动了 $changed，提示“$message”', async ({ changed, message, expected }) => {
+  const save = vi.fn(async () => {});
+  renderPage(<List stored={things('甲', '乙')} save={save} />);
+  press('全部停用');
+  await screen.findByText('已停用 2 条');
+  const before = pause();
+  void inTurn(() => before.done);
+  press('撤销');
+  changed.forEach(flip);
+  before.finish();
+  await settled();
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('已撤销')).toBeNull();
+  expect(screen.queryByText('正在撤销…')).toBeNull();
+  expect(shown()).toEqual(expected);
+  expect(save).toHaveBeenCalledTimes(changed.length === 2 ? 1 : 2);
+});
+
+it('撤销前已经恢复到原值，不重复写入也不宣称刚刚撤销', async () => {
+  const save = vi.fn(async () => {});
+  renderPage(<List stored={things('甲')} save={save} />);
+  press('全部停用');
+  await screen.findByText('已停用 1 条');
+  press('重新读取');
+  expect(shown()).toEqual([true]);
+  press('撤销');
+  expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it('撤销失败时保留名称和原因', async () => {
+  const save = async (_rows: Thing[], on: boolean) => on ? [{ id: 1, message: '已被删除' }] : [];
+  renderPage(<List stored={things('甲')} save={save} />);
+  press('全部停用');
+  await screen.findByText('已停用 1 条');
+  press('撤销');
+  expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销甲已被删除');
+  expect(shown()).toEqual([false]);
+});
+
+it.each(['点击前', '排队中'])('撤销%s切换会话，关闭进度且不写入、不提示成功', async (when) => {
+  const save = vi.fn(async () => {});
+  renderPage(<List stored={things('甲')} save={save} />);
+  press('全部停用');
+  await screen.findByText('已停用 1 条');
+  const before = pause();
+  void inTurn(() => before.done);
+  if (when === '点击前') clearAuthSession();
+  press('撤销');
+  await act(async () => {
+    if (when === '排队中') clearAuthSession();
+    before.finish();
+    await inTurn(async () => {});
+  });
+  await vi.waitFor(() => expect(screen.queryByText('正在撤销…')).toBeNull());
+  expect(save).toHaveBeenCalledOnce();
+  expect(screen.queryByText('已撤销')).toBeNull();
+  expect(screen.queryByText('状态已变化，未撤销')).toBeNull();
 });
 
 it('退出登录以后，剩下的不再保存，也不再提示', async () => {

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { CheckCheck, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import { useDomainResource } from '@/app/domainResources';
 import { Drawers } from '@/components/shared/Drawers';
@@ -134,17 +134,18 @@ export default function AnnouncementsPage() {
     { resourceKey: openedId ?? 'none', enabled: openedId !== null && data !== null && !listed },
   );
   const opened = listed ?? (detail.data?.id === openedId ? detail.data : undefined);
+  const marked = useRef<number | null>(null);
   useEffect(() => {
-    if (linkedId) void markRead('announcements', Number(linkedId));
-  }, [linkedId]);
+    // 标记会刷新列表，未读筛选下还可能改用详情接口。同一次打开只发送一次。
+    if (marked.current !== openedId) marked.current = null;
+    if (!opened || opened.readAt || marked.current === opened.id) return;
+    marked.current = opened.id;
+    void markRead('announcements', opened.id);
+  }, [opened, openedId]);
   const siteName = (id: number) => sites.data?.find((value) => value.id === id)?.name ?? `#${id}`;
   const narrow = (name: keyof typeof FILTERS) => (value: string | null) => {
     filters.setter(name)(value);
     close();
-  };
-  const read = (item: AnnouncementItem) => {
-    open({ detail: item.id, focusAnnouncementId: null });
-    if (!item.readAt) void markRead('announcements', item.id);
   };
   const sync = () =>
     void action.run(
@@ -277,7 +278,7 @@ export default function AnnouncementsPage() {
             item={item}
             siteName={siteName(item.siteId)}
             current={item.id === opened?.id}
-            onOpen={() => read(item)}
+            onOpen={() => open({ detail: item.id, focusAnnouncementId: null })}
           />
         )}
       </Feed>

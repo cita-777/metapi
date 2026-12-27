@@ -138,7 +138,13 @@ export function useResourceAction({ floating = false } = {}) {
     };
   }, [floating, present]);
 
-  const run = async <T,>(action: (options: ApiRequestOptions, say: Say) => Promise<T>, domains: DomainId[], message: CompletedMessage = '操作已完成'): Promise<T | undefined> => {
+  const run = async <T,>(
+    action: (options: ApiRequestOptions, say: Say) => Promise<T>,
+    domains: DomainId[],
+    message: CompletedMessage = '操作已完成',
+    /** 单条操作只有一个失败原因时直接说明，批量操作仍逐条列出名称。 */
+    { single = false } = {},
+  ): Promise<T | undefined> => {
     if (pending.current) return undefined;
     const controller = new AbortController();
     const session = getAuthSession();
@@ -172,7 +178,8 @@ export function useResourceAction({ floating = false } = {}) {
       if (completion?.batchWarning) toast.info(completion.batchWarning);
       const success = failures.length > 0 || completion?.batchWarning ? '' : completedMessage(completed, message);
       if (failures.length > 0) {
-        if (floating) toast.failed('部分操作未完成', failures, { id: slot });
+        if (floating && single && failures.length === 1) toast.failed(failures[0]!.error, undefined, { id: slot });
+        else if (floating) toast.failed('部分操作未完成', failures, { id: slot });
         else setError(`部分操作未完成：${commandWarnings(completed).join('；')}`);
       } else if (success) toast.success(success, floating ? { id: slot } : undefined);
       else if (floating && working) toast.close(slot);

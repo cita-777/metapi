@@ -134,8 +134,8 @@ export function ChannelPriorityBoard({
 
   const displayedChannels = previewChannels ?? channels;
   const orderKey = displayedChannels.map((c) => `${c.connId}:${c.priority ?? 0}`).join('|');
-  // 轮询总是选最久没用过的通道，稳定优先总是选成功率高的站点，都不看优先级，不分档也不提供拖动。
-  const tierMode = strategy === 'weighted';
+  // 稳定优先按站点的最高优先级确定轮转顺序，只有轮询不分档。
+  const tierMode = strategy !== 'round_robin';
   const canDrag = !locked && tierMode && displayedChannels.length > 1;
 
   const buckets = tierMode

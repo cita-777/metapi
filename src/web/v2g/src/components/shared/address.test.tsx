@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { useNavigate } from 'react-router-dom';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { renderPage, setupPageTests } from '@/testing/page';
 import { readId, useAddress, useAddressQuery, useDrawerAddress, useFilters, usePaging } from './address';
 
@@ -94,19 +94,34 @@ it('默认值不写进地址，改筛选回到第一页', async () => {
   await waitFor(() => expect(page.address()).toBe('/list?keep=1&group=&size=50'));
 });
 
-it('输入时立即显示，停下来再写进地址；这期间改筛选会带上它', async () => {
+it('输入时立即显示，停下来再写进地址；这期间改筛选会带上它', () => {
+  vi.useFakeTimers();
   const page = renderPage(<List />, { path: '/list?page=2' });
   type('超');
   type('超时');
   expect(input().value).toBe('超时');
   expect(page.address()).toBe('/list?page=2');
-  await waitFor(() => expect(decodeURIComponent(page.address())).toBe('/list?q=超时'));
+  act(() => vi.advanceTimersByTime(250));
+  expect(decodeURIComponent(page.address())).toBe('/list?q=超时');
   type('超时了');
   click('只看停用');
-  await waitFor(() => expect(decodeURIComponent(page.address())).toBe('/list?q=超时了&view=disabled'));
+  expect(decodeURIComponent(page.address())).toBe('/list?q=超时了&view=disabled');
   expect(input().value).toBe('超时了');
   type('');
-  await waitFor(() => expect(page.address()).toBe('/list?view=disabled'));
+  expect(page.address()).toBe('/list?view=disabled');
+});
+
+it('输入中后退，采用上一条地址的搜索词和页码，不再写入未完成的搜索', () => {
+  vi.useFakeTimers();
+  const page = renderPage(<List />, { path: '/list?q=abc&page=3' });
+  click('别处来的搜索');
+  type('还在输入');
+  act(() => vi.advanceTimersByTime(249));
+  click('后退');
+  expect(input().value).toBe('abc');
+  act(() => vi.advanceTimersByTime(250));
+  expect(page.address()).toBe('/list?q=abc&page=3');
+  expect(input().value).toBe('abc');
 });
 
 it('清除时搜索词和筛选一起去掉', async () => {

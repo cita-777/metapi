@@ -250,6 +250,7 @@ export default function SitesPage() {
       siteSwitches.setAll(pickedSites, on),
       power.setAll([...pickedAccounts, ...rest], on),
     ]);
+    if (flippedSites.aborted || flippedAccounts.aborted) return;
     const thing = (sites: number, connections: number) => {
       if (connections === 0) return `${sites} 个站点`;
       return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
@@ -266,12 +267,11 @@ export default function SitesPage() {
     // 站点改回去时，它的连接会一起变。原来就和站点不一样的，再单独改回原样。
     const undo = async () => {
       const strays = flippedSites.done.flatMap(({ id }) => (before.get(id) ?? []).filter((account) => isOn(account) === on));
-      const [sites, connections, others] = await Promise.all([
+      return Promise.all([
         siteSwitches.setAll(flippedSites.done, !on),
         power.setAll(flippedAccounts.done, !on),
         power.setAll(strays, on, { anyway: true }),
       ]);
-      return [...sites.failed, ...connections.failed, ...others.failed];
     };
     tellFlipped(on, {
       done: count > 0 && thing(flippedSites.count, flippedAccounts.count),

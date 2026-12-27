@@ -198,17 +198,21 @@ function changedOrder(
   });
 }
 
-export async function persistRouteDraft(draft: RouteItem, signal: AbortSignal): Promise<number> {
+export async function persistRouteDraft(
+  draft: RouteItem,
+  signal: AbortSignal,
+  { manageChannels = true }: { manageChannels?: boolean } = {},
+): Promise<number> {
   const existingId = Number(draft.id);
   const saved = { id: Number.isSafeInteger(existingId) && existingId > 0 ? existingId : null };
   try {
     if (saved.id === null) saved.id = (await api.addRoute(routePayload(draft), { signal })).id;
     if (saved.id === null) throw new Error('服务端未返回路由 ID');
     if (saved.id === existingId) await api.updateRoute(saved.id, routePayload(draft), { signal });
-    if (draft.routeMode === 'explicit_group') return saved.id;
-    const current = await api.getManagementRouteChannels(saved.id, { signal });
-    // A new route with no manual channels uses the server's automatic population workflow.
+    // 新建时由服务端自动管理的通道，即使部分保存后已有路由 ID，重试也不读写。
+    if (!manageChannels || draft.routeMode === 'explicit_group') return saved.id;
     if (!draft.channels.length && saved.id !== existingId) return saved.id;
+    const current = await api.getManagementRouteChannels(saved.id, { signal });
     const retained = new Set<number>();
     for (const channel of draft.channels) {
       const actual =

@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, type Location } from 'react-router-dom';
 import { releaseBack } from './leaving';
 
@@ -13,7 +13,11 @@ interface Entry {
 /** 已经写出去、还没渲染出来的地址。跟着原来的地址走，换了地址就作废。 */
 const written = new WeakMap<Location, Entry>();
 /** 正在从这条历史退回上一条。退到以后补上 search，再做这期间的修改。 */
-const returning = new WeakMap<Location, { search: string; then: { change: AddressPatch; push: boolean }[] }>();
+const returning = new WeakMap<Location, {
+  search: string;
+  then: { change: AddressPatch; push: boolean }[];
+  after?: () => void;
+}>();
 /** 还在输入、没写进地址的搜索词。别的修改要带上它一起写。 */
 const typing = new Set<() => void>();
 
@@ -31,6 +35,13 @@ const without = (names: readonly string[]): AddressPatch => Object.fromEntries(n
 /** 打开抽屉时多记的那条历史带着这个标记，关闭时退回去，历史里不留空的一步。 */
 export const isDrawer = (state: unknown): boolean =>
   typeof state === 'object' && state !== null && 'drawer' in state;
+
+/** 面板先收起，浏览器的后退可能还没走完。等这一步落定，才继续保存前选好的跳转。 */
+export function afterDrawerClose(location: Location, go: () => void) {
+  const trip = returning.get(location);
+  if (trip) trip.after = go;
+  else go();
+}
 
 /**
  * 地址里的查询参数。筛选、搜索、页码和打开的抽屉都放在这里，刷新、分享和后退回来时保持不变。
@@ -88,6 +99,8 @@ export function useAddress() {
     // 开着抽屉时改过筛选的，退回来以后保留新的筛选。
     if (trip.search !== withChange(location.search, {})) write({ search: trip.search, state: location.state }, false);
     for (const { change, push } of trip.then) patch(change, { push });
+    // 其他 useAddress 也要先更新 current，才能在新地址上打开下一条。
+    if (trip.after) queueMicrotask(trip.after);
   }, [location, patch, write]);
 
   /** 打开抽屉。已经开着时换成另一条，不多记历史。 */
@@ -190,10 +203,11 @@ export function useAddressQuery(name = 'q') {
     typing.delete(waiting.current.flush);
     waiting.current = null;
   }, []);
-  useEffect(() => cancel, [cancel]);
-  useEffect(() => {
-    if (!waiting.current) setTyped(null);
-  }, [location]);
+  useLayoutEffect(() => {
+    setTyped(null);
+    // 本页修改地址前已经同步写入搜索词。后退等外部导航则直接取消旧地址上未写入的输入。
+    return cancel;
+  }, [location, cancel]);
   const text = typed ?? q;
   return {
     text,

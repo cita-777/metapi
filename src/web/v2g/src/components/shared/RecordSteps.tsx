@@ -42,16 +42,18 @@ export function RecordSteps({ leave }: { leave: (go: () => void) => void }) {
           aria-label={t(label)}
           title={t(label)}
           disabled={!beside[step]}
-          onClick={() =>
+          onClick={() => {
+            // 保存关掉面板后，列表上已经没有 aria-current，先记下用户点的目标。
+            const record = besideOpen()[step];
+            if (!record) return;
             leave(() => {
-              const record = besideOpen()[step];
-              if (!record) return;
+              if (!record.isConnected) return;
               pressed = { step, at: Date.now() };
               releaseBack();
               recordRow(record).scrollIntoView({ block: 'nearest' });
               record.click();
-            })
-          }
+            });
+          }}
         >
           <Icon />
         </Button>
@@ -72,7 +74,7 @@ export function pressUnder(event: ReactMouseEvent, close: () => void): (() => vo
   const shield = event.currentTarget;
   const under = document.elementsFromPoint(event.clientX, event.clientY).find((element) => element !== shield);
   const target = under?.closest<HTMLElement>(PRESSABLE);
-  if (!target || target.matches(':disabled')) return null;
+  if (!target || target.matches(':disabled') || target.closest('[data-record]')?.hasAttribute('aria-current')) return null;
   return () => {
     releaseBack();
     // 换成另一条记录、去别的页面时，抽屉跟着换掉；别的操作先把抽屉关上。

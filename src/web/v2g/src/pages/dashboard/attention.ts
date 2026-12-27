@@ -68,9 +68,9 @@ function keyTrouble(key: ManagementDownstreamKey, now: number): { limit: KeyLimi
 const answersTo = (route: RouteSummary, model: string) =>
   route.displayName?.trim() === model || matchesTokenRouteModelPattern(model, route.modelPattern);
 
-/** 合并路由自己没有通道，用的是来源路由的。 */
+/** 合并路由的摘要已经计入来源路由的通道。 */
 const canServe = (route: RouteSummary) =>
-  route.enabled !== false && (route.routeMode === 'explicit_group' || route.enabledChannelCount > 0);
+  route.enabled !== false && route.enabledChannelCount > 0;
 
 export function collectAttention(
   { scope, accounts, recent, keys, stranded, routes }: {
@@ -111,10 +111,11 @@ export function collectAttention(
 }
 
 /** 提高到多少：原来的 1.5 倍和 2 倍，取两位有效数字，一定比已经用掉的多。 */
-export function higherLimits(limit: number, used: number): number[] {
+export function higherLimits(limit: number, used: number, kind: Exclude<KeyLimit, 'expiry'> = 'cost'): number[] {
   const base = Math.max(limit, used) || 10;
-  return [1.5, 2].map((times) => {
+  const values = [1.5, 2].map((times) => {
     const unit = 10 ** (Math.floor(Math.log10(base * times)) - 1);
     return Number((Math.ceil((base * times) / unit - 1e-9) * unit).toPrecision(2));
   });
+  return kind === 'requests' ? [...new Set(values.map(Math.ceil))] : values;
 }

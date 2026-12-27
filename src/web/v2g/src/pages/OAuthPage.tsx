@@ -57,8 +57,10 @@ export default function OAuthPage() {
   const filters = useFilters(FILTERS);
   const { view, type: provider, siteId: site } = filters.values;
   const [page, setPage] = useState({ site, offset: 0 });
-  const offset = page.site === site ? page.offset : 0;
+  // 站点筛选和浏览器前进、后退都以地址为准，切走时丢掉旧站点的批次。
   const setOffset = (next: number) => setPage({ site, offset: next });
+  if (page.site !== site) setOffset(0);
+  const offset = page.offset;
   const power = useConnectionSwitches(resource.data?.accounts ?? NO_ACCOUNTS, { view: `${filters.place} ${offset}` });
   // 旧链接可以指向未显示的下一批账号，按完整的账号资源定位。
   const subscriptions = resource.data ? power.rows.filter((account) => account.oauthProvider) : undefined;
@@ -269,7 +271,10 @@ export default function OAuthPage() {
         rows={rows}
         status={status}
         hasFilters={filters.narrowed}
-        onClearFilters={filters.clear}
+        onClearFilters={() => {
+          setOffset(0);
+          filters.clear();
+        }}
         filters={
           searchable && (
             <FacetFilter

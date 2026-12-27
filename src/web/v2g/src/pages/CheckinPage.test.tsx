@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { settings } from '@/demo/fixtures/settings';
 import { listCheckins } from '@/demo/activity';
@@ -131,6 +131,57 @@ describe('签到记录', () => {
     expect(server.writes()).toEqual(['POST /api/checkin/trigger/3']);
     fireEvent.click(screen.getByRole('button', { name: /^账号 3/, pressed: true }));
     expect(await screen.findByRole('button', { name: '全部签到' })).toBeTruthy();
+  });
+
+  it('打卡表从一个月缩到两周后，Tab、Home 和方向键只在可见日期间移动', async () => {
+    let resize = (_width: number) => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private notify: (entries: { contentRect: { width: number } }[]) => void) {}
+      observe(target: Element) {
+        if (target.querySelector('[aria-label="每个连接每天的签到结果"]')) {
+          resize = (width) => this.notify([{ contentRect: { width } }]);
+        }
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    serve([record({ createdAt: new Date().toISOString() })], { accounts: [member(1)] });
+    renderPage(<CheckinPage />);
+    const today = await screen.findByRole('button', { name: '账号 1，已签到' });
+    const card = within(screen.getByRole('group', { name: '每个连接每天的签到结果' }));
+    act(() => resize(0));
+    const month = card.getAllByRole('button');
+    expect(month).toHaveLength(30);
+    fireEvent.keyDown(today, { key: 'Home' });
+    expect(document.activeElement).toBe(month[0]);
+    act(() => resize(480));
+    const visible = card.getAllByRole('button');
+    expect(visible).toHaveLength(14);
+    const stops = visible.filter((cell) => cell.tabIndex === 0);
+    expect(stops).toHaveLength(1);
+    act(() => stops[0]!.focus());
+    fireEvent.keyDown(stops[0]!, { key: 'Home' });
+    expect(document.activeElement).toBe(month[16]);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(month[17]);
+    act(() => resize(680));
+    expect(card.getAllByRole('button')).toHaveLength(30);
+  });
+
+  it('历史查询失败时，打卡表只列出今天的签到结果', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const rows = [record({ createdAt: new Date().toISOString() })];
+    serve(rows);
+    server.on({
+      [LIST]: ({ query }: { query: URLSearchParams }) =>
+        query.has('to') ? reply(500, { message: '历史记录暂时不可用' }) : listCheckins(rows, query),
+    });
+    renderPage(<CheckinPage />);
+    await screen.findByRole('button', { name: '账号 1，已签到' });
+    const card = within(screen.getByRole('group', { name: '每个连接每天的签到结果' }));
+    expect(card.getAllByRole('button')).toHaveLength(2);
+    expect(card.getByRole('button', { name: '账号 2，还没有签到' })).toBeTruthy();
   });
 
   it('点开一条看到完整说明和签到方式，并能重新签到', async () => {

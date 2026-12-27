@@ -4,6 +4,8 @@ type Weighted = Pick<RouteChannel, 'id' | 'weight'>;
 
 /** 服务端先给每条通道的权重都加上它，所以权重是 0 也能分到一点。 */
 const BASE = 10;
+/** 和通道行的权重输入上限一致。 */
+const MAX_WEIGHT = 999_999;
 
 /**
  * 同样一份权重在每条通道上值多少请求，一档里平均是 1。价格低、余额多的值得多。
@@ -35,7 +37,7 @@ export function sharesOf(channels: readonly Weighted[], rates: Rates): Map<strin
 /**
  * 反过来：要让 `target` 里的通道分到指定的比例，权重各该写多少。
  * 其余的互相之间比例不变，权重也尽量不动；只有整数凑不出来，或者有一条要小于 0 时，才把一整档一起放大。
- * `idle` 是这一档里暂时用不上的，放大时跟着放大，恢复以后还是原来的分量。
+ * `idle` 是这一档里暂时用不上的，整档缩放时也要计入，恢复以后还是原来的分量。
  */
 export function weightsFor(
   channels: readonly Weighted[],
@@ -47,24 +49,32 @@ export function weightsFor(
   const free = 100 - add([...target.values()]);
   const part = (list: readonly Weighted[]) => add(list.map((channel) => partOf(rates, channel)));
   /** 百分之一相当于多少。 */
-  const unit = rest.length > 0 ? part(rest) / free : part(channels) / 100;
-  const raw = channels.map((channel) => {
-    const share = target.get(channel.id);
-    return share === undefined ? channel.weight + BASE : (share * unit) / rateOf(rates, channel);
-  });
-  const integer = (value: number) => Math.max(0, Math.round(value - BASE));
-  const write = (scale: number) =>
-    new Map([
-      ...channels.map(({ id }, index) => [id, integer(raw[index]! * scale)] as const),
-      ...idle.map(({ id, weight }) => [id, integer((weight + BASE) * scale)] as const),
-    ]);
-  // 最小的一条正好是 0。
-  const least = Math.max(1, BASE / Math.min(...raw));
+  const unit = rest.length > 0 && free > 0 ? part(rest) / free : part(channels) / 100;
+  const raw = [
+    ...channels.map((channel) => {
+      const share = target.get(channel.id);
+      return share === undefined ? channel.weight + BASE : (share * unit) / rateOf(rates, channel);
+    }),
+    ...idle.map(({ weight }) => weight + BASE),
+  ];
+  // 按加过基础值的分量计算边界。平时不缩小，避免改写没动过的通道。
+  const minimum = BASE / Math.min(...raw);
+  const maximum = (MAX_WEIGHT + BASE) / Math.max(...raw);
+  const least = Math.max(1, minimum);
   // 权重差 1，比例最多差一个百分点。
-  const fine = Math.max(
-    least,
+  const precise = Math.max(
+    minimum,
     ...channels.flatMap((channel) => (target.has(channel.id) ? [rateOf(rates, channel) / unit] : [])),
   );
+  const fine = Math.max(1, precise);
+  const write = (wanted: number) => {
+    // 超限时尽量缩到最小权重为 0，给下次调整留出空间。比例过于悬殊时以上限为准。
+    const scale = wanted > maximum ? Math.min(precise, maximum) : wanted;
+    return new Map([...channels, ...idle].map(({ id }, index) => {
+      const weight = Math.round(raw[index]! * scale - BASE);
+      return [id, Math.min(MAX_WEIGHT, Math.max(0, weight))];
+    }));
+  };
   // 几条都在变时始终用同一个倍数，拖动时权重不会忽大忽小。
   if (rest.length === 0) return write(fine);
   const kept = write(least);

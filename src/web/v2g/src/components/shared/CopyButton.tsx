@@ -61,7 +61,7 @@ export function CopyButton({
         size={size}
         variant={variant}
         title={title}
-        aria-busy={reading || undefined}
+        loading={reading}
         onClick={() => {
           void copy();
         }}

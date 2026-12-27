@@ -238,6 +238,40 @@ describe('已有的订阅账号', () => {
     expect(screen.getAllByRole('article')).toHaveLength(1);
   });
 
+  it('全部账号翻到第二批后，选择站点和清除站点筛选都从第一批开始', async () => {
+    const other = site({ id: 9, name: '分页站' });
+    accounts = Array.from({ length: 106 }, (_, index) =>
+      subscription(index + 1, `订阅 ${index + 1}`, index < 100 ? {} : { siteId: other.id, site: other }),
+    );
+    connections = accounts.map((row) => connection(row.id, { siteId: row.siteId }));
+    const page = open();
+    fireEvent.click(await screen.findByText('下一批'));
+    await screen.findByText('订阅 101');
+    press('筛选');
+    const siteOptions = within(await screen.findByRole('group', { name: '站点' }));
+    fireEvent.click(siteOptions.getByRole('button', { name: /^分页站/ }));
+    await screen.findByText('订阅 106');
+    expect(page.address()).toBe('/oauth?siteId=9');
+    fireEvent.click(screen.getByRole('button', { name: '清除站点筛选', hidden: true }));
+    await screen.findByText('订阅 1');
+    expect(page.address()).toBe('/oauth');
+    expect(server.requests('GET /api/oauth/connections').map(({ query }) => [query.get('siteId'), query.get('offset')]))
+      .toEqual([[null, '0'], [null, '100'], ['9', '0'], [null, '0']]);
+  });
+
+  it('第二批无匹配项时，清除全部筛选也会回到第一批', async () => {
+    accounts = Array.from({ length: 101 }, (_, index) =>
+      subscription(index + 1, `订阅 ${index + 1}`, index === 0 ? { oauthProvider: 'claude' } : {}),
+    );
+    connections = accounts.map((row) => connection(row.id, { provider: row.oauthProvider }));
+    const page = open('/oauth?type=claude');
+    fireEvent.click(await screen.findByText('下一批'));
+    fireEvent.click(await screen.findByRole('button', { name: '清除筛选' }));
+    await screen.findByText('订阅 2');
+    expect(page.address()).toBe('/oauth');
+    expect(server.requests('GET /api/oauth/connections').at(-1)!.query.get('offset')).toBe('0');
+  });
+
   it('删除站点末批的唯一订阅后回到上一批，保留站点筛选', async () => {
     accounts = Array.from({ length: 101 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`));
     accounts.push(subscription(102, '其他站点订阅', { siteId: 9 }));

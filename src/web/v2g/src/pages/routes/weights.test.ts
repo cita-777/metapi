@@ -23,6 +23,40 @@ it('按份额反推权重，足够时只改目标，必须放大整档时备用�
   expect((weights.get('b')! + 10) / (weights.get('idle')! + 10)).toBe(2);
 });
 
+it.each([undefined, 10, 0])('空闲通道初始权重 %s，交替设为 99% 时权重不会溢出', (idleWeight) => {
+  let active = [{ id: 'a', weight: 10 }, { id: 'b', weight: 10 }];
+  let idle = idleWeight === undefined ? [] : [{ id: 'idle', weight: idleWeight }];
+  for (let turn = 0; turn < 10; turn += 1) {
+    const target = turn % 2 === 0 ? 'a' : 'b';
+    const weights = weightsFor(active, new Map(), new Map([[target, 99]]), idle);
+    for (const weight of weights.values()) {
+      expect(Number.isSafeInteger(weight)).toBe(true);
+      expect(weight).toBeGreaterThanOrEqual(0);
+      expect(weight).toBeLessThanOrEqual(999_999);
+    }
+    active = active.map(({ id }) => ({ id, weight: weights.get(id)! }));
+    idle = idle.map(({ id }) => ({ id, weight: weights.get(id)! }));
+    expect(sharesOf(active, new Map()).get(target)).toBeCloseTo(99);
+  }
+});
+
+it('溢出时按含基础值的比例缩小整档，空闲通道也保留相对分量', () => {
+  const active = [{ id: 'a', weight: 10 }, { id: 'b', weight: 199_990 }];
+  const weights = weightsFor(active, new Map(), new Map([['a', 99]]), [{ id: 'idle', weight: 99_990 }]);
+  expect(Object.fromEntries(weights)).toEqual({ a: 1970, b: 10, idle: 0 });
+});
+
+it('空闲通道先触及上限时也限制整档放大倍数', () => {
+  const weights = weightsFor(channels, new Map(), new Map([['a', 1]]), [{ id: 'idle', weight: 999_999 }]);
+  expect(Object.fromEntries(weights)).toEqual({ a: 0, b: 30, idle: 999_999 });
+});
+
+it('可见的两段占满 100% 时，另一条概率被舍入为零也不会导致除零', () => {
+  const weights = weightsFor([...channels, { id: 'c', weight: 0 }], new Map(), new Map([['a', 60], ['b', 40]]));
+  expect([...weights.values()].every(Number.isSafeInteger)).toBe(true);
+  expect((weights.get('a')! + 10) / (weights.get('b')! + 10)).toBeCloseTo(1.5);
+});
+
 it('分配零头后合计为 100，等分、接近整数、手填份额和不到 1% 的份额都保留含义', () => {
   const round = (parts: number[], typed?: number) => {
     const result = wholePercents(new Map(parts.map((value, i) => [String(i), value])),

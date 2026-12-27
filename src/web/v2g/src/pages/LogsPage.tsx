@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download } from 'lucide-react';
-import { api, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
+import { api, type InsightLog, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
 import { isAbortError } from '../../../components/useAsyncResource';
 import { useDomainResource } from '@/app/domainResources';
 import { Button } from '@/components/ui/button';
@@ -90,8 +90,12 @@ export default function LogsPage() {
   if (resource.data) lastLogs.current = resource.data.items;
   const logs = lastLogs.current;
   const scale = useMemo(() => timeScale(logs ?? []), [logs]);
-  // 失败后换到别的通道的，和没人接手的分开显示。
-  const settled = useMemo(() => settleAttempts(resource.data?.items ?? []), [resource.data]);
+  // 密钥和客户端在同一请求内不变，其他条件可能只留下部分尝试，此时保留服务器的结果。
+  const filtered = view !== 'all' || !!(scope.siteId || scope.accountId || scope.access || scope.from || scope.to || feed.q);
+  const settled = useMemo(() => {
+    const items = resource.data?.items ?? [];
+    return filtered ? { logs: items, next: new Map<number, InsightLog>() } : settleAttempts(items);
+  }, [resource.data, filtered]);
   const mixedAccess =
     !!accounts?.some((item) => item.oauthProvider) && accounts.some((item) => !item.oauthProvider);
   const exportRows = async () => {
@@ -150,6 +154,7 @@ export default function LogsPage() {
         total={resource.data?.total}
         status={listStatus(resource)}
         dateOf={(log) => log.createdAt}
+        selectedId={detail ? Number(detail) : null}
         aside={<SpeedAxis scale={scale} />}
         views={{ label: '请求状态', value: view, onChange: filters.setter('status'), items: LOG_VIEWS.map((item) => ({ ...item, count: counts[item.id] })) }}
         filters={
@@ -265,6 +270,7 @@ export default function LogsPage() {
           <LogDetail
             id={Number(detail)}
             rows={logs ?? []}
+            filtered={filtered || !resource.data}
             accounts={accounts}
             keys={keys}
             clients={clients}

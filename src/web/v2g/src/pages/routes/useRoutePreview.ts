@@ -75,8 +75,15 @@ function drawnOf(route: RouteItem, basis: Basis, counts?: Record<string, number>
   const shares = new Map<string, number>();
   for (const channel of route.channels) {
     const candidate = candidateOf({ ...route, ...basis }, channel);
-    if (candidate)
-      shares.set(channel.id, counts ? ((counts[channel.id] ?? 0) / REQUESTS) * 100 : candidate.probability);
+    if (!candidate || !channel.on || !candidate.eligible || candidate.avoidedByRecentFailure) continue;
+    shares.set(channel.id, counts ? ((counts[channel.id] ?? 0) / REQUESTS) * 100 : candidate.probability);
+  }
+  if (route.strategy === 'weighted') {
+    // 只有分到请求的那一档算过概率。其余档的 0 不代表实际份额。
+    const evaluated = route.channels.find(({ id }) => (shares.get(id) ?? 0) > 0);
+    for (const { id, priority } of route.channels) {
+      if (priority !== evaluated?.priority) shares.delete(id);
+    }
   }
   return shares;
 }
@@ -142,15 +149,16 @@ export function useRoutePreview({
   });
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [attempt, setAttempt] = useState(0);
-  /** 备用的几档按什么问过。只改权重时不用再问。 */
-  const asked = useRef<{ shape: string | null; data: unknown } | null>(null);
+  /** 备用档的倍率都能反推出来时，后续只改权重就不用再问。 */
+  const standbyCache = useRef<{ shape: string | null; data: unknown; rates: Rates } | null>(null);
 
   useEffect(() => {
     if (!request || !open) return;
     const controller = new AbortController();
     const ask = async () => {
-      const again = asked.current?.shape !== shape || asked.current.data !== data;
-      const plans = [route, ...(again ? standbyOf(route) : [])];
+      const cached = standbyCache.current;
+      const reuse = cached?.shape === shape && cached.data === data;
+      const plans = [route, ...(reuse ? [] : standbyOf(route))];
       try {
         await settled();
         if (controller.signal.aborted) return;
@@ -160,34 +168,37 @@ export function useRoutePreview({
         if (controller.signal.aborted) return;
         const [main, ...standby] = results;
         if (main!.status === 'rejected') throw main!.reason;
-        // 备用的没有算出来就先按权重估计，不算出错。
-        if (standby.every(({ status }) => status === 'fulfilled')) asked.current = { shape, data };
         const { decision, channelIds, counts } = main!.value;
         const basis = { decision, previewChannelIds: channelIds };
         const weighted = route.strategy === 'weighted';
         const shares = drawnOf(route, basis, weighted ? undefined : counts);
-        const rates = weighted
-          ? results.flatMap((result, index) =>
-              result.status === 'fulfilled'
-                ? [
-                    ...ratesOf(
-                      route.channels,
-                      drawnOf(plans[index]!, {
-                        decision: result.value.decision,
-                        previewChannelIds: result.value.channelIds,
-                      }),
-                    ),
-                  ]
-                : [],
-            )
-          : [];
-        setAnswer((previous) => ({
+        const rates = weighted ? ratesOf(route.channels, shares) : new Map<string, number>();
+        const standbyRates = new Map(reuse ? cached.rates : undefined);
+        let reusable = true;
+        for (const [index, result] of standby.entries()) {
+          // 备用档没算出来时先按权重估计，不影响主档。
+          if (result.status !== 'fulfilled') {
+            reusable = false;
+            continue;
+          }
+          const extra = drawnOf(plans[index + 1]!, {
+            decision: result.value.decision,
+            previewChannelIds: result.value.channelIds,
+          });
+          for (const [id, share] of extra) {
+            shares.set(id, share);
+            if (share === 0) reusable = false;
+          }
+          for (const [id, rate] of ratesOf(route.channels, extra)) standbyRates.set(id, rate);
+        }
+        standbyCache.current = reusable ? { shape, data, rates: standbyRates } : null;
+        setAnswer({
           key,
           shape,
           basis,
           shares,
-          rates: new Map([...(previous ?? first).rates, ...rates]),
-        }));
+          rates: new Map([...standbyRates, ...rates]),
+        });
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) return;
         setAnswer((previous) => ({
@@ -217,7 +228,14 @@ export function useRoutePreview({
     /** 一档里能用的几条通道各分到百分之几。还不知道时是 null。 */
     mixOf: (channels: readonly RouteChannel[]): ReadonlyMap<string, number> | null => {
       if (route.strategy === 'round_robin') return new Map(channels.map(({ id }) => [id, 100 / channels.length]));
-      if (route.strategy === 'weighted') return sharesOf(channels, rates);
+      if (route.strategy === 'weighted') {
+        // 舍入后的 0 只用于展示，不能用它反推权重。未知的通道仍按默认倍率估算。
+        if (stale || answer?.error || !channels.some(({ id }) => shares.get(id) === 0)) return sharesOf(channels, rates);
+        const positive = channels.filter(({ id }) => shares.get(id) !== 0);
+        if (!positive.length) return sharesOf(channels, rates);
+        const mix = sharesOf(positive, rates);
+        return new Map(channels.map(({ id }) => [id, mix.get(id) ?? 0]));
+      }
       const total = channels.reduce((sum, { id }) => sum + (shares.get(id) ?? 0), 0);
       return total > 0 ? new Map(channels.map(({ id }) => [id, ((shares.get(id) ?? 0) / total) * 100])) : null;
     },

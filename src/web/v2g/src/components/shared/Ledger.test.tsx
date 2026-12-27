@@ -247,6 +247,33 @@ describe('批量选择', () => {
 });
 
 describe('卡片墙', () => {
+  it('已完成的整张卡片连同选过的连接一起取消选择，别的卡片和连接继续选着', () => {
+    renderPage(
+      <TileWall
+        rows={rows(3)}
+        label="记录"
+        searchText={nameOf}
+        nameOf={nameOf}
+        itemIds={(row) => [`${row.id}-a`]}
+        batch={(_, drop) => <Button onClick={() => drop(['1'])}>完成第一项</Button>}
+        tile={(row, slot) => (
+          <>
+            {slot.picker}
+            {slot.itemPicker(`${row.id}-a`, `${row.name} 的连接`)}
+          </>
+        )}
+      />,
+    );
+    const choice = (name: string) => screen.getByRole('checkbox', { name: `选择 ${name}` });
+    for (const name of ['记录 1 的连接', '记录 1', '记录 2 的连接', '记录 3']) fireEvent.click(choice(name));
+    expect(screen.getByText('已选 3')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '完成第一项' }));
+    expect(screen.getByText('已选 2')).toBeTruthy();
+    expect(choice('记录 1 的连接').getAttribute('aria-checked')).toBe('false');
+    expect(choice('记录 2 的连接').getAttribute('aria-checked')).toBe('true');
+    expect(choice('记录 3').getAttribute('aria-checked')).toBe('true');
+  });
+
   it('把搜索词交给卡片；选中整张卡片后，里面的记录不重复计数', async () => {
     renderPage(
       <TileWall

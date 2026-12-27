@@ -16,8 +16,15 @@ interface MixPart {
 /** 按新的比例改权重，返回有没有改动；不传就恢复原样。 */
 export type Adjust = (target?: ReadonlyMap<string, number>) => boolean;
 
-/** 每一边最少留百分之一。 */
+/** 每边至少留 1%，已经不足 1% 的一边以当前份额为下限。 */
 const LEAST = 1;
+
+function bounds(left: MixPart, right: MixPart) {
+  const both = left.share + right.share;
+  const minLeft = Math.min(LEAST, left.share, both / 2);
+  const maxLeft = both - Math.min(LEAST, right.share, both / 2);
+  return { both, minLeft, maxLeft };
+}
 
 /** 占得越多越深，和下面那一行的灯是同一个深浅。 */
 export const levelOf = (share: number, most: number) => 0.6 + 0.4 * (most > 0 ? share / most : 1);
@@ -71,9 +78,8 @@ export function TierSplit({
 
   /** 两段一起变，左边多多少右边就少多少，两边都留一点。 */
   const between = (left: MixPart, right: MixPart, delta: number) => {
-    const both = left.share + right.share;
-    const least = Math.min(LEAST, both / 2);
-    const next = Math.min(both - least, Math.max(least, left.share + delta));
+    const { both, minLeft, maxLeft } = bounds(left, right);
+    const next = Math.min(maxLeft, Math.max(minLeft, left.share + delta));
     return new Map([
       [left.id, next],
       [right.id, both - next],
@@ -179,6 +185,7 @@ export function TierSplit({
           .map(({ part: left, at, share, index }, order, shown) => {
             const right = shown[order + 1]?.part;
             if (!right) return null;
+            const { minLeft, maxLeft } = bounds(left, right);
             return (
               <Fragment key={left.id}>
                 <span
@@ -186,9 +193,9 @@ export function TierSplit({
                   tabIndex={0}
                   aria-label={`${left.name} 和 ${right.name} 的分界线`}
                   aria-orientation="horizontal"
-                  aria-valuemin={LEAST}
-                  aria-valuemax={Math.max(LEAST, Math.round(left.share + right.share) - LEAST)}
-                  aria-valuenow={Math.round(left.percent)}
+                  aria-valuemin={minLeft}
+                  aria-valuemax={maxLeft}
+                  aria-valuenow={left.share}
                   aria-valuetext={`${left.name} ${percentOf(left.percent)}，${right.name} ${percentOf(right.percent)}`}
                   data-held={held?.id === left.id || undefined}
                   onPointerDown={(event) => drag(event, left, right)}

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { AnimatePresence, usePresence } from 'motion/react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from '../../../../api';
+import { routeDecision } from '@/demo/routing';
+import { channel as savedChannel } from '@/testing/records';
 import { buildDraftNewRoute, type RouteChannel } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
+import { weightsFor } from './weights';
 
 const channel = (id: string, weight: number): RouteChannel => ({
   id,
@@ -56,6 +59,71 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+it('可用通道的概率被舍入为零时保留 0 / 100，不把零当作反推权重的倍率', async () => {
+  const channels = [channel('1', 10), channel('2', 10)];
+  const route = { ...buildDraftNewRoute('model-a'), channels };
+  const decision = routeDecision({
+    modelPattern: route.modelId, routingStrategy: 'weighted',
+    channels: [savedChannel({ id: -1 }), savedChannel({ id: -2 })],
+  });
+  decision.candidates[0]!.probability = 0;
+  decision.candidates[1]!.probability = 100;
+  vi.spyOn(api, 'previewRoute').mockResolvedValue({
+    ...ANSWER, decision, channelIds: { [-1]: '1', [-2]: '2' },
+  });
+  const { result } = renderHook(() => useRoutePreview({ route, model: route.modelId, connById, data: null, settled }));
+  expect(Object.fromEntries(result.current.mixOf(channels)!)).toEqual({ 1: 50, 2: 50 });
+  await pass(0);
+  expect(Object.fromEntries(result.current.mixOf(channels)!)).toEqual({ 1: 0, 2: 100 });
+  expect(result.current.rates).toEqual(new Map([['2', 1]]));
+  const weights = weightsFor(channels, result.current.rates, new Map([['1', 25]]));
+  expect([...weights.values()].every(Number.isSafeInteger)).toBe(true);
+});
+
+it('未评估、冷却或刚失败被避让的通道都不会被记成倍率为零', async () => {
+  const channels = ['1', '2', '3', '4'].map((id) => channel(id, 10));
+  const route = { ...buildDraftNewRoute('model-a'), channels };
+  const decision = routeDecision({
+    modelPattern: route.modelId, routingStrategy: 'weighted',
+    channels: [1, 2, 3].map((id) => savedChannel({ id })),
+  });
+  Object.assign(decision.candidates[0]!, { eligible: false, reason: '冷却中', probability: 0 });
+  Object.assign(decision.candidates[1]!, { avoidedByRecentFailure: true, recentlyFailed: true, probability: 0 });
+  decision.candidates[2]!.probability = 100;
+  vi.spyOn(api, 'previewRoute').mockResolvedValue({ ...ANSWER, decision });
+  const { result } = renderHook(() => useRoutePreview({ route, model: route.modelId, connById, data: null, settled }));
+  await pass(0);
+  expect(result.current.rates).toEqual(new Map([['3', 1]]));
+  expect(Object.fromEntries(result.current.mixOf(channels.slice(2))!)).toEqual({ 3: 50, 4: 50 });
+});
+
+it('只在服务端实际评估的档位认定零概率，保留备用档单独算出的占比', async () => {
+  const channels = [channel('1', 10), channel('2', 10), channel('3', 10)]
+    .map((entry, index) => ({ ...entry, priority: index === 0 ? 0 : 1 }));
+  const route = { ...buildDraftNewRoute('model-a'), channels };
+  vi.spyOn(api, 'previewRoute').mockImplementation(async ({ route: draft }) => {
+    const decision = routeDecision({
+      modelPattern: route.modelId, routingStrategy: 'weighted',
+      channels: draft.channels.map((entry) => savedChannel({ ...entry, id: Number(entry.id) })),
+    });
+    if (!draft.channels[0]!.enabled) {
+      decision.candidates[1]!.probability = 0;
+      decision.candidates[2]!.probability = 100;
+    }
+    return { ...ANSWER, decision };
+  });
+  const { result, rerender } = renderHook((draft) => useRoutePreview({
+    route: draft, model: route.modelId, connById, data: null, settled,
+  }), { initialProps: route });
+  await pass(0);
+  expect(Object.fromEntries(result.current.mixOf(channels.slice(0, 1))!)).toEqual({ 1: 100 });
+  expect(Object.fromEntries(result.current.mixOf(channels.slice(1))!)).toEqual({ 2: 0, 3: 100 });
+  expect(result.current.rates).toEqual(new Map([['1', 1], ['3', 1]]));
+  rerender({ ...route, channels: [channel('1', 30), ...channels.slice(1)] });
+  await pass(1_000);
+  expect(Object.fromEntries(result.current.mixOf(channels.slice(1))!)).toEqual({ 2: 0, 3: 100 });
+});
 
 it('连着改只算最后一次；抽屉开始关上时，还没发出的不再发', async () => {
   const previewRoute = vi.spyOn(api, 'previewRoute').mockResolvedValue(ANSWER);

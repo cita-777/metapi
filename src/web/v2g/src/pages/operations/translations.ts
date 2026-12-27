@@ -515,6 +515,7 @@ export const operationsTranslations: Record<string, string> = {
   '没有选到连接': 'No connection selected',
   '转成': 'Converted to',
   '最近 {0} 次都成功了': 'The last {0} calls all succeeded',
+  '最近 {0} 次没有失败': 'No failures in the last {0} calls',
   '最近 {0} 次全部失败': 'The last {0} calls all failed',
   '最近 {0} 次失败了 {1} 次': '{1} of the last {0} calls failed',
   '之前还试过 {0} 次': '{0} earlier {0|attempt|attempts}',

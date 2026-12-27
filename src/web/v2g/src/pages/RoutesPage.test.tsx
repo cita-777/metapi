@@ -7,6 +7,7 @@ import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, s
 import { account, channel, route, site } from '@/testing/records';
 import { routeDecision } from '@/demo/routing';
 import { marketplace, marketplaceAccount, marketplaceModel } from './models/marketplaceModel.fixture';
+import * as routeResources from './routes/useRoutesResources';
 import './routes/RouteInspector';
 import RoutesPage from './RoutesPage';
 
@@ -503,7 +504,16 @@ describe('新建路由', () => {
   it('新建时先选模型，只预填提供该模型的可用连接，预览不写入路由', async () => {
     serve([], { models: [
       marketplaceModel('model-a', { accounts: [
-        marketplaceAccount({ id: 1 }), marketplaceAccount({ id: 2, status: 'disabled' }), marketplaceAccount({ id: 3 }),
+        marketplaceAccount({ id: 1 }),
+        marketplaceAccount({ id: 2, status: 'disabled' }),
+        marketplaceAccount({
+          id: 3, status: 'expired',
+          tokens: [
+            { id: 31, name: 'default', isDefault: true, enabled: true, available: true },
+            { id: 32, name: '停用', isDefault: false, enabled: false, available: true },
+          ],
+        }),
+        marketplaceAccount({ id: 5, status: 'expired' }),
       ] }),
       marketplaceModel('model-b', { accounts: [marketplaceAccount({ id: 4 })] }),
     ] });
@@ -513,10 +523,93 @@ describe('新建路由', () => {
     await chooseOption('选择目标模型', /model-a/);
     await editor.findByRole('group', { name: '通道' });
     expect(shownTiers()).toEqual([['user-1', 'user-3']]);
-    await waitFor(() => expect(server.requests('POST /api/routes/preview')[0]?.body).toMatchObject({
-      model: 'model-a', route: { channels: [{ accountId: 1 }, { accountId: 3 }] },
+    await vi.waitFor(() => expect(server.requests('POST /api/routes/preview')[0]?.body).toMatchObject({
+      model: 'model-a', route: { channels: [{ accountId: 1 }, { accountId: 3, tokenId: 31 }] },
     }));
     expect(changes()).toEqual([]);
+  });
+
+  it('没有动过通道时只创建路由，不拿预览名单覆盖服务端自动加入的通道', async () => {
+    serve([], { models: [marketplaceModel('model-a')] });
+    server.on({
+      'POST /api/routes': created,
+      'GET /api/routes/:id/channels': channels(20, { id: 8, sourceModel: 'model-a' }),
+    });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    await editor.findByRole('switch', { name: '启用通道 user-1' });
+    await vi.waitFor(() => expect(server.requests('POST /api/routes/preview')[0]?.body).toMatchObject({
+      route: { channels: [{ accountId: 1 }] },
+    }));
+    create();
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/routes']);
+  });
+
+  it('切换模型后仍在草稿里的手动通道也会保存', async () => {
+    serve([], { models: [
+      marketplaceModel('model-a'),
+      marketplaceModel('model-b', { accounts: [marketplaceAccount({ id: 2 })] }),
+    ] });
+    server.on({ 'POST /api/routes': created, 'POST /api/routes/:id/channels': { id: 12 } });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    await chooseOption('添加通道', /user-2/);
+    await chooseOption('选择目标模型', /model-b/);
+    expect(await editor.findByRole('switch', { name: '启用通道 user-2' })).toBeTruthy();
+    create();
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(server.requests('POST /api/routes/:id/channels').map(({ body }) => body))
+      .toEqual([expect.objectContaining({ accountId: 2, sourceModel: 'model-b' })]);
+  });
+
+  it('创建后部分失败，未接管通道时用已保存的 ID 重试，只更新路由', async () => {
+    serve([], { models: [marketplaceModel('model-a')] });
+    server.on({
+      'POST /api/routes': created,
+      'PUT /api/routes/:id': {},
+      'GET /api/routes/:id/channels': channels(20, { id: 8, sourceModel: 'model-a' }),
+    });
+    // 模拟路由已经写入、返回成功前出错，重试时可用连接也已变化。
+    const persist = routeResources.persistRouteDraft;
+    vi.spyOn(routeResources, 'persistRouteDraft').mockImplementationOnce(async (...args) => {
+      const id = await persist(...args);
+      server.on({ 'GET /api/models/marketplace': marketplace([]) });
+      throw new routeResources.RouteSaveError('部分配置已保存', id);
+    });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    await editor.findByRole('switch', { name: '启用通道 user-1' });
+    create();
+    expect((await editor.findByRole('alert')).textContent).toContain('部分配置已保存');
+    await vi.waitFor(() => expect(editor.queryByRole('switch', { name: /^启用通道/ })).toBeNull());
+    create();
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/routes/20']);
+  });
+
+  it('改过预填通道后创建失败，候选连接消失也按手动修改的名单和权重重试', async () => {
+    serve([], { models: [marketplaceModel('model-a', {
+      accounts: [marketplaceAccount({ id: 1 }), marketplaceAccount({ id: 2 })],
+    })] });
+    server.on({
+      'POST /api/routes': created,
+      'PUT /api/routes/:id': {},
+      'GET /api/routes/:id/channels': channels(20, { id: 1, sourceModel: 'model-a' }, { id: 2, sourceModel: 'model-a' }),
+      'PUT /api/channels/:id': () => {
+        server.on({ 'GET /api/models/marketplace': marketplace([]) });
+        return reply(409, { message: '暂时无法更新权重' });
+      },
+    });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    fireEvent.change(await editor.findByRole('spinbutton', { name: 'user-1 权重' }), { target: { value: '30' } });
+    create();
+    expect((await editor.findByRole('alert')).textContent).toContain('暂时无法更新权重');
+    await vi.waitFor(() => expect(editor.getAllByText('连接已移除').length).toBeGreaterThan(0));
+    server.on({ 'PUT /api/channels/:id': {} });
+    create();
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/channels/1', 'PUT /api/routes/20', 'PUT /api/channels/1']);
+    expect(server.requests('PUT /api/channels/:id').map(({ body }) => body)).toEqual([{ weight: 30 }, { weight: 30 }]);
   });
 
   it('没有选模型时不提交，并说明缺什么', async () => {
@@ -617,8 +710,8 @@ describe('编辑路由', () => {
   const three = (value: Partial<ManagedRoute> = {}) =>
     route({ id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2 }, { id: 3, priority: 1 }), ...value });
 
-  it('按优先级分档显示，方向键和菜单都能换档', async () => {
-    serve([three()]);
+  it.each(['weighted', 'stable_first'] as const)('%s 按优先级分档显示，方向键和菜单都能换档并保存', async (routingStrategy) => {
+    serve([three({ routingStrategy })]);
     server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/batch': { success: true } });
     await openEditor('/routes?edit=7');
     expect(shownTiers()).toEqual([['user-1', 'user-2'], ['user-3']]);
@@ -731,14 +824,35 @@ describe('编辑路由', () => {
     expect(screen.getByRole('tab', { name: '成本优先' })).toBeTruthy();
   });
 
-  it.each(['round_robin', 'stable_first'] as const)('%s 不看优先级：不分档，也不填权重', async (routingStrategy) => {
-    serve([three({ routingStrategy })]);
-    await openEditor('/routes?edit=7');
+  it('稳定优先按顺位轮转，可拖动分档，各档共用整条路由的占比', async () => {
+    serve([three({ routingStrategy: 'stable_first' })]);
+    const { editor } = await openEditor('/routes?edit=7');
+    expect(editor.queryByText(/不看优先级|P0 都不可用时使用/)).toBeNull();
+    expect(editor.getByText('拖通道改优先级')).toBeTruthy();
+    expect(editor.queryByRole('spinbutton')).toBeNull();
+    expect(editor.queryByRole('slider')).toBeNull();
+    await vi.waitFor(() => expect(editor.getAllByTitle('分到的请求').map((item) => item.textContent))
+      .toEqual(['34%', '33%', '33%']));
+    const first = editor.getByRole('listitem', { name: /^user-1，/ });
+    fireEvent.pointerDown(first, { button: 0, pointerId: 1, clientX: 60, clientY: 80 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 60, clientY: 40 });
+    const target = editor.getByText('拖到这里，设为最优先');
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 20, 120, 40));
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 60, clientY: 40 });
+    expect(shownTiers()).toEqual([['user-1'], ['user-2'], ['user-3']]);
+  });
+
+  it('轮询不分档，也不提供优先级菜单和权重控件', async () => {
+    serve([three({ routingStrategy: 'round_robin' })]);
+    const { editor } = await openEditor('/routes?edit=7');
     expect(screen.getAllByRole('switch', { name: /^启用通道/ })).toHaveLength(3);
-    expect(screen.queryByRole('button', { name: /优先级 P/ })).toBeNull();
+    expect(editor.queryByText(/^P\d+$/)).toBeNull();
     expect(screen.queryByRole('spinbutton')).toBeNull();
     expect(screen.getByRole('tab', { name: '成本优先', selected: false })).toBeTruthy();
     expect(shownTiers()).toEqual([]);
+    fireEvent.click(editor.getByRole('button', { name: '更多操作 user-2' }));
+    await screen.findByRole('menuitem', { name: '移除通道' });
+    expect(screen.queryByRole('menuitemradio')).toBeNull();
   });
 
   it('点开通道看到选路依据和运行情况', async () => {

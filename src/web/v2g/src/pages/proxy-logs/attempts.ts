@@ -5,11 +5,11 @@ import { parseProxyLogMetadata } from '../../../../../shared/proxyLogMeta.js';
 
 /*
  * 一次请求失败后会换一条通道再试，每次尝试各写一条日志，彼此没有共同的编号。
- * 这里按密钥、模型、客户端、第几次和时间把它们对起来。对不准的不连。
+ * 只在同一会话、路由内按密钥、模型、客户端、第几次和时间核对。没有会话或对不准的不连。
  */
 
 const triesOf = (log: InsightLog) => log.retryCount ?? 0;
-const sessionOf = (log: InsightLog) => parseProxyLogMetadata(log.errorMessage ?? '').sessionId;
+const metadataOf = (log: InsightLog) => parseProxyLogMetadata(log.errorMessage ?? '');
 /** 日志在一次尝试结束时写。 */
 const endOf = (log: InsightLog) => parseServerUtcDateTime(log.createdAt)?.getTime() ?? Number.NaN;
 const startOf = (log: InsightLog) => endOf(log) - (log.latencyMs ?? 0);
@@ -23,10 +23,12 @@ function follows(previous: InsightLog, next: InsightLog): boolean {
   if (previous.status === 'success' || previous.terminationReason === 'client_abort') return false;
   if (triesOf(next) !== triesOf(previous) + 1) return false;
   if (previous.channelId === null || previous.channelId === next.channelId) return false;
-  if (previous.modelRequested !== next.modelRequested) return false;
+  if (previous.routeId !== next.routeId || previous.modelRequested !== next.modelRequested) return false;
   if (previous.downstreamApiKeyId !== next.downstreamApiKeyId || previous.clientFamily !== next.clientFamily) return false;
-  const [session, nextSession] = [sessionOf(previous), sessionOf(next)];
-  if (session && nextSession && session !== nextSession) return false;
+  const before = metadataOf(previous);
+  const after = metadataOf(next);
+  if (!before.sessionId || before.sessionId !== after.sessionId) return false;
+  if (before.downstreamPath && after.downstreamPath && before.downstreamPath !== after.downstreamPath) return false;
   const gap = startOf(next) - endOf(previous);
   return gap >= -EARLY && gap <= LATE;
 }
@@ -124,14 +126,15 @@ async function findMissing(log: InsightLog, rows: readonly InsightLog[], signal:
   return trip;
 }
 
-/** 这条日志所在的那次请求。先用手里这一页的，不全再向服务器要，找不到就只有它自己。 */
-export function useAttempts(log: InsightLog | null, rows: readonly InsightLog[]): readonly InsightLog[] {
-  const known = log ? tripOf(log, rows) : [];
-  const partial = known.length > 0 && (startsLate(known) || endsOpen(known));
+/** 筛选可能隐藏其他候选。此时只从当前记录出发，向服务器查询附近的完整记录。 */
+export function useAttempts(log: InsightLog | null, rows: readonly InsightLog[], filtered: boolean): readonly InsightLog[] {
+  const candidates = filtered ? [] : rows;
+  const known = log ? tripOf(log, candidates) : [];
+  const partial = !!log && !!metadataOf(log).sessionId && (startsLate(known) || endsOpen(known));
   const found = useDomainResource(
     ['usage'],
-    async (signal) => ({ id: log!.id, logs: await findMissing(log!, rows, signal) }),
-    { enabled: partial, resourceKey: log?.id },
+    async (signal) => ({ id: log!.id, logs: await findMissing(log!, candidates, signal) }),
+    { enabled: partial, resourceKey: `${log?.id}:${filtered}` },
   ).data;
-  return log && found?.id === log.id ? tripOf(log, [...rows, ...found.logs]) : known;
+  return log && found?.id === log.id ? tripOf(log, [...candidates, ...found.logs]) : known;
 }

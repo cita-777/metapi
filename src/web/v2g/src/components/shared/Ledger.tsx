@@ -179,11 +179,18 @@ function useCollection<T extends { id: string }, V extends string>(
   const searchable = useSearchable(status === 'ready' ? rows.length : undefined, narrowed);
   const setSelection = (change: (selection: readonly string[]) => readonly string[]) =>
     setPicked((prev) => ({ ...prev, selection: change(prev.selection) }));
-  const drop = (done: readonly string[]) =>
+  const drop = (done: readonly string[]) => {
+    const completed = new Set(done);
+    if (itemIds) {
+      for (const row of rows) {
+        if (completed.has(row.id)) for (const id of itemIds(row)) completed.add(id);
+      }
+    }
     setPicked((prev) => {
-      const rest = prev.selection.filter((id) => !done.includes(id));
+      const rest = prev.selection.filter((id) => !completed.has(id));
       return { selection: rest, picking: prev.picking && rest.length > 0 };
     });
+  };
 
   const pickButton = (compact: boolean) => batch && visibleIds.length > 1 && (
     <Button

@@ -1,7 +1,6 @@
-import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Monogram } from '@/components/shared/Monogram';
-import { Editor } from '@/components/shared/ManagementUi';
+import { Editor, GuardedLink } from '@/components/shared/ManagementUi';
 import { siteBeside } from '../../../../domain/connectionLabel';
 import type { ConnectionNamer } from '../management/connectionNames';
 import type { MissingToken } from './useRouteHints';
@@ -36,7 +35,7 @@ export function MissingTokens({
                 </p>
               </div>
               <Button asChild size="xs" variant="secondary" className="shrink-0">
-                <Link to={`/tokens?accountId=${item.accountId}&create=1`}>添加令牌</Link>
+                <GuardedLink to={`/tokens?accountId=${item.accountId}&create=1`}>添加令牌</GuardedLink>
               </Button>
             </li>
           );

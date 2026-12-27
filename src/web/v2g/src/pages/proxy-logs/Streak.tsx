@@ -20,6 +20,7 @@ export function Streak({ of, here, className }: {
   // 只有几次还看不出什么。
   if (!calls || calls.length < 4) return null;
   const failed = calls.filter((log) => logLamp(log) === 'error' || logLamp(log) === 'warn').length;
+  const succeeded = calls.filter((log) => logLamp(log) === 'on').length;
   return (
     <Link
       to={`/logs?${field}=${id}`}
@@ -35,7 +36,9 @@ export function Streak({ of, here, className }: {
       </span>
       <span className="cb-muted text-xs underline-offset-4 group-hover:underline">
         {failed === 0
-          ? `最近 ${calls.length} 次都成功了`
+          ? succeeded === calls.length
+            ? `最近 ${calls.length} 次都成功了`
+            : `最近 ${calls.length} 次没有失败`
           : failed === calls.length
             ? `最近 ${calls.length} 次全部失败`
             : `最近 ${calls.length} 次失败了 ${failed} 次`}

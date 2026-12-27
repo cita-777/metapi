@@ -6,10 +6,14 @@ import { useSwitches } from '@/components/shared/useSwitches';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { connectionLamp } from '../management/connectionState';
 import { keySwitch } from '../management/keyState';
-import { api, checkConnection, commandResult, type ManagementAccount, type ManagementDownstreamKey } from '../management/resourceQueries';
+import {
+  api, checkConnection, commandFailures, commandResult,
+  type ManagementAccount, type ManagementDownstreamKey, type useDownstreamKeys,
+} from '../management/resourceQueries';
 import type { ConnectionSwitches } from '../management/useConnectionSwitches';
 import { collectAttention, DAY, strandedModels, type Attention, type Stranded } from './attention';
 import type { DashboardChannelScope } from './dashboardPresentation';
+import type { useRecentCalls } from './useRecentCalls';
 
 const NO_KEYS: ManagementDownstreamKey[] = [];
 const NO_CALLS: readonly InsightLog[] = [];
@@ -38,9 +42,11 @@ function useFixes(read: unknown) {
       const mark = (next: Fix) => setFixes((all) => new Map(all).set(id, next));
       mark({ busy: true });
       try {
-        commandResult(await work({ signal: session.signal }));
-        mark({ until: current.read });
+        const record = commandResult(await work({ signal: session.signal }));
         invalidateDomains(domains, session);
+        const [trouble] = commandFailures(record);
+        if (trouble) throw new Error(trouble.error);
+        mark({ until: current.read });
       } catch (error) {
         if (!isCurrentAuthSession(session)) return;
         const retry = () => void fix(id, what, work, domains);
@@ -71,38 +77,41 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
   enabled: boolean;
   /** 套上开关结果的连接。 */
   accounts: readonly ManagementAccount[];
-  /** 最近的调用。还没读到时为 undefined，没有读到时为 null。 */
-  recent: readonly InsightLog[] | null | undefined;
+  recent: ReturnType<typeof useRecentCalls>;
   /** 连接是什么时候读到的。 */
   loadedAt: number | undefined;
   power: ConnectionSwitches;
-  /** 下游密钥。还没读到时为 undefined，没有读到时为 null。 */
-  keys: ManagementDownstreamKey[] | null | undefined;
+  keys: ReturnType<typeof useDownstreamKeys>;
 }) {
+  // 只在全部渠道下核对密钥和无通道记录，和概况一起读取。
+  const checkAll = shownScope === 'all';
   const failures = useDomainResource(
     ['usage'],
     async (signal) => {
       const { items } = await api.getInsightLogs(
-        {
-          status: 'failed', from: new Date(Date.now() - DAY).toISOString(), limit: 100, offset: 0,
-          accessType: scope === 'all' ? undefined : scope,
-        },
+        { status: 'failed', from: new Date(Date.now() - DAY).toISOString(), limit: 100, offset: 0 },
         { signal },
       );
       return strandedModels(items);
     },
-    { resourceKey: scope, pollIntervalMs: 60_000 },
+    { enabled: checkAll, pollIntervalMs: 60_000 },
   );
-  // 换渠道时先留着上一个渠道的，和页面上别的内容一起换。
-  const [held, setHeld] = useState(failures.data);
-  if (failures.data ? failures.data !== held : failures.error && held) setHeld(failures.data);
-  const stranded = failures.data ?? (failures.error ? null : held);
+  const stranded = failures.data ?? NONE_STRANDED;
   // 有没有路由接得住，只在有模型没选到通道时才查。
-  const strays = (stranded?.size ?? 0) > 0;
+  const strays = stranded.size > 0;
   const routes = useDomainResource(['routes'], (signal) => api.getRoutesSummary({ signal }), { enabled: strays });
-  const keyPower = useSwitches({ ...keySwitch, rows: keys ?? NO_KEYS, view });
+  const checks = [recent, ...(checkAll ? [keys, failures] : []), ...(strays ? [routes] : [])];
+  const failedChecks = checks.filter(({ error }) => error !== null);
+  const current = enabled && scope === shownScope;
+  // 后台刷新一开始就会清空错误。可以沿用上次成功的结论，失败后要等新结果。
+  const [wasReady, setWasReady] = useState(false);
+  const ready = current && checks.every(({ status, refreshing }) => status === 'ready' && (!refreshing || wasReady));
+  if (wasReady !== ready) setWasReady(ready);
 
-  const read = useMemo(() => ({ loadedAt, keys, routes: routes.data }), [loadedAt, keys, routes.data]);
+  const keyRows = keys.data ?? NO_KEYS;
+  const keyPower = useSwitches({ ...keySwitch, rows: keyRows, view });
+
+  const read = useMemo(() => ({ loadedAt, keys: keyRows, routes: routes.data }), [loadedAt, keyRows, routes.data]);
   const fixes = useFixes(read);
 
   const seen = <T,>(rows: readonly T[], on: (row: T) => boolean, placed: (row: T) => T) =>
@@ -111,10 +120,10 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
   const items = enabled
     ? collectAttention({
       scope: shownScope,
-      recent: recent ?? NO_CALLS,
+      recent: recent.data?.logs ?? NO_CALLS,
       accounts: seen(accounts, isOn, power.placed),
       keys: seen(keyPower.rows, keySwitch.isOn, keyPower.placed),
-      stranded: stranded ?? NONE_STRANDED,
+      stranded,
       // 还没读到路由时不能说没有路由。
       routes: routes.data ?? [],
     }).filter((item) => item.kind !== 'model' || routes.data !== null)
@@ -136,10 +145,13 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
     waiting: waiting.length,
     worst: waiting.some(({ lamp }) => lamp === 'error') ? ('error' as const) : waiting.length > 0 ? ('warn' as const) : null,
     /** 已经查到的先列出来，不用等失败记录。 */
-    known: enabled && keys !== undefined,
+    known: enabled && (!checkAll || keys.data !== null || keys.error !== null),
     /** 该查的都查到了，才能说没有事要处理。 */
-    ready: enabled && keys !== undefined && recent !== undefined && (stranded !== null || failures.error !== null) &&
-      (!strays || routes.data !== null || routes.error !== null),
+    ready,
+    checkError: current ? failedChecks[0]?.error ?? null : null,
+    retryChecks: () => {
+      for (const check of failedChecks) void check.reload();
+    },
     isOff,
     /** 从列表里消失的是修好了，不是在别处停用或删除了。 */
     isSolved: (item: Attention) => {

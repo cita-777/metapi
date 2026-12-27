@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
 import { balanceRefreshWarning } from "../../../../domain/commandResult";
 import { toast } from "@/components/ui/toast";
@@ -14,6 +13,7 @@ import {
   Facts,
   Field,
   FormSection,
+  GuardedLink,
   SectionLink,
   ShortInput,
   Toggle,
@@ -1309,7 +1309,7 @@ export function ConnectionEditor({
               state={connectionLamp(live) === "error" ? "error" : "warn"}
               action={
                 live.hasModelKey === false ? (
-                  <Link className="underline" to={createModelKeyPath(live.id)}>新建或粘贴</Link>
+                  <GuardedLink className="underline" to={createModelKeyPath(live.id)}>新建或粘贴</GuardedLink>
                 ) : onCheck && (
                   <Button
                     type="button"

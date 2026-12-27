@@ -92,6 +92,21 @@ describe('demo handlers', () => {
     await expect(api.getInsightLogDetail(DEMO_LOG_COUNT + 1)).rejects.toMatchObject({ status: 404 });
   });
 
+  it('换通道的尝试可单独筛选和统计，没有客户端名称的请求也保留同一会话和最终结果', async () => {
+    const { summary } = await api.getInsightLogs({ limit: 50, offset: 0 });
+    expect(summary.retriedCount).toBeGreaterThan(0);
+    const retried = await api.getInsightLogs({ status: 'retried', limit: 100, offset: 0 });
+    expect(retried.total).toBe(summary.retriedCount);
+    expect(retried.items.length).toBeGreaterThan(0);
+    expect(retried.items.every((row) => row.status === 'retried' && row.terminationReason === 'upstream_error')).toBe(true);
+
+    const logs = dataset.logs();
+    expect(logs.every((row) => row.errorMessage?.includes(`[session:demo-${row.id - (row.retryCount ?? 0)}]`))).toBe(true);
+    const index = logs.findIndex((row) => !row.clientFamily && row.retryCount === 1 && row.terminationReason === 'completed');
+    expect(logs[index]?.status).toBe('success');
+    expect(logs[index + 1]?.status).toBe('retried');
+  });
+
   it('matches route models and previews decisions with the server pattern rules', async () => {
     const routes = await api.getManagementRoutes();
     expect(routes).toHaveLength(9);
@@ -197,8 +212,9 @@ describe('demo handlers', () => {
     await expect(api.getAnnouncementDetail(all.items[0].id)).resolves.toEqual(all.items[0]);
     await expect(api.getAnnouncementDetail(999)).rejects.toMatchObject({ status: 404 });
 
-    const events = await api.getEventsQuery({ limit: 50 });
-    expect(events.items).toHaveLength(50);
+    const events = await api.getEventsQuery({ limit: 25 });
+    expect(events.items).toHaveLength(25);
+    expect(events.total).toBe(dataset.events().length);
     const times = events.items.map(event => event.createdAt!);
     expect(times).toEqual([...times].sort().reverse());
     await expect(api.getEventCount()).resolves.toEqual({ count: events.globalUnread });

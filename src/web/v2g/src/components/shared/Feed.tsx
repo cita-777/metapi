@@ -82,11 +82,11 @@ export function Feed<T extends { id: number }, V extends string = string>({
 }) {
   const { language } = useI18n();
   const top = useRef<HTMLDivElement>(null);
-  // 换条件时数据会先清空，期间继续显示上一次的结果并变淡，页面不会跳。
-  const last = useRef<{ rows: readonly T[]; total: number }>(undefined);
-  if (rows && total !== undefined) last.current = { rows, total };
-  // 记录变少后，原来那一页可能已经不存在。
   const lastPage = Math.max(1, Math.ceil((total ?? 0) / feed.limit));
+  // 换条件时仍显示上一次的结果。日期是否完整也要按这一批记录的分页判断。
+  const last = useRef<{ rows: readonly T[]; total: number; page: number; pages: number }>(undefined);
+  if (rows && total !== undefined) last.current = { rows, total, page: feed.page, pages: lastPage };
+  // 记录变少后，原来那一页可能已经不存在。
   const beyond = status === 'ready' && rows !== undefined && total !== undefined && feed.page > lastPage;
   const { setPage } = feed;
   useEffect(() => {
@@ -103,6 +103,8 @@ export function Feed<T extends { id: number }, V extends string = string>({
   // 大多数日子只有一条时，一条就要占一行日期，不如把日期写进每一行。日期那行写着刻度时，还是要留着。
   const dated = !!dateOf && typeof aside !== 'object' && all.length > 3 && byDay.length > all.length * 0.6;
   const groups = !dateOf || dated ? [{ label: '', rows: all }] : byDay;
+  const whole = (order: number) =>
+    !!shown && (order > 0 || shown.page === 1) && (order < groups.length - 1 || shown.page >= shown.pages);
   const timeOf = (row: T | undefined) => (row && dateOf ? formatTimeLocal(dateOf(row)) : '');
   return (
     <div ref={top} className={cn('min-w-0 scroll-mt-(--shell-top)', className)}>
@@ -161,9 +163,7 @@ export function Feed<T extends { id: number }, V extends string = string>({
                 {group.label && (
                   <h2 className="cb-day cb-faint text-xs font-semibold">
                     <span className="inline-block first-letter:uppercase">{group.label}</span>
-                    {typeof aside === 'function'
-                      ? aside(group.rows, (order > 0 || feed.page === 1) && (order < groups.length - 1 || feed.page >= pages))
-                      : aside}
+                    {typeof aside === 'function' ? aside(group.rows, whole(order)) : aside}
                   </h2>
                 )}
                 <ul data-dated={dated || undefined}>

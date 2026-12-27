@@ -3,7 +3,7 @@ import type { ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { invalidateDomains, type DomainId } from '@/app/domainResources';
-import { toast, type FailedThing } from '@/components/ui/toast';
+import { toast, type FailedThing, type UndoResult } from '@/components/ui/toast';
 import { inTurn } from './inTurn';
 import type { Failure } from './RowFailure';
 
@@ -54,10 +54,14 @@ export interface SwitchOptions<T extends { id: Id }> {
 }
 
 export interface Flipped<T> {
+  /** 会话变了，旧操作不能再影响新会话。 */
+  aborted: boolean;
   /** 这次保存成功的，还是改动之前的样子。拨过去又拨回来、没有保存过的不算。 */
   done: T[];
   /** 现在有几条是要的值，原来就是的也算；做完之前又拨走的不算。 */
   count: number;
+  /** 做完之前已被其他操作取代的行数。 */
+  superseded: number;
   failed: (FailedThing & { row: T })[];
 }
 
@@ -129,7 +133,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
 
   /** 退出登录以后剩下的不再保存，也没有结果可说，返回 undefined。 */
   const flip = useCallback(
-    async (targets: readonly T[], on: boolean, anyway = false): Promise<Omit<Flipped<T>, 'count'> | undefined> => {
+    async (targets: readonly T[], on: boolean, anyway = false): Promise<Pick<Flipped<T>, 'done' | 'failed'> | undefined> => {
       const { current } = live;
       const session = getAuthSession();
       const mine = {};
@@ -148,10 +152,14 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       /** 真的发出去保存了的：之前服务器上的值，和没保存上的原因。 */
       const sent = new Map<Id, { back?: boolean; error?: string | Error }>();
       await inTurn(async () => {
-        const due = newest(targets.filter((row) => isMine(row) && current.saved.get(row.id) !== on), current.options.rows);
+        const needsSave = (row: T) => isMine(row) && current.saved.get(row.id) !== on;
+        const due = targets.filter(needsSave);
         const { save, atOnce = due.length } = current.options;
         for (let from = 0; from < due.length && isCurrentAuthSession(session); from += atOnce) {
-          const part = due.slice(from, from + atOnce);
+          // 等上一批时，后面的行可能已经被拨回，或重新读到了一份新数据。
+          const pending = due.slice(from, from + atOnce).filter(needsSave);
+          if (pending.length === 0) continue;
+          const part = newest(pending, current.options.rows);
           const errors = new Map<Id, string | Error>();
           try {
             const failed = await save(part, on, { signal: session.signal });
@@ -189,10 +197,12 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       });
       if (current.open === 0) invalidateDomains(current.options.domains, session);
       if (!isCurrentAuthSession(session)) return undefined;
-      const done = settled.filter((row) => sent.has(row.id) && errorOf(row) === undefined);
-      if (done.length > 0) current.options.onSaved?.(done, on);
+      // 后一次保存可能失败。已提交的改动仍要执行后续动作，只有未被取代的才算进提示和撤销。
+      const saved = (row: T) => sent.has(row.id) && errorOf(row) === undefined;
+      const committed = targets.filter(saved);
+      if (committed.length > 0) current.options.onSaved?.(committed, on);
       return {
-        done,
+        done: settled.filter(saved),
         failed: settled.flatMap((row) => {
           const error = errorOf(row);
           return error === undefined || isAbortError(error)
@@ -237,12 +247,17 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       );
       const wrong = anyway ? free : free.filter((row) => current.options.isOn(now(row)) !== on);
       const flipped = wrong.length > 0 ? await flip(wrong, on, anyway) : { done: [], failed: [] };
-      if (!flipped) return { done: [], count: 0, failed: [] };
+      if (!flipped) return { aborted: true, done: [], count: 0, superseded: 0, failed: [] };
       const { done, failed } = flipped;
       const missed = new Set(failed.map(({ row }) => row.id));
+      const count = free.filter((row) =>
+        !missed.has(row.id) && !current.latest.has(row.id) && current.options.isOn(now(row)) === on,
+      ).length;
       return {
+        aborted: false,
         done,
-        count: free.filter((row) => !missed.has(row.id) && current.options.isOn(now(row)) === on).length,
+        count,
+        superseded: free.length - count - failed.length,
         failed: [...stuck, ...failed],
       };
     },
@@ -300,6 +315,25 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
 
 export type Switches<T extends { id: Id }> = ReturnType<typeof useSwitches<T>>;
 
+type Restore = () => Promise<Flipped<unknown>[]>;
+
+/** 一次撤销可能同时恢复站点和连接。提示可以跨页面保留，但不能跨登录会话。 */
+function undoInSession(restore: Restore) {
+  const session = getAuthSession();
+  return async (): Promise<UndoResult> => {
+    if (!isCurrentAuthSession(session)) return { aborted: true };
+    const results = await restore();
+    if (!isCurrentAuthSession(session) || results.some(({ aborted }) => aborted)) return { aborted: true };
+    return {
+      aborted: false,
+      failed: results.flatMap(({ failed }) => failed),
+      restored: results.some(({ done }) => done.length > 0),
+      // 点撤销之前就已经恢复的行计入 count，但没有实际写入。
+      superseded: results.some(({ superseded, count, done }) => superseded > 0 || count > done.length),
+    };
+  };
+}
+
 /** 说明一次启停几条的结果：成功的可以撤销，没成功的逐个写明原因。 */
 export function tellFlipped(
   on: boolean,
@@ -311,14 +345,14 @@ export function tellFlipped(
   }: {
     /** 成功了几条什么，例如“3 把密钥”，一条都没有时为空。 */
     done: string | false;
-    /** 只恢复这次改动的，返回没有恢复的。没有改动时不传。 */
-    undo?: (() => Promise<readonly FailedThing[]>) | false;
+    /** 只恢复这次改动的，逐组返回恢复结果。没有改动时不传。 */
+    undo?: Restore | false;
     /** 没成功的是几条什么。 */
     left: string;
     failed: readonly FailedThing[];
   },
 ) {
-  if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`, { undo: undo || undefined });
+  if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`, { undo: undo ? undoInSession(undo) : undefined });
   if (failed.length > 0) toast.failed(on ? `${left}没有启用` : `${left}没有停用`, failed);
 }
 
@@ -338,7 +372,7 @@ export async function flipPicked<T extends { id: Id }>(
   drop?.(picked.filter(({ id }) => !missed.has(id)).map(({ id }) => String(id)));
   tellFlipped(on, {
     done: count > 0 && thing(count),
-    undo: done.length > 0 && (async () => (await setAll(done, !on)).failed),
+    undo: done.length > 0 && (async () => [await setAll(done, !on)]),
     left: thing(failed.length),
     failed,
   });

@@ -3,12 +3,12 @@ import { withApiResponse } from '../../../apiTransport';
 import type { Scenario } from '@/demo/fixtures/scenarios';
 
 export function mockRequests(
-  handlers: Record<string, (params: URLSearchParams) => unknown>,
+  handlers: Record<string, (params: URLSearchParams, body: unknown) => unknown>,
   resource: string,
   scenario: Scenario,
   message: string,
 ) {
-  mocked(withApiResponse).mockImplementation(async (url, { signal, method = 'GET' }, consume) => {
+  mocked(withApiResponse).mockImplementation(async (url, { signal, method = 'GET', body }, consume) => {
     const { pathname, searchParams } = new URL(url, location.origin);
     if (pathname === resource) {
       if (scenario === 'Error') throw new Error(message);
@@ -22,6 +22,7 @@ export function mockRequests(
     if (!handler || (method !== 'GET' && !['/api/routes/decision/route-wide/batch', '/api/routes/preview'].includes(pathname))) {
       throw new Error(`未模拟的操作：${method} ${pathname}`);
     }
-    return consume(Response.json(handler(searchParams)));
+    const payload: unknown = typeof body === 'string' && body ? JSON.parse(body) : body;
+    return consume(Response.json(handler(searchParams, payload)));
   });
 }

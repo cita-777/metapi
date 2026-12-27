@@ -20,7 +20,7 @@ import { levelOf, TierSplit, type Adjust } from './TierSplit';
 import type { useRoutePreview } from './useRoutePreview';
 import { weightsFor } from './weights';
 
-/** 一档通道什么时候使用。`now` 是正在使用的那一档，都不可用时是 -1。 */
+/** 按权重分流时，`now` 是正在使用的那一档，都不可用时是 -1。 */
 function tierWord(tier: number, now: number): string {
   if (tier === now) return tier === 0 ? '优先使用' : '正在使用';
   return now === -1 || tier < now ? '都不可用' : `P${tier - 1} 都不可用时使用`;
@@ -69,6 +69,7 @@ export function RouteChannels({
   /** 最后填的占比，写出来的数字和填的一样。 */
   const [typed, setTyped] = useState<ReadonlyMap<string, number>>();
   const byWeight = route.strategy === 'weighted';
+  const byPriority = route.strategy !== 'round_robin';
   const names = shortNames(route, connectionOf);
   const states = new Map<string, { state: LampState; serving: boolean }>(
     route.channels.map((channel) => {
@@ -80,10 +81,17 @@ export function RouteChannels({
   /** 正在使用的是第几档。 */
   const nowOf = (buckets: readonly ChannelPriorityBucket[]) =>
     buckets.findIndex(({ channels }) => channels.some(serves));
-  const mixOf = ({ channels }: ChannelPriorityBucket) => {
+  const distribution = (channels: RouteChannel[]) => {
     const serving = channels.filter(serves);
-    return serving.length > 0 ? preview.mixOf(serving) : new Map<string, number>();
+    const mix = serving.length > 0 ? preview.mixOf(serving) : new Map<string, number>();
+    return {
+      mix,
+      percents: mix && wholePercents(mix, byWeight ? typed : undefined),
+      most: mix ? Math.max(0, ...mix.values()) : 0,
+    };
   };
+  // 稳定优先的顺位只决定轮转顺序。所有顺位共用一条分流条，占比合计为 100%。
+  const shared = byWeight ? undefined : distribution(route.channels);
   /** 从现在的权重开始改，一档里的通道一起算。 */
   const grab = ({ channels }: ChannelPriorityBucket): Adjust => {
     const serving = channels.filter(serves);
@@ -104,7 +112,7 @@ export function RouteChannels({
     byWeight && !locked && bucket.channels.filter(serves).length > 1;
   // 拖动通道时分流条不会忽然出现或消失，松手以后再变。
   const split = new Set(
-    (byWeight ? buildChannelPriorityBuckets(route.channels) : [{ channels: route.channels }]).flatMap(({ channels }) =>
+    (byPriority ? buildChannelPriorityBuckets(route.channels) : [{ channels: route.channels }]).flatMap(({ channels }) =>
       channels.length > 1 ? channels.map(({ connId }) => connId) : [],
     ),
   );
@@ -125,69 +133,77 @@ export function RouteChannels({
       onReorder={(channels) => onChange(() => channels)}
       renderTier={({ buckets, bucketIndex, dragging }) => {
         const bucket = buckets[bucketIndex]!;
+        const rotation = route.strategy === 'stable_first' && buckets.length > 1 && (
+          <span className="text-control font-semibold tabular-nums">{`顺位 P${bucketIndex}`}</span>
+        );
+        if (rotation && bucketIndex > 0) return rotation;
         const now = nowOf(buckets);
-        const serving = bucket.channels.filter(serves);
-        const mix = mixOf(bucket);
-        const percents = mix && wholePercents(mix, typed);
-        const pointed = dragging ? bucket.channels.find(({ connId }) => connId === dragging)?.id : active;
+        const channels = rotation ? buckets.flatMap((tier) => tier.channels) : bucket.channels;
+        const serving = channels.filter(serves);
+        const { mix, percents } = shared ?? distribution(channels);
+        const pointed = dragging ? channels.find(({ connId }) => connId === dragging)?.id : active;
+        const showBar = byWeight
+          ? hasBar(bucket, dragging) && (bucketIndex === now || !locked)
+          : channels.length > 1;
         return (
           <div className="grid gap-2.5">
             <div className="flex min-h-5 items-center justify-between gap-3">
-              {buckets.length === 1 ? (
-                <span className="text-control font-semibold">通道</span>
-              ) : (
+              {byWeight && buckets.length > 1 ? (
                 <span className="flex min-w-0 items-baseline gap-2">
                   <span className="text-control font-semibold tabular-nums">P{bucketIndex}</span>
                   <span className="cb-muted truncate text-xs">{tierWord(bucketIndex, now)}</span>
                 </span>
+              ) : (
+                <span className="text-control font-semibold">通道</span>
               )}
               {bucketIndex === 0 && action}
             </div>
-            {hasBar(bucket, dragging) && (bucketIndex === now || !locked) && (
+            {showBar && (
               <TierSplit
-                parts={bucket.channels.map((channel) => ({
+                parts={channels.map((channel) => ({
                   id: channel.id,
                   name: names.get(channel.id) || '连接已移除',
                   state: states.get(channel.id)?.state ?? 'on',
                   share: serves(channel) ? (mix?.get(channel.id) ?? 100 / serving.length) : 0,
                   percent: percents?.get(channel.id) ?? 0,
                 }))}
-                lit={bucketIndex === now}
+                lit={!byWeight || bucketIndex === now}
                 known={mix !== null}
                 grab={adjustable(bucket) ? () => grab(bucket) : undefined}
                 active={serving.some(({ id }) => id === pointed) ? (pointed ?? null) : null}
                 onActive={setActive}
                 onOpen={(id) => {
-                  const channel = bucket.channels.find((item) => item.id === id);
+                  const channel = channels.find((item) => item.id === id);
                   if (channel) setOpen(channel.connId, !openIds.has(channel.connId));
                 }}
               />
             )}
+            {rotation}
           </div>
         );
       }}
       renderChannel={({ channel, buckets, bucketIndex, dragging, onTierChange }) => {
         const bucket = buckets[bucketIndex]!;
-        const standby = bucketIndex !== nowOf(buckets);
-        const mix = mixOf(bucket);
+        const standby = byWeight && bucketIndex !== nowOf(buckets);
+        const { mix, percents, most } = shared ?? distribution(bucket.channels);
         const several = bucket.channels.filter(serves).length > 1;
         // 备用的一档只有一条时，占比没有什么可说的。
         const silent = !serves(channel) || (standby && (!several || locked));
-        const level = mix ? levelOf(mix.get(channel.id) ?? 0, Math.max(...mix.values())) : 1;
+        const level = mix ? levelOf(mix.get(channel.id) ?? 0, most) : 1;
         return (
           <ChannelRow
             route={preview.route}
             channel={channel}
             connection={connectionOf(channel)}
             shortName={names.get(channel.id) ?? ''}
-            share={silent ? undefined : ((mix && wholePercents(mix, typed).get(channel.id)) ?? null)}
+            share={silent ? undefined : (percents?.get(channel.id) ?? null)}
             level={level}
             standby={standby}
             grab={adjustable(bucket) ? () => grab(bucket) : undefined}
             failure={failureOf(channel)}
             weighted={byWeight && bucket.channels.filter(({ on }) => on).length > 1}
             tier={bucketIndex}
-            tiers={byWeight ? Math.min(buckets.length + 1, route.channels.length) : 0}
+            tiers={byPriority ? Math.min(buckets.length + 1, route.channels.length) : 0}
             extensible={buckets.length < route.channels.length}
             locked={locked}
             dragging={dragging === channel.connId}

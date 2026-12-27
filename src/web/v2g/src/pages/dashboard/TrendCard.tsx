@@ -28,7 +28,10 @@ export function TrendCard({ corbel, className }: { corbel: DashboardProjection['
   const hours = useMemo(() => trendHours(hourlyBuckets, metric, format), [hourlyBuckets, metric, format]);
   const last = hours[hours.length - 1];
   const shown = hours.find(({ id }) => id === active) ?? last;
-  const peak = hours.reduce<TrendHour | undefined>((most, hour) => (hour.level > (most?.level ?? 0) ? hour : most), undefined);
+  const peak = hours.reduce<TrendHour | undefined>(
+    (most, hour) => Number.isFinite(hour.value) && (!most || hour.value > most.value) ? hour : most,
+    undefined,
+  );
   // 有调用的时段都没有数据时写明原因，不画一排暗灯。
   const drawn = hours.some(({ calls, value }) => calls > 0 && Number.isFinite(value));
   return (

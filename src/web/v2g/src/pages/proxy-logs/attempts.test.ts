@@ -26,6 +26,28 @@ it('前后任一侧出现多个可能的匹配时，保留独立的失败', () =
   }
 });
 
+it.each([
+  [null, null],
+  ['[session:one]', null],
+  [null, '[session:one]'],
+  ['[session: ]', '[session: ]'],
+])('会话标识缺失（%s、%s）时，即使当前页只有一个接手候选也不关联', (previous, next) => {
+  const rows = [
+    attempt(2, { status: 'success', terminationReason: 'completed', errorMessage: next }),
+    attempt(1, { errorMessage: previous }),
+  ];
+  expect(settleAttempts(rows)).toEqual({ next: new Map(), logs: rows });
+});
+
+it('同一会话内路由要一致，两侧都有下游路径时也要相同', () => {
+  const first = attempt(1, { routeId: 7, errorMessage: '[session:one] [downstream:/v1/messages]' });
+  const next = attempt(2, { routeId: 7, status: 'success', terminationReason: 'completed', errorMessage: first.errorMessage });
+  expect(settleAttempts([first, next]).next.get(first.id)).toBe(next);
+  expect(settleAttempts([first, { ...next, routeId: 8 }]).next.size).toBe(0);
+  expect(settleAttempts([first, { ...next, errorMessage: '[session:one] [downstream:/v1/responses]' }]).next.size).toBe(0);
+  expect(settleAttempts([first, { ...next, errorMessage: '[session:one]' }]).next.get(first.id)?.id).toBe(next.id);
+});
+
 it('不同会话、密钥、模型、相同通道和客户端断开都不能串在一起', () => {
   const unrelated = [
     { errorMessage: '[session:two]' }, { downstreamApiKeyId: 2 }, { modelRequested: 'other' },
