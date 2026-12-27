@@ -1,7 +1,10 @@
-import { downstreamFormats, useProxyConformance, type ChannelSpec, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import {
+  downstreamFormats, streamedText, useProxyConformance, type ChannelSpec, type DownstreamFormat,
+} from '../../test-fixtures/proxyConformance.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { once } from 'node:events';
+import type { ServerResponse } from 'node:http';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -91,6 +94,69 @@ it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协�
   const response = await harness.send('chat', model, key.key);
   expect(response.status, await response.text()).toBe(200);
   expect(upstream.requests.map((r) => r.path)).toEqual([paths.chat, paths.chat, '/v1/chat/completions', paths.messages]);
+});
+
+it.each(['首段前断流', '首段后断流', '缺少结束标记'])('Gemini 优先模式仅在首段前逐档重试兼容网关的原生流（%s）', async (phase) => {
+  readMode.mockReturnValue('prefer');
+  withConfig({ proxyMaxChannelAttempts: 3, disableCrossProtocolFallback: true });
+  const started = phase !== '首段前断流';
+  const first = started ? 'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n' : 'data: {';
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  let source: ServerResponse;
+  app.post('/*', (request, reply) => {
+    requests.push(request.url.split('?')[0]);
+    reply.hijack();
+    source = reply.raw;
+    source.writeHead(200, {
+      'content-type': 'text/event-stream', connection: 'close',
+      'content-length': Buffer.byteLength(first) + (phase === '缺少结束标记' ? 0 : 60),
+    });
+    if (phase === '首段后断流') source.write(first);
+    else source.end(first);
+  });
+  const url = await app.listen({ host: '127.0.0.1', port: 0 });
+  onTestFinished(() => app.close());
+  // 故意将通道优先级与协议证据顺序反排。
+  const { model, key, channelIds, logs } = await harness.fixture('new-api', [
+    { sourceModel: 'last', url: upstream.url, platform: 'claude' },
+    { sourceModel: 'mock-500', url: upstream.url },
+    { sourceModel: 'native', url },
+  ]);
+  const pricing = await import('../../services/modelPricingService.js');
+  const cached = vi.spyOn(pricing, 'getCachedModelEndpointTypes')
+    .mockImplementation(({ modelName }) => modelName === 'native' ? ['gemini'] : undefined);
+  onTestFinished(() => { cached.mockRestore(); });
+
+  const response = await harness.send('gemini', model, key.key, true);
+  expect(response.status).toBe(200);
+  if (phase === '首段后断流') {
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+    source!.end();
+    await expect(reader.read()).rejects.toThrow();
+  } else if (started) {
+    expect(await response.text()).toBe(first);
+  } else {
+    expect(streamedText('gemini', await response.text())).toBe('ok last');
+  }
+  await vi.waitFor(async () => expect(await logs()).toHaveLength(started ? 1 : 3));
+  expect(requests).toEqual(['/v1beta/models/native:streamGenerateContent']);
+  expect(upstream.requests.map((r) => r.path)).toEqual(started ? [] : ['/v1/chat/completions', paths.messages]);
+  const entries = await logs();
+  expect(entries[0]).toMatchObject({
+    channelId: channelIds[2], retryCount: 0, status: 'failed', httpStatus: 502, terminationReason: 'upstream_error',
+  });
+  if (!started) {
+    expect(entries.slice(1)).toMatchObject([
+      { channelId: channelIds[1], retryCount: 1, status: 'failed' },
+      { channelId: channelIds[0], retryCount: 2, status: 'success' },
+    ]);
+  }
+  expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol).toMatchObject({
+    upstreamProtocol: 'gemini', dispatchCount: 1, upstreamTransport: 'sse',
+    downstreamTransport: started ? 'sse' : 'http', streamEndReason: started ? 'upstream_error' : null,
+  });
 });
 
 it.each(['prefer', 'strict'])('%s 忽略不合格的指定通道并用有效通道更新粘性绑定', async (mode) => {

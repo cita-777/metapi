@@ -1981,13 +1981,15 @@ describe('gemini native proxy routes', () => {
   });
 
   it.each([
-    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[]}\n\n', transport: 'sse' },
-    { query: '', status: 200, type: 'text/event-stream', body: null, transport: 'sse' },
-    { query: '?alt=sse', status: 200, type: 'application/json', body: '{"candidates":[]}', transport: 'http' },
-    { query: '?alt=sse', status: 400, type: 'application/json', body: '{"error":{"message":"bad"}}', transport: 'http' },
-    { query: '', status: 503, type: 'text/event-stream', body: 'data: unavailable\n\n', transport: 'sse' },
-    { query: '', status: 503, type: 'text/event-stream', body: '{"error":{"message":"busy"}}', transport: 'sse' },
-  ])('records the native Gemini reply transport for $status $type $query $body', async ({ query, status, type, body, transport }) => {
+    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n',
+      transport: 'sse', streamEndReason: 'completed' },
+    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[]}\n\n',
+      transport: 'sse', streamEndReason: 'upstream_error' },
+    { query: '?alt=sse', status: 200, type: 'application/json', body: '{"candidates":[]}', transport: 'http', streamEndReason: null },
+    { query: '?alt=sse', status: 400, type: 'application/json', body: '{"error":{"message":"bad"}}', transport: 'http', streamEndReason: null },
+    { query: '', status: 503, type: 'text/event-stream', body: 'data: unavailable\n\n', transport: 'sse', streamEndReason: 'upstream_error' },
+    { query: '', status: 503, type: 'text/event-stream', body: '{"error":{"message":"busy"}}', transport: 'sse', streamEndReason: 'upstream_error' },
+  ])('records the native Gemini reply transport for $status $type $query $body', async ({ query, status, type, body, transport, streamEndReason }) => {
     fetchMock.mockResolvedValueOnce(new Response(body, { status, headers: { 'content-type': type } }));
     const response = await app.inject({
       method: 'POST',
@@ -2000,9 +2002,25 @@ describe('gemini native proxy routes', () => {
     expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
       .toMatchObject({
-        downstreamTransport: transport, upstreamTransport: transport, dispatchCount: 1,
-        streamEndReason: transport === 'http' ? null : status === 200 ? 'completed' : 'upstream_error',
+        downstreamTransport: transport, upstreamTransport: transport, dispatchCount: 1, streamEndReason,
       });
+  });
+
+  it('上游没有 SSE 正文时用 HTTP 502 返回错误，保留两端传输方式', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { headers: { 'content-type': 'text/event-stream' } }));
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      headers: { 'x-goog-api-key': 'synthetic' },
+      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+    });
+    expect(response.statusCode).toBe(502);
+    expect(response.headers['content-type']).toContain('application/json');
+    expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
+    const [log] = dbInsertValuesMock.mock.calls[0];
+    expect(log).toMatchObject({ status: 'failed', httpStatus: 502, terminationReason: 'upstream_error' });
+    expect(parseProxyLogMetadata(log.errorMessage).protocol)
+      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse', dispatchCount: 1, streamEndReason: null });
   });
 
   it.each([

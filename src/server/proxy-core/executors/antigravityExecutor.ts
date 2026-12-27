@@ -147,18 +147,26 @@ async function materializeAntigravitySuccessResponse(
   request: RuntimeDispatchInput['request'],
 ): Promise<RuntimeResponse> {
   if (!antigravityShouldAggregateStreamResponse(request)) return response;
+  // Gemini 入口在首字节观测之后自行聚合，读取中断时也能保留已收到的用量。
+  if (request.runtime?.geminiEnvelope === 'gemini-cli') return response;
 
-  const rawText = await readRuntimeResponseText(response);
+  const rawText = await readRuntimeResponseText(response, { strict: true });
   const contentType = response.headers.get('content-type');
-  const payload = geminiGenerateContentTransformer.stream.materializeInternalStream(
-    rawText, contentType, request.runtime?.geminiEnvelope,
-  );
-
   const headers = new Headers(response.headers);
   headers.set('content-type', 'application/json; charset=utf-8');
   headers.delete('content-encoding');
   headers.delete('content-length');
 
+  const stream = geminiGenerateContentTransformer.stream;
+  const { payload, failure } = stream.resolveUpstreamBody({
+    raw: rawText, contentType, aggregate: true, state: stream.createStreamState(),
+    envelope: { upstream: true, downstream: false },
+  });
+  if (failure) {
+    return new Response(JSON.stringify({ error: { code: 502, message: 'Incomplete Gemini upstream stream' } }), {
+      status: 502, headers,
+    });
+  }
   return new Response(
     JSON.stringify(payload),
     {

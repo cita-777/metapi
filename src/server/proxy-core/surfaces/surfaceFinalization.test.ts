@@ -186,10 +186,10 @@ describe('surface 调试收尾、固定通道重试和请求头', () => {
       pull(controller) { controller.error(new Error('stream interrupted')); },
     });
     fetchMock.mockResolvedValue(new Response(stream, { status: 201, headers }));
-    const response = await inject({ path: '/v1beta/models/requested:streamGenerateContent?alt=sse', payload: gemini[1].payload });
-    expect(response.body).toContain('partial');
-    expectFinal('failed', 201, '/v1beta/models/mapped:streamGenerateContent', headers,
-      expect.objectContaining({ stream: true, error: 'stream interrupted', usage: expect.objectContaining({ totalTokens: 5 }) }));
+    await expect(inject({ path: '/v1beta/models/requested:streamGenerateContent?alt=sse', payload: gemini[1].payload }))
+      .rejects.toThrow('response destroyed before completion');
+    await vi.waitFor(() => expectFinal('failed', 201, '/v1beta/models/mapped:streamGenerateContent', headers,
+      expect.objectContaining({ stream: true, error: 'stream interrupted', usage: expect.objectContaining({ totalTokens: 5 }) })));
     expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: 'stream interrupted' }, 33, undefined);
   });
 
