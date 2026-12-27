@@ -21,12 +21,13 @@ const SETTLE = 250;
 type Basis = Pick<RouteItem, 'decision' | 'previewChannelIds'>;
 
 interface Answer {
+  protocol?: RouteDraftPreview['protocol'];
   /** 按什么算出来的，和现在的不同就是旧的。 */
   key: string | null;
   /** 除了权重还按什么算。只改了权重时，比例自己就能算准。 */
   shape: string | null;
-  /** 每条通道分到百分之几，没有算出来的不在里面。 */
-  shares: ReadonlyMap<string, number>;
+  /** 每条通道分到百分之几。刚切换协议时还不知道哪些通道能分到请求。 */
+  shares: ReadonlyMap<string, number> | null;
   /** 同样的权重在每条通道上值多少。 */
   rates: Rates;
   basis?: Basis;
@@ -37,12 +38,14 @@ function requestOf(
   route: RouteItem,
   model: string,
   connById: ReadonlyMap<string, RouteConnection>,
+  protocol?: RouteDraftPreview['protocol'],
 ): RouteDraftPreview {
   // 图标不影响选路，这个接口不接受。
   const { displayIcon: _icon, ...payload } = routePayload(route);
   const id = Number(route.id);
   return {
     model,
+    ...(protocol && { protocol }),
     iterations: route.strategy === 'weighted' ? 1 : REQUESTS,
     seed: 1,
     route: {
@@ -109,6 +112,7 @@ function standbyOf(route: RouteItem): RouteItem[] {
 export function useRoutePreview({
   route,
   model,
+  protocol,
   connById,
   data,
   settled,
@@ -116,13 +120,14 @@ export function useRoutePreview({
   route: RouteItem;
   /** 按请求哪个模型来算，还不知道时是空的。 */
   model: string;
+  protocol?: RouteDraftPreview['protocol'];
   connById: ReadonlyMap<string, RouteConnection>;
   /** 读到的数据。重新读取以后冷却、余额可能变了，再算一次。 */
   data: unknown;
   /** 等刚拨过的开关保存完，服务器按保存好的状态计算。 */
   settled: () => Promise<unknown>;
 }) {
-  const request = model && route.channels.length > 0 ? requestOf(route, model, connById) : null;
+  const request = model && route.channels.length > 0 ? requestOf(route, model, connById, protocol) : null;
   const signature = (weighed: boolean) =>
     request &&
     JSON.stringify([
@@ -142,12 +147,15 @@ export function useRoutePreview({
   /** 抽屉开始关上就不用再算了，不等退场播完。 */
   const open = useIsPresent();
   // 列表已经算过的先用着。匹配规则在列表里算的是所有模型，和单个模型的不同。
-  const [first] = useState(() => {
+  const [answer, setAnswer] = useState<Answer>(() => {
     const listed = routeKind(route) !== 'rule' && route.decision;
     const shares = listed ? drawnOf(route, { decision: listed }) : new Map<string, number>();
-    return { shape, shares, rates: route.strategy === 'weighted' ? ratesOf(route.channels, shares) : new Map<string, number>() };
+    return { key, shape, shares, rates: route.strategy === 'weighted' ? ratesOf(route.channels, shares) : new Map() };
   });
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  // 列表快照没有指定协议。换协议后连可用的通道都可能不同，不能沿用之前的原因、占比和倍率。
+  if (answer.protocol !== protocol) {
+    setAnswer({ protocol, key: null, shape: null, shares: null, rates: new Map() });
+  }
   const [attempt, setAttempt] = useState(0);
   /** 备用档的倍率都能反推出来时，后续只改权重就不用再问。 */
   const standbyCache = useRef<{ shape: string | null; data: unknown; rates: Rates } | null>(null);
@@ -163,7 +171,7 @@ export function useRoutePreview({
         await settled();
         if (controller.signal.aborted) return;
         const results = await Promise.allSettled(
-          plans.map((plan) => api.previewRoute(requestOf(plan, model, connById), { signal: controller.signal })),
+          plans.map((plan) => api.previewRoute(requestOf(plan, model, connById, protocol), { signal: controller.signal })),
         );
         if (controller.signal.aborted) return;
         const [main, ...standby] = results;
@@ -193,6 +201,7 @@ export function useRoutePreview({
         }
         standbyCache.current = reusable ? { shape, data, rates: standbyRates } : null;
         setAnswer({
+          protocol,
           key,
           shape,
           basis,
@@ -202,16 +211,14 @@ export function useRoutePreview({
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) return;
         setAnswer((previous) => ({
+          ...previous,
           key,
           shape,
-          basis: previous?.basis,
-          shares: (previous ?? first).shares,
-          rates: (previous ?? first).rates,
           error: error instanceof Error ? error : '操作失败',
         }));
       }
     };
-    const timer = setTimeout(() => void ask(), answer ? SETTLE : 0);
+    const timer = setTimeout(() => void ask(), answer.basis || answer.error ? SETTLE : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -219,18 +226,19 @@ export function useRoutePreview({
     // key 里已经有影响结果的全部内容。
   }, [key, data, attempt, settled, open]);
 
-  const { rates, shares } = answer ?? first;
-  const stale = answer !== null && answer.key !== key;
+  const { rates, shares } = answer;
+  const stale = answer.key !== key;
   return {
-    /** 带着最近一次结果的路由，通道的状态和原因按它显示。 */
-    route: { ...route, ...answer?.basis },
+    /** 通道状态、详情和选路依据只用当前协议的结果。 */
+    route: shares ? { ...route, ...answer.basis } : { ...route, decision: undefined, previewChannelIds: undefined },
     rates,
     /** 一档里能用的几条通道各分到百分之几。还不知道时是 null。 */
     mixOf: (channels: readonly RouteChannel[]): ReadonlyMap<string, number> | null => {
+      if (!shares) return null;
       if (route.strategy === 'round_robin') return new Map(channels.map(({ id }) => [id, 100 / channels.length]));
       if (route.strategy === 'weighted') {
         // 舍入后的 0 只用于展示，不能用它反推权重。未知的通道仍按默认倍率估算。
-        if (stale || answer?.error || !channels.some(({ id }) => shares.get(id) === 0)) return sharesOf(channels, rates);
+        if (stale || answer.error || !channels.some(({ id }) => shares.get(id) === 0)) return sharesOf(channels, rates);
         const positive = channels.filter(({ id }) => shares.get(id) !== 0);
         if (!positive.length) return sharesOf(channels, rates);
         const mix = sharesOf(positive, rates);
@@ -240,11 +248,11 @@ export function useRoutePreview({
       return total > 0 ? new Map(channels.map(({ id }) => [id, ((shares.get(id) ?? 0) / total) * 100])) : null;
     },
     /** 现在的比例是估计的，正在重新计算。 */
-    guessing: (answer ?? first).shape !== shape,
+    guessing: answer.shape !== shape,
     /** 算出来一条能用的都没有。 */
     unavailable:
-      !stale && !answer?.error && answer?.basis?.decision?.candidates.some(({ eligible }) => eligible) === false,
-    error: stale ? undefined : answer?.error,
+      !stale && !answer.error && answer.basis?.decision?.candidates.some(({ eligible }) => eligible) === false,
+    error: stale ? undefined : answer.error,
     retry: () => setAttempt((count) => count + 1),
   };
 }

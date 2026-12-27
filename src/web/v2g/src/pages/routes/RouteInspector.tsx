@@ -10,7 +10,7 @@ import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/c
 import { cn } from '@/lib/utils';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { inTurn } from '@/components/shared/inTurn';
-import { Editor, Facts, Field, FormSection } from '@/components/shared/ManagementUi';
+import { Choice, Editor, Facts, Field, FormSection } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { Money } from '@/components/shared/Money';
 import { RowFailure } from '@/components/shared/RowFailure';
@@ -37,7 +37,8 @@ import {
 } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
 import { persistRouteDraft, RouteSaveError, type RoutesResources } from './useRoutesResources';
-import { api } from '../../../../api';
+import { api, type RouteDraftPreview } from '../../../../api';
+import { previewProtocolOptions } from '../../../../domain/protocolRouting';
 import { getAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { setSiteModelsDisabled, useResourceAction } from '../management/resourceQueries';
@@ -137,6 +138,7 @@ export function RouteInspector({
   const [issue, setIssue] = useState<RouteIssue | null>(null);
   const fieldId = useId();
   const [testModel, setTestModel] = useState(initial.matchedModelIds[0] ?? '');
+  const [protocol, setProtocol] = useState<RouteDraftPreview['protocol']>();
 
   /** 在这里拨过、还没有保存完的开关。保存路由和计算占比都要等它们。 */
   const pending = useRef<Promise<unknown>>(Promise.resolve());
@@ -235,7 +237,7 @@ export function RouteInspector({
     patch((prev) => ({ channels: next(prev.channels.length > 0 ? prev.channels : planned) }));
     setEditedChannels(true);
   };
-  const preview = useRoutePreview({ route: shown, model: requestModel, connById, data: resource.data, settled });
+  const preview = useRoutePreview({ route: shown, model: requestModel, protocol, connById, data: resource.data, settled });
 
   // 先列提供所选模型的连接，再按能否使用排序。
   const availableConns = useMemo(() => {
@@ -598,20 +600,32 @@ export function RouteInspector({
             {/* 合并路由的通道在来源路由里维护，这里只展示。 */}
             {(!grouped || (!create && shown.channels.length > 0)) && (
               <div role="group" aria-label="通道" className="grid gap-2.5">
-                {shown.channels.length > 0 && patterned && matches.length > 1 && (
-                  <Combobox
-                    aria-label="按哪个模型计算占比"
-                    start={<BrandAvatar model={requestModel} size={16} />}
-                    options={matches.map((name) => ({
-                      value: name,
-                      label: name,
-                      translate: false,
-                      icon: <BrandAvatar model={name} size={16} />,
-                    }))}
-                    value={requestModel}
-                    onValueChange={setTestModel}
-                    className="mb-2"
-                  />
+                {shown.channels.length > 0 && requestModel && (
+                  <div className="mb-2 grid min-w-0 gap-2">
+                    {patterned && matches.length > 1 && (
+                      <Combobox
+                        aria-label="按哪个模型计算占比"
+                        start={<BrandAvatar model={requestModel} size={16} />}
+                        options={matches.map((name) => ({
+                          value: name,
+                          label: name,
+                          translate: false,
+                          icon: <BrandAvatar model={name} size={16} />,
+                        }))}
+                        value={requestModel}
+                        onValueChange={setTestModel}
+                      />
+                    )}
+                    <Field inline label="模拟请求协议">
+                      <Choice
+                        short
+                        label="模拟请求协议"
+                        value={protocol ?? ''}
+                        options={previewProtocolOptions}
+                        onChange={(value) => setProtocol((value || undefined) as RouteDraftPreview['protocol'])}
+                      />
+                    </Field>
+                  </div>
                 )}
                 <div id={`${fieldId}-channels`} data-guessing={preview.guessing || undefined}>
                   {shown.channels.length > 0 ? (

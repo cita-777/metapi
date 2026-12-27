@@ -1,5 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
@@ -92,12 +93,12 @@ describe('TokenRouter selection scoring', () => {
     }).returning().get();
   }
 
-  async function createSite(namePrefix: string) {
+  async function createSite(namePrefix: string, platform = 'new-api') {
     const id = nextId();
     return await db.insert(schema.sites).values({
       name: `${namePrefix}-${id}`,
       url: `https://${namePrefix}-${id}.example.com`,
-      platform: 'new-api',
+      platform,
       status: 'active',
     }).returning().get();
   }
@@ -739,6 +740,71 @@ describe('TokenRouter selection scoring', () => {
     expect(updatedA?.cooldownUntil).toBeTruthy();
     expect(updatedB?.cooldownUntil).toBeNull();
     expect(updatedB?.lastFailAt).toBeNull();
+  });
+
+  describe('协议分档与熔断', () => {
+    const model = 'display-name';
+    const prefer = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { protocol: 'responses', mode: 'prefer' } } as const;
+    const strict = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { protocol: 'responses', mode: 'strict' } } as const;
+
+    async function protocolRoute(routingStrategy: 'weighted' | 'round_robin' | 'stable_first', platforms: string[]) {
+      const route = { modelPattern: 'source-*', displayName: model, routingStrategy, enabled: true };
+      const { id } = await db.insert(schema.tokenRoutes).values(route).returning().get();
+      const channels = [];
+      for (const [priority, platform] of platforms.entries()) {
+        const site = await createSite(platform, platform);
+        const account = await createAccount(site.id, platform);
+        const channel = {
+          accountId: account.id, sourceModel: 'source-' + priority, priority, weight: 10, tokenId: null, enabled: true,
+        };
+        const saved = await db.insert(schema.routeChannels).values({ routeId: id, ...channel }).returning().get();
+        channels.push({ ...channel, id: saved.id });
+      }
+      return { ...route, id, channels, routeMode: 'pattern' as const, sourceRouteIds: [] };
+    }
+
+    it.each(['weighted', 'round_robin', 'stable_first'] as const)('%s 按来源模型避开熔断，解释、预览和模拟与实际选择一致', async (strategy) => {
+      const router = new TokenRouter();
+      const route = await protocolRoute(strategy, ['codex', 'new-api']);
+      const [native, unknown] = route.channels;
+      for (let i = 0; i < 3; i++) await router.recordFailure(native.id, { status: 502, modelName: native.sourceModel });
+      // 另一模型探测成功后，站点和通道恢复，只有来源模型仍在熔断。
+      await router.recordProbeSuccess(native.id, 100, 'another-model');
+
+      expect((await router.selectChannel(model, prefer))?.channel.id).toBe(unknown.id);
+      expect((await router.previewSelectedChannel(model, prefer))?.channel.id).toBe(unknown.id);
+      const simulation = await router.previewRouteDraft({ route, model, iterations: 10 }, prefer);
+      expect(simulation.counts).toEqual({ [unknown.id]: 10 });
+      for (const decision of [await router.explainSelection(model, [], prefer), simulation.decision]) {
+        expect(decision.selectedChannelId).toBe(unknown.id);
+        const skipped = decision.candidates.find((row) => row.channelId === native.id);
+        expect(skipped).toMatchObject({ probability: 0, reason: expect.stringContaining('模型熔断') });
+        expect(skipped?.reason).not.toContain('协议');
+      }
+
+      expect((await router.selectChannel(model, strict))?.channel.id).toBe(native.id);
+      expect((await router.selectPreferredChannel(model, native.id, prefer))?.channel.id).toBe(native.id);
+      expect(await router.selectPreferredChannel(model, unknown.id, prefer)).toBeNull();
+      for (const options of [{ forced: true }, { pinnedAccountId: native.accountId }]) {
+        expect((await router.selectPreferredChannel(model, native.id, prefer, [], options))?.channel.id).toBe(native.id);
+      }
+    });
+
+    it('支持档部分熔断时仍用同档，逐档避开熔断，全部熔断时恢复最高档', async () => {
+      const router = new TokenRouter();
+      const { channels: [native, spare, unknown, converted] } = await protocolRoute('weighted', ['codex', 'codex', 'new-api', 'claude']);
+      for (const channel of [native, unknown]) {
+        for (let i = 0; i < 3; i++) await router.recordFailure(channel.id, { status: 502 });
+      }
+      await db.update(schema.routeChannels).set({ cooldownUntil: null, lastFailAt: null }).run();
+      await db.update(schema.routeChannels).set({ failCount: 1, lastFailAt: new Date().toISOString() })
+        .where(eq(schema.routeChannels.id, spare.id)).run();
+      invalidateTokenRouterCache();
+      expect((await router.selectChannel(model, prefer))?.channel.id).toBe(spare.id);
+      expect((await router.selectNextChannel(model, [spare.id], prefer))?.channel.id).toBe(converted.id);
+      expect((await router.selectNextChannel(model, [spare.id, converted.id], prefer))?.channel.id).toBe(native.id);
+      expect((await router.selectChannel(model))?.channel.id).toBe(native.id);
+    });
   });
 
   it('opens a site breaker after repeated transient failures and closes it after recovery', async () => {

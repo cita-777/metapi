@@ -10,6 +10,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
+import { crossProtocolFallbackHint, protocolRoutingOptions } from '../../../../domain/protocolRouting';
 import { generateDownstreamSkKey } from '../../../../domain/generateDownstreamSkKey';
 import type { SettingsDraft, SettingsField } from './settingsForm';
 
@@ -142,6 +143,7 @@ const REQUEST: SettingsField[][] = [
         { value: 'cost', label: '成本优先' },
       ],
     },
+    { key: 'protocolRoutingMode', label: '协议选路', options: protocolRoutingOptions },
     {
       key: 'proxyMaxChannelAttempts',
       label: '最多尝试几条通道',
@@ -243,7 +245,7 @@ const REQUEST_MORE: SettingsField[] = [
     label: 'Compact 不可用时改用普通 Responses',
     kind: 'boolean',
   },
-  { key: 'disableCrossProtocolFallback', label: '失败时不换用其他协议', kind: 'boolean' },
+  { key: 'disableCrossProtocolFallback', label: '失败时不换用其他协议', kind: 'boolean', hint: crossProtocolFallbackHint },
   {
     key: 'payloadRules',
     label: 'Payload 规则',

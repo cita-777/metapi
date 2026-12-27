@@ -132,6 +132,22 @@ describe('codexSessionResponseStore', () => {
     resetCodexSessionResponseStore();
   });
 
+  it.each([
+    ['resp_old', 'resp_old', null, null],
+    ['resp_old', 'resp_new', 'resp_new', 'resp_new'],
+    ['resp_new', 'resp_old', 'resp_new', null],
+    ['resp_new', 'resp_new', 'resp_new', 'resp_new'],
+  ] as const)('按被拒 ID 分别清理范围键 %s 和裸会话键 %s', (scoped, bare, nextScoped, nextBare) => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, scoped);
+    setCodexSessionResponseId(fallback, bare);
+    clearCodexSessionResponseId(key, 'resp_old');
+    expect(getCodexSessionResponseId(fallback)).toBe(nextBare);
+    expect(getCodexSessionResponseId(key)).toBe(nextScoped);
+  });
+
   it('keeps the latest continuation id when the same downstream session drifts back to an earlier scope', () => {
     resetCodexSessionResponseStore();
 

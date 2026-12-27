@@ -391,6 +391,7 @@ describe('gemini native proxy routes', () => {
       77,
       expect.anything(),
       expect.any(Array),
+      { forced: true },
     );
     expect(selectPreferredChannelMock).toHaveBeenNthCalledWith(
       2,
@@ -398,6 +399,7 @@ describe('gemini native proxy routes', () => {
       77,
       expect.anything(),
       expect.any(Array),
+      { forced: true },
     );
     expectNativeAuth(0, 'forced-gemini-key');
   });

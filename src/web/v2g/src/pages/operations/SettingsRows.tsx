@@ -559,7 +559,7 @@ export function FieldRow({
         noteId={`${id}-note`}
         label={field.label}
         unit={field.unit}
-        hint={hint ?? field.hint}
+        hint={hint ?? field.options?.find(({ value }) => value === form.draft[field.key])?.hint ?? field.hint}
         error={form.errorOf(field.key)}
         layout={INLINE.has(field.kind) ? 'inline' : WIDE.has(field.kind) ? 'wide' : 'field'}
       >

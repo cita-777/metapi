@@ -169,6 +169,18 @@ describe('Responses WebSocket 调度与背压', () => {
     } finally { await close(); }
   });
 
+  it('转 HTTP 时不能把非本机握手的指定通道头变成本机测试请求', async () => {
+    const { downstream, httpHeaders, close } = await setup('openai', undefined, {
+      'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': '88',
+    });
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      expect(httpHeaders()).not.toHaveProperty('x-metapi-tester-forced-channel-id');
+      expect(httpHeaders()).not.toHaveProperty('x-metapi-tester-request');
+    } finally { await close(); }
+  });
+
   it('首个增量帧立即交付，慢读端阻止后续写入，终态只结算一次', async () => {
     const { downstream, upstream, httpTurns, close } = await setup();
     try {

@@ -2,7 +2,8 @@
 import { AnimatePresence, usePresence } from 'motion/react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../../../../api';
+import { api, type RouteDraftPreview } from '../../../../api';
+import { deferred } from '../../../../test-utils/deferred';
 import { routeDecision } from '@/demo/routing';
 import { channel as savedChannel } from '@/testing/records';
 import { buildDraftNewRoute, type RouteChannel } from './routePresentation';
@@ -59,6 +60,48 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+it('换协议后主档和备用档都重算，失败或旧请求晚到也不带回之前的判断', async () => {
+  const channels = [channel('1', 10), { ...channel('2', 10), priority: 1 }, { ...channel('3', 30), priority: 1 }];
+  const route = { ...buildDraftNewRoute('model-a'), channels, decision: ANSWER.decision };
+  const slow = deferred<void>();
+  const preview = vi.spyOn(api, 'previewRoute').mockImplementation(async ({ protocol, route: draft }) => {
+    if (protocol === 'messages') await slow.promise;
+    if (protocol === 'responses') throw new Error('计算失败');
+    const decision = routeDecision({
+      modelPattern: route.modelId, routingStrategy: 'weighted',
+      channels: draft.channels.map((entry) => savedChannel({ ...entry, id: Number(entry.id) })),
+    });
+    return { ...ANSWER, decision };
+  });
+  const { result, rerender } = renderHook((protocol: RouteDraftPreview['protocol']) =>
+    useRoutePreview({ route, model: route.modelId, protocol, connById, data: null, settled }),
+  );
+  await pass(0);
+  expect(result.current.rates.size).toBe(3);
+  rerender('messages');
+  expect(result.current.guessing).toBe(true);
+  expect(result.current.route.decision).toBeUndefined();
+  expect(result.current.route.previewChannelIds).toBeUndefined();
+  expect(result.current.mixOf(channels.slice(1))).toBeNull();
+  expect(result.current.rates.size).toBe(0);
+  await pass(1_000);
+  expect(preview.mock.calls.map(([body]) => body.protocol)).toEqual([undefined, undefined, 'messages', 'messages']);
+
+  rerender('responses');
+  await pass(1_000);
+  expect(preview.mock.calls[2]![1]!.signal?.aborted).toBe(true);
+  await act(async () => slow.resolve());
+  expect(result.current.error).toEqual(new Error('计算失败'));
+  expect(result.current.route.decision).toBeUndefined();
+  expect(result.current.mixOf(channels.slice(1))).toBeNull();
+  rerender(undefined);
+  await pass(1_000);
+  expect(preview.mock.calls.at(-1)![0]).not.toHaveProperty('protocol');
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.guessing).toBe(false);
+  expect(result.current.rates.size).toBe(3);
+});
 
 it('可用通道的概率被舍入为零时保留 0 / 100，不把零当作反推权重的倍率', async () => {
   const channels = [channel('1', 10), channel('2', 10)];

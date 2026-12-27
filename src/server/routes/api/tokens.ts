@@ -10,6 +10,8 @@ import {
 } from '../../services/routeGroupSources.js';
 import { FastifyInstance, type FastifyReply } from 'fastify';
 import { getKnownModelsMarketplace } from '../../services/knownModelsMarketplaceService.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
+import { withConversationProtocol } from '../../proxy-core/channelSelection.js';
 import { routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
 import { copyTokenRoute } from '../../services/routeCopyService.js';
 import { resolveNewRouteRouting, resolveUpdatedRouteRouting } from '../../services/routeRoutingPreset.js';
@@ -619,7 +621,9 @@ export async function tokensRoutes(app: FastifyInstance) {
   app.post<{ Body: unknown }>('/api/routes/preview', async (request, reply) => {
     const parsed = routePreviewPayloadSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ success: false, message: parsed.error.issues[0]?.message ?? '无效的模拟草稿' });
-    try { return { success: true, ...await tokenRouter.previewRouteDraft(parsed.data) }; }
+    const { protocol, ...draft } = parsed.data;
+    const policy = protocol && withConversationProtocol(EMPTY_DOWNSTREAM_ROUTING_POLICY, protocol);
+    try { return { success: true, ...await tokenRouter.previewRouteDraft(draft, policy) }; }
     catch (error) { return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '无法模拟路由' }); }
   });
   app.post<{ Params: { id: string } }>('/api/routes/:id/copy', async (request, reply) => {

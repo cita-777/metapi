@@ -2,7 +2,9 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../../../../shared/routingManagement';
+import type { RouteDecisionCandidate } from '../../../../shared/tokenRouteContract';
 import type { MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
+import { deferred } from '../../../test-utils/deferred';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, channel, route, site } from '@/testing/records';
 import { routeDecision } from '@/demo/routing';
@@ -13,7 +15,7 @@ import RoutesPage from './RoutesPage';
 
 setupPageTests();
 
-type Candidate = { eligible?: boolean; probability?: number; reason?: string; recentlyFailed?: boolean };
+type Candidate = Partial<RouteDecisionCandidate>;
 
 /** 服务端的判断，candidates 按通道编号改写其中几条。 */
 const decisionOf = (item: Parameters<typeof routeDecision>[0], candidates: Record<number, Candidate> = {}) => {
@@ -995,6 +997,42 @@ describe('占比', () => {
     });
     // 这个接口拒绝不认识的字段。
     expect(previews()[1]).not.toHaveProperty('route.displayIcon');
+    expect(changes()).toEqual([]);
+  });
+
+  it.each(['weighted', 'round_robin', 'stable_first'] as const)('%s 按协议自动预览，换协议立即清除后移原因和占比', async (routingStrategy) => {
+    const routes = [two({ routingStrategy })];
+    const reason = 'chat 协议支持情况未知，优先同协议，已后移';
+    const messages = deferred<void>();
+    serve(routes);
+    server.on({
+      'POST /api/routes/preview': async ({ body }: { body: RouteDraftPreview }) => {
+        if (body.protocol === 'messages') await messages.promise;
+        return previewOf(body, routes, body.protocol === 'chat' ? {
+          1: { reason, protocolDisposition: 'deferred', probability: 0 },
+          2: { probability: 100 },
+        } : undefined);
+      },
+    });
+    const { editor } = await openEditor('/routes?edit=7');
+    await waitFor(() => expect(previews()).toHaveLength(1));
+    expect(previews()[0]).not.toHaveProperty('protocol');
+    expect(editor.getByRole('combobox', { name: '模拟请求协议' }).textContent).toBe('不指定协议');
+    await chooseOption('模拟请求协议', 'Chat Completions');
+    openChannel('user-1');
+    expect(await editor.findByText(reason)).toBeTruthy();
+    expect(previews()[1]).toMatchObject({ protocol: 'chat' });
+    expect(editor.getByTitle('分到的请求').textContent).toBe('100%');
+
+    await chooseOption('模拟请求协议', 'Messages');
+    expect(editor.queryByText(reason)).toBeNull();
+    expect(editor.queryByText('100%')).toBeNull();
+    await waitFor(() => expect(previews()[2]).toMatchObject({ protocol: 'messages' }));
+    expect(editor.getAllByTitle('分到的请求').map((item) => item.textContent)).toEqual(['–', '–']);
+    messages.resolve();
+    if (routingStrategy === 'weighted') await waitFor(() => expect(shares()).toEqual(['33', '67']));
+    else await waitFor(() => expect(editor.getAllByTitle('分到的请求').map((item) => item.textContent)).toEqual(['50%', '50%']));
+    expect(editor.queryByRole('button', { name: '保存更改' })).toBeNull();
     expect(changes()).toEqual([]);
   });
 

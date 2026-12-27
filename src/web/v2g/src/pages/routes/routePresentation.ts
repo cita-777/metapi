@@ -180,10 +180,11 @@ export function channelStatus(
     : { state: 'on', status: '可用' };
 }
 
-/** 这条通道现在接不接请求。冷却的和刚失败被避开的不接。 */
+/** 这条通道现在接不接请求。协议后移的通道仍然可用，但不参与这一轮分配。 */
 export function isServing(route: RouteItem, channel: RouteChannel, state: LampState): boolean {
-  if (state !== 'warn') return state === 'on';
   const candidate = candidateOf(route, channel);
+  if (candidate?.protocolDisposition) return false;
+  if (state !== 'warn') return state === 'on';
   return Boolean(candidate?.eligible && !candidate.avoidedByRecentFailure);
 }
 

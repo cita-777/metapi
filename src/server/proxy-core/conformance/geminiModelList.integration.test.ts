@@ -1,4 +1,5 @@
 import { useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
@@ -226,6 +227,41 @@ it.each(['gemini', 'antigravity'])('%s 加权通道翻完全部页始终使用�
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['prefer', '协议降档'], ['strict', '协议降档'], ['strict', '停用'],
+] as const)('%s 翻页时原成员%s，只按原成员的当前资格和协议判断', async (mode, change) => {
+  withConfig({ protocolRoutingMode: mode });
+  const { db, schema, list, first, second, selection, nextAccount } = await pooledRoute('gemini', 'round_robin');
+  nativeList.mockReturnValueOnce({ body: { models: [], nextPageToken: 'next' } });
+  const page = await (await list('?pageSize=1')).json();
+  expect(page.nextPageToken).toEqual(expect.any(String));
+  const initial = await selection();
+  expect(initial.members).toEqual([expect.any(String), null]);
+  const pricing = await import('../../services/modelPricingService.js');
+  const cached = vi.spyOn(pricing, 'getCachedModelEndpointTypes').mockImplementation(({ account }) =>
+    change === '协议降档' && account.id === first.id ? ['chat'] : ['gemini']);
+  try {
+    if (change === '停用') {
+      await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, first.id)).run();
+    }
+    const response = await list('?pageToken=' + page.nextPageToken);
+    if (mode === 'prefer') {
+      expect(response.status).toBe(200);
+      expect(nativeList).toHaveBeenCalledTimes(2);
+      const [query, , apiKey] = nativeList.mock.calls[1];
+      expect(query).toEqual({ pageToken: 'next' });
+      expect(apiKey).toBe(first.accessToken);
+    } else {
+      expect(response.status).toBe(503);
+      expect((await response.json()).error.message).toBe('Gemini model list source is unavailable. Restart pagination.');
+      expect(nativeList).toHaveBeenCalledTimes(1);
+    }
+    expect(await selection()).toEqual(initial);
+    expect(await nextAccount()).toBe(second.id);
+    expect(refresh).not.toHaveBeenCalled();
+  } finally { cached.mockRestore(); }
+});
+
 it.each(['停用', '冷却', '更换身份', '更换凭据'])('游标成员%s后返回 503，不占用其他成员的轮次', async (change) => {
   const { db, schema, list, first, second, selection, nextAccount } = await pooledRoute('antigravity', 'round_robin');
   const page = await (await list('?pageSize=1')).json();
@@ -331,6 +367,25 @@ it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1
   try {
     expect(pages.read(latest, 'v1beta', keyId)).toBeUndefined();
   } finally { now.mockRestore(); }
+});
+
+it('严格模式指定原生通道后，首页和后续页只在请求头使用该站点覆盖的 Key', async () => {
+  withConfig({ protocolRoutingMode: 'strict' });
+  const { db, schema, list, channelIds } = await manualRoute('gemini', [flash, flash]);
+  await db.update(schema.sites).set({
+    customHeaders: JSON.stringify({ 'X-Goog-Api-Key': 'second-site-key' }),
+    customHeadersOverrideRequestHeaders: true,
+  }).where(eq(schema.sites.url, url + '/1')).run();
+  nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'next' } });
+  const first = await (await list('', {
+    'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[1]),
+  })).json();
+  expect(first.nextPageToken).toEqual(expect.any(String));
+  expect((await list('?pageToken=' + first.nextPageToken)).status).toBe(200);
+  expect(nativeList.mock.calls).toEqual([
+    [{}, '1', 'second-site-key'],
+    [{ pageToken: 'next' }, '1', 'second-site-key'],
+  ]);
 });
 
 it.each([

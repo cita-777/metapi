@@ -169,7 +169,7 @@ export function RouteChannels({
                 }))}
                 lit={!byWeight || bucketIndex === now}
                 known={mix !== null}
-                grab={adjustable(bucket) ? () => grab(bucket) : undefined}
+                grab={mix && adjustable(bucket) ? () => grab(bucket) : undefined}
                 active={serving.some(({ id }) => id === pointed) ? (pointed ?? null) : null}
                 onActive={setActive}
                 onOpen={(id) => {
