@@ -1,3 +1,5 @@
+import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
+import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
@@ -49,6 +51,7 @@ import { runCodexHttpSessionTask } from '../runtime/codexHttpSessionQueue.js';
 import {
   buildCodexSessionResponseStoreKey,
   clearCodexSessionResponseId,
+  prepareCodexSessionResponseCleanup,
   rememberCodexSessionResponseId,
 } from '../runtime/codexSessionResponseStore.js';
 import {
@@ -76,6 +79,7 @@ import {
   buildSurfaceConcurrencyBusyMessage,
   finalizeRetryAsExecutionFailure,
   finalizeRetryAsUpstreamFailure,
+  getExpectedChatChoices,
   getSurfaceRequestFailure,
   handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
@@ -542,8 +546,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
+      let expectedChoices = 1;
+      const onUnconfirmed = isStream && codexSessionStoreKey && !websocketTransportRequest && selected.site.preserveOriginalContent
+        ? prepareCodexSessionResponseCleanup(codexSessionStoreKey) : undefined;
       let restoredHistory = websocketTurn?.rebuilt ?? false;
       let restoredResponsesBody: Record<string, unknown> | undefined;
+      const responseDecision = (upstream: Parameters<typeof decideOriginalResponse>[0]['upstream'], upstreamPath: string) =>
+        decideOriginalResponse({ selected, downstreamPath, upstreamPath, upstream, shape: isStream ? 'sse' : 'json', session: websocketTransportRequest });
       const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
         const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
           sitePlatform: selected.site.platform,
@@ -824,10 +833,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
               recoverApplied: ctx.recoverApplied === true,
               downgradeDecision: false,
               downgradeReason: null,
-              memoryWrite,
+              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
             });
           },
           onAttemptSuccess: async (ctx) => {
+            expectedChoices = getExpectedChatChoices(ctx.request);
             const memoryWrite = isCompactRequest
               ? null
               : recordUpstreamEndpointSuccess({
@@ -835,7 +845,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
                 requestPath: ctx.request.path,
                 endpoint: ctx.request.endpoint,
               });
-            const responseBody = await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
+            const decision = responseDecision(ctx.response, ctx.request.path);
+            const responseBody = decision.mode === 'original' ? null : await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
             await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
               attemptIndex: debugAttemptBase + ctx.endpointIndex,
               endpoint: ctx.request.endpoint,
@@ -851,7 +862,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               recoverApplied: ctx.recoverApplied === true,
               downgradeDecision: false,
               downgradeReason: null,
-              memoryWrite,
+              memoryWrite: responseDebugDecision(decision, memoryWrite),
             });
           },
           shouldDowngrade: endpointStrategy.shouldDowngrade,
@@ -938,6 +949,19 @@ export async function handleOpenAiResponsesSurfaceRequest(
           }
         };
         const firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
+        const decision = responseDecision(upstream, successfulUpstreamPath);
+        if (isStream && decision.mode === 'original') {
+          const retry = await handleOriginalConversationStream({
+            request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime,
+            upstreamPath: successfulUpstreamPath, firstByteLatencyMs, retryCount, forcedChannelId, failureToolkit, debugTrace,
+            onPayload: codexSessionStoreKey ? trackResponseId : undefined,
+            onUnconfirmed,
+          });
+          if (!retry) return;
+          lastRetryFailure = retry;
+          retryCount += 1;
+          continue;
+        }
         const failureContext = {
           selected, requestedModel, modelName, retryCount, isStream, firstByteLatencyMs,
           requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, upstreamHeaders: upstream.headers,
@@ -1035,6 +1059,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           const streamSession = openAiResponsesTransformer.proxyStream.createSession({
             modelName,
             successfulUpstreamPath,
+            expectedChoices,
             getUsage: () => parsedUsage,
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
@@ -1105,16 +1130,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	                selected,
 	              });
 	              const failureOutcome = await failureToolkit.handleDetectedFailure({
-	                selected,
-	                requestedModel,
-	                modelName,
-                failure,
-                latencyMs: latency,
-                retryCount,
-                promptTokens: parsedUsage.promptTokens,
-                completionTokens: parsedUsage.completionTokens,
-                totalTokens: parsedUsage.totalTokens,
-                upstreamPath: successfulUpstreamPath,
+	                ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
 	              });
 	              const terminalFailureOutcome = failureOutcome.action === 'retry'
 	                ? (canRetryChannelSelection(retryCount, forcedChannelId)
@@ -1235,7 +1251,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           rawText = collected.rawText;
           upstreamData = collected.payload;
         } else {
-          rawText = await readRuntimeResponseText(upstream);
+          rawText = await readRuntimeResponseText(upstream, { preserveUtf8: decision.mode === 'original', strict: decision.mode === 'original' });
           if (looksLikeResponsesSseText(rawText)) {
             failureToolkit.dispatchTrace.markSse();
             collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
@@ -1243,7 +1259,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           } else {
             upstreamData = rawText;
             try {
-              upstreamData = JSON.parse(rawText);
+              upstreamData = JSON.parse(decision.mode === 'original' ? rawText.replace(/^\uFEFF/, '') : rawText);
             } catch {
               upstreamData = rawText;
             }
@@ -1256,23 +1272,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
         if (websocketFallback?.previousResponseNotFound) {
           return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
         }
-        const failure = detectProxyFailure({ rawText, usage: parsedUsage });
+        const original = !collected && decision.mode === 'original' ? decision : undefined;
+        const failure = detectProxyFailure({ rawText, usage: parsedUsage }) ?? (original && originalJsonFailure(upstreamData));
 	        if (failure) {
 	          clearSurfaceStickyChannel({
 	            stickySessionKey,
 	            selected,
 	          });
 	          const failureOutcome = await failureToolkit.handleDetectedFailure({
-	            selected,
-	            requestedModel,
-	            modelName,
-            failure,
-            latencyMs: latency,
-            retryCount,
-            promptTokens: parsedUsage.promptTokens,
-            completionTokens: parsedUsage.completionTokens,
-            totalTokens: parsedUsage.totalTokens,
-            upstreamPath: successfulUpstreamPath,
+	            ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
 	          });
 	          const terminalFailureOutcome = failureOutcome.action === 'retry'
 	            ? (canRetryChannelSelection(retryCount, forcedChannelId)
@@ -1294,14 +1302,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	          );
 	          return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
         }
-        const normalized = openAiResponsesTransformer.transformFinalResponse(
-          upstreamData,
-          modelName,
-          rawText,
-        );
-        const downstreamData = openAiResponsesTransformer.outbound.serializeFinal({
+        const downstreamData = original ? upstreamData : openAiResponsesTransformer.outbound.serializeFinal({
           upstreamPayload: upstreamData,
-          normalized,
+          normalized: openAiResponsesTransformer.transformFinalResponse(upstreamData, modelName, rawText),
           usage: parsedUsage,
           serializationMode: isCompactRequest ? 'compact' : 'response',
         });
@@ -1315,6 +1318,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             upstreamHeaders: upstream.headers,
             requestStartedAtMs: startTime,
             isStream: false,
+            outcome: original ? { status: 'success', httpStatus: upstream.status, errorMessage: null } : undefined,
             firstByteLatencyMs,
             latencyMs: latency,
             retryCount,
@@ -1340,7 +1344,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	          stickySessionKey,
 	          selected,
 	        });
-	        return reply.send(downstreamData);
+	        return original ? sendOriginalJson(reply, upstream, original, rawText) : reply.send(downstreamData);
 	      } catch (err: any) {
           if (err instanceof PreviousResponseNotFoundError) return rejectContinuation(err);
           if (err instanceof SiteApiEndpointRequestError && err.cause instanceof ProxyInputFileResolutionError) {

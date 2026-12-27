@@ -437,13 +437,21 @@ Kimi 国内站的可用余额和 DeepSeek 的人民币余额会按设置的汇�
 
 如果上游能直接处理客户端的扩展字段、工具或思考签名，可在 V2g 的站点编辑器中展开「代理和请求头」，开启「同协议时保留原始内容」。开关默认关闭。1.x 编辑器不显示这个开关，保存站点时会保留原有设置。
 
-目前只对普通 API Key 的请求生效。Chat、Responses、Messages 和公开 Gemini 在实际调用相同协议时，保留解压后的原始 JSON，包括空白和未知字段。也支持 Responses compact、Messages 和 Gemini 计数请求。映射模型时只改模型名，Gemini 优先改路径。响应仍由原流程处理。
+仅适用于普通 API Key 的同协议 HTTP 调用。支持 Chat、Responses、Messages 和公开 Gemini，也支持 Responses compact 以及 Messages 和 Gemini 的计数请求。登录类连接和 WebSocket 仍按常规方式处理。
 
-原样转发会保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和当前协议支持的客户端标识，站点平台要求固定的请求头除外。站点开启「覆盖同名请求头」时以站点自定义值为准，客户端 `Connection` 指定的字段不转发。Messages 保留 Anthropic、Claude 和 SDK 标识，Responses 保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随 Responses（含 compact）转发。Chat 沿用常规 Chat 的会话、轮次和 beta 字段。公开 Gemini 保留 `x-goog-api-client`，不会把客户端的 `x-goog-user-project` 计费项目转给上游。上游鉴权由站点凭据重建。
+**请求和响应分别判断是否保留原文。** 即使请求经过改写或兼容重发，响应仍可原样返回。
 
-命中改写规则、需要解析文件、续接会话、转换协议或改变流式形态时，自动使用常规处理。服务等级被规范化（例如 `fast` 改为 `priority`）、命中服务等级规则，或原文中的字段不符合站点平台的固定要求时，也使用常规处理。
+- **请求正文**保留解压后 JSON 的空白和扩展字段。模型映射只改模型名，Gemini 优先改路径。原文字段不符合站点平台的固定要求、命中改写或服务等级规则、服务等级被规范化（如 `fast` 改为 `priority`）时，使用常规处理。需要解析文件、续接会话、转换协议或改变流式形态时也一样。
+- **请求头**保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和协议允许的客户端标识，平台要求固定的请求头除外。客户端 `Connection` 指定的字段不转发。站点开启「覆盖同名请求头」时，以站点自定义值为准。上游鉴权使用站点凭据。
+  - Chat 沿用会话、轮次和 beta 字段。Messages 保留 Anthropic、Claude 和 SDK 标识。
+  - Responses（含 compact）保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随这类请求转发。
+  - 公开 Gemini 保留 `x-goog-api-client`，不转发客户端的计费项目头 `x-goog-user-project`。
+- **响应**以最后一次成功调用为准。协议、动作和返回形式都匹配时，原样返回解压后的正文，保留工具参数和思考内容。客户端看到的上游模型名可能与请求中的名称不同。
+  - 上游的 `Content-Type` 必须与返回形式匹配。JSON（含 Gemini 流式数组）使用 `application/json` 或带 `+json` 后缀的 `application/*+json`，SSE 使用 `text/event-stream`。缺失或不匹配时，Metapi 回退到常规处理。
 
-上游拒绝请求后，已有兼容规则仍可重发。使用日志详情按发送顺序显示每次的正文处理方式，重试原因则去重后汇总显示。
+上游拒绝原文后，Metapi 可按兼容规则重发处理后的请求。使用日志详情按发送顺序显示每次的正文处理方式，重试原因去重后汇总显示。
+
+原样转发的流式回答开始返回后，不会换通道重发，也不会补上缺失的结束标记。上游中途报错或提前断开时，客户端可能只收到部分内容。若单个事件过大，内容仍会转发，但日志可能显示结束原因未知。
 
 原样转发不会代填用量参数。如果需要 Chat 流式用量，请让客户端显式发送 `"stream_options":{"include_usage":true}`。上游没有报告且无法补查时，日志中的用量与费用会留空。
 

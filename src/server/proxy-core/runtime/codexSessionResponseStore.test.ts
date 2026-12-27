@@ -4,6 +4,8 @@ import {
   buildCodexSessionResponseStoreKey,
   clearCodexSessionResponseId,
   getCodexSessionResponseId,
+  prepareCodexSessionResponseCleanup,
+  rememberCodexSessionResponseId,
   resetCodexSessionResponseStore,
   setCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
@@ -146,6 +148,56 @@ describe('codexSessionResponseStore', () => {
     clearCodexSessionResponseId(key, 'resp_old');
     expect(getCodexSessionResponseId(fallback)).toBe(nextBare);
     expect(getCodexSessionResponseId(key)).toBe(nextScoped);
+  });
+
+  it('清理旧范围键时保留并发写入裸会话键的同值新条目', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(fallback, 'resp_old');
+    clearOld();
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_old');
+    // 去掉回退值才能单独检查范围键。
+    clearCodexSessionResponseId(fallback);
+    expect(getCodexSessionResponseId(key)).toBeNull();
+  });
+
+  it('带错误的完成帧不能覆盖或清除并发请求写入的续接 ID', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    const failed = {
+      type: 'response.completed',
+      response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } },
+    };
+    rememberCodexSessionResponseId(key, failed);
+    expect(getCodexSessionResponseId(key)).toBeNull();
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    rememberCodexSessionResponseId(key, { type: 'response.completed', response: { id: 'resp_new' } });
+    setCodexSessionResponseId(fallback, 'resp_concurrent');
+    rememberCodexSessionResponseId(key, failed);
+    clearOld();
+    expect(getCodexSessionResponseId(key)).toBe('resp_new');
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_concurrent');
+  });
+
+  it('未确认完成只清除旧条目，保留本轮或并发会话写回的 ID', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(fallback, 'resp_concurrent');
+    clearOld();
+    expect(getCodexSessionResponseId(key)).toBe('resp_concurrent');
+    const clearNext = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(key, 'resp_new');
+    clearNext();
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_new');
+    expect(getCodexSessionResponseId(key)).toBe('resp_new');
   });
 
   it('keeps the latest continuation id when the same downstream session drifts back to an earlier scope', () => {

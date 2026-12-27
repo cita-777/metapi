@@ -9,6 +9,7 @@ type AnthropicRecord = Record<string, unknown>;
 export type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
   nativeContent?: AnthropicRecord[];
   stopSequence?: string | null;
+  nativeStopReason?: string;
   usagePayload?: AnthropicRecord;
 };
 
@@ -204,11 +205,15 @@ export function normalizeAnthropicMessagesFinalToNormalized(
 ): AnthropicMessagesNormalizedFinalResponse {
   const nativeContent = extractNativeAnthropicContent(payload) ?? extractAnthropicContentFromResponsesPayload(payload);
   const stopSequence = extractStopSequence(payload);
+  const stopReason = isRecord(payload) && payload.type === 'message' ? asTrimmedString(payload.stop_reason) : '';
+  const nativeStopReason = ['end_turn', 'stop_sequence', 'pause_turn', 'refusal', 'max_tokens', 'tool_use'].includes(stopReason)
+    ? stopReason : undefined;
   const usagePayload = extractUsagePayload(payload);
 
   return {
     ...normalizeUpstreamFinalResponse(payload, modelName, fallbackText),
     ...(nativeContent ? { nativeContent } : {}),
+    ...(nativeStopReason ? { nativeStopReason } : {}),
     ...(stopSequence !== null ? { stopSequence } : {}),
     ...(usagePayload ? { usagePayload } : {}),
   };
@@ -225,7 +230,7 @@ export function buildNormalizedFinalToAnthropicMessagesBody(
     role: 'assistant',
     model: normalized.model,
     content: buildAnthropicContent(normalized),
-    stop_reason: toClaudeStopReason(normalized.finishReason),
+    stop_reason: anthropicNormalized.nativeStopReason ?? toClaudeStopReason(normalized.finishReason),
     stop_sequence: anthropicNormalized.stopSequence ?? null,
     usage: mergeUsagePayload(usage, anthropicNormalized),
   };

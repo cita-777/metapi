@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { toChatToolResult } from '../canonical/toolResults.js';
 import type { ProtocolParseResult } from '../contracts.js';
 import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readChatStreamContent, readRawMessageText } from './messageText.js';
 import {
@@ -105,7 +106,7 @@ function ensureIntegerTimestamp(value: unknown, fallback: number): number {
   return Math.trunc(n);
 }
 
-function joinIndexedResponsesText(partsByIndex: Record<number, string>): string {
+function joinIndexedResponsesText(partsByIndex: Record<number, string>, separator = '\n\n'): string {
   const indexedParts = Object.entries(partsByIndex)
     .map(([rawIndex, text]) => ({
       index: Number(rawIndex),
@@ -116,7 +117,7 @@ function joinIndexedResponsesText(partsByIndex: Record<number, string>): string 
     .map((entry) => entry.text);
 
   if (indexedParts.length > 0) {
-    return indexedParts.join('\n\n');
+    return indexedParts.join(separator);
   }
 
   return partsByIndex[-1] ?? '';
@@ -510,11 +511,11 @@ function computeNovelResponsesDelta(existingText: string, incomingText: string, 
   return incomingText;
 }
 
-function extractResponsesOutputIndex(payload: Record<string, unknown>): number {
+function extractResponsesOutputIndex(payload: Record<string, unknown>, fallback = 0): number {
   return (
     typeof payload.output_index === 'number' && Number.isFinite(payload.output_index)
       ? Math.max(0, Math.trunc(payload.output_index))
-      : 0
+      : fallback
   );
 }
 
@@ -529,6 +530,28 @@ function extractResponsesItemText(item: Record<string, unknown>): string {
     return [parsed.content, parsed.reasoning].filter(Boolean).join('\n\n');
   }
   return '';
+}
+
+function terminalResponsesTextDelta(response: Record<string, unknown>, context: StreamTransformContext): string {
+  const parts = context.responsesTextByIndex;
+  const deltas: string[] = [];
+  if (Array.isArray(response.output)) {
+    for (const [position, item] of response.output.entries()) {
+      if (!isRecord(item) || item.type !== 'message') continue;
+      const text = extractResponsesItemText(item);
+      if (!text) continue;
+      const index = extractResponsesOutputIndex(item, position);
+      deltas.push(computeNovelResponsesDelta(parts[index] ?? '', text));
+      parts[index] = text;
+    }
+  }
+  if (deltas.length) return deltas.join('');
+
+  // 扁平 output_text 直接拼接各输出项，比较时也不能在项间插入换行。
+  const text = parseResponsesOutputText(response);
+  const delta = computeNovelResponsesDelta(joinIndexedResponsesText(parts, ''), text);
+  if (text) parts[-1] = text;
+  return delta;
 }
 
 function rememberResponsesToolCallIndex(
@@ -676,8 +699,7 @@ function toOpenAiContentBlockFromClaudeBlock(
   const blockType = asTrimmedString(block.type).toLowerCase();
 
   if (blockType === 'text') {
-    const text = asTrimmedString(block.text);
-    return text ? { type: 'text', text } : null;
+    return isNonEmptyString(block.text) ? { type: 'text', text: block.text } : null;
   }
 
   if (blockType !== 'image' && blockType !== 'document') {
@@ -728,11 +750,8 @@ function collapseOpenAiContentBlocks(
   const textOnly = blocks.every((block) => block.type === 'text' && typeof block.text === 'string');
   if (!textOnly) return blocks;
 
-  const text = blocks
-    .map((block) => (typeof block.text === 'string' ? block.text : ''))
-    .join('\n\n')
-    .trim();
-  return text || null;
+  const text = blocks.map((block) => block.text).join('');
+  return text.trim() ? text : null;
 }
 
 function pickPositiveInteger(value: unknown): number | undefined {
@@ -881,11 +900,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
       appendContentBlock(valueToProcess);
     }
 
-    if (blocks.length <= 0) return null;
-    const collapsed = collapseOpenAiContentBlocks(blocks);
-    if (!collapsed) return null;
-    if (typeof collapsed === 'string' && collapsed.length === 0) return null;
-    return collapsed;
+    return collapseOpenAiContentBlocks(blocks);
   };
 
   const appendMessage = (role: string, content: unknown) => {
@@ -894,17 +909,19 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
     messages.push({ role, content: text });
   };
 
-  const appendToolResultMessage = (toolUseId: unknown, content: unknown) => {
-    const toolCallId = typeof toolUseId === 'string' ? toolUseId.trim() : '';
+  const appendToolResultMessage = (block: Record<string, unknown>) => {
+    const toolCallId = asTrimmedString(block.tool_use_id);
     if (!toolCallId) return;
 
-    const contentPayload = convertToolResultContent(content);
-    if (!contentPayload) return;
+    const resultContent = convertToolResultContent(block.content);
+    if (!resultContent && block.is_error !== true) return;
 
     messages.push({
       role: 'tool',
       tool_call_id: toolCallId,
-      content: contentPayload,
+      content: toChatToolResult({
+        type: 'tool_result', toolCallId, resultContent: resultContent ?? [], isError: block.is_error === true,
+      }),
     });
   };
 
@@ -940,7 +957,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
       const blockType = typeof block.type === 'string' ? block.type : '';
 
       if (blockType === 'tool_result') {
-        appendToolResultMessage(block.tool_use_id, block.content);
+        appendToolResultMessage(block);
         continue;
       }
 
@@ -1370,7 +1387,11 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.incomplete') {
     const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
+    const delta = responsePayload ? terminalResponsesTextDelta(responsePayload, context) : '';
+    const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
+      ...(parsed.content ? { contentDelta: parsed.content } : {}),
+      ...(parsed.reasoning ? { reasoningDelta: parsed.reasoning } : {}),
       finishReason: responsesStatusToChatFinishReason(
         'incomplete',
         responsePayload?.incomplete_details ?? payload.incomplete_details,
@@ -1450,12 +1471,8 @@ function parseUpstreamStreamEvent(
     const responsePayload = (payload as any).response as Record<string, unknown>;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
-    const content = parseResponsesOutputText(responsePayload);
-    const delta = computeNovelResponsesDelta(joinIndexedResponsesText(context.responsesTextByIndex), content);
+    const delta = terminalResponsesTextDelta(responsePayload, context);
     const { content: contentDelta, reasoning } = consumeThinkTaggedText(context.thinkTagParser, delta);
-    if (content) {
-      context.responsesTextByIndex = { ...context.responsesTextByIndex, [-1]: content } as Record<number, string>;
-    }
     const responsesReasoning = parseResponsesReasoning(responsePayload);
     const reasoningDelta = computeNovelResponsesDelta(
       joinIndexedResponsesText(context.responsesReasoningByIndex),

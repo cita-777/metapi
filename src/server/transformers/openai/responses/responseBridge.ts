@@ -2,6 +2,7 @@ import { ensureResponseId } from './responseId.js';
 import { geminiUsageDetails } from '../usage.js';
 import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
+  normalizeStopReason,
   normalizeUpstreamFinalResponse,
   stringifyToolInput,
   type NormalizedFinalResponse,
@@ -309,6 +310,12 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     }
   }
 
+  // 归一化的工具调用可能优先给出 tool_calls。输出受限仍以源协议的显式原因为准。
+  const source = isNonNullObject(upstreamPayload) ? upstreamPayload : {};
+  const sourceReason = Array.isArray(source.choices) ? source.choices[0]?.finish_reason
+    : Array.isArray(source.candidates) ? source.candidates[0]?.finishReason : source.stop_reason;
+  const limited = normalized.finishReason === 'length' || normalizeStopReason(sourceReason) === 'length';
+  const status = limited ? 'incomplete' : 'completed';
   const normalizedId = normalized.id.trim() || createSyntheticId('resp');
   const responseId = ensureResponseId(normalizedId, () => createSyntheticId('resp'));
   const messageId = ensureMessageId(normalizedId);
@@ -342,7 +349,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     const reasoningItem: Record<string, unknown> = {
       id: ensureMessageId(`${normalizedId}_reasoning`),
       type: 'reasoning',
-      status: 'completed',
+      status,
       summary: normalized.reasoningContent
         ? [{
           type: 'summary_text',
@@ -368,7 +375,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
       id: messageId,
       type: 'message',
       role: 'assistant',
-      status: 'completed',
+      status,
       content: [textPart],
     });
   }
@@ -384,7 +391,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
       output.push({
         id: toFunctionCallItemId(toolCall.id),
         type: 'function_call',
-        status: 'completed',
+        status,
         call_id: toolCall.id,
         name: toolCall.name,
         arguments: toolCall.arguments,
@@ -407,7 +414,8 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     id: responseId,
     object: 'response',
     created_at: normalized.created,
-    status: 'completed',
+    status,
+    ...(limited ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
     model: normalized.model,
     output,
     output_text: normalized.content || collectOutputTextFromItems(output),

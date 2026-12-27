@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, expect, it, vi } from 'vitest';
 
 const refresh = vi.hoisted(() => vi.fn());
@@ -73,6 +73,98 @@ it('deduplicates only within the same identity and prevents old refresh results 
     '身份已变更',
   );
   expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['expired', false, 'fresh', 'active'],
+  ['expired', true, 'fresh', 'expired'],
+  ['disabled', false, 'fresh', 'disabled'],
+  ['expired', false, 'replacement', 'expired'],
+] as const)('额度换新时另一调用加入（%s，保留状态 %s，最终令牌 %s），状态为 %s', async (status, preserveStatus, token, expected) => {
+  const { db, schema } = database;
+  const site = await db.insert(schema.sites).values({
+    name: 'shared', url: `https://shared-${status}-${preserveStatus}-${token}.invalid`, platform: 'codex',
+  }).returning().get();
+  const account = await db.insert(schema.accounts).values({
+    siteId: site.id, status, accessToken: 'old', oauthProvider: 'codex',
+    extraConfig: JSON.stringify({ oauth: { refreshToken: 'one-time' } }),
+  }).returning().get();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<{ accessToken: string }>();
+  if (token === 'replacement') {
+    // 模拟同代次凭据在恢复状态前已被替换。
+    await db.run(sql`CREATE TEMP TRIGGER replace_access AFTER UPDATE OF access_token ON accounts
+      WHEN NEW.access_token = 'fresh' BEGIN UPDATE accounts SET access_token = 'replacement' WHERE id = NEW.id; END`);
+  }
+  refresh.mockClear().mockImplementationOnce(() => {
+    started.resolve();
+    return finish.promise;
+  });
+  const quota = service.refreshOauthAccessTokenSingleflight(account.id, account.identityRevision, { preserveStatus: true });
+  await started.promise;
+  const joined = service.refreshOauthAccessTokenSingleflight(account.id, account.identityRevision,
+    preserveStatus ? { preserveStatus: true } : undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  finish.resolve({ accessToken: 'fresh' });
+  try {
+    const results = await Promise.all([quota, joined]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(results[1]).toEqual(results[0]);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ status: expected, accessToken: token, identityRevision: account.identityRevision });
+  } finally {
+    if (token === 'replacement') await db.run(sql`DROP TRIGGER replace_access`);
+  }
+});
+
+it.each(['主体不符', '恢复状态失败'])('额度先换新，导入和模型发现随后加入（%s）', async (mode) => {
+  const { db, schema } = database;
+  const mismatch = mode === '主体不符';
+  const site = await db.insert(schema.sites).values({
+    name: 'fixture', url: `https://join-${mismatch}.invalid`, platform: 'codex',
+  }).returning().get();
+  const account = await db.insert(schema.accounts).values({
+    siteId: site.id, status: 'expired', accessToken: 'original', oauthProvider: 'codex',
+    extraConfig: JSON.stringify({ oauth: { refreshToken: 'one-time' } }),
+  }).returning().get();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  refresh.mockClear().mockImplementationOnce(async () => {
+    started.resolve();
+    await finish.promise;
+    return { accessToken: 'fresh', refreshToken: 'rotated', accountId: mismatch ? 'other' : 'subject' };
+  });
+  if (!mismatch) {
+    await db.run(sql`CREATE TEMP TRIGGER reject_recovery BEFORE UPDATE OF status ON accounts
+      WHEN OLD.status = 'expired' AND NEW.status = 'active' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+  }
+  try {
+    const renew = service.refreshOauthAccessTokenSingleflight;
+    const quota = renew(account.id, account.identityRevision, { preserveStatus: true, skipDisabled: true });
+    await started.promise;
+    const importing = renew(account.id, account.identityRevision, { preserveStatus: true, expectedCodexAccountKey: 'subject' });
+    const discovery = renew(account.id, account.identityRevision);
+    const results = Promise.allSettled([quota, importing, discovery]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finish.resolve();
+    const [quotaResult, importResult, discoveryResult] = await results;
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    if (mismatch) {
+      expect(saved).toEqual(account);
+      for (const result of [quotaResult, importResult, discoveryResult]) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { name: 'OauthImportValidationError' } });
+      }
+    } else {
+      expect(quotaResult).toMatchObject({ status: 'fulfilled', value: { accessToken: 'fresh', accountKey: 'subject' } });
+      expect(importResult).toEqual(quotaResult);
+      expect(discoveryResult.status).toBe('rejected');
+      expect(saved).toMatchObject({ status: 'expired', accessToken: 'fresh', oauthAccountKey: 'subject' });
+      expect(JSON.parse(saved.extraConfig).oauth.refreshToken).toBe('rotated');
+    }
+  } finally {
+    if (!mismatch) await db.run(sql`DROP TRIGGER reject_recovery`);
+  }
 });
 
 it('同代次刷新凭据时保留新到的额度和用户停用状态', async () => {

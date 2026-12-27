@@ -236,7 +236,9 @@ describe('serializeConvertedResponsesEvents', () => {
     });
 
     const signaturePayloads = parseSsePayloads(signatureLines);
-    expect(signaturePayloads).toEqual([
+    expect(signaturePayloads).toMatchObject([
+      { type: 'response.created', sequence_number: 0 },
+      { type: 'response.in_progress', sequence_number: 1 },
       {
         type: 'response.output_item.added',
         output_index: 0,
@@ -305,11 +307,13 @@ describe('serializeConvertedResponsesEvents', () => {
     const events = parseSseEvents(lines);
 
     expect(events.map((entry) => entry.event)).toEqual([
+      'response.created',
+      'response.in_progress',
       'response.output_item.added',
       'response.reasoning_summary_part.added',
       'response.reasoning_summary_text.delta',
     ]);
-    expect(events[0]?.payload).toMatchObject({
+    expect(events[2]?.payload).toMatchObject({
       type: 'response.output_item.added',
       output_index: 0,
       item: {
@@ -319,7 +323,7 @@ describe('serializeConvertedResponsesEvents', () => {
         summary: [],
       },
     });
-    expect(events[1]?.payload).toMatchObject({
+    expect(events[3]?.payload).toMatchObject({
       type: 'response.reasoning_summary_part.added',
       item_id: 'rs_0',
       output_index: 0,
@@ -329,7 +333,7 @@ describe('serializeConvertedResponsesEvents', () => {
         text: '',
       },
     });
-    expect(events[2]?.payload).toMatchObject({
+    expect(events[4]?.payload).toMatchObject({
       type: 'response.reasoning_summary_text.delta',
       item_id: 'rs_0',
       output_index: 0,
@@ -438,13 +442,15 @@ describe('serializeConvertedResponsesEvents', () => {
 
     const events = parseSseEvents(lines);
     expect(events.map((entry) => entry.event)).toEqual([
+      'response.created',
+      'response.in_progress',
       'response.output_item.added',
       'response.content_part.added',
       'response.output_text.delta',
       'response.output_item.added',
       'response.function_call_arguments.delta',
     ]);
-    expect(events[3]?.payload).toMatchObject({
+    expect(events[5]?.payload).toMatchObject({
       type: 'response.output_item.added',
       output_index: 1,
       item: {
@@ -958,6 +964,25 @@ describe('serializeConvertedResponsesEvents', () => {
         encrypted_content: 'enc-signature',
       },
     });
+  });
+
+  it('Responses 裸失败对象的部分输出进入终帧，保留原有错误且不再嵌套响应', () => {
+    const state = createOpenAiResponsesAggregateState('test');
+    state.nativeResponses = true;
+    const payload = {
+      id: 'resp_partial', object: 'response', status: 'failed',
+      output: [{
+        id: 'msg_partial', type: 'message', role: 'assistant', status: 'incomplete',
+        content: [{ type: 'output_text', text: 'partial', annotations: [] }],
+      }],
+      error: { type: 'server_error', code: 'interrupted', message: 'interrupted' },
+    };
+    const events = parseSsePayloads(failResponsesStream(state, createStreamTransformContext('test'),
+      { promptTokens: 2, completionTokens: 1, totalTokens: 3 }, payload));
+    expect(events.at(-1)).toMatchObject({
+      type: 'response.failed', response: { ...payload, output_text: 'partial' },
+    });
+    expect(events.at(-1)?.response).not.toHaveProperty('response');
   });
 
   it('emits canonical message done events before response.failed when failing a sparse text stream', () => {

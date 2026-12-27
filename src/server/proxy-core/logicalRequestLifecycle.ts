@@ -158,6 +158,12 @@ export function proxyErrorPayload(request: FastifyRequest, error: {
   return { error: { type: error.type, code: error.code, message: error.message } };
 }
 
+const originalStreams = new WeakSet<FastifyReply>();
+
+export function markOriginalStream(reply: FastifyReply) {
+  originalStreams.add(reply);
+}
+
 function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error: LogicalRequestError) {
   if (reply.raw.writableEnded || reply.raw.destroyed || error.cause === 'client_abort') return;
   const payload = proxyErrorPayload(request, {
@@ -170,8 +176,8 @@ function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error:
     void reply.code(error.statusCode).send(payload);
     return;
   }
-  // 已经输出的 Gemini 帧不能再拼接代理生成的错误事件。
-  if (isGeminiRoute(request)) {
+  // 已经输出的 Gemini 帧和原样响应不能再拼接代理生成的错误事件。
+  if (originalStreams.has(reply) || isGeminiRoute(request)) {
     reply.raw.destroy();
     return;
   }

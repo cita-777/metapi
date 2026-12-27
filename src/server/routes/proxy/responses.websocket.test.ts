@@ -66,6 +66,7 @@ vi.mock('../../services/alertService.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
+  recordManagedKeyCostUsage: vi.fn(),
   isModelAllowedByPolicyOrAllowedRoutes: async (
     model: string,
     policy: { supportedModels?: string[]; allowedRouteIds?: number[]; denyAllWhenEmpty?: boolean },
@@ -2011,6 +2012,55 @@ describe('responses websocket transport', () => {
       expect(next.input).toEqual([user('one'), answer('first'), user('two'), answer('second'), user('three'), answer('third'), user('four')]);
     });
 
+    function originalChannel(siteUrl: string) {
+      const channel = createSelectedChannel({ siteUrl, extraConfig: '{"credentialMode":"apikey"}' });
+      return { ...channel, site: { ...channel.site, preserveOriginalContent: true } };
+    }
+
+    async function sendTurnWithDeltas() {
+      selectChannelMock.mockReturnValue(originalChannel(upstreamSiteUrl));
+      const events = [
+        ...['想', '想'].map(delta => ({ type: 'response.reasoning_summary_text.delta', output_index: 0, item_id: 'rs_1', delta })),
+        { type: 'response.output_item.done', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
+        { type: 'response.output_item.added', output_index: 1, item: {
+          id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [],
+        } },
+        ...['<think>', '答', '答</think>'].map(delta => ({ type: 'response.output_text.delta', item_id: 'msg_1', delta })),
+        { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [] } },
+      ];
+      upstreamMessageHandler = (upstream) => {
+        for (const event of events) upstream.send(JSON.stringify(event));
+      };
+      const received = waitForSocketMessages(socket, events.length);
+      socket.send(JSON.stringify({ type: 'response.create', model, input: [user('one')] }));
+      expect(await received).toEqual(events);
+      return [
+        user('one'),
+        { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: '想想' }] },
+        { role: 'assistant', id: 'msg_1', status: 'completed', content: [{ type: 'output_text', text: '<think>答答</think>' }] },
+      ];
+    }
+
+    async function captureTurnLogs() {
+      const debug = await import('../../services/proxyDebugTraceRuntime.js');
+      const trace = vi.spyOn(debug, 'startSurfaceProxyDebugTrace');
+      const attempt = vi.spyOn(debug, 'safeInsertSurfaceProxyDebugAttempt');
+      onTestFinished(() => {
+        trace.mockRestore();
+        attempt.mockRestore();
+      });
+      return () => JSON.stringify([logValues.mock.calls, trace.mock.calls, attempt.mock.calls]);
+    }
+
+    it.each(['换通道', 'HTTP'] as const)('终帧输出为空时，%s 仍带上原样交付的思考和正文增量', async (target) => {
+      const history = await sendTurnWithDeltas();
+      const logs = await captureTurnLogs();
+      const next = await turn(target, 2, user('two'), []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next.input).toMatchObject([...history, user('two')]);
+      expect(logs()).not.toMatch(/想想|答答/);
+    });
+
     it('升级失败后以实际完成 HTTP 请求的 Codex 账号为续接来源', async () => {
       await turn('Codex', 1, user('one'), [answer('first')]);
       await turn('升级失败后 HTTP 换账号', 2, user('two'), [answer('second')]);
@@ -2037,13 +2087,15 @@ describe('responses websocket transport', () => {
         const replay = [user('full'), call, toolResult];
         const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
 
-        function bindHttpChannel() {
+        function bindChannel(
+          channel = createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl }),
+          downstreamApiKeyId?: number,
+        ) {
           withConfig({ proxyStickySessionEnabled: true });
-          const channel = createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl });
           selectChannelMock.mockReturnValue(channel);
           selectPreferredChannelMock.mockReturnValue(channel);
           const key = proxyChannelCoordinator.buildStickySessionKey({
-            clientKind: 'codex', sessionId: 'ws-switch', requestedModel: model, downstreamPath: '/v1/responses',
+            clientKind: 'codex', sessionId: 'ws-switch', requestedModel: model, downstreamPath: '/v1/responses', downstreamApiKeyId,
           });
           proxyChannelCoordinator.bindStickyChannel(key, channel.channel.id);
           onTestFinished(() => proxyChannelCoordinator.clearStickyChannel(key));
@@ -2154,6 +2206,20 @@ describe('responses websocket transport', () => {
         });
 
         describe.each(['WebSocket', 'HTTP'] as const)('%s', (path) => {
+          it('完成帧含上游错误时保留此前的成功续接记录', async () => {
+            await begin(true, false);
+            await exchange(path, 11, { previous_response_id: 'resp_base', input: [toolResult] }, {
+              type: 'response.completed',
+              response: { id: 'resp_bad', status: 'completed', error: { message: 'generation interrupted' } },
+            });
+            await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
+            expect(logValues.mock.calls[1][0]).toMatchObject({ status: 'failed' });
+            expect(getCodexSessionResponseId(sessionKey)).toBe('resp_base');
+            await reopen();
+            const next = await exchange('WebSocket', 11, { input: [toolResult] });
+            expect(next.sent).toMatchObject([{ previous_response_id: 'resp_base' }]);
+          });
+
           it.each(['残缺', '完整', '显式'] as const)('请求规则移除 ID（%s）时，只有推断的 ID 可改用完整前文', async (state) => {
             await begin(state !== '残缺', false);
             const params = ['input.1.id'];
@@ -2545,10 +2611,48 @@ describe('responses websocket transport', () => {
           expect(recordFailureMock).toHaveBeenCalledTimes(1);
         });
 
+        it('WebSocket 直连已输出后续接失败，只结算一次被替换的失败终帧用量', async () => {
+          await begin(false, false);
+          await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+          logValues.mockClear();
+          resolveProxyUsageWithSelfLogFallbackMock.mockClear();
+          recordSuccessMock.mockClear();
+          const stickyChannel = bindChannel(originalChannel(upstreamSiteUrl), 99);
+          authorizeDownstreamTokenMock.mockResolvedValueOnce({
+            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
+            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+          });
+          const { recordManagedKeyCostUsage } = await import('../../services/downstreamApiKeyService.js');
+          const price = vi.spyOn(await import('../../services/modelPricingService.js'), 'estimateProxyCost').mockResolvedValue(0.012);
+          onTestFinished(() => price.mockRestore());
+          const created = { type: 'response.created', response: { id: 'resp_new', status: 'in_progress' } };
+          const usage = { input_tokens: 11, output_tokens: 3, total_tokens: 14 };
+          upstreamMessageHandler = (upstream) => {
+            upstream.send(JSON.stringify(created));
+            upstream.send(JSON.stringify({
+              type: 'response.failed', response: { id: 'resp_new', status: 'failed', error: missing.error, usage },
+            }));
+          };
+          const frames = waitForSocketMessages(socket, 2);
+          socket.send(JSON.stringify({ type: 'response.create', previous_response_id: 'resp_base', input: [user('delta')] }));
+          expect(await frames).toMatchObject([created, rejected]);
+          expect(upstreamRequests).toHaveLength(2);
+          expect(fetchMock).not.toHaveBeenCalled();
+          expect(logValues).toHaveBeenCalledTimes(1);
+          const row = logValues.mock.calls[0][0];
+          expect(row).toMatchObject({ status: 'failed', httpStatus: 400, promptTokens: 11, completionTokens: 3, totalTokens: 14 });
+          expect(parseProxyLogMetadata(row.errorMessage).usageSource).toBe('upstream');
+          expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(1);
+          expect(recordManagedKeyCostUsage).toHaveBeenCalledExactlyOnceWith(99, 0.012);
+          expect(recordFailureMock).not.toHaveBeenCalled();
+          expect(recordSuccessMock).not.toHaveBeenCalled();
+          expect(stickyChannel()).toBe(11);
+        });
+
         describe.each(['text/event-stream', 'text/plain'])('HTTP 回退返回 %s 的 SSE', (contentType) => {
           it.each(['缺失前文', '上游故障'])('%s 时按失败原因决定是否保留粘性绑定', async (reason) => {
             const continuation = reason === '缺失前文';
-            const stickyChannel = bindHttpChannel();
+            const stickyChannel = bindChannel();
             const event = continuation ? missing : { type: 'error', status: 500, error: { code: 'server_error', message: 'upstream failed' } };
             fetchMock.mockResolvedValueOnce(new Response('event: error\ndata: ' + JSON.stringify(event) + '\n\n', {
               headers: { 'content-type': contentType },
@@ -2569,7 +2673,7 @@ describe('responses websocket transport', () => {
               proxyEmptyContentFailEnabled: mode === '空回复',
               proxyErrorKeywords: mode === '关键词' ? [missing.error.code] : [],
             });
-            const stickyChannel = bindHttpChannel();
+            const stickyChannel = bindChannel();
             const recordCost = vi.spyOn(await import('../../services/downstreamPolicyService.js'), 'recordDownstreamCostUsage');
             onTestFinished(() => recordCost.mockRestore());
             const usage = mode === '带用量' ? { input_tokens: 11, output_tokens: 3, total_tokens: 14 }
@@ -2691,9 +2795,10 @@ describe('responses websocket transport', () => {
         });
       });
 
-      function rejectOnce(transport: 'WebSocket' | 'HTTP') {
+      function rejectOnce(transport: 'WebSocket' | 'HTTP', preserveOriginalContent = false) {
         const http = transport === 'HTTP';
-        selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: http ? rejectedUpgradeSiteUrl : upstreamSiteUrl }));
+        const siteUrl = http ? rejectedUpgradeSiteUrl : upstreamSiteUrl;
+        selectChannelMock.mockReturnValue(preserveOriginalContent ? originalChannel(siteUrl) : createSelectedChannel({ siteUrl }));
         const start = upstreamRequests.length;
         upstreamMessageHandler = (upstream, _, index) => upstream.send(JSON.stringify(index === start + 1 ? missing : completed));
         if (http) {
@@ -2705,6 +2810,20 @@ describe('responses websocket transport', () => {
           : upstreamRequests.slice(start);
       }
 
+      it.each(['WebSocket', 'HTTP'] as const)('%s 原样转发开启时，用终帧未列出的思考和正文恢复一次', async (transport) => {
+        const history = await sendTurnWithDeltas();
+        const logs = await captureTurnLogs();
+        const requests = rejectOnce(transport, true);
+        const terminal = await sendTurn({ previous_response_id: 'resp_1', input: [user('two')] });
+        expect(terminal).toMatchObject({ type: 'response.completed', response: { id: 'resp_ok' } });
+        const attempts = requests();
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0]).toMatchObject({ previous_response_id: 'resp_1', input: [user('two')] });
+        expect(attempts[1].previous_response_id).toBeUndefined();
+        expect(attempts[1].input).toMatchObject([...history, user('two')]);
+        expect(logs()).not.toMatch(/想想|答答/);
+      });
+
       it.each([
         ['WebSocket', '推断 ID'], ['HTTP', '推断 ID'],
         ['WebSocket', '显式 ID'], ['HTTP', '显式 ID'],
@@ -2714,8 +2833,7 @@ describe('responses websocket transport', () => {
           default: [], defaultRaw: [], override: [], overrideRaw: [],
           filter: [{ models: [{ name: model }], params: ['input.1.id'] }],
         } });
-        const debug = vi.spyOn(await import('../../services/proxyDebugTraceRuntime.js'), 'safeInsertSurfaceProxyDebugAttempt');
-        onTestFinished(() => debug.mockRestore());
+        const logs = await captureTurnLogs();
         const requests = rejectOnce(transport);
         const terminal = await sendTurn({
           model: model.toUpperCase(), input: [toolResult],
@@ -2729,7 +2847,7 @@ describe('responses websocket transport', () => {
         expect(retry.model).toBe(model);
         const { id: _, ...filteredCall } = call;
         expect(retry.input).toEqual([user('local question'), filteredCall, toolResult]);
-        expect(JSON.stringify([terminal, logValues.mock.calls, debug.mock.calls])).not.toContain('local question');
+        expect(JSON.stringify([terminal, logs()])).not.toContain('local question');
       });
 
       it.each(['换通道', 'HTTP 换账号', 'WebSocket', 'HTTP', 'WebSocket 已输出'] as const)(
@@ -3489,5 +3607,6 @@ describe('responses websocket transport', () => {
       content: [{ type: 'output_text', text: 'partial failure' }],
     });
     expect(['failed', 'incomplete']).toContain(secondBody.input[0]?.status);
+    expect(secondBody.previous_response_id).toBeUndefined();
   });
 });

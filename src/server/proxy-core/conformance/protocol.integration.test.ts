@@ -12,6 +12,18 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
+// 原生 Gemini 只接受 HTTPS 站点。保持真实请求路径，在传输层接回本地 HTTP 夹具。
+vi.mock('undici', async (importOriginal) => {
+  const original = await importOriginal<typeof import('undici')>();
+  return {
+    ...original,
+    fetch: (target, init) => original.fetch(
+      typeof target === 'string' && target.startsWith('https://127.0.0.1:') ? target.replace('https:', 'http:') : target,
+      init,
+    ),
+  } satisfies typeof original;
+});
+
 const matrix = downstreamFormats.flatMap((downstream) => [
   // 普通文本在 Gemini 站点走 OpenAI 兼容 Chat，原生下游才直连 generateContent。
   { downstream, platform: downstream === 'gemini' ? 'new-api' : 'gemini', upstream: 'chat' },
@@ -346,6 +358,7 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
       supportedModels: [other.model], usedRequests: 0, usedCost: 0,
     });
     const detail = await completedTrace(current.model);
+    expect(JSON.parse(detail.attempts.at(-1)!.memoryWriteJson!)).toMatchObject({ responseBodyMode: 'session' });
     const currentLogs = await current.logs();
     expect(parseProxyLogMetadata(currentLogs[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'session' }]);
     const logs = JSON.stringify([currentLogs, detail]);
@@ -602,9 +615,10 @@ describe('Chat 流式用量', () => {
       frames: [
         { type: 'message_start', message: { usage: { input_tokens: 3, output_tokens: 1 } } },
         { type: 'content_block_delta', delta: { type: 'text_delta', text: 'partial' } },
+        { type: 'message_stop' },
       ],
     },
-  ])('经 $path 保留上游记录中的文本和计费，转换流直接 EOF 不补用量', async ({ platform, path, index, frames }) => {
+  ])('经 $path 保留上游记录中的文本和计费，确认结束后按请求决定是否补用量', async ({ platform, path, index, frames }) => {
     withConfig({
       proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: false,
       proxyDebugCaptureBodies: true, proxyDebugCaptureStreamChunks: true,
@@ -621,15 +635,15 @@ describe('Chat 流式用量', () => {
       });
       const events = sseData(await response.text());
       expect(events.at(-1)).toBe('[DONE]');
-      expect(events.at(-2).choices).toMatchObject([{ index, finish_reason: 'stop' }]);
-      expect(events.filter((item) => item.usage)).toHaveLength(platform === 'new-api' ? 1 : 0);
+      expect(events.at(platform === 'new-api' ? -2 : -3).choices).toMatchObject([{ index, finish_reason: 'stop' }]);
+      expect(events.filter((item) => item.usage)).toHaveLength(1);
       await harness.expectBilledOnce(created, {
         channelId: created.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
       });
       const { trace } = await completedTrace(created.model);
       const recorded = sseData(trace.finalResponseBodyJson!);
       expect(recorded).toEqual(frames);
-      expect(events.map((item) => item.choices?.[0].delta.content).join('')).toBe(
+      expect(events.map((item) => item.choices?.[0]?.delta.content).join('')).toBe(
         recorded.map((item) => item.choices?.[0].delta?.content ?? item.delta?.text).join(''),
       );
     } finally { await upstream.close(); }
@@ -669,5 +683,343 @@ describe('Chat 流式用量', () => {
     const events = sseData(await response.text());
     expect(events.at(-1)).toBe('[DONE]');
     for (const event of events.slice(0, -1)) expect(event).not.toHaveProperty('usage');
+  });
+});
+
+describe('上游流的结束证据与下游事件', () => {
+  const text = '片段🙂';
+  const usage = { input_tokens: 3, output_tokens: 1 };
+  const chatUsage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+  const geminiUsage = { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 };
+  const expectedUsage = { promptTokens: 3, completionTokens: 1, totalTokens: 4 };
+  const start = { type: 'message_start', message: { id: 'msg_a', usage } };
+  const stop = { type: 'message_stop' };
+  const content = { role: 'model', parts: [{ text }] };
+  const sources = {
+    chat: {
+      platform: 'gemini',
+      frames: [{ choices: [{ index: 0, delta: { content: text } }], usage: chatUsage }],
+      end: (limit: boolean) => [{ choices: [{ index: 0, delta: {}, finish_reason: limit ? 'length' : 'stop' }] }],
+      json: { choices: [{ message: { role: 'assistant', content: text }, finish_reason: 'length' }], usage: chatUsage },
+    },
+    messages: {
+      platform: 'claude',
+      frames: [start, { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }],
+      end: (limit: boolean) => [{ type: 'message_delta', delta: { stop_reason: limit ? 'max_tokens' : 'end_turn' } }, stop],
+      json: { type: 'message', id: 'msg_a', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'max_tokens', usage },
+    },
+    gemini: {
+      platform: 'gemini',
+      frames: [{ candidates: [{ index: 0, content }], usageMetadata: geminiUsage }],
+      end: (limit: boolean) => [{ candidates: [{ index: 0, finishReason: limit ? 'MAX_TOKENS' : 'STOP' }] }],
+      json: { candidates: [{ content, finishReason: 'MAX_TOKENS' }], usageMetadata: geminiUsage },
+    },
+    responses: {
+      platform: 'openai',
+      frames: [{ type: 'response.output_text.delta', delta: text, item_id: 'msg_a', output_index: 0, content_index: 0, usage }],
+      end: (limit: boolean) => [{
+        type: limit ? 'response.incomplete' : 'response.completed',
+        response: {
+          status: limit ? 'incomplete' : 'completed', usage,
+          ...(limit ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+        },
+      }],
+    },
+  };
+
+  // 同一个 Gemini 站点，普通请求走 Chat，携带调用历史才走原生端点。
+  function history(downstream: DownstreamFormat) {
+    const call = { name: 'read', arguments: '{}' };
+    const user = { role: 'user', content: 'ping' };
+    return downstream === 'responses' ? {
+      input: [user, { type: 'function_call', call_id: 'c', ...call }, { type: 'function_call_output', call_id: 'c', output: 'ok' }, user],
+    } : {
+      messages: [user, { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: call }] },
+        { role: 'tool', tool_call_id: 'c', content: 'ok' }, user],
+    };
+  }
+
+  async function replay(downstream: DownstreamFormat, source: DownstreamFormat, upstream: unknown[] | Record<string, unknown>,
+    options: { stream?: boolean; disconnect?: boolean; body?: Record<string, unknown> } = {}) {
+    const { platform } = sources[source];
+    const { stream = true, disconnect, body = source === 'gemini' ? history(downstream) : undefined } = options;
+    const result = await harness.replay({ downstream, platform, stream, upstream, disconnect, body });
+    expect(result.paths).toEqual([expectedRequest({ downstream, platform, upstream: source }, 'matrix-answer', stream).path]);
+    return result;
+  }
+
+  const converted = ['chat', 'messages', 'gemini'] as const;
+  const rows = [
+    ...downstreamFormats.map((source) => ({ downstream: 'chat' as const, source })),
+    ...converted.map((source) => ({ downstream: 'responses' as const, source })),
+  ];
+
+  it.each(rows)('$downstream 收到 $source 片段后正常 EOF，保留用量并且只记一次失败', async ({ downstream, source }) => {
+    const { raw, log } = await replay(downstream, source, sources[source].frames);
+    expect(raw).toContain(text);
+    expect(sseData(raw)).not.toContain('[DONE]');
+    expect(raw).not.toMatch(/"finish_reason":"(?:stop|tool_calls)"|response\.completed/);
+    expect(sseData(raw).at(-1)).toMatchObject(downstream === 'chat'
+      ? { choices: [{ finish_reason: 'error' }] } : { type: 'response.failed', response: { status: 'failed' } });
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed', retryCount: 0, terminationReason: 'upstream_error' });
+    expect(parseProxyLogMetadata(log.errorMessage!).usageSource).toBe('upstream');
+    expect(JSON.parse(log.billingDetails!)).toMatchObject({ usage: expectedUsage, breakdown: { totalCost: log.estimatedCost } });
+  });
+
+  it.each(rows)('$downstream 收到 $source 完整终帧后断连仍成功', async ({ downstream, source }) => {
+    const { frames, end } = sources[source];
+    const { raw, log } = await replay(downstream, source, [...frames, ...end(false)], { disconnect: true });
+    expect(streamedText(downstream, raw)).toBe(text);
+    expect(log).toMatchObject({ ...expectedUsage, status: 'success' });
+  });
+
+  it.each(['chat', 'responses'] as const)('%s 不替未结束的第二个 Chat choice 宣告成功', async (downstream) => {
+    const { raw, log } = await replay(downstream, 'chat', [
+      { choices: [{ index: 1, delta: { content: 'second' } }, { index: 0, delta: { content: text } }] },
+      ...sources.chat.end(false),
+    ], { body: downstream === 'chat' ? { n: 2 } : {} });
+    expect(log.status).toBe('failed');
+    expect(sseData(raw)).not.toContain('[DONE]');
+    expect(raw).not.toMatch(/response\.completed/);
+    expect(sseData(raw).flatMap((event) => event.choices ?? []))
+      .not.toContainEqual(expect.objectContaining({ index: 1, finish_reason: 'stop' }));
+  });
+
+  const tool = { index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: '{' } };
+  const toolFrames = {
+    chat: [{ choices: [{ index: 0, delta: { tool_calls: [tool] } }] }],
+    messages: [start, { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call_1', name: 'read', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{' } }],
+    responses: [{ type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'read', arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_1', delta: '{' }],
+  };
+  it.each(rows.filter((row) => row.source !== 'gemini'))('$downstream 不把 $source 残缺工具参数收尾为成功', async ({ downstream, source }) => {
+    const { raw, log } = await replay(downstream, source, toolFrames[source as keyof typeof toolFrames]);
+    expect(log.status).toBe('failed');
+    expect(sseData(raw)).not.toContain('[DONE]');
+    expect(raw).not.toMatch(/"finish_reason":"tool_calls"|response\.completed/);
+    expect(raw).toContain('call_1');
+  });
+
+  function responseEvents(raw: string, terminal: string) {
+    const events = sseData(raw).filter((event) => event !== '[DONE]');
+    expect(events.slice(0, 2).map((event) => event.type)).toEqual(['response.created', 'response.in_progress']);
+    expect(events.filter((event) => event.type === 'response.created')).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ type: 'response.' + terminal, response: { status: terminal, id: events[0].response.id } });
+    for (const [i, event] of events.entries()) {
+      expect(Number.isInteger(event.sequence_number)).toBe(true);
+      if (i) expect(event.sequence_number).toBeGreaterThan(events[i - 1].sequence_number);
+    }
+    return events;
+  }
+
+  it.each(converted)('Responses 识别 $0 无 type 的顶层错误，忽略后续成功帧', async (source) => {
+    const error = source === 'gemini' ? { code: 500, status: 'INTERNAL', message: 'interrupted' } : { message: 'interrupted' };
+    const { raw, log } = await replay('responses', source, [...sources[source].frames, { error }, ...sources[source].end(false)]);
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed' });
+    expect(raw).not.toContain('response.completed');
+    expect(responseEvents(raw, 'failed').at(-1).response.error.message).toBe('interrupted');
+  });
+
+  it.each(converted.flatMap((source) => [false, true].map((fallback) => ({ source, fallback }))))(
+    'Responses 经 $source 触限，流式生命周期与索引完整 (整包转流=$fallback)', async ({ source, fallback }) => {
+      const { frames, end, json } = sources[source];
+      const { raw, log } = await replay('responses', source, fallback ? json : [...frames, ...end(true)]);
+      const events = responseEvents(raw, 'incomplete');
+      const item = events[2].item;
+      expect(events.slice(2, -1)).toMatchObject([
+        { type: 'response.output_item.added', output_index: 0, item: { id: expect.any(String), content: [] } },
+        { type: 'response.content_part.added', output_index: 0, content_index: 0, item_id: item.id },
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: item.id, delta: text },
+        { type: 'response.output_text.done', output_index: 0, content_index: 0, item_id: item.id, text },
+        { type: 'response.content_part.done', output_index: 0, content_index: 0, item_id: item.id, part: { text } },
+        { type: 'response.output_item.done', output_index: 0, item: { id: item.id, status: 'incomplete' } },
+      ]);
+      expect(events.at(-1).response).toMatchObject({ incomplete_details: { reason: 'max_output_tokens' }, output_text: text });
+      expect(raw).not.toContain('response.completed');
+      expect(log.status).toBe('success');
+    });
+
+  it.each(converted)('Responses 经 %s 整包触限保留截断原因和部分正文', async (source) => {
+    const { raw } = await replay('responses', source, sources[source].json, { stream: false });
+    expect(JSON.parse(raw)).toMatchObject({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: text });
+  });
+
+  it.each(converted)('Responses 经 %s 正常收尾，事件有序且工具结果内部的 error 不影响状态', async (source) => {
+    const { frames, end } = sources[source];
+    const { raw, log } = await replay('responses', source, [
+      ...frames, { tool_result: { error: { message: 'nested' } } }, ...end(false),
+    ]);
+    const events = responseEvents(raw, 'completed');
+    expect(events.at(-1).response.output_text).toBe(text);
+    expect(log.status).toBe('success');
+  });
+
+  it.each(converted)('Responses 经 %s 只有工具时保持同一个调用的参数和索引', async (source) => {
+    const args = { error: '参数内的同名字段' };
+    const toolEvents = {
+      chat: [{ choices: [{ delta: { tool_calls: [{ ...tool, function: { name: 'read', arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] }],
+      messages: [start, toolFrames.messages[1], { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(args) } },
+        { type: 'content_block_stop', index: 0 }, { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, stop],
+      gemini: [{ candidates: [{ content: { parts: [{ functionCall: { id: 'call_1', name: 'read', args } }] }, finishReason: 'STOP' }] }],
+    };
+    const { raw, log } = await replay('responses', source, toolEvents[source]);
+    const events = responseEvents(raw, 'completed');
+    const item = events[2].item;
+    expect(events.slice(2, -1)).toMatchObject([
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: expect.any(String), call_id: 'call_1', arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: JSON.stringify(args) },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: JSON.stringify(args) },
+      { type: 'response.output_item.done', output_index: 0, item: { id: item.id, arguments: JSON.stringify(args) } },
+    ]);
+    expect(events.at(-1).response.output).toEqual([events.at(-2).item]);
+    expect(log.status).toBe('success');
+  });
+
+  it('Responses 在首帧即失败或无正文时也有唯一的起始事件', async () => {
+    const failed = await replay('responses', 'chat', [{ error: { message: 'failed' } }]);
+    expect(responseEvents(failed.raw, 'failed')).toHaveLength(3);
+    expect(failed.log.status).toBe('failed');
+    const empty = await replay('responses', 'chat', sources.chat.end(false));
+    expect(responseEvents(empty.raw, 'completed')).toHaveLength(3);
+  });
+
+  it.each([false, true])('Responses 为纯拒答发送 refusal 事件并保留拒答内容 (整包转流=%s)', async (fallback) => {
+    const { raw } = await replay('responses', 'chat', fallback ? {
+      choices: [{ message: { content: null, refusal: 'declined' }, finish_reason: 'stop' }],
+    } : [
+      { choices: [{ delta: { refusal: 'declined' } }] }, ...sources.chat.end(false),
+    ]);
+    const events = responseEvents(raw, 'completed');
+    expect(events.slice(3, 7)).toMatchObject([
+      { type: 'response.content_part.added', content_index: 0, part: { type: 'refusal' } },
+      { type: 'response.refusal.delta', content_index: 0, delta: 'declined' },
+      { type: 'response.refusal.done', content_index: 0, refusal: 'declined' },
+      { type: 'response.content_part.done', content_index: 0, part: { type: 'refusal', refusal: 'declined' } },
+    ]);
+  });
+
+  it.each(rows.filter((row) => row.source !== 'gemini'))('$downstream 不把 $source 残缺参数随正常终帧交付为可执行的工具', async ({ downstream, source }) => {
+    const { raw, log } = await replay(downstream, source, [
+      ...toolFrames[source as keyof typeof toolFrames],
+      ...(source === 'chat' ? [{ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] : sources[source].end(false)),
+    ]);
+    expect(log.status).toBe('failed');
+    expect(sseData(raw)).not.toContain('[DONE]');
+    expect(raw).not.toMatch(/"finish_reason":"(?:stop|tool_calls)"|response\.completed|response\.function_call_arguments\.done/);
+  });
+
+  it('Responses 转发到 Chat 时也等待规则要求的第二个候选', async () => {
+    const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+    withConfig({ payloadRules: normalizePayloadRulesConfig({
+      default: [{ models: [{ name: 'matrix-answer' }], params: { n: 2 } }],
+    }) });
+    const { raw, log } = await replay('responses', 'chat', [...sources.chat.frames, ...sources.chat.end(false)]);
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed' });
+    expect(sseData(raw).at(-1)).toMatchObject({ type: 'response.failed', response: { output_text: text } });
+  });
+
+  it('Chat 请求两个 choice 时第一个完成后仍需等待第二个出现', async () => {
+    const { raw, log } = await replay('chat', 'chat', [...sources.chat.frames, ...sources.chat.end(false)], { body: { n: 2 } });
+    expect(log.status).toBe('failed');
+    const events = sseData(raw);
+    expect(events).not.toContain('[DONE]');
+    expect(events.at(-1)).toMatchObject({ error: { message: expect.any(String) } });
+    expect(events.flatMap((event) => event.choices ?? []).filter((choice) => choice.finish_reason))
+      .toMatchObject([{ index: 0, finish_reason: 'stop' }]);
+  });
+
+  it.each(['chat', 'responses'] as const)('%s 不把 Messages 单独的 stop_reason 和 DONE 当成 message_stop', async (downstream) => {
+    const { raw, log } = await replay(downstream, 'messages', [
+      ...sources.messages.frames, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, '[DONE]',
+    ]);
+    expect(log.status).toBe('failed');
+    expect(raw).toContain(text);
+    expect(raw).not.toMatch(/"finish_reason":"stop"|response\.completed|data: \[DONE\]/);
+  });
+
+  it('Messages 工具块显式结束时保留原生空对象输入', async () => {
+    const { raw } = await replay('responses', 'messages', [
+      start, toolFrames.messages[1], { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, stop,
+    ]);
+    const events = responseEvents(raw, 'completed');
+    expect(events.at(-1).response.output).toMatchObject([{ type: 'function_call', arguments: '{}' }]);
+  });
+
+  it('Messages 保留只在 Responses 触限终帧里出现的正文', async () => {
+    const { raw, log } = await replay('messages', 'responses', [{
+      type: 'response.incomplete',
+      response: {
+        status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+      },
+    }]);
+    expect(sseData(raw).map((event) => event.delta?.text).join('')).toBe(text);
+    expect(log.status).toBe('success');
+  });
+
+  it('Responses 整包失败拆流时保留部分输出、错误和已报告的用量', async () => {
+    const output = [{
+      id: 'msg_partial', type: 'message', role: 'assistant', status: 'incomplete',
+      content: [{ type: 'output_text', text }],
+    }];
+    const error = { code: 'server_error', message: 'generation interrupted' };
+    const { raw, log } = await replay('responses', 'responses', {
+      id: 'resp_partial', object: 'response', status: 'failed', output, error, usage,
+    });
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed', terminationReason: 'upstream_error' });
+    const events = sseData(raw);
+    expect(events.filter((event) => event.type === 'response.failed')).toMatchObject([{
+      response: { id: 'resp_partial', status: 'failed', output, output_text: text, error },
+    }]);
+    expect(raw).not.toContain('response.completed');
+  });
+
+  it.each(['completed', 'incomplete', 'failed'])('原生 Responses 已有起始事件和序号时不重复生成 (%s)', async (status) => {
+    const response = { id: 'resp_test', object: 'response', output: [] };
+    const type = 'response.' + status;
+    const { raw, log } = await replay('responses', 'responses', [
+      { type: 'response.created', sequence_number: 8, response: { ...response, status: 'in_progress' } },
+      { type, sequence_number: 11, response: { ...response, status, usage } },
+    ]);
+    expect(sseData(raw)).toMatchObject([
+      { type: 'response.created', sequence_number: 8 },
+      { type, sequence_number: 11 }, '[DONE]',
+    ]);
+    expect(log.status).toBe(status === 'failed' ? 'failed' : 'success');
+  });
+
+  it('多候选 Chat 接收逐个确认的 finish_reason，无需额外的 DONE', async () => {
+    const { raw, log } = await replay('chat', 'chat', [
+      { choices: [{ index: 0, delta: { content: 'first' } }, { index: 1, delta: { content: 'second' } }] },
+      ...sources.chat.end(false),
+      { choices: [{ index: 1, delta: {}, finish_reason: 'stop' }] },
+    ], { body: { n: 2 } });
+    expect(sseData(raw).at(-1)).toBe('[DONE]');
+    expect(log.status).toBe('success');
+  });
+
+  it('携带工具调用时，Responses 整包也优先保留输出触限', async () => {
+    const { raw } = await replay('responses', 'chat', {
+      choices: [{ finish_reason: 'length', message: { content: text, tool_calls: [
+        { ...tool, function: { name: 'read', arguments: '{}' } },
+      ] } }],
+    }, { stream: false });
+    expect(JSON.parse(raw)).toMatchObject({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output_text: text });
+  });
+
+  it('Messages 将 Responses 明确达到输出上限的流映射为 max_tokens', async () => {
+    const { raw, log } = await replay('messages', 'responses', [...sources.responses.frames, ...sources.responses.end(true)]);
+    expect(raw).toContain(text);
+    expect(raw).not.toContain('api_error');
+    expect(sseData(raw).slice(-2)).toMatchObject([{ type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }]);
+    expect(log.status).toBe('success');
+  });
+
+  it.each(['pause_turn', 'stop_sequence', 'refusal'])('Messages 保留原生 %s 停止原因', async (stop_reason) => {
+    const stop_sequence = stop_reason === 'stop_sequence' ? 'END' : null;
+    const { raw } = await replay('messages', 'messages', { ...sources.messages.json, stop_reason, stop_sequence }, { stream: false });
+    expect(JSON.parse(raw)).toMatchObject({ stop_reason, stop_sequence });
   });
 });

@@ -1,7 +1,9 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { CODEX_CLIENT_VERSION } from '../shared/codexClientIdentity.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import Database from 'better-sqlite3';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   buildAccountModelContextLengthScope,
   clearModelContextLengthCache,
@@ -1001,7 +1003,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     ]);
     expect(getModelsMock).not.toHaveBeenCalled();
     expect(undiciFetchMock).toHaveBeenCalledTimes(1);
-    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
+    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLIENT_VERSION}`);
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
       method: 'GET',
       headers: expect.objectContaining({
@@ -1115,7 +1117,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelCount: 1,
       modelsPreview: ['gpt-5.3-codex'],
     });
-    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
+    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLIENT_VERSION}`);
   });
 
   it('rotates codex cloud discovery across configured ai endpoints after a retryable failure', async () => {
@@ -1187,8 +1189,8 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelCount: 1,
       modelsPreview: ['gpt-5.3-codex'],
     });
-    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex-a/models?client_version=1.0.0');
-    expect(String(undiciFetchMock.mock.calls[1]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex-b/models?client_version=1.0.0');
+    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex-a/models?client_version=${CODEX_CLIENT_VERSION}`);
+    expect(String(undiciFetchMock.mock.calls[1]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex-b/models?client_version=${CODEX_CLIENT_VERSION}`);
 
     const endpoints = await db.select().from(schema.siteApiEndpoints)
       .where(eq(schema.siteApiEndpoints.siteId, site.id))
@@ -1478,14 +1480,14 @@ describe('refreshModelsForAccount credential discovery', () => {
     });
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
-    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
+    expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLIENT_VERSION}`);
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
       method: 'GET',
       headers: expect.objectContaining({
         Authorization: 'Bearer codex-access-token-expired',
       }),
     });
-    expect(String(undiciFetchMock.mock.calls[1]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
+    expect(String(undiciFetchMock.mock.calls[1]?.[0] || '')).toBe(`https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLIENT_VERSION}`);
     expect(undiciFetchMock.mock.calls[1]?.[1]).toMatchObject({
       method: 'GET',
       headers: expect.objectContaining({
@@ -1612,15 +1614,104 @@ describe('refreshModelsForAccount credential discovery', () => {
     });
   });
 
-  it('marks codex oauth account abnormal when upstream cloud discovery fails', async () => {
+  it('Codex 令牌换新提交后，在可能失败的账号重读之前通知导入调用方', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'old', oauthProvider: 'codex',
+      extraConfig: JSON.stringify({ oauth: { refreshToken: 'original' } }),
+    }).returning().get();
+    const credentials = {
+      accessToken: 'renewed', oauthAccountKey: 'subject',
+      extraConfig: JSON.stringify({ oauth: { refreshToken: 'rotated' } }),
+    };
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    const onOauthRefreshed = vi.fn();
+    undiciFetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    refreshOauthAccessTokenSingleflightMock.mockImplementationOnce(async () => {
+      await db.update(schema.accounts).set(credentials).where(eq(schema.accounts.id, account.id)).run();
+      prepare.mockImplementationOnce(() => { throw new Error('private-read-error'); });
+      return {
+        accountId: account.id, identityRevision: account.identityRevision, accessToken: credentials.accessToken,
+        accountKey: credentials.oauthAccountKey, extraConfig: credentials.extraConfig,
+      };
+    });
+    try {
+      const result = await refreshModelsForAccount(account.id, { onOauthRefreshed });
+      expect(onOauthRefreshed).toHaveBeenCalledWith(expect.objectContaining({ id: account.id, ...credentials }));
+      expect(result.status).toBe('failed');
+      expect(result.errorMessage).not.toMatch(/private-|Failed query/);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  it.each(['发现状态', '健康状态'])('Codex %s写入失败时保留原有账号和令牌模型', async (stage) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex', status: 'disabled',
+      extraConfig: JSON.stringify({ oauth: { lastDiscoveredModels: ['old'], refreshToken: 'private-refresh' } }),
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'default', token: 'fixture',
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'old', available: true }).run();
+    await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'old', available: true }).run();
+    undiciFetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }));
+    const condition = stage === '发现状态'
+      ? sql`json_extract(NEW.extra_config, '$.oauth.modelDiscoveryStatus') = 'healthy'`
+      : sql`json_extract(NEW.extra_config, '$.runtimeHealth.state') = 'healthy'`;
+    await db.run(sql`CREATE TRIGGER reject_discovery BEFORE UPDATE OF extra_config ON accounts
+      WHEN ${condition} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+    try {
+      const result = await refreshModelsForAccount(account.id, { allowInactive: true });
+      expect(result.status).toBe('failed');
+      expect(result.errorMessage).not.toContain('private-refresh');
+      expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
+      expect(await db.select().from(schema.tokenModelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
+      const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      expect(JSON.parse(latest!.extraConfig!).oauth.lastDiscoveredModels).toEqual(['old']);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_discovery`);
+    }
+  });
+
+  it('日常刷新模型超时只提示检查连接的代理', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex',
+    }).returning().get();
+    const started = Promise.withResolvers<void>();
+    undiciFetchMock.mockImplementationOnce(() => { started.resolve(); return new Promise(() => {}); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = refreshModelsForAccount(account.id);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await pending).toMatchObject({
+        status: 'failed', errorCode: 'timeout', errorMessage: '读取 Codex 模型超时（12 秒），请检查此连接使用的代理',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [401, 'Codex 模型目录鉴权失败（HTTP 401），请重新授权'],
+    [403, 'Codex 模型目录鉴权失败（HTTP 403），请检查账号权限'],
+    [503, 'Codex 模型目录返回异常（HTTP 503），请稍后重试'],
+    [200, 'Codex 模型目录返回异常，请稍后重试'],
+  ] as const)('Codex 目录 HTTP %s 刷新失败保留已有模型，错误不含正文', async (status, message) => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error('codex plan discovery should not call adapter.getModels'));
-    undiciFetchMock.mockResolvedValue({
-      ok: false,
-      status: 403,
-      json: async () => ({ error: 'forbidden' }),
-      text: async () => 'forbidden',
-    });
+    undiciFetchMock.mockResolvedValue(new Response('private-upstream-body', { status }));
+    refreshOauthAccessTokenSingleflightMock.mockRejectedValue(new Error('private-token-response'));
 
     const site = await db.insert(schema.sites).values({
       name: 'codex-team-site',
@@ -1642,6 +1733,7 @@ describe('refreshModelsForAccount credential discovery', () => {
           accountId: 'chatgpt-account-team',
           email: 'team-user@example.com',
           planType: 'team',
+          lastDiscoveredModels: ['gpt-5.2-codex'],
         },
       }),
     }).returning().get();
@@ -1659,7 +1751,8 @@ describe('refreshModelsForAccount credential discovery', () => {
       accountId: account.id,
       refreshed: true,
       status: 'failed',
-      errorCode: 'unauthorized',
+      errorCode: status === 401 || status === 403 ? 'unauthorized' : 'unknown',
+      errorMessage: message,
       tokenScanned: 0,
       discoveredByCredential: false,
       modelCount: 0,
@@ -1670,7 +1763,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     const rows = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, account.id))
       .all();
-    expect(rows).toEqual([]);
+    expect(rows).toMatchObject([{ modelName: 'gpt-5.2-codex', available: true }]);
 
     const latest = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, account.id))
@@ -1680,7 +1773,8 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelDiscoveryStatus: 'abnormal',
     });
     expect(parsed.oauth).not.toHaveProperty('provider');
-    expect(parsed.oauth.lastModelSyncError).toContain('HTTP 403');
+    expect(parsed.oauth.lastModelSyncError).toBe(message);
+    expect(parsed.oauth.lastDiscoveredModels).toEqual(['gpt-5.2-codex']);
     expect(parsed.oauth.lastModelSyncAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
     expect(parsed.runtimeHealth?.state).toBe('unhealthy');
   });

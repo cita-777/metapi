@@ -1,3 +1,5 @@
+import type { StreamTransformContext } from '../../shared/normalized.js';
+import { hasPartialToolArguments } from '../../shared/protocolLifecycle.js';
 import { isNonNullObject } from '../../../shared/values.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import type {
@@ -147,10 +149,25 @@ function finishReasonFor(choice: ChoiceAggregate) {
   return choice.finishReason || (choice.toolCalls.size > 0 ? 'tool_calls' : 'stop');
 }
 
-export function unfinishedChatChoices(state: OpenAiChatAggregateState): OpenAiChatChoiceDelta[] {
+export function hasIncompleteChatTool(
+  state: OpenAiChatAggregateState,
+  context: StreamTransformContext,
+  choiceIndex?: number,
+): boolean {
+  for (const choice of state.choices.values()) {
+    if (choiceIndex !== undefined && choice.index !== choiceIndex) continue;
+    for (const [index, tool] of choice.toolCalls) {
+      if (context.responsesCustomTools?.[index]) continue;
+      if (hasPartialToolArguments(tool.arguments)) return true;
+    }
+  }
+  return false;
+}
+
+export function unfinishedChatChoices(state: OpenAiChatAggregateState, reason?: 'error'): OpenAiChatChoiceDelta[] {
   return Array.from(state.choices.values())
     .filter((choice) => !choice.finishReason)
-    .map((choice) => ({ index: choice.index, finishReason: finishReasonFor(choice) }));
+    .map((choice) => ({ index: choice.index, finishReason: reason ?? finishReasonFor(choice) }));
 }
 
 export function finalizeOpenAiChatAggregate(

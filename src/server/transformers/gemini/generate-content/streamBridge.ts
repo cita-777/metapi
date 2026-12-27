@@ -1,5 +1,6 @@
 import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { applyGeminiUsageSummary } from './usage.js';
+import { normalizeGeminiCandidate, normalizeUpstreamStreamEvent, type StreamTransformContext } from '../../shared/normalized.js';
 import { asNonEmptyString, isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
@@ -379,6 +380,41 @@ function serializeUpstreamJsonPayload(
   return inner;
 }
 
+// 在原始候选完成判定和计量之后再转增量，避免把转换器生成的标记当成上游证据。
+export function createGeminiStreamNormalizer(context: StreamTransformContext) {
+  const tools = new Map<string, { index: number; arguments: string }>();
+  let started = false;
+  return (payload: unknown, confirmed: boolean) => {
+    const frame = serializeGeminiGenerateContentAggregateResponse(payload);
+    const event = normalizeUpstreamStreamEvent(frame, context, context.model);
+    const { id, toolCalls } = normalizeGeminiCandidate(frame, context.model, 'chunk');
+    if (!started) {
+      context.id = id;
+      event.role = 'assistant';
+      started = true;
+    }
+    if (toolCalls.length) {
+      event.toolCallDeltas = toolCalls.map((call) => {
+        const previous = tools.get(call.id);
+        const index = previous?.index ?? tools.size;
+        const args = previous && call.arguments.startsWith(previous.arguments)
+          ? call.arguments.slice(previous.arguments.length) : call.arguments;
+        tools.set(call.id, { index, arguments: call.arguments });
+        return { index, id: call.id, name: call.name, argumentsDelta: args };
+      });
+    }
+    const candidate = Array.isArray(frame.candidates) ? frame.candidates[0] : undefined;
+    const reason = asNonEmptyString(candidate?.finishReason)?.toUpperCase();
+    if (!confirmed) event.finishReason = null;
+    else if (reason) {
+      if (reason === 'RECITATION') event.finishReason = 'content_filter';
+      else if (reason === 'FUNCTION_CALL' || (tools.size && reason === 'STOP')) event.finishReason = 'tool_calls';
+      else event.finishReason ??= 'stop';
+    }
+    return event;
+  };
+}
+
 export const geminiGenerateContentStream = {
   isSseContentType(contentType: string | null | undefined): boolean {
     return (contentType || '').toLowerCase().includes('text/event-stream');
@@ -400,6 +436,7 @@ export const geminiGenerateContentStream = {
   consumeUpstreamSseBuffer,
   createStreamState,
   observeCandidates,
+  observePayload,
   getStreamFailure,
   readUpstreamSse,
   getStreamError: getGeminiStreamError,

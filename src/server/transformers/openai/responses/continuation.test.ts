@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  collectResponsesHistoryItem,
   extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
@@ -9,6 +10,30 @@ import {
 } from './continuation.js';
 
 describe('responses continuation helpers', () => {
+  it.each([
+    ['message', 'output_text', 'content', 'output_text'],
+    ['reasoning', 'reasoning_summary_text', 'summary', 'summary_text'],
+  ] as const)('先到达的 %s 增量随项目 ID 迁移到显式下标，历史只保留一项', (type, delta, field, partType) => {
+    const items = new Map<number, Record<string, unknown>>();
+    collectResponsesHistoryItem(items, 'response.' + delta + '.delta', { item_id: 'item_1', delta: '保留' });
+    collectResponsesHistoryItem(items, 'response.output_item.done', {
+      output_index: 1, item: { type, id: 'item_1', [field]: [], status: 'completed' },
+    });
+    expect([...items]).toEqual([[1, {
+      type, id: 'item_1', status: 'completed', [field]: [{ type: partType, text: '保留' }],
+    }]]);
+  });
+
+  it('正文和思考的增量到达顺序与显式下标相反时都能保留', () => {
+    const items = new Map<number, Record<string, unknown>>();
+    collectResponsesHistoryItem(items, 'response.output_text.delta', { item_id: 'msg', delta: '正文' });
+    collectResponsesHistoryItem(items, 'response.reasoning_summary_text.delta', { item_id: 'rs', delta: '思考' });
+    collectResponsesHistoryItem(items, 'response.output_item.done', { output_index: 1, item: { type: 'message', id: 'msg' } });
+    collectResponsesHistoryItem(items, 'response.output_item.done', { output_index: 0, item: { type: 'reasoning', id: 'rs' } });
+    expect(items.get(0)).toMatchObject({ id: 'rs', summary: [{ text: '思考' }] });
+    expect(items.get(1)).toMatchObject({ id: 'msg', content: [{ text: '正文' }] });
+  });
+
   it('infers previous_response_id only for tool-output follow-up turns that omit it', () => {
     expect(shouldInferResponsesPreviousResponseId({
       input: [{
@@ -90,6 +115,20 @@ describe('responses continuation helpers', () => {
     })).toBe(false);
   });
 
+  it.each([
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } } },
+    { type: 'response.completed', error: { message: 'failed' }, response: { id: 'resp_bad' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'incomplete' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'in_progress' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: null } },
+    { type: 'response.failed', response: { id: 'resp_bad' } },
+    { type: 'response.incomplete', response: { id: 'resp_bad', status: 'failed' } },
+    { id: 'resp_bad', object: 'response', status: 'failed' },
+    { response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } } },
+  ])('错误或状态冲突的终帧不提供续接 ID %#', (payload) => {
+    expect(extractResponsesTerminalResponseId(payload)).toBeNull();
+  });
+
   it('extracts terminal response ids from responses payloads and websocket terminal events', () => {
     expect(extractResponsesTerminalResponseId({
       id: 'resp_1',
@@ -98,15 +137,14 @@ describe('responses continuation helpers', () => {
     })).toBe('resp_1');
 
     expect(extractResponsesTerminalResponseId({
-      type: 'response.failed',
-      response: {
-        id: 'resp_2',
-        status: 'failed',
-        error: {
-          message: 'tool failed',
-        },
-      },
+      type: 'response.completed',
+      response: { id: 'resp_2', error: null },
     })).toBe('resp_2');
+
+    expect(extractResponsesTerminalResponseId({
+      type: 'response.incomplete',
+      response: { id: 'resp_limit', status: 'incomplete' },
+    })).toBe('resp_limit');
 
     expect(extractResponsesTerminalResponseId({
       type: 'response.created',

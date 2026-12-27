@@ -89,6 +89,7 @@ export function useConnectionActions({
         name: accounts.find(({ id }) => id === item.accountId)?.displayName ?? `#${item.accountId}`,
         message: item.error ?? '额度查询失败',
       }));
+    // 单个账号查询失败也可能更新额度状态。让共享操作先重读数据，再由提示逐条翻译原因。
     return { success: true, failedItems };
   };
 

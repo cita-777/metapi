@@ -113,11 +113,8 @@ function getCaptureOptions(): ProxyDebugCaptureOptions {
   };
 }
 
-function serializeHeaders(value: HeadersLike, maxBytes: number): string | null {
-  return stringifyDebugValue(normalizeHeadersValue(value), maxBytes);
-}
-
-function serializeTraceRequestHeaders(value: HeadersLike, maxBytes: number): string | null {
+// 同一套脱敏规则也覆盖上游响应中的 Set-Cookie 和连接指名字段。
+function serializeTraceHeaders(value: HeadersLike, maxBytes: number): string | null {
   const normalized = normalizeHeadersValue(value);
   if (!normalized) return null;
   const headers = withoutConnectionHeaders(normalized);
@@ -211,7 +208,7 @@ export async function createProxyDebugTrace(input: {
     traceHint: input.traceHint ?? null,
     requestedModel: input.requestedModel ?? null,
     downstreamApiKeyId: input.downstreamApiKeyId ?? null,
-    requestHeadersJson: serializeTraceRequestHeaders(input.requestHeaders, maxBodyBytes),
+    requestHeadersJson: serializeTraceHeaders(input.requestHeaders, maxBodyBytes),
     requestBodyJson: stringifyDebugValue(input.requestBody, maxBodyBytes),
     createdAt: now,
     updatedAt: now,
@@ -320,10 +317,10 @@ export async function insertProxyDebugAttempt(input: {
     requestPath: traceUrl(input.requestPath),
     targetUrl: traceUrl(input.targetUrl),
     runtimeExecutor: input.runtimeExecutor ?? null,
-    requestHeadersJson: serializeTraceRequestHeaders(input.requestHeaders, maxBodyBytes),
+    requestHeadersJson: serializeTraceHeaders(input.requestHeaders, maxBodyBytes),
     requestBodyJson: stringifyDebugValue(input.requestBody, maxBodyBytes),
     responseStatus: input.responseStatus ?? null,
-    responseHeadersJson: serializeHeaders(input.responseHeaders, maxBodyBytes),
+    responseHeadersJson: serializeTraceHeaders(input.responseHeaders, maxBodyBytes),
     responseBodyJson: stringifyDebugValue(input.responseBody, maxBodyBytes),
     rawErrorText: input.rawErrorText ?? null,
     recoverApplied: input.recoverApplied === true,
@@ -368,7 +365,7 @@ export async function finalizeProxyDebugTrace(traceId: number, input: {
     finalStatus: input.finalStatus ?? null,
     finalHttpStatus: input.finalHttpStatus ?? null,
     finalUpstreamPath: input.finalUpstreamPath == null ? null : traceUrl(input.finalUpstreamPath),
-    finalResponseHeadersJson: serializeHeaders(input.finalResponseHeaders, maxBodyBytes),
+    finalResponseHeadersJson: serializeTraceHeaders(input.finalResponseHeaders, maxBodyBytes),
     finalResponseBodyJson: stringifyDebugValue(input.finalResponseBody, maxBodyBytes),
     updatedAt: now,
   }).where(eq(schema.proxyDebugTraces.id, traceId)).run();

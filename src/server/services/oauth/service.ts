@@ -16,7 +16,7 @@ import {
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
 } from '../accountExtraConfig.js';
-import { refreshModelsForAccount } from '../modelService.js';
+import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount, runCodexPostRefreshProbe } from '../modelService.js';
 import * as routeRefreshWorkflow from '../routeRefreshWorkflow.js';
 import {
   createOauthSession,
@@ -38,7 +38,11 @@ import {
   buildOauthInfoFromAccount,
   buildStoredOauthState,
   buildStoredOauthStateFromAccount,
+  checkCodexAccountKey,
+  getExpectedCodexAccountId,
   getOauthInfoFromAccount,
+  type OauthInfo,
+  OauthImportValidationError,
 } from './oauthAccount.js';
 import { resolveOauthAccountProxyUrl, resolveOauthProviderProxyUrl } from './requestProxy.js';
 import { ensureOauthIdentityBackfill } from './oauthIdentityBackfill.js';
@@ -81,12 +85,7 @@ type ImportedNativeOauthJson = {
   last_refresh?: unknown;
 };
 
-export class OauthImportValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'OauthImportValidationError';
-  }
-}
+export { OauthImportValidationError };
 
 function throwOauthImportValidationError(message: string): never {
   throw new OauthImportValidationError(message);
@@ -201,9 +200,9 @@ function resolveImportedOauthIdentity(
   const email = asNonEmptyString(credentials.email)
     || asNonEmptyString(claims?.email);
   const accountKey = asNonEmptyString(credentials.chatgpt_account_id)
-    || asNonEmptyString(credentials.account_key)
     || asNonEmptyString(credentials.account_id)
     || asNonEmptyString(openAiAuth?.chatgpt_account_id)
+    || asNonEmptyString(credentials.account_key)
     || email;
   const planType = asNonEmptyString(credentials.plan_type)
     || asNonEmptyString(openAiAuth?.chatgpt_plan_type);
@@ -326,6 +325,15 @@ function buildUsername(input: {
   return input.email || input.accountKey || `${input.provider}-user`;
 }
 
+function codexAccountsConflict(previous: OauthInfo, incoming: OauthInfo) {
+  const previousId = getExpectedCodexAccountId(previous);
+  const incomingId = getExpectedCodexAccountId(incoming);
+  if (previousId && incomingId) return previousId !== incomingId;
+  const previousEmail = previous.email || (previous.accountKey?.includes('@') ? previous.accountKey : undefined);
+  const incomingEmail = incoming.email || (incoming.accountKey?.includes('@') ? incoming.accountKey : undefined);
+  return !!previousEmail && !!incomingEmail && previousEmail.toLowerCase() !== incomingEmail.toLowerCase();
+}
+
 async function getNextAccountSortOrder(): Promise<number> {
   const row = await db.select({
     maxSortOrder: sql<number>`COALESCE(MAX(${schema.accounts.sortOrder}), -1)`,
@@ -333,69 +341,114 @@ async function getNextAccountSortOrder(): Promise<number> {
   return (row?.maxSortOrder ?? -1) + 1;
 }
 
-async function revertPersistedOauthAccount(input: {
-  accountId: number;
-  identityRevision: number;
-  accessToken: string;
-  created: boolean;
-  previousAccount: typeof schema.accounts.$inferSelect | null;
+type OauthAccount = typeof schema.accounts.$inferSelect;
+
+type RestoredOauthRevision = {
+  fromRevision: number;
+  toRevision: number;
+  siteId: number;
+  credentialFingerprint: string;
+};
+const restoredOauthRevisionByAccountId = new Map<number, RestoredOauthRevision>();
+
+// 回滚后可能还有旧代次的换新在途。只保留凭据指纹，写入时再持锁比对两枚令牌。
+function oauthCredentialFingerprint(accessToken: string, refreshToken: string) {
+  return createHash('sha256').update(JSON.stringify([accessToken, refreshToken])).digest('hex');
+}
+
+function matchOauthCredentials(account: OauthAccount) {
+  return and(
+    eq(schema.accounts.id, account.id),
+    eq(schema.accounts.identityRevision, account.identityRevision),
+    exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
+  );
+}
+
+function withRenewedCredentials(previous: OauthAccount, accessToken: string, renewed: OauthInfo | null): OauthAccount {
+  const original = getOauthInfoFromAccount(previous);
+  if (!renewed || !original || codexAccountsConflict(original, renewed)) {
+    throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+  }
+  return {
+    ...previous,
+    accessToken,
+    oauthAccountKey: renewed.accountKey || previous.oauthAccountKey,
+    extraConfig: mergeAccountExtraConfig(previous.extraConfig, {
+      oauth: buildStoredOauthStateFromAccount(previous, {
+        accountId: renewed.accountId, accountKey: renewed.accountKey,
+        refreshToken: renewed.refreshToken, idToken: renewed.idToken, tokenExpiresAt: renewed.tokenExpiresAt,
+      }),
+    }),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function revertPersistedOauthAccount(tx: typeof db, input: {
+  account: OauthAccount;
+  keepRenewedCredentials: boolean;
+  previousAccount: OauthAccount | null;
   previousTokensRevision: number | null;
   previousModelAvailability?: Array<typeof schema.modelAvailability.$inferSelect>;
-}) {
-  if (input.created) {
-    await db.delete(schema.accounts).where(and(
-      eq(schema.accounts.id, input.accountId),
-      eq(schema.accounts.identityRevision, input.identityRevision),
-      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
-    )).run();
+}): Promise<RestoredOauthRevision | undefined> {
+  const { id, identityRevision } = input.account;
+  const match = matchOauthCredentials(input.account);
+  if (!input.previousAccount) {
+    // 刷新令牌可能只能用一次。导入换新后保留新凭据，但不让未完成的连接参与派发。
+    const result = input.keepRenewedCredentials
+      ? await tx.update(schema.accounts).set({ status: 'disabled' }).where(match).run()
+      : await tx.delete(schema.accounts).where(match).run();
+    if (result.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
     return;
   }
 
-  const previousAccount = input.previousAccount;
-  if (!previousAccount) return;
-  const restoredRevision = previousAccount.identityRevision === input.identityRevision
-    ? input.identityRevision : input.identityRevision + 1;
-  await db.transaction(async (tx) => {
-    const restored = await tx.update(schema.accounts).set({
-      identityRevision: restoredRevision,
-      siteId: previousAccount.siteId,
-      username: previousAccount.username,
-      accessToken: previousAccount.accessToken,
-      apiToken: previousAccount.apiToken,
-      checkinEnabled: previousAccount.checkinEnabled,
-      status: previousAccount.status,
-      oauthProvider: previousAccount.oauthProvider,
-      oauthAccountKey: previousAccount.oauthAccountKey,
-      oauthProjectId: previousAccount.oauthProjectId,
-      extraConfig: previousAccount.extraConfig,
-      updatedAt: previousAccount.updatedAt,
-    }).where(and(
-      eq(schema.accounts.id, input.accountId),
-      eq(schema.accounts.identityRevision, input.identityRevision),
-      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
-    )).run();
-    if (restored.changes !== 1) return;
-    if (input.previousTokensRevision != null && input.previousTokensRevision !== restoredRevision) {
-      await carryActiveTokensToIdentityRevision(tx, input.accountId, input.previousTokensRevision, restoredRevision);
-    }
+  const previousAccount = input.keepRenewedCredentials
+    ? withRenewedCredentials(input.previousAccount, input.account.accessToken, getOauthInfoFromAccount(input.account))
+    : input.previousAccount;
+  const restoredRevision = previousAccount.identityRevision === identityRevision ? identityRevision : identityRevision + 1;
+  const restored = await tx.update(schema.accounts).set({
+    identityRevision: restoredRevision,
+    siteId: previousAccount.siteId,
+    username: previousAccount.username,
+    accessToken: previousAccount.accessToken,
+    apiToken: previousAccount.apiToken,
+    checkinEnabled: previousAccount.checkinEnabled,
+    status: previousAccount.status,
+    oauthProvider: previousAccount.oauthProvider,
+    oauthAccountKey: previousAccount.oauthAccountKey,
+    oauthProjectId: previousAccount.oauthProjectId,
+    extraConfig: previousAccount.extraConfig,
+    updatedAt: previousAccount.updatedAt,
+  }).where(match).run();
+  if (restored.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+  if (input.previousTokensRevision != null && input.previousTokensRevision !== restoredRevision) {
+    await carryActiveTokensToIdentityRevision(tx, id, input.previousTokensRevision, restoredRevision);
+  }
 
-    if (input.previousModelAvailability) {
-      await tx.delete(schema.modelAvailability)
-        .where(and(eq(schema.modelAvailability.accountId, input.accountId), eq(schema.modelAvailability.isManual, false)))
-        .run();
-      const previousAutomatic = input.previousModelAvailability.filter((row) => !row.isManual);
-      if (previousAutomatic.length > 0) {
-        await tx.insert(schema.modelAvailability).values(previousAutomatic.map((row) => ({
-          accountId: previousAccount.id,
-          modelName: row.modelName,
-          available: row.available,
-          isManual: row.isManual,
-          latencyMs: row.latencyMs,
-          checkedAt: row.checkedAt,
-        }))).onConflictDoNothing().run();
-      }
+  if (input.previousModelAvailability) {
+    await tx.delete(schema.modelAvailability)
+      .where(and(eq(schema.modelAvailability.accountId, id), eq(schema.modelAvailability.isManual, false)))
+      .run();
+    const previousAutomatic = input.previousModelAvailability.filter((row) => !row.isManual);
+    if (previousAutomatic.length > 0) {
+      await tx.insert(schema.modelAvailability).values(previousAutomatic.map((row) => ({
+        accountId: previousAccount.id,
+        modelName: row.modelName,
+        available: row.available,
+        isManual: row.isManual,
+        latencyMs: row.latencyMs,
+        checkedAt: row.checkedAt,
+      }))).onConflictDoNothing().run();
     }
-  });
+  }
+  if (!input.keepRenewedCredentials && restoredRevision !== previousAccount.identityRevision) {
+    const previous = getOauthInfoFromAccount(previousAccount);
+    if (previous?.provider === 'codex' && previous.refreshToken) {
+      return {
+        fromRevision: previousAccount.identityRevision, toRevision: restoredRevision, siteId: previousAccount.siteId,
+        credentialFingerprint: oauthCredentialFingerprint(previousAccount.accessToken, previous.refreshToken),
+      };
+    }
+  }
 }
 
 function normalizeImportedOauthJsonItems(input: {
@@ -412,6 +465,56 @@ function normalizeImportedOauthJsonItems(input: {
     return [];
   }
   return [input.data];
+}
+
+function codexActivationTimeout(imported: boolean, created: boolean) {
+  const seconds = MODEL_DISCOVERY_TIMEOUT_MS / 1000;
+  if (imported) {
+    return created
+      ? `已读取 Codex 令牌，但读取模型超时（${seconds} 秒）。本次连接未保存，请检查此连接使用的代理后重新导入`
+      : `已读取 Codex 令牌，但读取模型超时（${seconds} 秒）。原连接保持不变，请检查此连接使用的代理后重新导入`;
+  }
+  return created
+    ? `已获取 Codex 令牌，但读取模型超时（${seconds} 秒）。本次连接未保存，请检查此连接使用的代理后重新授权`
+    : `已获取 Codex 令牌，但读取模型超时（${seconds} 秒）。原连接保持不变，请检查此连接使用的代理后重新授权`;
+}
+
+// 同凭据的导入共用换新结果，但只有最后一次保存的导入可以提交目录、启用或回滚。
+type OauthUpsertAttempt = {
+  staged: boolean;
+  rollback: {
+    account: OauthAccount | null;
+    models?: Array<typeof schema.modelAvailability.$inferSelect>;
+    modelsReplaced: boolean;
+    keepDisabled: boolean;
+  };
+  credentials: { account: OauthAccount; renewed: boolean };
+};
+const latestOauthUpsertByAccountId = new Map<number, OauthUpsertAttempt>();
+
+export function isOauthAccountImportStaged(accountId: number) {
+  return latestOauthUpsertByAccountId.get(accountId)?.staged === true;
+}
+
+export function keepStagedOauthAccountDisabled(accountId: number) {
+  const attempt = latestOauthUpsertByAccountId.get(accountId);
+  if (attempt?.staged) attempt.rollback.keepDisabled = true;
+}
+
+// 额度查询也可能在目录请求期间完成换新，导入不会收到它的 onOauthRefreshed 回调。
+function reconcileCodexCredentials(credentials: OauthUpsertAttempt['credentials'], latest: OauthAccount) {
+  const previous = credentials.account;
+  const before = getOauthInfoFromAccount(previous);
+  const current = getOauthInfoFromAccount(latest);
+  if (previous.identityRevision !== latest.identityRevision || previous.status !== latest.status
+    || previous.siteId !== latest.siteId || before?.provider !== 'codex' || current?.provider !== 'codex'
+    || codexAccountsConflict(before, current)) {
+    throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+  }
+  if (previous.accessToken !== latest.accessToken || before.refreshToken !== current.refreshToken) {
+    credentials.account = latest;
+    credentials.renewed = true;
+  }
 }
 
 async function activatePersistedOauthAccount(input: {
@@ -434,87 +537,146 @@ async function activatePersistedOauthAccount(input: {
   useSystemProxy?: boolean;
   persistedStatus?: 'active' | 'disabled';
   activateExistingAfterRefresh?: boolean;
+  imported?: boolean;
 }) {
   const rollbackSnapshotByRebindAccountId = typeof input.rebindAccountId === 'number' && input.rebindAccountId > 0
     ? await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, input.rebindAccountId))
       .all()
-    : [];
+    : undefined;
+  const codex = input.definition.metadata.provider === 'codex';
+  const codexImport = codex && input.imported === true;
+  const activateImport = codexImport && input.persistedStatus === 'active';
   const persisted = await upsertOauthAccount({
     definition: input.definition,
     exchange: input.exchange,
+    imported: input.imported,
     rebindAccountId: input.rebindAccountId,
     expectedIdentityRevision: input.expectedIdentityRevision,
     proxyUrl: input.proxyUrl,
     useSystemProxy: input.useSystemProxy,
-    persistedStatus: input.persistedStatus,
+    persistedStatus: codexImport ? 'disabled' : input.persistedStatus,
   });
 
   if (!persisted.account) {
     throw new Error('保存 OAuth 连接失败');
   }
 
-  const previousModelAvailability = rollbackSnapshotByRebindAccountId.length > 0
-    ? rollbackSnapshotByRebindAccountId
-    : persisted.created
-      ? []
-      : await db.select().from(schema.modelAvailability)
-        .where(eq(schema.modelAvailability.accountId, persisted.previousAccount?.id ?? persisted.account.id))
-        .all();
-
-  const shouldRefreshModels = input.activateExistingAfterRefresh === true
-    || (persisted.account.status || 'active') === 'active';
-  if (shouldRefreshModels) {
-    const refreshResult = await refreshModelsForAccount(
-      persisted.account.id,
-      { allowInactive: !!persisted.previousAccount, expectedIdentityRevision: persisted.identityRevision },
-    );
-    if (refreshResult.status !== 'success') {
-      await revertPersistedOauthAccount({
-        accountId: persisted.account.id,
-        identityRevision: persisted.identityRevision,
-        accessToken: input.exchange.accessToken,
-        created: persisted.created,
-        previousAccount: persisted.previousAccount,
-        previousTokensRevision: persisted.previousTokensRevision,
-        previousModelAvailability,
-      });
-      await routeRefreshWorkflow.rebuildRoutesOnly();
-      throw new Error(refreshResult.errorMessage || `OAuth 模型发现失败（${input.definition.metadata.provider}）`);
+  const { id, identityRevision } = persisted.account;
+  restoredOauthRevisionByAccountId.delete(id);
+  const pending = latestOauthUpsertByAccountId.get(id);
+  // 下一次导入看到的 disabled 可能只是第一次导入的暂存状态。
+  const staged = pending?.staged && persisted.previousAccount?.status === 'disabled'
+    && pending.credentials.account.identityRevision === persisted.previousAccount.identityRevision ? pending : undefined;
+  const rollback = staged?.rollback ?? {
+    account: persisted.previousAccount, models: rollbackSnapshotByRebindAccountId, modelsReplaced: false, keepDisabled: false,
+  };
+  if (staged && persisted.previousAccount) {
+    // 上一次写入已用快照匹配凭据和配置。换代前先保留已提交的换新，不能恢复已消耗的刷新令牌。
+    reconcileCodexCredentials(staged.credentials, persisted.previousAccount);
+    if (staged.credentials.renewed && persisted.previousAccount.identityRevision !== identityRevision) {
+      rollback.account = rollback.account
+        ? withRenewedCredentials(rollback.account, persisted.previousAccount.accessToken, getOauthInfoFromAccount(persisted.previousAccount))
+        : persisted.previousAccount;
     }
   }
-
-  try {
-    if (input.activateExistingAfterRefresh && persisted.previousAccount) {
-      const activated = await db.update(schema.accounts).set({
-        status: 'active',
-        updatedAt: new Date().toISOString(),
-      }).where(and(
-        eq(schema.accounts.id, persisted.account.id),
-        eq(schema.accounts.identityRevision, persisted.identityRevision),
-        exactTextMatch(schema.accounts.accessToken, input.exchange.accessToken, runtimeDbDialect),
-      )).run();
-      if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
-      persisted.account = await db.select().from(schema.accounts)
-        .where(eq(schema.accounts.id, persisted.account.id))
-        .get();
-    }
-
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-    return persisted;
-  } catch (error) {
-    await revertPersistedOauthAccount({
-      accountId: persisted.account.id,
-      identityRevision: persisted.identityRevision,
-      accessToken: input.exchange.accessToken,
-      created: persisted.created,
-      previousAccount: persisted.previousAccount,
-      previousTokensRevision: persisted.previousTokensRevision,
-      previousModelAvailability,
+  const previousAccount = rollback.account;
+  const credentials = staged && staged.credentials.account.identityRevision === identityRevision
+    ? staged.credentials : { account: persisted.account, renewed: false };
+  const attempt = { staged: activateImport, rollback, credentials };
+  latestOauthUpsertByAccountId.set(id, attempt);
+  const isCurrent = () => latestOauthUpsertByAccountId.get(id) === attempt;
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+  };
+  const writeCurrent = <T>(write: (tx: typeof db) => Promise<T>) => {
+    assertCurrent();
+    return withAccountIdentityTransaction(id, identityRevision, (tx, latest) => {
+      assertCurrent();
+      if (codexImport) reconcileCodexCredentials(credentials, latest);
+      return write(tx);
     });
+  };
+  const previousOauth = codexImport ? getOauthInfoFromAccount(previousAccount) : null;
+  const expectedCodexAccountKey = getExpectedCodexAccountId(previousOauth);
+  let discoveryError: string | undefined;
+  let catalogGeneration: number | undefined;
+  const shouldRefreshModels = activateImport || input.activateExistingAfterRefresh || (persisted.account.status || 'active') === 'active';
+  try {
+    if (shouldRefreshModels) {
+      if (previousAccount && !rollback.models) {
+        rollback.models = await db.select().from(schema.modelAvailability)
+          .where(eq(schema.modelAvailability.accountId, id)).all();
+      }
+      assertCurrent();
+      const result = await refreshModelsForAccount(id, {
+        allowInactive: activateImport || !!previousAccount,
+        expectedIdentityRevision: identityRevision,
+        isCurrent,
+        skipOauthRefresh: codex && !codexImport,
+        skipPostRefreshProbe: activateImport,
+        // 导入自行在目录发现成功后激活连接。
+        oauthRefreshOptions: codexImport ? { preserveStatus: true, expectedCodexAccountKey } : undefined,
+        onOauthRefreshed: (latest) => {
+          credentials.account = latest;
+          // 加入其他调用发起的换新时也要核对主体。回滚按实际落库的令牌匹配。
+          checkCodexAccountKey(expectedCodexAccountKey, getExpectedCodexAccountId(getOauthInfoFromAccount(latest)));
+          credentials.renewed = true;
+        },
+      });
+      if (result.status !== 'success') {
+        discoveryError = result.errorMessage || `OAuth 模型发现失败（${input.definition.metadata.provider}）`;
+        throw new Error(codex && result.errorCode === 'timeout' && !credentials.renewed
+          ? codexActivationTimeout(codexImport, !previousAccount)
+          : discoveryError);
+      }
+      rollback.modelsReplaced = true;
+      catalogGeneration = result.catalogGeneration;
+    }
+
+    if (activateImport || (input.activateExistingAfterRefresh && previousAccount)) {
+      persisted.account = await writeCurrent(async (tx) => {
+        const activated = await tx.update(schema.accounts).set({
+          status: rollback.keepDisabled ? 'disabled' : 'active', updatedAt: new Date().toISOString(),
+        }).where(matchOauthCredentials(credentials.account)).run();
+        if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
+        return tx.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
+      });
+      attempt.staged = false;
+      if (persisted.account) credentials.account = persisted.account;
+    }
+
     await routeRefreshWorkflow.rebuildRoutesOnly();
+  } catch (error) {
+    const restored = await writeCurrent((tx) => revertPersistedOauthAccount(tx, {
+      account: credentials.account,
+      keepRenewedCredentials: credentials.renewed,
+      previousAccount: rollback.keepDisabled && rollback.account
+        ? { ...rollback.account, status: 'disabled' } : rollback.account,
+      previousTokensRevision: persisted.previousTokensRevision,
+      // Codex 目录与发现状态一起提交。只有提交之后的失败才需要恢复旧目录。
+      previousModelAvailability: codex && !rollback.modelsReplaced ? undefined : rollback.models,
+    }));
+    // 事务提交后即使路由还在重建，迟到的换新也应写回已恢复的连接。
+    attempt.staged = false;
+    if (restored && isCurrent()) restoredOauthRevisionByAccountId.set(id, restored);
+    await routeRefreshWorkflow.rebuildRoutesOnly();
+    if (credentials.renewed) {
+      const reason = discoveryError || 'OAuth 导入失败';
+      throw new Error(!previousAccount
+        ? `${reason}。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型`
+        : `${reason}。已保存换新后的凭据，原连接的设置和模型保持不变`);
+    }
     throw error;
+  } finally {
+    if (isCurrent()) latestOauthUpsertByAccountId.delete(id);
   }
+
+  // 逐个探测可能持续很久。先恢复连接和路由，探测失败也不再回滚导入。
+  if (activateImport && persisted.account?.status === 'active' && catalogGeneration !== undefined) {
+    await runCodexPostRefreshProbe(persisted.account, persisted.site, catalogGeneration);
+  }
+  return persisted;
 }
 
 async function ensureOauthSite(definition: OAuthProviderDefinition) {
@@ -526,20 +688,32 @@ async function findExistingOauthAccount(input: {
   accountKey?: string;
   email?: string;
   projectId?: string;
+  matchCodexPlaceholder?: boolean;
 }) {
   const accountKey = asNonEmptyString(input.accountKey);
   const email = asNonEmptyString(input.email);
   const projectId = asNonEmptyString(input.projectId);
+  const sameProject = projectId
+    ? eq(schema.accounts.oauthProjectId, projectId)
+    : or(isNull(schema.accounts.oauthProjectId), eq(schema.accounts.oauthProjectId, ''));
 
   if (accountKey) {
     const byKey = await db.select().from(schema.accounts).where(and(
       eq(schema.accounts.oauthProvider, input.provider),
       eq(schema.accounts.oauthAccountKey, accountKey),
-      projectId
-        ? eq(schema.accounts.oauthProjectId, projectId)
-        : or(isNull(schema.accounts.oauthProjectId), eq(schema.accounts.oauthProjectId, '')),
+      sameProject,
     )).get();
     if (byKey) return byKey;
+  }
+
+  // 只补齐唯一的邮箱占位连接，不能按邮箱合并已有真实 ID 的不同 Codex 工作区。
+  if (input.matchCodexPlaceholder && email) {
+    const matches = await db.select().from(schema.accounts).where(and(
+      eq(schema.accounts.oauthProvider, 'codex'),
+      sql`lower(${schema.accounts.oauthAccountKey}) = ${email.toLowerCase()}`,
+      sameProject,
+    )).limit(2).all();
+    if (matches.length === 1 && !getExpectedCodexAccountId(getOauthInfoFromAccount(matches[0]))) return matches[0];
   }
 
   if (!accountKey && email && input.provider !== 'codex') {
@@ -555,6 +729,7 @@ async function findExistingOauthAccount(input: {
 
 async function upsertOauthAccount(input: {
   definition: OAuthProviderDefinition;
+  imported?: boolean;
   exchange: {
     accessToken: string;
     refreshToken?: string;
@@ -576,32 +751,36 @@ async function upsertOauthAccount(input: {
   const rebind = input.rebindAccountId === undefined
     ? undefined : await loadOauthRebindTarget(input.rebindAccountId, input.definition);
   const site = rebind?.sites ?? await ensureOauthSite(input.definition);
-  const existing = rebind?.accounts ?? await findExistingOauthAccount({
-    provider: input.definition.metadata.provider,
-    accountKey: input.exchange.accountKey || input.exchange.accountId,
-    email: input.exchange.email,
-    projectId: input.exchange.projectId,
-  });
-  if (input.expectedIdentityRevision !== undefined && existing?.identityRevision !== input.expectedIdentityRevision) {
-    throw new ResourceIdentityError(409, 'OAuth 授权期间连接身份已变更');
-  }
-  const username = buildUsername({
-    email: input.exchange.email,
-    accountKey: input.exchange.accountKey || input.exchange.accountId,
-    provider: input.definition.metadata.provider,
-  });
-  const previousOauth = existing && getOauthInfoFromAccount(existing);
-  const samePrincipal = !!previousOauth && existing.siteId === site.id
-    && previousOauth.provider === input.definition.metadata.provider
-    && (previousOauth.accountKey || previousOauth.accountId || previousOauth.email) === (input.exchange.accountKey || input.exchange.accountId || input.exchange.email)
-    && previousOauth.projectId === input.exchange.projectId;
-  const oauth = buildOauthInfoFromAccount(samePrincipal ? existing : null, {
+  const identity = {
     provider: input.definition.metadata.provider,
     accountId: input.exchange.accountId || input.exchange.accountKey,
     accountKey: input.exchange.accountKey || input.exchange.accountId,
     email: input.exchange.email,
-    planType: input.exchange.planType,
     projectId: input.exchange.projectId,
+  };
+  const codexImport = identity.provider === 'codex' && input.imported === true && input.rebindAccountId === undefined;
+  const existing = rebind?.accounts ?? await findExistingOauthAccount({
+    ...identity,
+    matchCodexPlaceholder: codexImport && !!getExpectedCodexAccountId(identity),
+  });
+  if (input.expectedIdentityRevision !== undefined && existing?.identityRevision !== input.expectedIdentityRevision) {
+    throw new ResourceIdentityError(409, 'OAuth 授权期间连接身份已变更');
+  }
+  const username = buildUsername(identity);
+  const previousOauth = existing && getOauthInfoFromAccount(existing);
+  const codexMismatch = identity.provider === 'codex' && previousOauth?.provider === 'codex'
+    && codexAccountsConflict(previousOauth, identity);
+  if (codexImport && codexMismatch) {
+    throwOauthImportValidationError('导入凭据所属的 Codex 账号与当前连接不一致，原连接保持不变');
+  }
+  const samePrincipal = !!previousOauth && existing.siteId === site.id
+    && previousOauth.provider === identity.provider && previousOauth.projectId === identity.projectId
+    && !codexMismatch
+    && ((previousOauth.accountKey || previousOauth.accountId || previousOauth.email) === (identity.accountKey || identity.email)
+      || (codexImport && !getExpectedCodexAccountId(previousOauth)));
+  const oauth = buildOauthInfoFromAccount(samePrincipal ? existing : null, {
+    ...identity,
+    planType: input.exchange.planType,
     refreshToken: input.exchange.refreshToken,
     tokenExpiresAt: input.exchange.tokenExpiresAt,
     idToken: input.exchange.idToken,
@@ -1064,6 +1243,7 @@ export async function deleteOauthConnection(accountId: number) {
   }
   const sourceIds = await routeRefreshWorkflow.listOwnerSourceRouteIds({ accountId });
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
+  restoredOauthRevisionByAccountId.delete(accountId);
   await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
   return { success: true };
 }
@@ -1078,11 +1258,8 @@ export async function refreshOauthConnectionQuotaBatch(accountIds: number[]) {
   const items = await mapWithConcurrency(uniqueIds, OAUTH_QUOTA_BATCH_REFRESH_CONCURRENCY, async (accountId) => {
     try {
       const { quota } = await refreshOauthConnectionQuota(accountId);
-      return {
-        accountId,
-        success: true,
-        quota,
-      };
+      if (quota.lastError) return { accountId, success: false, error: quota.lastError, quota };
+      return { accountId, success: true, quota };
     } catch (error: any) {
       return {
         accountId,
@@ -1147,6 +1324,7 @@ export async function importOauthConnectionsFromNativeJson(input: {
       const persisted = await activatePersistedOauthAccount({
         definition,
         exchange: resolvedIdentity.exchange,
+        imported: true,
         proxyUrl: input.proxyUrl,
         useSystemProxy: input.useSystemProxy,
         persistedStatus: resolvedIdentity.disabled ? 'disabled' : 'active',
@@ -1273,7 +1451,15 @@ export function buildOauthProviderHeaders(input: {
   });
 }
 
-export async function refreshOauthAccessToken(accountId: number, expectedIdentityRevision?: number) {
+export type OauthRefreshOptions = {
+  preserveStatus?: boolean;
+  skipDisabled?: boolean;
+  expectedCodexAccountKey?: string;
+};
+
+export async function refreshOauthAccessToken(
+  accountId: number, expectedIdentityRevision?: number, options?: OauthRefreshOptions,
+) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
     .get();
@@ -1281,17 +1467,20 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
     throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更，取消旧请求刷新');
+  // 额度请求等待 401 的过程中，用户或导入流程可能已经停用了连接。
+  if (options?.skipDisabled && account.status === 'disabled') throw new Error('连接已停用');
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth?.refreshToken) {
     throw new Error('OAuth 缺少刷新令牌，请重新授权');
   }
+  const { refreshToken } = oauth;
   const definition = getOAuthProviderDefinition(oauth.provider);
   if (!definition) {
     throw new Error(`不支持的 OAuth 提供方：${oauth.provider}`);
   }
 
   const refreshed = await definition.refreshAccessToken({
-    refreshToken: oauth.refreshToken,
+    refreshToken,
     oauth: {
       projectId: oauth.projectId,
       providerData: oauth.providerData,
@@ -1301,15 +1490,26 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
       extraConfig: account.extraConfig,
     }),
   });
-  return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
-    const current = getOauthInfoFromAccount(latest);
-    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
-      throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
+  const buildRefreshedOauth = (latest: OauthAccount, current: OauthInfo) => {
+    let nextAccountId = refreshed.accountId || current.accountId;
+    let nextAccountKey = refreshed.accountKey || current.accountKey || refreshed.accountId || current.accountId;
+    if (oauth.provider === 'codex') {
+      // 等到写入前再读取共享换新的约束，涵盖等待上游期间加入的导入。
+      const expectedId = options?.expectedCodexAccountKey || getExpectedCodexAccountId(oauth);
+      const currentId = getExpectedCodexAccountId(current);
+      const renewedId = refreshed.accountId || refreshed.accountKey;
+      checkCodexAccountKey(expectedId, renewedId);
+      checkCodexAccountKey(currentId, renewedId);
+      if (!expectedId && !currentId) {
+        checkCodexAccountKey(oauth.email?.toLowerCase(), refreshed.email?.toLowerCase());
+      }
+      nextAccountId = renewedId || current.accountId;
+      nextAccountKey = currentId ? current.accountKey : renewedId || current.accountKey;
     }
-    const nextOauth = buildOauthInfoFromAccount(latest, {
+    return buildOauthInfoFromAccount(latest, {
       provider: current.provider,
-      accountId: refreshed.accountId || current.accountId,
-      accountKey: refreshed.accountKey || current.accountKey || refreshed.accountId || current.accountId,
+      accountId: nextAccountId,
+      accountKey: nextAccountKey,
       email: refreshed.email || current.email,
       planType: refreshed.planType || current.planType,
       projectId: refreshed.projectId || current.projectId,
@@ -1321,6 +1521,17 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
         ...refreshed.providerData,
       },
     });
+  };
+  const writeRefresh = async (database: typeof db, latest: OauthAccount, restored?: RestoredOauthRevision) => {
+    const current = getOauthInfoFromAccount(latest);
+    if (restored && (restoredOauthRevisionByAccountId.get(accountId) !== restored || latest.siteId !== account.siteId
+      || current?.provider !== 'codex' || codexAccountsConflict(oauth, current))) {
+      throw new AccountUpdateConflictError('OAuth 连接身份已变更');
+    }
+    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== refreshToken) {
+      throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
+    }
+    const nextOauth = buildRefreshedOauth(latest, current);
     const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
       credentialMode: 'session',
       oauth: buildStoredOauthStateFromAccount(latest, nextOauth),
@@ -1331,7 +1542,7 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
       oauthAccountKey: nextOauth.accountKey || nextOauth.accountId || null,
       oauthProjectId: nextOauth.projectId || null,
       extraConfig,
-      status: latest.status === 'disabled' ? 'disabled' : 'active',
+      ...(!restored && !options?.preserveStatus && { status: latest.status === 'disabled' ? 'disabled' : 'active' }),
       updatedAt: new Date().toISOString(),
     }).where(eq(schema.accounts.id, accountId)).run();
     return {
@@ -1341,7 +1552,34 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
       accountKey: nextOauth.accountKey || nextOauth.accountId,
       extraConfig,
     };
+  };
+  const result = await withAccountIdentityTransaction(accountId, account.identityRevision, writeRefresh).catch((error: unknown) => {
+    if (!(error instanceof AccountUpdateConflictError) || oauth.provider !== 'codex') throw error;
+    const attempt = latestOauthUpsertByAccountId.get(accountId);
+    if (!attempt?.staged) {
+      const restored = restoredOauthRevisionByAccountId.get(accountId);
+      if (!restored || restored.fromRevision !== account.identityRevision || restored.siteId !== account.siteId
+        || restored.credentialFingerprint !== oauthCredentialFingerprint(account.accessToken, refreshToken)) throw error;
+      return withAccountIdentityTransaction(accountId, restored.toRevision,
+        (database, latest) => writeRefresh(database, latest, restored));
+    }
+    // 旧令牌已在上游消耗。只更新匹配的回滚快照，暂存行和旧请求仍按代次隔离。
+    const original = attempt.rollback.account;
+    if (attempt.credentials.account.identityRevision <= account.identityRevision
+      || !original || original.identityRevision !== account.identityRevision || original.siteId !== account.siteId) throw error;
+    const previous = getOauthInfoFromAccount(original);
+    if (previous?.provider === 'codex' && previous.refreshToken === refreshToken && !codexAccountsConflict(oauth, previous)) {
+      try {
+        attempt.rollback.account = withRenewedCredentials(original, refreshed.accessToken, buildRefreshedOauth(original, previous));
+      } catch {
+        // 换新主体不匹配时保留原快照，仍向旧请求报告代次冲突。
+      }
+    }
+    throw error;
   });
+  const restored = restoredOauthRevisionByAccountId.get(accountId);
+  if (restored && restored.toRevision <= result.identityRevision) restoredOauthRevisionByAccountId.delete(accountId);
+  return result;
 }
 
 export type { OAuthProviderMetadata };
@@ -1369,6 +1607,7 @@ export async function commitOauthIdentityChange(state: string, adminToken: strin
     oauthProvider: session.provider, oauthAccountKey: exchange.accountKey || exchange.accountId, oauthProjectId: exchange.projectId,
     oauthState: buildStoredOauthState(oauth), proxyUrl: session.proxyUrl,
   });
+  restoredOauthRevisionByAccountId.delete(source.id);
   session.preparedExchange = undefined;
   markOauthSessionSuccess(state, { accountId: source.id, siteId: target.id, identityRevision: result.revision });
   return result;

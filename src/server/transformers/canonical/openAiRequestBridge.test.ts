@@ -455,3 +455,17 @@ describe('openAiRequestBridge', () => {
     }]);
   });
 });
+
+it('规范请求往返保留图文顺序、分辨率和结构化输出', () => {
+  const body = {
+    model: 'model',
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: ' before ' },
+      { type: 'image_url', image_url: { url: 'https://example.com/cat.jpg', detail: 'high' } },
+      { type: 'text', text: ' after ' },
+    ] }],
+    response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: { type: 'object' } } },
+  };
+  const canonical = canonicalRequestFromOpenAiBody({ body, surface: 'openai-chat' });
+  expect(canonicalRequestToOpenAiChatBody(canonical)).toMatchObject(body);
+});

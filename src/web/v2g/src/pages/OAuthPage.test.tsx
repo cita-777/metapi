@@ -357,6 +357,32 @@ describe('已有的订阅账号', () => {
 });
 
 describe('额度', () => {
+  it('刷新失败时保留上次读到的剩余额度，同时显示时间和原因', async () => {
+    const quota = {
+      status: 'supported', lastSyncAt: '2026-03-18T01:00:00.000Z',
+      windows: { fiveHour: { supported: true, remaining: 62 }, sevenDay: { supported: false } },
+    };
+    accounts = [subscription(1, '第一个', { modelCount: 0 })];
+    const missing = { modelCount: 0, lastModelSyncError: 'Codex 模型目录未返回可用模型，请稍后重试' };
+    connections = [connection(1, { ...missing, quota })];
+    server.on({
+      'POST /api/oauth/connections/quota/refresh-batch': () => {
+        const failed = { ...quota, status: 'error', lastError: '读取 Codex 额度超时' };
+        connections = [connection(1, { ...missing, quota: failed })];
+        return { success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: failed.lastError, quota: failed }] };
+      },
+    });
+    open();
+    await wall();
+    await chooseFromMenu('第一个', '刷新额度');
+    expect(await screen.findByText(/上次读取于/)).toBeTruthy();
+    expect(server.requests('GET /api/oauth/connections')).toHaveLength(2);
+    const card = within(screen.getByRole('article'));
+    expect(card.getByRole('img', { name: '5 小时额度剩余 62%' })).toBeTruthy();
+    expect(card.getByText('读取 Codex 额度超时')).toBeTruthy();
+    expect(card.getByText(missing.lastModelSyncError)).toBeTruthy();
+  });
+
   it('刷新一个账号失败时直接写原因', async () => {
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': {
@@ -369,17 +395,29 @@ describe('额度', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('授权已撤销');
   });
 
-  it('批量刷新时写明失败的是哪个账号', async () => {
+  const unavailable = 'Codex 用量接口暂时不可用（HTTP 503），请稍后重试';
+  it.each([
+    ['zh', '第二个', '刷新额度', '部分操作未完成', '授权已撤销', '授权已撤销'],
+    ['zh', 'Second', '刷新额度', '部分操作未完成', unavailable, unavailable],
+    ['en', 'Second', 'Refresh quota', "Some items weren't completed", unavailable,
+      'Codex usage is temporarily unavailable (HTTP 503). Try again later'],
+  ])('批量刷新时写明失败的是哪个账号和原因（%s，%s）', async (language, name, button, title, error, reason) => {
+    localStorage.setItem('app_language', language);
+    accounts[1] = subscription(2, name);
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': {
         success: false, refreshed: 1, failed: 1,
-        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: '授权已撤销' }],
+        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error }],
       },
     });
     open();
-    await wall();
-    press('刷新额度');
-    expect((await screen.findByRole('alert')).textContent).toBe('部分操作未完成第二个授权已撤销');
+    await screen.findByText(name);
+    press(button);
+    const alert = within(await screen.findByRole('alert'));
+    expect(alert.getByText(title)).toBeTruthy();
+    const failure = within(alert.getByRole('listitem'));
+    expect(failure.getByText(name)).toBeTruthy();
+    expect(failure.getByText(reason)).toBeTruthy();
     expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
   });
 });
@@ -392,6 +430,30 @@ it('批量停用成功后清空选择', async () => {
   batch('停用');
   await selectionCleared();
   expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'disable' });
+});
+
+it('英文界面批量启用时显示正在验证的账号和英文原因，只保留失败项选中', async () => {
+  localStorage.setItem('app_language', 'en');
+  accounts = ['First', 'Second'].map((name, index) => subscription(index + 1, name, { status: 'disabled' }));
+  server.on({
+    'POST /api/accounts/batch': {
+      success: true, successIds: [2], failedItems: [{ id: 1, message: '该 OAuth 连接正在导入验证，请稍后再启用' }],
+    },
+    'POST /api/routes/rebuild': { success: true },
+  });
+  open();
+  await screen.findByText('First');
+  press('Select multiple');
+  for (const name of ['First', 'Second']) fireEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+  fireEvent.click(await within(screen.getByRole('toolbar')).findByRole('button', { name: 'Enable' }));
+  const alert = within(await screen.findByRole('alert'));
+  expect(alert.getByText('1 subscription not enabled')).toBeTruthy();
+  const failure = within(alert.getByRole('listitem'));
+  expect(failure.getByText('First')).toBeTruthy();
+  expect(failure.getByText('This OAuth connection is being verified during import. Try enabling it again later')).toBeTruthy();
+  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enable' });
+  expect(screen.getByRole('checkbox', { name: 'Select First', checked: true })).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: 'Select Second', checked: false })).toBeTruthy();
 });
 
 describe('路由单元', () => {
@@ -471,6 +533,27 @@ describe('导入凭据', () => {
     expect(server.writes()).toEqual([]);
     fireEvent.click(editor.getByRole('button', { name: '移除 broken.json' }));
     expect(editor.queryByText('broken.json')).toBeNull();
+  });
+
+  it('英文导入提示保留账号名，说明换新后凭据已保存且连接已停用', async () => {
+    localStorage.setItem('app_language', 'en');
+    server.on({
+      'POST /api/oauth/import': {
+        success: false, imported: 0, skipped: 0, failed: 1,
+        items: [{
+          name: 'sample@example.test', status: 'failed',
+          message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型',
+        }],
+      },
+    });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Import credentials' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Import OAuth credentials' }));
+    fireEvent.change(editor.getByLabelText(/^Credential JSON/), { target: { value: '{"type":"codex"}' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Import' }));
+    const message = (await editor.findByRole('alert')).textContent;
+    expect(message).toContain('sample@example.test: Codex model catalog request failed (HTTP 503)');
+    expect(message).toContain('The refreshed credentials were saved and the connection was disabled');
   });
 
   it('部分凭据没有导入时保持打开并写明原因', async () => {

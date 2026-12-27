@@ -1,4 +1,4 @@
-import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isNonNullObject, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import {
   createStreamTransformContext,
   normalizeUpstreamStreamEvent,
@@ -6,10 +6,7 @@ import {
   type NormalizedStreamEvent,
   type StreamTransformContext,
 } from '../../shared/normalized.js';
-import {
-  createOpenAiResponsesAggregateState,
-  serializeConvertedResponsesEvents,
-} from './aggregator.js';
+import { serializeFinalResponseEvents } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiResponsesPayload,
   normalizeOpenAiResponsesFinalToNormalized,
@@ -124,6 +121,15 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
     usage,
     serializationMode: 'response',
   });
+  // Chat 的拒答有专用增量，不能当作普通正文拆流。
+  const message = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0]?.message : undefined;
+  if (typeof message?.refusal === 'string' && message.refusal && !message.content && Array.isArray(streamPayload.output)) {
+    const item = streamPayload.output.find((entry) => entry.type === 'message');
+    if (item) {
+      item.content = [{ type: 'refusal', refusal: message.refusal }];
+      streamPayload.output_text = '';
+    }
+  }
   const payloadType = (isNonNullObject(payload) && typeof payload.type === 'string')
     ? payload.type
     : '';
@@ -131,7 +137,7 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
     ? payload.status
     : '';
   const isFailedPayload = payloadType === 'response.failed' || payloadStatus === 'failed';
-  const isIncompletePayload = payloadType === 'response.incomplete' || payloadStatus === 'incomplete';
+  const isIncompletePayload = payloadType === 'response.incomplete' || payloadStatus === 'incomplete' || streamPayload.status === 'incomplete';
   const terminalStatus = isFailedPayload ? 'failed' : (isIncompletePayload ? 'incomplete' : 'completed');
   const upstreamTerminalResponse = isNonNullObject(payload) && isNonNullObject(payload.response)
     ? cloneJsonValue(payload.response)
@@ -150,66 +156,13 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
       ...streamPayload,
       status: terminalStatus,
     };
-  const createdPayload = {
-    ...terminalResponsePayload,
-    status: 'in_progress',
-    output: [],
-    output_text: '',
-  };
-
-  const terminalEventType = isFailedPayload
-    ? 'response.failed'
-    : (isIncompletePayload ? 'response.incomplete' : 'response.completed');
-  const fallbackState = createOpenAiResponsesAggregateState(normalizedFinal.model || modelName);
   const fallbackContext = createStreamTransformContext(normalizedFinal.model || modelName);
   fallbackContext.id = normalizedFinal.id;
-  fallbackContext.model = normalizedFinal.model;
   fallbackContext.created = normalizedFinal.created;
-
-  const lines = [
-    `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: createdPayload })}\n\n`,
-  ];
-
-  const outputItems = Array.isArray(terminalResponsePayload.output) ? terminalResponsePayload.output : [];
-  for (let outputIndex = 0; outputIndex < outputItems.length; outputIndex += 1) {
-    const item = outputItems[outputIndex];
-    if (!isNonNullObject(item)) continue;
-    const eventItem = cloneJsonValue(item);
-    const itemStatus = asTrimmedString(eventItem.status).toLowerCase();
-    if ((!itemStatus || itemStatus === 'in_progress') && terminalStatus !== 'completed') {
-      eventItem.status = terminalStatus;
-    }
-    lines.push(...serializeConvertedResponsesEvents({
-      state: fallbackState,
-      streamContext: fallbackContext,
-      usage,
-      event: {
-        responsesEventType: 'response.output_item.done',
-        responsesPayload: {
-          type: 'response.output_item.done',
-          output_index: outputIndex,
-          item: eventItem,
-        },
-      },
-    }));
-  }
-
-  lines.push(...serializeConvertedResponsesEvents({
-    state: fallbackState,
-    streamContext: fallbackContext,
-    usage,
-    event: {
-        responsesEventType: terminalEventType,
-        responsesPayload: {
-          type: terminalEventType,
-          response: terminalResponsePayload,
-        ...(terminalEventType === 'response.failed' && isNonNullObject(payload) && payload.error !== undefined
-          ? { error: cloneJsonValue(payload.error) }
-          : {}),
-      },
-    },
-  }));
-  lines.push('data: [DONE]\n\n');
+  const { lines, createdPayload } = serializeFinalResponseEvents(
+    fallbackContext, usage, terminalResponsePayload, terminalStatus,
+    isFailedPayload && isRecord(payload) && isRecord(payload.error) ? payload.error : undefined,
+  );
 
   return {
     normalizedFinal,
@@ -221,6 +174,9 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
 }
 
 export type OpenAiResponsesStreamEvent = NormalizedStreamEvent & {
+  refusalDelta?: string;
+  emptyToolInput?: number;
+  stoppedBlock?: number;
   responsesEventType?: string;
   responsesPayload?: Record<string, unknown>;
   usagePayload?: Record<string, unknown>;
@@ -236,6 +192,8 @@ export const openAiResponsesStream = {
     'response.content_part.done',
     'response.output_text.delta',
     'response.output_text.done',
+    'response.refusal.delta',
+    'response.refusal.done',
     'response.function_call_arguments.delta',
     'response.function_call_arguments.done',
     'response.custom_tool_call_input.delta',
@@ -260,6 +218,18 @@ export const openAiResponsesStream = {
     if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type.startsWith('response.')) {
       normalized.responsesEventType = payload.type;
       normalized.responsesPayload = payload;
+    }
+    if (isRecord(payload) && payload.type === 'content_block_start' && isRecord(payload.content_block)
+      && payload.content_block.type === 'tool_use' && isRecord(payload.content_block.input)
+      && !Object.keys(payload.content_block.input).length) {
+      normalized.emptyToolInput = typeof payload.index === 'number' ? payload.index : 0;
+    }
+    if (isRecord(payload) && payload.type === 'content_block_stop') {
+      normalized.stoppedBlock = typeof payload.index === 'number' ? payload.index : 0;
+    }
+    if (isRecord(payload) && Array.isArray(payload.choices)) {
+      const choice = payload.choices.find((item, index) => (item?.index ?? index) === context.chatChoiceIndex);
+      if (typeof choice?.delta?.refusal === 'string') normalized.refusalDelta = choice.delta.refusal;
     }
     if (isNonNullObject(payload) && isNonNullObject(payload.usage)) {
       normalized.usagePayload = payload.usage;
