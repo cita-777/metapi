@@ -27,7 +27,7 @@ import {
   getDownstreamRoutingPolicy,
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
 import { anthropicMessagesTransformer } from '../../transformers/anthropic/messages/index.js';
@@ -561,9 +561,8 @@ export async function handleChatSurfaceRequest(
           endpoint,
           { forceNormalizeClaudeBody },
         ),
-        dispatchRequest,
       });
-      const tryRecover = async (ctx: Parameters<NonNullable<typeof endpointStrategy.tryRecover>>[0]) => {
+      const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, retry) => {
         if ((ctx.response.status === 401 || ctx.response.status === 403) && oauth) {
           const recovered = await trySurfaceOauthRefreshRecovery({
             ctx,
@@ -576,8 +575,8 @@ export async function handleChatSurfaceRequest(
             return recovered;
           }
         }
-        return endpointStrategy.tryRecover(ctx);
-      };
+        return endpointStrategy.tryRecover(ctx, retry);
+      });
       const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
       return executeEndpointFlow({
         siteUrl: siteApiBaseUrl,

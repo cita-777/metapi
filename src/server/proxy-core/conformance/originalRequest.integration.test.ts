@@ -2,6 +2,7 @@ import { downstreamFormats as formats, downstreamPath, useProxyConformance, type
 import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
+import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
@@ -13,6 +14,7 @@ const upstream = Fastify({ forceCloseConnections: true });
 const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer }> = [];
 let url: string;
 let firstError: { status: number; message: string } | undefined;
+let pauseRetry: (() => Promise<void>) | undefined;
 let rejectedFields: string[] = [];
 const model = 'fixture-model';
 const partialGeminiStream = 'data: ' + JSON.stringify({
@@ -29,9 +31,10 @@ beforeAll(async () => {
     data: [model, 'target'].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
   }));
   upstream.get('/*', async () => ({ data: [] }));
-  upstream.post('/*', (request, reply) => {
+  upstream.post('/*', async (request, reply) => {
     sent.push({ url: request.url, headers: request.headers, bytes: request.body as Buffer });
     if (sent.length === 1 && firstError) return reply.code(firstError.status).send({ error: { message: firstError.message } });
+    if (sent.length === 2 && pauseRetry) await pauseRetry();
     if (rejectedFields.length) {
       const body = JSON.parse((request.body as Buffer).toString());
       const field = rejectedFields.find((name) => Object.hasOwn(body, name));
@@ -51,7 +54,7 @@ beforeAll(async () => {
   });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
 });
-beforeEach(() => { sent.length = 0; firstError = undefined; rejectedFields = []; });
+beforeEach(() => { sent.length = 0; firstError = undefined; pauseRetry = undefined; rejectedFields = []; });
 afterAll(() => upstream.close());
 
 function sample(format: DownstreamFormat, followUp = false) {
@@ -357,6 +360,14 @@ it.each([
   expect(hash(sent[1].bytes)).toBe(hash(text.replace('fixture-model', 'target')));
 });
 
+it.each(['generateContentRequest', 'generate_content_request'])('Gemini 计数为缺少模型的 %s 补上映射后的模型', async (field) => {
+  const { key, logs } = await fixture('gemini', true, 'target');
+  await post(key.key, '/v1beta/models/fixture-model:countTokens', JSON.stringify({ [field]: { contents: [] } }));
+  expect(new URL(sent[0].url, url).pathname).toBe('/v1beta/models/target:countTokens');
+  expect(JSON.parse(sent[0].bytes.toString())).toEqual({ [field]: { contents: [], model: 'models/target' } });
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'source' }]);
+});
+
 it.each([
   '{"generate_content_request":{"model":"old"},"generateContentRequest":{"model":"fixture-model"}}',
   '{"generate_content_request":{},"generate_content_requ\\u0065st":{"model":"fixture-model"}}',
@@ -392,6 +403,51 @@ it.each([model, 'target'])('compact 原文被拒时先重发已清理的正文�
   expect(parseProxyLogMetadata((await current.logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([
     { requestBody: target === model ? 'original' : 'model' }, { retryReason: 'body', requestBody: 'retry' },
   ]);
+});
+
+it.each([
+  ['responses', '/v1/responses/compact', 400, 'Unsupported parameter: response_format', 'body', 'target'],
+  ['responses', '/v1/responses', 400, 'Unsupported parameter: metadata', 'body', model],
+  ['messages', '/v1/messages', 400, 'messages is required', 'body', model],
+  ['chat', '/v1/chat/completions', 415, 'unsupported media type', 'media_type', model],
+] as const)('%s 原文被拒后 %s 首次重发超时，停止兼容重试并记录失败', async (format, path, status, message, retryReason, target) => {
+  withConfig({
+    proxyFirstByteTimeoutSec: 1, proxyMaxChannelAttempts: 1, disableCrossProtocolFallback: true, proxyDebugTraceEnabled: true,
+  });
+  const { key, logs, channelIds } = await fixture(format, true, target);
+  const text = format === 'responses'
+    ? JSON.stringify({ model, input: [], metadata: { tag: 'test' }, response_format: { type: 'text' } })
+    : sample(format);
+  firstError = { status, message };
+  const arrived = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  pauseRetry = () => { arrived.resolve(); return resume.promise; };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const pending = fetch(harness.address + path, {
+    method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json', 'user-agent': 'test-client' },
+    body: text,
+  });
+  try {
+    await Promise.race([arrived.promise, pending]);
+    await vi.advanceTimersByTimeAsync(1000);
+  } finally {
+    vi.useRealTimers();
+    resume.resolve();
+  }
+  const response = await pending;
+  expect(response.status, await response.text()).toBe(408);
+  expect(sent.map((item) => item.url)).toEqual([path, path]);
+  const attempts = await logs();
+  expect(attempts).toMatchObject([{ status: 'failed', terminationReason: 'timeout', httpStatus: 408 }]);
+  expect(parseProxyLogMetadata(attempts[0].errorMessage!).protocol?.dispatches).toMatchObject([
+    { requestBody: target === model ? 'original' : 'model' }, { retryReason, requestBody: 'retry' },
+  ]);
+  const { db, schema } = await import('../../db/index.js');
+  const trace = await db.select().from(schema.proxyDebugTraces).where(eq(schema.proxyDebugTraces.downstreamApiKeyId, key.id)).get();
+  expect(await db.select().from(schema.proxyDebugAttempts).where(eq(schema.proxyDebugAttempts.traceId, trace!.id)).all())
+    .toMatchObject([{ responseStatus: 408, recoverApplied: true, rawErrorText: expect.stringContaining('first byte timeout') }]);
+  expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelIds[0])).get())
+    .toMatchObject({ successCount: 0, failCount: 1 });
 });
 
 it.each([

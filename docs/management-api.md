@@ -527,6 +527,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 |------|------|------|------|
 | `accessToken` | `string` | 是 | 新的 Session Token |
 | `platformUserId` | `number` | 否 | 覆盖或补充平台用户 ID |
+| `status` | `string` | 否 | 仅接受 `disabled`，换绑时保持停用。省略时，换绑成功后启用连接 |
 | `refreshToken` | `string` | 否 | `sub2api` 会话可附带 |
 | `tokenExpiresAt` | `number \| string` | 否 | `sub2api` 会话过期时间戳 |
 

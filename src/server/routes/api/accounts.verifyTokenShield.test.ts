@@ -253,7 +253,7 @@ describe('accounts verify-token shield detection', () => {
   });
 
   it('falls back to needsUserId diagnosis when verifyToken hangs', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     verifyTokenMock.mockImplementationOnce(() => new Promise(() => {}));
     fetchMock.mockResolvedValue({
       text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
@@ -277,7 +277,8 @@ describe('accounts verify-token shield detection', () => {
       },
     });
 
-    await vi.advanceTimersByTimeAsync(10_100);
+    await vi.waitFor(() => expect(verifyTokenMock).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(10_000);
     const response = await responsePromise;
 
     expect(response.statusCode).toBe(200);
@@ -289,18 +290,10 @@ describe('accounts verify-token shield detection', () => {
     vi.useRealTimers();
   });
 
-  it('short-circuits to needsUserId before heavy verification when probe already confirms it', async () => {
+  it('适配器已经确认需要用户 ID 时不再重复诊断', async () => {
     verifyTokenMock.mockResolvedValueOnce({
-      tokenType: 'session',
-      userInfo: { username: 'should-not-run' },
-      balance: null,
-      apiToken: null,
-    });
-    fetchMock.mockResolvedValue({
-      text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
-      headers: {
-        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
-      },
+      tokenType: 'unknown',
+      failureReason: 'needs-user-id',
     });
 
     const site = await db.insert(schema.sites).values({
@@ -323,7 +316,8 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       needsUserId: true,
     });
-    expect(verifyTokenMock).not.toHaveBeenCalled();
+    expect(verifyTokenMock).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('returns invalidUserId when the provided user id does not match the token', async () => {
@@ -360,6 +354,45 @@ describe('accounts verify-token shield detection', () => {
       needsUserId: true,
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['空目录', 200],
+    ['模型获取失败', 200],
+    ['令牌验证超时（10s）', 200],
+    ['空目录', 401],
+    ['空目录', 403],
+    ['模型获取失败', 401],
+  ] as const)('New API 验证 Key 遇到%s，模型接口返回 %s 时优先判断 Key 是否被拒绝', async (failure, status) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: 'https://panel.example.test', platform: 'new-api',
+    }).returning().get();
+    const endpoint = 'https://models.example.test';
+    const proxyUrl = 'http://proxy.example.test:7890';
+    // 同优先级的端点会轮换，失败诊断仍应使用本次读取模型的端点。
+    await db.insert(schema.siteApiEndpoints).values([
+      { siteId: site.id, url: endpoint, sortOrder: 0 },
+      { siteId: site.id, url: 'https://other.example.test', sortOrder: 0 },
+    ]).run();
+    if (failure === '空目录') getModelsMock.mockResolvedValueOnce([]);
+    else getModelsMock.mockRejectedValueOnce(new Error(failure));
+    fetchMock.mockImplementation(async (url) => url.endsWith('/v1/models')
+      ? Response.json(status === 200 ? { data: [] } : { error: 'invalid_api_key' }, { status })
+      : Response.json({ success: false, message: 'Unauthorized, New-Api-User does not match logged in user' }, { status: 401 }));
+
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts/verify-token',
+      payload: { siteId: site.id, accessToken: 'fixture-key', credentialMode: 'apikey', proxyUrl },
+    });
+    expect(getModelsMock).toHaveBeenCalledWith(endpoint, 'fixture-key', undefined);
+    expect(response.json()).toMatchObject(status === 200
+      ? { success: false, needsUserId: true }
+      : { success: false, message: 'API Key 无效' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(status === 200
+      ? [endpoint + '/v1/models', endpoint + '/api/user/self']
+      : [endpoint + '/v1/models']);
+    expect(usedProxies.every((proxy) => proxy === proxyUrl)).toBe(true);
+    expect(fetchMock.mock.calls.every(([, init]) => init.dispatcher)).toBe(true);
   });
 
   it('API Key 验证和添加在模型为空且上游返回 401/403 时提示 API Key 无效，正常返回模型时不多发请求', async () => {

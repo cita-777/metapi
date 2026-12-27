@@ -179,6 +179,37 @@ it.each([false, true])('Messages 兼容重发或换通道只使用最终响应�
   expect((await f.logs()).filter(row => row.totalTokens)).toMatchObject([{ ...usage, status: 'success' }]);
 });
 
+it('Messages 原文被拒后首次规范化重发成功，原样返回 SSE 且只结算一次', async () => {
+  withConfig({ proxyFirstByteTimeoutSec: 1, disableCrossProtocolFallback: true });
+  const f = await harness.fixture(platforms.messages, [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], 'up-model');
+  const thinking = { type: 'enabled', budget_tokens: 1024 };
+  const body = JSON.stringify({
+    model: f.model, stream: true, max_tokens: 4096, thinking: { ...thinking, display: 'omitted' },
+    messages: [{ role: 'user', content: 'ping' }],
+  }, null, 2);
+  const sent: string[] = [];
+  respond = (res, attempt, text) => {
+    sent.push(text);
+    if (attempt === 1) {
+      res.writeHead(400, { 'content-type': 'application/json', 'x-request-id': 'failed' });
+      return res.end('{"error":{"message":"messages is required"}}');
+    }
+    writeHeaders(res, true);
+    res.end(prelude + streams.messages);
+  };
+  const response = await fetch(harness.address + '/v1/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': f.key.key }, body,
+  });
+  expect(await response.text()).toBe(prelude + streams.messages);
+  expect(response.status).toBe(201);
+  expect(response.headers.get('x-request-id')).toBe('fixture-ok');
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toBe(body);
+  expect(JSON.parse(sent[1]).thinking).toEqual(thinking);
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
+  expect((await f.logs())[0].firstByteLatencyMs).toBeGreaterThanOrEqual(0);
+});
+
 const partial = {
   chat: 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
   responses: 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n',

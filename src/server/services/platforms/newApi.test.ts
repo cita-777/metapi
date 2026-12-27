@@ -721,10 +721,14 @@ describe('NewApiAdapter', () => {
     ).toBe(true);
   });
 
-  it('auto-probes New-Api-User for cookie sessions when header is required', async () => {
+  it('Cookie 要求用户 ID 时不尝试任何无依据的 ID，补填后可以重试', async () => {
     const adapter = new NewApiAdapter();
-    const result = await adapter.verifyToken(baseUrl, COOKIE_REQUIRES_USER_TOKEN);
+    const refused = await adapter.verifyToken(baseUrl, COOKIE_REQUIRES_USER_TOKEN);
+    expect(requests.length).toBeLessThanOrEqual(4);
+    expect(requests.every(({ headers }) => headers['new-api-user'] === undefined)).toBe(true);
+    expect(refused).toMatchObject({ tokenType: 'unknown', failureReason: 'needs-user-id' });
 
+    const result = await adapter.verifyToken(baseUrl, COOKIE_REQUIRES_USER_TOKEN, 8899);
     expect(result.tokenType).toBe('session');
     expect(result.userInfo?.username).toBe('cookie-user-id-required');
     expect(result.platformUserId).toBe(8899);

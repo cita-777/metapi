@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import '../../test-fixtures/undiciMock.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -216,7 +217,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       tokenType: 'session',
       apiToken: 'sk-derived',
     });
-    expect(verifyTokenMock).toHaveBeenCalledWith('https://console.example.com', 'session-token', undefined);
+    expect(verifyTokenMock).toHaveBeenCalledWith('https://console.example.com', 'session-token', undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(getModelsMock).not.toHaveBeenCalled();
   });
 

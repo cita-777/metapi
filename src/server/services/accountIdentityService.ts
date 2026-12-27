@@ -1,4 +1,5 @@
 import { prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
+import { AccountVerificationError } from './accountVerificationDiagnostics.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -72,9 +73,10 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };
     }
     const result = await runWithSiteApiEndpointPool(target, (endpoint) =>
-      prepareAccountTokenVerification({ platform: target.platform, url: endpoint.baseUrl }, adapter, input.accessToken, input.platformUserId)
+      prepareAccountTokenVerification({ ...target, url: endpoint.baseUrl }, adapter, input.accessToken, input.platformUserId)
         .verifyReplacement())
       .catch((error: unknown) => {
+        if (error instanceof AccountVerificationError) throw error;
         throw new ResourceIdentityError(422, error instanceof Error ? error.message : '目标凭据未通过 Session 验证，身份未变更');
       });
     if (result.tokenType !== 'session') throw new ResourceIdentityError(422, '目标凭据未通过 Session 验证，身份未变更');

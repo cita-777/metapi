@@ -1,5 +1,6 @@
 import { resolveOfficialBalanceProvider, type BalanceConversion } from '../../../shared/officialBalance.js';
 import type { PricingData } from '../modelPricingService.js';
+import type { AccountVerificationFailureReason } from '../accountVerificationDiagnostics.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
@@ -93,6 +94,8 @@ export interface TokenVerifyResult {
   /** 仅用于判断更换管理凭据时是否仍属同一身份，不向客户端返回。 */
   managementPrincipal?: string;
   tokenType: 'session' | 'apikey' | 'unknown';
+  /** 已从验证回执中识别的失败原因，避免重复请求个人资料。 */
+  failureReason?: AccountVerificationFailureReason;
   /** 认证成功后上游返回的用户 ID，持久化时优先于用户名推断。 */
   platformUserId?: number;
   userInfo?: UserInfo | null;
@@ -118,6 +121,8 @@ export type ApiTokenListObserver = (tokens: ApiTokenInfo[], canConfirmAbsence: b
 export interface TokenVerificationOptions {
   signal?: AbortSignal;
   onApiTokens?: ApiTokenListObserver;
+  /** 供后续步骤超时时使用。null 表示已经验证过身份，不能再用其他凭据形式推断失败原因。 */
+  onProfileResult?: (reason: AccountVerificationFailureReason) => void;
 }
 
 /** 新建令牌没有填名称时，在站点上使用的名称。 */
