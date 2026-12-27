@@ -475,11 +475,8 @@ describe('gemini native proxy routes', () => {
       ],
     });
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello from gemini' }],
             role: 'model',
@@ -591,11 +588,8 @@ describe('gemini native proxy routes', () => {
       },
     });
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello after refresh' }],
             role: 'model',
@@ -1323,11 +1317,8 @@ describe('gemini native proxy routes', () => {
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(recordFailureMock).not.toHaveBeenCalled();
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello despite bookkeeping failure' }],
             role: 'model',

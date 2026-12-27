@@ -1,3 +1,4 @@
+import { parseFiniteNumber } from '../../../shared/numbers.js';
 import { isRecord } from '../../../shared/values.js';
 export type GeminiReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'max';
 
@@ -102,6 +103,12 @@ export function thinkingBudgetToGeminiThinkingConfig(
   };
 }
 
+function nativeThinkingBudget(value: unknown): number | null {
+  // 动态预算在兼容协议中没有对应数值，不能把它映射为关闭思考的 0。
+  const budget = parseFiniteNumber(value);
+  return budget === -1 ? null : toFiniteInt(budget);
+}
+
 export function geminiThinkingConfigToReasoning(
   thinkingConfig: Record<string, unknown> | null | undefined,
 ): { reasoningEffort: GeminiReasoningEffort; reasoningBudget: number } | null {
@@ -115,9 +122,7 @@ export function geminiThinkingConfigToReasoning(
     };
   }
 
-  const budget = typeof thinkingConfig.thinkingBudget === 'number' && Number.isFinite(thinkingConfig.thinkingBudget)
-    ? Math.max(0, Math.trunc(thinkingConfig.thinkingBudget))
-    : null;
+  const budget = nativeThinkingBudget(thinkingConfig.thinkingBudget);
   if (budget === null) return null;
 
   return {
@@ -153,7 +158,7 @@ export function resolveGeminiThinkingConfigFromRequest(
 
   if (nativeThinkingConfig) {
     const nativeLevel = normalizeThinkingLevel(nativeThinkingConfig.thinkingLevel);
-    const nativeBudget = toFiniteInt(nativeThinkingConfig.thinkingBudget);
+    const nativeBudget = nativeThinkingBudget(nativeThinkingConfig.thinkingBudget);
     if (nativeLevel) {
       return { thinkingLevel: nativeLevel };
     }

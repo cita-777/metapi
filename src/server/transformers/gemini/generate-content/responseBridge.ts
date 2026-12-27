@@ -1,4 +1,5 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { selectGeminiRequestFields } from './inbound.js';
 import {
   applyGeminiGenerateContentAggregate,
   createGeminiGenerateContentAggregateState,
@@ -32,51 +33,21 @@ function ensureAggregateState(payload: unknown): GeminiGenerateContentAggregateS
 }
 
 function buildUsageMetadata(state: GeminiGenerateContentAggregateState): GeminiRecord | undefined {
-  const usage = state.usage;
-  const next: GeminiRecord = {};
-  if (typeof usage.promptTokenCount === 'number') next.promptTokenCount = usage.promptTokenCount;
-  if (typeof usage.candidatesTokenCount === 'number') next.candidatesTokenCount = usage.candidatesTokenCount;
-  if (typeof usage.totalTokenCount === 'number') next.totalTokenCount = usage.totalTokenCount;
-  if (typeof usage.cachedContentTokenCount === 'number') next.cachedContentTokenCount = usage.cachedContentTokenCount;
-  if (typeof usage.thoughtsTokenCount === 'number') next.thoughtsTokenCount = usage.thoughtsTokenCount;
-  return Object.keys(next).length > 0 ? next : undefined;
+  if (!state.usageMetadata && !Object.keys(state.usage).length) return undefined;
+  return { ...cloneJsonValue(state.usageMetadata), ...state.usage };
 }
 
 function buildCandidates(state: GeminiGenerateContentAggregateState): GeminiRecord[] {
-  if (state.candidates.length > 0) {
-    return state.candidates
-      .slice()
-      .sort((left, right) => left.index - right.index)
-      .map((candidate) => {
-        const next: GeminiRecord = {
-          index: candidate.index,
-          finishReason: candidate.finishReason || 'STOP',
-          content: {
-            role: 'model',
-            parts: candidate.parts,
-          },
-        };
-        if (candidate.groundingMetadata) next.groundingMetadata = candidate.groundingMetadata;
-        if (candidate.citationMetadata) next.citationMetadata = candidate.citationMetadata;
-        return next;
-      });
-  }
-
-  const fallback: GeminiRecord = {
-    index: 0,
-    finishReason: state.finishReason || 'STOP',
-    content: {
-      role: 'model',
-      parts: state.parts,
-    },
-  };
-  if (state.groundingMetadata.length > 0) {
-    fallback.groundingMetadata = state.groundingMetadata[0];
-  }
-  if (state.citations.length > 0) {
-    fallback.citationMetadata = state.citations[0];
-  }
-  return [fallback];
+  return state.candidates.map((candidate) => {
+    const next: GeminiRecord = { ...candidate.metadata, index: candidate.index };
+    if (candidate.finishReason) next.finishReason = candidate.finishReason;
+    if (candidate.contentMetadata || candidate.parts.length > 0) {
+      next.content = { role: 'model', ...candidate.contentMetadata, parts: candidate.parts };
+    }
+    if (candidate.groundingMetadata) next.groundingMetadata = candidate.groundingMetadata;
+    if (candidate.citationMetadata) next.citationMetadata = candidate.citationMetadata;
+    return next;
+  });
 }
 
 function extractOrderedCandidateMetadata(
@@ -136,8 +107,9 @@ function ensurePassthrough(metadata: TransformerMetadata): Record<string, unknow
   return metadata.passthrough;
 }
 
-function extractRequestSemantics(requestPayload: unknown): TransformerMetadata {
-  if (!isRecord(requestPayload)) return {};
+function extractRequestSemantics(raw: unknown): TransformerMetadata {
+  if (!isRecord(raw)) return {};
+  const requestPayload = selectGeminiRequestFields(raw, 'compatible', false);
 
   const metadata: TransformerMetadata = {};
   const passthrough = ensurePassthrough(metadata);
@@ -156,51 +128,14 @@ function extractRequestSemantics(requestPayload: unknown): TransformerMetadata {
 
   const generationConfig = isRecord(requestPayload.generationConfig) ? requestPayload.generationConfig : null;
   if (generationConfig) {
-    const preservedKeys = [
-      'stopSequences',
-      'responseModalities',
-      'responseMimeType',
-      'responseSchema',
-      'candidateCount',
-      'maxOutputTokens',
-      'temperature',
-      'topP',
-      'topK',
-      'presencePenalty',
-      'frequencyPenalty',
-      'seed',
-      'responseLogprobs',
-      'logprobs',
-      'thinkingConfig',
-      'imageConfig',
-    ];
-    for (const key of preservedKeys) {
-      if (generationConfig[key] !== undefined) {
-        if (key === 'imageConfig') {
-          metadata.geminiImageConfig = cloneJsonValue(generationConfig[key]);
-        } else {
-          passthrough[key] = cloneJsonValue(generationConfig[key]);
-        }
-      }
+    for (const [key, value] of Object.entries(generationConfig)) {
+      if (key === 'imageConfig') metadata.geminiImageConfig = cloneJsonValue(value);
+      else passthrough[key] = cloneJsonValue(value);
     }
   }
 
-  if (Array.isArray(requestPayload.tools)) {
-    const requestTools = requestPayload.tools
-      .filter((item) => isRecord(item))
-      .map((item) => {
-        const next: GeminiRecord = {};
-        if (item.googleSearch !== undefined) next.googleSearch = cloneJsonValue(item.googleSearch);
-        if (item.urlContext !== undefined) next.urlContext = cloneJsonValue(item.urlContext);
-        if (item.codeExecution !== undefined) next.codeExecution = cloneJsonValue(item.codeExecution);
-        if (item.functionDeclarations !== undefined) next.functionDeclarations = cloneJsonValue(item.functionDeclarations);
-        return next;
-      })
-      .filter((item) => Object.keys(item).length > 0);
-
-    if (requestTools.length > 0) {
-      passthrough.tools = requestTools;
-    }
+  if (Array.isArray(requestPayload.tools) && requestPayload.tools.length > 0) {
+    passthrough.tools = cloneJsonValue(requestPayload.tools);
   }
 
   if (metadata.passthrough && Object.keys(metadata.passthrough).length <= 0) {
@@ -214,11 +149,10 @@ export function serializeGeminiGenerateContentAggregateResponse(
   payload: GeminiGenerateContentAggregateState | unknown,
 ): GeminiRecord {
   const state = ensureAggregateState(payload);
-  const response: GeminiRecord = {
-    responseId: state.responseId || '',
-    modelVersion: state.modelVersion || '',
-    candidates: buildCandidates(state),
-  };
+  const response: GeminiRecord = { ...state.metadata };
+  if (state.responseId) response.responseId = state.responseId;
+  if (state.modelVersion) response.modelVersion = state.modelVersion;
+  if (state.candidates.length > 0) response.candidates = buildCandidates(state);
 
   const usageMetadata = buildUsageMetadata(state);
   if (usageMetadata) {

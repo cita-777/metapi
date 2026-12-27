@@ -43,12 +43,12 @@ describe('gemini generate-content stream bridge', () => {
     expect(result.events).toEqual([event]);
     expect(result.lines.map((s) => s.trim())).toEqual([data(downstream), done.trim()]);
     expect(result.rest).toBe('');
-    expect(result.state.usage).toMatchObject({ totalTokenCount: 7 });
+    expect(state.usage).toMatchObject({ totalTokenCount: 7 });
   });
 
   it('aggregates upstream SSE blocks while preserving raw lines and serializable final output', () => {
     const state = geminiGenerateContentStream.createAggregateState();
-    const result = consumeUpstreamSseBuffer(state, [
+    const result = applySsePayloadsToAggregate(state, [
       'data: {"responseId":"resp-1","candidates":[{"content":{"parts":[{"text":"hello"}]},"finishReason":"STOP"}]}',
       '',
       'data: [DONE]',
@@ -205,11 +205,9 @@ describe('gemini generate-content stream bridge', () => {
     expect(result.rest).toBe('data: {"responseId":"resp-1"');
     expect(serializeGeminiGenerateContentAggregateResponse(result.state)).toEqual({
       responseId: 'resp-1',
-      modelVersion: '',
       candidates: [
         {
           index: 0,
-          finishReason: 'STOP',
           content: {
             role: 'model',
             parts: [{ text: 'hello' }],
@@ -219,7 +217,7 @@ describe('gemini generate-content stream bridge', () => {
     });
   });
 
-  it('returns raw upstream sse blocks while aggregating tool-calling state', () => {
+  it('returns raw upstream sse blocks and reads only usage', () => {
     const state = createGeminiGenerateContentAggregateState();
     const firstBlock = 'data: {"promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"},"candidates":[{"content":{"parts":[{"functionCall":{"id":"tool-1","name":"lookup","args":{"q":"cat"}},"thoughtSignature":"sig-tool-1"}]}}]}\r\n\r\n';
     const secondBlock = 'data: {"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}}\r\n\r\n';
@@ -258,7 +256,8 @@ describe('gemini generate-content stream bridge', () => {
       },
     ]);
     expect(result.rest).toBe('data: {"responseId":"partial"');
-    expect(extractGeminiUsage(result.state)).toEqual({
+    expect(state.parts).toEqual([]);
+    expect(extractGeminiUsage(state)).toEqual({
       promptTokens: 10,
       completionTokens: 4,
       totalTokens: 14,
@@ -290,7 +289,6 @@ describe('gemini generate-content stream bridge', () => {
     })).toEqual([{ responseId: 'resp-2' }]);
     expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({
       responseId: 'resp-2',
-      modelVersion: '',
       candidates: [
         {
           index: 0,
@@ -302,6 +300,55 @@ describe('gemini generate-content stream bridge', () => {
         },
       ],
     });
+  });
+
+  it.each([false, true])('整段 JSON 原样返回，单独读取统计，不重新组织候选 (stream=%s)', (stream) => {
+    const state = createGeminiGenerateContentAggregateState();
+    const payload = {
+      createTime: '2026-01-01T00:00:00Z', promptFeedback: { safetyRatings: [] }, extension: 1,
+      candidates: [
+        { index: 1, safetyRatings: [], avgLogprobs: 0, finishMessage: 'done', extra: true,
+          content: { parts: [{ text: 'a' }, { text: 'b' }] } },
+        { index: 0, content: { parts: [{ text: 'other' }] } },
+      ],
+      usageMetadata: { totalTokenCount: 8, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 6 }] },
+    };
+    expect(serializeUpstreamJsonPayload(state, payload, stream)).toBe(payload);
+    expect(state.usage.totalTokenCount).toBe(8);
+    expect(state.candidates).toEqual([]);
+  });
+
+  it('内部 JSON 数组只在需要时拆封或包装，分帧统计用量', () => {
+    const events = [
+      { usageMetadata: { promptTokenCount: 2 }, promptFeedback: { safetyRatings: [] } },
+      { usageMetadata: { totalTokenCount: 3 }, extra: true },
+    ];
+    const wrapped = events.map((response) => ({ response, other: 'kept' }));
+    const envelope = { upstream: true, downstream: true };
+    const state = createGeminiGenerateContentAggregateState();
+    expect(serializeUpstreamJsonPayload(state, wrapped, true, envelope)).toBe(wrapped);
+    expect(state.usage).toEqual({ promptTokenCount: 2, totalTokenCount: 3 });
+    expect(serializeUpstreamJsonPayload(state, events, true, envelope)).toEqual({ response: events });
+    expect(serializeUpstreamJsonPayload(state, events, true, { ...envelope, upstream: false })).toEqual({ response: events });
+    expect(serializeUpstreamJsonPayload(state, { response: events }, true, { ...envelope, downstream: false })).toBe(events);
+    expect(geminiGenerateContentStream.materializeInternalStream(JSON.stringify({ response: events }), 'application/json'))
+      .toEqual({ promptFeedback: { safetyRatings: [] }, extra: true, usageMetadata: state.usage });
+  });
+
+  it('SSE 数组帧和尾帧沿用各自上报的用量，忽略工具参数中的同名字段', () => {
+    const state = createGeminiGenerateContentAggregateState();
+    const frame = [{ usageMetadata: { promptTokenCount: 4 } }, {
+      candidates: [{ content: { parts: [{ functionCall: { name: 'count', args: { totalTokens: 999 } } }] } }],
+    }];
+    consumeUpstreamSseBuffer(state, `data: ${JSON.stringify(frame)}\n\ndata: {"usageMetadata":{"totalTokenCount":9}}\n\n`);
+    expect(state.usage).toEqual({ promptTokenCount: 4, totalTokenCount: 9 });
+    expect(state.parts).toEqual([]);
+  });
+
+  it('保留被阻止时的空候选和缺省字段', () => {
+    for (const payload of [{ candidates: [] }, { promptFeedback: { blockReason: 'SAFETY' } }]) {
+      expect(serializeUpstreamJsonPayload(createGeminiGenerateContentAggregateState(), payload)).toEqual(payload);
+    }
   });
 
   it('keeps json stream chunks raw while still aggregating usage', () => {
@@ -336,6 +383,7 @@ describe('gemini generate-content stream bridge', () => {
     ];
 
     expect(serializeUpstreamJsonPayload(state, payload, true)).toEqual(payload);
+    expect(state.parts).toEqual([]);
     expect(extractGeminiUsage(state)).toEqual({
       promptTokens: 8,
       completionTokens: 5,
