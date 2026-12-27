@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
-import { chatStreamChunks, startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
+import { chatCompletionBody, chatStreamChunks, startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { createRouteApp } from '../../test-fixtures/tempDb.js';
 import * as protocolSupport from '../../services/channelProtocolSupport.js';
 
@@ -258,7 +258,7 @@ async function setupPreservation(model: string, preserveOriginalContent: boolean
   return { ...fixture, native, nativeBodies };
 }
 
-it.each(['default', 'prefer', 'strict'] as const)('%s 开启保留原文时只对同协议请求保留字节', async (mode) => {
+it.each(['default', 'prefer', 'strict'] as const)('%s 指定通道时只对同协议请求和响应保留原文', async (mode) => {
   await saveMode(mode);
   const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('native', true);
   const body = ' \n{ "model": "native", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
@@ -266,14 +266,19 @@ it.each(['default', 'prefer', 'strict'] as const)('%s 开启保留原文时只�
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key, ...forcedHeaders(id) }, body,
   });
   const sameProtocol = await send(channelIds[1]);
-  expect(sameProtocol.status, await sameProtocol.text()).toBe(200);
+  expect(sameProtocol.status).toBe(200);
+  expect(await sameProtocol.text()).toBe(JSON.stringify(chatCompletionBody('native')));
   const converted = await send(channelIds[0]);
-  expect(converted.status, await converted.text()).toBe(mode === 'strict' ? 503 : 200);
+  const raw = await converted.text();
+  expect(converted.status, raw).toBe(mode === 'strict' ? 503 : 200);
   expect(native.requests).toMatchObject([{ path: paths.chat }]);
   expect(nativeBodies).toEqual([body]);
   if (mode === 'strict') {
     expect(upstream.requests).toEqual([]);
   } else {
+    expect(JSON.parse(raw)).toMatchObject({
+      object: 'chat.completion', choices: [{ message: { role: 'assistant', content: 'ok backup' } }],
+    });
     expect(upstream.requests).toMatchObject([{ path: paths.messages }]);
     expect(JSON.parse(bodies[0])).toMatchObject({
       model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
@@ -304,32 +309,47 @@ it.each([
   }]);
 });
 
-it.each(['prefer', 'strict'])('%s 选中同协议通道后原样转发 Chat 请求和响应流，只结算一次', async (mode) => {
+it.each(['default', 'prefer', 'strict'])('%s 选中同协议通道后原样转发 Chat 请求和响应流，只结算一次', async (mode) => {
   await saveMode(mode);
+  withConfig({ proxyDebugTraceEnabled: true });
   const fixture = await setupPreservation('native', true);
+  const headers = mode === 'default' ? forcedHeaders(fixture.channelIds[1]) : {};
   const body = ' \n{ "model": "native", "stream": true, "messages": [{ "role": "user", "content": "ping" }] }\n';
   const response = await fetch(harness.address + '/v1/chat/completions', {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + fixture.key.key }, body,
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + fixture.key.key, ...headers }, body,
   });
   expect(response.status).toBe(200);
-  expect(await response.text()).toBe(chatStreamChunks(fixture.model));
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from(chatStreamChunks(fixture.model)));
   expect(fixture.nativeBodies).toEqual([body]);
   expect(upstream.requests).toEqual([]);
   await harness.expectBilledOnce(fixture, {
     channelId: fixture.channelIds[1], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
   const [entry] = await fixture.logs();
+  expect(entry.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
   expect(parseProxyLogMetadata(entry.errorMessage!).protocol).toMatchObject({
     downstreamProtocol: 'chat', upstreamProtocol: 'chat', converted: false, streamEndReason: 'completed',
     dispatches: [{ endpoint: paths.chat, transport: 'sse', requestBody: 'original' }],
   });
+  expect(await latestResponseModes()).toEqual(['original']);
 });
 
-it('优先同协议时首站原样发送，换到异协议通道后转换请求和响应并分别记录', async () => {
+async function latestResponseModes() {
+  const { getProxyDebugTraceDetail, listProxyDebugTraces } = await import('../../services/proxyDebugTraceStore.js');
+  const [trace] = await listProxyDebugTraces({});
+  const detail = await getProxyDebugTraceDetail(trace.id);
+  return detail?.attempts.map(({ memoryWriteJson }) => JSON.parse(memoryWriteJson ?? '{}').responseBodyMode);
+}
+
+it.each([
+  ['mock-500', 500, 'status'],
+  ['native', 200, 'original'],
+] as const)('优先同协议时首站 %s 失败，换到异协议通道后转换请求和响应并分别记录', async (model, status, firstMode) => {
   await saveMode('prefer');
-  withConfig({ disableCrossProtocolFallback: true, proxyDebugTraceEnabled: true });
-  const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('mock-500', true);
-  const body = ' \n{ "model": "mock-500", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
+  // 200 响应已判定为原样转发，提交前命中失败关键词才换通道。
+  withConfig({ disableCrossProtocolFallback: true, proxyDebugTraceEnabled: true, proxyErrorKeywords: ['ok native'] });
+  const { key, channelIds, logs, native, nativeBodies } = await setupPreservation(model, true);
+  const body = ` \n{ "model": "${model}", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n`;
   const response = await fetch(harness.address + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key }, body,
   });
@@ -338,8 +358,8 @@ it('优先同协议时首站原样发送，换到异协议通道后转换请求�
   expect(JSON.parse(raw)).toMatchObject({
     object: 'chat.completion', choices: [{ message: { role: 'assistant', content: 'ok backup' } }],
   });
-  expect(raw).not.toContain('mock HTTP 500');
-  expect(native.requests).toMatchObject([{ path: paths.chat, status: 500 }]);
+  expect(raw).not.toMatch(/mock HTTP 500|ok native/);
+  expect(native.requests).toMatchObject([{ path: paths.chat, status }]);
   expect(nativeBodies).toEqual([body]);
   expect(upstream.requests).toMatchObject([{ path: paths.messages, status: 200 }]);
   expect(JSON.parse(bodies[0])).toMatchObject({
@@ -353,11 +373,7 @@ it('优先同协议时首站原样发送，换到异协议通道后转换请求�
     { upstreamProtocol: 'chat', converted: false, dispatchCount: 1, dispatches: [{ endpoint: paths.chat, requestBody: 'original' }] },
     { upstreamProtocol: 'messages', converted: true, dispatchCount: 1, dispatches: [{ endpoint: paths.messages, requestBody: 'protocol' }] },
   ]);
-  const { getProxyDebugTraceDetail, listProxyDebugTraces } = await import('../../services/proxyDebugTraceStore.js');
-  const [trace] = await listProxyDebugTraces({});
-  const detail = await getProxyDebugTraceDetail(trace.id);
-  expect(detail?.attempts.map(({ memoryWriteJson }) => JSON.parse(memoryWriteJson ?? '{}').responseBodyMode))
-    .toEqual(['status', 'protocol']);
+  expect(await latestResponseModes()).toEqual([firstMode, 'protocol']);
 });
 
 it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协议首端点', async () => {
