@@ -10,6 +10,9 @@ vi.mock('../siteProxy.js', () => ({
 
 const baseUrl = 'https://site.example';
 const blockedPage = () => new Response('<html><meta name="aliyun_waf_aa" content="private"></html>');
+const missing = 'Unauthorized, New-Api-User header not provided';
+const mismatch = 'Unauthorized, New-Api-User does not match logged in user';
+const invalid = 'Unauthorized, invalid access token';
 
 describe('New API 面板协议', () => {
   beforeEach(() => { fetchMock.mockReset(); });
@@ -29,6 +32,12 @@ describe('New API 面板协议', () => {
     await expect(adapter.getBalance(baseUrl, 'session', 17)).rejects.toThrow('上游未返回有效余额');
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { quota: '0' } }));
     await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ currency: 'USD', balance: 0 });
+  });
+
+  it('查余额时保留 Bearer 个人资料中的具体错误，不被后续 Cookie 拒绝覆盖', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ success: false, error: { message: '余额读取权限不足' } }))
+      .mockImplementation(async () => Response.json({ success: false, message: '未登录' }));
+    await expect(new NewApiAdapter().getBalance(baseUrl, 'fixture', 17)).rejects.toThrow('余额读取权限不足');
   });
 
   it('New API 返回用户身份但缺少额度时仍可验证 Session', async () => {
@@ -57,6 +66,25 @@ describe('New API 面板协议', () => {
     const attempts = fetchMock.mock.calls.filter(([url, init]) => url.endsWith('/api/user/self') && init.headers.Authorization);
     expect(attempts.map(([, init]) => init.headers['New-API-User'])).toEqual([undefined, '5678']);
     expect(fetchMock.mock.calls.every(([, init]) => [undefined, '5678'].includes(init.headers['New-API-User']))).toBe(true);
+  });
+
+  it.each([
+    [17, missing, { message: mismatch }, 'invalid-user-id'],
+    [17, mismatch, { message: missing }, 'invalid-user-id'],
+    [17, invalid, { msg: mismatch }, 'invalid-user-id'],
+    [undefined, invalid, { error: { message: mismatch } }, 'needs-user-id'],
+    [undefined, missing, { message: mismatch }, 'needs-user-id'],
+  ] as const)('验证和超时诊断都保留最具体的用户 ID 提示（ID %s，Bearer %s，Cookie %j）', async (id, bearer, cookie, expected) => {
+    const onProfileResult = vi.fn();
+    fetchMock.mockImplementation(async (url, { headers }) => {
+      if (url.endsWith('/v1/models')) return Response.json({ data: [] });
+      const failure = headers.Authorization ? { message: bearer }
+        : headers.Cookie === 'session=fixture' ? cookie : { message: invalid };
+      return Response.json({ success: false, ...failure }, { status: 401 });
+    });
+    const result = await new NewApiAdapter().verifyToken(baseUrl, 'fixture', id, { onProfileResult });
+    expect(result).toMatchObject({ tokenType: 'unknown', failureReason: expected });
+    expect(onProfileResult).toHaveBeenLastCalledWith(expected);
   });
 
   it('最后一次 Cookie 请求期间取消时，验证按原取消原因拒绝', async () => {
@@ -167,6 +195,31 @@ describe('New API 面板协议', () => {
     fetchMock.mockResolvedValueOnce(Response.json({ data: { items: [] } }));
     await expect(new NewApiAdapter().getApiTokens(baseUrl, 'session', 17)).resolves.toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['verifyToken', 'getApiTokens'] as const)('%s 读取令牌列表时取消，停止用其他 Cookie 核对用户 ID', async (method) => {
+    const adapter = new NewApiAdapter();
+    const token = Buffer.from('uid=5678').toString('base64url');
+    const controller = new AbortController();
+    const reason = method === 'verifyToken' ? new Error('cancelled') : new DOMException('timeout', 'TimeoutError');
+    const timeout = method === 'getApiTokens' ? vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal) : undefined;
+    try {
+      fetchMock.mockImplementation(async (url, { headers }) => {
+        if (!url.endsWith('/api/user/self')) return Response.json({ success: false });
+        if (!headers.Cookie) return Response.json({ success: true, data: { id: 17 } });
+        controller.abort(reason);
+        throw reason;
+      });
+      const request = method === 'verifyToken'
+        ? adapter.verifyToken(baseUrl, token, 17, { signal: controller.signal })
+        : adapter.getApiTokens(baseUrl, token, 17);
+      await expect(request).rejects.toBe(reason);
+      const probes = fetchMock.mock.calls.filter(([url, init]) => url.endsWith('/api/user/self') && init.headers.Cookie);
+      expect(probes).toHaveLength(1);
+      expect(probes[0][1].signal).toBe(controller.signal);
+    } finally {
+      timeout?.mockRestore();
+    }
   });
 
   it('保留令牌分组字段的优先级及分组接口顺序', async () => {

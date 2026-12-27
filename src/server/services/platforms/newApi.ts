@@ -585,27 +585,28 @@ export class NewApiAdapter extends BasePlatformAdapter {
         this.appendUserIdCompatibilityHeaders(headers, platformUserId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
         if (res?.success === true && isRecord(res.data)) return res;
-        if (typeof res?.message === 'string' && res.message.trim()) {
-          onFailureMessage?.(res.message.trim());
-        }
+        const message = newApiResponseMessage(res);
+        if (message) onFailureMessage?.(message);
       } catch {}
     }
     signal?.throwIfAborted();
     return null;
   }
 
-  private async probeUserIdByCookie(baseUrl: string, token: string): Promise<number | null> {
+  private async probeUserIdByCookie(baseUrl: string, token: string, signal?: AbortSignal): Promise<number | null> {
     const candidates = this.buildUserIdProbeCandidates(token);
     for (const cookie of this.buildCookieCandidates(token)) {
       for (const id of candidates) {
+        signal?.throwIfAborted();
         try {
           const headers: Record<string, string> = { Cookie: cookie };
           this.appendUserIdCompatibilityHeaders(headers, id);
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers });
+          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
           if (res?.success === true && isRecord(res.data)) return this.extractLoginUserId(res) ?? id;
         } catch {}
       }
     }
+    signal?.throwIfAborted();
     return null;
   }
 
@@ -613,8 +614,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
     baseUrl: string,
     token: string,
     currentUserId?: number | null,
+    signal?: AbortSignal,
   ): Promise<number | null> {
-    const probed = await this.probeUserIdByCookie(baseUrl, token);
+    const probed = await this.probeUserIdByCookie(baseUrl, token, signal);
     if (!probed) return null;
     if (typeof currentUserId === 'number' && currentUserId > 0 && probed === currentUserId) {
       return null;
@@ -656,7 +658,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       };
       const result = await byCookie(userId);
       if (result) return result;
-      const alternateId = !signal.aborted && await this.probeAlternateUserIdByCookie(baseUrl, accessToken, userId);
+      const alternateId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, userId, signal);
       if (alternateId) {
         const retry = await byCookie(alternateId);
         if (retry) return retry;
@@ -896,8 +898,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
     let retiredReason: string | undefined;
     const rememberFailure = (message: string) => {
       const reason = resolveProfileFailureReason(message, supplied);
-      // 一个凭据形式被拒不能覆盖另一个形式已明确要求的 ID。
-      if (reason && (!failureReason || failureReason === 'invalid-access-token')) {
+      // 不匹配比缺少 ID 更具体，两者都不能被其他凭据形式的拒绝覆盖。
+      if (reason && (!failureReason || failureReason === 'invalid-access-token'
+        || (failureReason === 'needs-user-id' && reason === 'invalid-user-id'))) {
         failureReason = reason;
         options?.onProfileResult?.(reason);
       }
@@ -1124,7 +1127,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (res?.success && res?.data) {
         return this.readBalance(baseUrl, res.data);
       }
-      rememberFailure(typeof res?.message === 'string' ? res.message : null);
+      rememberFailure(newApiResponseMessage(res));
     } catch (err) {
       rememberFailure(this.formatRequestErrorMessage(err));
     }
