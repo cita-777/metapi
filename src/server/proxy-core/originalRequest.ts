@@ -6,6 +6,7 @@ import { hasOauthProvider, isApiKeyConnection } from '../services/accountExtraCo
 import { matchesPayloadRules } from '../services/payloadRules.js';
 import { buildOriginalRequestHeaders } from '../services/upstreamRequestBuilder.js';
 import { isRecord } from '../shared/values.js';
+import { ensureCompactResponsesJsonAcceptHeader } from './capabilities/responsesCompact.js';
 import type { ProxyRuntimeRequest } from './executors/types.js';
 import { patchOriginalModel } from './originalModel.js';
 import { originalRequestText } from './originalRequestCapture.js';
@@ -113,13 +114,15 @@ export function prepareOriginalRequest<T extends ProxyPost>(normal: T, input: Or
   }
   const { protocol } = decision;
   let path = normal.path;
+  let headers = buildOriginalRequestHeaders(request.headers, protocol, selected.tokenValue);
   if (protocol === 'messages') {
     const beta = (request.query as Record<string, unknown>).beta;
     path = path.split('?', 1)[0] + (beta === 'true' || beta === 'false' ? '?beta=' + beta : '');
+  } else if (protocol === 'responses' && downstreamPath.endsWith('/compact')) {
+    headers = ensureCompactResponsesJsonAcceptHeader(headers, { sitePlatform: site.platform });
   }
   const attempt = {
-    ...normal, path, body: decision.body, requestBody: decision.mode,
-    headers: buildOriginalRequestHeaders(request.headers, protocol, selected.tokenValue),
+    ...normal, path, headers, body: decision.body, requestBody: decision.mode,
   };
   prepared.set(attempt, { text: decision.text, path, body: attempt.body, headers: { ...attempt.headers } });
   return attempt;

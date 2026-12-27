@@ -14,7 +14,7 @@ const retryLabels: Record<ProxyRetryReason, string> = {
 };
 const bodyLabels: Record<RequestBodyMode, string> = {
   original: '请求原样', model: '仅改模型', credentials: '已处理（账户凭据）', protocol: '已处理（协议转换）',
-  stream: '已处理（流式转换）', session: '已处理（会话要求）', policy: '已处理（改写规则）',
+  stream: '已处理（流式转换）', session: '已处理（会话要求）', policy: '已处理（改写规则或站点要求）',
   files: '已处理（文件解析）', source: '已处理（原文不可用）', modified: '已处理（正文变更）', retry: '已处理（兼容重发）',
 };
 const endLabels: Record<StreamEndReason, string> = {
