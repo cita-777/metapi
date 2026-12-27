@@ -10,6 +10,7 @@ import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpoi
 const fetchModelPricingCatalogMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const refreshOauthAccessTokenSingleflightMock = vi.fn();
+const getAvailableModelsMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const selectPreferredChannelMock = vi.fn();
@@ -69,6 +70,7 @@ vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
+    getAvailableModels: () => getAvailableModelsMock(),
     selectChannel: (...args: unknown[]) => selectChannelMock(...args),
     selectNextChannel: (...args: unknown[]) => selectNextChannelMock(...args),
     selectPreferredChannel: (...args: unknown[]) => selectPreferredChannelMock(...args),
@@ -189,6 +191,7 @@ describe('gemini native proxy routes', () => {
     fetchModelPricingCatalogMock.mockReset();
     refreshModelsAndRebuildRoutesMock.mockReset();
     refreshOauthAccessTokenSingleflightMock.mockReset();
+    getAvailableModelsMock.mockResolvedValue(['gemini-2.5-flash', 'gemini-2.0-flash']);
     selectChannelMock.mockReset();
     selectNextChannelMock.mockReset();
     selectPreferredChannelMock.mockReset();
@@ -393,13 +396,11 @@ describe('gemini native proxy routes', () => {
       tokenValue: 'openai-access-token',
       actualModel: 'gpt-4.1',
     });
+    getAvailableModelsMock.mockResolvedValue(['gemini-2.5-flash']);
     dbSelectAllMock
       .mockResolvedValueOnce([
         { modelName: 'gpt-4.1' },
         { modelName: 'claude-sonnet-4-5-20250929' },
-      ])
-      .mockResolvedValueOnce([
-        { displayName: 'gemini-2.5-flash' },
       ]);
 
     const response = await app.inject({

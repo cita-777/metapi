@@ -272,6 +272,7 @@ export function classifySiteApiEndpointFailure(
 export async function selectSiteApiEndpointTarget(
   site: SiteRow,
   now?: string | Date,
+  requiredBaseUrl?: string,
 ): Promise<SiteApiEndpointTarget | null> {
   const nowIso = toIsoTimestamp(now);
   const endpoints: SiteApiEndpointRow[] = await db.select().from(schema.siteApiEndpoints)
@@ -280,11 +281,13 @@ export async function selectSiteApiEndpointTarget(
     .all();
 
   if (endpoints.length === 0) {
+    const baseUrl = normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, site.url));
+    if (requiredBaseUrl && requiredBaseUrl !== baseUrl) return null;
     return {
       kind: 'site-fallback',
       siteId: site.id,
       endpointId: null,
-      baseUrl: normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, site.url)),
+      baseUrl,
       configuredEndpointCount: 0,
       endpoint: null,
     };
@@ -296,6 +299,7 @@ export async function selectSiteApiEndpointTarget(
   });
   if (valid.length === 0) throw new OpenRouterUrlError();
   const eligible = valid
+    .filter(({ url }) => !requiredBaseUrl || normalizeSiteApiEndpointBaseUrl(url) === requiredBaseUrl)
     .filter(({ endpoint }) => (endpoint.enabled ?? true) && !isEndpointCoolingDown(endpoint, nowIso))
     .sort(({ endpoint: left }, { endpoint: right }) => {
       const sortOrder = (left.sortOrder ?? 0) - (right.sortOrder ?? 0);
@@ -375,6 +379,7 @@ export async function recordSiteApiEndpointSuccess(
 export async function runWithSiteApiEndpointPool<T>(
   site: SiteRow,
   operation: (target: SiteApiEndpointTarget) => Promise<T>,
+  requiredBaseUrl?: string,
 ): Promise<T> {
   throwIfRequestTerminated();
   const leaseResult = await proxyChannelCoordinator.acquireSiteLease({
@@ -395,9 +400,10 @@ export async function runWithSiteApiEndpointPool<T>(
   try {
     while (true) {
       throwIfRequestTerminated();
-      const target = await selectSiteApiEndpointTarget(site);
+      const target = await selectSiteApiEndpointTarget(site, undefined, requiredBaseUrl);
       if (!target) {
         if (lastError) throw lastError;
+        if (requiredBaseUrl) throw new SiteApiEndpointRequestError('原 API 请求地址已不可用', { status: 503 });
         throw new Error('当前站点的 API 请求地址均不可用');
       }
       if (target.endpointId && attemptedEndpointIds.has(target.endpointId)) {

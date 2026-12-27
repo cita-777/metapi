@@ -3,19 +3,15 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { TextDecoder } from 'node:util';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
+import { parseJsonSafe } from '../../shared/values.js';
 import { fetch } from 'undici';
-import { and, eq } from 'drizzle-orm';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
-import { db, schema } from '../../db/index.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
-import { isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
-import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
-import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
@@ -67,56 +63,19 @@ import {
 } from './surfaceRequestContext.js';
 import {
   buildForcedChannelUnavailableMessage,
+  withConversationProtocol,
+  selectProxyChannelForAttempt,
   canRetryChannelSelection,
   getTesterForcedChannelId,
 } from '../channelSelection.js';
 import { writeSurfaceProxyLog, ZERO_PROXY_TOKENS } from '../proxyAccounting.js';
-
-const GEMINI_MODEL_PROBES = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-1.5-flash',
-  'gemini-pro',
-];
+import {
+  createGeminiModelPages, filterGeminiListedModels, geminiListCandidates,
+  readRouteAwareGeminiModels, selectGeminiListSource,
+} from './geminiModelList.js';
 
 function isAntigravityPlatform(platform: string): boolean {
   return platform.trim().toLowerCase() === 'antigravity';
-}
-
-async function selectGeminiChannel(request: FastifyRequest) {
-  const policy = getDownstreamRoutingPolicy(request);
-  for (const candidate of GEMINI_MODEL_PROBES) {
-    const selected = await tokenRouter.selectChannel(candidate, policy);
-    if (selected) return selected;
-  }
-  return null;
-}
-
-async function selectNextGeminiProbeChannel(request: FastifyRequest, excludeChannelIds: number[]) {
-  const policy = getDownstreamRoutingPolicy(request);
-  for (const candidate of GEMINI_MODEL_PROBES) {
-    const selected = await tokenRouter.selectNextChannel(candidate, excludeChannelIds, policy);
-    if (selected) return selected;
-  }
-  return null;
-}
-
-async function selectPreferredGeminiProbeChannel(
-  request: FastifyRequest,
-  forcedChannelId: number,
-  excludeChannelIds: number[],
-) {
-  const policy = getDownstreamRoutingPolicy(request);
-  for (const candidate of GEMINI_MODEL_PROBES) {
-    const selected = await tokenRouter.selectPreferredChannel(
-      candidate,
-      forcedChannelId,
-      policy,
-      excludeChannelIds,
-    );
-    if (selected) return selected;
-  }
-  return null;
 }
 
 function resolveDownstreamPath(request: FastifyRequest): string {
@@ -131,88 +90,22 @@ function resolveUpstreamPath(apiVersion: string, modelActionPath: string): strin
   return `/${normalizedVersion}/${normalizedAction}`;
 }
 
-function hasDownstreamModelRestrictions(policy: DownstreamRoutingPolicy): boolean {
-  return policy.supportedModels.length > 0 || policy.allowedRouteIds.length > 0 || policy.denyAllWhenEmpty === true;
-}
-
-function extractGeminiListedModelName(item: unknown): string {
-  if (!item || typeof item !== 'object') return '';
-  const rawName = typeof (item as { name?: unknown }).name === 'string'
-    ? (item as { name: string }).name.trim()
-    : '';
-  if (!rawName) return '';
-  return rawName.startsWith('models/') ? rawName.slice('models/'.length) : rawName;
-}
-
-async function filterGeminiListedModelsForPolicy(
-  payload: unknown,
-  request: FastifyRequest,
-): Promise<unknown> {
-  if (!payload || typeof payload !== 'object' || !Array.isArray((payload as { models?: unknown[] }).models)) {
-    return payload;
-  }
-
-  const policy = getDownstreamRoutingPolicy(request);
-  if (!hasDownstreamModelRestrictions(policy)) {
-    return payload;
-  }
-
-  const filteredModels: unknown[] = [];
-  for (const item of (payload as { models: unknown[] }).models) {
-    const modelName = extractGeminiListedModelName(item);
-    if (!modelName) continue;
-    if (!await isModelAllowedByPolicyOrAllowedRoutes(modelName, policy)) continue;
-    const decision = await tokenRouter.explainSelection(modelName, [], policy);
-    if (decision.selectedChannelId == null) continue;
-    filteredModels.push(item);
-  }
-
-  return {
-    ...(payload as Record<string, unknown>),
-    models: filteredModels,
-  };
-}
-
-async function readRouteAwareGeminiModels(request: FastifyRequest): Promise<Array<{ name: string; displayName: string }>> {
-  const policy = getDownstreamRoutingPolicy(request);
-  const rows = await db.select({ modelName: schema.modelAvailability.modelName })
-    .from(schema.modelAvailability)
-    .innerJoin(schema.accounts, eq(schema.modelAvailability.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(and(
-      eq(schema.modelAvailability.available, true),
-      eq(schema.accounts.status, 'active'),
-      eq(schema.sites.status, 'active'),
-    ))
-    .all();
-  const routeAliases = await db.select({ displayName: schema.tokenRoutes.displayName })
-    .from(schema.tokenRoutes)
-    .where(eq(schema.tokenRoutes.enabled, true))
-    .all();
-  const deduped = Array.from(new Set([
-    ...rows.map((row) => row.modelName.trim()).filter(Boolean),
-    ...routeAliases.map((row) => (row.displayName ?? '').trim()).filter(Boolean),
-  ])).sort();
-
-  const allowed: Array<{ name: string; displayName: string }> = [];
-  for (const modelName of deduped) {
-    if (!await isModelAllowedByPolicyOrAllowedRoutes(modelName, policy)) continue;
-    const decision = await tokenRouter.explainSelection(modelName, [], policy);
-    if (decision.selectedChannelId == null) continue;
-    allowed.push({
-      name: `models/${modelName}`,
-      displayName: modelName,
-    });
-  }
-
-  return allowed;
-}
-
 export async function geminiProxyRoute(app: FastifyInstance) {
+  const pages = createGeminiModelPages();
   const listModels = async (request: FastifyRequest, reply: FastifyReply) => {
     const apiVersion = geminiGenerateContentTransformer.resolveProxyApiVersion(
       request.params as { geminiApiVersion?: string } | undefined,
     );
+    const query = request.query as { pageSize?: string; pageToken?: string };
+    const keyId = getProxyAuthContext(request)?.keyId ?? null;
+    const page = query.pageToken ? pages.read(query.pageToken, apiVersion, keyId) : undefined;
+    if ((query.pageToken !== undefined && !page)
+      || (query.pageSize !== undefined && (typeof query.pageSize !== 'string'
+        || !/^\d+$/.test(query.pageSize) || !Number.isSafeInteger(Number(query.pageSize))))) {
+      return reply.code(400).send({ error: { message: 'Invalid pageSize or expired pageToken', type: 'invalid_request_error' } });
+    }
+    const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
+    const candidates = page && 'upstreamToken' in page ? [page.model] : await geminiListCandidates(policy);
     const downstreamPath = resolveDownstreamPath(request);
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -235,22 +128,21 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     });
     let retryCount = 0;
     let lastStatus = 503;
-    let lastText = 'No available channels for Gemini models';
+    let lastText = JSON.stringify({ error: {
+      message: page ? 'Gemini model list source is unavailable. Restart pagination.' : 'No available channels for Gemini models',
+      type: 'server_error',
+    } });
     let lastContentType = 'application/json';
 
     while (retryCount <= getProxyMaxChannelRetries()) {
-      const selected = forcedChannelId !== null
-        ? (retryCount === 0
-          ? await selectPreferredGeminiProbeChannel(request, forcedChannelId, excludeChannelIds)
-          : null)
-        : (retryCount === 0
-          ? await selectGeminiChannel(request)
-          : await selectNextGeminiProbeChannel(request, excludeChannelIds));
-      if (!selected) {
-        await finalizeDebugFailure(lastStatus, lastText, null);
+      const source = await selectGeminiListSource(
+        page ? [page.model] : candidates, policy, excludeChannelIds, forcedChannelId, page,
+      );
+      if (!source) {
+        await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
-
+      const { model, selected } = source;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey: null,
@@ -262,30 +154,43 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         selectedSitePlatform: selected.site.platform,
       });
 
+      let baseUrl = '';
       try {
-        if (!isDirectGeminiFamilyPlatform(selected.site.platform)) {
-          let models = await readRouteAwareGeminiModels(request);
-          if (models.length <= 0) {
-            await routeRefreshWorkflow.refreshModelsAndRebuildRoutes();
-            models = await readRouteAwareGeminiModels(request);
+        // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
+        if (!isDirectGeminiFamilyPlatform(selected.site.platform) || isAntigravityPlatform(selected.site.platform)) {
+          const models = await readRouteAwareGeminiModels(candidates, policy);
+          if (!models.length) {
+            await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
+            return reply.code(lastStatus).type(lastContentType).send(lastText);
           }
+          const offset = page && 'offset' in page ? page.offset : 0;
+          const end = offset + (Number(query.pageSize) || models.length);
+          const payload = {
+            models: models.slice(offset, end),
+            ...(end < models.length ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, { offset: end }) } : {}),
+          };
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
               retryCount,
               pathKind: 'route-aware-gemini-models',
             },
           });
-          await finalizeDebugSuccess(200, null, { 'content-type': 'application/json' }, { models });
-          return reply.code(200).send({ models });
+          await finalizeDebugSuccess(200, null, { 'content-type': 'application/json' }, payload);
+          return reply.code(200).send(payload);
         }
 
         let targetUrl = '';
+        const pinned = page && 'upstreamToken' in page ? page : undefined;
         const upstreamPath = `/${apiVersion}/models`;
         // 模型列表也受站点并发上限约束，读取完响应后才释放租约。
         const upstream = await runWithSurfaceSiteConcurrency(selected.site, async (siteBaseUrl) => {
-          targetUrl = geminiGenerateContentTransformer.resolveModelsUrl(siteBaseUrl, apiVersion, selected.tokenValue);
-          return fetch(targetUrl, { method: 'GET' });
-        });
+          baseUrl = siteBaseUrl;
+          const url = new URL(geminiGenerateContentTransformer.resolveModelsUrl(siteBaseUrl, apiVersion, selected.tokenValue));
+          if (query.pageSize !== undefined) url.searchParams.set('pageSize', query.pageSize);
+          if (pinned) url.searchParams.set('pageToken', pinned.upstreamToken);
+          targetUrl = url.origin + url.pathname;
+          return fetch(url.href, { method: 'GET', redirect: 'error' });
+        }, pinned?.baseUrl);
         const text = await readRuntimeResponseText(upstream);
         await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
           attemptIndex: retryCount,
@@ -297,7 +202,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           requestBody: null,
           responseStatus: upstream.status,
           responseHeaders: buildSurfaceProxyDebugResponseHeaders(upstream),
-          responseBody: parseSurfaceProxyDebugTextPayload(text),
+          responseBody: upstream.ok ? null : parseSurfaceProxyDebugTextPayload(text),
           rawErrorText: upstream.ok ? null : text,
           recoverApplied: false,
           downgradeDecision: false,
@@ -312,7 +217,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             status: upstream.status,
             errorText: text,
           }, selected.account.id, selected.sourceSnapshot);
-          if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+          if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
             retryCount += 1;
             continue;
           }
@@ -320,19 +225,18 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply.code(lastStatus).type(lastContentType).send(lastText);
         }
 
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          await finalizeDebugSuccess(upstream.status, upstreamPath, buildSurfaceProxyDebugResponseHeaders(upstream), text);
-          return reply.code(upstream.status).type(upstream.headers.get('content-type') || 'application/json').send(text);
-        }
-        const filtered = await filterGeminiListedModelsForPolicy(parsed, request);
+        const { models, nextPageToken } = await filterGeminiListedModels(parseJsonSafe(text), policy);
+        const filtered = {
+          models,
+          ...(nextPageToken ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, {
+            baseUrl, upstreamToken: nextPageToken,
+          }) } : {}),
+        };
         await finalizeDebugSuccess(upstream.status, upstreamPath, buildSurfaceProxyDebugResponseHeaders(upstream), filtered);
         return reply.code(upstream.status).send(filtered);
       } catch (error) {
         const failure = getSurfaceRequestFailure(error);
-        if (!failure.isSiteConcurrencyBusy) {
+        if (!failure.isSiteConcurrencyBusy && !(page && !baseUrl)) {
           await tokenRouter.recordFailure(selected.channel.id, {
             status: failure.status,
             errorText: failure.message,
@@ -346,7 +250,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             type: failure.isSiteConcurrencyBusy ? 'server_error' : 'upstream_error',
           },
         });
-        if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+        if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
           retryCount += 1;
           continue;
         }
@@ -398,9 +302,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       });
     }
 
-    const policy = getDownstreamRoutingPolicy(request);
+    const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
     const downstreamHeaders = withoutConnectionHeaders(request.headers);
-    const forcedChannelId = getTesterForcedChannelId({
+    let forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
@@ -428,16 +332,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     let lastContentType = 'application/json';
 
     while (retryCount <= getProxyMaxChannelRetries()) {
-      const selected = forcedChannelId !== null
-        ? (retryCount === 0
-          ? await tokenRouter.selectPreferredChannel(requestedModel, forcedChannelId, policy, excludeChannelIds)
-          : null)
-        : (retryCount === 0
-          ? await tokenRouter.selectChannel(requestedModel, policy)
-          : await tokenRouter.selectNextChannel(requestedModel, excludeChannelIds, policy));
+      const selected = await selectProxyChannelForAttempt({
+        requestedModel, downstreamPolicy: policy, excludeChannelIds, retryCount, forcedChannelId, refreshOnMiss: false,
+      });
       if (!selected) {
-        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
-        if (forcedChannelId !== null) {
+        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, policy.protocolRouting);
+        if (forcedChannelId !== null || (retryCount === 0 && policy.protocolRouting?.mode === 'strict')) {
           lastStatus = 503;
           lastContentType = 'application/json';
           lastText = JSON.stringify({
@@ -463,6 +363,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
 
+      if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey: null,
@@ -491,7 +392,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       );
       let oauth = getOauthInfoFromAccount(selected.account);
       const isInternalGemini = isAntigravityPlatform(selected.site.platform);
-      const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform);
+      const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform)
+        || selected.protocolSupport === 'supported';
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';
 
@@ -988,6 +890,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             hasNonImageFileInput,
             conversationFileSummary,
           },
+          { protocolRouting: policy.protocolRouting, protocolSupport: selected.protocolSupport },
         );
         const endpointRuntimeContext = {
           accountId: selected.account.id,

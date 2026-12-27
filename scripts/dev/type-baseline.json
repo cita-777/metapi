@@ -2,7 +2,6 @@
   "noImplicitAny": {
     "src/server/proxy-core/runtime/codexWebsocketRuntime.ts": 2,
     "src/server/proxy-core/runtime/types.ts": 1,
-    "src/server/proxy-core/surfaces/geminiSurface.ts": 2,
     "src/server/proxy-core/surfaces/responsesWebsocketSurface.ts": 2,
     "src/server/routes/api/accountTokens.ts": 1,
     "src/server/routes/api/accounts.ts": 8,

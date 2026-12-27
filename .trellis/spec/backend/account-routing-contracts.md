@@ -71,6 +71,12 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 
 粘性绑定按下游 Key、客户端、请求路径、模型和会话隔离，适用于 Session、OAuth 和 API Key 渠道；仍须通过路由资格与健康检查，失败/失效释放绑定。该改动不把 Session 专属并发锁扩展到 API Key。
 
+对话请求通过 `DownstreamRoutingPolicy.protocolRouting` 传递协议和策略。字段缺省或模式为 `default` 时直接复用原候选，不读协议证据、不额外消耗随机数。普通选择、预览、指定、粘性、换通道与全部解释入口共用 `TokenRouter.selectProtocolTier`。先检查实际模型、密钥授权、站点、账号、令牌、冷却和本次已尝试项，再按请求的文件和工具前文约束筛选。解释结果中，被后移的候选保留资格且本轮概率为零，被排除的候选不可用。
+
+选路和 `countModelProtocolChannels` 用同一函数读取实际模型在当前账号身份下的缓存目录与运行时证据，交给 `channelProtocolSupport` 判断。不得在此处取价、探测或触发路由刷新。OAuth 池按可用成员中的最高档计一个外层通道，实际派发也只在该档成员内选择。筛选不得改写缓存中的成员集合。
+
+`prefer` 只把当前最高可用档交给原路由策略，档次依次是支持、未知、不支持。换通道重新计算，沿用请求尝试上限。首选或粘性通道低于当前档时重新选择，成功后按原规则更新绑定。`strict` 只允许已确认支持的候选。回归见 `tokenRouter.downstream-policy.test.ts` 与 `tokenRouter.oauth-route-units.test.ts`。
+
 Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的默认版本和 User-Agent。升级时核对官方稳定 Release，保留显式下游版本；HTTP、重试及多轮请求均必须保留 `store=false`。
 
 桌面主进程使用 `app.getVersion()`，不能从打包后的 Resources 工作目录推断版本。

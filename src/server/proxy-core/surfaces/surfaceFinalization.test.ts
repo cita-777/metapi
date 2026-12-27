@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
 vi.mock('../../services/tokenRouter.js', () => ({
-  tokenRouter: { selectPreferredChannel: mocks.select, recordSuccess: vi.fn(), recordFailure: mocks.failure },
+  tokenRouter: {
+    getAvailableModels: async () => ['requested'],
+    selectPreferredChannel: mocks.select, recordSuccess: vi.fn(), recordFailure: mocks.failure,
+  },
 }));
 vi.mock('../../services/proxyLogStore.js', () => ({ insertProxyLog: vi.fn() }));
 vi.mock('../../services/alertService.js', () => ({ reportProxyAllFailed: vi.fn(), reportTokenExpired: vi.fn() }));
@@ -99,8 +102,7 @@ describe('surface 调试收尾、固定通道重试和请求头', () => {
     mocks.select.mockResolvedValue(null);
     const response = await inject(testCase);
     expect(response.statusCode).toBe(503);
-    expectFinal('failed', 503, null, { 'content-type': 'application/json' },
-      testCase.path === '/v1beta/models' ? 'No available channels for Gemini models' : response.json());
+    expectFinal('failed', 503, null, { 'content-type': 'application/json' }, response.json());
   });
 
   describe.each([chat, responses, count])('$path 固定通道终止重试', (testCase) => {

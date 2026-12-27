@@ -21,7 +21,7 @@ import {
 } from '../config.js';
 import { getAdapter } from './platforms/index.js';
 import type { ModelProtocolCounts } from '../shared/modelsMarketplace.js';
-import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence } from './channelProtocolSupport.js';
+import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence, type ProtocolSupport } from './channelProtocolSupport.js';
 import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
 import {
@@ -74,9 +74,31 @@ interface RouteMatch {
   }>;
 }
 
-type RouteChannelCandidate = RouteMatch['channels'][number];
+type RouteChannelCandidate = RouteMatch['channels'][number] & { protocolSupport?: ProtocolSupport };
+
+function protocolEvidence({ site, account }: Pick<RouteChannelCandidate, 'site' | 'account'>, modelName: string) {
+  return {
+    siteId: site.id, accountId: account.id, identityRevision: account.identityRevision,
+    modelName, platform: site.platform,
+    supportedEndpointTypes: getCachedModelEndpointTypes({ site, account, modelName }),
+  };
+}
+
+function evaluateProtocolSupport(
+  evidence: ReturnType<typeof protocolEvidence>[],
+  protocol: typeof conversationProtocols[number],
+  routing?: DownstreamRoutingPolicy['protocolRouting'],
+) {
+  const states = evidence.map((member) => channelProtocolSupport({
+    ...member, runtime: readChannelProtocolEvidence(member, protocol),
+  }, protocol, routing?.protocol === protocol ? routing : undefined));
+  const support: ProtocolSupport = states.includes('supported') ? 'supported'
+    : states.includes('unknown') ? 'unknown' : 'unsupported';
+  return { support, states };
+}
 
 interface SelectedChannel {
+  protocolSupport?: ProtocolSupport;
   sourceSnapshot: ProxySourceSnapshot;
   channel: typeof schema.routeChannels.$inferSelect;
   account: typeof schema.accounts.$inferSelect;
@@ -2024,17 +2046,10 @@ export class TokenRouter {
       if (this.getCandidateEligibilityReasons(candidate, options).length) continue;
       seen.add(candidate.channel.id);
       const members = isOauthRouteUnitCandidate(candidate) ? this.getEligibleRouteUnitMembers(candidate, options) : [candidate];
-      const evidence = members.map(({ site, account }) => ({
-        siteId: site.id, accountId: account.id, identityRevision: account.identityRevision,
-        modelName: actualModel, platform: site.platform,
-        supportedEndpointTypes: getCachedModelEndpointTypes({ site, account, modelName: actualModel }),
-      }));
+      const evidence = members.map((member) => protocolEvidence(member, actualModel));
       for (const protocol of conversationProtocols) {
-        const states = evidence.map((member) => channelProtocolSupport({
-          ...member, runtime: readChannelProtocolEvidence(member, protocol),
-        }, protocol));
         // OAuth 池始终按一个外层通道计数。
-        const support = states.includes('supported') ? 'supported' : states.includes('unknown') ? 'unknown' : 'unsupported';
+        const { support } = evaluateProtocolSupport(evidence, protocol, downstreamPolicy.protocolRouting);
         counts[protocol][support] += 1;
       }
     }
@@ -2133,6 +2148,13 @@ export class TokenRouter {
     const excludeChannelIds = options.excludeChannelIds ?? [];
     const downstreamPolicy = options.downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
 
+    if (!isModelAllowedByDownstreamPolicy(requestedModel, downstreamPolicy)) {
+      return {
+        requestedModel, actualModel: requestedModel, matched: false,
+        summary: ['下游密钥不允许此模型'], candidates: [],
+      };
+    }
+
     if (!match) {
       return {
         requestedModel,
@@ -2164,7 +2186,7 @@ export class TokenRouter {
       summary.push(`按显示名命中：${normalizeRouteDisplayName(match.route.displayName)}`);
       summary.push('显示名仅用于聚合展示，实际转发模型按选中通道来源模型决定');
     }
-    const available: RouteChannelCandidate[] = [];
+    const eligibleRows: RouteChannelCandidate[] = [];
     const candidates: RouteDecisionCandidate[] = [];
     const candidateMap = new Map<number, RouteDecisionCandidate>();
     function getDecisionCandidate(channelId: number) {
@@ -2172,6 +2194,18 @@ export class TokenRouter {
       assert(candidate);
       return candidate;
     }
+    const getSelectedDecision = (selected: RouteChannelCandidate) => {
+      const decision = getDecisionCandidate(selected.channel.id);
+      if (selected.protocolSupport && isOauthRouteUnitCandidate(selected)) {
+        const member = this.selectRouteUnitMember(selected, requestedModel, downstreamPolicy, nowIso, nowMs, excludeChannelIds);
+        if (member) {
+          decision.accountId = member.account.id;
+          decision.username = member.account.username || `account-${member.account.id}`;
+          decision.siteName = member.site.name || 'unknown';
+        }
+      }
+      return decision;
+    };
 
     for (const row of match.channels) {
       const reasonParts = this.getCandidateEligibilityReasons(row, {
@@ -2211,12 +2245,17 @@ export class TokenRouter {
       candidateMap.set(candidate.channelId, candidate);
 
       if (eligible) {
-        available.push(row);
+        eligibleRows.push(row);
       }
     }
 
+    const available = this.selectProtocolTier(eligibleRows, match, mappedModel, {
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+    }, candidateMap);
     if (available.length === 0) {
-      summary.push('没有可用通道（全部被禁用、站点不可用、冷却或令牌不可用）');
+      summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
+        ? `没有已确认支持 ${downstreamPolicy.protocolRouting.protocol} 协议的可用通道`
+        : '没有可用通道（全部被禁用、站点不可用、冷却或令牌不可用）');
       return {
         requestedModel,
         actualModel: mappedModel,
@@ -2268,7 +2307,7 @@ export class TokenRouter {
         };
       }
 
-      const selectedChannel = getDecisionCandidate(selected.channel.id);
+      const selectedChannel = getSelectedDecision(selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
       const actualModel = resolveActualModelForSelectedChannel(
         requestedModel,
@@ -2289,7 +2328,7 @@ export class TokenRouter {
         routeId: match.route.id,
         modelPattern: match.route.modelPattern,
         selectedChannelId: selected.channel.id,
-        selectedAccountId: selected.account.id,
+        selectedAccountId: selectedChannel.accountId,
         selectedLabel,
         summary,
         candidates,
@@ -2433,7 +2472,7 @@ export class TokenRouter {
       }
       summary.push(summaryParts.join('，'));
 
-      const selectedChannel = getDecisionCandidate(weighted.selected.channel.id);
+      const selectedChannel = getSelectedDecision(weighted.selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
       const actualModel = resolveActualModelForSelectedChannel(
         requestedModel,
@@ -2453,7 +2492,7 @@ export class TokenRouter {
         routeId: match.route.id,
         modelPattern: match.route.modelPattern,
         selectedChannelId: weighted.selected.channel.id,
-        selectedAccountId: weighted.selected.account.id,
+        selectedAccountId: selectedChannel.accountId,
         selectedLabel,
         summary,
         candidates,
@@ -2539,7 +2578,7 @@ export class TokenRouter {
       };
     }
 
-    const selectedChannel = getDecisionCandidate(selected.channel.id);
+    const selectedChannel = getSelectedDecision(selected);
     const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
     const actualModel = resolveActualModelForSelectedChannel(
       requestedModel,
@@ -2559,7 +2598,7 @@ export class TokenRouter {
       routeId: match.route.id,
       modelPattern: match.route.modelPattern,
       selectedChannelId: selected.channel.id,
-      selectedAccountId: selected.account.id,
+      selectedAccountId: selectedChannel.accountId,
       selectedLabel,
       summary,
       candidates,
@@ -3018,15 +3057,78 @@ export class TokenRouter {
   /**
    * Get all available models (aggregated from all routes).
    */
-  async getAvailableModels(): Promise<string[]> {
+  async getAvailableModels(downstreamPolicy?: DownstreamRoutingPolicy): Promise<string[]> {
     const routes = await loadEnabledRoutes();
     const exposed = buildVisibleEnabledRoutes(routes)
-      .map((route) => getExposedModelNameForRoute(route).trim())
+      .map((route) => {
+        const name = getExposedModelNameForRoute(route).trim();
+        // 密钥可能只允许真实模型名，别名不匹配时让列表入口按实际路由继续验权。
+        return downstreamPolicy && !isModelAllowedByDownstreamPolicy(name, downstreamPolicy)
+          ? route.modelPattern.trim() : name;
+      })
       .filter((name) => name.length > 0);
     return Array.from(new Set(exposed));
   }
 
   // --- Private methods ---
+
+  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateEligibilityOptions) {
+    const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
+    const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
+    }).length === 0);
+    return this.selectProtocolTier(eligible, match, mappedModel, options);
+  }
+
+  /** 每次换通道先排除已尝试项，再把最高可用档交给原来的路由策略。不要修改共享的路由快照。 */
+  private selectProtocolTier(
+    eligible: RouteChannelCandidate[],
+    match: RouteMatch,
+    mappedModel: string,
+    options: CandidateEligibilityOptions,
+    explanations?: Map<number, RouteDecisionCandidate>,
+  ): RouteChannelCandidate[] {
+    const routing = options.downstreamPolicy?.protocolRouting;
+    if (!routing || routing.mode === 'default') return eligible;
+    const { protocol, mode } = routing;
+    const tiers: Record<ProtocolSupport, RouteChannelCandidate[]> = { supported: [], unknown: [], unsupported: [] };
+    for (const candidate of eligible) {
+      const { channel } = candidate;
+      const actualModel = resolveActualModelForSelectedChannel(options.requestedModel, match.route, mappedModel, channel.sourceModel);
+      const pooled = isOauthRouteUnitCandidate(candidate);
+      const members = pooled ? this.getEligibleRouteUnitMembers(candidate, { ...options, actualModel }) : [];
+      const dispatchable = options.excludeChannelIds?.includes(channel.id)
+        ? members.filter(({ member }) => !isChannelRecentlyFailed(member))
+        : members;
+      if (pooled && !dispatchable.length) {
+        const decision = explanations?.get(channel.id);
+        if (decision) Object.assign(decision, { eligible: false, reason: '路由池没有剩余可用成员' });
+        continue;
+      }
+      const evidence = (pooled ? dispatchable : [candidate]).map((member) => protocolEvidence(member, actualModel));
+      const { support, states } = evaluateProtocolSupport(evidence, protocol, routing);
+      tiers[support].push({
+        ...candidate, protocolSupport: support,
+        routeUnitMembers: pooled ? dispatchable.filter((_, index) => states[index] === support) : candidate.routeUnitMembers,
+      });
+    }
+    const best = mode === 'strict' || tiers.supported.length ? tiers.supported
+      : tiers.unknown.length ? tiers.unknown : tiers.unsupported;
+    if (explanations) {
+      for (const tier of [tiers.unknown, tiers.unsupported]) {
+        if (tier === best) continue;
+        for (const candidate of tier) {
+          const decision = explanations.get(candidate.channel.id);
+          if (!decision) continue;
+          const state = tier === tiers.unknown ? '支持情况未知' : '不支持当前请求';
+          decision.eligible = mode !== 'strict';
+          decision.reason = `${protocol} 协议${state}，${mode === 'strict' ? '仅同协议，已排除' : '同协议优先，后移'}`;
+        }
+      }
+    }
+    return best;
+  }
 
   private async selectFromMatch(
     match: RouteMatch,
@@ -3045,16 +3147,9 @@ export class TokenRouter {
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = match.channels.filter((candidate) => (
-      this.getCandidateEligibilityReasons(candidate, {
-        requestedModel,
-        actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
-        bypassSourceModelCheck,
-        excludeChannelIds,
-        nowIso,
-        downstreamPolicy,
-      }).length === 0
-    ));
+    const available = this.getAvailableCandidates(match, mappedModel, {
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+    });
 
     if (available.length === 0) return null;
 
@@ -3182,16 +3277,9 @@ export class TokenRouter {
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = match.channels.filter((candidate) => (
-      this.getCandidateEligibilityReasons(candidate, {
-        requestedModel,
-        actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
-        bypassSourceModelCheck,
-        excludeChannelIds,
-        nowIso,
-        downstreamPolicy,
-      }).length === 0
-    ));
+    const available = this.getAvailableCandidates(match, mappedModel, {
+      requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+    });
 
     const preferred = available.find((candidate) => candidate.channel.id === preferredChannelId);
     if (!preferred) return null;

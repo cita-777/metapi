@@ -1,6 +1,6 @@
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
@@ -29,6 +29,84 @@ describe('TokenRouter downstream policy', () => {
 
   afterAll(() => {
     invalidateTokenRouterCache();
+  });
+
+  it.each(['weighted', 'stable_first', 'round_robin'])('%s 将同协议档用于预览、指定、换通道和全部解释入口', async (routingStrategy) => {
+    const model = 'routing-test';
+    const router = new TokenRouter();
+    const routeId = 71;
+    await db.insert(schema.tokenRoutes).values({ id: routeId, modelPattern: model, routingStrategy }).run();
+    for (const [index, platform] of ['claude', 'new-api', 'codex', 'codex'].entries()) {
+      const id = 101 + index;
+      await db.insert(schema.sites).values({ id, name: platform, url: 'https://test.example/' + id, platform }).run();
+      await db.insert(schema.accounts).values({ id, siteId: id, accessToken: 'synthetic', apiToken: 'sample' }).run();
+      await db.insert(schema.routeChannels).values({ id, routeId, accountId: id, priority: index }).run();
+    }
+    const prefer = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { protocol: 'responses', mode: 'prefer' } } as const;
+    const strict = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { protocol: 'responses', mode: 'strict' } } as const;
+    expect((await router.previewSelectedChannel(model, prefer))?.channel.id).toBe(103);
+    expect(await router.selectPreferredChannel(model, 102, prefer)).toBeNull();
+    expect((await router.selectPreferredChannel(model, 104, prefer))?.channel.id).toBe(104);
+    expect(await router.selectPreferredChannel(model, 101, strict)).toBeNull();
+    expect((await router.selectNextChannel(model, [103], prefer))?.channel.id).toBe(104);
+    expect((await router.selectNextChannel(model, [103, 104], prefer))?.channel.id).toBe(102);
+    expect((await router.selectNextChannel(model, [102, 103, 104], prefer))?.channel.id).toBe(101);
+    expect(await router.selectNextChannel(model, [103, 104], strict)).toBeNull();
+    for (const policy of [prefer, strict]) {
+      const decisions = [
+        await router.explainSelection(model, [], policy),
+        await router.explainSelectionForRoute(routeId, model, [], policy),
+        await router.explainSelectionRouteWide(routeId, policy),
+        (await router.explainSelectionRouteWideBatch([routeId], policy))[routeId],
+      ];
+      for (const decision of decisions) {
+        expect([103, 104]).toContain(decision.selectedChannelId);
+        for (const id of [101, 102]) {
+          expect(decision.candidates.find((row) => row.channelId === id)).toMatchObject({
+            reason: expect.stringContaining('responses'), eligible: policy === prefer, probability: 0,
+          });
+        }
+      }
+    }
+    expect([103, 104]).toContain((await router.selectChannel(model, strict))?.channel.id);
+    const denied = { ...strict, supportedModels: ['another-model'] };
+    expect((await router.explainSelection(model, [], denied)).selectedChannelId).toBeUndefined();
+  });
+
+  it('同档保留权重和优先级，固定随机数复现旧选择，选路和计数仅读缓存', async () => {
+    const model = 'weighted-test';
+    const routeId = 72;
+    const router = new TokenRouter();
+    await db.insert(schema.tokenRoutes).values({ id: routeId, modelPattern: model }).run();
+    for (const [id, priority, weight] of [[201, 0, 10], [202, 0, 90], [203, 1, 1000]]) {
+      await db.insert(schema.sites).values({ id, name: model, url: 'https://test.example/' + id, platform: 'codex' }).run();
+      await db.insert(schema.accounts).values({ id, siteId: id, accessToken: 'synthetic', apiToken: 'sample' }).run();
+      await db.insert(schema.routeChannels).values({ id, routeId, accountId: id, priority, weight }).run();
+    }
+    const random = vi.spyOn(Math, 'random');
+    const pricing = await import('./modelPricingService.js');
+    const fetchCatalog = vi.spyOn(pricing, 'fetchModelPricingCatalog');
+    const refreshCatalog = vi.spyOn(pricing, 'refreshModelPricingCatalog');
+    try {
+      const original = await router.explainSelection(model);
+      for (const mode of ['default', 'prefer', 'strict'] as const) {
+        const policy = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode, protocol: 'responses' as const } };
+        const decision = await router.explainSelection(model, [], policy);
+        expect(decision.candidates.map((row) => row.probability)).toEqual(original.candidates.map((row) => row.probability));
+        for (const [fraction, expected] of [[0, 201], [0.5, 202], [0.99, 202]]) {
+          random.mockReturnValue(fraction);
+          expect((await router.previewSelectedChannel(model, policy))?.channel.id).toBe(expected);
+        }
+        expect((await router.countModelProtocolChannels([model], policy))[model].responses.supported).toBe(3);
+        expect((await router.selectNextChannel(model, [201, 202], policy))?.channel.id).toBe(203);
+      }
+      expect(fetchCatalog).not.toHaveBeenCalled();
+      expect(refreshCatalog).not.toHaveBeenCalled();
+    } finally {
+      random.mockRestore();
+      fetchCatalog.mockRestore();
+      refreshCatalog.mockRestore();
+    }
   });
 
   it('counts only distinct eligible channels per actual model and downstream policy', async () => {

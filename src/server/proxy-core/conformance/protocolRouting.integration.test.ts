@@ -1,0 +1,491 @@
+import { downstreamFormats, useProxyConformance, type ChannelSpec, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
+import { once } from 'node:events';
+import { eq } from 'drizzle-orm';
+import Fastify from 'fastify';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
+
+const readMode = vi.hoisted(() => vi.fn(() => 'default'));
+vi.mock('../../services/channelProtocolSupport.js', async (load) => ({
+  ...await load<typeof import('../../services/channelProtocolSupport.js')>(),
+  readProtocolRoutingMode: readMode,
+}));
+
+const harness = useProxyConformance();
+let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
+beforeAll(async () => { upstream = await startMockUpstream(); });
+afterAll(() => upstream.close());
+beforeEach(() => {
+  upstream.requests.length = 0;
+  readMode.mockReturnValue('default');
+});
+
+const same = { chat: 'gemini', messages: 'claude', responses: 'codex', gemini: 'gemini' };
+const other = { chat: 'claude', messages: 'gemini', responses: 'claude', gemini: 'claude' };
+const paths = {
+  chat: '/v1beta/openai/chat/completions', messages: '/v1/messages',
+  responses: '/responses', gemini: '/v1beta/models/native:generateContent',
+};
+type Scenario = 'mixed' | 'converted' | 'unknown' | 'cooldown' | 'disabled' | 'excluded';
+
+async function setup(format: DownstreamFormat, scenario: Scenario) {
+  const { db, schema } = await import('../../db/index.js');
+  const channels: ChannelSpec[] = [{ sourceModel: 'first', url: upstream.url }];
+  if (scenario !== 'converted' && scenario !== 'unknown') channels.push({ sourceModel: 'native', url: upstream.url, platform: same[format] });
+  const result = await harness.fixture(scenario === 'unknown' ? 'new-api' : other[format], channels);
+  if (channels.length > 1) {
+    const site = (await db.select().from(schema.sites).all()).at(-1)!;
+    if (scenario === 'excluded') {
+      await db.update(schema.downstreamApiKeys).set({ excludedSiteIds: JSON.stringify([site.id]) })
+        .where(eq(schema.downstreamApiKeys.id, result.key.id)).run();
+    } else if (scenario === 'cooldown' || scenario === 'disabled') {
+      await db.update(schema.routeChannels).set({
+        enabled: scenario !== 'disabled', cooldownUntil: scenario === 'cooldown' ? new Date(Date.now() + 60_000).toISOString() : null,
+      }).where(eq(schema.routeChannels.id, result.channelIds[1])).run();
+    }
+  }
+  return result;
+}
+
+describe.each(downstreamFormats)('%s 下游', (format) => {
+  it.each(['default', 'prefer', 'strict'])('%s 按资格和证据筛选，核对实际端点和发送数', async (mode) => {
+    readMode.mockReturnValue(mode);
+    for (const scenario of ['mixed', 'converted', 'unknown', 'cooldown', 'disabled', 'excluded'] as const) {
+      upstream.requests.length = 0;
+      const { model, key } = await setup(format, scenario);
+      const response = await harness.send(format, model, key.key);
+      const text = await response.text();
+      if (mode === 'strict' && scenario !== 'mixed') {
+        expect(response.status, scenario + text).toBe(503);
+        expect(JSON.parse(text).error.message).toContain(format);
+        expect(upstream.requests).toEqual([]);
+        const { db, schema } = await import('../../db/index.js');
+        const logs = await db.select().from(schema.proxyLogs).where(eq(schema.proxyLogs.downstreamApiKeyId, key.id)).all();
+        expect(logs).toMatchObject([{ channelId: null, httpStatus: 503 }]);
+        expect(parseProxyLogMetadata(logs[0].errorMessage!).protocol)
+          .toMatchObject({ downstreamProtocol: format, dispatchCount: 0, upstreamProtocol: null });
+        continue;
+      }
+      const native = scenario === 'mixed' && mode !== 'default';
+      const path = native ? paths[format]
+        : scenario === 'unknown' ? (format === 'gemini' || format === 'chat' ? '/v1/chat/completions' : '/v1/' + format)
+          : format === 'messages' ? paths.chat : paths.messages;
+      expect(response.status, scenario + text).toBe(200);
+      expect(upstream.requests, scenario).toMatchObject([{ path, model: native ? 'native' : 'first' }]);
+    }
+  });
+});
+
+it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协议首端点', async () => {
+  readMode.mockReturnValue('prefer');
+  withConfig({ proxyMaxChannelAttempts: 4, disableCrossProtocolFallback: true });
+  const { model, key } = await harness.fixture('claude', [
+    { sourceModel: 'last', url: upstream.url },
+    { sourceModel: 'mock-500', url: upstream.url, platform: 'new-api' },
+    { sourceModel: 'mock-500', url: upstream.url, platform: 'gemini' },
+    { sourceModel: 'mock-500', url: upstream.url + '/', platform: 'gemini' },
+  ]);
+  const response = await harness.send('chat', model, key.key);
+  expect(response.status, await response.text()).toBe(200);
+  expect(upstream.requests.map((r) => r.path)).toEqual([paths.chat, paths.chat, '/v1/chat/completions', paths.messages]);
+});
+
+it.each(['prefer', 'strict'])('%s 忽略不合格的指定通道并用有效通道更新粘性绑定', async (mode) => {
+  withConfig({ proxyStickySessionEnabled: true });
+  const { model, key, channelIds } = await setup('chat', 'mixed');
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const bind = vi.spyOn(proxyChannelCoordinator, 'bindStickyChannel');
+  const headers = { 'session-id': 'sticky-test' };
+  try {
+    await (await harness.send('chat', model, key.key, false, { headers })).text();
+    const stickyKey = bind.mock.calls[0]?.[0];
+    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
+    readMode.mockReturnValue(mode);
+    await (await harness.send('chat', model, key.key, false, { headers })).text();
+    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
+    await (await harness.send('chat', model, key.key, false, { headers: {
+      ...headers, 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[0]),
+    } })).text();
+    expect(upstream.requests.map((r) => r.path)).toEqual([paths.messages, paths.chat, paths.chat]);
+    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
+  } finally {
+    bind.mockRestore();
+  }
+});
+
+it.each([true, false])('严格模式约束 WebSocket 和内部 HTTP 转发 generate=%s', async (generate) => {
+  readMode.mockReturnValue('strict');
+  const { model, key } = await setup('responses', 'converted');
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key },
+  });
+  try {
+    await once(socket, 'open');
+    const received = once(socket, 'message');
+    socket.send(JSON.stringify({ type: 'response.create', model, generate, input: [{ role: 'user', content: 'ping' }] }));
+    const [message] = await received;
+    expect(JSON.parse(message.toString())).toMatchObject({ type: 'error', status: 503 });
+    expect(message.toString()).toContain('responses');
+    expect(upstream.requests).toEqual([]);
+    const { db, schema } = await import('../../db/index.js');
+    const [log] = await db.select().from(schema.proxyLogs).where(eq(schema.proxyLogs.downstreamApiKeyId, key.id)).all();
+    expect(parseProxyLogMetadata(log.errorMessage).protocol).toMatchObject({
+      downstreamTransport: 'websocket', downstreamProtocol: 'responses', dispatchCount: 0,
+    });
+  } finally {
+    socket.close();
+  }
+});
+
+it.each([
+  ['messages', '/v1/messages/count_tokens'], ['gemini', '/v1beta/models/MODEL:countTokens'],
+  ['responses', '/v1/responses/compact'],
+] as const)('严格模式下 %s 的附属动作沿用所属协议', async (format, path) => {
+  readMode.mockReturnValue('strict');
+  const { model, key } = await setup(format, 'unknown');
+  const response = await fetch(harness.address + path.replace('MODEL', model), {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key },
+    body: JSON.stringify({ model, input: 'ping', messages: [{ role: 'user', content: 'ping' }], contents: [] }),
+  });
+  expect(response.status, await response.clone().text()).toBe(503);
+  expect((await response.json()).error.message).toContain(format);
+  expect(upstream.requests).toEqual([]);
+});
+
+it('Gemini 列表可用新模型发起，空页保留游标，翻页固定来源并复核通道', async () => {
+  const seen: Array<{ source: number; size: string; token?: string; onlyUpstreamAuth: boolean }> = [];
+  const servers = [0, 1].map((source) => {
+    const app = Fastify({ forceCloseConnections: true });
+    app.get<{ Querystring: Record<string, string> }>('/v1beta/models', async ({ query, headers }) => {
+      seen.push({
+        source, size: query.pageSize, token: query.pageToken,
+        onlyUpstreamAuth: query.key === 'fake' && !headers.cookie && !headers['x-goog-api-key'] && !headers.authorization,
+      });
+      return query.pageToken
+        ? { models: [{ name: 'models/gemini-future' }, { name: 'models/other' }], nextPageToken: 'page-3' }
+        : { models: [{ name: 'models/other' }], nextPageToken: 'page +/2' };
+    });
+    return app;
+  });
+  try {
+    const urls = await Promise.all(servers.map((app) => app.listen({ host: '127.0.0.1', port: 0 })));
+    const { db, schema } = await import('../../db/index.js');
+    const { key, channelIds } = await harness.fixture('gemini',
+      urls.map((url) => ({ url, sourceModel: 'gemini-future' })), 'gemini-future');
+    const list = (token?: string, apiKey = key.key) => fetch(harness.address + '/v1beta/models?pageSize=2' +
+      (token ? '&pageToken=' + encodeURIComponent(token) : ''), {
+      headers: { 'x-goog-api-key': apiKey, cookie: 'private=synthetic' },
+    });
+    const first = await list();
+    expect(first.status, await first.clone().text()).toBe(200);
+    const page = await first.json();
+    expect(page).toMatchObject({ models: [], nextPageToken: expect.any(String) });
+    expect(page.nextPageToken).not.toBe('page +/2');
+    await db.insert(schema.downstreamApiKeys).values({
+      name: 'other', key: 'second-key', supportedModels: '["gemini-future"]',
+    }).run();
+    expect((await list(page.nextPageToken, 'second-key')).status).toBe(400);
+    await db.update(schema.routeChannels).set({ priority: 5 }).where(eq(schema.routeChannels.id, channelIds[0])).run();
+    const { invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
+    invalidateTokenRouterCache();
+    const second = await (await list(page.nextPageToken)).json();
+    expect(second).toMatchObject({ models: [{ name: 'models/gemini-future' }], nextPageToken: expect.any(String) });
+    await db.update(schema.routeChannels).set({ enabled: false }).where(eq(schema.routeChannels.id, channelIds[0])).run();
+    invalidateTokenRouterCache();
+    expect((await list(second.nextPageToken)).status).toBe(503);
+    expect((await list('unknown-token')).status).toBe(400);
+    expect(seen).toEqual([
+      { source: 0, size: '2', onlyUpstreamAuth: true },
+      { source: 0, size: '2', token: 'page +/2', onlyUpstreamAuth: true },
+    ]);
+  } finally {
+    await Promise.all(servers.map((app) => app.close()));
+  }
+});
+
+it('同一站点有多个 API 地址时，下一页仍发往签发游标的地址，地址停用后终止', async () => {
+  const seen: number[] = [];
+  const servers = [0, 1].map((index) => {
+    const app = Fastify({ forceCloseConnections: true });
+    app.get('/v1beta/models', async () => {
+      seen.push(index);
+      return { models: [{ name: 'models/only-new' }], nextPageToken: 'another-page' };
+    });
+    return app;
+  });
+  try {
+    const urls = await Promise.all(servers.map((app) => app.listen({ host: '127.0.0.1', port: 0 })));
+    const { db, schema } = await import('../../db/index.js');
+    const { key } = await harness.fixture('gemini', [{ url: upstream.url, sourceModel: 'only-new' }], 'only-new');
+    const [site] = await db.select().from(schema.sites).all();
+    await db.insert(schema.siteApiEndpoints).values(urls.map((url) => ({ siteId: site.id, url, enabled: true }))).run();
+    const list = (token = '') => fetch(harness.address + '/v1beta/models' + (token ? '?pageToken=' + token : ''), {
+      headers: { 'x-goog-api-key': key.key },
+    });
+    const first = await (await list()).json();
+    const second = await (await list(first.nextPageToken)).json();
+    expect(second.models).toEqual(first.models);
+    await db.update(schema.siteApiEndpoints).set({ enabled: false }).where(eq(schema.siteApiEndpoints.url, urls[0])).run();
+    expect((await list(second.nextPageToken)).status).toBe(503);
+    expect(seen).toEqual([0, 0]);
+  } finally {
+    await Promise.all(servers.map((app) => app.close()));
+  }
+});
+
+it('兼容站以可用路由合成列表并分页，不要求发现记录', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  const { key } = await harness.fixture('new-api', [{ url: upstream.url, sourceModel: 'new-one' }], 'new-one');
+  const [account] = await db.select().from(schema.accounts).all();
+  await db.insert(schema.tokenRoutes).values({ id: 500, modelPattern: 'new-two' }).run();
+  await db.insert(schema.routeChannels).values({ accountId: account.id, routeId: 500 }).run();
+  await db.update(schema.downstreamApiKeys).set({ supportedModels: '["new-*"]' }).where(eq(schema.downstreamApiKeys.id, key.id)).run();
+  const list = (token = '') => fetch(harness.address + '/gemini/v1/models?pageSize=1' + (token ? '&pageToken=' + token : ''), {
+    headers: { 'x-goog-api-key': key.key },
+  });
+  const first = await (await list()).json();
+  expect(first).toMatchObject({ models: [{ name: 'models/new-one' }], nextPageToken: expect.any(String) });
+  const second = await (await list(first.nextPageToken)).json();
+  expect(second).toEqual({ models: [{ name: 'models/new-two', displayName: 'new-two' }] });
+});
+
+it('账户登录通道使用本地公开模型列表，不调用账户内部发现接口', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  app.all('/*', async (request) => {
+    requests.push(request.method);
+    return { models: { internal: { quotaInfo: {} } } };
+  });
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { key } = await harness.fixture('antigravity', [{ url, sourceModel: 'new-model' }], 'new-model');
+    await db.update(schema.accounts).set({
+      oauthProvider: 'antigravity',
+      extraConfig: JSON.stringify({ credentialMode: 'session', oauth: { provider: 'antigravity' } }),
+    }).run();
+    const response = await fetch(harness.address + '/v1beta/models', { headers: { 'x-goog-api-key': key.key } });
+    expect(requests).toEqual([]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [{ name: 'models/new-model', displayName: 'new-model' }] });
+  } finally { await app.close(); }
+});
+
+it('严格模式按缓存目录向支持 Gemini 的兼容站发送原生请求', async () => {
+  readMode.mockReturnValue('strict');
+  const { model, key } = await setup('gemini', 'unknown');
+  const pricing = await import('../../services/modelPricingService.js');
+  const cached = vi.spyOn(pricing, 'getCachedModelEndpointTypes').mockReturnValue(['gemini']);
+  try {
+    const response = await harness.send('gemini', model, key.key);
+    expect(response.status, await response.text()).toBe(200);
+    expect(upstream.requests).toMatchObject([{ path: '/v1beta/models/first:generateContent', model: 'first' }]);
+  } finally { cached.mockRestore(); }
+});
+
+it.each([
+  ['default', false, ['/v1/messages']],
+  ['prefer', false, ['/v1/chat/completions', '/v1/messages']],
+  ['prefer', true, ['/v1/chat/completions']],
+  ['strict', false, ['/v1/chat/completions']],
+  ['strict', true, ['/v1/chat/completions']],
+] as const)('%s 在历史偏好和端点回退下遵守首端点与禁回退开关 %s', async (mode, disabled, expected) => {
+  readMode.mockReturnValue(mode);
+  withConfig({ disableCrossProtocolFallback: disabled, proxyMaxChannelAttempts: 1 });
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  app.post('/*', async (request, reply) => {
+    requests.push(request.url);
+    if (request.url !== '/v1/messages') return reply.code(404).send({ error: { message: '404 page not found' } });
+    return { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
+  });
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const sourceModel = 'actual';
+    const { model, key } = await harness.fixture('new-api', [{ url, sourceModel }]);
+    const { db, schema } = await import('../../db/index.js');
+    const { recordUpstreamEndpointSuccess } = await import('../../services/upstreamEndpointRuntimeMemory.js');
+    const [account] = await db.select().from(schema.accounts).all();
+    for (const endpoint of ['chat', 'messages'] as const) {
+      recordUpstreamEndpointSuccess({
+        siteId: account.siteId, accountId: account.id, identityRevision: account.identityRevision,
+        modelName: sourceModel, requestedModelHint: model, downstreamFormat: 'openai', endpoint,
+      });
+    }
+    const response = await harness.send('chat', model, key.key);
+    await response.text();
+    expect(requests).toEqual(expected);
+    expect(response.status).toBe(expected.at(-1) === '/v1/messages' ? 200 : 404);
+  } finally { await app.close(); }
+});
+
+it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志记录两次', async () => {
+  readMode.mockReturnValue('strict');
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  app.post('/*', async (request, reply) => {
+    requests.push(request.url);
+    if (request.headers.authorization !== 'Bearer refreshed') return reply.code(401).send({ error: { message: 'expired' } });
+    return {
+      type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 },
+    };
+  });
+  const oauth = await import('../../services/oauth/refreshSingleflight.js');
+  const refresh = vi.spyOn(oauth, 'refreshOauthAccessTokenSingleflight');
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual' }]);
+    const { db, schema } = await import('../../db/index.js');
+    const extraConfig = JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountId: 'test' } });
+    await db.update(schema.accounts).set({ extraConfig, oauthProvider: 'claude' }).run();
+    const [account] = await db.select().from(schema.accounts).all();
+    refresh.mockResolvedValue({
+      accountId: account.id, identityRevision: account.identityRevision, accessToken: 'refreshed', extraConfig,
+    });
+    const response = await harness.send('messages', model, key.key);
+    expect(response.status, await response.text()).toBe(200);
+    expect(requests.map((path) => path.split('?')[0])).toEqual(['/v1/messages', '/v1/messages']);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const [entry] = await logs();
+    expect(parseProxyLogMetadata(entry.errorMessage).protocol).toMatchObject({
+      upstreamProtocol: 'messages', dispatchCount: 2, retryReasons: ['oauth_refresh'],
+    });
+  } finally {
+    refresh.mockRestore();
+    await app.close();
+  }
+});
+
+it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])('%s 不读取对话协议策略', async (path) => {
+  readMode.mockClear().mockReturnValue('strict');
+  withConfig({ proxyMaxChannelAttempts: 1 });
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  app.post('/*', async (request, reply) => {
+    requests.push(request.url);
+    return reply.code(400).send({ error: { message: 'invalid input' } });
+  });
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { model, key } = await harness.fixture('new-api', [{ url, sourceModel: 'actual' }]);
+    const response = await fetch(harness.address + '/v1/' + path, {
+      method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, input: 'test', query: 'test', prompt: 'test' }),
+    });
+    await response.text();
+    expect(requests).toEqual(['/v1/' + path]);
+    expect(readMode).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});
+
+it('Gemini CLI 的生成和计数都按 Gemini 选路', async () => {
+  readMode.mockReturnValue('strict');
+  const { model, key } = await setup('gemini', 'converted');
+  for (const action of ['generateContent', 'countTokens']) {
+    const response = await fetch(harness.address + '/v1internal:' + action, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key },
+      body: JSON.stringify({ model, request: { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] } }),
+    });
+    expect(response.status).toBe(503);
+    expect((await response.json()).error.message).toContain('gemini');
+  }
+  expect(upstream.requests).toEqual([]);
+});
+
+it('严格模式不把含工具历史的 Chat 改发到 Gemini 原生入口', async () => {
+  readMode.mockReturnValue('strict');
+  const { model, key } = await setup('chat', 'mixed');
+  const response = await harness.send('chat', model, key.key, false, {
+    body: {
+      messages: [
+        { role: 'user', content: 'ping' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call', type: 'function', function: { name: 'test', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call', content: 'ok' },
+      ],
+    },
+  });
+  expect(response.status, await response.text()).toBe(503);
+  expect(upstream.requests).toEqual([]);
+});
+
+it('严格模式无候选不触发模型发现或价格请求，已有粘性绑定保留', async () => {
+  readMode.mockReturnValue('strict');
+  withConfig({ proxyStickySessionEnabled: true });
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const app = Fastify({ forceCloseConnections: true });
+  const requests: string[] = [];
+  app.all('/*', async (request) => { requests.push(request.url); return {}; });
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { model, key, channelIds } = await harness.fixture('new-api', [{ url, sourceModel: 'actual' }]);
+    const stickyKey = proxyChannelCoordinator.buildStickySessionKey({
+      downstreamApiKeyId: key.id, clientKind: 'codex', sessionId: 'preserve',
+      requestedModel: model, downstreamPath: '/v1/chat/completions',
+    });
+    proxyChannelCoordinator.bindStickyChannel(stickyKey, channelIds[0]);
+    const response = await harness.send('chat', model, key.key, false, { headers: { 'session-id': 'preserve' } });
+    expect(response.status).toBe(503);
+    expect(requests).toEqual([]);
+    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
+  } finally { await app.close(); }
+});
+
+it.each(['allowed-model', 'allowed-*'])('密钥只允许 %s 时，列表能通过配置了别名的路由选择来源', async (pattern) => {
+  const { db, schema } = await import('../../db/index.js');
+  const app = Fastify({ forceCloseConnections: true });
+  app.get('/v1beta/models', async () => ({ models: [{ name: 'models/allowed-model' }] }));
+  try {
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    const { key } = await harness.fixture('gemini', [{ url, sourceModel: 'allowed-model' }], 'allowed-model');
+    await db.update(schema.tokenRoutes).set({ displayName: 'group' }).run();
+    await db.update(schema.downstreamApiKeys).set({ supportedModels: JSON.stringify([pattern]) })
+      .where(eq(schema.downstreamApiKeys.id, key.id)).run();
+    const response = await fetch(harness.address + '/v1beta/models', { headers: { 'x-goog-api-key': key.key } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [{ name: 'models/allowed-model' }] });
+  } finally { await app.close(); }
+});
+
+it('优先模式使用支持协议的粘性通道，未知绑定让位于已确认的通道', async () => {
+  readMode.mockReturnValue('prefer');
+  withConfig({ proxyStickySessionEnabled: true });
+  const { model, key, channelIds } = await harness.fixture('gemini', [
+    { url: upstream.url, sourceModel: 'primary' },
+    { url: upstream.url + '/', sourceModel: 'sticky' },
+    { url: upstream.url, sourceModel: 'unknown', platform: 'new-api' },
+  ]);
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const stickyKey = proxyChannelCoordinator.buildStickySessionKey({
+    downstreamApiKeyId: key.id, clientKind: 'codex', sessionId: 'prefer',
+    requestedModel: model, downstreamPath: '/v1/chat/completions',
+  });
+  for (const index of [1, 2]) {
+    proxyChannelCoordinator.bindStickyChannel(stickyKey, channelIds[index]);
+    const response = await harness.send('chat', model, key.key, false, { headers: { 'session-id': 'prefer' } });
+    expect(response.status, await response.text()).toBe(200);
+  }
+  expect(upstream.requests.map((r) => r.model)).toEqual(['sticky', 'primary']);
+  expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
+});
+
+it('WebSocket 转内部 HTTP 使用同一轮策略快照', async () => {
+  readMode.mockReset().mockReturnValueOnce('default').mockReturnValue('strict');
+  const { model, key } = await setup('responses', 'converted');
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key },
+  });
+  try {
+    const events: string[] = [];
+    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
+    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
+    expect(events.at(-1)).toBe('response.completed');
+    expect(readMode).toHaveBeenCalledTimes(1);
+    expect(upstream.requests).toMatchObject([{ path: '/v1/messages' }]);
+  } finally { socket.close(); }
+});

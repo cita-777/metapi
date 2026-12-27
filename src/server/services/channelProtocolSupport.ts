@@ -1,7 +1,14 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
+import { resolveConversationFileEndpointCapability } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import { getAccountEndpointEvidence } from './upstreamEndpointRuntimeMemory.js';
+import type { ProtocolRequestConstraints, ProtocolRoutingMode } from './downstreamPolicyTypes.js';
+
+/** 对话入口统一在请求开始时读取一次。 */
+export function readProtocolRoutingMode(): ProtocolRoutingMode {
+  return 'default';
+}
 
 export type ProtocolSupport = 'supported' | 'unsupported' | 'unknown';
 export const conversationProtocols = ['chat', 'messages', 'responses', 'gemini'] as const;
@@ -47,9 +54,17 @@ export function channelProtocolSupport(input: {
   platform: string;
   supportedEndpointTypes?: readonly string[];
   runtime?: ProtocolSupport;
-}, protocol: ConversationProtocol): ProtocolSupport {
-  const declared = platformEndpoints.get(normalizePlatformAlias(input.platform))?.protocols;
+}, protocol: ConversationProtocol, request?: ProtocolRequestConstraints): ProtocolSupport {
+  const platform = normalizePlatformAlias(input.platform);
+  const declared = platformEndpoints.get(platform)?.protocols;
   if (declared && !declared.includes(protocol)) return 'unsupported';
+  // Gemini 的 Chat 工具历史会改发 generateContent。孤立的工具结果依赖 Responses 前文。
+  if (protocol === 'chat' && platform === 'gemini' && request?.hasAssistantToolCallHistory) return 'unsupported';
+  if (protocol === 'messages' && request?.wantsContinuationAwareResponses) return 'unsupported';
+  if (protocol !== 'gemini' && request?.hasRemoteDocumentUrl
+    && !resolveConversationFileEndpointCapability({ sitePlatform: platform, endpoint: protocol }).preservesRemoteDocumentUrl) {
+    return 'unsupported';
+  }
   if (input.runtime && input.runtime !== 'unknown') return input.runtime;
   const endpoints = input.supportedEndpointTypes?.flatMap((value) => {
     const raw = value.trim().toLowerCase();

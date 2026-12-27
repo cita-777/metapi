@@ -199,9 +199,10 @@ type SurfaceSiteRequest = Parameters<typeof runWithSiteApiEndpointPool>[0];
 export async function runWithSurfaceSiteConcurrency<T>(
   site: SurfaceSiteRequest,
   operation: (siteBaseUrl: string) => Promise<T>,
+  requiredBaseUrl?: string,
 ): Promise<T> {
   // 即使站点不限制并发，也要经过地址池；这里的 0 只表示不限制租约数量。
-  return runWithSiteApiEndpointPool(site, (target) => operation(target.baseUrl));
+  return runWithSiteApiEndpointPool(site, (target) => operation(target.baseUrl), requiredBaseUrl);
 }
 
 export function getSurfaceRequestFailure(error: unknown): {

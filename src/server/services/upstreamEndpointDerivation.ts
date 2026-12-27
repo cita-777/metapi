@@ -1,4 +1,5 @@
-import { concreteEndpoint, getPlatformEndpointOrder } from './channelProtocolSupport.js';
+import { concreteEndpoint, getPlatformEndpointOrder, type ProtocolSupport } from './channelProtocolSupport.js';
+import type { ProtocolRouting } from './downstreamPolicyTypes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   rankConversationFileEndpoints,
@@ -6,7 +7,7 @@ import {
 } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { getAdapter } from './platforms/index.js';
-import { fetchModelPricingCatalog, type EstimateProxyCostInput } from './modelPricingService.js';
+import { fetchModelPricingCatalog, getCachedModelEndpointTypes, type EstimateProxyCostInput } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
   buildEndpointCapabilityProfile,
@@ -15,6 +16,8 @@ import type { DownstreamFormat } from '../transformers/shared/normalized.js';
 
 export type EndpointPreference = DownstreamFormat | 'responses';
 export type EndpointDerivationHints = {
+  protocolRouting?: ProtocolRouting;
+  protocolSupport?: ProtocolSupport;
   oauthProvider?: string | null;
   requestKind?: 'default' | 'responses-compact' | 'claude-count-tokens';
   requiresNativeResponsesFileUrl?: boolean;
@@ -148,6 +151,18 @@ export async function resolveUpstreamEndpointCandidates(
   );
   const finalizeCandidates = (candidates: UpstreamEndpoint[]): UpstreamEndpoint[] => {
     const preferredCandidates = applyRuntimePreference(candidates);
+    const routing = hints?.protocolRouting;
+    if (routing && routing.mode !== 'default') {
+      // 只在请求能力允许的端点中调整。站点的历史偏好不能覆盖本账号已确认的协议。
+      const { protocol } = routing;
+      const compatible = protocol !== 'gemini' && candidates.includes(protocol)
+        && !wantsContinuationAwareResponses && hints?.protocolSupport !== 'unsupported';
+      if (routing.mode === 'strict') return compatible ? [protocol] : [];
+      if (compatible && (hints?.protocolSupport === 'supported' || preferredCandidates.includes(protocol))) {
+        if (hints?.requestKind === 'claude-count-tokens') return ['messages'];
+        return [protocol, ...preferredCandidates.filter((endpoint) => endpoint !== protocol)];
+      }
+    }
     if (hints?.requestKind === 'claude-count-tokens') {
       return preferredCandidates.includes('messages') ? ['messages'] : ([] as UpstreamEndpoint[]);
     }
@@ -203,9 +218,11 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'antigravity'
   );
 
-  if (prefersNativeEndpoints) return finalizeCandidates(prioritizedPreferredEndpoints);
+  if (prefersNativeEndpoints || hints?.protocolRouting?.mode === 'strict') {
+    return finalizeCandidates(prioritizedPreferredEndpoints);
+  }
 
-  const catalog = await fetchModelPricingCatalog({
+  const pricingInput = {
     site: {
       id: context.site.id,
       url: context.site.url,
@@ -220,19 +237,14 @@ export async function resolveUpstreamEndpointCandidates(
     },
     modelName,
     totalTokens: 0,
-  }).catch((error) => {
-    console.warn('[upstream-endpoint] 查询定价目录失败', error);
-    return null;
-  });
-
-  if (!catalog) {
-    return finalizeCandidates(prioritizedPreferredEndpoints);
-  }
-
-  const matched = catalog.models.find((item) =>
-    item.modelName.toLowerCase() === modelName.toLowerCase(),
-  );
-  if (!matched) return finalizeCandidates(prioritizedPreferredEndpoints);
+  };
+  const supportedRaw = hints?.protocolRouting?.mode === 'prefer'
+    ? getCachedModelEndpointTypes(pricingInput)
+    : (await fetchModelPricingCatalog(pricingInput).catch((error) => {
+      console.warn('[upstream-endpoint] 查询定价目录失败', error);
+      return null;
+    }))?.models.find((item) => item.modelName.toLowerCase() === modelName.toLowerCase())?.supportedEndpointTypes;
+  if (!supportedRaw) return finalizeCandidates(prioritizedPreferredEndpoints);
 
   const shouldIgnoreCatalogOrderingForClaudeMessages = (
     preferMessagesForClaudeModel
@@ -242,7 +254,6 @@ export async function resolveUpstreamEndpointCandidates(
     return finalizeCandidates(prioritizedPreferredEndpoints);
   }
 
-  const supportedRaw = matched.supportedEndpointTypes;
   const hasConcreteEndpointHint = supportedRaw.some((raw) => concreteEndpoint(raw) !== undefined);
   if (forceMessagesFirstForClaudeModel && !hasConcreteEndpointHint) {
     return finalizeCandidates(prioritizedPreferredEndpoints);
