@@ -1,4 +1,5 @@
 import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import {
   db,
   schema,
@@ -276,7 +277,7 @@ export async function insertProxyLog(input: ProxyLogInsertInput): Promise<void> 
     estimatedCost: input.estimatedCost ?? null,
     errorMessage: input.errorMessage ?? null,
     retryCount: input.retryCount ?? 0,
-    createdAt: input.createdAt ?? null,
+    createdAt: input.createdAt || formatUtcSqlDateTime(new Date()),
   };
   const serializedBillingDetails = input.billingDetails == null
     ? null

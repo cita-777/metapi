@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { updateBalanceRefreshCron, updateCheckinSchedule, updateLogCleanupSettings } from './checkinScheduler.js';
+import { formatUtcSqlDateTime } from './localTimeService.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
 import { stopProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { startModelAvailabilityProbeScheduler, stopModelAvailabilityProbeScheduler } from './modelAvailabilityProbeService.js';
@@ -75,7 +76,16 @@ export function saveRuntimeSettings(input: unknown, currentAdminIp: string) {
     const readBack = changes.map((change) => ({ key: change.key, value: JSON.parse(persisted.get(change.key) ?? 'null') as unknown }));
     const application = await applyImportedRuntimeSettings(readBack);
     if (changes.length > 0) {
-      try { await db.insert(schema.events).values({ type: 'status', title: '运行时设置已更新', message: `已更新：${changes.map((change) => change.label).join('、')}`, relatedType: 'settings', level: application.state === 'applied' ? 'info' : 'warning' }).run(); } catch { /* 事件记录失败不撤销已提交设置。 */ }
+      try {
+        await db.insert(schema.events).values({
+          type: 'status',
+          title: '运行时设置已更新',
+          message: `已更新：${changes.map((change) => change.label).join('、')}`,
+          relatedType: 'settings',
+          level: application.state === 'applied' ? 'info' : 'warning',
+          createdAt: formatUtcSqlDateTime(new Date()),
+        }).run();
+      } catch { /* 事件记录失败不撤销已提交设置。 */ }
     }
     return {
       ...await readRuntimeSettings(currentAdminIp),
