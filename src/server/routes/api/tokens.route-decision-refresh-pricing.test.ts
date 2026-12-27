@@ -154,36 +154,8 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
       },
     ]).run();
 
-    await fetchModelPricingCatalog({
-      site: {
-        id: siteA.id,
-        url: siteA.url,
-        platform: siteA.platform,
-        apiKey: siteA.apiKey,
-      },
-      account: {
-        id: accountA.id,
-        accessToken: accountA.accessToken,
-        apiToken: accountA.apiToken,
-        extraConfig: accountA.extraConfig,
-      },
-      modelName: 'gpt-4o-mini',
-    });
-    await fetchModelPricingCatalog({
-      site: {
-        id: siteB.id,
-        url: siteB.url,
-        platform: siteB.platform,
-        apiKey: siteB.apiKey,
-      },
-      account: {
-        id: accountB.id,
-        accessToken: accountB.accessToken,
-        apiToken: accountB.apiToken,
-        extraConfig: accountB.extraConfig,
-      },
-      modelName: 'gpt-4o-mini',
-    });
+    await fetchModelPricingCatalog({ site: siteA, account: accountA, modelName: 'gpt-4o-mini' });
+    await fetchModelPricingCatalog({ site: siteB, account: accountB, modelName: 'gpt-4o-mini' });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
 

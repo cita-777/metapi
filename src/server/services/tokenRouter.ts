@@ -1613,8 +1613,8 @@ function resolveEffectiveUnitCost(candidate: RouteChannelCandidate, modelName: s
   }
 
   const catalogCost = getCachedModelRoutingReferenceCost({
-    siteId: candidate.site.id,
-    accountId: candidate.account.id,
+    site: candidate.site,
+    account: candidate.account,
     modelName,
   });
   if (catalogCost != null) {

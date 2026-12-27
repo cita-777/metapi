@@ -6,6 +6,7 @@ import {
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { once } from 'node:events';
 import type { ClientRequest } from 'node:http';
+import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
@@ -132,11 +133,13 @@ it('OpenRouter 转发日志按整次请求的阶梯价计费，目录和路由�
       pricing: { minPromptTokens: 2, modelRatio: 2, completionRatio: 2 },
       breakdown: { inputPerMillion: 4, outputPerMillion: 8, totalCost: log.estimatedCost },
     });
-    const { siteId, accountId } = JSON.parse(log.sourceSnapshot);
-    expect(getCachedModelRoutingReferenceCost({ siteId, accountId, modelName: sourceModel })).toBe(5);
-    const catalog = getCachedModelPricingCatalog({
-      site: { id: siteId, url, platform: 'openrouter' }, account: { id: accountId, extraConfig: null }, modelName: sourceModel,
-    });
+    const { db, schema } = await import('../../db/index.js');
+    const { accounts: account, sites: site } = await db.select().from(schema.accounts)
+      .innerJoin(schema.sites, eq(schema.sites.id, schema.accounts.siteId))
+      .where(eq(schema.accounts.id, JSON.parse(log.sourceSnapshot).accountId)).get();
+    const input = { site, account, modelName: sourceModel };
+    expect(getCachedModelRoutingReferenceCost(input)).toBe(5);
+    const catalog = getCachedModelPricingCatalog(input);
     expect(catalog?.models[0].groupPricing.default).toMatchObject({ inputPerMillion: 2, outputPerMillion: 8 });
   } finally {
     await upstream.close();

@@ -63,7 +63,7 @@ async function fixture(bindings: Key[], options: { platform?: string; proxy?: bo
   }
   const refreshedKeys = new Set<string>();
   const refresh = () => router.tokenRouter.refreshPricingReferenceCostsForRoute(route.id, modelName, { refreshedKeys });
-  const cost = () => pricing.getCachedModelRoutingReferenceCost({ siteId: site.id, accountId: account.id, modelName });
+  const cost = () => pricing.getCachedModelRoutingReferenceCost({ site, account, modelName });
   return { refresh, cost, refreshedKeys, routeId: route.id, input: { site, account, modelName } };
 }
 
