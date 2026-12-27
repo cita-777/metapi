@@ -66,6 +66,7 @@ import {
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { validateExternalResponsesHttpRequest } from '../responsesPreflight.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
+import { PreviousResponseNotFoundError, requireCompleteInput } from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
@@ -295,6 +296,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
       requestBody: request.body,
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
+    const rejectContinuation = async (error: PreviousResponseNotFoundError) => {
+      // 外层 WebSocket 统一记录本轮失败，不能把缺失的历史记成通道故障。
+      await finalizeDebugFailure(400, error.payload);
+      return reply.code(400).send(error.payload);
+    };
     const excludeChannelIds: number[] = [];
     let retryCount = 0;
     // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
@@ -386,7 +392,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
         : '';
       // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
       const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
-      const replacement = websocketFallback?.selectChannel(selected);
+      let replacement;
+      try {
+        replacement = websocketFallback?.selectChannel(selected);
+      } catch (error) {
+        if (error instanceof PreviousResponseNotFoundError) return rejectContinuation(error);
+        throw error;
+      }
       const requestBody = replacement
         ? openAiResponsesTransformer.inbound.sanitizeProxyBody(replacement, requestedModel, isStream, { defaultEncryptedReasoningInclude })
         : requestEnvelope.parsed.normalizedBody;
@@ -515,23 +527,23 @@ export async function handleOpenAiResponsesSurfaceRequest(
           sitePlatform: selected.site.platform,
           isCompactRequest,
         });
-        const buildEndpointRequest = (endpoint: 'chat' | 'messages' | 'responses') => {
+        const buildEndpointRequest = (endpoint: 'chat' | 'messages' | 'responses', responsesBody = normalizedResponsesBody) => {
           const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
           const responsesOriginalBody = (
             endpoint === 'responses'
             && isCodexSite
             && codexSessionStoreKey
-            && !websocketFallback?.hasHistory
+            && !websocketFallback?.history
             && shouldInferResponsesPreviousResponseId(
-              normalizedResponsesBody,
+              responsesBody,
               getCodexSessionResponseId(codexSessionStoreKey),
             )
           )
             ? withResponsesPreviousResponseId(
-              normalizedResponsesBody,
+              responsesBody,
               getCodexSessionResponseId(codexSessionStoreKey)!,
             )
-            : normalizedResponsesBody;
+            : responsesBody;
           const endpointRequest = buildUpstreamEndpointRequest({
             endpoint,
             modelName,
@@ -602,6 +614,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
         });
+        let restoredHistory = false;
         const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
           // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
           if (
@@ -647,15 +660,24 @@ export async function handleOpenAiResponsesSurfaceRequest(
               rawErrText: ctx.rawErrText,
             })
           ) {
-            if (codexSessionStoreKey) {
-              clearCodexSessionResponseId(codexSessionStoreKey);
-            }
-            const previousResponseRecovery = stripResponsesPreviousResponseId(ctx.request.body);
-            if (previousResponseRecovery.removed) {
+            const hasPreviousId = Object.hasOwn(ctx.request.body, 'previous_response_id');
+            const fullInput = hasPreviousId && websocketFallback?.history
+              ? requireCompleteInput(websocketFallback.history)
+              : undefined;
+            if (codexSessionStoreKey) clearCodexSessionResponseId(codexSessionStoreKey);
+            if (hasPreviousId) {
+              let retryBody = ctx.request.body;
+              if (fullInput) {
+                const fullBody = { ...beforeFiles, input: openAiResponsesTransformer.inbound.normalizeInput(fullInput) };
+                const resolved = owner ? await resolveResponsesBodyInputFiles(fullBody, owner) : fullBody;
+                retryBody = buildEndpointRequest('responses', resolved).body;
+                // 兼容重试也可能沿用这份正文，调试记录不能保存恢复用的对话历史。
+                restoredHistory = true;
+              }
               const recoveredRequest = {
                 ...ctx.request,
                 retryReason: 'previous_response' as const,
-                body: previousResponseRecovery.body,
+                body: stripResponsesPreviousResponseId(retryBody).body,
               };
               const recoveredResponse = await dispatchRetry(recoveredRequest, ctx.targetUrl);
               if (recoveredResponse.ok) {
@@ -669,6 +691,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ctx.request = recoveredRequest;
               ctx.response = recoveredResponse;
               ctx.rawErrText = await readRuntimeResponseText(recoveredResponse).catch(() => 'unknown error');
+              if (restoredHistory && isResponsesPreviousResponseNotFoundError({ rawErrText: ctx.rawErrText })) return null;
             }
           }
           const compactFallbackEnabled = config.responsesCompactFallbackToResponsesEnabled;
@@ -754,7 +777,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               targetUrl: ctx.targetUrl,
               runtimeExecutor: ctx.request.runtime?.executor || 'default',
               requestHeaders: ctx.request.headers,
-              requestBody: ctx.request.body,
+              requestBody: restoredHistory ? null : ctx.request.body,
               responseStatus: ctx.response.status,
               responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
               responseBody: parseSurfaceProxyDebugTextPayload(ctx.rawErrText),
@@ -781,7 +804,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               targetUrl: ctx.targetUrl,
               runtimeExecutor: ctx.request.runtime?.executor || 'default',
               requestHeaders: ctx.request.headers,
-              requestBody: ctx.request.body,
+              requestBody: restoredHistory ? null : ctx.request.body,
               responseStatus: ctx.response.status,
               responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
               responseBody,
@@ -1267,6 +1290,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	        });
 	        return reply.send(downstreamData);
 	      } catch (err: any) {
+          if (err instanceof PreviousResponseNotFoundError) return rejectContinuation(err);
 	        clearSurfaceStickyChannel({
 	          stickySessionKey,
 	          selected,

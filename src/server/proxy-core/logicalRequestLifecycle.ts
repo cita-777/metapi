@@ -1,4 +1,5 @@
 import type { ProxyDispatchTrace } from './proxyDispatchTrace.js';
+import type { WebsocketTurnHistory } from './responsesContinuation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
@@ -20,7 +21,7 @@ export class LogicalRequestError extends Error {
 
 export type LogicalRequestLifecycle = ReturnType<typeof createLogicalRequestLifecycle>;
 type WebsocketHttpFallback = {
-  hasHistory: boolean;
+  history?: WebsocketTurnHistory;
   selectChannel: (selected: NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>) => Record<string, unknown> | null;
 };
 const context = new AsyncLocalStorage<LogicalRequestLifecycle>();
