@@ -45,7 +45,7 @@ const result = {
   promptFeedback: { safetyRatings: [] }, createTime: '2026-01-01T00:00:00Z', extension: 'kept',
   candidates: [
     { index: 0, content: { role: 'model', parts }, finishReason: 'STOP', finishMessage: 'done', safetyRatings: [] },
-    { index: 1, content: { role: 'model', parts: [{ text: 'other' }] }, avgLogprobs: 0 },
+    { index: 1, content: { role: 'model', parts: [{ text: 'other' }] }, avgLogprobs: 0, finishReason: 'MAX_TOKENS' },
   ],
   usageMetadata,
 };
@@ -412,7 +412,7 @@ it('账户强制流式时按候选合成 JSON，保留工具前后文字、反�
   });
 });
 
-it('账户强制流式合成 JSON 保留两个完全相同的解码位置', async () => {
+it.each([true, false])('账户强制流式合成 JSON 保留两个完全相同的解码位置，缺少结束帧时拒绝聚合 (已结束=%s)', async (finished) => {
   const token = { token: 'a', logProbability: -0.5 };
   const top = { candidates: [token] };
   const stream = ['LOW', 'HIGH'].map((probability) => {
@@ -423,10 +423,17 @@ it('账户强制流式合成 JSON 保留两个完全相同的解码位置', asyn
     }] };
     return `data: ${JSON.stringify({ response })}\n\n`;
   }).join('');
-  const created = await fixture('antigravity', stream, forcedModel);
+  const terminal = finished ? 'data: {"response":{"candidates":[{"index":0,"finishReason":"STOP"}]}}\n\n' : '';
+  const created = await fixture('antigravity', stream + terminal, forcedModel);
   const response = await harness.send('gemini', created.model, created.key.key);
+  if (!finished) {
+    expect(response.status).toBe(502);
+    expect(await response.json()).toHaveProperty('error.message');
+    return;
+  }
+  expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ candidates: [{
-    index: 0, content: { role: 'model', parts: [{ text: 'aa' }] },
+    index: 0, finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'aa' }] },
     logprobsResult: { chosenCandidates: [token, token], topCandidates: [top, top] },
     safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
   }] });

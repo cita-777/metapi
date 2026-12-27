@@ -126,6 +126,7 @@ npm run dev
 | 服务端日志 | `[Scheduler] Check-in error:` | 定时签到任务抛出异常。查看附带的错误详情和后台签到记录 |
 | 服务端日志 | `[Scheduler] Balance refresh error:` | 定时余额刷新任务抛出异常。查看错误详情，在账号管理中重试 |
 | 服务端日志 | `[post-refresh-probe] route rebuild failed` | 模型探测后的路由重建失败。在路由页重建并验证模型列表 |
+| 使用日志 | `Gemini upstream stream closed before` | 上游正常关闭但缺少候选的 `finishReason` 或有效的阻止反馈。检查上游末帧，已有用量仍会结算。若客户端报告传输中断，检查上游连接和代理超时。 |
 | 程序日志 | `No available channels after retries` | 按记录中的模型检查路由是否有可用通道、关联凭证是否有效 |
 | 程序日志 | `checkin failed (cloudflare challenge)` | 上游要求浏览器验证。查看该账号的签到记录 |
 | 程序日志 | `Token 已失效` | 按日志中的站点与账号更新凭证 |

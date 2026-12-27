@@ -59,6 +59,7 @@ export class SiteApiEndpointRequestError extends Error {
   readonly firstByteLatencyMs: number | null;
   readonly attemptTimedOut: boolean;
   readonly siteConcurrencyTimeout: boolean;
+  readonly addressIndependent: boolean;
 
   constructor(message: string, options?: {
     status?: number | null;
@@ -66,6 +67,7 @@ export class SiteApiEndpointRequestError extends Error {
     firstByteLatencyMs?: number | null;
     attemptTimedOut?: boolean;
     siteConcurrencyTimeout?: boolean;
+    addressIndependent?: boolean;
     cause?: unknown;
   }) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
@@ -79,6 +81,7 @@ export class SiteApiEndpointRequestError extends Error {
       : null;
     this.siteConcurrencyTimeout = options?.siteConcurrencyTimeout === true;
     this.attemptTimedOut = options?.attemptTimedOut === true;
+    this.addressIndependent = options?.addressIndependent === true;
   }
 }
 
@@ -414,7 +417,7 @@ export async function runWithSiteApiEndpointPool<T>(
       } catch (error) {
         throwIfRequestTerminated();
         lastError = error;
-        if (!target.endpointId) {
+        if (!target.endpointId || (error instanceof SiteApiEndpointRequestError && error.addressIndependent)) {
           throw error;
         }
 
