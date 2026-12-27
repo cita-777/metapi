@@ -347,27 +347,46 @@ it.each([400, 422])('原生列表拒绝 pageSize 时透传 %i，不重试也不�
   expect(refresh).not.toHaveBeenCalled();
 });
 
-it('原生列表后续页的上游游标失效时透传 400，不记通道失败', async () => {
-  const { db, schema, list } = await manualRoute('gemini');
+const billingError = { code: 400, status: 'FAILED_PRECONDITION', message: '当前地区需要为项目开通计费' };
+
+it.each([
+  [{ message: 'Invalid page token' }, false],
+  [{ code: 400, status: 'INVALID_ARGUMENT', message: 'Invalid page token' }, false],
+  [billingError, true],
+] as const)('原生列表后续页透传 400 %j，固定来源并按错误类型记失败', async (error, recordFailure) => {
+  const { db, schema, list } = await manualRoute('gemini', [flash, flash]);
   nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'next' } });
   const first = await (await list()).json();
-  const body = { error: { message: 'Invalid page token' } };
+  const body = { error };
   nativeList.mockReturnValueOnce({ status: 400, body });
   const response = await list('?pageToken=' + first.nextPageToken);
   expect(response.status).toBe(400);
-  expect(await response.json()).toEqual(body);
-  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, cooldownUntil: null });
-  expect((await list()).status).toBe(200);
+  expect(await response.text()).toBe(JSON.stringify(body));
+  expect(nativeList.mock.calls.map(([, site]) => site)).toEqual(['0', '0']);
+  expect(nativeList.mock.calls[1][0].pageToken).toBe('next');
+  const channels = await db.select().from(schema.routeChannels).orderBy(schema.routeChannels.priority).all();
+  expect(channels[0]).toMatchObject(recordFailure
+    ? { failCount: 1, lastFailAt: expect.any(String), cooldownUntil: expect.any(String) }
+    : { failCount: 0, lastFailAt: null, cooldownUntil: null });
+  expect(channels[1]).toMatchObject({ failCount: 0, lastFailAt: null, cooldownUntil: null });
+  if (!recordFailure) {
+    expect((await list()).status).toBe(200);
+    expect(nativeList.mock.calls[2][1]).toBe('0');
+  }
   expect(refresh).not.toHaveBeenCalled();
 });
 
 it.each([
   [401, 'unauthorized'], [403, 'forbidden'], [429, 'rate limit'], [503, 'unavailable'],
   [400, 'invalid API key'], [400, 'API_KEY_INVALID'], [400, 'unsupported endpoint'], [404, 'not found'],
+  [400, { code: 400, status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] }],
+  [400, { code: 400, status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' }],
+  [400, billingError],
   [400, 'invalid request body', ''], [0, '网络断开'],
-] as const)('原生列表上游故障 %i %s 仍记失败并换通道', async (status, message, query: string = '?pageSize=1') => {
+] as const)('原生列表上游故障 %i %j 仍记失败并换通道', async (status, error, query: string = '?pageSize=1') => {
   const { db, schema, channelIds, list } = await manualRoute('gemini', [flash, flash]);
-  nativeList.mockReturnValueOnce(status === 0 ? { disconnect: true } : { status, body: { error: { message } } });
+  const body = { error: typeof error === 'string' ? { message: error } : error };
+  nativeList.mockReturnValueOnce(status === 0 ? { disconnect: true } : { status, body });
   expect((await list(query)).status).toBe(200);
   expect(nativeList.mock.calls.map(([, site]) => site)).toEqual(['0', '1']);
   const first = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelIds[0])).get();

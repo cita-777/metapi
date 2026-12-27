@@ -7,6 +7,7 @@ import {
   PROTOCOL_ENDPOINT_FAILURE_PATTERNS,
   RETRYABLE_TIMEOUT_PATTERNS,
 } from '../proxy-core/orchestration/failureVocabulary.js';
+import { asRecord, parseRecordOrEmpty } from '../shared/values.js';
 
 export { RETRYABLE_TIMEOUT_PATTERNS };
 
@@ -56,8 +57,10 @@ export function shouldRetryProxyRequest(status: number, upstreamErrorText?: stri
 
 /** 请求终止和路径不存在同样可能禁止重试，不能据此判定为参数错误。 */
 export function isProxyRequestParameterError(status: number, upstreamErrorText: string): boolean {
-  return (status === 400 || status === 422)
-    && !isApiKeyRejectionResponse(status, upstreamErrorText)
+  if (status !== 400 && status !== 422) return false;
+  // Gemini 的地区或计费前置条件由当前通道决定。
+  if (status === 400 && asRecord(parseRecordOrEmpty(upstreamErrorText).error)?.status === 'FAILED_PRECONDITION') return false;
+  return !isApiKeyRejectionResponse(status, upstreamErrorText)
     && !isRetryableProxyFailure(status, upstreamErrorText);
 }
 
