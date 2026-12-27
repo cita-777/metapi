@@ -1005,6 +1005,72 @@ it('优先模式使用支持协议的粘性通道，未知绑定让位于已确�
   expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
 });
 
+it.each(['chat', 'messages'] as const)('WebSocket 只有 %s 端点时先要求补发，随后可以用本地历史重建', async (endpoint) => {
+  withConfig({ proxyStickySessionEnabled: true });
+  const { db, schema } = await import('../../db/index.js');
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const { model, key, channelIds, logs } = await harness.fixture(endpoint === 'chat' ? 'gemini' : 'claude', [
+    { sourceModel: 'first', url: upstream.url },
+  ]);
+  const clear = vi.spyOn(proxyChannelCoordinator, 'clearStickyChannel');
+  const bind = vi.spyOn(proxyChannelCoordinator, 'bindStickyChannel');
+  onTestFinished(() => { clear.mockRestore(); bind.mockRestore(); });
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key, 'session-id': 'continue' },
+  });
+  const events: Array<{ type: string; response?: { id: string } }> = [];
+  socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString())));
+  const send = async (text: string, id?: string) => {
+    events.length = 0;
+    socket.send(JSON.stringify({
+      type: 'response.create', model, previous_response_id: id, input: [{ role: 'user', content: text }],
+    }));
+    await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)?.type));
+    return events.at(-1);
+  };
+  try {
+    await once(socket, 'open');
+    expect(await send('discard', 'resp_external')).toMatchObject({
+      type: 'error', status: 400, error: { code: 'previous_response_not_found' },
+    });
+    expect(upstream.requests).toEqual([]);
+    expect(clear).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+    const entries = await logs();
+    expect(entries).toMatchObject([{ channelId: channelIds[0], status: 'failed', httpStatus: 400 }]);
+    expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol).toMatchObject({ dispatchCount: 0 });
+    expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, cooldownUntil: null });
+    const replay = await send('full conversation');
+    expect(replay?.type).toBe('response.completed');
+    expect(replay?.response?.id).toBeTruthy();
+    expect((await send('next', replay?.response?.id))?.type).toBe('response.completed');
+    expect(upstream.requests.map((r) => r.path)).toEqual([paths[endpoint], paths[endpoint]]);
+    expect(bodies[1]).toContain('full conversation');
+    expect(bodies[1]).not.toMatch(/previous_response_id|discard/);
+  } finally { socket.close(); }
+});
+
+it.each(['chat', 'messages'] as const)('WebSocket 显式续接跳过排在 Responses 之前的 %s 端点', async (first) => {
+  const { model, key } = await setup('responses', 'unknown');
+  const endpoints = vi.spyOn(await import('../../services/upstreamEndpointDerivation.js'), 'resolveUpstreamEndpointCandidates')
+    .mockResolvedValue([first, 'responses']);
+  onTestFinished(() => endpoints.mockRestore());
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key },
+  });
+  try {
+    await once(socket, 'open');
+    const events: string[] = [];
+    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
+    socket.send(JSON.stringify({
+      type: 'response.create', model, previous_response_id: 'resp_external', input: [{ role: 'user', content: 'delta' }],
+    }));
+    await vi.waitFor(() => expect(events.at(-1)).toBe('response.completed'));
+    expect(upstream.requests).toMatchObject([{ path: '/v1/responses' }]);
+    expect(JSON.parse(bodies[0]).previous_response_id).toBe('resp_external');
+  } finally { socket.close(); }
+});
+
 it('WebSocket 转内部 HTTP 使用同一轮策略快照', async () => {
   const readMode = vi.spyOn(protocolSupport, 'readProtocolRoutingMode').mockReturnValueOnce('default').mockReturnValue('strict');
   onTestFinished(() => readMode.mockRestore());

@@ -5,6 +5,7 @@ import {
   stripResponsesPreviousResponseId,
   withResponsesPreviousResponseId,
 } from '../transformers/openai/responses/continuation.js';
+import { toResponsesInputMessageFromText } from '../transformers/openai/responses/normalization.js';
 import { getCodexSessionResponseId } from './runtime/codexSessionResponseStore.js';
 import { validateFunctionCallOutputs } from './responsesPreflight.js';
 
@@ -25,6 +26,8 @@ export type WebsocketTurn = {
   base: LocalResponse | null;
   first: boolean;
   rebuilt: boolean;
+  /** 客户端指定、且尚未由本地完整历史替代的响应 ID。 */
+  requiredPreviousId?: string;
   keepAwaitingReplay?: boolean;
   /** HTTP 回退时记录转换前的响应 ID，避免把代理生成的 ID 发回上游。 */
   upstreamResponseId?: string | null;
@@ -73,7 +76,9 @@ export function prepareWebsocketTurn(
   sessionKey: string | null,
 ): WebsocketTurn {
   const first = isFirstWebsocketTurn(history);
-  const delta = Array.isArray(parsed.input) ? parsed.input : [];
+  const delta = typeof parsed.input === 'string'
+    ? [toResponsesInputMessageFromText(parsed.input)]
+    : Array.isArray(parsed.input) ? parsed.input : [];
   let request: Record<string, unknown> = { ...parsed, input: delta, stream: true };
   delete request.type;
   if (!('model' in request) && typeof history?.model === 'string') request.model = history.model;
@@ -106,7 +111,17 @@ export function prepareWebsocketTurn(
   const input = base ? base.input.concat(delta) : delta;
   const rebuilt = !!base && (!canContinue || !asTrimmedString(request.previous_response_id));
   if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
-  return { request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay };
+  return {
+    request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay,
+    requiredPreviousId: !rebuilt && explicit ? explicit : undefined,
+  };
+}
+
+// 请求规则和兼容重试都可能改写正文，派发前按实际内容再核对一次。
+export function checkWebsocketContinuationId(turn: WebsocketTurn, body: Record<string, unknown>) {
+  if (turn.requiredPreviousId && asTrimmedString(body.previous_response_id) !== turn.requiredPreviousId) {
+    throw new PreviousResponseNotFoundError();
+  }
 }
 
 // 初次输入没有本地前缀。只有缓存推断且所有工具调用都在本轮时，才可以单独重发本轮。

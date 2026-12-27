@@ -64,7 +64,9 @@ import {
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { validateExternalResponsesHttpRequest } from '../responsesPreflight.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
-import { prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput } from '../responsesContinuation.js';
+import {
+  checkWebsocketContinuationId, prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput,
+} from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
@@ -460,7 +462,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const responsesConversationFileSummary = summarizeConversationFileInputsInResponsesBody(normalizedResponsesBody);
       const requiresNativeResponsesFileUrl = responsesConversationFileSummary.hasRemoteDocumentUrl
         || carriesResponsesFileUrlInput(normalizedResponsesBody.input);
-      const endpointCandidates: UpstreamEndpoint[] = isCompactRequest
+      let endpointCandidates: UpstreamEndpoint[] = isCompactRequest
         ? await resolveUpstreamEndpointCandidates(
           {
             site: selected.site,
@@ -500,6 +502,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
             protocolSupport: selected.protocolSupport,
           },
         );
+      // Chat 和 Messages 无法按响应 ID 找回前文，不能把本轮增量当成完整请求发送。
+      if (websocketTurn?.requiredPreviousId) {
+        if (!endpointCandidates.includes('responses')) return rejectContinuation(new PreviousResponseNotFoundError());
+        endpointCandidates = ['responses'];
+      }
       const endpointRuntimeContext = {
         accountId: selected.account.id,
         identityRevision: selected.sourceSnapshot?.accountIdentityRevision ?? selected.account.identityRevision,
@@ -588,11 +595,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
           siteUrl: siteApiBaseUrl,
           accountExtraConfig: selected.account.extraConfig,
         });
+        let restoredHistory = websocketTurn?.rebuilt ?? false;
         const dispatchRequest = (
           endpointRequest: BuiltEndpointRequest,
           targetUrl?: string,
           signal?: AbortSignal,
         ) => {
+          if (websocketTurn && !restoredHistory) checkWebsocketContinuationId(websocketTurn, endpointRequest.body);
           sentPreviousId = asTrimmedString(endpointRequest.body.previous_response_id);
           websocketFallback?.onDispatch(endpointRequest.body);
           if (!isCodexSite || !endpointRequest.path.startsWith('/responses')) {
@@ -610,7 +619,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
         });
-        let restoredHistory = websocketTurn?.rebuilt ?? false;
         const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
           // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
           if (
@@ -1048,6 +1056,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               upstreamData = rawText;
             }
             trackResponseId(upstreamData);
+            if (websocketFallback?.previousResponseNotFound) throw new PreviousResponseNotFoundError();
 
             parsedUsage = parseProxyUsage(upstreamData);
             upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(upstreamData);
@@ -1212,6 +1221,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           }
         }
         trackResponseId(upstreamData);
+        if (websocketFallback?.previousResponseNotFound) throw new PreviousResponseNotFoundError();
         const latency = Date.now() - startTime;
         const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
         const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
