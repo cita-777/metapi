@@ -343,6 +343,19 @@ async function getNextAccountSortOrder(): Promise<number> {
 
 type OauthAccount = typeof schema.accounts.$inferSelect;
 
+type RestoredOauthRevision = {
+  fromRevision: number;
+  toRevision: number;
+  siteId: number;
+  credentialFingerprint: string;
+};
+const restoredOauthRevisionByAccountId = new Map<number, RestoredOauthRevision>();
+
+// 回滚后可能还有旧代次的换新在途。只保留凭据指纹，写入时再持锁比对两枚令牌。
+function oauthCredentialFingerprint(accessToken: string, refreshToken: string) {
+  return createHash('sha256').update(JSON.stringify([accessToken, refreshToken])).digest('hex');
+}
+
 function matchOauthCredentials(account: OauthAccount) {
   return and(
     eq(schema.accounts.id, account.id),
@@ -376,7 +389,7 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
   previousAccount: OauthAccount | null;
   previousTokensRevision: number | null;
   previousModelAvailability?: Array<typeof schema.modelAvailability.$inferSelect>;
-}) {
+}): Promise<RestoredOauthRevision | undefined> {
   const { id, identityRevision } = input.account;
   const match = matchOauthCredentials(input.account);
   if (!input.previousAccount) {
@@ -425,6 +438,15 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
         latencyMs: row.latencyMs,
         checkedAt: row.checkedAt,
       }))).onConflictDoNothing().run();
+    }
+  }
+  if (!input.keepRenewedCredentials && restoredRevision !== previousAccount.identityRevision) {
+    const previous = getOauthInfoFromAccount(previousAccount);
+    if (previous?.provider === 'codex' && previous.refreshToken) {
+      return {
+        fromRevision: previousAccount.identityRevision, toRevision: restoredRevision, siteId: previousAccount.siteId,
+        credentialFingerprint: oauthCredentialFingerprint(previousAccount.accessToken, previous.refreshToken),
+      };
     }
   }
 }
@@ -541,6 +563,7 @@ async function activatePersistedOauthAccount(input: {
   }
 
   const { id, identityRevision } = persisted.account;
+  restoredOauthRevisionByAccountId.delete(id);
   const pending = latestOauthUpsertByAccountId.get(id);
   // 下一次导入看到的 disabled 可能只是第一次导入的暂存状态。
   const staged = pending?.staged && persisted.previousAccount?.status === 'disabled'
@@ -625,7 +648,7 @@ async function activatePersistedOauthAccount(input: {
 
     await routeRefreshWorkflow.rebuildRoutesOnly();
   } catch (error) {
-    await writeCurrent((tx) => revertPersistedOauthAccount(tx, {
+    const restored = await writeCurrent((tx) => revertPersistedOauthAccount(tx, {
       account: credentials.account,
       keepRenewedCredentials: credentials.renewed,
       previousAccount: rollback.keepDisabled && rollback.account
@@ -634,6 +657,9 @@ async function activatePersistedOauthAccount(input: {
       // Codex 目录与发现状态一起提交。只有提交之后的失败才需要恢复旧目录。
       previousModelAvailability: codex && !rollback.modelsReplaced ? undefined : rollback.models,
     }));
+    // 事务提交后即使路由还在重建，迟到的换新也应写回已恢复的连接。
+    attempt.staged = false;
+    if (restored && isCurrent()) restoredOauthRevisionByAccountId.set(id, restored);
     await routeRefreshWorkflow.rebuildRoutesOnly();
     if (credentials.renewed) {
       const reason = discoveryError || 'OAuth 导入失败';
@@ -1217,6 +1243,7 @@ export async function deleteOauthConnection(accountId: number) {
   }
   const sourceIds = await routeRefreshWorkflow.listOwnerSourceRouteIds({ accountId });
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
+  restoredOauthRevisionByAccountId.delete(accountId);
   await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
   return { success: true };
 }
@@ -1446,13 +1473,14 @@ export async function refreshOauthAccessToken(
   if (!oauth?.refreshToken) {
     throw new Error('OAuth 缺少刷新令牌，请重新授权');
   }
+  const { refreshToken } = oauth;
   const definition = getOAuthProviderDefinition(oauth.provider);
   if (!definition) {
     throw new Error(`不支持的 OAuth 提供方：${oauth.provider}`);
   }
 
   const refreshed = await definition.refreshAccessToken({
-    refreshToken: oauth.refreshToken,
+    refreshToken,
     oauth: {
       projectId: oauth.projectId,
       providerData: oauth.providerData,
@@ -1494,9 +1522,13 @@ export async function refreshOauthAccessToken(
       },
     });
   };
-  return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+  const writeRefresh = async (database: typeof db, latest: OauthAccount, restored?: RestoredOauthRevision) => {
     const current = getOauthInfoFromAccount(latest);
-    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
+    if (restored && (restoredOauthRevisionByAccountId.get(accountId) !== restored || latest.siteId !== account.siteId
+      || current?.provider !== 'codex' || codexAccountsConflict(oauth, current))) {
+      throw new AccountUpdateConflictError('OAuth 连接身份已变更');
+    }
+    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== refreshToken) {
       throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
     }
     const nextOauth = buildRefreshedOauth(latest, current);
@@ -1510,7 +1542,7 @@ export async function refreshOauthAccessToken(
       oauthAccountKey: nextOauth.accountKey || nextOauth.accountId || null,
       oauthProjectId: nextOauth.projectId || null,
       extraConfig,
-      ...(!options?.preserveStatus && { status: latest.status === 'disabled' ? 'disabled' : 'active' }),
+      ...(!restored && !options?.preserveStatus && { status: latest.status === 'disabled' ? 'disabled' : 'active' }),
       updatedAt: new Date().toISOString(),
     }).where(eq(schema.accounts.id, accountId)).run();
     return {
@@ -1520,15 +1552,23 @@ export async function refreshOauthAccessToken(
       accountKey: nextOauth.accountKey || nextOauth.accountId,
       extraConfig,
     };
-  }).catch((error: unknown) => {
+  };
+  const result = await withAccountIdentityTransaction(accountId, account.identityRevision, writeRefresh).catch((error: unknown) => {
     if (!(error instanceof AccountUpdateConflictError) || oauth.provider !== 'codex') throw error;
-    // 旧令牌已在上游消耗。只更新匹配的回滚快照，暂存行和旧请求仍按代次隔离。
     const attempt = latestOauthUpsertByAccountId.get(accountId);
-    const original = attempt?.rollback.account;
-    if (!attempt?.staged || attempt.credentials.account.identityRevision <= account.identityRevision
+    if (!attempt?.staged) {
+      const restored = restoredOauthRevisionByAccountId.get(accountId);
+      if (!restored || restored.fromRevision !== account.identityRevision || restored.siteId !== account.siteId
+        || restored.credentialFingerprint !== oauthCredentialFingerprint(account.accessToken, refreshToken)) throw error;
+      return withAccountIdentityTransaction(accountId, restored.toRevision,
+        (database, latest) => writeRefresh(database, latest, restored));
+    }
+    // 旧令牌已在上游消耗。只更新匹配的回滚快照，暂存行和旧请求仍按代次隔离。
+    const original = attempt.rollback.account;
+    if (attempt.credentials.account.identityRevision <= account.identityRevision
       || !original || original.identityRevision !== account.identityRevision || original.siteId !== account.siteId) throw error;
     const previous = getOauthInfoFromAccount(original);
-    if (previous?.provider === 'codex' && previous.refreshToken === oauth.refreshToken && !codexAccountsConflict(oauth, previous)) {
+    if (previous?.provider === 'codex' && previous.refreshToken === refreshToken && !codexAccountsConflict(oauth, previous)) {
       try {
         attempt.rollback.account = withRenewedCredentials(original, refreshed.accessToken, buildRefreshedOauth(original, previous));
       } catch {
@@ -1537,6 +1577,9 @@ export async function refreshOauthAccessToken(
     }
     throw error;
   });
+  const restored = restoredOauthRevisionByAccountId.get(accountId);
+  if (restored && restored.toRevision <= result.identityRevision) restoredOauthRevisionByAccountId.delete(accountId);
+  return result;
 }
 
 export type { OAuthProviderMetadata };
@@ -1564,6 +1607,7 @@ export async function commitOauthIdentityChange(state: string, adminToken: strin
     oauthProvider: session.provider, oauthAccountKey: exchange.accountKey || exchange.accountId, oauthProjectId: exchange.projectId,
     oauthState: buildStoredOauthState(oauth), proxyUrl: session.proxyUrl,
   });
+  restoredOauthRevisionByAccountId.delete(source.id);
   session.preparedExchange = undefined;
   markOauthSessionSuccess(state, { accountId: source.id, siteId: target.id, identityRevision: result.revision });
   return result;

@@ -790,7 +790,20 @@ async function refreshAccountModelAvailability(
     });
   };
 
-  const catalogGeneration = (catalogGenerationByAccountId.get(accountId) ?? 0) + 1;
+  const previousGeneration = catalogGenerationByAccountId.get(accountId);
+  const catalogGeneration = (previousGeneration ?? 0) + 1;
+  const withCatalogWrite = async (write: (database: typeof db, latest: ModelDiscoveryAccountRow) => Promise<void>) => {
+    try {
+      await withAccountIdentityTransaction(accountId, account.identityRevision, write);
+    } catch (error) {
+      // 持账号锁写目录时已推进代次。事务回滚后，原目录的在途探测仍然有效。
+      if (catalogGenerationByAccountId.get(accountId) === catalogGeneration) {
+        if (previousGeneration === undefined) catalogGenerationByAccountId.delete(accountId);
+        else catalogGenerationByAccountId.set(accountId, previousGeneration);
+      }
+      throw error;
+    }
+  };
   const writeDiscoveredModels = async (
     database: typeof db, models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
   ) => {
@@ -814,7 +827,7 @@ async function refreshAccountModelAvailability(
   };
   const saveDiscoveredModels = (
     models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
-  ) => withAvailabilityWrite((database) => writeDiscoveredModels(database, models, checkedAt, latencyFor));
+  ) => withCatalogWrite((database) => writeDiscoveredModels(database, models, checkedAt, latencyFor));
 
   if (isSiteDisabled(site.status)) {
     return buildSkippedRefreshResult(accountId, 'site_disabled', '站点已禁用');
@@ -891,7 +904,7 @@ async function refreshAccountModelAvailability(
     }
 
     try {
-      await withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+      await withCatalogWrite(async (database, latest) => {
         assertCurrent();
         await clearAvailability(database);
         await writeDiscoveredModels(database, codexModels, checkedAt, () => Date.now() - startedAt);
