@@ -2,9 +2,10 @@ import { refreshOauthAccessToken, type OauthRefreshOptions } from './service.js'
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
+import { checkCodexAccountKey } from './oauthAccount.js';
 
 type RefreshResult = Awaited<ReturnType<typeof refreshOauthAccessToken>>;
-const refreshInFlight = new Map<string, { promise: Promise<RefreshResult>; restoreStatus: boolean }>();
+const refreshInFlight = new Map<string, { promise: Promise<RefreshResult>; options: OauthRefreshOptions }>();
 
 export async function refreshOauthAccessTokenSingleflight(
   accountId: number, expectedIdentityRevision?: number, options?: OauthRefreshOptions,
@@ -13,29 +14,25 @@ export async function refreshOauthAccessTokenSingleflight(
   if (!account) throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) throw new Error('OAuth 连接身份已变更，取消旧请求刷新');
   const key = `${accountId}:${account.identityRevision}`;
-  const existing = refreshInFlight.get(key);
-  if (existing) {
-    if (!options?.preserveStatus) existing.restoreStatus = true;
-    return existing.promise;
+  let flight = refreshInFlight.get(key);
+  if (!flight) {
+    const sharedOptions = { ...options };
+    const promise = refreshOauthAccessToken(accountId, account.identityRevision, sharedOptions)
+      .finally(() => refreshInFlight.delete(key));
+    flight = { promise, options: sharedOptions };
+    refreshInFlight.set(key, flight);
+  } else if (options?.expectedCodexAccountKey) {
+    checkCodexAccountKey(flight.options.expectedCodexAccountKey, options.expectedCodexAccountKey);
+    flight.options.expectedCodexAccountKey = options.expectedCodexAccountKey;
   }
 
-  const flight = { promise: refresh(), restoreStatus: false };
-  refreshInFlight.set(key, flight);
-  return flight.promise;
-
-  async function refresh(): Promise<RefreshResult> {
-    try {
-      const result = await refreshOauthAccessToken(accountId, account.identityRevision, options);
-      // 额度查询先发起换新时，后来加入的模型发现和代理请求仍需要恢复过期连接。
-      if (options?.preserveStatus && flight.restoreStatus) {
-        await withAccountIdentityTransaction(accountId, result.identityRevision, async (database, latest) => {
-          if (latest.accessToken !== result.accessToken || latest.status === 'disabled' || latest.status === 'active') return;
-          await database.update(schema.accounts).set({ status: 'active' }).where(eq(schema.accounts.id, accountId)).run();
-        });
-      }
-      return result;
-    } finally {
-      refreshInFlight.delete(key);
-    }
+  const result = await flight.promise;
+  // 需要启用过期连接的调用方自行恢复状态，失败也不影响其他调用方拿到已提交的凭据。
+  if (flight.options.preserveStatus && !options?.preserveStatus) {
+    await withAccountIdentityTransaction(accountId, result.identityRevision, async (database, latest) => {
+      if (latest.accessToken !== result.accessToken || latest.status === 'disabled' || latest.status === 'active') return;
+      await database.update(schema.accounts).set({ status: 'active' }).where(eq(schema.accounts.id, accountId)).run();
+    });
   }
+  return result;
 }

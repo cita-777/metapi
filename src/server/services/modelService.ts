@@ -43,6 +43,8 @@ import {
 import { withAccountProxyOverride } from './siteProxy.js';
 import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount, OauthImportValidationError } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
+import { CODEX_TOKEN_TIMEOUT_MESSAGE } from './oauth/codexProvider.js';
+import type { OauthRefreshOptions } from './oauth/service.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
   buildAccountModelContextLengthScope,
@@ -348,7 +350,7 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
   skipRefresh?: boolean;
-  expectedCodexAccountKey?: string;
+  oauthRefreshOptions?: OauthRefreshOptions;
   onRefreshed?: (account: ModelDiscoveryAccountRow) => void;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
 }): Promise<{ result: T; account: ModelDiscoveryAccountRow }> {
@@ -365,11 +367,12 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
     }
 
     const { id, identityRevision } = discoveryAccount;
-    const refreshed = await (input.expectedCodexAccountKey
-      ? refreshOauthAccessTokenSingleflight(id, identityRevision, { expectedCodexAccountKey: input.expectedCodexAccountKey })
+    const refreshed = await (input.oauthRefreshOptions
+      ? refreshOauthAccessTokenSingleflight(id, identityRevision, input.oauthRefreshOptions)
       : refreshOauthAccessTokenSingleflight(id, identityRevision)
     ).catch((refreshError: unknown) => {
       if (refreshError instanceof OauthImportValidationError) throw refreshError;
+      if (refreshError instanceof Error && refreshError.message === CODEX_TOKEN_TIMEOUT_MESSAGE) throw refreshError;
       // 保留目录拒绝访问的原因，不把刷新令牌接口的响应变成目录错误。
       if (getOauthInfoFromAccount(discoveryAccount)?.provider === 'codex') throw error;
       throw refreshError;
@@ -628,7 +631,7 @@ type ModelRefreshOptions = {
   allowInactive?: boolean;
   expectedIdentityRevision?: number;
   skipOauthRefresh?: boolean;
-  expectedCodexAccountKey?: string;
+  oauthRefreshOptions?: OauthRefreshOptions;
   onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
 };
 
@@ -792,7 +795,7 @@ async function refreshAccountModelAvailability(
       const discovery = await retryOauthModelDiscoveryWithRefresh({
         account,
         skipRefresh: options?.skipOauthRefresh || !oauth.refreshToken,
-        expectedCodexAccountKey: options?.expectedCodexAccountKey,
+        oauthRefreshOptions: options?.oauthRefreshOptions,
         onRefreshed: options?.onOauthRefreshed,
         attempt: async (candidateAccount) => {
           const controller = new AbortController();

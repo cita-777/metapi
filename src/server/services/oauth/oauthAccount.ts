@@ -10,6 +10,12 @@ export class OauthImportValidationError extends Error {
   }
 }
 
+export function checkCodexAccountKey(expectedKey?: string, renewedKey?: string | null) {
+  if (expectedKey && renewedKey && expectedKey !== renewedKey) {
+    throw new OauthImportValidationError('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
+  }
+}
+
 type ParsedOauthInfo = {
   provider?: unknown;
   accountId?: unknown;

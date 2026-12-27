@@ -183,7 +183,7 @@ describe('Codex 主动读取额度', () => {
     }).where(eq(schema.accounts.id, id)).run();
     const { codexOauthProvider } = await import('./codexProvider.js');
     return vi.spyOn(codexOauthProvider, 'refreshAccessToken').mockResolvedValue({
-      accessToken: 'renewed', accountKey: 'renewed-account', refreshToken: 'rotated',
+      accessToken: 'renewed', accountKey: 'account', refreshToken: 'rotated',
     });
   }
 
@@ -212,6 +212,7 @@ describe('Codex 主动读取额度', () => {
     ['换新成功', 'active'],
     ['换新成功', 'expired'],
     ['换新失败', 'expired'],
+    ['换新主体不一致', 'active'],
     ['换新后仍被拒绝', 'expired'],
     ['不换新', 'disabled'],
   ])('读取额度被拒绝时按账号状态决定是否换新（%s，%s）', async (mode, status) => {
@@ -226,16 +227,21 @@ describe('Codex 主动读取额度', () => {
     const unchanged = await endpoints(account.siteId, [unreachable, upstream, other]);
     const renew = await withRefreshToken(account.id, status);
     if (mode === '换新失败') renew.mockRejectedValueOnce(new Error('private-token-response'));
+    if (mode === '换新主体不一致') renew.mockResolvedValueOnce({
+      accessToken: 'foreign-access', accountKey: 'other', refreshToken: 'foreign-refresh',
+    });
     const result = await refresh();
     expect(attempts).toBe(1);
     expect(renew).toHaveBeenCalledTimes(status === 'disabled' ? 0 : 1);
-    const rotated = status !== 'disabled' && mode !== '换新失败';
+    const rotated = mode === '换新成功' || mode === '换新后仍被拒绝';
     expect(requests).toHaveLength(rotated ? 2 : 1);
-    if (rotated) expect(requests[1]).toEqual(['GET', '/api/codex/usage', 'Bearer renewed', 'renewed-account']);
+    if (rotated) expect(requests[1]).toEqual(['GET', '/api/codex/usage', 'Bearer renewed', 'account']);
     if (mode === '换新成功') expect(result.windows.fiveHour.remaining).toBe(90);
     else expect(result.lastError).toBe('读取 Codex 额度时登录被拒绝（HTTP 401），如果调用也失败，请重新授权');
     const current = await saved();
-    expect(current).toMatchObject({ status, accessToken: rotated ? 'renewed' : 'fixture', identityRevision: account.identityRevision });
+    expect(current).toMatchObject({
+      status, accessToken: rotated ? 'renewed' : 'fixture', oauthAccountKey: 'account', identityRevision: account.identityRevision,
+    });
     expect(current!.extraConfig).not.toContain('private-');
     expect(JSON.parse(current!.extraConfig!).oauth).toMatchObject({
       refreshToken: rotated ? 'rotated' : 'original', quota: { status: result.status },
@@ -243,23 +249,27 @@ describe('Codex 主动读取额度', () => {
     await unchanged();
   });
 
-  it('额度请求发出后、收到 401 前连接被停用，不换新凭据', async () => {
+  it.each([
+    ['active', 'disabled'], ['disabled', 'active'],
+  ])('额度请求期间连接从 %s 变为 %s，收到 401 时按最新状态决定是否换新', async (initial, status) => {
     const { db, schema } = database;
     const firstRead = Promise.withResolvers<ServerResponse>();
     const { account, refresh, saved, requests } = await fixture((res) => {
       if (requests.length === 1) firstRead.resolve(res);
       else res.end(usage);
     });
-    const renew = await withRefreshToken(account.id, 'active');
+    const renew = await withRefreshToken(account.id, initial);
     const pending = refresh();
     const res = await firstRead.promise;
-    await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, account.id)).run();
+    await db.update(schema.accounts).set({ status }).where(eq(schema.accounts.id, account.id)).run();
     res.writeHead(401).end();
     const result = await pending;
-    expect(renew).not.toHaveBeenCalled();
-    expect(requests).toHaveLength(1);
-    expect(result.lastError).toContain('HTTP 401');
-    expect(await saved()).toMatchObject({ status: 'disabled', accessToken: 'fixture' });
+    const enabled = status === 'active';
+    expect(renew).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(requests).toHaveLength(enabled ? 2 : 1);
+    if (enabled) expect(result.windows.fiveHour.remaining).toBe(90);
+    else expect(result.lastError).toContain('HTTP 401');
+    expect(await saved()).toMatchObject({ status, accessToken: enabled ? 'renewed' : 'fixture' });
   });
 
   it('切换地址、换新和重读共用 10 秒，超时不再访问其他地址', async () => {

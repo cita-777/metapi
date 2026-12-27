@@ -1156,6 +1156,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
   it.each([
     ['令牌交换', 400, 'Codex 令牌交换失败（HTTP 400）'],
+    ['令牌交换', 'timeout', 'Codex 令牌交换超时（12 秒），请检查此连接使用的代理'],
     ['模型目录', 401, 'Codex 模型目录鉴权失败（HTTP 401），请重新授权'],
     ['模型目录', 403, 'Codex 模型目录鉴权失败（HTTP 403），请检查账号权限'],
     ['模型目录', 200, 'Codex 模型目录返回异常，请稍后重试'],
@@ -1164,6 +1165,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     ['重新绑定', 'timeout', '已获取 Codex 令牌，但读取模型超时（12 秒）。原连接保持不变，请检查此连接使用的代理后重新授权'],
   ] as const)('%s 失败（%s）时回填和会话说明同一原因，首次授权不留下连接', async (stage, status, message) => {
     const requestStarted = createDeferred<void>();
+    const lateResponse = createDeferred<Response>();
     const jwt = buildJwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'chatgpt-account-fail' } });
     let rebindId: number | undefined;
     if (stage === '重新绑定') {
@@ -1183,7 +1185,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     if (status === 'timeout') {
       fetchMock.mockImplementationOnce(() => {
         requestStarted.resolve();
-        return new Promise(() => {});
+        return lateResponse.promise;
       });
     } else {
       fetchMock.mockResolvedValueOnce(new Response('private-upstream-body', { status }));
@@ -1210,10 +1212,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       if (status === 'timeout') {
         await requestStarted.promise;
         await vi.advanceTimersByTimeAsync(12_000);
+        lateResponse.resolve(new Response(null, { status: 503 }));
       }
       const response = await callback;
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ message });
+      if (status === 'timeout') expect(fetchMock.mock.lastCall?.[1].signal.aborted).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(stage === '令牌交换' ? 1 : 2);
     } finally {
       vi.useRealTimers();
@@ -2239,6 +2243,88 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     } },
   });
 
+  it.each(['令牌请求', '令牌响应体', '换新后目录'])('已有 Codex 连接导入时%s超时，按凭据是否已提交恢复连接', async (stage) => {
+    const { account, model } = await seedActiveCodexConnection();
+    const renewed = stage === '换新后目录';
+    const started = createDeferred<AbortSignal>();
+    const headers = createDeferred<Response>();
+    const body = createDeferred<unknown>();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    if (renewed) {
+      fetchMock.mockResolvedValueOnce(Response.json({
+        access_token: 'renewed', refresh_token: 'next', expires_in: 3600,
+        id_token: buildJwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'subject' } }),
+      }));
+    }
+    fetchMock.mockImplementationOnce((_, init) => {
+      started.resolve(init.signal);
+      return headers.promise;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = importExpiredCodex().then((response) => response);
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (stage === '令牌响应体') {
+        const response = Response.json({});
+        vi.spyOn(response, 'json').mockReturnValueOnce(body.promise);
+        headers.resolve(response);
+      }
+      await vi.advanceTimersByTimeAsync(7_000);
+      headers.resolve(new Response(null, { status: 503 }));
+      body.resolve(null);
+      const response = await pending;
+      expect(signal?.aborted).toBe(true);
+      expect(response.statusCode).toBe(500);
+      expect(fetchMock).toHaveBeenCalledTimes(renewed ? 3 : 2);
+      const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      if (renewed) {
+        expect(response.json().message).toContain('读取 Codex 模型超时');
+        expect(response.json().message).toContain('已保存换新后的凭据');
+        expect(saved).toMatchObject({ status: 'active', accessToken: 'renewed', username: 'original' });
+        expect(JSON.parse(saved.extraConfig)).toMatchObject({
+          proxyUrl: 'http://127.0.0.1:8080', oauth: { refreshToken: 'next', lastDiscoveredModels: ['old'] },
+        });
+      } else {
+        expect(response.json().message).toBe('Codex 令牌交换超时（12 秒），请检查此连接使用的代理');
+        expect(saved).toEqual({ ...account, identityRevision: expect.any(Number) });
+      }
+      expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([200, 503])('较晚的同凭据停用导入不被较早的导入覆盖（目录返回 %s）', async (status) => {
+    const { account, model } = await seedActiveCodexConnection();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'selected', token: 'fixture', enabled: true,
+    }).returning().get();
+    const started = createDeferred<void>();
+    const catalog = createDeferred<Response>();
+    fetchMock.mockImplementationOnce(() => { started.resolve(); return catalog.promise; });
+    const first = importExpiredCodex().then((response) => response);
+    await started.promise;
+    const second = await app.inject({
+      method: 'POST', url: '/api/oauth/import', payload: { data: {
+        type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: 'imported',
+        disabled: true, email: 'later@example.test',
+      } },
+    });
+    const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const latest = await read();
+    catalog.resolve(Response.json({ models: [{ id: 'late' }] }, { status }));
+    const stale = await first;
+    expect(second.statusCode).toBe(200);
+    expect(latest).toMatchObject({ status: 'disabled', username: 'later@example.test', accessToken: 'expired' });
+    expect(stale.statusCode).toBe(409);
+    expect(await read()).toEqual(latest);
+    expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, token.id)).get())
+      .toMatchObject({ enabled: true, accountIdentityRevision: latest.identityRevision });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('导入换新已提交但账号重读失败时，保留新凭据并恢复原连接', async () => {
     const { account, model } = await seedActiveCodexConnection();
     const singleflight = await import('../../services/oauth/refreshSingleflight.js');
@@ -2255,6 +2341,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     try {
       const response = await importExpiredCodex();
       expect(response.statusCode).toBe(500);
+      expect(renew).toHaveBeenCalledWith(account.id, expect.any(Number), expect.objectContaining({ preserveStatus: true }));
       expect(response.json().message).toContain('已保存换新后的凭据');
       expect(response.body).not.toMatch(/private-|Failed query|身份已变更/);
       expect(fetchMock).toHaveBeenCalledTimes(2);

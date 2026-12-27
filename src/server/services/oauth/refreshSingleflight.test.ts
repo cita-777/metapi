@@ -117,6 +117,56 @@ it.each([
   }
 });
 
+it.each(['主体不符', '恢复状态失败'])('额度先换新，导入和模型发现随后加入（%s）', async (mode) => {
+  const { db, schema } = database;
+  const mismatch = mode === '主体不符';
+  const site = await db.insert(schema.sites).values({
+    name: 'fixture', url: `https://join-${mismatch}.invalid`, platform: 'codex',
+  }).returning().get();
+  const account = await db.insert(schema.accounts).values({
+    siteId: site.id, status: 'expired', accessToken: 'original', oauthProvider: 'codex',
+    extraConfig: JSON.stringify({ oauth: { refreshToken: 'one-time' } }),
+  }).returning().get();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  refresh.mockClear().mockImplementationOnce(async () => {
+    started.resolve();
+    await finish.promise;
+    return { accessToken: 'fresh', refreshToken: 'rotated', accountId: mismatch ? 'other' : 'subject' };
+  });
+  if (!mismatch) {
+    await db.run(sql`CREATE TEMP TRIGGER reject_recovery BEFORE UPDATE OF status ON accounts
+      WHEN OLD.status = 'expired' AND NEW.status = 'active' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+  }
+  try {
+    const renew = service.refreshOauthAccessTokenSingleflight;
+    const quota = renew(account.id, account.identityRevision, { preserveStatus: true, skipDisabled: true });
+    await started.promise;
+    const importing = renew(account.id, account.identityRevision, { preserveStatus: true, expectedCodexAccountKey: 'subject' });
+    const discovery = renew(account.id, account.identityRevision);
+    const results = Promise.allSettled([quota, importing, discovery]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    finish.resolve();
+    const [quotaResult, importResult, discoveryResult] = await results;
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    if (mismatch) {
+      expect(saved).toEqual(account);
+      for (const result of [quotaResult, importResult, discoveryResult]) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { name: 'OauthImportValidationError' } });
+      }
+    } else {
+      expect(quotaResult).toMatchObject({ status: 'fulfilled', value: { accessToken: 'fresh', accountKey: 'subject' } });
+      expect(importResult).toEqual(quotaResult);
+      expect(discoveryResult.status).toBe('rejected');
+      expect(saved).toMatchObject({ status: 'expired', accessToken: 'fresh', oauthAccountKey: 'subject' });
+      expect(JSON.parse(saved.extraConfig).oauth.refreshToken).toBe('rotated');
+    }
+  } finally {
+    if (!mismatch) await db.run(sql`DROP TRIGGER reject_recovery`);
+  }
+});
+
 it('同代次刷新凭据时保留新到的额度和用户停用状态', async () => {
   const { db, schema } = database;
   const site = await db.insert(schema.sites)

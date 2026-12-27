@@ -38,6 +38,7 @@ import {
   buildOauthInfoFromAccount,
   buildStoredOauthState,
   buildStoredOauthStateFromAccount,
+  checkCodexAccountKey,
   getOauthInfoFromAccount,
   OauthImportValidationError,
 } from './oauthAccount.js';
@@ -86,12 +87,6 @@ export { OauthImportValidationError };
 
 function throwOauthImportValidationError(message: string): never {
   throw new OauthImportValidationError(message);
-}
-
-function checkCodexImportAccount(expectedKey?: string, renewedKey?: string | null) {
-  if (expectedKey && renewedKey && expectedKey !== renewedKey) {
-    throwOauthImportValidationError('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
-  }
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -364,8 +359,7 @@ async function revertPersistedOauthAccount(input: {
       refreshToken: renewed.refreshToken, idToken: renewed.idToken, tokenExpiresAt: renewed.tokenExpiresAt,
     }),
   }) : previousAccount.extraConfig;
-  const restoredRevision = previousAccount.identityRevision === identityRevision
-    ? identityRevision : identityRevision + 1;
+  const restoredRevision = identityRevision + 1;
   await db.transaction(async (tx) => {
     const restored = await tx.update(schema.accounts).set({
       identityRevision: restoredRevision,
@@ -498,11 +492,12 @@ async function activatePersistedOauthAccount(input: {
         allowInactive: activateImport || !!persisted.previousAccount,
         expectedIdentityRevision: account.identityRevision,
         skipOauthRefresh: codex && !codexImport,
-        expectedCodexAccountKey,
+        // 导入自行在目录发现成功后激活连接。
+        oauthRefreshOptions: codexImport ? { preserveStatus: true, expectedCodexAccountKey } : undefined,
         onOauthRefreshed: (latest) => {
           account = latest;
           // 加入其他调用发起的换新时也要核对主体。回滚按实际落库的令牌匹配。
-          checkCodexImportAccount(expectedCodexAccountKey, latest.oauthAccountKey);
+          checkCodexAccountKey(expectedCodexAccountKey, latest.oauthAccountKey);
           renewed = true;
         },
       });
@@ -653,9 +648,8 @@ async function upsertOauthAccount(input: {
   });
 
   if (existing) {
-    const changedCredentials = !samePrincipal || existing.accessToken !== input.exchange.accessToken
-      || previousOauth?.refreshToken !== oauth.refreshToken;
-    const identityRevision = existing.identityRevision + Number(changedCredentials);
+    // 即使凭据相同，较晚的导入也可能要求停用。旧操作的发现、激活和回滚都不能覆盖它。
+    const identityRevision = existing.identityRevision + 1;
     const account = await withUnchangedSite(site, async (tx) => {
       const persisted = await tx.update(schema.accounts).set({
         identityRevision,
@@ -678,7 +672,7 @@ async function upsertOauthAccount(input: {
         exactTextMatch(schema.accounts.extraConfig, existing.extraConfig, runtimeDbDialect),
       )).run();
       if (persisted.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
-      if (samePrincipal && changedCredentials) {
+      if (samePrincipal) {
         await carryActiveTokensToIdentityRevision(tx, existing.id, existing.identityRevision, identityRevision);
       }
       return tx.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
@@ -1341,13 +1335,17 @@ export async function refreshOauthAccessToken(
       extraConfig: account.extraConfig,
     }),
   });
-  if (oauth.provider === 'codex') {
-    checkCodexImportAccount(options?.expectedCodexAccountKey, refreshed.accountKey || refreshed.accountId);
-  }
   return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
     const current = getOauthInfoFromAccount(latest);
     if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
       throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
+    }
+    if (oauth.provider === 'codex') {
+      // 等到写入前再读取共享换新的约束，涵盖等待上游期间加入的导入。
+      checkCodexAccountKey(
+        options?.expectedCodexAccountKey || oauth.accountKey || oauth.accountId,
+        refreshed.accountKey || refreshed.accountId,
+      );
     }
     const nextOauth = buildOauthInfoFromAccount(latest, {
       provider: current.provider,
