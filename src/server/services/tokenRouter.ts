@@ -22,7 +22,7 @@ import {
 import { getAdapter } from './platforms/index.js';
 import type { ModelProtocolCounts } from '../shared/modelsMarketplace.js';
 import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence, type ProtocolSupport } from './channelProtocolSupport.js';
-import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, refreshModelPricingCatalog } from './modelPricingService.js';
+import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, getModelPricingCacheKey, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
 import {
   MODEL_UNSUPPORTED_PATTERNS,
@@ -1613,8 +1613,8 @@ function resolveEffectiveUnitCost(candidate: RouteChannelCandidate, modelName: s
   }
 
   const catalogCost = getCachedModelRoutingReferenceCost({
-    siteId: candidate.site.id,
-    accountId: candidate.account.id,
+    site: candidate.site,
+    account: candidate.account,
     modelName,
   });
   if (catalogCost != null) {
@@ -2673,19 +2673,12 @@ export class TokenRouter {
         if (!tokenValue) return;
       }
 
-      const refreshKey = `${site.id}:${account.id}`;
+      const input = { site, account, tokenValue, modelName };
+      const refreshKey = getModelPricingCacheKey(input);
       if (refreshedKeys.has(refreshKey)) return;
-      // 通用目录仍每个账号只查一次。按 Key 取价由定价服务合并请求，成功后才跳过同账号的其他通道。
+      // 通用目录每批按连接身份只查一次。按 Key 取价失败时，允许其他通道补查。
       if (!tokenValue) refreshedKeys.add(refreshKey);
-      const catalog = await refreshModelPricingCatalog({
-        site: { id: site.id, url: site.url, platform: site.platform, apiKey: site.apiKey },
-        account: {
-          id: account.id, identityRevision: account.identityRevision,
-          accessToken: account.accessToken, apiToken: account.apiToken, extraConfig: account.extraConfig,
-        },
-        tokenValue,
-        modelName,
-      });
+      const catalog = await refreshModelPricingCatalog(input);
       if (catalog) refreshedKeys.add(refreshKey);
     }));
   }

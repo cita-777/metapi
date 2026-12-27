@@ -1,5 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const fetchMock = vi.hoisted(() => vi.fn());
@@ -40,7 +41,7 @@ beforeEach(() => {
     if (!role || !allowed.includes(role) || (requireProxy && via !== 'account')) return Response.json({}, { status: 403 });
     const data = url.endsWith('/models/user')
       ? { id: modelName, architecture: { modality: 'text->text' }, pricing: { prompt: '0.000002', completion: '0.000006' } }
-      : { model_name: modelName, model_ratio: 1, completion_ratio: 3 };
+      : { model_name: modelName, model_ratio: role === 'first' ? 2 : 1, completion_ratio: 3 };
     return Response.json({ data: [data] });
   });
 });
@@ -63,7 +64,7 @@ async function fixture(bindings: Key[], options: { platform?: string; proxy?: bo
   }
   const refreshedKeys = new Set<string>();
   const refresh = () => router.tokenRouter.refreshPricingReferenceCostsForRoute(route.id, modelName, { refreshedKeys });
-  const cost = () => pricing.getCachedModelRoutingReferenceCost({ siteId: site.id, accountId: account.id, modelName });
+  const cost = () => pricing.getCachedModelRoutingReferenceCost({ site, account, modelName });
   return { refresh, cost, refreshedKeys, routeId: route.id, input: { site, account, modelName } };
 }
 
@@ -73,7 +74,8 @@ it('参考价使用通道绑定的 Key 和连接代理，不使用失效的默�
   await refresh();
   expect(reads).toEqual(['second/account']);
   expect(cost()).toBe(4);
-  expect([...refreshedKeys]).toEqual([input.site.id + ':' + input.account.id]);
+  expect(refreshedKeys.size).toBe(1);
+  expect(refreshedKeys.has(pricing.getModelPricingCacheKey(input))).toBe(true);
 });
 
 it('通道绑定的凭据不能转发时不回退到默认 Key 取价', async () => {
@@ -101,7 +103,8 @@ it('支持按 Key 取价的路由单元使用实际选中成员的账号、凭�
   try {
     await refresh();
     expect(reads).toEqual(['second/account']);
-    expect([...refreshedKeys]).toEqual([input.site.id + ':' + member.id]);
+    expect(refreshedKeys.size).toBe(1);
+    expect(refreshedKeys.has(pricing.getModelPricingCacheKey({ site: input.site, account: member }))).toBe(true);
   } finally {
     lookup.mockRestore();
   }
@@ -113,6 +116,23 @@ it('同一账号的首个通道取价失败，其他通道仍能合并补查，�
   await refresh();
   expect(reads).toEqual(['first/direct', 'second/direct']);
   expect(cost()).toBe(4);
+});
+
+it('同一批次内更换访问令牌后，按新凭据取价一次并使用新参考价', async () => {
+  const { db, schema: { accounts } } = database;
+  const { refresh, cost, input } = await fixture(['first', 'second'], { platform: 'openai', accessToken: keys.first });
+  allowed = ['first', 'second'];
+  await refresh();
+  expect(cost()).toBe(8);
+
+  // 模拟自动重登后读到新行，账号代次和本批次的完成记录保持不变。
+  const account = await db.update(accounts).set({ accessToken: keys.second })
+    .where(eq(accounts.id, input.account.id)).returning().get();
+  router.invalidateTokenRouterCache();
+  await refresh();
+  await refresh();
+  expect(pricing.getCachedModelRoutingReferenceCost({ ...input, account })).toBe(4);
+  expect(reads).toEqual(['first/direct', 'second/direct']);
 });
 
 it('已有有效目录时仍允许另一个通道补查，等待后继续使用连接代理', async () => {
