@@ -1,4 +1,6 @@
 import { asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
+import { readGeminiFormat, toChatFormat } from '../../canonical/outputFormat.js';
+import { toChatToolResult } from '../../canonical/toolResults.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
   accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, orderedContentBlocks, pullSseEventsWithDone,
@@ -229,10 +231,20 @@ function buildGeminiMessages(body: GeminiRecord): Array<Record<string, unknown>>
     let resultIndex = 0;
     for (const part of parts) {
       if (!isRecord(part.functionResponse)) continue;
+      const toolCallId = toolIds.result(part.functionResponse, resultIndex++);
+      const { response, parts: media } = part.functionResponse;
+      const isError = isRecord(response) && response.error != null && response.error !== false;
+      const text = isError && typeof response.error === 'string' && Object.keys(response).length === 1
+        ? response.error : JSON.stringify(response ?? {});
+      const blocks = Array.isArray(media)
+        ? media.filter(isRecord).map(toOpenAiBlockFromGeminiPart).filter((block) => block !== null) : [];
       messages.push({
         role: 'tool',
-        tool_call_id: toolIds.result(part.functionResponse, resultIndex++),
-        content: JSON.stringify(part.functionResponse.response ?? {}),
+        tool_call_id: toolCallId,
+        content: toChatToolResult({
+          type: 'tool_result', toolCallId, isError,
+          resultContent: blocks.length ? [{ type: 'text', text }, ...blocks] : text,
+        }),
       });
     }
 
@@ -275,6 +287,8 @@ export function buildOpenAiBodyFromGeminiRequest(input: {
   };
 
   const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : null;
+  const format = readGeminiFormat(generationConfig);
+  if (format) openAiBody.response_format = toChatFormat(format);
   const maxTokens = Number(
     generationConfig?.maxOutputTokens
     ?? input.body.max_output_tokens

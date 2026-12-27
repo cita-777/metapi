@@ -442,3 +442,76 @@ describe('gemini generate-content request bridge', () => {
     ]);
   });
 });
+
+it('兼容和规范请求保留图片位置、文本边界和 JSON Schema', () => {
+  const url = 'https://example.com/image.png';
+  const schema = { type: 'object', properties: { response_mime_type: { type: 'string' } }, additionalProperties: false };
+  const body = {
+    model: 'model',
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: '\n  before' }, { type: 'image_url', image_url: { url } },
+      { type: 'text', text: 'after\t' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+    ] }],
+    response_format: { type: 'json_schema', json_schema: { name: 'answer', schema } },
+  };
+  const canonical = canonicalRequestFromOpenAiBody({ body, surface: 'openai-chat' });
+  for (const request of [
+    buildGeminiGenerateContentRequestFromOpenAi({ body, modelName: 'model' }),
+    buildCanonicalRequestToGeminiGenerateContentBody(canonical),
+  ]) {
+    expect(request).toMatchObject({
+      contents: [{ role: 'user', parts: [
+        { text: '\n  before' }, { fileData: { fileUri: url } },
+        { text: 'after\t' }, { inlineData: { mimeType: 'image/png', data: 'AA==' } },
+      ] }],
+      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema },
+    });
+  }
+});
+
+it('工具结果的下划线图片字段经规范请求往返后仍绑定到调用，保留普通响应对象的用户键名', () => {
+  const parsed = parseGeminiGenerateContentRequestToCanonical({
+    model: 'model',
+    contents: [
+      { role: 'model', parts: [{ function_call: { id: 'a', name: 'lookup' } }] },
+      { role: 'user', parts: [{ function_response: {
+        name: 'lookup', id: 'a', response: { user_id: 1 },
+        parts: [{ inline_data: { mime_type: 'image/jpeg', data: 'AA==' } }],
+      } }] },
+    ],
+  });
+  expect(buildCanonicalRequestToGeminiGenerateContentBody(parsed.value!).contents).toMatchObject([
+    { role: 'model', parts: [{ functionCall: { name: 'lookup', id: 'a' } }] },
+    { role: 'user', parts: [{ functionResponse: {
+      name: 'lookup', id: 'a', response: { result: { user_id: 1 } }, parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'AA==' } }],
+    } }] },
+  ]);
+});
+
+it('来自 Responses 的指示已在系统消息中时只发送一次', () => {
+  const instructions = '  rule\n';
+  const request = buildGeminiGenerateContentRequestFromOpenAi({
+    modelName: 'model', instructions,
+    body: { messages: [{ role: 'system', content: instructions }, { role: 'user', content: 'start' }] },
+  });
+  expect(request.systemInstruction).toMatchObject({ parts: [{ text: instructions }] });
+});
+
+it.each([
+  { user_id: 1, items: ['a', 'b'] },
+  { type: 'directory', entries: ['a'] },
+])('普通对象工具结果不被误读为多模态内容块 %j', (result) => {
+  const body = { model: 'model', messages: [
+    { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'a', content: result },
+  ] };
+  const canonical = canonicalRequestFromOpenAiBody({ body, surface: 'openai-chat' });
+  for (const request of [
+    buildGeminiGenerateContentRequestFromOpenAi({ body, modelName: 'model' }),
+    buildCanonicalRequestToGeminiGenerateContentBody(canonical),
+  ]) {
+    expect(request.contents).toMatchObject([
+      { role: 'model' }, { parts: [{ functionResponse: { id: 'a', name: 'lookup', response: { result } } }] },
+    ]);
+  }
+});

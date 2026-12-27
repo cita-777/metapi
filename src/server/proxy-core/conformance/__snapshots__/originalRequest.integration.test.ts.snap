@@ -20,6 +20,6 @@ exports[`messages 关闭时沿用既有序列化结果 1`] = `
 
 exports[`responses 关闭时沿用既有序列化结果 1`] = `
 [
-  "358959d7da6a567cce1acd507829fec90700b50bac8a282a448e73a09296beb1",
+  "3de0e9040957ad942c25a3b4db147cf11886555d1afedeb7fe3bbd0853638945",
 ]
 `;

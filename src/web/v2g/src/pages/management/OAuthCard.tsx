@@ -74,7 +74,9 @@ export function OAuthCard({
   ]
     .filter(Boolean)
     .join('\n');
-  const rings = quota?.status === 'supported';
+  const rings = quota && (typeof quota.windows.fiveHour.remaining === 'number'
+    || typeof quota.windows.sevenDay.remaining === 'number');
+  const quotaError = quota?.lastError || (quota?.status === 'error' && (quota.providerMessage || '额度查询失败'));
   return (
     <article
       data-selected={slot.picked || undefined}
@@ -111,10 +113,15 @@ export function OAuthCard({
           <QuotaRing label="7 天" window={quota.windows.sevenDay} />
         </div>
       )}
-      {(problem || quota?.status === 'error') && (
+      {(problem || quotaError) && (
         <div className="flex items-center justify-between gap-3">
           <p className={cn('min-w-0 text-xs leading-relaxed break-words', connectionLamp(account) === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]')}>
-            <ErrorText error={problem || (quota?.lastError ?? quota?.providerMessage ?? '额度查询失败')} expandable />
+            {problem && <ErrorText error={problem} expandable />}
+            {problem && quotaError && <br />}
+            {quotaError && <ErrorText error={quotaError} expandable />}
+            {quotaError && rings && quota.lastSyncAt && (
+              <span className="block">{formatMessage('上次读取于 {0}', { 0: formatDateTimeMinuteLocal(quota.lastSyncAt) }, t)}</span>
+            )}
           </p>
           {action}
         </div>

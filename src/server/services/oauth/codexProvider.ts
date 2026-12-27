@@ -1,4 +1,5 @@
 import { asNonEmptyString } from '../../shared/values.js';
+import { withTimeout } from '../../shared/async.js';
 import { getHeaderValue } from '../../shared/headers.js';
 import { fetch } from 'undici';
 import { decodeOauthJwtClaims } from './providerPayload.js';
@@ -11,6 +12,8 @@ import type { OAuthProviderDefinition } from './providers.js';
 export const CODEX_OAUTH_PROVIDER = 'codex';
 export const CODEX_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
 export const CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const CODEX_TOKEN_TIMEOUT_MS = 12_000;
+export const CODEX_TOKEN_TIMEOUT_MESSAGE = `Codex 令牌交换超时（${CODEX_TOKEN_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`;
 export const CODEX_CLIENT_ID = config.codexClientId;
 export const CODEX_LOOPBACK_CALLBACK_PATH = '/auth/callback';
 export const CODEX_LOOPBACK_CALLBACK_PORT = 1455;
@@ -88,19 +91,25 @@ async function exchangeCodexToken(
   form: URLSearchParams,
   proxyUrl?: string | null,
 ): Promise<CodexTokenExchangeResult> {
-  const response = await fetch(CODEX_TOKEN_URL, withExplicitProxyRequestInit(proxyUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json',
-    },
-    body: form.toString(),
-  }));
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text || `Codex 令牌交换失败（HTTP ${response.status}）`);
-  }
-  return parseTokenResponsePayload(await response.json());
+  const controller = new AbortController();
+  return withTimeout(async () => {
+    const response = await fetch(CODEX_TOKEN_URL, withExplicitProxyRequestInit(proxyUrl, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: form.toString(),
+    })).catch(() => {
+      throw new Error('Codex 令牌交换失败，请检查此连接使用的代理');
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Codex 令牌交换失败（HTTP ${response.status}）`);
+    }
+    return parseTokenResponsePayload(await response.json().catch(() => null));
+  }, CODEX_TOKEN_TIMEOUT_MS, CODEX_TOKEN_TIMEOUT_MESSAGE).finally(() => controller.abort());
 }
 
 export async function exchangeCodexAuthorizationCode(input: {

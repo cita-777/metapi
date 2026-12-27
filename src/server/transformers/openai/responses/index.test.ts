@@ -3,6 +3,29 @@ import { describe, expect, it } from 'vitest';
 import { openAiResponsesTransformer } from './index.js';
 
 describe('openAiResponsesTransformer.inbound', () => {
+  it('等价的两种输出格式声明沿用原生 text.format，忽略对象键顺序', () => {
+    const text = { format: {
+      type: 'json_schema', name: 'answer', schema: { type: 'object', additionalProperties: false }, extension: 'keep',
+    }, verbosity: 'high' };
+    const request = { model: 'gpt-5', input: 'hello', text, response_format: {
+      type: 'json_schema', json_schema: { name: 'answer', schema: { additionalProperties: false, type: 'object' } },
+    } };
+    const result = openAiResponsesTransformer.transformRequest(request);
+    expect(result.value?.parsed.normalizedBody.text).toEqual(text);
+    expect(result.value?.parsed.normalizedBody).not.toHaveProperty('response_format');
+    expect(request.response_format).toBeDefined();
+  });
+
+  it.each([
+    { type: 'json_schema', json_schema: { name: 'answer', schema: { type: 'number' } } },
+    { type: 'json_schema', json_schema: { name: 'answer', schema: { type: 'string' }, strict: true } },
+    { type: 'json_schema' },
+  ])('拒绝与 text.format 冲突或不合法的 response_format %j', (response_format) => {
+    const text = { format: { type: 'json_schema', name: 'answer', schema: { type: 'string' } } };
+    expect(openAiResponsesTransformer.transformRequest({ model: 'gpt-5', input: 'hello', text, response_format })
+      .error?.statusCode).toBe(400);
+  });
+
   it('parses responses requests into canonical envelopes', () => {
     const result = openAiResponsesTransformer.parseRequest({
       model: 'gpt-5',

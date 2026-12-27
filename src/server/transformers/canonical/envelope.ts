@@ -7,6 +7,7 @@ import type {
   CanonicalContinuation,
   CanonicalMessage,
   CanonicalOperation,
+  CanonicalOutputFormat,
   CanonicalReasoningRequest,
   CanonicalRequestEnvelope,
   CanonicalSurface,
@@ -21,6 +22,7 @@ export type CreateCanonicalRequestEnvelopeInput = {
   stream?: boolean;
   messages?: CanonicalMessage[];
   reasoning?: CanonicalReasoningRequest;
+  outputFormat?: CanonicalOutputFormat;
   tools?: CanonicalTool[];
   toolChoice?: CanonicalToolChoice;
   continuation?: CanonicalContinuation;
@@ -43,6 +45,7 @@ export function createCanonicalRequestEnvelope(
     requestedModel,
     stream: input.stream === true,
     messages: input.messages ?? [],
+    ...(input.outputFormat ? { outputFormat: input.outputFormat } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
     ...(input.tools?.length ? { tools: input.tools } : {}),
     ...(input.toolChoice !== undefined ? { toolChoice: input.toolChoice } : {}),

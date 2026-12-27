@@ -1,7 +1,13 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
 import { isRecord } from '../../shared/values.js';
 import { assertModelResponseSuccess } from './modelPages.js';
 import { StandardApiProviderAdapterBase, resolveVersionedModelsUrl } from './standardApiProvider.js';
+
+export function buildCodexModelsEndpoint(baseUrl: string): string {
+  return `${stripTrailingSlashes(baseUrl)}/models?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`;
+}
 
 /** 普通兼容接口和订阅发现都可能返回 slug、id 或字符串列表。 */
 export function extractCodexModelIds(payload: unknown): string[] {
@@ -33,7 +39,7 @@ export class CodexAdapter extends StandardApiProviderAdapterBase {
       baseUrl,
       headers: { Authorization: `Bearer ${token}` },
       contextSourceScope,
-      resolveUrl: (base) => /\/backend-api\/codex$/i.test(base) ? `${base}/models` : resolveVersionedModelsUrl(base),
+      resolveUrl: (base) => /\/backend-api\/codex$/i.test(base) ? buildCodexModelsEndpoint(base) : resolveVersionedModelsUrl(base),
       mapResponse: extractCodexModelIds,
     });
   }

@@ -81,21 +81,23 @@ describe('normalizeCodexResponsesBodyForProxy', () => {
     ]);
   });
 
-  it('joins multiple text blocks with separators instead of squashing them together', () => {
+  it('keeps whitespace between adjacent system blocks without inserting separators', () => {
     const body = normalizeCodexResponsesBodyForProxy({
       input: [
         {
           type: 'message',
           role: 'system',
           content: [
-            { type: 'input_text', text: 'first line' },
-            { type: 'input_text', text: 'second line' },
+            { type: 'input_text', text: '\n  first ' },
+            { type: 'input_text', text: '\n\t' },
+            { type: 'input_text', text: ' second\t' },
           ],
         },
       ],
     }, 'codex');
 
-    expect(body.instructions).toBe('first line\nsecond line');
+    expect(body.instructions).toBe('\n  first \n\t second\t');
+    expect(body.input).toEqual([]);
   });
 
   it('supplies a non-empty default instructions string for codex when missing', () => {

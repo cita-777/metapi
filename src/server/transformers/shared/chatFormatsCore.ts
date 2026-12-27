@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
+import { toChatToolResult } from '../canonical/toolResults.js';
 import type { ProtocolParseResult } from '../contracts.js';
 import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readChatStreamContent, readRawMessageText } from './messageText.js';
 import {
@@ -744,8 +745,7 @@ function toOpenAiContentBlockFromClaudeBlock(
   const blockType = asTrimmedString(block.type).toLowerCase();
 
   if (blockType === 'text') {
-    const text = asTrimmedString(block.text);
-    return text ? { type: 'text', text } : null;
+    return isNonEmptyString(block.text) ? { type: 'text', text: block.text } : null;
   }
 
   if (blockType !== 'image' && blockType !== 'document') {
@@ -796,11 +796,8 @@ function collapseOpenAiContentBlocks(
   const textOnly = blocks.every((block) => block.type === 'text' && typeof block.text === 'string');
   if (!textOnly) return blocks;
 
-  const text = blocks
-    .map((block) => (typeof block.text === 'string' ? block.text : ''))
-    .join('\n\n')
-    .trim();
-  return text || null;
+  const text = blocks.map((block) => block.text).join('');
+  return text.trim() ? text : null;
 }
 
 function pickPositiveInteger(value: unknown): number | undefined {
@@ -949,11 +946,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
       appendContentBlock(valueToProcess);
     }
 
-    if (blocks.length <= 0) return null;
-    const collapsed = collapseOpenAiContentBlocks(blocks);
-    if (!collapsed) return null;
-    if (typeof collapsed === 'string' && collapsed.length === 0) return null;
-    return collapsed;
+    return collapseOpenAiContentBlocks(blocks);
   };
 
   const appendMessage = (role: string, content: unknown) => {
@@ -962,17 +955,19 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
     messages.push({ role, content: text });
   };
 
-  const appendToolResultMessage = (toolUseId: unknown, content: unknown) => {
-    const toolCallId = typeof toolUseId === 'string' ? toolUseId.trim() : '';
+  const appendToolResultMessage = (block: Record<string, unknown>) => {
+    const toolCallId = asTrimmedString(block.tool_use_id);
     if (!toolCallId) return;
 
-    const contentPayload = convertToolResultContent(content);
-    if (!contentPayload) return;
+    const resultContent = convertToolResultContent(block.content);
+    if (!resultContent && block.is_error !== true) return;
 
     messages.push({
       role: 'tool',
       tool_call_id: toolCallId,
-      content: contentPayload,
+      content: toChatToolResult({
+        type: 'tool_result', toolCallId, resultContent: resultContent ?? [], isError: block.is_error === true,
+      }),
     });
   };
 
@@ -1008,7 +1003,7 @@ export function convertClaudeRequestToOpenAiBody(body: Record<string, unknown>):
       const blockType = typeof block.type === 'string' ? block.type : '';
 
       if (blockType === 'tool_result') {
-        appendToolResultMessage(block.tool_use_id, block.content);
+        appendToolResultMessage(block);
         continue;
       }
 

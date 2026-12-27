@@ -1,3 +1,5 @@
+import { invalidRequest } from '../../canonical/envelope.js';
+import { readOpenAiFormat } from '../../canonical/outputFormat.js';
 import { parseDownstreamChatRequest } from '../../shared/normalized.js';
 import type { ProtocolParseResult } from '../../contracts.js';
 import { createProtocolRequestEnvelope } from '../../shared/protocolModel.js';
@@ -9,6 +11,9 @@ export const openAiChatInbound = {
     const parsed = parseDownstreamChatRequest(body, 'openai');
     if (parsed.error) {
       return { error: parsed.error };
+    }
+    if (readOpenAiFormat(parsed.value.upstreamBody.response_format, 'chat') === null) {
+      return { error: invalidRequest('Invalid or unsupported response_format') };
     }
     const metadata = extractChatRequestMetadata(body);
     return {

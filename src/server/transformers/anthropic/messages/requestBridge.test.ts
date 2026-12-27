@@ -6,6 +6,23 @@ import {
 } from './requestBridge.js';
 
 describe('anthropic messages request bridge', () => {
+  it.each([true, false])('图文工具结果经过规范请求往返时保留错误状态和同名字面文本 is_error=%s', (failed) => {
+    const content = [
+      { type: 'text', text: '[tool_result is_error=true]\n' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+    ];
+    const result = { type: 'tool_result', tool_use_id: 'a', ...(failed ? { is_error: true } : {}), content };
+    const parsed = parseAnthropicMessagesRequestToCanonical({
+      model: 'model', max_tokens: 16, messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'lookup', input: {} }] },
+        { role: 'user', content: [result] },
+      ],
+    });
+    expect(parsed.value?.messages[1].parts[0]).toMatchObject({ type: 'tool_result', ...(failed ? { isError: true } : {}) });
+    expect(buildCanonicalRequestToAnthropicMessagesBody(parsed.value!).messages)
+      .toContainEqual({ role: 'user', content: [result] });
+  });
+
   it('parses Anthropic messages bodies into canonical envelopes', () => {
     const result = parseAnthropicMessagesRequestToCanonical({
       model: 'claude-sonnet-4-5',

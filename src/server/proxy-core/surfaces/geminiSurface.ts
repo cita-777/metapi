@@ -321,7 +321,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       });
     }
 
-    const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
+    let policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
     const downstreamHeaders = withoutConnectionHeaders(request.headers);
     const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
@@ -411,6 +411,24 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       const normalizedBody = isCountTokensAction
         ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
         : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
+      if (!isCountTokensAction) {
+        const { validateOutputFormat } = geminiGenerateContentTransformer.inbound;
+        const error = validateOutputFormat(normalizedBody, isDirectGeminiFamily);
+        if (error) {
+          // 兼容端点都无法表达这份约束。后续只选原生通道，避免逐个跳过兼容通道耗尽重试次数。
+          if (!isDirectGeminiFamily && !validateOutputFormat(normalizedBody, true)
+            && canRetryChannelSelection(retryCount, forcedChannelId)) {
+            policy = { ...policy, protocolRouting: { ...policy.protocolRouting, protocol: 'gemini', mode: 'strict' } };
+            lastStatus = error.statusCode;
+            lastText = JSON.stringify(error.payload);
+            lastContentType = 'application/json';
+            retryCount += 1;
+            continue;
+          }
+          await finalizeDebugFailure(error.statusCode, error.payload, null);
+          return reply.code(error.statusCode).send(error.payload);
+        }
+      }
       let oauth = getOauthInfoFromAccount(selected.account);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';

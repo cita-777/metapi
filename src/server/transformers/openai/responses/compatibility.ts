@@ -1,4 +1,4 @@
-import { asTrimmedString, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, cloneJsonValue, isRecord } from '../../../shared/values.js';
 import { asFiniteNumber } from '../../../shared/numbers.js';
 import {
   normalizeResponsesInputForCompatibility,
@@ -242,7 +242,7 @@ function parseUpstreamErrorShape(rawText: string): {
 
 function getExplicitResponsesInstructions(body: Record<string, unknown>): string | null {
   if (!Object.prototype.hasOwnProperty.call(body, 'instructions')) return null;
-  return typeof body.instructions === 'string' ? body.instructions.trim() : '';
+  return typeof body.instructions === 'string' ? body.instructions : '';
 }
 
 function shouldPreserveResponsesCompatibilitySemantics(
@@ -321,6 +321,7 @@ function buildStrictResponsesBody(
     model,
     input: body.input,
     stream: body.stream === true,
+    ...(isRecord(body.text) && body.text.format !== undefined ? { text: { format: body.text.format } } : {}),
     ...(body.tools !== undefined ? { tools: cloneJsonValue(body.tools) } : {}),
     ...(body.tool_choice !== undefined ? { tool_choice: cloneJsonValue(body.tool_choice) } : {}),
     ...(explicitInstructions !== null
