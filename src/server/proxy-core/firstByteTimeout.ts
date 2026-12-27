@@ -1,4 +1,6 @@
 import { Headers, Response } from 'undici';
+import { withTimeout } from '../shared/async.js';
+import type { RuntimeResponse } from './executors/types.js';
 import { combineRequestSignal } from './logicalRequestLifecycle.js';
 
 type ObservedResponseMeta = {
@@ -7,6 +9,7 @@ type ObservedResponseMeta = {
 };
 
 const observedResponseMeta = new WeakMap<Response, ObservedResponseMeta>();
+const DISPATCH_ABORT_GRACE_MS = 25;
 
 function setObservedResponseMeta<T extends Response>(response: T, meta: ObservedResponseMeta): T {
   observedResponseMeta.set(response, meta);
@@ -18,11 +21,13 @@ function buildFirstByteTimeoutMessage(timeoutMs: number): string {
   return `first byte timeout (${seconds}s)`;
 }
 
-function buildObservedTimeoutResponse(timeoutMs: number): Response {
-  return setObservedResponseMeta(new Response(buildFirstByteTimeoutMessage(timeoutMs), {
+function buildObservedTimeoutResponse(timeoutMs: number, source?: RuntimeResponse): RuntimeResponse {
+  const response: RuntimeResponse = new Response(buildFirstByteTimeoutMessage(timeoutMs), {
     status: 408,
     headers: { 'content-type': 'text/plain; charset=utf-8' },
-  }), {
+  });
+  if (source?.aggregateFailure) response.aggregateFailure = source.aggregateFailure;
+  return setObservedResponseMeta(response, {
     firstByteLatencyMs: null,
     timedOutBeforeFirstByte: true,
   });
@@ -41,7 +46,7 @@ async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Arra
   }
 }
 
-function buildReplayResponse<T extends Response>(
+function buildReplayResponse<T extends RuntimeResponse>(
   response: T,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   firstChunk: ReadableStreamReadResult<Uint8Array>,
@@ -94,11 +99,13 @@ function buildReplayResponse<T extends Response>(
     },
   });
 
-  return new Response(stream, {
+  const replay = new Response(stream, {
     status: response.status,
     statusText: response.statusText,
     headers: new Headers(response.headers),
   }) as T;
+  if (response.aggregateFailure) replay.aggregateFailure = response.aggregateFailure;
+  return replay;
 }
 
 export async function fetchWithObservedFirstByte<T extends Response>(
@@ -118,8 +125,8 @@ export async function fetchWithObservedFirstByte<T extends Response>(
     ? new Promise<typeof timeoutSentinel>((resolve) => {
       timer = setTimeout(() => {
         timedOutBeforeFirstByte = true;
-        controller?.abort(new Error(buildFirstByteTimeoutMessage(timeoutMs)));
         resolve(timeoutSentinel);
+        controller?.abort(new Error(buildFirstByteTimeoutMessage(timeoutMs)));
       }, timeoutMs);
     })
     : null;
@@ -130,7 +137,9 @@ export async function fetchWithObservedFirstByte<T extends Response>(
       ? await Promise.race([pending, timeoutPromise])
       : await pending;
     if (dispatched === timeoutSentinel) {
-      return buildObservedTimeoutResponse(timeoutMs) as T;
+      // 聚合器在中止后才返回已收到的用量。收尾超时或拒绝时仍由下方 catch 返回 408。
+      const settled = await withTimeout(() => pending, DISPATCH_ABORT_GRACE_MS, 'dispatch abort timeout');
+      return buildObservedTimeoutResponse(timeoutMs, settled) as T;
     }
     const response = dispatched;
     if (!response.body) {
@@ -146,7 +155,7 @@ export async function fetchWithObservedFirstByte<T extends Response>(
       : await reader.read();
     if (firstChunk === timeoutSentinel) {
       await cancelReaderQuietly(reader);
-      return buildObservedTimeoutResponse(timeoutMs) as T;
+      return buildObservedTimeoutResponse(timeoutMs, response) as T;
     }
     return setObservedResponseMeta(buildReplayResponse(response, reader, firstChunk), {
       firstByteLatencyMs: Math.max(0, Date.now() - startedAtMs),

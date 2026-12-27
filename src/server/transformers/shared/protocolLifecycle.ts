@@ -15,7 +15,7 @@ type ProxyStreamLifecycleInput<TEvent> = {
   pullEvents(buffer: string): PulledEventBatch<TEvent>;
   handleEvent(event: TEvent): Promise<boolean | void> | boolean | void;
   onEof?: () => Promise<void> | void;
-  onReadError?: () => void;
+  onReadError?: (pending: string) => void;
 };
 
 export function createProxyStreamLifecycle<TEvent>(input: ProxyStreamLifecycleInput<TEvent>) {
@@ -59,7 +59,7 @@ export function createProxyStreamLifecycle<TEvent>(input: ProxyStreamLifecycleIn
           try {
             chunk = await reader.read();
           } catch (error) {
-            input.onReadError?.();
+            input.onReadError?.(sseBuffer + decoder.decode());
             throw error;
           }
           const { done, value } = chunk;

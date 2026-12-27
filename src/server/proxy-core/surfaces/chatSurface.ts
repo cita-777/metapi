@@ -64,6 +64,7 @@ import {
   getSurfaceStickyPreferredChannelId,
   recordSurfaceSuccess,
   selectSurfaceChannelForAttempt,
+  SurfaceEndpointError,
   trySurfaceOauthRefreshRecovery,
   writeNoChannelProxyLog,
 } from './sharedSurface.js';
@@ -693,15 +694,7 @@ export async function handleChatSurfaceRequest(
     try {
       const endpointResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
         const result = await executeEndpointResultForSiteApiBaseUrl(target.baseUrl);
-        if (!result.ok) {
-          const upstreamFailure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
-            status: result.status || 502,
-            rawErrText: result.rawErrText || result.errText || 'unknown error',
-            attemptTimedOut: result.attemptTimedOut,
-          }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
-          upstreamFailure.siteApiEndpointUpstreamFailure = true;
-          throw upstreamFailure;
-        }
+        if (!result.ok) throw new SurfaceEndpointError(result);
         return result;
       });
 
@@ -1224,6 +1217,9 @@ export async function handleChatSurfaceRequest(
         const message = errorMessage(err, 'unknown error');
         const failureOutcome = await failureToolkit.handleUpstreamFailure({
           selected,
+          request,
+          requestStartedAtMs: startTime,
+          aggregateFailure: err instanceof SurfaceEndpointError ? err.aggregateFailure : undefined,
           requestedModel,
           modelName,
           status: endpointFailureStatus || 502,
