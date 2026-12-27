@@ -2,6 +2,7 @@ import type WebSocket from 'ws';
 
 export type CodexWebsocketRuntimeSendInput = {
   onDispatch?: (recovered: boolean) => void;
+  inferPreviousResponseId?: boolean;
   signal?: AbortSignal;
   credentialRevision?: string;
   /** 已转发的中间帧不在结果中重复返回。等待写完一帧后再读取下一帧。 */
