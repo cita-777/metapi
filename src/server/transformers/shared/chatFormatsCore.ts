@@ -380,6 +380,13 @@ export function orderedContentBlocks(normalized: NormalizedFinalResponse): Conte
   return blocks;
 }
 
+export function allocateGeminiCallId(used: Set<string>, fallback: string): string {
+  let id = fallback;
+  for (let suffix = 1; used.has(id); suffix++) id = `${fallback}_${suffix}`;
+  used.add(id);
+  return id;
+}
+
 function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mode: 'chunk' | 'final') {
   const toolCalls: NormalizedFinalResponse['toolCalls'] = [];
   const contentBlocks: ContentBlock[] = [];
@@ -399,6 +406,13 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
   };
 
   if (Array.isArray(parts)) {
+    const geminiIds = source === 'gemini' && mode === 'final' ? new Set<string>() : undefined;
+    if (geminiIds) {
+      for (const part of parts) {
+        const id = asTrimmedString(part?.functionCall?.id);
+        if (id) geminiIds.add(id);
+      }
+    }
     let start = 0;
     for (const [index, part] of parts.entries()) {
       if (!isRecord(part)) continue;
@@ -408,9 +422,11 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
       start = index + 1;
       contentBlocks.push({ type: 'tool', index: toolCalls.length });
       // 流式帧的局部下标会重置，缺失的 ID 留给持有整条流状态的调用方分配。
-      const fallback = source === 'messages' ? `toolu_${index}` : mode === 'final' ? `call_${index}` : '';
+      let id = asTrimmedString(call.id);
+      if (!id && source === 'messages') id = `toolu_${index}`;
+      if (!id && geminiIds) id = allocateGeminiCallId(geminiIds, `call_${index}`);
       toolCalls.push({
-        id: asTrimmedString(call.id) || fallback,
+        id,
         name: asTrimmedString(call.name),
         arguments: stringifyUnknownValue(source === 'gemini' ? call.args : call.input),
       });

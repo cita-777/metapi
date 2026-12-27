@@ -1,7 +1,8 @@
 import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { applyGeminiUsageSummary } from './usage.js';
 import {
-  normalizeGeminiCandidate, normalizeStopReason, orderedContentBlocks, type NormalizedStreamEvent, type StreamTransformContext,
+  allocateGeminiCallId, normalizeGeminiCandidate, normalizeStopReason, orderedContentBlocks,
+  type NormalizedStreamEvent, type StreamTransformContext,
 } from '../../shared/normalized.js';
 import { consumeThinkTaggedText, flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { asNonEmptyString, isRecord } from '../../../shared/values.js';
@@ -386,12 +387,14 @@ function serializeUpstreamJsonPayload(
 // 在原始候选完成判定和计量之后再转增量，避免把转换器生成的标记当成上游证据。
 export function createGeminiStreamNormalizer(context: StreamTransformContext) {
   const tools = new Map<string, { index: number; arguments: string }>();
+  const usedIds = new Set<string>();
   let nextIndex = 0;
   let started = false;
   return (payload: unknown, confirmed: boolean): NormalizedStreamEvent[] => {
     const frame = serializeGeminiGenerateContentAggregateResponse(payload);
     const candidate = Array.isArray(frame.candidates) ? frame.candidates[0] : undefined;
     const chunk = normalizeGeminiCandidate(frame, context.model, 'chunk');
+    for (const call of chunk.toolCalls) if (call.id) usedIds.add(call.id);
     context.model = chunk.model;
     const events: NormalizedStreamEvent[] = [];
     if (chunk.reasoningContent) events.push({ reasoningDelta: chunk.reasoningContent });
@@ -414,7 +417,7 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
       if (previous && !argumentsDelta) continue;
       events.push({ toolCallDeltas: [{
         index, argumentsDelta,
-        ...(!previous && { id: call.id || `call_gemini_${index}`, name: call.name }),
+        ...(!previous && { id: call.id || allocateGeminiCallId(usedIds, `call_gemini_${index}`), name: call.name }),
       }] });
     }
     if (!events.length) events.push({});

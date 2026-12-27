@@ -55,6 +55,56 @@ function parseSseEvents(lines: string[]): Array<{ event: string | null; payload:
 }
 
 describe('serializeConvertedResponsesEvents', () => {
+  function aggregateNative(frames: Array<{ type: string; [key: string]: unknown }>) {
+    const state = createOpenAiResponsesAggregateState('test');
+    const streamContext = createStreamTransformContext('test');
+    return parseSsePayloads(frames.flatMap((frame) => serializeConvertedResponsesEvents({
+      state, streamContext, usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+      event: { responsesEventType: frame.type, responsesPayload: frame },
+    })));
+  }
+
+  it.each([
+    { status: 'completed', deltas: ['{"skill":"read"}'] },
+    { status: 'incomplete', deltas: ['{"skill":', '"read"}'] },
+    { status: 'completed', deltas: [] },
+    { status: 'completed', deltas: ['{', '}'] },
+    { status: 'completed', deltas: ['{}', ' '] },
+    { status: 'completed', deltas: ['{"skill":'], done: '{"skill":"read"}' },
+  ])('原生函数调用保留两个 ID，声明时的空对象只在没有真实参数时生效 ($status, $deltas)', ({ status, deltas, done }) => {
+    const item = { type: 'function_call', id: 'fc_one', call_id: 'call_one', name: 'Skill', arguments: '{}' };
+    const position = { output_index: 0, item_id: item.id };
+    const added = { type: 'response.output_item.added', sequence_number: 4, output_index: 0, item };
+    const parts = deltas.map((delta, index) => ({
+      type: 'response.function_call_arguments.delta', sequence_number: 5 + index, ...position, delta,
+    }));
+    const end = { type: 'response.function_call_arguments.done', ...position };
+    const terminal = { type: 'response.' + status, sequence_number: 9 };
+    const events = aggregateNative([
+      added, ...parts, ...(done ? [{ ...end, sequence_number: 8, arguments: done }] : []),
+      { ...terminal, response: { status, output: status === 'completed' ? [] : [item] } },
+    ]);
+    const args = done || deltas.join('') || '{}';
+    const expected = { ...item, arguments: args };
+    expect(events).toMatchObject([
+      { ...added, item: { ...item, arguments: '' } },
+      ...parts.map((part) => ({ ...part, call_id: item.call_id })),
+      { ...end, ...(done && { sequence_number: 8 }), call_id: item.call_id, arguments: args },
+      { type: 'response.output_item.done', output_index: 0, item: expected },
+      { ...terminal, response: { status, output: [expected] } },
+    ]);
+  });
+
+  it('原生自定义工具的空对象是原文，只有 item_id 的增量仍保留 call_id', () => {
+    const item = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '{}' };
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.custom_tool_call_input.delta', item_id: item.id, output_index: 0, delta: ' tail' },
+      { type: 'response.completed', response: { status: 'completed', output: [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [{ ...item, input: '{} tail' }] } });
+  });
+
   it.each(['failed', 'completed', 'incomplete'])('%s 快照的空字段保留已有正文、拒答和工具参数，并补入新项', (status) => {
     const state = createOpenAiResponsesAggregateState('test');
     const streamContext = createStreamTransformContext('test');

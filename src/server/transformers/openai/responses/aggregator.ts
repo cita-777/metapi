@@ -31,7 +31,8 @@ type ResponsesUsageSummary = {
   promptTokensIncludeCache?: boolean | null;
 };
 
-type AggregateOutputItem = Record<string, unknown>;
+const emptyArgumentsPlaceholder = Symbol('responses.function_call.empty_arguments');
+type AggregateOutputItem = Record<string, unknown> & { [emptyArgumentsPlaceholder]?: true };
 type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | undefined };
 
 const outputTextDoneMarker = Symbol('responses.output_text.done');
@@ -447,61 +448,32 @@ function ensureReasoningSummaryPart(
   };
 }
 
-function ensureFunctionCallItem(
+function ensureToolItem(
   state: OpenAiResponsesAggregateState,
-  callIdRaw: unknown,
-  nameRaw: unknown,
-  indexHint?: number,
+  type: 'function_call' | 'custom_tool_call',
+  payload: Record<string, unknown>,
 ): { index: number; item: AggregateOutputItem; created: boolean } {
-  const callId = asTrimmedString(callIdRaw);
-  const name = asTrimmedString(nameRaw);
-  const existingIndex = callId ? state.functionIndexById[callId] : undefined;
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'function_call', existingIndex, callId)
-    : resolveCompatibleOutputIndex(state, 'function_call', indexHint, callId);
+  const itemId = asTrimmedString(payload.item_id);
+  const callId = asTrimmedString(payload.call_id);
+  const name = asTrimmedString(payload.name);
+  const isFunction = type === 'function_call';
+  const field = isFunction ? 'arguments' : 'input';
+  const indices = isFunction ? state.functionIndexById : state.customToolIndexById;
+  const existingIndex = (callId ? indices[callId] : undefined) ?? (itemId ? indices[itemId] : undefined);
+  const index = resolveCompatibleOutputIndex(state, type, existingIndex ?? payload.output_index, itemId, callId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
-    id: ensureOutputItemId(callId, 'fc', index),
-    type: 'function_call',
-    status: 'in_progress',
-    call_id: ensureOutputItemId(callId, 'call', index),
-    name,
-    arguments: '',
-  }));
-  if (callId) item.call_id = ensureOutputItemId(callId, 'call', index);
-  if (name) item.name = name;
-  item.arguments = stringifyToolInput(item.arguments) ?? '';
-  return { index, item, created };
-}
-
-function ensureCustomToolItem(
-  state: OpenAiResponsesAggregateState,
-  itemIdRaw: unknown,
-  callIdRaw: unknown,
-  nameRaw: unknown,
-  indexHint?: number,
-): { index: number; item: AggregateOutputItem; created: boolean } {
-  const itemId = asTrimmedString(itemIdRaw);
-  const callId = asTrimmedString(callIdRaw);
-  const name = asTrimmedString(nameRaw);
-  const existingIndex = (callId && state.customToolIndexById[callId] !== undefined)
-    ? state.customToolIndexById[callId]
-    : (itemId && state.customToolIndexById[itemId] !== undefined ? state.customToolIndexById[itemId] : undefined);
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'custom_tool_call', existingIndex, itemId, callId)
-    : resolveCompatibleOutputIndex(state, 'custom_tool_call', indexHint, itemId, callId);
-  const created = !state.outputItems[index];
-  const item = ensureOutputItem(state, index, () => ({
-    id: ensureOutputItemId(itemId, 'ct', index),
-    type: 'custom_tool_call',
+    id: ensureOutputItemId(itemId || (isFunction ? callId : ''), isFunction ? 'fc' : 'ct', index),
+    type,
     status: 'in_progress',
     call_id: ensureOutputItemId(callId || itemId, 'call', index),
     name,
-    input: '',
+    [field]: '',
   }));
-  if (callId || itemId) item.call_id = ensureOutputItemId(callId || itemId, 'call', index);
+  // item_id 可以定位输出项，只有显式 call_id 能更新已经声明的调用 ID。
+  if (callId || (itemId && !asTrimmedString(item.call_id))) item.call_id = callId || itemId;
   if (name) item.name = name;
-  item.input = stringifyToolInput(item.input) ?? '';
+  item[field] = stringifyToolInput(item[field]) ?? '';
   return { index, item, created };
 }
 
@@ -736,6 +708,12 @@ function applyOriginalResponsesPayload(
         }
       }
       const stored = state.outputItems[outputIndex];
+      if (eventType === 'response.output_item.added' && stored?.type === 'function_call'
+        && stored.arguments && isEmptyFunctionArguments(stored.arguments)) {
+        // 客户端从 added 开始拼接参数。初始空对象只留给没有参数增量的完成帧。
+        stored[emptyArgumentsPlaceholder] = true;
+        return serializeOriginalResponsesEvent(eventType, { ...payload, item: { ...stored, arguments: '' } });
+      }
       return [
         ...(eventType === 'response.output_item.done' && stored
           ? buildMissingSubordinateDoneEventsForItem(state, stored, outputIndex)
@@ -815,12 +793,7 @@ function applyOriginalResponsesPayload(
     case 'response.function_call_arguments.delta':
     case 'response.function_call_arguments.done': {
       const lines: string[] = [];
-      const entry = ensureFunctionCallItem(
-        state,
-        payload.call_id ?? payload.item_id,
-        payload.name,
-        resolveCompatibleOutputIndex(state, 'function_call', payload.output_index, payload.item_id, payload.call_id),
-      );
+      const entry = ensureToolItem(state, 'function_call', payload);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
@@ -828,8 +801,10 @@ function applyOriginalResponsesPayload(
         const args = stringifyToolInput(payload.arguments) ?? '';
         if (!entry.item.arguments || !isEmptyFunctionArguments(args)) entry.item.arguments = args;
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
-      } else {
-        entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
+      } else if (typeof payload.delta === 'string' && payload.delta) {
+        const previous = entry.item[emptyArgumentsPlaceholder] ? '' : entry.item.arguments;
+        entry.item.arguments = `${previous}${payload.delta}`;
+        delete entry.item[emptyArgumentsPlaceholder];
       }
       return [
         ...lines,
@@ -846,13 +821,7 @@ function applyOriginalResponsesPayload(
     case 'response.custom_tool_call_input.delta':
     case 'response.custom_tool_call_input.done': {
       const lines: string[] = [];
-      const entry = ensureCustomToolItem(
-        state,
-        payload.item_id,
-        payload.call_id,
-        payload.name,
-        resolveCompatibleOutputIndex(state, 'custom_tool_call', payload.output_index, payload.item_id, payload.call_id),
-      );
+      const entry = ensureToolItem(state, 'custom_tool_call', payload);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
@@ -1064,7 +1033,9 @@ function buildSyntheticToolEvents(
   for (const toolDelta of event.toolCallDeltas ?? []) {
     // 上游工具序号和下游 output_index 是不同的坐标，消息和推理也会占用输出项。
     const outputIndex = state.toolOutputIndices.get(toolDelta.index) ?? state.outputItems.length;
-    const entry = ensureFunctionCallItem(state, toolDelta.id, toolDelta.name, outputIndex);
+    const entry = ensureToolItem(state, 'function_call', {
+      call_id: toolDelta.id, name: toolDelta.name, output_index: outputIndex,
+    });
     state.toolOutputIndices.set(toolDelta.index, entry.index);
     if (entry.created) {
       // 工具后的正文需要新的消息项。已知调用的后续参数仍回到原来的输出项。

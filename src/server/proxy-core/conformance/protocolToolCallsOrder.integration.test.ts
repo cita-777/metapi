@@ -90,6 +90,20 @@ it('Gemini 同一显式调用 ID 的参数前缀增长时只追加差额', async
   expect(responseOutput(sseData(raw))).toMatchObject([{ call_id: call.id, name: call.name, arguments: args }]);
 });
 
+it.each(['stream', 'json'])('Gemini 缺失的调用 ID 避开显式 ID 和已分配的 ID (%s)', async (mode) => {
+  const id = mode === 'stream' ? 'call_gemini_1' : 'call_1';
+  const parts = [id, undefined, undefined].map((value, index) => ({
+    functionCall: { id: value, name: call.name, args: { index } },
+  }));
+  const { raw } = await replay('responses', 'gemini', mode === 'stream'
+    ? [...parts.map((part) => gemini([part])), gemini([], 'STOP')] : gemini(parts, 'STOP'));
+  const output = mode === 'stream' ? responseOutput(sseData(raw)) : JSON.parse(raw).output;
+  expect(output).toMatchObject(parts.map(({ functionCall }) => ({
+    call_id: functionCall.id ?? expect.any(String), name: call.name, arguments: JSON.stringify(functionCall.args),
+  })));
+  expect(new Set(output.map((item: { call_id: string }) => item.call_id)).size).toBe(parts.length);
+});
+
 describe.each(['chat', 'messages', 'responses'] as const)('%s 接收 Gemini 并行工具', (downstream) => {
   it.each([true, false])('跨帧同名调用各有独立参数和 ID (显式 ID=%s)', async (explicit) => {
     const calls = [call, { ...call, id: 'call_2', args: {} }].map((c) => ({ ...c, id: explicit ? c.id : undefined }));
