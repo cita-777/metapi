@@ -1,3 +1,4 @@
+import { OpenRouterKeys, useOpenRouterKeySync, type KeyActionProps } from "../../../components/OpenRouterKeys";
 import { usesManagementKey } from "../../../domain/modelKey";
 import { formatMessage, useI18n } from '../../../i18n';
 import { lazy, Suspense, useState } from "react";
@@ -5,7 +6,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Check, Copy, Layers, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
 import { Badge } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/controls";
+import { Input, Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";
 import { FacetFilter } from "@/components/shared/FacetFilter";
 import { useSearchable } from "@/components/shared/useSearchable";
@@ -13,13 +14,15 @@ import { Ledger } from "@/components/shared/Ledger";
 import { Monogram } from "@/components/shared/Monogram";
 import type { RowAction } from "@/components/shared/RowMenu";
 import {
+  Choice,
+  Editor,
   ConfirmButton,
   PageHeading,
   CreateButton,
   EmptyMessage,
   listStatus,
 } from "@/components/shared/ManagementUi";
-import type { DomainId } from "@/app/domainResources";
+import { invalidateDomains, type DomainId } from "@/app/domainResources";
 import { copyToClipboard } from "../../../browser";
 import { isRecord } from "../../../valueHelpers";
 import { resolveConnectionLabel } from "../../../domain/connectionLabel";
@@ -63,6 +66,11 @@ function syncMessage(result: Record<string, unknown>): string {
 
 type View = "all" | "attention" | "disabled";
 
+function KeyAction({ active, danger, ...props }: KeyActionProps) {
+  return <Button size="xs" variant={active ? (danger ? 'destructive' : 'default') : 'secondary'}
+    className={danger && !active ? 'text-destructive' : undefined} {...props} />;
+}
+
 export default function TokensPage() {
   const { t } = useI18n();
   const { isNarrow } = useSidebar();
@@ -72,6 +80,18 @@ export default function TokensPage() {
   const resource = useTokens(accountId);
   const accounts = useAccounts();
   const action = useResourceAction();
+  const [showKeys, setShowKeys] = useState(false);
+  const keySync = useOpenRouterKeySync(() => invalidateDomains(TOKEN_DOMAINS));
+  const keyConnections = (accounts.data?.accounts ?? [])
+    .filter((account) => (!accountId || account.id === accountId) && usesManagementKey(account.site.platform)
+      && hasSiteTokens(account) && account.status === 'active' && account.site.status === 'active')
+    .map((account) => ({
+      accountId: account.id, siteId: account.siteId, expectedIdentityRevision: account.identityRevision,
+      label: `${resolveConnectionLabel(account).label} @ ${account.site.name}`,
+    }));
+  const manageKeys = keyConnections.length > 0 && (
+    <Button variant="secondary" size="sm" onClick={() => setShowKeys(true)}>管理上游 Key</Button>
+  );
   const { params, removeParams, target, open, close } = useEditorParams(
     resource.data ?? undefined,
     ["edit", "focusTokenId"],
@@ -238,6 +258,7 @@ export default function TokensPage() {
                 <RefreshCw />
                 同步上游令牌
               </Button>
+              {manageKeys}
               <CreateButton onClick={() => open(null)}>创建令牌</CreateButton>
             </>
           )
@@ -276,6 +297,7 @@ export default function TokensPage() {
                 ) : (
                   <>
                     <Button onClick={() => open(null)}>创建令牌</Button>
+                    {manageKeys}
                     <Button
                       variant="secondary"
                       disabled={action.busy}
@@ -464,6 +486,13 @@ export default function TokensPage() {
           };
         }}
       />
+      {showKeys && (
+        <Editor title="管理上游 Key" onClose={() => setShowKeys(false)}>
+          <OpenRouterKeys connections={keyConnections} preferred={accountId} Action={KeyAction} Input={Input}
+            renderChoice={(props) => <Choice {...props} searchable label="所属连接" />}
+            localSync={keySync} />
+        </Editor>
+      )}
       {target !== undefined && (
         <Suspense fallback={null}>
           <TokenEditor
