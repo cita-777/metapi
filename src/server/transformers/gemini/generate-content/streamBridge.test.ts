@@ -331,8 +331,11 @@ describe('gemini generate-content stream bridge', () => {
     expect(serializeUpstreamJsonPayload(state, events, true, envelope)).toEqual({ response: events });
     expect(serializeUpstreamJsonPayload(state, events, true, { ...envelope, upstream: false })).toEqual({ response: events });
     expect(serializeUpstreamJsonPayload(state, { response: events }, true, { ...envelope, downstream: false })).toBe(events);
-    expect(geminiGenerateContentStream.materializeInternalStream(JSON.stringify({ response: events }), 'application/json'))
-      .toEqual({ promptFeedback: { safetyRatings: [] }, extra: true, usageMetadata: state.usage });
+    const result = geminiGenerateContentStream.resolveUpstreamBody({
+      state: geminiGenerateContentStream.createStreamState(), envelope, aggregate: true,
+      raw: JSON.stringify({ response: events }), contentType: 'application/json',
+    });
+    expect(result.failure).toContain('finishReason');
   });
 
   it('SSE 数组帧和尾帧沿用各自上报的用量，忽略工具参数中的同名字段', () => {
@@ -394,4 +397,67 @@ describe('gemini generate-content stream bridge', () => {
       reasoningTokens: 0,
     });
   });
+});
+
+describe('Gemini 流的结束依据', () => {
+  const stream = geminiGenerateContentStream;
+  it.each(['STOP', 'MAX_TOKENS', 'SAFETY', 'FUTURE_REASON'])('按索引等待所有候选结束，接受 %s', (finishReason) => {
+    const state = stream.createStreamState();
+    const feed = (candidates: unknown[]) => consumeUpstreamSseBuffer(state, `data: ${JSON.stringify({ candidates })}\n\n`);
+    feed([{}, { index: 3, finishReason }]);
+    feed([{ index: 0, finishReason: '  ' }]);
+    expect(stream.getStreamFailure(state)).toContain('finishReason');
+    feed([{ finishReason }]);
+    expect(stream.getStreamFailure(state)).toBeUndefined();
+    feed([{ index: 2 }]);
+    expect(stream.getStreamFailure(state)).toContain('finishReason');
+    feed([{ index: 2, finishReason }]);
+    expect(stream.getStreamFailure(state)).toBeUndefined();
+  });
+
+  it.each([
+    '', ': keepalive\n\n', 'data: [DONE]\n\n', 'data: {"candidates":[',
+    'data: {"usageMetadata":{"totalTokenCount":3}}\n\n',
+    'data: {"candidates":[],"promptFeedback":{"blockReason":" "}}\n\n',
+    'data: {"candidates":[{}],"promptFeedback":{"blockReason":"SAFETY"}}\n\n',
+  ])('无结束依据的输入不能成功 %j', (raw) => {
+    const state = stream.createStreamState();
+    consumeUpstreamSseBuffer(state, raw, undefined, true);
+    expect(stream.getStreamFailure(state)).toContain('finishReason');
+  });
+
+  it('无候选的阻止反馈有效，内层数组里的错误优先于结束和用量', () => {
+    const state = stream.createStreamState();
+    consumeUpstreamSseBuffer(state, 'data: {"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}\n\n');
+    expect(stream.getStreamFailure(state)).toBeUndefined();
+    consumeUpstreamSseBuffer(state, 'data: {"response":[{"usageMetadata":{"totalTokenCount":3}},{"error":{"message":"failed"}}]}\n\n',
+      { upstream: true, downstream: false });
+    expect(stream.getStreamFailure(state)).toBe('failed');
+    expect(state.usage).toEqual({ totalTokenCount: 3 });
+  });
+
+  it('逐字节读取多行和 CRLF，原样保留尾部没有空行的用量', async () => {
+    const raw = 'data: {"candidates":[{"content":{"parts":[{"text":"猫"}]},\r\ndata: "finishReason":"STOP"}]}\r\n\r\n'
+      + ': ping\n\nevent: heartbeat\n\ndata: {"usageMetadata":{"totalTokenCount":8}}';
+    const reader = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(raw)) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    }).getReader();
+    const state = stream.createStreamState();
+    let written = '';
+    await stream.readUpstreamSse({ reader, state, envelope: { upstream: false, downstream: false },
+      write: (line) => { written += line; } });
+    expect(written).toBe(raw);
+    expect(state.usage).toEqual({ totalTokenCount: 8 });
+    expect(stream.getStreamFailure(state)).toBeUndefined();
+  });
+});
+
+it('尾帧无效的计数不能覆盖之前的有效用量', () => {
+  const state = geminiGenerateContentStream.createStreamState();
+  consumeUpstreamSseBuffer(state, 'data: {"usageMetadata":{"promptTokenCount":3}}\n\n'
+    + 'data: {"usageMetadata":{"promptTokenCount":-1,"totalTokenCount":4}}\n\n');
+  expect(state.usage).toEqual({ promptTokenCount: 3, totalTokenCount: 4 });
 });

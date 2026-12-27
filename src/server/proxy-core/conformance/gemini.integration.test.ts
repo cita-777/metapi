@@ -45,7 +45,7 @@ const result = {
   promptFeedback: { safetyRatings: [] }, createTime: '2026-01-01T00:00:00Z', extension: 'kept',
   candidates: [
     { index: 0, content: { role: 'model', parts }, finishReason: 'STOP', finishMessage: 'done', safetyRatings: [] },
-    { index: 1, content: { role: 'model', parts: [{ text: 'other' }] }, avgLogprobs: 0 },
+    { index: 1, content: { role: 'model', parts: [{ text: 'other' }] }, avgLogprobs: 0, finishReason: 'MAX_TOKENS' },
   ],
   usageMetadata,
 };

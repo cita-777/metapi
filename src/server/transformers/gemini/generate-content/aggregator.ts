@@ -92,7 +92,7 @@ export function applyGeminiUsageSummary(usage: GeminiGenerateContentUsageSummary
     'promptTokenCount', 'candidatesTokenCount', 'totalTokenCount', 'cachedContentTokenCount', 'thoughtsTokenCount',
   ] as const) {
     const value = payload.usageMetadata[key];
-    if (typeof value === 'number' && Number.isFinite(value)) usage[key] = value;
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
   }
 }
 
@@ -134,13 +134,15 @@ export function createGeminiGenerateContentAggregateState(): GeminiGenerateConte
   };
 }
 
+export function geminiCandidateIndex(index: unknown): number {
+  return typeof index === 'number' && Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0;
+}
+
 function ensureCandidateAggregate(
   state: GeminiGenerateContentAggregateState,
   rawIndex: unknown,
 ): GeminiGenerateContentCandidateAggregate {
-  const normalizedIndex = typeof rawIndex === 'number' && Number.isFinite(rawIndex)
-    ? Math.max(0, Math.trunc(rawIndex))
-    : 0;
+  const normalizedIndex = geminiCandidateIndex(rawIndex);
   let existing = state.candidates.find((candidate) => candidate.index === normalizedIndex);
   if (!existing) {
     existing = {
@@ -173,10 +175,10 @@ export function applyGeminiGenerateContentAggregate(
 
     if (!Array.isArray(candidates)) continue;
     if (candidates.length === 0) state.metadata = { ...state.metadata, candidates: [] };
-    for (const [position, candidate] of candidates.entries()) {
+    for (const candidate of candidates) {
       if (!isRecord(candidate)) continue;
       const { index, content, finishReason, groundingMetadata, citationMetadata, ...extra } = candidate;
-      const aggregate = ensureCandidateAggregate(state, index ?? position);
+      const aggregate = ensureCandidateAggregate(state, index);
       if (Object.keys(extra).length) aggregate.metadata = mergeJsonRecords(aggregate.metadata ?? {}, extra);
       if (isRecord(groundingMetadata)) {
         pushUniqueJson(state.groundingMetadata, groundingMetadata);

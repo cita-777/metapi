@@ -1,9 +1,10 @@
 import { unwrapGeminiCliPayload } from './cliBridge.js';
-import { isRecord } from '../../../shared/values.js';
+import { asNonEmptyString, isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
   applyGeminiUsageSummary,
   createGeminiGenerateContentAggregateState,
+  geminiCandidateIndex,
   type GeminiGenerateContentAggregateState,
 } from './aggregator.js';
 import { serializeGeminiGenerateContentAggregateResponse } from './responseBridge.js';
@@ -12,6 +13,8 @@ type ParsedSsePayloads = {
   events: unknown[];
   lines: string[];
   rest: string;
+  error?: string;
+  malformed?: boolean;
 };
 
 type GeminiGenerateContentStreamFormat = 'sse' | 'json';
@@ -33,44 +36,55 @@ function serializeSsePayload(payload: unknown): string {
 
 type ResponseEnvelope = { upstream: boolean; downstream: boolean };
 
-function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope): ParsedSsePayloads {
+function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope, eof = false): ParsedSsePayloads {
   const events: unknown[] = [];
   const lines: string[] = [];
   let cursor = 0;
+  let error: string | undefined;
+  let malformed = false;
 
   while (cursor < buffer.length) {
     const boundaryMatch = /\r?\n\r?\n/.exec(buffer.slice(cursor));
-    if (!boundaryMatch) break;
+    if (!boundaryMatch && !eof) break;
 
-    const boundary = cursor + boundaryMatch.index;
+    const boundary = boundaryMatch ? cursor + boundaryMatch.index : buffer.length;
     const block = buffer.slice(cursor, boundary);
-    const rawBlock = buffer.slice(cursor, boundary + boundaryMatch[0].length);
-    cursor = boundary + boundaryMatch[0].length;
+    const end = boundary + (boundaryMatch?.[0].length ?? 0);
+    lines.push(buffer.slice(cursor, end));
+    cursor = end;
 
     if (!block.trim()) continue;
-    lines.push(rawBlock);
-
-    const data = block
-      .replace(/\r\n/g, '\n')
-      .split('\n')
+    const fields = block.split(/\r?\n/);
+    const errorEvent = fields.some((line) => /^event:\s*error\s*$/.test(line));
+    const data = fields
       .filter((line) => line.startsWith('data:'))
       .map((line) => line.slice(5).trimStart())
       .join('\n')
       .trim();
 
-    if (!data || data === '[DONE]') continue;
+    if (!data || data === '[DONE]') {
+      if (errorEvent) error ??= 'Gemini upstream stream failed';
+      continue;
+    }
 
     try {
       const raw: unknown = JSON.parse(data);
       const event = envelope?.upstream ? unwrapGeminiCliPayload(raw) : raw;
       events.push(event);
+      const failure = getGeminiStreamError(parseJsonArrayPayload(event));
+      if (errorEvent || failure) {
+        const message = isRecord(event) ? asNonEmptyString(event.message) : undefined;
+        error ??= failure ?? message ?? 'Gemini upstream stream failed';
+        // 错误本身是独立的协议事件，保留事件名和原始数据，不再包一层 response。
+        if (event === raw) continue;
+      }
       // 只在两端封装不同的情况下改写数据块，记账始终读取内层事件。
       if (envelope && envelope.upstream !== envelope.downstream) {
-        const wrap = envelope.downstream && !(isRecord(event) && event.error);
-        lines[lines.length - 1] = serializeSsePayload(wrap ? { response: event } : event);
+        lines[lines.length - 1] = serializeSsePayload(envelope.downstream ? { response: event } : event);
       }
     } catch {
-      // Ignore malformed event payloads so aggregation remains tolerant.
+      if (errorEvent) error ??= 'Gemini upstream stream failed';
+      if (data.startsWith('{') || data.startsWith('[')) malformed = true;
     }
   }
 
@@ -78,6 +92,8 @@ function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope): ParsedSs
     events,
     lines,
     rest: buffer.slice(cursor),
+    ...(error ? { error } : {}),
+    ...(malformed ? { malformed } : {}),
   };
 }
 
@@ -164,28 +180,113 @@ function applySsePayloadsToAggregate(
   return applyParsedPayloadToAggregate(state, { format: 'sse', ...parseSsePayloads(buffer, envelope) });
 }
 
-type GeminiUsageState = Pick<GeminiGenerateContentAggregateState, 'usage'>;
+// 原生转发只保留每个候选的结束标记和用量，避免随回答长度累积正文。
+function createStreamState() {
+  return {
+    usage: {} as GeminiGenerateContentAggregateState['usage'],
+    completion: {
+      candidates: new Map<number, boolean>(),
+      blocked: false,
+      malformed: false,
+      error: undefined as string | undefined,
+    },
+  };
+}
 
-function observeUsage(state: GeminiUsageState, payload: unknown): void {
-  for (const item of parseJsonArrayPayload(payload)) applyGeminiUsageSummary(state.usage, item);
+type GeminiStreamState = ReturnType<typeof createStreamState>;
+type GeminiUsageState = Pick<GeminiStreamState, 'usage'> & Partial<Pick<GeminiStreamState, 'completion'>>;
+
+function observeCandidate(completion: GeminiStreamState['completion'], rawIndex: unknown, finishReason: unknown) {
+  const index = geminiCandidateIndex(rawIndex);
+  if (!completion.candidates.get(index)) completion.candidates.set(index, !!asNonEmptyString(finishReason));
+}
+
+function hasBlockingFeedback(feedback: unknown): boolean {
+  if (!isRecord(feedback)) return false;
+  if (asNonEmptyString(feedback.blockReason) || asNonEmptyString(feedback.blockReasonMessage)) return true;
+  return Array.isArray(feedback.safetyRatings)
+    && feedback.safetyRatings.some((rating) => isRecord(rating) && rating.blocked === true);
+}
+
+function observePayload(state: GeminiUsageState, payload: unknown): void {
+  const { completion } = state;
+  for (const item of parseJsonArrayPayload(payload)) {
+    applyGeminiUsageSummary(state.usage, item);
+    if (!completion || !isRecord(item)) continue;
+    completion.error ??= getGeminiStreamError([item]);
+    completion.blocked ||= hasBlockingFeedback(item.promptFeedback);
+    if (!Array.isArray(item.candidates)) continue;
+    for (const candidate of item.candidates) {
+      if (isRecord(candidate)) observeCandidate(completion, candidate.index, candidate.finishReason);
+    }
+  }
+}
+
+function getStreamFailure({ completion }: GeminiStreamState): string | undefined {
+  if (completion.error) return completion.error;
+  const complete = completion.candidates.size
+    ? !Array.from(completion.candidates.values()).includes(false)
+    : completion.blocked;
+  if (!complete) return 'Gemini upstream stream closed before all candidates received a finishReason';
+  if (completion.malformed) return 'Malformed Gemini upstream stream event';
 }
 
 function consumeUpstreamSseBuffer(
   state: GeminiUsageState,
   buffer: string,
   envelope?: ResponseEnvelope,
+  eof = false,
 ): ParsedSsePayloads {
-  const parsed = parseSsePayloads(buffer, envelope);
-  for (const event of parsed.events) observeUsage(state, event);
+  const parsed = parseSsePayloads(buffer, envelope, eof);
+  if (state.completion) {
+    state.completion.error ??= parsed.error;
+    state.completion.malformed ||= !!parsed.malformed;
+  }
+  for (const event of parsed.events) observePayload(state, event);
   return parsed;
+}
+
+async function readUpstreamSse(input: {
+  reader?: ReadableStreamDefaultReader<Uint8Array>;
+  state: GeminiStreamState;
+  envelope: ResponseEnvelope;
+  write?: (line: string) => void;
+  capture?: (text: string) => void;
+  aggregate?: GeminiGenerateContentAggregateState;
+}) {
+  const { reader, state, envelope } = input;
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let rest = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      const text = decoder.decode(value, { stream: !done });
+      input.capture?.(text);
+      const parsed = consumeUpstreamSseBuffer(state, rest + text, envelope, done);
+      rest = parsed.rest;
+      if (input.aggregate) {
+        for (const event of parsed.events) applyGeminiGenerateContentAggregate(input.aggregate, event);
+      }
+      if (input.write) for (const line of parsed.lines) input.write(line);
+      if (done || state.completion.error) break;
+    }
+  } catch (error) {
+    // 读取中断时不再写出。已完整到达但没有分隔空行的用量仍属于本次尝试。
+    if (rest) consumeUpstreamSseBuffer(state, rest + decoder.decode(), envelope, true);
+    throw error;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 export function getGeminiStreamError(events: unknown[]): string | undefined {
   for (const event of events) {
-    if (isRecord(event) && isRecord(event.error)) {
-      return typeof event.error.message === 'string' && event.error.message
-        ? event.error.message : 'Gemini upstream stream failed';
-    }
+    if (!isRecord(event)) continue;
+    if (isRecord(event.error)) return asNonEmptyString(event.error.message) ?? 'Gemini upstream stream failed';
+    const message = asNonEmptyString(event.error);
+    if (message) return message;
   }
 }
 
@@ -210,18 +311,51 @@ function serializeAggregatePayload(
     : serializeAggregateJsonPayload(payload);
 }
 
-// 仅在内部端点强制请求流、下游要求单个 JSON 时拼接事件。
-function materializeInternalStream(raw: string, contentType: string | null, envelope?: 'gemini-cli'): unknown {
-  const parsed = parseGeminiStreamPayload(raw, contentType);
-  if (parsed.format === 'json' && parsed.events.length === 1) {
-    const inner = unwrapGeminiCliPayload(parsed.events[0]);
-    if (!Array.isArray(inner)) return envelope === 'gemini-cli' ? parsed.events[0] : inner;
+function serializeAggregateForDownstream(aggregate: unknown, downstream: boolean) {
+  const response = serializeAggregateJsonPayload(aggregate);
+  return downstream ? { response } : response;
+}
+
+// 完整 JSON 对象与流的 JSON 数组分别处理。整包对象可以省略候选的结束原因。
+function resolveUpstreamJson(state: GeminiStreamState, payload: unknown, envelope: ResponseEnvelope, aggregate: boolean) {
+  const result = serializeUpstreamJsonPayload(state, payload, true, envelope);
+  const inner = envelope.downstream ? unwrapGeminiCliPayload(result) : result;
+  if (!Array.isArray(inner)) {
+    const { error, candidates, blocked } = state.completion;
+    return { payload: result, failure: error, empty: !error && !candidates.size && !blocked };
   }
-  if (parsed.rest.trim()) {
-    parsed.events.push(...parseSsePayloads(`${parsed.rest}\n\n`).events);
+  const failure = getStreamFailure(state);
+  const frames = envelope.upstream && envelope.downstream ? inner.map(unwrapGeminiCliPayload) : inner;
+  return {
+    payload: aggregate && !failure ? serializeAggregateForDownstream(frames, envelope.downstream) : result,
+    failure, empty: false,
+  };
+}
+
+// 账户流转 JSON 时兼容没有标注 Content-Type 的 SSE。普通 JSON 解析失败直接报错。
+function resolveUpstreamBody(input: {
+  raw: string;
+  contentType: string | null;
+  state: GeminiStreamState;
+  envelope: ResponseEnvelope;
+  aggregate?: boolean;
+  countTokens?: boolean;
+}): { payload?: unknown; failure?: string; empty?: boolean; rawJson?: string; sse?: boolean } {
+  const { raw, contentType, state, envelope, aggregate } = input;
+  if (aggregate && (geminiGenerateContentStream.isSseContentType(contentType) || /^\s*(?:data:|event:|id:|:)/.test(raw))) {
+    const { events } = consumeUpstreamSseBuffer(state, raw, envelope, true);
+    const failure = getStreamFailure(state);
+    return { sse: true, payload: failure ? undefined : serializeAggregateForDownstream(events, envelope.downstream), failure };
   }
-  const response = serializeAggregateJsonPayload(parsed.events.map(unwrapGeminiCliPayload));
-  return envelope === 'gemini-cli' ? { response } : response;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { failure: 'Invalid Gemini upstream JSON' };
+  }
+  if (input.countTokens) return { payload: envelope.upstream ? unwrapGeminiCliPayload(parsed) : parsed };
+  const result = resolveUpstreamJson(state, parsed, envelope, !!aggregate);
+  return { ...result, rawJson: result.empty && result.payload === parsed ? raw : undefined };
 }
 
 function serializeUpstreamJsonPayload(
@@ -234,11 +368,11 @@ function serializeUpstreamJsonPayload(
   if (envelope?.upstream && streamAction && Array.isArray(payload)
       && payload.some((event) => isRecord(event) && event.response !== undefined)) {
     const events = payload.map(unwrapGeminiCliPayload);
-    observeUsage(state, events);
+    observePayload(state, events);
     return envelope.downstream ? payload : events;
   }
   const inner = envelope?.upstream ? unwrapGeminiCliPayload(payload) : payload;
-  observeUsage(state, inner);
+  observePayload(state, inner);
   if (envelope?.downstream) return inner === payload ? { response: inner } : payload;
   return inner;
 }
@@ -256,11 +390,16 @@ export const geminiGenerateContentStream = {
   serializeAggregatePayload,
   serializeAggregateSsePayload,
   serializeUpstreamJsonPayload,
-  materializeInternalStream,
+  resolveUpstreamBody,
+  serializeAggregateForDownstream,
   applyParsedPayloadToAggregate,
   applyJsonPayloadToAggregate,
   applySsePayloadsToAggregate,
   consumeUpstreamSseBuffer,
+  createStreamState,
+  observeCandidate,
+  getStreamFailure,
+  readUpstreamSse,
   getStreamError: getGeminiStreamError,
 
   createAggregateState(): GeminiGenerateContentAggregateState {

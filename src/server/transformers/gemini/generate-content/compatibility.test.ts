@@ -167,3 +167,18 @@ describe('geminiGenerateContentTransformer.stream.getStreamError', () => {
     expect(getStreamError([{ error: { code: 500 } }])).toBe('Gemini upstream stream failed');
   });
 });
+
+it('兼容流中只有一个 choice 结束时不能宣告全部完成', async () => {
+  const { error, writes } = await stream('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"},{"index":1,"delta":{}}]}\n\n');
+  expect(error).toContain('finishReason');
+  expect(writes).toHaveLength(0);
+});
+
+it.each([
+  'data: {"choices":[],"usage":{"total_tokens":3}}\n\ndata: [DONE]\n\n',
+  'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+])('兼容协议不以单独的用量或未完成的消息宣告成功 %j', async (raw) => {
+  const { error, writes } = await stream(raw);
+  expect(error).toBe('Incomplete upstream stream');
+  expect(writes).toHaveLength(0);
+});
