@@ -203,7 +203,7 @@ async function fetchTodayIncomeFromLogs(params: {
 // 跳过时保留旧金额供单个查询兼容使用，不能用它推算奖励或报告刷新成功。
 type BalanceRefreshResult =
   | (BalanceInfo & { skipped?: false })
-  | { skipped: true; reason: BalanceSkipReason; balance: number; used: number; quota: number };
+  | (Pick<BalanceInfo, 'balance' | 'used' | 'quota'> & { skipped: true; reason: BalanceSkipReason });
 
 export async function refreshBalance(
   accountId: number,
@@ -224,8 +224,8 @@ export async function refreshBalance(
 
   const skipped = (reason: BalanceSkipReason) => ({
     balance: account.balance ?? 0,
-    used: account.balanceUsed ?? 0,
-    quota: account.quota ?? 0,
+    used: account.balanceUsed,
+    quota: account.quota,
     skipped: true as const,
     reason,
   });
