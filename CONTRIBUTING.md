@@ -126,10 +126,7 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ## 界面设计与组件复用
 
-仓库里有两套管理端，先确认改的是哪一套，另一套是否也要改：
-
-- 2.x（`src/web/v2g`）：见 [V2g README](./src/web/v2g/README.md)。
-- 1.x（`src/web`）：见 [design.md](./design.md)。
+界面开发只在 2.x（`src/web/v2g`）进行，写法见 [V2g README](./src/web/v2g/README.md)。1.x（`src/web` 下的页面）以安全修复为主，不接收新功能和界面改进。
 
 优先复用现有组件和样式。交付前在浏览器里用本地合成数据检查明暗主题和窄屏。
 
@@ -188,7 +185,8 @@ Types / 类型: `[feature]`、`[fix]`、`[docs]`、`[refactor]`、`[perf]`、`[t
 ## 版本与发布维护
 
 开发从 `main` 创建 `feature/`、`fix/` 或 `chore/` 短期分支，经 PR 检查后合入。
-`release/1.3.x` 保留给仍需维护的 1.3 系列；旧版修复还需要回移到 `main`。
+1.x 从 `release/1.4.x` 发版，以安全修复为主；`release/1.3.x` 保留给仍需维护的 1.3 系列。
+服务端代码同源，安全修复要同时进入 `main` 和受影响的维护分支。
 新功能和开发版使用 `main`，不再以长期 `dev` 分支承载另一套历史。
 
 发布前更新 `package.json` 与 `package-lock.json` 的版本，运行质量检查，再对该提交打 tag：
