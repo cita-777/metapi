@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
@@ -1929,7 +1929,7 @@ describe('responses websocket transport', () => {
     });
   });
 
-  describe('切换上游的对话续接', () => {
+  describe('对话续接', () => {
     const model = 'gpt-5.4';
     const user = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
     const answer = (text: string) => ({
@@ -1943,6 +1943,13 @@ describe('responses websocket transport', () => {
       socket = createClientSocket(baseUrl, { 'session-id': 'ws-switch' });
       await waitForSocketOpen(socket);
     });
+
+    function sendTurn(body: Record<string, unknown>) {
+      const terminal = waitForSocketMessageMatching(socket, (frame) =>
+        ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type));
+      socket.send(JSON.stringify({ type: 'response.create', ...body }));
+      return terminal;
+    }
 
     async function turn(target: Target, index: number, input: unknown, output: unknown[], status = 'completed') {
       const channel = target === 'HTTP'
@@ -1966,13 +1973,11 @@ describe('responses websocket transport', () => {
           ? new Response('{"error":{"message":"forbidden"}}', { status: 403 })
           : createSseResponse(['data: ' + JSON.stringify(event) + '\n\n', 'data: [DONE]\n\n']));
       }
-      const terminal = waitForSocketMessageMatching(socket, (frame) =>
-        ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type));
-      socket.send(JSON.stringify({
-        type: 'response.create', input: [input],
+      const terminal = await sendTurn({
+        input: [input],
         ...(index === 1 ? { model, instructions: 'remember' } : { previous_response_id: 'resp_' + (index - 1) }),
-      }));
-      expect((await terminal).type).toBe(status === 'error' ? 'error' : event.type);
+      });
+      expect(terminal.type).toBe(status === 'error' ? 'error' : event.type);
       expect(upstreamRequests.length + fetchMock.mock.calls.length).toBe(index);
       return http ? JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body)) : upstreamRequests.at(-1);
     }
@@ -2031,6 +2036,109 @@ describe('responses websocket transport', () => {
       await turn('升级失败后 HTTP 换账号', 2, user('two'), [answer('second')]);
       const next = await turn('换账号', 3, user('three'), []);
       expect(next).toMatchObject({ previous_response_id: 'resp_2', input: [user('three')] });
+    });
+
+    describe('上游找不到上一轮响应', () => {
+      const missing = {
+        type: 'error', status: 400,
+        error: { code: 'previous_response_not_found', type: 'invalid_request_error', message: 'Previous response not found' },
+      };
+      const completed = {
+        type: 'response.completed',
+        response: { id: 'resp_ok', model, status: 'completed', output: [answer('done')] },
+      };
+      function rejectOnce(transport: 'WebSocket' | 'HTTP') {
+        const http = transport === 'HTTP';
+        selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: http ? rejectedUpgradeSiteUrl : upstreamSiteUrl }));
+        const start = upstreamRequests.length;
+        upstreamMessageHandler = (upstream, _, index) => upstream.send(JSON.stringify(index === start + 1 ? missing : completed));
+        if (http) {
+          fetchMock.mockResolvedValueOnce(Response.json(missing, { status: 400 }))
+            .mockResolvedValueOnce(createSseResponse(['data: ' + JSON.stringify(completed) + '\n\n', 'data: [DONE]\n\n']));
+        }
+        return () => http
+          ? fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+          : upstreamRequests.slice(start);
+      }
+
+      it.each([
+        ['WebSocket', '推断 ID'], ['HTTP', '推断 ID'],
+        ['WebSocket', '显式 ID'], ['HTTP', '显式 ID'],
+        ['WebSocket', '重连首轮'], ['HTTP', '重连首轮'],
+      ] as const)('%s %s 仅重发一次，有本地历史时恢复工具调用', async (transport, mode) => {
+        const reconnect = mode === '重连首轮';
+        if (!reconnect) await turn('Codex', 1, { role: 'user', content: 'local question' }, [call]);
+        withConfig({ payloadRules: {
+          default: [], defaultRaw: [], override: [], overrideRaw: [],
+          filter: [{ models: [{ name: model }], params: ['input.1.id'] }],
+        } });
+        const debug = vi.spyOn(await import('../../services/proxyDebugTraceRuntime.js'), 'safeInsertSurfaceProxyDebugAttempt');
+        onTestFinished(() => debug.mockRestore());
+        const requests = rejectOnce(transport);
+        const terminal = await sendTurn({
+          model: model.toUpperCase(), input: [toolResult],
+          ...(mode === '推断 ID' ? {} : { previous_response_id: 'resp_1' }),
+        });
+        expect(terminal).toMatchObject({ type: 'response.completed', response: { id: 'resp_ok' } });
+        expect(requests()).toHaveLength(2);
+        const [initial, retry] = requests();
+        expect(initial).toMatchObject({ model, previous_response_id: 'resp_1', input: [toolResult] });
+        expect(retry.previous_response_id).toBeUndefined();
+        expect(retry.model).toBe(model);
+        const { id: _, ...filteredCall } = call;
+        expect(retry.input).toEqual(reconnect ? [toolResult] : [user('local question'), filteredCall, toolResult]);
+        expect(JSON.stringify([terminal, logValues.mock.calls, debug.mock.calls])).not.toContain('local question');
+      });
+
+      it.each(['换通道', 'HTTP 换账号', 'WebSocket', 'HTTP', 'WebSocket 已输出'] as const)(
+        '重连后历史不全，%s 无法续接时保留原会话并仅记录失败', async (target) => {
+          const original = createSelectedChannel({ siteUrl: upstreamSiteUrl });
+          selectChannelMock.mockReturnValue(original);
+          expect(await sendTurn({ model, previous_response_id: 'resp_before', input: [user('delta')] }))
+            .toMatchObject({ type: 'response.completed', response: { id: 'resp_upstream_1' } });
+          const switched = target === '换通道' || target === 'HTTP 换账号';
+          if (switched) {
+            const other = createSelectedChannel({ siteUrl: upstreamSiteUrl });
+            if (target === '换通道') other.channel.id++;
+            else {
+              other.account.id++;
+              selectChannelMock.mockReturnValueOnce(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+              fetchMock.mockResolvedValueOnce(Response.json(completed.response));
+            }
+            selectChannelMock.mockReturnValue(other);
+          } else if (target === 'WebSocket 已输出') {
+            upstreamMessageHandler = (upstream) => {
+              upstream.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_new', status: 'in_progress' } }));
+              upstream.send(JSON.stringify(missing));
+            };
+          } else {
+            rejectOnce(target);
+          }
+          const terminal = await sendTurn({ previous_response_id: 'resp_upstream_1', input: [user('not accepted')] });
+          expect(terminal).toMatchObject({ type: 'error', status: 400, error: { code: missing.error.code } });
+          expect(upstreamRequests.length + fetchMock.mock.calls.length).toBe(switched ? 1 : 2);
+          await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
+          expect(logValues.mock.calls[1][0]).toMatchObject({ status: 'failed', httpStatus: 400 });
+          expect(recordFailureMock).not.toHaveBeenCalled();
+          selectChannelMock.mockReturnValue(original);
+          upstreamMessageHandler = (upstream) => upstream.send(JSON.stringify(completed));
+          expect((await sendTurn({ previous_response_id: 'resp_upstream_1', input: [user('retry')] })).type)
+            .toBe('response.completed');
+          expect(upstreamRequests.at(-1)).toMatchObject({ previous_response_id: 'resp_upstream_1', input: [user('retry')] });
+          expect((await sendTurn({ input: [user('next')] })).type).toBe('response.completed');
+          expect(upstreamRequests.at(-1)?.input).toEqual([user('delta'), user('retry'), answer('done'), user('next')]);
+        },
+      );
+
+      it('已交付中间帧时不重发', async () => {
+        await turn('Codex', 1, user('question'), [call]);
+        upstreamMessageHandler = (upstream) => {
+          upstream.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'partial' }));
+          upstream.send(JSON.stringify(missing));
+        };
+        expect(await sendTurn({ input: [toolResult] })).toMatchObject(missing);
+        expect(upstreamRequests).toHaveLength(2);
+      });
     });
 
     it('首轮未产生输出就失败时，下一轮可沿用模型但不能续接失败的输入和 ID', async () => {

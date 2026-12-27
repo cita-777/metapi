@@ -344,7 +344,7 @@ async function sendSessionRequest(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
 ): Promise<CodexWebsocketRuntimeResult> {
-  let currentBody = input.inferPreviousResponseId === false
+  let currentBody = input.buildRequestWithHistory
     ? input.body
     : buildContinuationAwareRuntimeBody(session.sessionId, input.body);
   let previousResponseRecoveryTried = false;
@@ -369,14 +369,10 @@ async function sendSessionRequest(
         throw error;
       }
 
-      const previousResponseRecovery = stripResponsesPreviousResponseId(currentBody);
-      if (!previousResponseRecovery.removed) {
-        throw error;
-      }
-
+      if (!Object.hasOwn(currentBody, 'previous_response_id')) throw error;
+      currentBody = stripResponsesPreviousResponseId(input.buildRequestWithHistory?.() ?? currentBody).body;
       previousResponseRecoveryTried = true;
       clearCodexSessionResponseId(session.sessionId);
-      currentBody = previousResponseRecovery.body;
     }
   }
 }
