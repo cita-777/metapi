@@ -3144,9 +3144,16 @@ export class TokenRouter {
         for (const candidate of tier) {
           const decision = explanations.get(candidate.channel.id);
           if (!decision) continue;
-          const state = tier === tiers.unknown ? '支持情况未知' : '不支持当前请求';
           decision.eligible = mode !== 'strict';
-          decision.reason = `${protocol} 协议${state}，${mode === 'strict' ? '仅同协议，已排除' : '同协议优先，后移'}`;
+          if (mode === 'strict') {
+            decision.reason = tier === tiers.unknown
+              ? `${protocol} 协议支持情况未知，仅同协议，已排除`
+              : `${protocol} 协议不支持当前请求，仅同协议，已排除`;
+          } else {
+            decision.reason = tier === tiers.unknown
+              ? `${protocol} 协议支持情况未知，优先同协议，已后移`
+              : `${protocol} 协议不支持当前请求，优先同协议，已后移`;
+          }
         }
       }
     }
