@@ -123,7 +123,9 @@ export function buildRuntimeHealthForAccount(input: {
     };
   }
 
-  const stored = extractRuntimeHealth(input.extraConfig);
+  // 禁用只取决于当前开关，旧禁用记录的时间也不能用作模型探测时间。
+  const recorded = extractRuntimeHealth(input.extraConfig);
+  const stored = recorded?.state === 'disabled' ? null : recorded;
   const ignoreStoredProxyOnlyAuthFailure = isProxyOnlyAuthFailure(stored, input.sessionCapable);
   if (
     stored

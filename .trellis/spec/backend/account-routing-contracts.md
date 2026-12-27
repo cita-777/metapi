@@ -66,6 +66,8 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 
 初始化时余额刷新因 `site_disabled` 或 `identity_changed` 跳过，保留已保存的连接，在任务和事件中提示原因，按原计划继续模型发现与路由重建。`proxy_only` 不提示。余额提交后，提醒处理失败只记录错误类别，仍返回已保存的余额。
 
+单独刷新余额时，跳过回执保留 `used` 和 `quota` 的原值（含 `null`），账号和站点都启用后按无健康记录处理旧的 `disabled`。
+
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
 
 已有 ready 令牌的 `enabled` 是本地选择，普通同步保留该选择。当前身份原本启用的令牌被上游明确标为 `expired` 或 `quota_exhausted` 时，服务端记录 `source=sync_unavailable` 并暂停使用。后续同步明确确认同一令牌可用才恢复。接口默认值、单 Key 回退、打码匹配不唯一和未声明状态都不能确认恢复。原本停用、用户主动停用、首次读取即失效、已隔离或已换身份的令牌没有恢复资格。手动停用、替换凭据须清除旧资格，外部提交和备份不能自行赋予资格。保留其他仍可用的默认令牌。
