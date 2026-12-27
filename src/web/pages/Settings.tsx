@@ -1,7 +1,7 @@
 import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { formInputStyle } from '../components/formStyles.js';
 import { showOperationResult } from './helpers/operationFeedback.js';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useToast } from '../components/Toast.js';
 import { useIsMobile } from '../components/useIsMobile.js';
@@ -372,6 +372,7 @@ export default function Settings() {
   const [proxyErrorKeywordsText, setProxyErrorKeywordsText] = useState('');
   const [maskedToken, setMaskedToken] = useState('');
   const [loading, setLoading] = useState(true);
+  const savedBalanceCnyPerUsd = useRef<number>(BALANCE_CNY_PER_USD.default);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [testingCheckin, setTestingCheckin] = useState(false);
   const [savingToken, setSavingToken] = useState(false);
@@ -582,6 +583,7 @@ export default function Settings() {
       ]);
       setMaskedToken(authInfo.masked || '****');
       const routeCooldownInput = resolveRouteCooldownInput(runtimeInfo.tokenRouterFailureCooldownMaxSec);
+      savedBalanceCnyPerUsd.current = Number(runtimeInfo.balanceCnyPerUsd ?? BALANCE_CNY_PER_USD.default);
       setRuntime({
         checkinCron: runtimeInfo.checkinCron || '0 8 * * *',
         checkinScheduleMode: runtimeInfo.checkinScheduleMode === 'interval' ? 'interval' : 'cron',
@@ -589,7 +591,7 @@ export default function Settings() {
           ? Math.min(24, Math.trunc(Number(runtimeInfo.checkinIntervalHours)))
           : 6,
         balanceRefreshCron: runtimeInfo.balanceRefreshCron || '0 * * * *',
-        balanceCnyPerUsd: String(runtimeInfo.balanceCnyPerUsd ?? BALANCE_CNY_PER_USD.default),
+        balanceCnyPerUsd: String(savedBalanceCnyPerUsd.current),
         logCleanupCron: runtimeInfo.logCleanupCron || '0 6 * * *',
         logCleanupUsageLogsEnabled: !!runtimeInfo.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: !!runtimeInfo.logCleanupProgramLogsEnabled,
@@ -702,8 +704,9 @@ export default function Settings() {
     .filter((item) => item.length > 0);
 
   const saveSchedule = async () => {
-    const balanceCnyPerUsd = Number(runtime.balanceCnyPerUsd);
-    if (!Number.isFinite(balanceCnyPerUsd) || balanceCnyPerUsd < BALANCE_CNY_PER_USD.min || balanceCnyPerUsd > BALANCE_CNY_PER_USD.max) {
+    const balanceCnyPerUsd = runtime.balanceCnyPerUsd === '' ? NaN : Number(runtime.balanceCnyPerUsd);
+    const rateChanged = !Object.is(balanceCnyPerUsd, savedBalanceCnyPerUsd.current);
+    if (rateChanged && (!Number.isFinite(balanceCnyPerUsd) || balanceCnyPerUsd < BALANCE_CNY_PER_USD.min || balanceCnyPerUsd > BALANCE_CNY_PER_USD.max)) {
       toast.error(`汇率请填写 ${BALANCE_CNY_PER_USD.min} 到 ${BALANCE_CNY_PER_USD.max} 之间的数字`);
       return;
     }
@@ -714,12 +717,13 @@ export default function Settings() {
         checkinScheduleMode: runtime.checkinScheduleMode,
         checkinIntervalHours: runtime.checkinIntervalHours,
         balanceRefreshCron: runtime.balanceRefreshCron,
-        balanceCnyPerUsd,
+        ...(rateChanged && { balanceCnyPerUsd }),
         logCleanupCron: runtime.logCleanupCron,
         logCleanupUsageLogsEnabled: runtime.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: runtime.logCleanupProgramLogsEnabled,
         logCleanupRetentionDays: runtime.logCleanupRetentionDays,
       });
+      if (result.success && rateChanged) savedBalanceCnyPerUsd.current = balanceCnyPerUsd;
       showOperationResult(toast, result, '定时任务设置已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');

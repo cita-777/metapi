@@ -134,6 +134,21 @@ describe('accountMutationWorkflow', () => {
     expect(result.rebuiltRoutes).toBe(true);
   });
 
+  it.each([
+    ['site_disabled', true, '连接已保存，站点已禁用，未刷新余额'],
+    ['site_disabled', false, undefined],
+    ['proxy_only', true, undefined],
+    ['identity_changed', true, undefined],
+  ] as const)('跳过余额查询时保留原回执并按需提示（%s，初始化 %s）', async (reason, initializing, warning) => {
+    const skipped = { skipped: true, reason, balance: 9, used: 1, quota: 10 };
+    refreshBalanceMock.mockResolvedValue(skipped);
+    const { convergeAccountMutation } = await import('./accountMutationWorkflow.js');
+    const result = await convergeAccountMutation({ accountId: 4, refreshBalance: true, initializing });
+    expect(result.balanceResult).toBe(skipped);
+    expect(result.refreshedBalance).toBe(false);
+    expect(result.balanceWarning).toBe(warning);
+  });
+
   it('only marks refreshedModels when the refresh result explicitly says it refreshed', async () => {
     refreshModelsForAccountMock.mockResolvedValue({ accountId: 4, refreshed: false, status: 'skipped' });
 

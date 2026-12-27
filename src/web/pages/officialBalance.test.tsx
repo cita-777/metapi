@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MemoryRouter } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast.js';
 import { persistAuthSession } from '../authSession.js';
@@ -10,7 +10,7 @@ import Settings from './Settings.js';
 
 const api = vi.hoisted(() => ({
   addAccount: vi.fn(), getTask: vi.fn(), verifyToken: vi.fn(),
-  getAccountsSnapshot: vi.fn(), getAuthInfo: async () => ({}), getRuntimeSettings: async () => ({}),
+  getAccountsSnapshot: vi.fn(), getAuthInfo: async () => ({}), getRuntimeSettings: vi.fn().mockResolvedValue({}),
   getRuntimeDatabaseConfig: async () => ({}), getBrandList: async () => ({}), getModelTokenCandidates: async () => ({}),
   updateRuntimeSettings: vi.fn().mockResolvedValue({ success: true }),
 }));
@@ -56,7 +56,19 @@ it.each([375, 1440])('原版 %i 宽度显示折算说明和原币金额，不虚
   expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();
 });
 
-it('原版设置显示汇率默认值、校验范围并保存小数', async () => {
+it.each([7.25, 0])('原版保存其他定时设置时不校验、不回写未修改的汇率 %s', async (balanceCnyPerUsd) => {
+  api.getRuntimeSettings.mockResolvedValueOnce({ balanceCnyPerUsd });
+  render(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>);
+  const field = await screen.findByLabelText<HTMLInputElement>('每 1 美元兑换人民币');
+  expect(field.value).toBe(String(balanceCnyPerUsd));
+  fireEvent.change(screen.getByDisplayValue('0 * * * *'), { target: { value: '15 * * * *' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存定时任务' }));
+  await screen.findByText('定时任务设置已保存');
+  expect(api.updateRuntimeSettings.mock.calls[0]?.[0]).toMatchObject({ balanceRefreshCron: '15 * * * *' });
+  expect(api.updateRuntimeSettings.mock.calls[0]?.[0]).not.toHaveProperty('balanceCnyPerUsd');
+});
+
+it('原版设置显示汇率默认值、校验范围并保存小数，改回当前基准后不再提交', async () => {
   render(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>);
   const field = await screen.findByLabelText<HTMLInputElement>('每 1 美元兑换人民币');
   expect(field.value).toBe('7');
@@ -67,7 +79,41 @@ it('原版设置显示汇率默认值、校验范围并保存小数', async () =
   expect(api.updateRuntimeSettings).not.toHaveBeenCalled();
   fireEvent.change(field, { target: { value: '7.25' } });
   fireEvent.click(save);
-  await waitFor(() => expect(api.updateRuntimeSettings).toHaveBeenCalledWith(expect.objectContaining({ balanceCnyPerUsd: 7.25 })));
+  await screen.findByText('定时任务设置已保存');
+  expect(api.updateRuntimeSettings).toHaveBeenCalledWith(expect.objectContaining({ balanceCnyPerUsd: 7.25 }));
+  fireEvent.change(field, { target: { value: '8' } });
+  fireEvent.change(field, { target: { value: '7.25' } });
+  await act(async () => { fireEvent.click(save); });
+  expect(api.updateRuntimeSettings.mock.calls[1]?.[0]).not.toHaveProperty('balanceCnyPerUsd');
+});
+
+it('原版汇率保存失败可重试，成功后只以实际提交值为基准', async () => {
+  api.getRuntimeSettings.mockResolvedValueOnce({ balanceCnyPerUsd: 8 });
+  const pending = deferred<{ success: boolean }>();
+  api.updateRuntimeSettings.mockResolvedValueOnce({ success: false, message: '设置保存失败' }).mockReturnValueOnce(pending.promise);
+  render(<MemoryRouter><ToastProvider><Settings /></ToastProvider></MemoryRouter>);
+  const field = await screen.findByLabelText<HTMLInputElement>('每 1 美元兑换人民币');
+  const save = screen.getByRole('button', { name: '保存定时任务' });
+  fireEvent.change(field, { target: { value: '7.5' } });
+  fireEvent.click(save);
+  await screen.findByText('设置保存失败');
+  fireEvent.click(save);
+  fireEvent.change(field, { target: { value: '8' } });
+  await act(async () => { pending.resolve({ success: true }); });
+  await act(async () => { fireEvent.click(save); });
+  await act(async () => { fireEvent.click(save); });
+  expect(api.updateRuntimeSettings.mock.calls.map(([body]) => body.balanceCnyPerUsd)).toEqual([7.5, 7.5, 8, undefined]);
+  expect(api.updateRuntimeSettings.mock.calls[3]?.[0]).not.toHaveProperty('balanceCnyPerUsd');
+});
+
+it('原版单个添加不支持余额的普通 Key 时只显示排队提示，不读取初始化任务', async () => {
+  api.getAccountsSnapshot.mockResolvedValue(snapshot());
+  api.addAccount.mockResolvedValue({
+    id: 2, queued: true, jobId: 'init-2', capabilities: { canRefreshBalance: false }, message: '正在发现模型',
+  });
+  await addKeys('example-key');
+  await screen.findByText('正在发现模型');
+  expect(api.getTask).not.toHaveBeenCalled();
 });
 
 it('原版添加官方 API Key 后显示后台任务的余额失败原因', async () => {
