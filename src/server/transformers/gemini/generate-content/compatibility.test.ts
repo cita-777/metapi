@@ -2,6 +2,76 @@ import { describe, expect, it } from 'vitest';
 
 import { geminiGenerateContentTransformer } from './index.js';
 
+describe('Gemini 工具历史转 Chat', () => {
+  const call = (name: string, id?: string) => ({ functionCall: { name, id } });
+  const result = (name: string, id?: string) => ({ functionResponse: { name, id, response: { ok: true } } });
+  const model = (...parts: unknown[]) => ({ role: 'model', parts });
+  const user = (...parts: unknown[]) => ({ role: 'user', parts });
+  const messages = (contents: unknown[]) => geminiGenerateContentTransformer.compatibility.buildOpenAiBodyFromGeminiRequest({
+    body: { contents }, modelName: 'fixture', stream: false,
+  }).messages;
+
+  it('优先匹配显式 ID，缺 ID 的结果不会占用已有明确归属的同名调用', () => {
+    expect(messages([
+      model(call('lookup', 'first'), call('lookup', 'second'), call('lookup', 'third')),
+      user(result('lookup', 'third'), result('lookup'), result('', 'first')),
+    ])).toMatchObject([
+      { tool_calls: [{ id: 'first' }, { id: 'second' }, { id: 'third' }] },
+      { tool_call_id: 'third' }, { tool_call_id: 'second' }, { tool_call_id: 'first' },
+    ]);
+  });
+
+  it('按名称和出现顺序关联并行与多轮调用，生成 ID 避开后续客户端 ID', () => {
+    const history = [
+      model(call('lookup'), call('other'), call('lookup')),
+      user(result('lookup'), result('lookup'), result('other')),
+      model(call('lookup'), call('lookup', 'call_0')),
+      user(result('lookup', 'call_0'), result('lookup')),
+    ];
+    const original = structuredClone(history);
+    const converted = messages(history);
+    expect(converted).toMatchObject([
+      { tool_calls: [{ id: 'call_1' }, { id: 'call_2' }, { id: 'call_3' }] },
+      { tool_call_id: 'call_1' }, { tool_call_id: 'call_3' }, { tool_call_id: 'call_2' },
+      { tool_calls: [{ id: 'call_4' }, { id: 'call_0' }] },
+      { tool_call_id: 'call_0' }, { tool_call_id: 'call_4' },
+    ]);
+    expect(messages(history)).toEqual(converted);
+    expect(history).toEqual(original);
+  });
+
+  it('缺少对应调用的结果保留原有标识或名称，不冒用其他调用的 ID', () => {
+    expect(messages([
+      model(call('lookup'), call('other', 'occupied')),
+      user(result('lookup', 'call_0'), result('absent'), result('occupied'), result('lookup'), result('other')),
+    ])).toMatchObject([
+      { tool_calls: [{ id: 'call_1' }, { id: 'occupied' }] },
+      { role: 'tool', tool_call_id: 'call_0' },
+      { role: 'tool', tool_call_id: 'absent', content: '{"ok":true}' },
+      { role: 'tool', tool_call_id: expect.not.stringMatching(/^(occupied|call_1)$/) },
+      { role: 'tool', tool_call_id: 'call_1' }, { role: 'tool', tool_call_id: 'occupied' },
+    ]);
+    expect(messages([user(result(''))])).toEqual([{ role: 'tool', tool_call_id: 'tool_0', content: '{"ok":true}' }]);
+  });
+
+  it('同一条内容先交付全部结果，再按原顺序交付文本和图片，兼容下划线写法', () => {
+    const converted = messages([
+      model({ function_call: { name: 'lookup', id: 'a' } }, call('lookup', 'b')),
+      user({ text: 'before' }, { function_response: { name: 'lookup', id: 'b', response: { n: 2 } } },
+        { inline_data: { mime_type: 'image/png', data: 'AA==' } }, result('lookup'), { text: 'after' }),
+    ]);
+    expect(converted).toMatchObject([
+      { role: 'assistant', tool_calls: [{ id: 'a' }, { id: 'b' }] },
+      { role: 'tool', tool_call_id: 'b', content: '{"n":2}' },
+      { role: 'tool', tool_call_id: 'a', content: '{"ok":true}' },
+      { role: 'user', content: [
+        { type: 'text', text: 'before' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+        { type: 'text', text: 'after' },
+      ] },
+    ]);
+  });
+});
+
 const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => (
   `data: ${JSON.stringify({ id: 'chatcmpl-1', model: 'upstream', choices: [{ index: 0, delta, finish_reason }] })}\n\n`
 );

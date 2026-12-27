@@ -221,7 +221,7 @@ describe('gemini generate-content request bridge', () => {
     expect((functionCallParts[0].thoughtSignature as string).length).toBeGreaterThan(0);
   });
 
-  it('preserves functionResponse count matching functionCall count', () => {
+  it('preserves IDs and names for parallel OpenAI tool calls returned out of order', () => {
     const result = buildGeminiGenerateContentRequestFromOpenAi({
       modelName: 'gemini-3-flash-preview',
       body: {
@@ -245,24 +245,21 @@ describe('gemini generate-content request bridge', () => {
               },
             ],
           },
-          { role: 'tool', tool_call_id: 'call_a', content: 'content a' },
           { role: 'tool', tool_call_id: 'call_b', content: 'content b' },
+          { role: 'tool', tool_call_id: 'call_a', content: 'content a' },
         ],
       },
     }) as Record<string, unknown>;
 
-    const contents = result.contents as Array<Record<string, unknown>>;
-    let functionCallCount = 0;
-    let functionResponseCount = 0;
-    for (const content of contents) {
-      for (const part of (content.parts as Array<Record<string, unknown>>)) {
-        if ('functionCall' in part) functionCallCount += 1;
-        if ('functionResponse' in part) functionResponseCount += 1;
-      }
-    }
-
-    expect(functionCallCount).toBe(2);
-    expect(functionResponseCount).toBe(2);
+    expect(result.contents).toMatchObject([
+      { role: 'user' },
+      { role: 'model', parts: [
+        { functionCall: { name: 'Read', id: 'call_a' }, thoughtSignature: 'sig_a' },
+        { functionCall: { name: 'Read', id: 'call_b' }, thoughtSignature: 'sig_b' },
+      ] },
+      { parts: [{ functionResponse: { name: 'Read', id: 'call_b', response: { result: 'content b' } } }] },
+      { parts: [{ functionResponse: { name: 'Read', id: 'call_a', response: { result: 'content a' } } }] },
+    ]);
   });
 
   it('does not inject thoughtSignature when thinking is not enabled', () => {
@@ -373,6 +370,7 @@ describe('gemini generate-content request bridge', () => {
         role: 'user',
         parts: [{
           functionResponse: {
+            id: 'call_weather',
             name: 'lookup_weather',
             response: {
               result: { temperature: '22C' },
@@ -380,6 +378,26 @@ describe('gemini generate-content request bridge', () => {
           },
         }],
       },
+    ]);
+  });
+
+  it('Gemini 工具历史经规范请求往返后恢复对应的函数名和 ID', () => {
+    const parsed = parseGeminiGenerateContentRequestToCanonical({
+      model: 'gemini-fixture',
+      contents: [
+        { role: 'model', parts: [{ functionCall: { name: 'lookup' } }, { functionCall: { id: 'given', name: 'read' } }] },
+        { role: 'user', parts: [
+          { functionResponse: { id: 'given', name: 'read', response: { value: 1 } } },
+          { functionResponse: { name: 'lookup', response: { value: 2 } } },
+        ] },
+      ],
+    });
+    expect(buildCanonicalRequestToGeminiGenerateContentBody(parsed.value!).contents).toMatchObject([
+      { role: 'model', parts: [
+        { functionCall: { name: 'lookup', id: 'call_0' } }, { functionCall: { name: 'read', id: 'given' } },
+      ] },
+      { role: 'user', parts: [{ functionResponse: { id: 'given', name: 'read' } }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'call_0', name: 'lookup' } }] },
     ]);
   });
 

@@ -1,204 +1,166 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { geminiThinkingConfigToReasoning, resolveGeminiThinkingConfigFromRequest } from './convert.js';
+
 type GeminiRecord = Record<string, unknown>;
-import {
-  geminiThinkingConfigToReasoning,
-  resolveGeminiThinkingConfigFromRequest,
-} from './convert.js';
+type Target = 'gemini' | 'compatible';
 
-function cloneContents(value: unknown): unknown[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value
-    .filter((item) => isRecord(item))
-    .map((item) => {
-      const next: GeminiRecord = { ...item };
-      if (Array.isArray(item.parts)) {
-        next.parts = item.parts.map((part) => (isRecord(part) ? cloneJsonValue(part) : part));
-      }
-      return next;
-    });
+const REQUEST_FIELDS = [
+  'model', 'systemInstruction', 'cachedContent', 'safetySettings', 'toolConfig', 'labels',
+  'serviceTier', 'store', 'continuationToken', 'cacheControl', 'generationConfig', 'tools', 'contents',
+];
+// 原生请求中，未命中原有字段的配置和工具对象一直整项保留。扩充名单不能缩小这个范围。
+const BASE_GENERATION_FIELDS = [
+  'stopSequences', 'responseModalities', 'responseMimeType', 'responseSchema',
+  'candidateCount', 'maxOutputTokens', 'temperature', 'topP', 'topK', 'presencePenalty',
+  'frequencyPenalty', 'seed', 'responseLogprobs', 'logprobs', 'thinkingConfig', 'imageConfig',
+];
+const GENERATION_FIELDS = [
+  ...BASE_GENERATION_FIELDS, 'responseJsonSchema',
+  'enableEnhancedCivicAnswers', 'speechConfig', 'mediaResolution', 'enableAffectiveDialog',
+  'responseFormat', 'translationConfig', 'audioTranscriptionConfig',
+];
+const BASE_TOOL_FIELDS = ['functionDeclarations', 'googleSearch', 'urlContext', 'codeExecution'];
+const TOOL_FIELDS = [
+  ...BASE_TOOL_FIELDS, 'googleSearchRetrieval', 'computerUse', 'fileSearch', 'mcpServers', 'googleMaps',
+];
+const THINKING_FIELDS = ['thinkingLevel', 'thinkingBudget', 'includeThoughts'];
+
+function snakeName(key: string): string {
+  return key.replace(/[A-Z]/g, (letter) => '_' + letter.toLowerCase());
 }
 
-function cloneThinkingConfig(value: unknown): GeminiRecord | undefined {
-  if (!isRecord(value)) return undefined;
+function fieldName(record: GeminiRecord, key: string): string {
+  if (record[key] !== undefined) return key;
+  const alias = snakeName(key);
+  return record[alias] !== undefined ? alias : key;
+}
 
-  const next: GeminiRecord = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (key === 'thinkingLevel') {
-      const normalizedLevel = typeof item === 'string' ? item.trim().toLowerCase() : '';
-      if (normalizedLevel === 'minimal') {
-        next.thinkingLevel = 'low';
-        continue;
-      }
-      if (normalizedLevel) {
-        next.thinkingLevel = normalizedLevel;
-        continue;
-      }
-    }
-
-    if (key === 'thinkingBudget') {
-      const numeric = typeof item === 'number' ? item : Number(item);
-      if (Number.isFinite(numeric)) {
-        next.thinkingBudget = Math.max(0, Math.trunc(numeric));
-        continue;
-      }
-    }
-
-    next[key] = cloneJsonValue(item);
+// 只在明确的协议层级识别别名。原生请求保留输入写法，兼容转换和元数据用小驼峰。
+function selectFields(value: GeminiRecord, keys: string[], target: Target, keepOthers = false): GeminiRecord {
+  const next: GeminiRecord = keepOthers ? { ...value } : {};
+  for (const key of keys) {
+    const alias = snakeName(key);
+    const source = value[key] === undefined ? alias : key;
+    if (value[source] === undefined) continue;
+    if (keepOthers) delete next[alias];
+    next[target === 'gemini' ? source : key] = value[source];
   }
-
-  return Object.keys(next).length > 0 ? next : undefined;
+  return next;
 }
 
-function cloneGenerationConfig(value: unknown): GeminiRecord | undefined {
-  if (!isRecord(value)) return undefined;
-  const allowedKeys = [
-    'stopSequences',
-    'responseModalities',
-    'responseMimeType',
-    'responseSchema',
-    'candidateCount',
-    'maxOutputTokens',
-    'temperature',
-    'topP',
-    'topK',
-    'presencePenalty',
-    'frequencyPenalty',
-    'seed',
-    'responseLogprobs',
-    'logprobs',
-    'thinkingConfig',
-    'imageConfig',
-  ];
-  const next: GeminiRecord = {};
-  for (const key of allowedKeys) {
-    if (value[key] === undefined) continue;
-    if (key === 'thinkingConfig') {
-      next[key] = cloneThinkingConfig(value[key]) ?? cloneJsonValue(value[key]);
-      continue;
+function selectNestedFields(value: GeminiRecord, keys: string[], base: string[], target: Target): GeminiRecord {
+  const keepOthers = target === 'gemini' && !base.some((key) => value[key] !== undefined);
+  return selectFields(value, keys, target, keepOthers);
+}
+
+function selectTools(tools: unknown[], target: Target): GeminiRecord[] {
+  return tools.filter(isRecord).map((tool) => {
+    const next = selectNestedFields(tool, TOOL_FIELDS, BASE_TOOL_FIELDS, target);
+    const key = fieldName(next, 'functionDeclarations');
+    const declarations = next[key];
+    if (Array.isArray(declarations)) {
+      next[key] = declarations.map((item) => isRecord(item)
+        ? selectFields(item, ['parametersJsonSchema', 'responseJsonSchema'], target, true)
+        : item);
     }
-    next[key] = cloneJsonValue(value[key]);
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-}
-
-function cloneTools(value: unknown): unknown[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value
-    .filter((item) => isRecord(item))
-    .map((item) => {
-      const next: GeminiRecord = {};
-      if (item.functionDeclarations !== undefined) next.functionDeclarations = cloneJsonValue(item.functionDeclarations);
-      if (item.googleSearch !== undefined) next.googleSearch = cloneJsonValue(item.googleSearch);
-      if (item.urlContext !== undefined) next.urlContext = cloneJsonValue(item.urlContext);
-      if (item.codeExecution !== undefined) next.codeExecution = cloneJsonValue(item.codeExecution);
-      return Object.keys(next).length > 0 ? next : cloneJsonValue(item);
-    });
-}
-
-function hasMeaningfulThinkingConfig(value: unknown): boolean {
-  return isRecord(value) && geminiThinkingConfigToReasoning(value) !== null;
-}
-
-function sanitizeThinkingConfig(value: unknown): GeminiRecord | undefined {
-  if (!isRecord(value)) return undefined;
-
-  const next = cloneJsonValue(value);
-  const normalizedReasoning = geminiThinkingConfigToReasoning(next);
-  if (normalizedReasoning) {
     return next;
-  }
-
-  if ('thinkingLevel' in next) {
-    delete next.thinkingLevel;
-  }
-
-  if ('thinkingBudget' in next) {
-    const numeric = typeof next.thinkingBudget === 'number' ? next.thinkingBudget : Number(next.thinkingBudget);
-    if (Number.isFinite(numeric)) {
-      next.thinkingBudget = Math.max(0, Math.trunc(numeric));
-    } else {
-      delete next.thinkingBudget;
-    }
-  }
-
-  return Object.keys(next).length > 0 ? next : undefined;
+  }).filter((item) => target === 'gemini' || Object.keys(item).length > 0);
 }
 
-function mergeThinkingConfig(
-  currentValue: unknown,
-  derivedThinkingConfig: GeminiRecord | null,
-): GeminiRecord | undefined {
-  const currentThinkingConfig = sanitizeThinkingConfig(currentValue);
-
-  if (!derivedThinkingConfig) {
-    return currentThinkingConfig;
-  }
-
-  if (!hasMeaningfulThinkingConfig(currentThinkingConfig)) {
-    return {
-      ...(currentThinkingConfig ?? {}),
-      ...cloneJsonValue(derivedThinkingConfig),
-    };
-  }
-
-  return currentThinkingConfig;
+function selectContent(content: unknown, target: Target): unknown {
+  if (!isRecord(content) || !Array.isArray(content.parts)) return content;
+  const parts = content.parts.map((part) => {
+    if (!isRecord(part) || (typeof part.text === 'string' && Object.keys(part).length === 1)) return part;
+    const next = selectFields(part, [
+      'functionCall', 'functionResponse', 'inlineData', 'fileData', 'thoughtSignature',
+      'executableCode', 'codeExecutionResult', 'videoMetadata', 'mediaResolution',
+    ], target, true);
+    for (const name of ['inlineData', 'fileData']) {
+      const key = fieldName(next, name);
+      const file = next[key];
+      if (isRecord(file)) next[key] = selectFields(file, ['mimeType', 'fileUri', 'displayName'], target, true);
+    }
+    return next;
+  });
+  return { ...content, parts };
 }
 
 export type GeminiGenerateContentRequest = GeminiRecord;
 
-export const geminiGenerateContentInbound = {
-  normalizeRequest(body: unknown, modelName = ''): GeminiGenerateContentRequest {
-    if (!isRecord(body)) return {};
+export function selectGeminiRequestFields(body: GeminiRecord, target: Target, includeContents = true): GeminiRecord {
+  const next = selectFields(body, REQUEST_FIELDS, target);
+  if (includeContents && Array.isArray(next.contents)) {
+    next.contents = next.contents.filter(isRecord).map((content) => selectContent(content, target));
+  }
+  const systemKey = fieldName(next, 'systemInstruction');
+  if (next[systemKey] !== undefined) next[systemKey] = selectContent(next[systemKey], target);
+  if (Array.isArray(next.tools)) next.tools = selectTools(next.tools, target);
+  const toolKey = fieldName(next, 'toolConfig');
+  const tool = next[toolKey];
+  if (isRecord(tool)) {
+    const config = selectFields(tool, ['functionCallingConfig', 'retrievalConfig'], target, true);
+    const key = fieldName(config, 'functionCallingConfig');
+    const calling = config[key];
+    if (isRecord(calling)) config[key] = selectFields(calling, ['allowedFunctionNames'], target, true);
+    next[toolKey] = config;
+  }
+  const generationKey = fieldName(next, 'generationConfig');
+  const generation = next[generationKey];
+  if (isRecord(generation)) {
+    const config = selectNestedFields(generation, GENERATION_FIELDS, BASE_GENERATION_FIELDS, target);
+    const key = fieldName(config, 'thinkingConfig');
+    const thinking = config[key];
+    if (isRecord(thinking)) config[key] = selectFields(thinking, THINKING_FIELDS, target, true);
+    next[generationKey] = config;
+  }
+  return next;
+}
 
-    const next: GeminiGenerateContentRequest = {};
-    if (body.contents !== undefined) next.contents = cloneContents(body.contents) ?? cloneJsonValue(body.contents);
-    if (body.systemInstruction !== undefined) next.systemInstruction = cloneJsonValue(body.systemInstruction);
-    if (body.cachedContent !== undefined) next.cachedContent = cloneJsonValue(body.cachedContent);
-    if (body.safetySettings !== undefined) next.safetySettings = cloneJsonValue(body.safetySettings);
-    if (body.generationConfig !== undefined) {
-      next.generationConfig = cloneGenerationConfig(body.generationConfig) ?? cloneJsonValue(body.generationConfig);
-    }
-    if (body.tools !== undefined) next.tools = cloneTools(body.tools) ?? cloneJsonValue(body.tools);
-    if (body.toolConfig !== undefined) next.toolConfig = cloneJsonValue(body.toolConfig);
-
-    const derivedThinkingConfig = resolveGeminiThinkingConfigFromRequest(
+function normalizeRequest(
+  body: unknown,
+  modelName = '',
+  target: Target = 'gemini',
+): GeminiGenerateContentRequest {
+  if (!isRecord(body)) return {};
+  const next = selectGeminiRequestFields(body, target);
+  const generationKey = fieldName(next, 'generationConfig');
+  const generation = next[generationKey];
+  const config = isRecord(generation) ? generation : {};
+  const thinkingKey = fieldName(config, 'thinkingConfig');
+  const explicit = config[thinkingKey];
+  const thinking = isRecord(explicit) ? explicit : {};
+  const canonical = target === 'gemini' ? selectFields(thinking, THINKING_FIELDS, 'compatible') : thinking;
+  const hasExplicitThinking = target === 'gemini'
+    ? canonical.thinkingLevel !== undefined || canonical.thinkingBudget !== undefined
+    : geminiThinkingConfigToReasoning(canonical) !== null;
+  if (!hasExplicitThinking) {
+    const derived = resolveGeminiThinkingConfigFromRequest(
       modelName || (typeof body.model === 'string' ? body.model : ''),
       body,
     );
-    if (derivedThinkingConfig) {
-      const generationConfig = isRecord(next.generationConfig)
-        ? { ...next.generationConfig }
-        : {};
-      const thinkingConfig = mergeThinkingConfig(
-        generationConfig.thinkingConfig,
-        derivedThinkingConfig,
-      );
-      if (thinkingConfig) {
-        generationConfig.thinkingConfig = thinkingConfig;
-      }
-      next.generationConfig = generationConfig;
+    if (derived) {
+      if (canonical.includeThoughts !== undefined) delete derived.includeThoughts;
+      config[thinkingKey] = { ...thinking, ...derived };
+      next[generationKey] = config;
     }
+  }
+  return cloneJsonValue(next);
+}
 
-    // Only forward fields that Gemini API supports. Unknown fields
-    // (e.g. requestId, frequency_penalty) cause upstream 400 errors.
-    const allowedPassthroughKeys = new Set([
-      'contents',
-      'systemInstruction',
-      'cachedContent',
-      'safetySettings',
-      'generationConfig',
-      'tools',
-      'toolConfig',
-      'labels',
-      'model',
-    ]);
+function normalizeCountTokensRequest(body: unknown, actualModel: string, internalUpstream: boolean): GeminiRecord {
+  if (!isRecord(body)) return {};
+  const key = fieldName(body, 'generateContentRequest');
+  const value = body[key];
+  const nested = isRecord(value) ? value : null;
+  // 两种输入互斥，指定完整生成请求时忽略外层 contents。模型始终取自已授权的路由。
+  const request = normalizeRequest(nested ?? body, actualModel);
+  if (nested || request.model !== undefined) {
+    const model = actualModel.replace(/^models\//, '');
+    request.model = typeof request.model === 'string' && request.model && !request.model.startsWith('models/')
+      ? model
+      : `models/${model}`;
+  }
+  return nested && !internalUpstream ? { [key]: request } : request;
+}
 
-    for (const [key, value] of Object.entries(body)) {
-      if (!allowedPassthroughKeys.has(key)) continue;
-      if (next[key] !== undefined) continue;
-      next[key] = cloneJsonValue(value);
-    }
-
-    return next;
-  },
-};
+export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest, fieldName, snakeName };

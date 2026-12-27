@@ -13,7 +13,7 @@ describe('gemini generate-content response bridge', () => {
       modelVersion: 'gemini-2.5-pro',
       finishReason: 'STOP',
       parts: [{ text: 'hello' }],
-      candidates: [],
+      candidates: [{ index: 0, finishReason: 'STOP', parts: [{ text: 'hello' }] }],
       groundingMetadata: [],
       citations: [],
       thoughtSignatures: [],

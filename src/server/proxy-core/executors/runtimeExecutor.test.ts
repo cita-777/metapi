@@ -10,6 +10,7 @@ describe('dispatchRuntimeRequest', () => {
 
   it('routes standard antigravity runtime requests through daily then sandbox base urls and rewrites the payload fingerprint', async () => {
     const { dispatchRuntimeRequest } = await import('./runtimeExecutor.js');
+    const schema = { type: 'object', properties: { parametersJsonSchema: { type: 'string' } } };
     const request: BuiltEndpointRequest = {
       endpoint: 'chat',
       path: '/v1internal:generateContent',
@@ -22,6 +23,9 @@ describe('dispatchRuntimeRequest', () => {
         project: 'project-demo',
         model: 'gemini-2.5-pro',
         request: {
+          safetySettings: [],
+          generationConfig: { maxOutputTokens: 16, temperature: 0 },
+          tools: [{ functionDeclarations: [{ name: 'lookup', parametersJsonSchema: schema }] }],
           contents: [
             {
               role: 'user',
@@ -91,6 +95,9 @@ describe('dispatchRuntimeRequest', () => {
       },
     });
     expect(upstreamBody.requestId).toMatch(/^agent-[0-9a-f-]{36}$/i);
+    expect(upstreamBody.request.safetySettings).toBeUndefined();
+    expect(upstreamBody.request.generationConfig).toEqual({ temperature: 0 });
+    expect(upstreamBody.request.tools).toEqual([{ functionDeclarations: [{ name: 'lookup', parameters: schema }] }]);
   });
 
   it('routes antigravity gemini-3-pro non-stream requests through the stream endpoint and aggregates SSE back to JSON', async () => {
