@@ -14,20 +14,23 @@ import {
   createClaudeDownstreamContext, createStreamTransformContext, pullSseEventsWithDone, type ParsedSseEvent,
 } from '../transformers/shared/normalized.js';
 
-// 与调试正文的默认上限一致，独立于可调的调试配置。只限制观察和提交前暂存，不限制转发。
-export const ORIGINAL_EVENT_LIMIT = 256 * 1024;
-const observationLimit = 'Usage observation stopped: upstream event exceeded limit';
-const observationError = 'Usage observation stopped: invalid upstream stream event';
+// 暂存只为首段重试。观察单个事件另留出完整工具回显和内嵌图片的空间，均不限制实际转发。
+export const ORIGINAL_PREFIX_LIMIT = 256 * 1024;
+export const ORIGINAL_EVENT_LIMIT = 32 * 1024 * 1024;
+const observationLimit = '单帧超过观察上限';
+const observationError = '流式观察异常';
 
 export class BoundedBytes {
   private buffer = Buffer.alloc(0);
   size = 0;
 
+  constructor(private readonly limit = ORIGINAL_PREFIX_LIMIT) {}
+
   append(chunk: Uint8Array) {
     const required = this.size + chunk.byteLength;
-    if (required > ORIGINAL_EVENT_LIMIT) return false;
+    if (required > this.limit) return false;
     if (required > this.buffer.length) {
-      const next = Buffer.allocUnsafe(Math.min(ORIGINAL_EVENT_LIMIT, Math.max(1024, required, this.buffer.length * 2)));
+      const next = Buffer.allocUnsafe(Math.min(this.limit, Math.max(1024, required, this.buffer.length * 2)));
       this.buffer.copy(next, 0, 0, this.size);
       this.buffer = next;
     }
@@ -36,69 +39,107 @@ export class BoundedBytes {
     return true;
   }
 
+  text() {
+    return this.buffer.toString('utf8', 0, this.size);
+  }
+
   take() {
     const bytes = this.buffer.subarray(0, this.size);
     this.size = 0;
+    // 大帧消费或丢弃后及时解除引用，普通小帧复用已有缓冲区。
+    if (this.buffer.length > ORIGINAL_PREFIX_LIMIT) this.buffer = Buffer.alloc(0);
     return bytes;
   }
 }
 
 // 按 ASCII 分隔符定位完整事件，避免每读到一个字节就解码和扫描整段历史。
 // JSON 数组只拆最外层，字符串、转义和嵌套值仍交给 JSON.parse 校验。
-function createFrameReader(array: boolean, consume: (text: string, bytes: number) => void) {
-  const pending = new BoundedBytes();
+function createFrameReader(array: boolean, consume: (text: string) => void, onSkip: () => void) {
+  const pending = new BoundedBytes(ORIGINAL_EVENT_LIMIT);
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let newline = false;
+  let skipping = false;
+  let lineBytes = 0;
+  let previous = -1;
   let depth = 0;
   let quoted = false;
-  let escaped = false;
+  let trailingEscape = false;
   let arrayEnded = false;
   let items = 0;
+
+  const append = (bytes: Uint8Array) => {
+    if (skipping || !bytes.length || pending.append(bytes)) return;
+    pending.take();
+    skipping = true;
+    onSkip();
+  };
   const flush = () => {
-    const bytes = pending.take();
-    const text = decoder.decode(bytes);
-    if (array && !text.trim() && !items && arrayEnded) return;
-    consume(text, bytes.length);
+    if (!skipping) {
+      const text = decoder.decode(pending.take());
+      if (array && !text.trim() && !items && arrayEnded) return;
+      consume(text);
+    }
+    skipping = false;
     items++;
   };
-  return {
-    push(chunk: Uint8Array) {
-      let start = 0;
-      for (let i = 0; i < chunk.byteLength; i++) {
-        const byte = chunk[i];
-        if (!array) {
-          if (byte === 13) continue;
-          const boundary = newline && byte === 10;
-          newline = byte === 10;
-          if (!boundary) continue;
-          newline = false;
-          if (!pending.append(chunk.subarray(start, i + 1))) return false;
-          flush();
-          start = i + 1;
-        } else if (arrayEnded || !depth) {
-          if (byte !== 32 && byte !== 9 && byte !== 10 && byte !== 13) {
-            if (arrayEnded || byte !== 91) throw new Error('Invalid JSON array');
-            depth = 1;
-          }
-          start = i + 1;
-        } else if (quoted) {
-          if (escaped) escaped = false;
-          else if (byte === 92) escaped = true;
-          else if (byte === 34) quoted = false;
-        } else if (depth === 1 && (byte === 44 || byte === 93)) {
-          if (!pending.append(chunk.subarray(start, i))) return false;
-          arrayEnded = byte === 93;
-          flush();
-          start = i + 1;
-        } else if (byte === 34) quoted = true;
-        else if (byte === 91 || byte === 123) depth++;
-        else if (byte === 93 || byte === 125) depth--;
+
+  // 跳过超大帧时也跟踪边界。SSE 用原生字节搜索跳过整行，跨块只记未结束行长度和最后一个字节。
+  const pushSse = (chunk: Uint8Array) => {
+    let start = 0;
+    let cursor = 0;
+    for (let lf = chunk.indexOf(10); lf !== -1; lf = chunk.indexOf(10, cursor)) {
+      const length = lineBytes + lf - cursor;
+      if (length === 0 || (length === 1 && (lf ? chunk[lf - 1] : previous) === 13)) {
+        append(chunk.subarray(start, lf + 1));
+        flush();
+        start = lf + 1;
       }
-      return pending.append(chunk.subarray(start));
-    },
+      lineBytes = 0;
+      cursor = lf + 1;
+    }
+    lineBytes += chunk.length - cursor;
+    if (chunk.length) previous = chunk[chunk.length - 1];
+    append(chunk.subarray(start));
+  };
+  const pushArray = (chunk: Uint8Array) => {
+    let start = 0;
+    for (let i = 0; i < chunk.byteLength; i++) {
+      const byte = chunk[i];
+      if (arrayEnded || !depth) {
+        if (byte !== 32 && byte !== 9 && byte !== 10 && byte !== 13) {
+          if (arrayEnded || byte !== 91) throw new SyntaxError('Invalid JSON array');
+          depth = 1;
+        }
+        start = i + 1;
+      } else if (quoted) {
+        // 图片等大字符串直接定位下一个引号。只回查紧邻它的反斜杠，跨块时延续奇偶性。
+        const quote = chunk.indexOf(34, i);
+        const end = quote < 0 ? chunk.length : quote;
+        let startOfSlashes = end;
+        while (startOfSlashes > i && chunk[startOfSlashes - 1] === 92) startOfSlashes--;
+        const escaped = ((end - startOfSlashes) % 2 === 1) !== (startOfSlashes === i && trailingEscape);
+        if (quote < 0) {
+          trailingEscape = escaped;
+          break;
+        }
+        quoted = escaped;
+        trailingEscape = false;
+        i = quote;
+      } else if (depth === 1 && (byte === 44 || byte === 93)) {
+        append(chunk.subarray(start, i));
+        arrayEnded = byte === 93;
+        flush();
+        start = i + 1;
+      } else if (byte === 34) quoted = true;
+      else if (byte === 91 || byte === 123) depth++;
+      else if (byte === 93 || byte === 125) depth--;
+    }
+    append(chunk.subarray(start));
+  };
+  return {
+    push: array ? pushArray : pushSse,
     finish() {
       if (pending.size) flush();
-      if (array && !arrayEnded) throw new Error('Incomplete JSON array');
+      if (array && !arrayEnded) throw new SyntaxError('Incomplete JSON array');
     },
   };
 }
@@ -114,20 +155,43 @@ export function createOriginalStreamObserver(
   let output = false;
   let ready = false;
   let failure: string | undefined;
-  let disabled: string | undefined;
+  let gap: string | undefined;
+  let disabled = false;
   const geminiState = gemini.createStreamState();
   const messages: Parameters<typeof consumeAnthropicSseEvent>[1] = createStreamTransformContext('');
   const downstream = createClaudeDownstreamContext();
-  let openToolBytes = 0;
 
-  const observeEvent = (event: ParsedSseEvent, bytes: number) => {
+  // 原生工具若省略 content_block_stop，转换器须在 message_stop 时用 JSON.parse
+  // 区分完整对象和残缺输入。只保存开放块的 partial_json 内容，所有工具共用一份额度。
+  let inputBytes = 0;
+  messages.observeNativeInput = () => {
+    let input: BoundedBytes | undefined = new BoundedBytes(ORIGINAL_EVENT_LIMIT);
+    const release = () => {
+      inputBytes -= input?.size ?? 0;
+      input = undefined;
+    };
+    return {
+      append(part) {
+        if (!input || !part) return;
+        const bytes = Buffer.byteLength(part);
+        if (inputBytes + bytes > ORIGINAL_EVENT_LIMIT) return release();
+        input.append(Buffer.from(part));
+        inputBytes += bytes;
+      },
+      read() {
+        if (!input) {
+          gap ??= '未闭合工具参数超过观察上限';
+          return;
+        }
+        return input.text();
+      },
+      release,
+    };
+  };
+
+  const observeEvent = (event: ParsedSseEvent) => {
     if (event.data === '[DONE]' && event.event !== 'error') {
       if (protocol === 'chat') completed = true;
-      return;
-    }
-    // 原生工具输入可能分成很多小帧。在转换器追加分片前检查尚未关闭的工具总量。
-    if (openToolBytes + bytes > ORIGINAL_EVENT_LIMIT) {
-      disabled = observationLimit;
       return;
     }
     const native = protocol === 'messages' ? consumeAnthropicSseEvent(event, messages, downstream, '') : null;
@@ -151,14 +215,18 @@ export function createOriginalStreamObserver(
     }
     onPayload?.(payload);
     if (protocol === 'messages') {
-      openToolBytes = messages.nativeBlocks?.size ? openToolBytes + bytes : 0;
-      if (native?.done && !downstream.doneSent) failure ??= 'Incomplete upstream tool input';
+      if (messages.nativeBlocks && messages.nativeBlocks.size > 1024) {
+        for (const block of messages.nativeBlocks.values()) block.observedInput?.release();
+        messages.nativeBlocks.clear();
+        gap ??= '未闭合工具数量超过观察上限';
+      }
+      if (native?.done && !downstream.doneSent && !gap) failure ??= 'Incomplete upstream tool input';
       completed ||= downstream.doneSent;
       ready ||= !!native?.handled;
     } else if (protocol === 'responses') {
       output ||= hasMeaningfulResponsesOutputItem(payload.item)
         || (typeof payload.delta === 'string' && !!payload.delta.trim());
-      if (terminal.isCompletedEvent && shouldFailEmptyResponsesCompletion({ payload, hasOutput: output, usage: parsedUsage })) {
+      if (!gap && terminal.isCompletedEvent && shouldFailEmptyResponsesCompletion({ payload, hasOutput: output, usage: parsedUsage })) {
         failure ??= 'Upstream returned empty content';
       }
       completed ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
@@ -173,7 +241,7 @@ export function createOriginalStreamObserver(
     }
   };
 
-  const frames = createFrameReader(array, (text, bytes) => {
+  const frames = createFrameReader(array, (text) => {
     if (disabled) return;
     if (protocol === 'gemini') {
       if (array) gemini.serializeUpstreamJsonPayload(geminiState, JSON.parse(text), true);
@@ -182,39 +250,57 @@ export function createOriginalStreamObserver(
       upstreamUsagePresent = hasProxyUsagePayload(geminiState);
       if (geminiState.completion.candidates.size > 1024) {
         geminiState.completion.candidates.clear();
-        disabled = observationLimit;
+        gap = '候选数量超过观察上限';
+        disabled = true;
       }
       ready = true;
       return;
     }
-    for (const event of pullSseEventsWithDone(text + '\n\n').events) observeEvent(event, bytes);
-  });
+    const terminated = text.endsWith('\n\n') || text.endsWith('\r\n\r\n');
+    for (const event of pullSseEventsWithDone(terminated ? text : text + '\n\n').events) observeEvent(event);
+  }, () => { gap ??= observationLimit; });
+
+  const stop = (error: unknown) => {
+    disabled = true;
+    if (array && error instanceof SyntaxError) failure ??= 'Invalid upstream JSON array';
+    else gap = observationError;
+  };
 
   return {
-    get ready() { return ready || !!disabled || !!failure; },
+    get ready() { return ready || !!gap || !!failure; },
     push(bytes: Uint8Array) {
       if (disabled) return;
       try {
-        if (!frames.push(bytes)) disabled = observationLimit;
-      } catch {
-        disabled = observationError;
+        frames.push(bytes);
+      } catch (error) {
+        stop(error);
       }
     },
     finish() {
       try {
         if (!disabled) frames.finish();
-        if (protocol === 'gemini') failure ??= gemini.getStreamFailure(geminiState);
-        else if (protocol === 'chat' && !output && config.proxyEmptyContentFailEnabled && !failure && !disabled) {
-          return { parsedUsage, upstreamUsagePresent, failure: 'Upstream returned empty content', observationStopped: false, empty: true };
-        } else if (!completed) {
-          const expected = protocol === 'responses' ? 'response.completed'
-            : protocol === 'messages' ? 'message_stop' : 'finish_reason or [DONE]';
-          failure ??= 'upstream stream closed before ' + expected;
-        }
-      } catch {
-        disabled = observationError;
+      } catch (error) {
+        stop(error);
       }
-      return { parsedUsage, upstreamUsagePresent, failure: disabled ?? failure, observationStopped: !!disabled, empty: false };
+
+      const empty = protocol === 'chat' && !output && config.proxyEmptyContentFailEnabled && !failure && !gap;
+      if (protocol === 'gemini') {
+        const reason = gemini.getStreamFailure(geminiState);
+        completed = !reason && !disabled;
+        // 跳帧可能恰好错过结束信息。上游明确报告的错误仍优先。
+        if (!gap || geminiState.completion.error || geminiState.completion.malformed) failure ??= reason;
+      } else if (empty) {
+        failure = 'Upstream returned empty content';
+      } else if (!completed && !gap) {
+        const expected = protocol === 'responses' ? 'response.completed'
+          : protocol === 'messages' ? 'message_stop' : 'finish_reason or [DONE]';
+        failure ??= 'upstream stream closed before ' + expected;
+      }
+      return {
+        parsedUsage, upstreamUsagePresent, failure, empty,
+        confirmed: completed && !failure,
+        unconfirmed: !completed && !failure ? gap : undefined,
+      };
     },
   };
 }

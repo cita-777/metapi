@@ -488,6 +488,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
   latencyMs: number;
   retryCount: number;
   upstreamPath?: string | null;
+  unconfirmedStream?: string;
   outcome?: { status: 'success' | 'failed' | 'retried'; httpStatus: number; errorMessage: string | null };
   logSuccess: (args: SurfaceLogEntry) => Promise<void>;
   recordDownstreamCost?: (estimatedCost: number) => void | Promise<void>;
@@ -533,7 +534,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     console.error(input.bestEffortMetrics.errorLabel, error);
   }
 
-  if ((!input.outcome || input.outcome.status === 'success') && !getCurrentRequestLifecycle()?.signal.aborted) {
+  if (!input.unconfirmedStream && (!input.outcome || input.outcome.status === 'success') && !getCurrentRequestLifecycle()?.signal.aborted) {
     await runProxyBestEffort(input.bestEffortMetrics?.warningScope ?? 'shared', 'record channel success', () =>
       tokenRouter.recordSuccess(input.selected.channel.id, input.latencyMs, estimatedCost, input.modelName,
         input.selected.account.id, input.selected.sourceSnapshot));
@@ -564,6 +565,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
     firstByteLatencyMs: input.firstByteLatencyMs ?? null,
     latencyMs: input.latencyMs,
     errorMessage: input.outcome?.errorMessage ?? null,
+    unconfirmedStream: input.unconfirmedStream,
     retryCount: input.retryCount,
     promptTokens: logTokens.promptTokens,
     completionTokens: logTokens.completionTokens,
@@ -782,7 +784,6 @@ export function createSurfaceFailureToolkit(input: {
       latencyMs: number;
       retryCount: number;
       runtimeFailureStatus?: number;
-      observationStopped?: boolean;
       httpStatus?: number;
       requestStartedAtMs: number;
       upstreamPath: string;
@@ -790,13 +791,11 @@ export function createSurfaceFailureToolkit(input: {
       recordDownstreamCost: (cost: number) => void;
     }) {
       const failure = args.errorMessage || 'stream processing failed';
-      if (!args.observationStopped) {
-        await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
-          tokenRouter.recordFailure(args.selected.channel.id, {
-            ...(args.runtimeFailureStatus !== undefined ? { status: args.runtimeFailureStatus } : {}),
-            errorText: failure, modelName: args.modelName,
-          }, args.selected.account.id, args.selected.sourceSnapshot));
-      }
+      await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
+        tokenRouter.recordFailure(args.selected.channel.id, {
+          ...(args.runtimeFailureStatus !== undefined ? { status: args.runtimeFailureStatus } : {}),
+          errorText: failure, modelName: args.modelName,
+        }, args.selected.account.id, args.selected.sourceSnapshot));
       await recordMeteredSurfaceOutcome({
         ...args,
         dispatchTrace,

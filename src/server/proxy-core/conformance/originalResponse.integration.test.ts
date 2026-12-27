@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 
@@ -61,6 +62,22 @@ afterAll(async () => {
 function fixture(format: DownstreamFormat, preserveOriginalContent = true, count = 1) {
   const channel = { url, sourceModel: 'up-model', preserveOriginalContent };
   return harness.fixture(platforms[format], Array.from({ length: count }, (_, i) => i ? { ...channel, url: url + '/backup' } : channel), model);
+}
+
+const sessionId = '00000000-0000-4000-8000-000000000002';
+const sessionBody = { metadata: { user_id: 'user_' + 'b'.repeat(64) + '_account__session_' + sessionId } };
+
+async function stickySession(f: Awaited<ReturnType<typeof fixture>>) {
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const sticky = proxyChannelCoordinator.buildStickySessionKey({
+    clientKind: 'claude_code', sessionId, requestedModel: model, downstreamPath: '/v1/messages', downstreamApiKeyId: f.key.id,
+  });
+  return { proxyChannelCoordinator, sticky };
+}
+
+async function expectSticky(f: Awaited<ReturnType<typeof fixture>>) {
+  const { proxyChannelCoordinator, sticky } = await stickySession(f);
+  await vi.waitFor(() => expect(proxyChannelCoordinator.getStickyChannelId(sticky)).toBe(f.channelIds[0]));
 }
 
 const contentType = (sse: boolean) => (sse ? 'text/event-stream' : 'application/json') + '; charset=UTF-8; v=1';
@@ -242,16 +259,13 @@ it('首字节超时仍返回普通错误，关闭上游且不透出成功头', a
   expect(requests).toBe(1);
 });
 
-it('事件超限后继续原样转发，已经收到的用量仍只结算一次', async () => {
+it('单帧超过提交前暂存上限后仍能继续观察并结算', async () => {
   const f = await fixture('messages');
-  const body = firstMessage + 'data: ' + '雪'.repeat(100_000) + '\n\n' + streams.messages;
+  const body = 'data: ' + '雪'.repeat(100_000) + '\n\n' + streams.messages;
   respond = (res) => { writeHeaders(res, true); res.end(body); };
   const response = await harness.send('messages', model, f.key.key, true);
   expect(hash(await response.text())).toBe(hash(body));
-  await vi.waitFor(async () => expect(await f.logs()).toMatchObject([{
-    status: 'failed', promptTokens: 3, totalTokens: 3, estimatedCost: 0.000006,
-    errorMessage: expect.stringContaining('exceeded limit'),
-  }]));
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
 });
 
 it('多个流分别计量，不共享未结束的残帧', async () => {
@@ -324,8 +338,13 @@ it.each(['session', 'oauth', 'protocol', 'stream', 'aggregate', 'array', 'array-
     expect(response.ok, raw).toBe(true);
     expect(response.headers.get('x-request-id')).toBeNull();
     const headers = Object.fromEntries([...response.headers].filter(([key]) => key !== 'date'));
-    results.push([response.status, headers, hash(raw)]);
     await vi.waitFor(async () => expect(await f.logs()).toHaveLength(1));
+    const [log] = await f.logs();
+    const channel = await db.select().from(schema.routeChannels).get();
+    results.push({
+      status: response.status, headers, hash: hash(raw), outcome: log.status, end: log.terminationReason,
+      success: channel?.successCount, failed: channel?.failCount,
+    });
   }
   expect(results[1]).toEqual(results[0]);
 });
@@ -462,17 +481,26 @@ it.each(['policy', 'files'])('请求经过 %s 处理时响应仍原样，调试�
   expect(JSON.stringify(detail)).not.toMatch(/private-|set-cookie|fixture-matrix-/);
 });
 
-it('只有原样流超限且无先前计量时，用量和费用保持未知，不降低通道健康度', async () => {
+it.each([true, false])('观察异常后到达 EOF，保留原字节和原绑定，已有部分计量 %s', async (metered) => {
   const f = await fixture('messages');
   const { db, schema } = await import('../../db/index.js');
-  const body = 'data: ' + 'a'.repeat(262_144) + '\r\n\r\n' + streams.messages;
+  const { proxyChannelCoordinator, sticky } = await stickySession(f);
+  proxyChannelCoordinator.bindStickyChannel(sticky, f.channelIds[0]);
+  const body = Buffer.concat([Buffer.from((metered ? firstMessage : '') + 'data: '), Buffer.of(255), Buffer.from('\r\n\r\n')]);
   respond = (res) => { writeHeaders(res, true); res.end(body); };
-  const response = await harness.send('messages', model, f.key.key, true);
-  expect(hash(await response.text())).toBe(hash(body));
+  const response = await harness.send('messages', model, f.key.key, true, { body: sessionBody });
+  expect(hash(Buffer.from(await response.arrayBuffer()))).toBe(hash(body));
   await vi.waitFor(async () => expect(await f.logs()).toMatchObject([{
-    totalTokens: null, estimatedCost: null, errorMessage: expect.stringContaining('exceeded limit'),
+    status: 'success', terminationReason: null, totalTokens: metered ? 3 : null, estimatedCost: metered ? 0.000006 : null,
+    errorMessage: expect.stringContaining(metered ? '[usage:upstream]' : '[usage:unknown]'),
   }]));
-  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0 });
+  const { projectInsightLog } = await import('../../services/proxyLogQueryService.js');
+  expect(projectInsightLog((await f.logs())[0], null)).toMatchObject({
+    status: 'success', terminationReason: 'unknown', usageSource: metered ? 'upstream' : 'unknown',
+    protocol: { streamEndReason: null }, errorMessage: expect.stringContaining(metered ? '仅结算已知用量' : '用量未知'),
+  });
+  await expectSticky(f);
+  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, successCount: 0 });
 });
 
 it('Chat 空内容判断先于原样提交，仍返回错误并保留上游用量', async () => {
@@ -490,25 +518,20 @@ it('Chat 空内容判断先于原样提交，仍返回错误并保留上游用�
 });
 
 it('原样 Messages 保留 SSE 媒体类型大小写，记录流传输、首字节时间并绑定会话', async () => {
-  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
   const { parseProxyLogMetadata } = await import('../../../shared/proxyLogMeta.js');
   const f = await fixture('messages');
-  const sessionId = '00000000-0000-4000-8000-000000000001';
-  const sticky = proxyChannelCoordinator.buildStickySessionKey({
-    clientKind: 'claude_code', sessionId, requestedModel: model, downstreamPath: '/v1/messages', downstreamApiKeyId: f.key.id,
-  });
   respond = (res) => {
     res.writeHead(201, { 'content-type': 'Text/Event-Stream', 'content-encoding': 'gzip' });
     res.end(gzipSync(streams.messages));
   };
   const response = await harness.send('messages', model, f.key.key, true, {
-    body: { metadata: { user_id: 'user_' + 'a'.repeat(64) + '_account__session_' + sessionId } },
+    body: sessionBody,
   });
   expect(hash(await response.text())).toBe(hash(streams.messages));
   expect(response.headers.get('content-type')).toBe('Text/Event-Stream');
   expect(response.headers.has('content-encoding')).toBe(false);
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
-  await vi.waitFor(() => expect(proxyChannelCoordinator.getStickyChannelId(sticky)).toBe(f.channelIds[0]));
+  await expectSticky(f);
   const [log] = await f.logs();
   expect(log.httpStatus).toBe(201);
   expect(log.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
@@ -590,4 +613,170 @@ it('保留整包 JSON 开头的 UTF-8 BOM，解析和计量时跳过它', async 
   const response = await harness.send('messages', model, f.key.key);
   expect(hash(Buffer.from(await response.arrayBuffer()))).toBe(hash(body));
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: false });
+});
+
+it('Gemini 已送达 finishReason 后继续接收独立的用量帧', async () => {
+  const f = await fixture('gemini');
+  const head = 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n';
+  const tail = 'data: {"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}\n\n';
+  let upstream!: ServerResponse;
+  respond = (res) => { upstream = res; writeHeaders(res, true); res.write(head); };
+  const response = await harness.send('gemini', model, f.key.key, true);
+  const reader = response.body!.getReader();
+  expect(Buffer.from((await reader.read()).value!).toString()).toBe(head);
+  upstream.end(tail);
+  const received = [];
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) received.push(chunk.value);
+  expect(Buffer.concat(received).toString()).toBe(tail);
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
+});
+
+for (const cause of ['client_abort', 'upstream_reset', 'timeout']) {
+  it.each(downstreamFormats)('%s 正常终止事件后 ' + cause + ' 不撤销成功和计量', async (format) => {
+    if (cause === 'timeout') withConfig({ proxyRequestTimeoutSec: 0.5 });
+    const { db, schema } = await import('../../db/index.js');
+    const f = format === 'responses'
+      ? await harness.fixture('codex', [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], model)
+      : await fixture(format);
+    const body = streams[format] + '\r\n\r\n';
+    let upstream!: ServerResponse;
+    let closed = false;
+    respond = (res) => {
+      upstream = res;
+      res.once('close', () => { closed = true; });
+      writeHeaders(res, true);
+      res.write(body);
+    };
+    const controller = new AbortController();
+    const session = 'original-' + cause;
+    const response = await harness.send(format, model, f.key.key, true, {
+      signal: controller.signal, body: format === 'messages' ? sessionBody : undefined,
+      headers: format === 'responses' ? { session_id: session } : undefined,
+    });
+    const reader = response.body!.getReader();
+    let received = Buffer.alloc(0);
+    while (received.length < Buffer.byteLength(body)) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      received = Buffer.concat([received, chunk.value]);
+    }
+    expect(hash(received)).toBe(hash(body));
+    if (cause === 'client_abort') controller.abort();
+    if (cause === 'upstream_reset') upstream.destroy();
+    // 对端主动重置时允许传输报错，但不能追加错误或成功事件。
+    const tail = await reader.read().catch(() => null);
+    expect(tail?.value).toBeUndefined();
+    reader.releaseLock();
+    await vi.waitFor(async () => {
+      expect(closed).toBe(true);
+      expect(await f.logs()).toHaveLength(1);
+    });
+    expect(await f.logs()).toMatchObject([{
+      status: 'success', terminationReason: 'completed', httpStatus: 201, ...usage, estimatedCost: 0.000008,
+    }]);
+    await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
+    expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ successCount: 1, failCount: 0 });
+    expect(requests).toBe(1);
+    if (format === 'messages') await expectSticky(f);
+    if (format === 'responses') {
+      const { getCodexSessionResponseId, buildCodexSessionResponseStoreKey } = await import('../runtime/codexSessionResponseStore.js');
+      expect(getCodexSessionResponseId(buildCodexSessionResponseStoreKey({ sessionId: session }))).toBe('resp_fixture');
+    }
+  });
+}
+
+function largeStream(format: Exclude<DownstreamFormat, 'chat'>) {
+  if (format === 'responses') {
+    const echoed = {
+      ...JSON.parse(json.responses), instructions: 'i'.repeat(200 * 1024),
+      tools: [{ type: 'function', name: 'inspect', description: 't'.repeat(100 * 1024) }],
+    };
+    const created = { ...echoed, status: 'in_progress', output: [], usage: null };
+    return 'event: response.created\ndata: ' + JSON.stringify({ type: 'response.created', response: created }) + '\n\n'
+      + 'event: response.completed\ndata: ' + JSON.stringify({ type: 'response.completed', response: echoed }) + '\n\n';
+  }
+  if (format === 'gemini') {
+    const inlineData = { mimeType: 'image/png', data: 'YQAA'.repeat(256 * 1024) };
+    return 'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ inlineData }] } }] }) + '\n\n'
+      + 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n'
+      + 'data: {"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}\n\n';
+  }
+  const args = JSON.stringify({ content: 'a'.repeat(40 * 1024) });
+  const deltas = [];
+  for (let i = 0; i < args.length; i += 16) {
+    const delta = { type: 'input_json_delta', partial_json: args.slice(i, i + 16) };
+    deltas.push('event: content_block_delta\ndata: ' + JSON.stringify({ type: 'content_block_delta', index: 0, delta }) + '\n\n');
+  }
+  return firstMessage.replace('"output_tokens":0', '"output_tokens":1')
+    + 'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"write","input":{}}}\n\n'
+    + deltas.join('') + 'data: {"type":"content_block_stop","index":0}\n\n'
+    + streams.messages.slice(firstMessage.length).replace('"output_tokens":1', '"output_tokens":9999') + '\n\n';
+}
+
+it.each(['messages', 'responses', 'gemini'] as const)('%s 正常大响应的状态、用量和费用与关闭开关时一致', async (format) => {
+  const body = largeStream(format);
+  const results = [];
+  for (const enabled of [false, true]) {
+    const f = await fixture(format, enabled);
+    respond = (res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(body); };
+    const response = await harness.send(format, model, f.key.key, true);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (enabled) expect(hash(bytes)).toBe(hash(body));
+    await vi.waitFor(async () => expect(await f.logs()).toHaveLength(1));
+    const [log] = await f.logs();
+    const { status, terminationReason, promptTokens, completionTokens, totalTokens, estimatedCost } = log;
+    results.push({ http: response.status, status, terminationReason, promptTokens, completionTokens, totalTokens, estimatedCost });
+  }
+  expect(results[0]).toMatchObject({
+    http: 200, status: 'success', terminationReason: 'completed',
+    promptTokens: 3, completionTokens: format === 'messages' ? 9999 : 1,
+  });
+  expect(results[0].estimatedCost).toBeGreaterThan(0);
+  expect(results[1]).toEqual(results[0]);
+});
+
+it.each(['messages', 'gemini', 'responses'] as const)('%s 只跳过横跨多个块的超大帧或数组元素，保留前后计量', async (format) => {
+  const f = await fixture(format);
+  const { db, schema } = await import('../../db/index.js');
+  const array = format === 'gemini';
+  const head = array ? '[{"usageMetadata":{"promptTokenCount":3}},{"inlineData":{"data":"'
+    : format === 'messages' ? firstMessage + 'data: {"type":"future","payload":"'
+      : partial.responses + 'event: response.completed\r\ndata: {"type":"response.completed","response":{"instructions":"';
+  const tail = array ? ',\\"[]{}"}},{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":1,"totalTokenCount":4}}]'
+    : format === 'messages' ? '"}\r\n\r\n' + streams.messages.slice(firstMessage.length)
+      : '","usage":{"input_tokens":3,"output_tokens":1}}}\r\n\r\n';
+  const expected = createHash('sha256');
+  function* chunks() {
+    expected.update(head);
+    yield head;
+    const part = Buffer.alloc(64 * 1024, 97);
+    for (let i = 0; i < 512; i++) {
+      expected.update(part);
+      yield part;
+    }
+    expected.update(tail);
+    yield tail;
+  }
+  respond = (res) => {
+    writeHeaders(res, !array);
+    Readable.from(chunks()).pipe(res);
+  };
+  const response = array ? await fetch(harness.address + '/v1beta/models/fixture-model:streamGenerateContent', {
+    method: 'POST', headers: { 'x-goog-api-key': f.key.key, 'content-type': 'application/json' },
+    body: '{"contents":[{"parts":[{"text":"ping"}]}]}',
+  }) : await harness.send(format, model, f.key.key, true);
+  const received = createHash('sha256');
+  for await (const chunk of response.body!) received.update(chunk);
+  expect(received.digest('hex')).toBe(expected.digest('hex'));
+  await vi.waitFor(async () => expect(await f.logs()).toHaveLength(1));
+  if (format === 'responses') {
+    // 若最后一帧本身超限，正常 EOF 也不能凭空补用量或把问题归给通道。
+    expect(await f.logs()).toMatchObject([{
+      status: 'success', terminationReason: null, totalTokens: null, estimatedCost: null, errorMessage: expect.stringContaining('用量未知'),
+    }]);
+    expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, successCount: 0 });
+    return;
+  }
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
+  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, successCount: 1 });
 });

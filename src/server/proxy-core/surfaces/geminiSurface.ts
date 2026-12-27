@@ -1,5 +1,5 @@
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
-import { forwardOriginalStream } from './originalResponseStream.js';
+import { forwardOriginalStream, settleOriginalStream } from './originalResponseStream.js';
 import { prepareOriginalRequest, serializeProxyRequest, type ProxyPost } from '../originalRequest.js';
 import { isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -531,16 +531,16 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
       // 首段前的读取错误交回通道循环，已经计量的事件仍属于本次尝试。
       const settle = async (status: number, message?: string, options?: {
-        busy?: boolean; timedOut?: boolean; transport?: 'http' | 'sse'; channelError?: string; observationStopped?: boolean;
+        busy?: boolean; timedOut?: boolean; transport?: 'http' | 'sse'; channelError?: string; unconfirmedStream?: string;
       }) => {
         settled = true;
         if (streamStarted) lifecycle?.terminate(message ? 'upstream_error' : 'completed');
-        const abort = lifecycle?.signal.reason;
+        const abort = getCurrentRequestLifecycle()?.signal.reason;
         const stopped = abort instanceof LogicalRequestError;
         const failure = stopped ? abort.message : message;
         const httpStatus = stopped ? abort.statusCode : status;
         const latencyMs = Date.now() - startTime;
-        if (failure !== undefined && !stopped && !options?.busy && !options?.observationStopped) {
+        if (failure !== undefined && !stopped && !options?.busy) {
           await runProxyBestEffort('gemini', 'record channel failure', () =>
             tokenRouter.recordFailure(selected.channel.id, { status: httpStatus, errorText: options?.channelError || failure },
               selected.account.id, selected.sourceSnapshot));
@@ -549,7 +549,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           ...attemptLog, downstreamTransport: options?.transport ?? (streamStarted ? 'sse' : 'http'),
           parsedUsage, upstreamUsagePresent, upstreamHeaders, downstreamEnded: reply.raw.writableEnded,
           httpStatus, latencyMs, upstreamPath: upstreamPath || null, firstByteLatencyMs, failure,
-          attemptTimedOut: options?.timedOut,
+          attemptTimedOut: options?.timedOut, unconfirmedStream: options?.unconfirmedStream,
         });
         return { failure, httpStatus };
       };
@@ -789,13 +789,17 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const forwarded = isStreamAction && decision.mode === 'original'
             ? await forwardOriginalStream(reply, upstream, decision)
             : undefined;
-          if (forwarded && forwarded.fallback === undefined) {
-            streamStarted = forwarded.started;
-            parsedUsage = forwarded.parsedUsage;
-            upstreamUsagePresent = forwarded.upstreamUsagePresent;
-            failure = forwarded.failure;
-            if ('retryable' in forwarded) throw new Error(failure);
-            debugBody = { stream: true, usage: parsedUsage, ...(failure && { error: failure }) };
+          const originalStream = forwarded?.fallback === undefined ? forwarded : undefined;
+          if (originalStream) {
+            streamStarted = originalStream.started;
+            parsedUsage = originalStream.parsedUsage;
+            upstreamUsagePresent = originalStream.upstreamUsagePresent;
+            failure = originalStream.failure;
+            if ('retryable' in originalStream) throw new Error(failure);
+            debugBody = {
+              stream: true, usage: parsedUsage, ...(failure && { error: failure }),
+              ...(originalStream.unconfirmed && { observation: originalStream.unconfirmed }),
+            };
           } else if (geminiStream.isSseContentType(contentType)) {
             const aggregate = aggregateStream ? geminiStream.createAggregateState() : undefined;
             const captureChunks = debugTrace?.options.captureStreamChunks === true;
@@ -843,10 +847,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             debugBody = responsePayload ?? raw;
           }
 
-          const outcome = await settle(failure ? 502 : upstream.status, failure, {
-            transport: forwarded && !wantsSseEnvelope ? 'http' : undefined,
-            observationStopped: forwarded?.observationStopped,
-          });
+          const outcome = await settleOriginalStream(originalStream, () => settle(failure ? 502 : upstream.status, failure, {
+            transport: originalStream && !wantsSseEnvelope ? 'http' : undefined,
+            unconfirmedStream: originalStream?.unconfirmed,
+          }));
           await debugAttempt(debugBody, outcome.failure ?? null);
           if (outcome.failure) {
             await finalizeDebugFailure(streamStarted ? upstream.status : outcome.httpStatus, debugBody, upstreamPath, responseHeaders);

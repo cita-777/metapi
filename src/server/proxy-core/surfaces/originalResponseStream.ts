@@ -4,7 +4,7 @@ import { canRetryChannelSelection } from '../channelSelection.js';
 import { recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { buildSurfaceProxyDebugResponseHeaders } from '../../services/proxyDebugTraceRuntime.js';
 import { getRuntimeResponseReader, readRemainingRuntimeText, type RuntimeResponse } from '../executors/types.js';
-import { getCurrentRequestLifecycle, markOriginalStream, requestCanRetry, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
+import { getCurrentRequestLifecycle, markOriginalStream, requestCanRetry, runOutsideLogicalRequest, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import { type OriginalResponse, setOriginalResponseHeaders } from '../originalResponse.js';
 import { BoundedBytes, createOriginalStreamObserver } from '../originalStreamObserver.js';
 import {
@@ -13,6 +13,11 @@ import {
 } from './sharedSurface.js';
 import { createSurfaceDebugFinalizers } from './surfaceRequestContext.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
+
+// 终止事件后的取消仍要停止读取和释放租约。只在已确认成功后隔离尾段取消对记账的影响。
+export function settleOriginalStream<T>(result: { confirmed: boolean } | undefined, settle: () => T): T {
+  return result?.confirmed && getCurrentRequestLifecycle()?.signal.aborted ? runOutsideLogicalRequest(settle) : settle();
+}
 
 export async function forwardOriginalStream(
   reply: FastifyReply,
@@ -82,11 +87,16 @@ export async function forwardOriginalStream(
     return { ...result, started, fallback: undefined };
   } catch (error) {
     const result = observer.finish();
+    if (started && result.confirmed) {
+      getCurrentRequestLifecycle()?.terminate('completed');
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+      return { ...result, started, fallback: undefined };
+    }
     // 首段前的异常原本交回通道循环。若这时已有计量，先让入口结算该尝试再决定是否重试。
     if (!started && result.upstreamUsagePresent && requestCanRetry()) {
       return {
         ...result, failure: getErrorMessage(error, 'upstream stream interrupted'), started, fallback: undefined,
-        retryable: true, observationStopped: false,
+        retryable: true,
       };
     }
     const { errorMessage } = handleSurfaceStreamReadError(error, started);
@@ -94,7 +104,7 @@ export async function forwardOriginalStream(
       getCurrentRequestLifecycle()?.terminate('upstream_error');
       if (!reply.raw.destroyed) reply.raw.destroy();
     }
-    return { ...result, failure: errorMessage, observationStopped: false, started, fallback: undefined };
+    return { ...result, failure: errorMessage, started, fallback: undefined };
   } finally {
     await reader?.cancel().catch(() => undefined);
     reader?.releaseLock();
@@ -135,7 +145,6 @@ export async function handleOriginalConversationStream(input: {
     clearSurfaceStickyChannel({ stickySessionKey, selected });
     await failureToolkit.recordStreamFailure({
       ...entry, errorMessage: result.failure, runtimeFailureStatus: 502, httpStatus: result.started ? upstream.status : 502,
-      observationStopped: result.observationStopped,
     });
     const interrupted = 'retryable' in result ? finalizeRetryAsExecutionFailure(result.failure) : undefined;
     if (interrupted && canRetryChannelSelection(input.retryCount, input.forcedChannelId)) {
@@ -146,11 +155,13 @@ export async function handleOriginalConversationStream(input: {
     if (!result.started && !reply.sent && !reply.raw.destroyed) await reply.code(502).send(payload);
     return;
   }
-  await recordSurfaceSuccess({
-    ...entry, isStream: true, logSuccess: failureToolkit.log,
+  await settleOriginalStream(result, () => recordSurfaceSuccess({
+    ...entry, isStream: true, logSuccess: failureToolkit.log, unconfirmedStream: result.unconfirmed,
     outcome: { status: 'success', httpStatus: upstream.status, errorMessage: null },
     bestEffortMetrics: { errorLabel: '[proxy] failed to record stream metrics' },
+  }));
+  await finalizeDebugSuccess(upstream.status, upstreamPath, headers, {
+    stream: true, usage: result.parsedUsage, ...(result.unconfirmed && { observation: result.unconfirmed }),
   });
-  await finalizeDebugSuccess(upstream.status, upstreamPath, headers, { stream: true, usage: result.parsedUsage });
-  bindSurfaceStickyChannel({ stickySessionKey, selected });
+  if (result.confirmed) bindSurfaceStickyChannel({ stickySessionKey, selected });
 }

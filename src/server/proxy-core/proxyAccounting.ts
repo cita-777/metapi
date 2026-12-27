@@ -30,6 +30,7 @@ export type SurfaceProxyLog = {
   isStream?: boolean | null;
   firstByteLatencyMs?: number | null;
   attemptTimedOut?: boolean;
+  unconfirmedStream?: string;
   latencyMs: number;
   errorMessage: string | null;
   retryCount: number;
@@ -53,8 +54,10 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     const stopped = termination === 'client_abort' || termination === 'timeout';
     const sourceSnapshot = input.selected.sourceSnapshot;
     const createdAt = formatUtcSqlDateTime(new Date());
-    const terminationReason: StreamEndReason = stopped ? termination
-      : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error';
+    // HTTP 已正常结束但本地跳过了可能的终止帧。已有的空值在日志查询中表示未知。
+    const unconfirmed = input.status === 'success' && !stopped && input.unconfirmedStream;
+    const terminationReason: StreamEndReason | null = stopped ? termination
+      : input.attemptTimedOut ? 'timeout' : unconfirmed ? null : input.status === 'success' ? 'completed' : 'upstream_error';
     const trace = input.dispatchTrace ?? lifecycle?.websocketTrace ?? new ProxyDispatchTrace();
     // isStream 表示请求意图。仅预设 SSE 响应头时仍可能在开始输出前改为 JSON 错误。
     const response = input.downstreamResponse;
@@ -71,7 +74,9 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
       downstreamPath: input.downstreamPath,
       upstreamPath: input.upstreamPath || null,
       usageSource: input.usageSource || null,
-      errorMessage: input.errorMessage,
+      errorMessage: unconfirmed
+        ? unconfirmed + '，未确认流结束，' + (input.usageSource === 'unknown' ? '用量未知' : '仅结算已知用量')
+        : input.errorMessage,
     });
     await insertProxyLog({
       sourceSnapshot: sourceSnapshot ?? null,

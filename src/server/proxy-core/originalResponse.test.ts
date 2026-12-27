@@ -1,7 +1,7 @@
 import { Headers } from 'undici';
 import { expect, it, vi } from 'vitest';
 import { decideOriginalResponse } from './originalResponse.js';
-import { BoundedBytes, createOriginalStreamObserver, ORIGINAL_EVENT_LIMIT } from './originalStreamObserver.js';
+import { BoundedBytes, createOriginalStreamObserver, ORIGINAL_EVENT_LIMIT, ORIGINAL_PREFIX_LIMIT } from './originalStreamObserver.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 
 const selected = { site: { preserveOriginalContent: true }, account: { extraConfig: '{"credentialMode":"apikey"}', accessToken: null } };
@@ -51,14 +51,14 @@ it('观察异常停用解析、保留已观察用量，后续输入不再调用�
   observer.push(Buffer.from('data: {"usage":{"prompt_tokens":5}}\n\n'));
   observer.push(Buffer.from('data: {"usage":{"prompt_tokens":100}}\n\n'));
   expect(observer.finish()).toMatchObject({
-    failure: expect.stringContaining('observation stopped'), parsedUsage: { promptTokens: 5 }, upstreamUsagePresent: true,
+    failure: undefined, unconfirmed: expect.stringContaining('观察异常'), parsedUsage: { promptTokens: 5 }, upstreamUsagePresent: true,
   });
   expect(onPayload).toHaveBeenCalledTimes(1);
 });
 
 it('提交前的前缀与观察器各有独立上限，多事件可以共用超过上限的传输块', () => {
   const pending = new BoundedBytes();
-  const full = Buffer.alloc(ORIGINAL_EVENT_LIMIT, 65);
+  const full = Buffer.alloc(ORIGINAL_PREFIX_LIMIT, 65);
   expect(pending.append(full)).toBe(true);
   expect(pending.append(Buffer.of(66))).toBe(false);
   expect(pending.take().equals(full)).toBe(true);
@@ -106,4 +106,67 @@ it('Messages 从起始、增量和失败事件读取用量，跳过未知事件�
     + 'data: {"type":"future","usage":{"output_tokens":99}}\n\n'
     + 'event: error\ndata: {"type":"error","error":{"message":"incomplete"},"usage":{"output_tokens":1}}\n\n'));
   expect(observer.finish()).toMatchObject({ failure: 'incomplete', parsedUsage: { totalTokens: 4 } });
+});
+
+it.each(['[{"candidates":[{"finishReason":"STOP"}]}', '[{"candidates":'])(
+  'Gemini 数组本身未闭合时保留上游失败 %s', (raw) => {
+    const observer = createOriginalStreamObserver('gemini', true);
+    observer.push(Buffer.from(raw));
+    expect(observer.finish().failure).toBeTruthy();
+  },
+);
+
+it.each([true, false])('Gemini 数组字符串内跨块的引号与连续反斜杠不截断元素，奇数转义 %s', (odd) => {
+  const observer = createOriginalStreamObserver('gemini', true);
+  const raw = JSON.stringify([{
+    candidates: [{ content: { parts: [{ text: '\\'.repeat(4) + (odd ? '"],}[雪' : '') }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 9 },
+  }]);
+  for (const byte of Buffer.from(raw)) observer.push(Buffer.of(byte));
+  expect(observer.finish()).toMatchObject({ confirmed: true, parsedUsage: { promptTokens: 9 } });
+});
+
+it.each([
+  ['{"value":"雪"}', true], ['{}', true], ['{"value":}', false], ['{"value":"unfinished', false],
+] as const)('Messages 省略工具块结束事件时检查完整输入 %s', (args, confirmed) => {
+  const observer = createOriginalStreamObserver('messages');
+  observer.push(Buffer.from('data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","input":{}}}\n\n'));
+  for (const part of args) {
+    const delta = { type: 'input_json_delta', partial_json: part };
+    observer.push(Buffer.from('data: ' + JSON.stringify({ type: 'content_block_delta', index: 0, delta }) + '\n\n'));
+  }
+  observer.push(Buffer.from('data: {"type":"message_stop"}\n\n'));
+  const result = observer.finish();
+  expect(result.confirmed).toBe(confirmed);
+  if (!confirmed) expect(result.failure).toContain('Incomplete upstream tool input');
+});
+
+it.each([true, false])('工具参数本身超过上限后仍计量，显式关闭块 %s', (stop) => {
+  const observer = createOriginalStreamObserver('messages');
+  const delta = (part: string) => Buffer.from('data: ' + JSON.stringify({
+    type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: part },
+  }) + '\n\n');
+  observer.push(Buffer.from('data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","input":{}}}\n\n'));
+  observer.push(delta('{"text":"'));
+  const size = 1024 * 1024;
+  const part = delta('a'.repeat(size));
+  for (let i = 0; i < ORIGINAL_EVENT_LIMIT; i += size) observer.push(part);
+  observer.push(delta('"}'));
+  if (stop) observer.push(Buffer.from('data: {"type":"content_block_stop","index":0}\n\n'));
+  observer.push(Buffer.from('data: {"type":"message_delta","usage":{"output_tokens":9999}}\n\ndata: {"type":"message_stop"}\n\n'));
+  expect(observer.finish()).toMatchObject({
+    confirmed: stop, failure: undefined, parsedUsage: { completionTokens: 9999 },
+    unconfirmed: stop ? undefined : expect.stringContaining('工具参数'),
+  });
+});
+
+it('跳过超大帧后在同一块内恢复解析，后续明确的错误仍是上游失败', () => {
+  const observer = createOriginalStreamObserver('chat');
+  observer.push(Buffer.from('data: '));
+  const part = Buffer.alloc(64 * 1024, 97);
+  for (let i = 0; i < ORIGINAL_EVENT_LIMIT; i += part.length) observer.push(part);
+  observer.push(Buffer.from('\r'));
+  observer.push(Buffer.from('\n\r'));
+  observer.push(Buffer.from('\nevent: error\ndata: {"error":{"message":"failed"},"usage":{"prompt_tokens":3}}\n\ndata: [DONE]\n\n'));
+  expect(observer.finish()).toMatchObject({ failure: 'failed', confirmed: false, parsedUsage: { promptTokens: 3 } });
 });
