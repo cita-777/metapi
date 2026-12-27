@@ -12,6 +12,11 @@ describe('translateText', () => {
     expect(translateText(source, 'en')).toMatch(hint);
   });
 
+  it('旧版 OpenRouter 列表区分未设置到期时间和已经过期的 Key', () => {
+    expect(translateText('永不过期', 'en')).toBe('Never expires');
+    expect(translateText('已过期', 'en')).toBe('Expired');
+  });
+
   it.each([
     ['人工签到：需要 PoW 工作量证明', 'PoW'],
     ['站点开启了 Turnstile 校验，需要人工签到', 'Turnstile'],

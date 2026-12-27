@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
+import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
+import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
 import {
+  getRuntimeResponseReader,
   materializeErrorResponse,
   performFetch,
   readRuntimeResponseText,
@@ -144,13 +147,12 @@ function antigravityShouldAggregateStreamResponse(request: RuntimeDispatchInput[
 
 async function materializeAntigravitySuccessResponse(
   response: RuntimeResponse,
-  request: RuntimeDispatchInput['request'],
+  { request, signal }: RuntimeDispatchInput,
 ): Promise<RuntimeResponse> {
   if (!antigravityShouldAggregateStreamResponse(request)) return response;
   // Gemini 入口在首字节观测之后自行聚合，读取中断时也能保留已收到的用量。
   if (request.runtime?.geminiEnvelope === 'gemini-cli') return response;
 
-  const rawText = await readRuntimeResponseText(response, { strict: true });
   const contentType = response.headers.get('content-type');
   const headers = new Headers(response.headers);
   headers.set('content-type', 'application/json; charset=utf-8');
@@ -158,22 +160,41 @@ async function materializeAntigravitySuccessResponse(
   headers.delete('content-length');
 
   const stream = geminiGenerateContentTransformer.stream;
-  const { payload, failure } = stream.resolveUpstreamBody({
-    raw: rawText, contentType, aggregate: true, state: stream.createStreamState(),
-    envelope: { upstream: true, downstream: false },
-  });
-  if (failure) {
-    return new Response(JSON.stringify({ error: { code: 502, message: 'Incomplete Gemini upstream stream' } }), {
-      status: 502, headers,
-    });
+  const state = stream.createStreamState();
+  const envelope = { upstream: true, downstream: false };
+  const incomplete = () => {
+    // 客户端取消和请求总超时由逻辑请求处理，其他读取中断与站点地址无关。
+    throwIfRequestTerminated();
+    const body = { error: { code: 502, message: 'Incomplete Gemini upstream stream' } };
+    const error: RuntimeResponse = new Response(JSON.stringify(body), { status: 502, headers });
+    error.aggregateFailure = {
+      parsedUsage: parseProxyUsage(state), upstreamUsagePresent: hasProxyUsagePayload(state),
+      upstreamHeaders: response.headers, upstreamPath: request.path,
+    };
+    return error;
+  };
+
+  let payload: unknown;
+  if (stream.isSseContentType(contentType)) {
+    // 按帧保留用量，避免传输中断时整包读取丢掉已收到的事件。
+    const aggregate = stream.createAggregateState();
+    try {
+      await stream.readUpstreamSse({ reader: getRuntimeResponseReader(response), state, envelope, aggregate });
+    } catch {
+      return incomplete();
+    }
+    if (stream.getStreamFailure(state)) return incomplete();
+    payload = stream.serializeAggregateForDownstream(aggregate, false);
+  } else {
+    const raw = await readRuntimeResponseText(response, { strict: true }).catch(() => null);
+    if (raw === null) return incomplete();
+    const result = stream.resolveUpstreamBody({ raw, contentType, aggregate: true, state, envelope });
+    if (result.failure) return incomplete();
+    payload = result.payload;
   }
-  return new Response(
-    JSON.stringify(payload),
-    {
-      status: response.status,
-      headers,
-    },
-  );
+  // 中止与完整尾帧同时到达时，仍把用量交给超时失败路径结算。
+  if (signal?.aborted) return incomplete();
+  return new Response(JSON.stringify(payload), { status: response.status, headers });
 }
 
 async function waitMs(ms: number): Promise<void> {
@@ -222,7 +243,7 @@ export const antigravityExecutor: RuntimeExecutor = {
           throw error;
         }
         if (response.ok) {
-          return materializeAntigravitySuccessResponse(response, input.request);
+          return materializeAntigravitySuccessResponse(response, input);
         }
 
         const errorResponse = await materializeErrorResponse(response);
