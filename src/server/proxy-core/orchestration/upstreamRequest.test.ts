@@ -5,27 +5,27 @@ describe('buildUpstreamUrl', () => {
   it('routes native Gemini fallbacks outside an OpenAI compatibility suffix', () => {
     expect(buildUpstreamUrl(
       'https://generativelanguage.googleapis.com/v1beta/openai',
-      '/v1beta/models/gemini-3-flash:generateContent?key=gemini-key',
+      '/v1beta/models/gemini-3-flash:generateContent',
     )).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent?key=gemini-key',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent',
     );
   });
 
   it('normalizes a versioned OpenAI compatibility suffix before native fallback', () => {
     expect(buildUpstreamUrl(
       'https://generativelanguage.googleapis.com/v1/openai',
-      '/v1beta/models/gemini-3-flash:generateContent?key=gemini-key',
+      '/v1beta/models/gemini-3-flash:generateContent',
     )).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent?key=gemini-key',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent',
     );
   });
 
-  it('merges site and request query parameters once', () => {
+  it('原生回退合并查询参数时去掉旧的 key', () => {
     expect(buildUpstreamUrl(
-      'https://generativelanguage.googleapis.com/v1beta/openai?quotaUser=test-user',
-      '/v1beta/models/gemini-3-flash:generateContent?key=gemini-key',
+      'https://generativelanguage.googleapis.com/v1beta/openai?quotaUser=test-user&key=old',
+      '/v1beta/models/gemini-3-flash:streamGenerateContent?alt=sse',
     )).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:generateContent?quotaUser=test-user&key=gemini-key',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash:streamGenerateContent?quotaUser=test-user&alt=sse',
     );
   });
 });

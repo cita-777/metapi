@@ -1,5 +1,5 @@
 import '../../test-fixtures/isolatedDb.js';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeAdapter } from './claude.js';
@@ -54,13 +54,33 @@ describe('模型列表分页', () => {
     expect(getModelContextLength('m2', 'test')).toBe(200);
   });
 
-  it('Gemini 沿用原参数、去重并去掉 models/ 前缀', async () => {
-    const { base, calls } = await fakeSite((url) => url.searchParams.has('pageToken')
-      ? { models: [{ name: 'models/m2' }, { name: 'm1' }] }
-      : { models: [{ name: 'models/m1' }], nextPageToken: 'next &page' });
+  it('Gemini 每页只用请求头鉴权，去重并去掉 models/ 前缀', async () => {
+    const headers: IncomingHttpHeaders[] = [];
+    const { base, calls } = await fakeSite((url, response) => {
+      headers.push(response.req.headers);
+      return url.searchParams.has('pageToken')
+        ? { models: [{ name: 'models/m2' }, { name: 'm1' }] }
+        : { models: [{ name: 'models/m1' }], nextPageToken: 'next &page' };
+    });
     expect(await new GeminiAdapter().getModels(base, 'fixture')).toEqual(['m1', 'm2']);
     expect(calls[1].searchParams.get('pageToken')).toBe('next &page');
-    expect(calls[1].searchParams.get('key')).toBe('fixture');
+    expect(calls.map((url) => url.searchParams.has('key'))).toEqual([false, false]);
+    for (const page of headers) {
+      expect(page['x-goog-api-key']).toBe('fixture');
+      expect(page.authorization).toBeUndefined();
+    }
+  });
+
+  it('Gemini 原生模型列表遇到跨源跳转时不把请求发到新地址', async () => {
+    const other = await fakeSite(() => ({ models: [{ name: 'models/unexpected' }] }));
+    const { base } = await fakeSite((url, response) => {
+      if (url.pathname === '/v1beta/openai/models') return { data: [] };
+      response.statusCode = 307;
+      response.setHeader('location', other.base);
+      return {};
+    });
+    expect(await new GeminiAdapter().getModels(base, 'fixture')).toEqual([]);
+    expect(other.calls).toHaveLength(0);
   });
 
   it('下一页失败时不发布部分目录和缓存', async () => {

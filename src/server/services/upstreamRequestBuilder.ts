@@ -199,6 +199,7 @@ export function buildOriginalRequestHeaders(
     result['anthropic-version'] ??= '2023-06-01';
     result['x-api-key'] = tokenValue;
   } else if (protocol === 'gemini') {
+    result['x-goog-api-key'] = tokenValue;
     const client = getInputHeader(safe, 'x-goog-api-client');
     if (client) result['x-goog-api-client'] = client;
   } else {
@@ -457,16 +458,9 @@ export function buildUpstreamEndpointRequest(input: {
       .split('/')
       .map((segment) => encodeURIComponent(segment))
       .join('/');
-    const params = new URLSearchParams();
-    if (stream) params.set('alt', 'sse');
-    // Gemini's native API-key authentication is query based. The compatibility
-    // path normally uses an OpenAI-style bearer header, but this fallback is
-    // dispatched to /v1beta/models and must carry the key explicitly.
-    params.set('key', input.tokenValue);
-    const suffix = params.toString();
-    return `${stream
-      ? `/v1beta/models/${encodedModel}:streamGenerateContent`
-      : `/v1beta/models/${encodedModel}:generateContent`}${suffix ? `?${suffix}` : ''}`;
+    return stream
+      ? `/v1beta/models/${encodedModel}:streamGenerateContent?alt=sse`
+      : `/v1beta/models/${encodedModel}:generateContent`;
   };
 
   const resolveGeminiEndpointPath = (endpoint: UpstreamEndpoint): string => {
@@ -596,13 +590,11 @@ export function buildUpstreamEndpointRequest(input: {
     });
     const configuredGeminiRequest = applyConfiguredPayloadRules(geminiRequest);
     const action = input.stream ? 'streamGenerateContent' : 'generateContent';
-    const nativeHeaders = { ...ensureStreamAcceptHeader(commonHeaders, input.stream) };
-    // Do not send the compatibility bearer credential to the native endpoint;
-    // the API key in the query string above is the canonical Gemini auth mode.
-    delete nativeHeaders.Authorization;
+    const nativeHeaders = Object.fromEntries(Object.entries(commonHeaders).filter(([key]) => !isCredentialHeader(key)));
+    nativeHeaders['x-goog-api-key'] = input.tokenValue;
     return {
       path: resolveGeminiNativeEndpointPath(input.stream),
-      headers: nativeHeaders,
+      headers: ensureStreamAcceptHeader(nativeHeaders, input.stream),
       body: configuredGeminiRequest,
       runtime: {
         executor: 'gemini-native',

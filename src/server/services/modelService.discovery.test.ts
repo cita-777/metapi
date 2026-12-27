@@ -417,6 +417,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       'session-token',
       undefined,
       expect.stringMatching(/^account:\d+:refresh:[^:]+:scan:\d+$/),
+      site,
     );
   });
 

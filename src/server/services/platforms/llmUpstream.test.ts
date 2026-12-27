@@ -89,7 +89,7 @@ describe('official llm upstream adapters', () => {
 
       if (req.url?.startsWith('/gemini/v1beta/models')) {
         const url = new URL(req.url, 'http://127.0.0.1');
-        if (url.searchParams.get('key') !== 'gemini-key') {
+        if (req.headers['x-goog-api-key'] !== 'gemini-key' || req.headers.authorization || url.searchParams.has('key')) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
           return;
@@ -105,7 +105,7 @@ describe('official llm upstream adapters', () => {
       }
 
       if (req.url === '/gemini-openai/v1beta/openai/models') {
-        if (req.headers.authorization !== 'Bearer gemini-key') {
+        if (req.headers.authorization !== 'Bearer gemini-key' || req.headers['x-goog-api-key']) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
           return;

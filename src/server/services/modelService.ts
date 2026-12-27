@@ -1116,7 +1116,7 @@ async function refreshAccountModelAvailability(
       models = normalizeModels(
         await withTimeout(
           () => withAccountProxyOverride(accountProxyUrl,
-            () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope)),
+            () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope, site)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
           { onLateSettlement: () => clearModelContextLengthCache(credentialContextScope) },
@@ -1147,7 +1147,7 @@ async function refreshAccountModelAvailability(
       models = normalizeModels(
         await withTimeout(
           () => withAccountProxyOverride(accountProxyUrl,
-            () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope)),
+            () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope, site)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
           { onLateSettlement: () => clearModelContextLengthCache(tokenContextScope) },

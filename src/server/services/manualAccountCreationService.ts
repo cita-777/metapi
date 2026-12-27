@@ -74,7 +74,7 @@ export async function getModelsWithSiteApiEndpointPool(
     }
     onEndpoint?.(target.baseUrl);
     return withTimeout(
-      () => adapter.getModels(target.baseUrl, accessToken, platformUserId),
+      () => adapter.getModels(target.baseUrl, accessToken, platformUserId, undefined, site),
       remainingMs,
       timeoutMessage,
     );

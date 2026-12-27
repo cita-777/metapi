@@ -24,7 +24,8 @@ export function prepareAccountTokenVerification(
 ) {
   const siteAccessToken = usesNewApiAccessToken(site.platform, token);
   const timeoutMs = siteAccessToken ? NEW_API_ACCESS_TOKEN_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
-  const newApi = normalizePlatformAlias(adapter.platformName || site.platform) === 'new-api';
+  const platform = normalizePlatformAlias(adapter.platformName || site.platform);
+  const newApi = platform === 'new-api';
   const diagnose = async (apiKeyBaseUrl?: string) => {
     if (siteAccessToken) return null;
     const { reason } = await diagnoseAccountVerificationFailure({
@@ -39,11 +40,13 @@ export function prepareAccountTokenVerification(
     const limited = mode !== 'replace' || siteAccessToken;
     const controller = limited && newApi ? new AbortController() : undefined;
     let profileResult: AccountVerificationFailureReason | undefined;
-    const run = controller
-      ? () => adapter.verifyToken(site.url, token, platformUserId, {
+    const run = () => {
+      if (platform === 'gemini') return adapter.verifyToken(site.url, token, platformUserId, { site });
+      if (!controller) return adapter.verifyToken(site.url, token, platformUserId);
+      return adapter.verifyToken(site.url, token, platformUserId, {
         signal: controller.signal, onApiTokens, onProfileResult: (reason) => { profileResult = reason; },
-      })
-      : () => adapter.verifyToken(site.url, token, platformUserId);
+      });
+    };
     const canDiagnose = !siteAccessToken && (newApi || mode === 'preview');
     let result;
     try {

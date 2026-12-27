@@ -146,6 +146,15 @@ vi.mock('../../services/proxyDebugTraceRuntime.js', () => ({
   parseSurfaceProxyDebugTextPayload: (raw: string) => raw,
 }));
 
+function expectNativeAuth(index: number, token: string) {
+  const [url, init] = fetchMock.mock.calls[index] as [string, RequestInit];
+  expect(new URL(url).searchParams.has('key')).toBe(false);
+  const headers = new Headers(init.headers);
+  expect(headers.get('x-goog-api-key')).toBe(token);
+  expect(headers.has('authorization')).toBe(false);
+  expect(init.redirect).toBe('error');
+}
+
 function parseSsePayloads(body: string): Array<Record<string, unknown>> {
   return body
     .replace(/\r\n/g, '\n')
@@ -336,10 +345,8 @@ describe('gemini native proxy routes', () => {
       status: 500,
       errorText: JSON.stringify({ error: { message: 'first channel failed' } }),
     }), 33, undefined);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
-    expect(firstUrl).toContain('key=gemini-key');
-    expect(secondUrl).toContain('key=gemini-key-2');
+    expectNativeAuth(0, 'gemini-key');
+    expectNativeAuth(1, 'gemini-key-2');
   });
 
   it('pins /v1beta/models to the forced tester channel when present', async () => {
@@ -392,8 +399,7 @@ describe('gemini native proxy routes', () => {
       expect.anything(),
       expect.any(Array),
     );
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(targetUrl).toContain('key=forced-gemini-key');
+    expectNativeAuth(0, 'forced-gemini-key');
   });
 
   it('synthesizes /v1beta/models from locally available routed models for non-gemini upstreams', async () => {
@@ -498,7 +504,7 @@ describe('gemini native proxy routes', () => {
     expect(response.statusCode).toBe(200);
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(targetUrl).toContain('/v1beta/models/gemini-2.5-flash:generateContent');
-    expect(targetUrl).toContain('key=gemini-key');
+    expectNativeAuth(0, 'gemini-key');
     expect(JSON.parse(String(requestInit.body))).toEqual({
       contents: [
         {
@@ -1410,7 +1416,7 @@ describe('gemini native proxy routes', () => {
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(targetUrl).toContain('/v1/models/gemini-2.5-flash:generateContent');
     expect(targetUrl).toContain('alt=json');
-    expect(targetUrl).toContain('key=gemini-key');
+    expectNativeAuth(0, 'gemini-key');
     expect(JSON.parse(String(requestInit.body))).toEqual({
       contents: [
         {
@@ -1814,10 +1820,8 @@ describe('gemini native proxy routes', () => {
       status: 400,
       errorText: JSON.stringify({ error: { message: 'bad request on first channel' } }),
     }), 33, undefined);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, RequestInit];
-    expect(firstUrl).toContain('key=gemini-key');
-    expect(secondUrl).toContain('key=gemini-key-2');
+    expectNativeAuth(0, 'gemini-key');
+    expectNativeAuth(1, 'gemini-key-2');
     expect(response.json().candidates?.[0]?.content?.parts?.[0]?.text).toContain('ok from fallback');
   });
 

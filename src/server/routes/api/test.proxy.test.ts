@@ -1,5 +1,6 @@
 import '../../test-fixtures/isolatedDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { once } from 'node:events';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +32,7 @@ describe('testRoutes proxy tester transport', () => {
       url: '/api/test/proxy',
       payload: {
         method: 'POST',
-        path: '/api/accounts',
+        path: '/api/accounts?key=private',
         requestKind: 'json',
         stream: false,
         jobMode: false,
@@ -57,11 +58,22 @@ describe('testRoutes proxy tester transport', () => {
   ])('uses the server-resolved downstream key for %s without trusted tester overrides', async (path, header, value) => {
     getKeyMock.mockResolvedValue({ id: 7, key: 'sk-selected' });
     fetchMock.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }));
-    const response = await app.inject({ method: 'POST', url: '/api/test/proxy', payload: { method: 'POST', path, requestKind: 'json', downstreamKeyId: 7, jsonBody: {} } });
+    const response = await app.inject({
+      method: 'POST', url: '/api/test/proxy',
+      headers: { authorization: 'Bearer private-admin', 'x-api-key': 'private-api', 'x-goog-api-key': 'private-google' },
+      payload: { method: 'POST', path, requestKind: 'json', downstreamKeyId: 7, jsonBody: {} },
+    });
     expect(response.statusCode).toBe(200);
     expect(getKeyMock).toHaveBeenCalledWith(7);
     expect(fetchMock.mock.calls[0]?.[1].headers).toMatchObject({ [header]: value });
     expect(fetchMock.mock.calls[0]?.[1].headers).not.toHaveProperty('x-metapi-tester-request');
+    expect(JSON.stringify(fetchMock.mock.calls[0]?.[1].headers)).not.toContain('private-');
+    if (header === 'x-goog-api-key') {
+      const init = fetchMock.mock.calls[0]?.[1];
+      expect(init.redirect).toBe('error');
+      expect(new Headers(init.headers).has('authorization')).toBe(false);
+      expect(new Headers(init.headers).has('x-api-key')).toBe(false);
+    }
   });
 
   it('rejects mixed identities and never falls back when a downstream key is missing', async () => {
@@ -340,6 +352,38 @@ describe('testRoutes proxy tester transport', () => {
     expect(response.payload).toBe('data: line one\ndata: line two\ndata: \n\ndata: [DONE]\n\n');
   });
 
+  it.each([true, false])('操练场开始转发前客户端已断开时不再发送回环请求，流式 %s', async (stream) => {
+    const { sendStreamingEnvelope, sendBufferedEnvelope, validateProxyEnvelope } = await import('../../services/proxyTestService.js');
+    const waiting = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const server = Fastify({ forceCloseConnections: true });
+    server.post('/test', async (request, reply) => {
+      const envelope = validateProxyEnvelope({ path: '/v1beta/models/test:streamGenerateContent', jsonBody: {} }, reply)!;
+      const closed = once(reply.raw, 'close');
+      waiting.resolve();
+      await closed;
+      try {
+        if (stream) await sendStreamingEnvelope(envelope, request, reply);
+        else await sendBufferedEnvelope(envelope, reply, false, request);
+      } finally {
+        finished.resolve();
+      }
+    });
+    fetchMock.mockResolvedValue(Response.json({}));
+    const controller = new AbortController();
+    try {
+      const address = await server.listen({ host: '127.0.0.1', port: 0 });
+      const client = fetch(address + '/test', { method: 'POST', signal: controller.signal });
+      await waiting.promise;
+      controller.abort();
+      await expect(client).rejects.toMatchObject({ name: 'AbortError' });
+      await finished.promise;
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+
   it('cancels and releases SSE readers when stream forwarding fails', async () => {
     const cancel = vi.fn().mockResolvedValue(undefined);
     const releaseLock = vi.fn();
@@ -352,6 +396,7 @@ describe('testRoutes proxy tester transport', () => {
       }),
       body: {
         getReader: () => ({
+          closed: Promise.resolve(),
           read,
           cancel,
           releaseLock,
