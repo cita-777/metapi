@@ -1,0 +1,25 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`chat 关闭时沿用既有序列化结果 1`] = `
+[
+  "5b165c72e0471f33e716e5f011578709b88685b351daaf52791d58b9a8b2e317",
+]
+`;
+
+exports[`gemini 关闭时沿用既有序列化结果 1`] = `
+[
+  "12273ed8b56fb7bb0429c7e54299be03335d2f0a6ef6d295601a45052be32cd0",
+]
+`;
+
+exports[`messages 关闭时沿用既有序列化结果 1`] = `
+[
+  "56bddfd7f4cd63f1546c09f4ccaf9ca7e84d5b287fe0014690517ccc402692f9",
+]
+`;
+
+exports[`responses 关闭时沿用既有序列化结果 1`] = `
+[
+  "358959d7da6a567cce1acd507829fec90700b50bac8a282a448e73a09296beb1",
+]
+`;

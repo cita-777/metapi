@@ -33,6 +33,12 @@ describe('proxyDebugTraceStore', () => {
       'X-Stainless-Secret': 'fixture-stainless',
       Cookie: 'session=fixture',
       'X-MetaPi-Internal': 'internal',
+      Connection: 'x-stainless-os, X-App',
+      TE: 'trailers',
+      'Keep-Alive': 'timeout=5',
+      Upgrade: 'other',
+      'X-Stainless-OS': 'local',
+      'x-app': 'private',
     };
     const upstreamHeaders = new Headers({ ...credentials, 'content-type': 'application/json' });
     const trace = await store.createProxyDebugTrace({

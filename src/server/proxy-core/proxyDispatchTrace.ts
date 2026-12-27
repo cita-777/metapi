@@ -4,6 +4,7 @@ import {
   type ProxyDispatch,
   type ProxyProtocolObservation,
   type ProxyRetryReason,
+  type RequestBodyMode,
   type ProxyTransport,
   type StreamEndReason,
 } from '../../shared/proxyLogMeta.js';
@@ -21,7 +22,7 @@ export class ProxyDispatchTrace {
     this.source = selected ? { channelId: selected.channel.id, accountId: selected.account.id } : undefined;
   }
 
-  private append(path: string, transport: ProxyTransport, reason?: ProxyRetryReason) {
+  private append(path: string, transport: ProxyTransport, reason?: ProxyRetryReason, requestBody?: RequestBodyMode) {
     const endpoint = classifyProxyEndpoint(path)?.endpoint;
     if (!endpoint) return;
     const previous = this.dispatches.at(-1);
@@ -29,7 +30,10 @@ export class ProxyDispatchTrace {
       previous.transport === 'websocket' && transport !== 'websocket' ? 'transport'
         : previous.endpoint !== endpoint ? 'endpoint' : 'address'
     ));
-    const entry = { endpoint, transport, retryReason };
+    const mode = reason === 'oauth_refresh'
+      ? requestBody ?? previous?.requestBody
+      : reason && (requestBody || previous?.requestBody) ? 'retry' : requestBody;
+    const entry = { endpoint, transport, retryReason, ...(mode ? { requestBody: mode } : {}) };
     this.dispatches.push(entry);
     return entry;
   }
@@ -38,8 +42,9 @@ export class ProxyDispatchTrace {
     path: string,
     send: () => Promise<T>,
     reason?: ProxyRetryReason,
+    requestBody?: RequestBodyMode,
   ): Promise<T> {
-    const entry = this.append(path, 'http', reason);
+    const entry = this.append(path, 'http', reason, requestBody);
     const response = await send();
     if (entry && response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       entry.transport = 'sse';
@@ -47,9 +52,9 @@ export class ProxyDispatchTrace {
     return response;
   }
 
-  fetch(path: string, url: string, init: Parameters<typeof fetch>[1], reason?: ProxyRetryReason) {
+  fetch(path: string, url: string, init: Parameters<typeof fetch>[1], reason?: ProxyRetryReason, requestBody?: RequestBodyMode) {
     if (init?.signal?.aborted) return fetch(url, init);
-    return this.http(path, () => fetch(url, init), reason);
+    return this.http(path, () => fetch(url, init), reason, requestBody);
   }
 
   markSse() {

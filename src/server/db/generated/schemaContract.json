@@ -2409,6 +2409,12 @@
           "notNull": false,
           "defaultValue": null,
           "primaryKey": false
+        },
+        "preserve_original_content": {
+          "logicalType": "boolean",
+          "notNull": true,
+          "defaultValue": "false",
+          "primaryKey": false
         }
       }
     },

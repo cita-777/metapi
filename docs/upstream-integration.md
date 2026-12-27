@@ -424,6 +424,20 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ## 🔧 高级配置
 
+### 同协议时保留原始内容
+
+如果上游能直接处理客户端的扩展字段、工具或思考签名，可在 V2g 的站点编辑器中展开「代理和请求头」，开启「同协议时保留原始内容」。开关默认关闭。1.x 编辑器不显示这个开关，保存站点时会保留原有设置。
+
+目前只对普通 API Key 的请求生效。Chat、Responses、Messages 和公开 Gemini 在实际调用相同协议时，保留解压后的原始 JSON，包括空白和未知字段。也支持 Responses compact、Messages 和 Gemini 计数请求。映射模型时只改模型名，Gemini 优先改路径。响应仍由原流程处理。
+
+原样转发会保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和当前协议支持的客户端标识，站点平台要求固定的请求头除外。站点开启「覆盖同名请求头」时以站点自定义值为准，客户端 `Connection` 指定的字段不转发。Messages 保留 Anthropic、Claude 和 SDK 标识，Responses 保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随 Responses（含 compact）转发。Chat 沿用常规 Chat 的会话、轮次和 beta 字段。公开 Gemini 保留 `x-goog-api-client`，不会把客户端的 `x-goog-user-project` 计费项目转给上游。上游鉴权由站点凭据重建。
+
+命中改写规则、需要解析文件、续接会话、转换协议或改变流式形态时，自动使用常规处理。服务等级被规范化（例如 `fast` 改为 `priority`）、命中服务等级规则，或原文中的字段不符合站点平台的固定要求时，也使用常规处理。
+
+上游拒绝请求后，已有兼容规则仍可重发。使用日志详情按发送顺序显示每次的正文处理方式，重试原因则去重后汇总显示。
+
+原样转发不会代填用量参数。如果需要 Chat 流式用量，请让客户端显式发送 `"stream_options":{"include_usage":true}`。上游没有报告且无法补查时，日志中的用量与费用会留空。
+
 ### 站点级代理
 
 每个站点可单独配置代理，优先级高于全局 `SYSTEM_PROXY_URL`：

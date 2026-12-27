@@ -269,6 +269,20 @@ describe('添加站点', () => {
 });
 
 describe('编辑站点', () => {
+  it('回显原始内容保留设置，仅在保存时写入', async () => {
+    server.on({ 'PUT /api/sites/:id': { success: true, id: 3 } });
+    const closed = vi.fn();
+    renderPage(<SiteEditor value={site({ id: 3, preserveOriginalContent: true })} onClose={closed} />);
+    fireEvent.click(screen.getByRole('button', { name: '代理和请求头' }));
+    const toggle = screen.getByRole('switch', { name: /同协议时保留原始内容/ });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    expect(server.writes()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('PUT /api/sites/:id')[0]?.body).toMatchObject({ preserveOriginalContent: false });
+  });
+
   it('改了禁用模型才重新生成路由；生成失败时留在编辑页，再次保存会重试', async () => {
     let rebuilds = 0;
     server.on({

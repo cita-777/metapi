@@ -82,6 +82,31 @@ describe.each(downstreamFormats)('%s 下游', (format) => {
   });
 });
 
+it.each([false, true])('优先模式选中 Gemini 原生通道后按站点开关转发请求（保留原文=%s）', async (preserveOriginalContent) => {
+  readMode.mockReturnValue('prefer');
+  const bodies: string[] = [];
+  const native = await startMockUpstream({ onJsonBody: (text: string) => bodies.push(text) });
+  onTestFinished(() => native.close());
+  const { key, channelIds, logs } = await harness.fixture('claude', [
+    { sourceModel: 'first', url: upstream.url },
+    { sourceModel: 'native', url: native.url, platform: 'gemini', preserveOriginalContent },
+  ], 'native');
+  const contents = [{ role: 'user', parts: [{ text: '测试' }] }];
+  const body = ' \n{ "extension": 1e0, "contents": ' + JSON.stringify(contents) + ' }\n';
+  const response = await fetch(harness.address + paths.gemini, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key.key }, body,
+  });
+  expect(response.status, await response.text()).toBe(200);
+  expect(upstream.requests).toEqual([]);
+  expect(native.requests).toMatchObject([{ path: paths.gemini }]);
+  expect(bodies).toEqual([preserveOriginalContent ? body : JSON.stringify({ contents })]);
+  const entries = await logs();
+  expect(entries).toMatchObject([{ channelId: channelIds[1], status: 'success' }]);
+  expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.dispatches).toEqual([{
+    endpoint: ':generateContent', transport: 'http', ...(preserveOriginalContent ? { requestBody: 'original' } : {}),
+  }]);
+});
+
 it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协议首端点', async () => {
   readMode.mockReturnValue('prefer');
   withConfig({ proxyMaxChannelAttempts: 4, disableCrossProtocolFallback: true });
@@ -504,7 +529,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
   const refresh = vi.spyOn(oauth, 'refreshOauthAccessTokenSingleflight');
   try {
     const url = await app.listen({ host: '127.0.0.1', port: 0 });
-    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual' }]);
+    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual', preserveOriginalContent: true }]);
     const { db, schema } = await import('../../db/index.js');
     const extraConfig = JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountId: 'test' } });
     await db.update(schema.accounts).set({ extraConfig, oauthProvider: 'claude' }).run();
@@ -519,6 +544,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
     const [entry] = await logs();
     expect(parseProxyLogMetadata(entry.errorMessage).protocol).toMatchObject({
       upstreamProtocol: 'messages', dispatchCount: 2, retryReasons: ['oauth_refresh'],
+      dispatches: [{ requestBody: 'credentials' }, { retryReason: 'oauth_refresh', requestBody: 'credentials' }],
     });
   } finally {
     refresh.mockRestore();

@@ -15,6 +15,7 @@ export interface ChannelSpec {
   sourceModel: string;
   managementOnly?: boolean;
   platform?: string;
+  preserveOriginalContent?: boolean;
 }
 
 export interface ExpectedUsage {
@@ -103,8 +104,11 @@ export function useProxyConformance() {
     });
     const route = await insert<{ id: number }>('tokenRoutes', { modelPattern: model, displayName: model });
     const channelIds: number[] = [];
-    for (const [priority, { url, sourceModel, managementOnly, platform: sitePlatform = platform }] of channels.entries()) {
-      const site = await insert<{ id: number }>('sites', { name: model + '-' + priority, url, platform: sitePlatform });
+    for (const [priority, channel] of channels.entries()) {
+      const { url, sourceModel, managementOnly, platform: sitePlatform = platform, preserveOriginalContent } = channel;
+      const site = await insert<{ id: number }>('sites', {
+        name: model + '-' + priority, url, platform: sitePlatform, preserveOriginalContent,
+      });
       const account = await insert<{ id: number }>('accounts', {
         siteId: site.id,
         accessToken: managementOnly ? 'fake-management' : sitePlatform === 'openrouter' ? '' : 'fake',
@@ -115,7 +119,7 @@ export function useProxyConformance() {
         accountId: account.id, routeId: route.id, sourceModel, priority,
       })).id);
     }
-    (await import('../services/tokenRouter.js')).invalidateTokenRouterCache();
+    (await import('../services/siteConfigurationService.js')).invalidateSiteCaches();
     return {
       key,
       model,
