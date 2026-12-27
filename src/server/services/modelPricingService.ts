@@ -338,7 +338,7 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   return normalizeCommonPricingPayload(payload);
 }
 
-function getCacheKey({ site, account }: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
+export function getModelPricingCacheKey({ site, account }: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
   // 选路反复读取同一行，复用摘要前也要防止行对象被原地更新。
   const { id, identityRevision, accessToken, apiToken, extraConfig } = account;
   const fields = [site.id, site.url, site.platform, id, identityRevision, accessToken, apiToken, extraConfig];
@@ -418,7 +418,7 @@ function getPricingCredential(input: EstimateProxyCostInput) {
 }
 
 async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
-  const key = getCacheKey(input);
+  const key = getModelPricingCacheKey(input);
   const adapter = getAdapter(input.site.platform);
   const active = getActivePricing(key);
   if (!refresh && active && (active.data || !adapter?.getModelPricing)) return active.data;
@@ -492,7 +492,7 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
 export function getCachedModelRoutingReferenceCost(
   input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
 ): number | null {
-  return getActivePricing(getCacheKey(input))?.costs?.get(normalizeModelKey(input.modelName)) ?? null;
+  return getActivePricing(getModelPricingCacheKey(input))?.costs?.get(normalizeModelKey(input.modelName)) ?? null;
 }
 
 function resolveModel(modelName: string, data: PricingData): PricingModel | null {
@@ -722,7 +722,7 @@ export function getCachedModelEndpointTypes(
   input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
   match: 'exact-first' | 'catalog-order' = 'exact-first',
 ): readonly string[] | undefined {
-  const catalog = getActivePricing(getCacheKey(input))?.data;
+  const catalog = getActivePricing(getModelPricingCacheKey(input))?.data;
   if (!catalog) return;
   if (match === 'exact-first') return resolveModel(input.modelName, catalog)?.supportedEndpointTypes;
   // 端点推导沿用价格目录的顺序。仅大小写不同的同名模型可能与精确匹配的结果不同。
@@ -736,7 +736,7 @@ export function getCachedModelEndpointTypes(
 }
 
 export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {
-  const data = getActivePricing(getCacheKey(input))?.data;
+  const data = getActivePricing(getModelPricingCacheKey(input))?.data;
   return data ? buildModelPricingCatalogFromData(data) : null;
 }
 
