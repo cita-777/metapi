@@ -1,13 +1,15 @@
-import { responseText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { downstreamFormats, downstreamPath, responseText, sseData, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { parseProxyLogMessageMeta } from '../../services/proxyLogMessage.js';
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 
 const harness = useProxyConformance();
 const upstream = Fastify({ forceCloseConnections: true });
 const seen: { path: string; body: unknown }[] = [];
 const sourceModel = 'gemini-fixture';
+const meteredModel = 'gemini-metered';
 const forcedModel = 'gemini-3-pro-fixture';
 const claudeModel = 'claude-fixture';
 const routes = [
@@ -56,7 +58,10 @@ let replyBody: unknown;
 
 beforeAll(async () => {
   upstream.get('/api/pricing', () => ({
-    data: [sourceModel, forcedModel, claudeModel].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
+    data: [
+      ...[sourceModel, forcedModel, claudeModel].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
+      { model_name: meteredModel, model_ratio: 1, completion_ratio: 4, cache_ratio: 0.5 },
+    ],
   }));
   upstream.post('/*', (req, reply) => {
     seen.push({ path: req.url.split('?')[0], body: req.body });
@@ -65,9 +70,18 @@ beforeAll(async () => {
   });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
   // 账户执行器使用固定目标。所有出站请求都交给本地 HTTP 服务，保留路径、正文和请求头。
-  fetchMock.mockImplementation((target: string, init: RequestInit) => {
+  fetchMock.mockImplementation(async (target: string, init: RequestInit) => {
     const { pathname, search } = new URL(target);
-    return fetch(url + pathname + search, init);
+    const response = await fetch(url + pathname + search, init);
+    if (pathname !== downstreamPath('gemini', meteredModel, true).split('?')[0]) return response;
+    // 强制用量尾帧在下一次 read 才可见，防止同一个网络块掩盖提前结束读取的问题。
+    const frames = (await response.text()).split('\n\n').filter(Boolean);
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (const frame of frames) controller.enqueue(new TextEncoder().encode(frame + '\n\n'));
+        controller.close();
+      },
+    }), { headers: response.headers });
   });
 });
 afterAll(() => upstream.close());
@@ -113,6 +127,91 @@ const contents = [
   { role: 'model', parts: [{ functionCall: { name: 'lookup', args: data } }] },
   { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
 ];
+
+// 有工具历史时，三种兼容协议才会向 Gemini 发送原生生成请求。
+const toolHistory = {
+  chat: { messages: [
+    { role: 'user', content: 'ping' },
+    { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+  ] },
+  messages: { messages: [
+    { role: 'user', content: 'ping' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'call_1', name: 'lookup', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'ok' }] },
+  ] },
+  responses: { input: [
+    { role: 'user', content: 'ping' },
+    { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+  ] },
+  gemini: { contents },
+};
+const thinkingUsage = {
+  promptTokenCount: 19, cachedContentTokenCount: 5, candidatesTokenCount: 6, thoughtsTokenCount: 3, totalTokenCount: 28,
+};
+const meteredRoutes = [
+  ...downstreamFormats.map((format) => ({ format, preserveOriginalContent: false })),
+  { format: 'gemini' as const, preserveOriginalContent: true },
+];
+it.each(meteredRoutes.flatMap((row) => [false, true].map((stream) => ({ ...row, stream }))))(
+  'Gemini → $format 思考与缓存只计一次 (stream=$stream, 原样=$preserveOriginalContent)',
+  async ({ format, stream, preserveOriginalContent }) => {
+    const candidates = [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }];
+    const frames = [
+      { candidates, usageMetadata: { promptTokenCount: 19, candidatesTokenCount: 2, totalTokenCount: 21 } },
+      { usageMetadata: thinkingUsage },
+    ];
+    seen.length = 0;
+    replyBody = stream ? frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+      : { candidates, usageMetadata: thinkingUsage };
+    // 请求构建器要求 HTTPS。fetchMock 仍将所有请求送到回环 HTTP 服务。
+    const created = await harness.fixture('gemini', [{
+      url: url.replace('http:', 'https:'), sourceModel: meteredModel, preserveOriginalContent,
+    }], meteredModel);
+    const response = await harness.send(format, created.model, created.key.key, stream, {
+      body: { ...toolHistory[format], ...(stream && format === 'chat' && { stream_options: { include_usage: true } }) },
+    });
+    const raw = await response.text();
+    expect(response.status, raw).toBe(200);
+    expect(seen).toMatchObject([{ path: downstreamPath('gemini', meteredModel, stream).split('?')[0] }]);
+    // 每百万普通输入 2、缓存 1、输出 8，合计 (14×2 + 5×1 + 9×8) / 1,000,000。
+    await harness.expectBilledOnce(created, {
+      channelId: created.channelIds[0], stream, cost: 0.000105,
+      usage: { promptTokens: 19, completionTokens: 9, totalTokens: 28 },
+    });
+    const [log] = await created.logs();
+    expect(JSON.parse(log.billingDetails!)).toMatchObject({
+      usage: { billablePromptTokens: 14, cacheReadTokens: 5, promptTokensIncludeCache: true },
+      breakdown: { inputPerMillion: 2, cacheReadPerMillion: 1, outputPerMillion: 8 },
+    });
+    if (preserveOriginalContent) {
+      expect(parseProxyLogMetadata(log.errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'original' }]);
+    }
+    const { accumulateUsageRows, createUsageBuckets, fetchProjectionBatch } = await import('../../services/usageAggregationService.js');
+    const buckets = createUsageBuckets();
+    accumulateUsageRows(buckets, await fetchProjectionBatch(log.id - 1, 1));
+    expect([...buckets.modelDayMap.values()]).toMatchObject([{ totalTokens: 28, totalSpend: 0.000105 }]);
+
+    const events = stream ? sseData(raw) : [JSON.parse(raw)];
+    if (format === 'gemini') {
+      expect(events.at(-1).usageMetadata).toEqual(thinkingUsage);
+    } else if (format === 'chat') {
+      expect(events.filter((event) => event.usage)).toMatchObject([{ usage: {
+        prompt_tokens: 19, completion_tokens: 9, total_tokens: 28,
+        prompt_tokens_details: { cached_tokens: 5 }, completion_tokens_details: { reasoning_tokens: 3 },
+      } }]);
+    } else if (format === 'responses') {
+      const final = stream ? events.find((event) => event.type === 'response.completed')?.response : events[0];
+      expect(final.usage).toMatchObject({
+        input_tokens: 19, output_tokens: 9, total_tokens: 28,
+        input_tokens_details: { cached_tokens: 5 }, output_tokens_details: { reasoning_tokens: 3 },
+      });
+    } else if (!stream) {
+      expect(events[0].usage).toMatchObject({ input_tokens: 14, cache_read_input_tokens: 5, output_tokens: 9 });
+    }
+  },
+);
 
 const secondCallId = 'client_second';
 const chatUsage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };

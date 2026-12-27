@@ -2,6 +2,7 @@ import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
+import { geminiUsageDetails } from '../usage.js';
 import { stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
@@ -509,6 +510,7 @@ function buildUsagePayload(usage: ResponsesUsageSummary): Record<string, unknown
   if (Object.keys(inputDetails).length > 0) payload.input_tokens_details = inputDetails;
   return {
     ...payload,
+    ...geminiUsageDetails(usage, 'responses'),
   };
 }
 

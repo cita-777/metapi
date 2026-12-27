@@ -9,7 +9,7 @@ import { parseJsonSafe } from '../../shared/values.js';
 import { fetch } from 'undici';
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
@@ -638,8 +638,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           const state = geminiStream.createStreamState();
           const envelope = { upstream: isInternalGemini, downstream: isGeminiCliDownstream };
           const captureUsage = () => {
-            parsedUsage = parseProxyUsage(state);
-            upstreamUsagePresent = hasProxyUsagePayload(state);
+            ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(state.usage));
           };
           if (!upstream.ok) {
             lastStatus = upstream.status;

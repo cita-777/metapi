@@ -10,6 +10,7 @@ import {
   normalizeOpenAiChatFinalToNormalized,
 } from './responseBridge.js';
 import { openAiChatStream } from './streamBridge.js';
+import { geminiUsageDetails } from '../usage.js';
 import { config } from '../../../config.js';
 
 type StreamReader = {
@@ -37,7 +38,7 @@ type ChatProxyStreamResult = {
   errorMessage: string | null;
 };
 
-// Chat 的 usage 通常紧跟 finish_reason。只给相邻帧留出短暂的传输时间，避免长连接占住通道。
+// Chat 和 Gemini 的用量可能紧跟结束帧。只给相邻帧留出短暂的传输时间，避免长连接占住通道。
 const CHAT_USAGE_TAIL_MS = 250;
 
 function hasChatUsage(payload: Record<string, unknown>): boolean {
@@ -68,6 +69,7 @@ function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: stri
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
   const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
+  const geminiStream = input.successfulUpstreamPath.includes(':streamGenerateContent');
   const messages = input.downstreamFormat === 'claude';
   const downstreamTransformer = messages
     ? anthropicMessagesTransformer
@@ -264,6 +266,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
             prompt_tokens: usage.promptTokens,
             completion_tokens: usage.completionTokens,
             total_tokens: usage.totalTokens,
+            ...geminiUsageDetails(usage, 'chat'),
           },
         }, streamContext));
       }
@@ -367,7 +370,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       }
       if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
         finishMessages();
-        if (nativeChat && claudeContext.doneSent && Array.isArray(record.choices) && !hasChatUsage(record)) {
+        if (claudeContext.doneSent && (geminiStream || (nativeChat && Array.isArray(record.choices) && !hasChatUsage(record)))) {
           return 'usage';
         }
         return true;
@@ -434,7 +437,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         ? withTimeout(operation, Math.max(0, usageDeadline - Date.now()), 'Chat usage tail timeout')
         : operation();
       const lifecycle = createProxyStreamLifecycle<ParsedSseEvent>({
-        reader: reader && messages && nativeChat ? {
+        reader: reader && messages && (nativeChat || geminiStream) ? {
           read: () => bounded(() => {
             if (usageDeadline && Date.now() >= usageDeadline) throw new Error('Chat usage tail timeout');
             return reader.read();
@@ -451,9 +454,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
             const payload = parseJsonSafe<unknown>(event.data);
             if (!isRecord(payload)) return false;
             if (payload.error || payload.type === 'error' || payload.type === 'response.failed') return true;
-            if (!hasChatUsage(payload)) return false;
+            if (!geminiStream && !hasChatUsage(payload)) return false;
             input.onParsedPayload?.(payload);
-            return true;
+            return !geminiStream;
           }
           const result = handleEventBlock(event);
           if (result !== 'usage') return result;

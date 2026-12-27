@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { applyGeminiUsageSummary, geminiTokenFields, type GeminiUsageSummary } from './usage.js';
 type GeminiRecord = Record<string, unknown>;
 
 function stableSerialize(value: unknown): string {
@@ -130,25 +131,6 @@ function appendPart(
   }
 }
 
-export type GeminiGenerateContentUsageSummary = {
-  promptTokenCount?: number | null;
-  candidatesTokenCount?: number | null;
-  totalTokenCount?: number | null;
-  cachedContentTokenCount?: number | null;
-  thoughtsTokenCount?: number | null;
-};
-
-// 只读协议中的用量快照，跨帧保留之前已上报的分项。候选或工具参数里的同名字段不参与计费。
-export function applyGeminiUsageSummary(usage: GeminiGenerateContentUsageSummary, payload: unknown): void {
-  if (!isRecord(payload) || !isRecord(payload.usageMetadata)) return;
-  for (const key of [
-    'promptTokenCount', 'candidatesTokenCount', 'totalTokenCount', 'cachedContentTokenCount', 'thoughtsTokenCount',
-  ] as const) {
-    const value = payload.usageMetadata[key];
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
-  }
-}
-
 export type GeminiGenerateContentCandidateAggregate = {
   index: number;
   metadata?: GeminiRecord;
@@ -168,7 +150,7 @@ export type GeminiGenerateContentAggregateState = {
   citations: GeminiRecord[];
   groundingMetadata: GeminiRecord[];
   thoughtSignatures: string[];
-  usage: GeminiGenerateContentUsageSummary;
+  usage: GeminiUsageSummary;
   usageMetadata?: GeminiRecord;
   candidates: GeminiGenerateContentCandidateAggregate[];
 };
@@ -238,7 +220,7 @@ export function applyGeminiGenerateContentAggregate(
   const payloads = Array.isArray(payload) ? payload : [payload];
   for (const item of payloads) {
     if (!isRecord(item)) continue;
-    const { responseId, modelVersion, candidates, usageMetadata, ...fields } = item;
+    const { responseId, modelVersion, candidates, usage_metadata, usageMetadata = usage_metadata, ...fields } = item;
     if (typeof responseId === 'string' && responseId.trim()) state.responseId = responseId;
     if (typeof modelVersion === 'string' && modelVersion.trim()) state.modelVersion = modelVersion;
     if (Object.keys(fields).length) applyResponseMetadata(state.metadata ??= {}, fields, 'response');
@@ -246,6 +228,8 @@ export function applyGeminiGenerateContentAggregate(
       // 明细取最近一次快照，计费用的分项只接受有效数字，避免后续空值抹掉已有用量。
       state.usageMetadata = { ...state.usageMetadata, ...cloneJsonValue(usageMetadata) };
       applyGeminiUsageSummary(state.usage, item);
+      // 聚合响应由 state.usage 写回小驼峰计数，不能再输出旧的下划线别名。
+      for (const [, alias] of geminiTokenFields) delete state.usageMetadata[alias];
     }
 
     if (!Array.isArray(candidates)) continue;

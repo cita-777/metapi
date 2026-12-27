@@ -1,5 +1,8 @@
 import { asRecord, isNonNullObject, isRecord } from '../shared/values.js';
 import { parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import {
+  normalizeGeminiUsage, readGeminiUsageSummary, type GeminiUsageSummary,
+} from '../transformers/gemini/generate-content/usage.js';
 
 export interface ParsedProxyUsage {
   promptTokens: number;
@@ -8,6 +11,8 @@ export interface ParsedProxyUsage {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   promptTokensIncludeCache: boolean | null;
+  // 流中候选与思考、普通提示与工具提示可能分别更新，合并前不能丢掉分项。
+  geminiUsage?: GeminiUsageSummary;
   // 账单匹配只看上游实际报告的分项。通用计费仍沿用原来的计数和缺省值。
   reportedCache?: { read?: number; creation?: number; includedInPrompt?: boolean | null };
 }
@@ -53,8 +58,6 @@ const USAGE_DIRECT_KEYS = [
   'completionTokens',
   'completion_token_count',
   'completionTokenCount',
-  'candidates_token_count',
-  'candidatesTokenCount',
   'output_tokens',
   'outputTokens',
   'output_token_count',
@@ -240,8 +243,6 @@ function parseUsageRecord(record: Record<string, unknown>) {
     'completionTokens',
     'completion_token_count',
     'completionTokenCount',
-    'candidates_token_count',
-    'candidatesTokenCount',
     'output_tokens',
     'outputTokens',
     'output_token_count',
@@ -292,8 +293,28 @@ function parseUsageRecord(record: Record<string, unknown>) {
   };
 }
 
+export function captureGeminiUsage(geminiUsage: GeminiUsageSummary): {
+  parsedUsage: ParsedProxyUsage;
+  upstreamUsagePresent: boolean;
+} {
+  const upstreamUsagePresent = Object.keys(geminiUsage).length > 0;
+  if (!upstreamUsagePresent) return { parsedUsage: { ...ZERO_USAGE }, upstreamUsagePresent };
+  const { promptTokens, completionTokens, totalTokens, cacheReadTokens, cacheCreationTokens } = normalizeGeminiUsage(geminiUsage);
+  return {
+    upstreamUsagePresent,
+    parsedUsage: {
+      promptTokens, completionTokens, totalTokens, cacheReadTokens, cacheCreationTokens,
+      promptTokensIncludeCache: true,
+      reportedCache: { read: geminiUsage.cachedContentTokenCount },
+      geminiUsage,
+    },
+  };
+}
+
 export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
   if (!payload || typeof payload !== 'object') return { ...ZERO_USAGE };
+  const geminiUsage = readGeminiUsageSummary(payload);
+  if (geminiUsage) return captureGeminiUsage(geminiUsage).parsedUsage;
   const candidates = collectUsageCandidates(payload);
 
   let best = { ...ZERO_USAGE };
@@ -322,6 +343,8 @@ export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
 
 export function hasProxyUsagePayload(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return false;
+  const geminiUsage = readGeminiUsageSummary(payload);
+  if (geminiUsage) return Object.keys(geminiUsage).length > 0;
   const candidates = collectUsageCandidates(payload);
   return candidates.some((candidate) => (
     USAGE_DIRECT_KEYS.some((key) => hasOwn(candidate, key) && hasExplicitUsageValue(candidate[key]))
@@ -330,6 +353,13 @@ export function hasProxyUsagePayload(payload: unknown): boolean {
 }
 
 export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsage): ParsedProxyUsage {
+  if (incoming.geminiUsage) {
+    return base.geminiUsage
+      ? captureGeminiUsage({ ...base.geminiUsage, ...incoming.geminiUsage }).parsedUsage
+      : incoming;
+  }
+  if (base.geminiUsage) return base;
+
   const baseCacheReadTokens = roundNonNegativeInteger(base.cacheReadTokens);
   const baseCacheCreationTokens = roundNonNegativeInteger(base.cacheCreationTokens);
   const incomingCacheReadTokens = roundNonNegativeInteger(incoming.cacheReadTokens);
