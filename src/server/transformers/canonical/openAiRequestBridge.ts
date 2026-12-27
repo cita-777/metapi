@@ -242,7 +242,7 @@ export function canonicalRequestFromOpenAiBody(
       const toolCallId = asTrimmedString(rawMessage.tool_call_id ?? rawMessage.id);
       messages.push({
         role: 'tool',
-        parts: [readChatToolResult(toolCallId || 'tool', cloneJsonValue(rawMessage.content))],
+        parts: [cloneJsonValue(readChatToolResult(toolCallId || 'tool', rawMessage.content))],
       });
       continue;
     }

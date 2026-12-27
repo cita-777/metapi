@@ -1,5 +1,6 @@
 import { asTrimmedString, isNonEmptyString, isRecord } from '../../../shared/values.js';
 import { readOpenAiImage } from '../../canonical/images.js';
+import { convertToolErrorMarker } from '../../canonical/toolResults.js';
 import { normalizeInputFileBlock, toResponsesInputFileBlock } from '../../shared/inputFile.js';
 
 const RESPONSES_TOOL_CALL_ITEM_TYPES = new Set([
@@ -79,6 +80,8 @@ function normalizeResponsesContentItem(
 
   if (!isRecord(item)) return null;
 
+  const marker = convertToolErrorMarker(item, 'responses');
+  if (marker) return marker;
   const type = asTrimmedString(item.type).toLowerCase();
   if (!type || type === 'input_text' || type === 'output_text' || type === 'text') {
     const text = [item.text, item.content, item.output_text].find(isNonEmptyString) ?? item.text;

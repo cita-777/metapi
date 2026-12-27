@@ -2195,4 +2195,14 @@ it('错误标记经 Responses 往返后还原为 is_error，普通 JSON 的 erro
   const back = convertOpenAiBodyToAnthropicMessagesBody(convertResponsesBodyToOpenAiBody(body, 'model', false), 'model', false);
   const messages = back.messages as Array<{ content: unknown }>;
   expect(messages[1].content).toEqual([result, { type: 'tool_result', tool_use_id: 'b', content: '{"error":true}' }, empty]);
+
+  // 从客户端收到同样的 JSON 时，标记只是工具返回的文本。
+  const wire = JSON.parse(JSON.stringify(body));
+  const literal = convertOpenAiBodyToAnthropicMessagesBody(convertResponsesBodyToOpenAiBody(wire, 'model', false), 'model', false);
+  const marker = { type: 'text', text: '[tool_result is_error=true]\n' };
+  expect((literal.messages as Array<{ content: unknown }>)[1].content).toEqual([
+    { type: 'tool_result', tool_use_id: 'a', content: [marker, ...content] },
+    { type: 'tool_result', tool_use_id: 'b', content: '{"error":true}' },
+    { type: 'tool_result', tool_use_id: 'c', content: [marker] },
+  ]);
 });

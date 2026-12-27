@@ -412,8 +412,18 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
         : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
       if (!isCountTokensAction) {
-        const error = geminiGenerateContentTransformer.inbound.validateOutputFormat(normalizedBody, isDirectGeminiFamily);
+        const { validateOutputFormat } = geminiGenerateContentTransformer.inbound;
+        const error = validateOutputFormat(normalizedBody, isDirectGeminiFamily);
         if (error) {
+          // 只有兼容转换受限时才换通道。尚未派发，不记通道失败；没有后续通道时仍返回格式错误。
+          if (!isDirectGeminiFamily && !validateOutputFormat(normalizedBody, true)
+            && canRetryChannelSelection(retryCount, forcedChannelId)) {
+            lastStatus = error.statusCode;
+            lastText = JSON.stringify(error.payload);
+            lastContentType = 'application/json';
+            retryCount += 1;
+            continue;
+          }
           await finalizeDebugFailure(error.statusCode, error.payload, null);
           return reply.code(error.statusCode).send(error.payload);
         }

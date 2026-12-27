@@ -1,7 +1,8 @@
-import { asTrimmedString, isNonEmptyString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { readOpenAiImage, toChatImage } from '../../canonical/images.js';
 import { readOpenAiFormat, toChatFormat } from '../../canonical/outputFormat.js';
 import { hasExplicitInclude } from '../../canonical/reasoning.js';
+import { convertToolErrorMarker, isToolResultBlockType } from '../../canonical/toolResults.js';
 import { asFiniteNumber } from '../../../shared/numbers.js';
 import {
   normalizeResponsesInputForCompatibility,
@@ -216,6 +217,7 @@ function normalizeOpenAiToolArguments(raw: unknown): string {
 }
 
 function normalizeToolOutput(raw: unknown): string | Array<string | Record<string, unknown>> {
+  if (isRecord(raw) && !isToolResultBlockType(raw.type, 'chat')) return JSON.stringify(raw);
   const normalizedContent = toOpenAiMessageContent(raw);
   const hasNormalizedContent = typeof normalizedContent === 'string'
     ? normalizedContent.trim().length > 0
@@ -760,6 +762,8 @@ function toOpenAiToolCall(item: Record<string, unknown>, fallbackIndex: number):
 }
 
 function normalizeOpenAiContentBlock(item: Record<string, unknown>): string | Record<string, unknown> | null {
+  const marker = convertToolErrorMarker(item, 'chat');
+  if (marker) return marker;
   const type = asTrimmedString(item.type).toLowerCase();
   if (!type) {
     const text = extractTextContent(item);

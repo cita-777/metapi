@@ -2,6 +2,7 @@ import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
 import type { ProxyResourceOwner } from '../middleware/auth.js';
 import { getProxyFileByPublicIdForOwner, LOCAL_PROXY_FILE_ID_PREFIX } from './proxyFileStore.js';
 import { toChatImage } from '../transformers/canonical/images.js';
+import { cloneChatContentBlock } from '../transformers/canonical/toolResults.js';
 import { ensureBase64DataUrl } from '../transformers/shared/inputFile.js';
 import {
   isSupportedConversationFileMimeType,
@@ -180,12 +181,11 @@ function toResponsesResolvedBlock(file: { fileId?: string; filename: string; fil
   };
 }
 
-async function resolveOpenAiMessageContent(content: unknown, owner: ProxyResourceOwner): Promise<unknown> {
-  if (!Array.isArray(content)) return content;
+async function resolveOpenAiMessageContent(content: unknown[], owner: ProxyResourceOwner): Promise<unknown> {
   return Promise.all(content.map(async (item) => {
     if (!isRecord(item)) return cloneJsonValue(item);
     const fileLike = normalizeInputFileLike(item);
-    if (!fileLike || !shouldResolveInlineFileLike(fileLike)) return cloneJsonValue(item);
+    if (!fileLike || !shouldResolveInlineFileLike(fileLike)) return cloneChatContentBlock(item);
     return toOpenAiResolvedBlock(await resolveInputFileLike(fileLike, owner));
   }));
 }
@@ -234,27 +234,28 @@ export async function resolveOpenAiBodyInputFiles(
   body: Record<string, unknown>,
   owner: ProxyResourceOwner,
 ): Promise<Record<string, unknown>> {
-  const next = cloneJsonValue(body);
-  if (!Array.isArray(next.messages)) return next;
-  next.messages = await Promise.all(next.messages.map(async (message) => {
+  const { messages, ...fields } = body;
+  if (!Array.isArray(messages)) return cloneJsonValue(body);
+  const resolved = await Promise.all(messages.map(async (message) => {
     if (!isRecord(message)) return cloneJsonValue(message);
-    if (Array.isArray(message.content)) {
+    const { content, ...messageFields } = message;
+    if (Array.isArray(content)) {
       return {
-        ...message,
-        content: await resolveOpenAiMessageContent(message.content, owner),
+        ...cloneJsonValue(messageFields),
+        content: await resolveOpenAiMessageContent(content, owner),
       };
     }
-    if (isRecord(message.content)) {
-      const fileLike = normalizeInputFileLike(message.content);
+    if (isRecord(content)) {
+      const fileLike = normalizeInputFileLike(content);
       if (!fileLike) return cloneJsonValue(message);
       return {
-        ...message,
+        ...cloneJsonValue(messageFields),
         content: [toOpenAiResolvedBlock(await resolveInputFileLike(fileLike, owner))],
       };
     }
     return cloneJsonValue(message);
   }));
-  return next;
+  return { ...cloneJsonValue(fields), messages: resolved };
 }
 
 export async function resolveResponsesBodyInputFiles(

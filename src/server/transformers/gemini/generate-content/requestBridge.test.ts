@@ -497,12 +497,21 @@ it('来自 Responses 的指示已在系统消息中时只发送一次', () => {
   expect(request.systemInstruction).toMatchObject({ parts: [{ text: instructions }] });
 });
 
-it('普通对象工具结果不被误读为多模态内容块', () => {
-  const result = { user_id: 1, items: ['a', 'b'] };
-  const body = { messages: [
+it.each([
+  { user_id: 1, items: ['a', 'b'] },
+  { type: 'directory', entries: ['a'] },
+])('普通对象工具结果不被误读为多模态内容块 %j', (result) => {
+  const body = { model: 'model', messages: [
     { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'a', content: result },
   ] };
-  const request = buildGeminiGenerateContentRequestFromOpenAi({ body, modelName: 'model' });
-  expect(request.contents.at(-1)).toMatchObject({ parts: [{ functionResponse: { response: { result } } }] });
+  const canonical = canonicalRequestFromOpenAiBody({ body, surface: 'openai-chat' });
+  for (const request of [
+    buildGeminiGenerateContentRequestFromOpenAi({ body, modelName: 'model' }),
+    buildCanonicalRequestToGeminiGenerateContentBody(canonical),
+  ]) {
+    expect(request.contents).toMatchObject([
+      { role: 'model' }, { parts: [{ functionResponse: { id: 'a', name: 'lookup', response: { result } } }] },
+    ]);
+  }
 });

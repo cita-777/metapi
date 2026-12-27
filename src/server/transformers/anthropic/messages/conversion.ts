@@ -2,7 +2,7 @@ import { asTrimmedString, isNonEmptyString, isNonNullObject, parseJsonOrValue } 
 import { asFiniteNumber, truncatePositiveNumberOrNull } from '../../../shared/numbers.js';
 import { readOpenAiImage } from '../../canonical/images.js';
 import { readOpenAiFormat } from '../../canonical/outputFormat.js';
-import { readChatToolResult } from '../../canonical/toolResults.js';
+import { isToolResultBlockType, readChatToolResult } from '../../canonical/toolResults.js';
 import { normalizeInputFileBlock, toAnthropicDocumentBlock } from '../../shared/inputFile.js';
 import {
   decodeAnthropicReasoningSignature,
@@ -349,10 +349,6 @@ function sanitizeAnthropicContentBlock(item: Record<string, unknown>, keepWhites
   return { ...item };
 }
 
-const TOOL_RESULT_BLOCKS = new Set([
-  'tool_reference', 'text', 'input_text', 'output_text', 'image', 'image_url', 'input_image', 'document', 'file', 'input_file',
-]);
-
 function sanitizeAnthropicBlocks(blocks: unknown[], toolResult = false): Array<Record<string, unknown>> {
   // 单独的空白占位仍需过滤。与正文相邻的空白块可能是换行或缩进。
   const keepWhitespace = blocks.some((block) => normalizeTextCandidate(block).trim());
@@ -360,7 +356,7 @@ function sanitizeAnthropicBlocks(blocks: unknown[], toolResult = false): Array<R
     if (typeof item === 'string') return toAnthropicTextBlock(item, keepWhitespace);
     if (typeof item === 'number' || typeof item === 'boolean') return toolResult ? null : toAnthropicTextBlock(String(item));
     if (!isNonNullObject(item)) return null;
-    if (toolResult && !TOOL_RESULT_BLOCKS.has(asTrimmedString(item.type).toLowerCase())) return null;
+    if (toolResult && !isToolResultBlockType(item.type, 'messages')) return null;
     return sanitizeAnthropicContentBlock(item, keepWhitespace);
   }).filter((item): item is Record<string, unknown> => item !== null);
 }
@@ -879,7 +875,9 @@ export function convertOpenAiBodyToAnthropicMessagesBody(
           || asTrimmedString(toolCandidate.id)
         );
         const result = readChatToolResult(toolUseId, toolCandidate.content);
-        const toolResultContent = normalizeToolMessageContent(result.resultContent ?? result.resultText ?? result.resultJson);
+        const toolResultContent = result.resultJson === undefined
+          ? normalizeToolMessageContent(result.resultContent ?? result.resultText)
+          : JSON.stringify(result.resultJson);
         const hasToolResultContent = typeof toolResultContent === 'string'
           ? toolResultContent.trim().length > 0
           : toolResultContent.length > 0;

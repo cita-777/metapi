@@ -8,6 +8,37 @@ const args = { user_id: 'u', thinking_budget: 12 };
 const result = { system_instruction: 'data', function_call: { field_name: 'value' } };
 
 describe('Gemini 请求字段写法', () => {
+  it('只转换 responseSchema 中的类型枚举，保留属性名、示例值及原生请求', () => {
+    const responseSchema = {
+      type: 'OBJECT',
+      properties: {
+        Tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['OBJECT', 'ARRAY'] } },
+        type: { type: ['INTEGER', 'NULL'] },
+        value: { anyOf: [{ type: 'NUMBER' }, { type: 'boolean' }] },
+      },
+      additionalProperties: { type: 'BOOLEAN' },
+      example: { type: 'STRING' }, required: ['Tags'],
+    };
+    const original = structuredClone(responseSchema);
+    const body = { model, generation_config: { response_mime_type: 'application/json', response_schema: responseSchema } };
+    const expected = {
+      type: 'object',
+      properties: {
+        Tags: { type: 'array', items: { type: 'string', enum: ['OBJECT', 'ARRAY'] } },
+        type: { type: ['integer', 'null'] },
+        value: { anyOf: [{ type: 'number' }, { type: 'boolean' }] },
+      },
+      additionalProperties: { type: 'boolean' },
+      example: { type: 'STRING' }, required: ['Tags'],
+    };
+    expect(gemini.parseRequest(body).value?.outputFormat).toEqual({ type: 'json_schema', name: 'response', schema: expected });
+    expect(gemini.compatibility.buildOpenAiBodyFromGeminiRequest({ body, modelName: model, stream: false }))
+      .toMatchObject({ response_format: { json_schema: { schema: expected } } });
+    expect(responseSchema).toEqual(original);
+    expect(normalizeRequest(body)).toEqual(body);
+    expect(gemini.parseRequest({ model, generationConfig: { responseJsonSchema: original } }).error?.statusCode).toBe(400);
+  });
+
   it('原生请求保留每个工具对象，元数据只提取已知工具', () => {
     const tools = [
       { google_search: {} }, { function_declarations: [{ name: 'f' }] },

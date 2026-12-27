@@ -14,9 +14,15 @@ beforeAll(async () => {
     models: [sourceModel],
     onJsonBody(text: string) { bodies.push(text); },
   });
-  // 原生 Gemini 转换要求站点配置为 HTTPS，传输层只把目标地址换成回环服务。
+  // 原生 Gemini 转换要求站点配置为 HTTPS，生成请求都发到回环服务。
   fetchMock.mockImplementation((target: string, init: RequestInit) => {
     const { pathname, search } = new URL(target);
+    // 有工具历史时 Gemini 站点会改发原生请求，用只声明 Chat 的目录验证 Messages → Chat。
+    if (target === upstream.url + '/api/pricing') {
+      return Promise.resolve(Response.json({ data: [
+        { model_name: sourceModel, model_ratio: 1, supported_endpoint_types: ['chat'] },
+      ] }));
+    }
     return fetch(upstream.url + pathname + search, init);
   });
 });
@@ -35,6 +41,7 @@ const format = {
 const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const url = 'data:image/png;base64,' + data;
 const image = {
+  chat: { type: 'image_url', image_url: { url } },
   responses: { type: 'input_image', image_url: url },
   messages: { type: 'image', source: { type: 'base64', media_type: 'image/png', data } },
   gemini: { inlineData: { mimeType: 'image/png', data } },
@@ -46,6 +53,7 @@ const before = '\n  first \t';
 const after = ' second\n';
 const adjacent = ['\n  one ', ' two\t\n'];
 const result = '\n  missing file\t\n';
+const marker = '[tool_result is_error=true]\n';
 const text = (text: string) => ({ type: 'text', text });
 const inputText = (text: string) => ({ type: 'input_text', text });
 
@@ -108,10 +116,10 @@ function request(source: DownstreamFormat, history: boolean, multimodal = false)
 
 async function forward(source: DownstreamFormat, target: DownstreamFormat, stream: boolean, body: Record<string, unknown>) {
   // Gemini 站点没有工具历史时走兼容端点。原生请求必须命中实际的 generateContent 路径。
-  const compatible = target === 'chat' && source !== 'gemini';
+  const compatible = target === 'chat' && (source === 'chat' || source === 'responses');
   const platform = compatible ? 'gemini' : { chat: 'new-api', responses: 'openai', messages: 'claude', gemini: 'gemini' }[target];
   upstream.requests.length = bodies.length = 0;
-  const url = upstream.url.replace('http:', 'https:');
+  const url = platform === 'new-api' ? upstream.url : upstream.url.replace('http:', 'https:');
   const { model, key } = await harness.fixture(platform, [{ url, sourceModel }]);
   const response = await harness.send(source, model, key.key, stream, { body });
   expect(response.status, await response.text()).toBe(200);
@@ -162,19 +170,34 @@ it.each(matrix)('$source → $target 保留输出约束、指示及图文顺序 
   }
 });
 
-it.each(matrix.filter(({ source, target }) => source !== 'chat' && target !== 'chat'))(
+it.each(downstreamFormats)('Gemini → %s 嵌套 responseSchema 只在跨协议时转换类型枚举', async (target) => {
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: { type: 'OBJECT', properties: { Tags: { type: 'ARRAY', items: { type: 'STRING' } } } },
+  };
+  const schema = { type: 'object', properties: { Tags: { type: 'array', items: { type: 'string' } } } };
+  const body = await forward('gemini', target, false, { generationConfig });
+  if (target === 'gemini') expect(body.generationConfig).toEqual(generationConfig);
+  if (target === 'chat') expect(body.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'response', schema } });
+  if (target === 'responses') expect(body.text.format).toEqual({ type: 'json_schema', name: 'response', schema });
+  if (target === 'messages') expect(body.output_config.format).toEqual({ type: 'json_schema', schema });
+});
+
+it.each(matrix.filter(({ source, target }) => source !== 'chat' && !(source === 'responses' && target === 'chat')))(
   '$source → $target 工具结果中的图片、文本和错误状态 stream=$stream',
   async ({ source, target, stream }) => {
     const body = await forward(source, target, stream, request(source, true, true));
     const failed = source !== 'responses';
-    if (target === 'messages') {
+    if (target === 'chat') {
+      expect(body.messages).toContainEqual({ role: 'tool', tool_call_id: id, content: [text(marker), text(result), image.chat] });
+    } else if (target === 'messages') {
       const block = body.messages.at(-1).content[0];
       expect(block).toMatchObject({ type: 'tool_result', tool_use_id: id, content: [text(result), image.messages] });
       expect(block.is_error === true).toBe(failed);
     } else if (target === 'responses') {
       expect(body.input).toContainEqual(expect.objectContaining({
         type: 'function_call_output', call_id: id,
-        output: [...(failed ? [inputText(expect.stringContaining('is_error=true'))] : []), inputText(result), image.responses],
+        output: [...(failed ? [inputText(marker)] : []), inputText(result), image.responses],
       }));
     } else {
       expect(body.contents).toContainEqual(expect.objectContaining({
@@ -186,6 +209,64 @@ it.each(matrix.filter(({ source, target }) => source !== 'chat' && target !== 'c
   },
 );
 
+it('Chat 的工具结果对象带业务 type 和 text 时，跨协议保留完整 JSON', async () => {
+  const result = { type: 'directory', entries: ['a'], text: 'one file' };
+  const messages = [
+    { role: 'assistant', tool_calls: [{ id, type: 'function', function: { name, arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: id, content: result },
+  ];
+  const gemini = await forward('chat', 'gemini', false, { messages });
+  expect(gemini.contents.at(-1).parts).toEqual([{ functionResponse: { id, name, response: { result } } }]);
+  const responses = await forward('chat', 'responses', false, { messages });
+  expect(responses.input.at(-1)).toEqual({ type: 'function_call_output', call_id: id, output: JSON.stringify(result) });
+  const anthropic = await forward('chat', 'messages', false, { messages });
+  expect(anthropic.messages.at(-1).content).toMatchObject([{ type: 'tool_result', tool_use_id: id, content: JSON.stringify(result) }]);
+});
+
+it('成功的图文工具结果中与错误标记相同的文本原样发送到 Gemini 和 Messages', async () => {
+  const tool = { type: 'tool_result', tool_use_id: id, content: [text(marker), image.messages] };
+  const gemini = await forward('messages', 'gemini', false, { messages: [
+    { role: 'assistant', content: [{ type: 'tool_use', id, name, input: {} }] },
+    { role: 'user', content: [tool] },
+  ] });
+  expect(gemini.contents.at(-1).parts).toEqual([
+    { functionResponse: { id, name, response: { result: marker }, parts: [image.gemini] } },
+  ]);
+  const messages = await forward('chat', 'messages', false, { messages: [
+    { role: 'assistant', tool_calls: [{ id, type: 'function', function: { name, arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: id, content: [text(marker), image.chat] },
+  ] });
+  const blocks = messages.messages.at(-1).content;
+  expect(blocks).toMatchObject([tool]);
+  expect(blocks[0]).not.toHaveProperty('is_error');
+});
+
+const enumOutput = { generation_config: { response_mime_type: 'text/x.enum', response_schema: { type: 'STRING', enum: ['A', 'B'] } } };
+
+it('原生专用输出格式跳过不兼容通道，只向下一个 Gemini 通道发送一次原始约束', async () => {
+  upstream.requests.length = bodies.length = 0;
+  const { model, key, channelIds, logs } = await harness.fixture('claude', [
+    { url: upstream.url, sourceModel }, { url: upstream.url, sourceModel, platform: 'gemini' },
+  ]);
+  const response = await harness.send('gemini', model, key.key, false, { body: enumOutput });
+  expect(response.status, await response.text()).toBe(200);
+  expect(upstream.requests).toMatchObject([{ path: downstreamPath('gemini', sourceModel, false) }]);
+  expect(JSON.parse(bodies[0])).toMatchObject(enumOutput);
+  expect(await logs()).toMatchObject([{ channelId: channelIds[1], status: 'success', retryCount: 1 }]);
+  const { db, schema } = await import('../../db/index.js');
+  const channels = await db.select().from(schema.routeChannels).all();
+  expect(channels.find((channel) => channel.id === channelIds[0])).toMatchObject({ failCount: 0, cooldownUntil: null });
+});
+
+it('只有兼容通道时明确返回不可转换的格式错误，不发送无约束请求', async () => {
+  upstream.requests.length = 0;
+  const { model, key } = await harness.fixture('claude', [{ url: upstream.url, sourceModel }]);
+  const response = await harness.send('gemini', model, key.key, false, { body: enumOutput });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ error: { type: 'invalid_request_error', message: expect.stringContaining('generationConfig') } });
+  expect(upstream.requests).toHaveLength(0);
+});
+
 it.each([
   { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name } } } },
   { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name, schema: { type: 'bogus' } } } } },
@@ -194,7 +275,6 @@ it.each([
   { source: 'responses', body: { ...format.responses, response_format: { type: 'json_object' } } },
   { source: 'messages', body: { output_config: { format: { type: 'invalid', schema } } } },
   { source: 'gemini', body: { generationConfig: { responseMimeType: 'application/json', responseJsonSchema: 'bad' } } },
-  { source: 'gemini', body: { generation_config: { response_mime_type: 'text/x.enum', response_schema: { type: 'STRING' } } } },
 ] as const)('$source 无效或无法等价转换的输出约束在派发前返回 400 %#', async ({ source, body }) => {
   upstream.requests.length = 0;
   const { model, key } = await harness.fixture('claude', [{ url: upstream.url, sourceModel }]);

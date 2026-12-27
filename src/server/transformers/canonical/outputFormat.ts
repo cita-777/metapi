@@ -1,7 +1,33 @@
-import { isRecord } from '../../shared/values.js';
+import { cloneJsonValue, isRecord } from '../../shared/values.js';
 import type { CanonicalOutputFormat } from './types.js';
 
 const JSON_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']);
+const GEMINI_TYPES = new Map([...JSON_TYPES].map((type) => [type.toUpperCase(), type]));
+
+function normalizeGeminiSchema(value: unknown) {
+  const schema = cloneJsonValue(value);
+  const normalizeType = (type: unknown) => typeof type === 'string' ? GEMINI_TYPES.get(type) ?? type : type;
+  // 只进入子 schema。属性名、示例和默认值里的 type 都可能是用户数据。
+  function visit(node: unknown) {
+    if (!isRecord(node)) return;
+    if (node.type !== undefined) {
+      node.type = Array.isArray(node.type) ? node.type.map(normalizeType) : normalizeType(node.type);
+    }
+    for (const map of [
+      node.properties, node.patternProperties, node.defs, node.$defs, node.definitions, node.dependentSchemas,
+    ]) {
+      if (isRecord(map)) Object.values(map).forEach(visit);
+    }
+    for (const list of [node.anyOf, node.oneOf, node.allOf, node.prefixItems]) {
+      if (Array.isArray(list)) list.forEach(visit);
+    }
+    for (const child of [
+      node.items, node.additionalProperties, node.contains, node.not, node.if, node.then, node.else, node.propertyNames,
+    ]) visit(child);
+  }
+  visit(schema);
+  return schema;
+}
 
 function validSchemaShape(schema: Record<string, unknown>): boolean {
   if (schema.type !== undefined) {
@@ -17,7 +43,7 @@ function validSchemaShape(schema: Record<string, unknown>): boolean {
   return schema.additionalProperties === undefined || validChild(schema.additionalProperties);
 }
 
-// undefined 表示未声明，null 表示声明了无法投射的格式。后者必须在入站时拒绝。
+// undefined 表示未声明，null 表示声明了无法投射的格式。后者不能降级成无约束生成。
 function schemaFormat(fields: Record<string, unknown>): CanonicalOutputFormat | null {
   const { name, schema, description, strict } = fields;
   if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name) || !isRecord(schema)) return null;
@@ -57,7 +83,7 @@ export function readGeminiFormat(config: unknown): CanonicalOutputFormat | null 
   if (responseJsonSchema !== undefined || responseSchema !== undefined) {
     if (responseMimeType !== undefined && responseMimeType !== 'application/json') return null;
     if (responseJsonSchema !== undefined && responseSchema !== undefined) return null;
-    const schema = responseJsonSchema === undefined ? responseSchema : responseJsonSchema;
+    const schema = responseJsonSchema === undefined ? normalizeGeminiSchema(responseSchema) : responseJsonSchema;
     return schemaFormat({ name: 'response', schema });
   }
   if (responseMimeType === 'application/json') return { type: 'json_object' };
