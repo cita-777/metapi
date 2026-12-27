@@ -8,7 +8,7 @@ import { toast } from '@/components/ui/toast';
 import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
-import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
+import { commandResult, commandWarnings, failedItemsOf, runPicked, useResourceAction } from './resourceQueries';
 import { SiteEditor } from './SiteEditor';
 import { useConnectionActions } from './useConnectionActions';
 import { useConnectionSwitches } from './useConnectionSwitches';
@@ -175,6 +175,104 @@ describe('保存和批量操作的结果', () => {
     expect(result.current.error).toBe(message);
     expect(success).not.toHaveBeenCalled();
     end();
+  });
+});
+
+describe('分批处理选中记录', () => {
+  function selection(count: number, request: (ids: number[]) => Promise<unknown>, atOnce?: number) {
+    const { result, success, invalidated, end } = setup();
+    onTestFinished(end);
+    const picked = Array.from({ length: count }, (_, index) => ({ id: index + 1 }));
+    const drop = vi.fn();
+    const submit = () => runPicked(result.current, picked, {
+      nameOf: ({ id }) => `连接 ${id}`,
+      request,
+      atOnce,
+      domains: ['accounts'],
+      message: '操作已完成',
+      drop,
+    });
+    return { picked, submit, drop, result, success, invalidated };
+  }
+
+  it.each([undefined, 501])('批量上限设为 %s 时，501 条先发 500 条，收到回执后再发最后一条，只刷新和提示一次', async (atOnce) => {
+    const first = deferred<void>();
+    const request = vi.fn(async (ids: number[]) => {
+      if (ids[0] === 1) await first.promise;
+      return { success: true, successIds: ids, failedItems: [] };
+    });
+    const { picked, submit, drop, invalidated, success } = selection(501, request, atOnce);
+    const ids = picked.map(({ id }) => id);
+    await act(async () => {
+      const pending = submit();
+      const sent = request.mock.calls.map(([part]) => part);
+      first.resolve();
+      expect(await pending).toEqual([]);
+      expect(sent).toEqual([ids.slice(0, 500)]);
+    });
+    expect(request.mock.calls.map(([part]) => part)).toEqual([ids.slice(0, 500), [501]]);
+    expect(drop).toHaveBeenCalledExactlyOnceWith(ids.map(String));
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(success).toHaveBeenCalledExactlyOnceWith('操作已完成', undefined);
+  });
+
+  it('漏报和明确失败的记录保留选中，成功与失败名单重叠时以失败为准', async () => {
+    const { submit, picked, drop, result, success } = selection(4, async () => ({
+      success: true, successIds: [1, 3, 4, 99], failedItems: [{ id: 3, message: '连接已被修改' }, { id: 4 }],
+    }));
+    await act(async () => { expect(await submit()).toEqual(picked.slice(1)); });
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['1']);
+    expect(result.current.error).toBe('部分操作未完成：连接 2: 服务端未确认完成；连接 3: 连接已被修改；连接 4: 操作失败');
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it.each(['抛出异常', '返回失败'])('中间一批%s时停止发送，只取消之前已确认成功的选择', async (failure) => {
+    const request = vi.fn(async (ids: number[]) => {
+      if (ids[0] === 1) return { success: true, successIds: [1, 5], failedItems: [{ id: 2, message: '连接已失效' }] };
+      if (failure === '抛出异常') throw new Error('数据库正忙');
+      return { success: false, message: '数据库正忙' };
+    });
+    const { submit, picked, drop, invalidated, result, success } = selection(5, request, 2);
+    await act(async () => { expect(await submit()).toEqual(picked.slice(1)); });
+    expect(request.mock.calls.map(([ids]) => ids)).toEqual([[1, 2], [3, 4]]);
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['1']);
+    expect(result.current.error).toContain('连接 2: 连接已失效');
+    expect(result.current.error).toContain('连接 3: 数据库正忙');
+    expect(result.current.error).toContain('连接 5: 前一批操作中断，尚未提交');
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('一批缺少成功名单时保留整批，其他批仍按各自回执取消选择', async () => {
+    const { submit, picked, drop, result, success } = selection(3, async (ids) => ids.includes(2)
+      ? { success: true, failedItems: [{ id: 2, message: '连接已失效' }] }
+      : { success: true, successIds: ids, failedItems: [] }, 2);
+    await act(async () => { expect(await submit()).toEqual(picked.slice(0, 2)); });
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['3']);
+    expect(result.current.error).toBe('部分操作未完成：连接 1: 服务端未确认完成；连接 2: 连接已失效');
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('只读取失败明细的调用方不需要提供成功名单，缺少原因仍计为失败', () => {
+    expect(failedItemsOf({ success: true, failedItems: [{ id: 2 }] })).toEqual([{ id: 2, message: '操作失败' }]);
+  });
+
+  it('等第一批时切换会话，即使收到成功回执也不再发送、取消选择或提示', async () => {
+    const first = deferred<unknown>();
+    const request = vi.fn(() => first.promise);
+    const { submit, drop, result, invalidated, success } = selection(2, request, 1);
+    await act(async () => {
+      const pending = submit();
+      expect(request).toHaveBeenCalledOnce();
+      persistAuthSession(undefined, 'another-session');
+      first.resolve({ success: true, successIds: [1] });
+      expect(await pending).toBeUndefined();
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(drop).not.toHaveBeenCalled();
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(result.current.error).toBe('');
   });
 });
 

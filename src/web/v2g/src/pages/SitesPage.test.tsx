@@ -3,7 +3,6 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
 import { clearAuthSession } from '../../../authSession';
-import { invalidateDomains } from '@/app/domainResources';
 import { inTurn } from '@/components/shared/inTurn';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
@@ -409,6 +408,8 @@ describe('批量操作', () => {
     expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 2');
     batch('停用');
     await waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
+    expect(await screen.findByText('已停用 1 个站点和 1 个连接')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
     expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [2], action: 'disable' });
     expect(server.requests('PUT /api/accounts/:id')[0]).toMatchObject({ params: { id: '11' }, body: { status: 'disabled' } });
   });
@@ -442,226 +443,97 @@ describe('批量操作', () => {
     expect(server.writes()).toEqual(['PUT /api/accounts/21']);
   });
 
-  it('停用以后可以撤销，原来单独停用的连接仍然停用', async () => {
+  it('保存之前即显示站点和连接停用，包含原来已停用或凭据失效的连接', async () => {
     server.on(switching);
     open('/sites', { accounts: ACCOUNTS.map((item) => (item.id === 12 ? { ...item, status: 'disabled' } : item)) });
     await wall();
-    pick('晨星');
-    batch('停用');
-    await screen.findByText('已停用 1 个站点');
-    expect([line('主力'), line('备用')]).toEqual(['已停用', '已停用']);
-    press('撤销');
-    await waitFor(() =>
-      expect(server.writes()).toEqual([
-        'POST /api/sites/batch',
-        'POST /api/sites/batch',
-        'PUT /api/accounts/12',
-        'POST /api/routes/rebuild',
-      ]),
-    );
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    expect([powered('晨星'), line('主力'), line('备用')]).toEqual([true, '可用', '已停用']);
-    // 服务器上也回到了原来的样子。
-    expect(stored.accounts.filter(({ siteId }) => siteId === 1).map(({ status }) => status)).toEqual(['active', 'disabled']);
-  });
-
-  it('撤销停用站点时恢复凭据失效的连接，并核对它的身份', async () => {
-    server.on(switching);
-    open();
-    await wall();
-    pick('云雀');
-    batch('停用');
-    await screen.findByText('已停用 1 个站点');
+    pick('晨星', '云雀');
+    const before = pause();
+    void inTurn(() => before.done);
+    try {
+      batch('停用');
+      expect([powered('晨星'), powered('云雀')]).toEqual([false, false]);
+      expect([line('主力'), line('备用'), line('云雀账号')]).toEqual(['已停用', '已停用', '已停用']);
+      expect(server.writes()).toEqual([]);
+    } finally {
+      before.finish();
+    }
+    await screen.findByText('已停用 2 个站点');
     await reread();
-    expect(line('云雀账号')).toBe('已停用');
-    press('撤销');
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    expect(server.requests('PUT /api/accounts/:id')).toMatchObject([
-      { params: { id: '61' }, body: { status: 'expired', expectedIdentityRevision: 1 } },
-    ]);
-    expect(stored.accounts.find(({ id }) => id === 61)?.status).toBe('expired');
-    await waitFor(() => expect(line('云雀账号')).toBe('凭据已失效'));
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(server.writes()).toEqual(['POST /api/sites/batch']);
+    expect(stored.accounts.filter(({ siteId }) => siteId === 1 || siteId === 6).map(({ status }) => status))
+      .toEqual(['disabled', 'disabled', 'disabled']);
   });
 
-  async function disableExpired() {
+  it('可以直接停用凭据失效的连接，不改动所属站点', async () => {
     server.on(switching);
     open();
     await wall();
     pick('云雀账号');
     batch('停用');
     await screen.findByText('已停用 1 个连接');
-    expect(line('云雀账号')).toBe('已停用');
-  }
-
-  it('直接停用失效连接后能撤销到失效状态，普通启用仍被拦下', async () => {
-    await disableExpired();
-    press('撤销');
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    await waitFor(() => expect(line('云雀账号')).toBe('凭据已失效'));
-    pick('云雀账号');
-    batch('启用');
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('1 个连接没有启用云雀账号凭据已失效，请先更新凭据');
-    expect(server.requests('PUT /api/accounts/:id')).toMatchObject([
-      { params: { id: '61' }, body: { status: 'disabled' } },
-      { params: { id: '61' }, body: { status: 'expired', expectedIdentityRevision: 1 } },
-    ]);
-  });
-
-  it.each([{ identityRevision: 2 }, { status: 'active' }])('直接停用失效连接后读到新状态 %o，旧撤销跳过它', async (change) => {
-    await disableExpired();
-    stored.accounts = stored.accounts.map((row) => row.id === 61 ? { ...row, ...change, displayName: '新账号' } : row);
-    act(() => invalidateDomains(['accounts']));
-    await waitFor(() => expect(line('新账号')).toBe(change.status === 'active' ? '可用' : '已停用'));
-    press('撤销');
-    expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
+    await reread();
+    expect([powered('云雀'), line('云雀账号')]).toEqual([true, '已停用']);
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
     expect(server.writes()).toEqual(['PUT /api/accounts/61']);
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'disabled' });
   });
 
-  it('恢复失效状态还在排队时又启用了连接，旧撤销不写入', async () => {
-    await disableExpired();
-    const before = pause();
-    void inTurn(() => before.done);
-    try {
-      press('撤销');
-      await screen.findByText('正在撤销…');
-      await chooseFromMenu('云雀账号', '启用');
-    } finally {
-      before.finish();
-    }
-    expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
-    await waitFor(() => expect(line('云雀账号')).toBe('可用'));
-    expect(server.requests('PUT /api/accounts/:id').map(({ body }) => body)).toEqual([
-      { status: 'disabled' }, { status: 'active' },
-    ]);
-  });
-
-  it('撤销直接停用的失效连接失败时写明连接名和原因', async () => {
-    await disableExpired();
-    server.on({ 'PUT /api/accounts/:id': reply(409, { message: '连接身份已变化' }) });
-    press('撤销');
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销云雀账号连接身份已变化');
-    expect(line('云雀账号')).toBe('已停用');
-  });
-
-  it.each([false, true])('站点停用后单独启用备用连接，撤销不再停用它，列表读回旧值为 %s', async (stale) => {
+  it('批量启用站点也会启用已开站点下单独停用的连接，完成后补建路由', async () => {
     server.on(switching);
     open('/sites', { accounts: ACCOUNTS.map((item) => (item.id === 12 ? { ...item, status: 'disabled' } : item)) });
     await wall();
-    pick('晨星');
-    batch('停用');
-    await screen.findByText('已停用 1 个站点');
-    await reread();
-    const afterDisable = stored.accounts;
-    if (stale) {
-      // 即使重新读取暂时仍显示停用，也要记得这个连接刚单独保存过。
-      server.on({ 'GET /api/accounts': () => ({
-        generatedAt: '2026-01-01T00:00:00Z',
-        accounts: stored.sites[0]?.status === 'disabled' ? afterDisable : stored.accounts,
-      }) });
-    }
-    await chooseFromMenu('备用', '启用');
-    await waitFor(() => expect(stored.accounts.find(({ id }) => id === 12)?.status).toBe('active'));
-    await waitFor(() => expect(server.requests('GET /api/accounts').length).toBeGreaterThan(2));
-    await waitFor(() => expect(line('备用')).toBe(stale ? '已停用' : '所属站点已停用'));
-    press('撤销');
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    expect(server.requests('PUT /api/accounts/:id')).toMatchObject([
-      { params: { id: '12' }, body: { status: 'active' } },
-    ]);
-    expect(stored.accounts.find(({ id }) => id === 12)?.status).toBe('active');
-    expect(powered('晨星')).toBe(true);
+    pick('晨星', '旧站');
+    batch('启用');
+    await screen.findByText('已启用 2 个站点和 1 个连接');
+    await waitFor(() => expect(server.writes()).toEqual([
+      'POST /api/sites/batch', 'PUT /api/accounts/12', 'POST /api/routes/rebuild',
+    ]));
+    expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [4], action: 'enable' });
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'active' });
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
   });
 
-  it('撤销站点时恢复失效状态失败，指出连接名称和失败原因', async () => {
-    server.on({ ...switching, 'PUT /api/accounts/:id': reply(409, { message: '连接身份已变化' }) });
+  it('站点和单独选择的连接同时失败时，逐个说明原因，重试只保存这两项', async () => {
+    server.on({
+      'POST /api/sites/batch': () => {
+        switching['POST /api/sites/batch']({ body: { ids: [2], action: 'disable' } });
+        return { success: true, successIds: [2], failedItems: [{ id: 6, message: '站点已被修改' }] };
+      },
+      'PUT /api/accounts/:id': reply(409, { message: '连接已被修改' }),
+    });
     open();
     await wall();
-    pick('云雀');
+    pick('远山', '云雀', '主力');
     batch('停用');
-    await screen.findByText('已停用 1 个站点');
-    press('撤销');
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销云雀账号连接身份已变化');
-    expect(screen.queryByText('已撤销')).toBeNull();
-  });
-
-  it('撤销时站点没有重新启用，不单独恢复失效连接', async () => {
+    expect(await alertText()).toBe('1 个站点和 1 个连接没有停用云雀站点已被修改主力连接已被修改');
+    expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 2');
+    expect([powered('远山'), powered('云雀'), line('主力')]).toEqual([false, true, '可用']);
     server.on(switching);
-    open();
-    await wall();
-    pick('云雀');
-    batch('停用');
-    await screen.findByText('已停用 1 个站点');
-    server.on({ 'POST /api/sites/batch': { success: true, successIds: [], failedItems: [{ id: 6, message: '站点已被删除' }] } });
-    press('撤销');
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销云雀站点已被删除');
-    expect(server.requests('PUT /api/accounts/:id')).toHaveLength(0);
-  });
-
-  it.each([false, true])('站点重新启用再停用后，旧撤销跳过整站和连带连接，单选连接也改过为 %s', async (both) => {
-    server.on(switching);
-    const disabled = connection({ id: 62, siteId: 6, displayName: '旧连接', status: 'disabled' });
-    open('/sites', { accounts: [...ACCOUNTS, disabled] });
-    await wall();
-    pick('云雀', '主力');
     batch('停用');
     await screen.findByText('已停用 1 个站点和 1 个连接');
-    await reread();
-    // 每次都等到保存完成，最后的开关值与批量停用刚结束时相同。
-    for (const action of ['启用', '停用']) {
-      fireEvent.click(screen.getByRole('switch', { name: '启用站点 云雀' }));
-      if (both) await chooseFromMenu('主力', action);
-      await act(() => inTurn(async () => {}));
-    }
-    expect([powered('云雀'), line('主力')]).toEqual([false, '已停用']);
-    expect(server.requests('PUT /api/accounts/:id')).toHaveLength(both ? 3 : 1);
-    expect(server.requests('POST /api/sites/batch').map(({ body }) => body)).toEqual([
-      { ids: [6], action: 'disable' }, { ids: [6], action: 'enable' }, { ids: [6], action: 'disable' },
-    ]);
-    const before = server.writes().length;
-    press('撤销');
-    expect(await screen.findByText(both ? '状态已变化，未撤销' : '其余改动已撤销')).toBeTruthy();
-    expect(server.writes().slice(before)).toEqual(both ? [] : ['PUT /api/accounts/11']);
-    expect([powered('云雀'), line('云雀账号'), line('旧连接')]).toEqual([false, '已停用', '已停用']);
-    expect(line('主力')).toBe(both ? '已停用' : '可用');
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    expect(server.requests('POST /api/sites/batch')[1]?.body).toEqual({ ids: [6], action: 'disable' });
+    expect(server.requests('PUT /api/accounts/:id').map(({ params }) => params.id)).toEqual(['11', '11']);
   });
 
-  it('一起撤销站点和连接时又拨回了站点，只确认其余改动', async () => {
+  it('站点和连接还在排队时退出登录，不再保存或提示成功', async () => {
     server.on(switching);
     open();
     await wall();
     pick('远山', '主力');
-    batch('停用');
-    await screen.findByText('已停用 1 个站点和 1 个连接');
-    await reread();
     const before = pause();
     void inTurn(() => before.done);
-    press('撤销');
-    fireEvent.click(screen.getByRole('switch', { name: '启用站点 远山' }));
-    before.finish();
-    expect(await screen.findByText('其余改动已撤销')).toBeTruthy();
-    expect([powered('远山'), line('主力')]).toEqual([false, '可用']);
-    expect(server.requests('POST /api/sites/batch')).toHaveLength(1);
-    expect(screen.queryByText('已撤销')).toBeNull();
-  });
-
-  it('撤销站点还在排队时退出登录，关闭进度，不提示撤销成功', async () => {
-    server.on(switching);
-    open();
-    await wall();
-    pick('远山');
     batch('停用');
-    await screen.findByText('已停用 1 个站点');
-    const before = pause();
-    void inTurn(() => before.done);
-    press('撤销');
     await act(async () => {
       clearAuthSession();
       before.finish();
       await inTurn(async () => {});
     });
-    await vi.waitFor(() => expect(screen.queryByText('正在撤销…')).toBeNull());
-    expect(screen.queryByText('已撤销')).toBeNull();
-    expect(server.writes()).toEqual(['POST /api/sites/batch']);
+    expect(screen.queryByText(/已停用 1 个站点/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(server.writes()).toEqual([]);
   });
 
   it('批量使用系统代理只作用于站点', async () => {

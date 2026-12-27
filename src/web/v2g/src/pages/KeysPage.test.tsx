@@ -35,13 +35,11 @@ function serve(initial: ManagementDownstreamKey[], refused: Record<number, strin
     'POST /api/downstream-keys/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
       const failedItems = ids.flatMap((id) => (refused[id] ? [{ id, message: refused[id] }] : []));
       const successIds = ids.filter((id) => !refused[id]);
-      const updatedAt = action === 'disable' ? '2026-12-01T12:00:00.001Z' : '2026-12-01T12:00:00.002Z';
       stored = stored.flatMap((key) => {
         if (!successIds.includes(key.id)) return [key];
-        return action === 'delete' ? [] : [{ ...key, enabled: action === 'enable', usedRequests: 9, updatedAt }];
+        return action === 'delete' ? [] : [{ ...key, enabled: action === 'enable', usedRequests: 9 }];
       });
-      const updatedAtById = action === 'delete' ? {} : Object.fromEntries(successIds.map(id => [id, updatedAt]));
-      return { success: true, successIds, failedItems, updatedAtById };
+      return { success: true, successIds, failedItems };
     },
   });
 }
@@ -283,11 +281,16 @@ describe('下游密钥', () => {
     });
   });
 
-  it('几把没改成时留在编辑器里写明原因，再保存一次只改它们', async () => {
-    let refused = [{ id: 2, message: '数据库正忙' }];
+  it.each([
+    { failedItems: [{ id: 2, message: '数据库正忙' }], reason: '数据库正忙' },
+    { failedItems: [], reason: '服务端未确认完成' },
+  ])('分组未改成时在编辑器里写明“$reason”，再保存一次只改未完成的密钥', async ({ failedItems, reason }) => {
+    let retry = false;
     server.on({
       'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '甲' }), downstreamKey({ id: 2, name: '乙' })] },
-      'POST /api/downstream-keys/batch': () => ({ success: true, successIds: [1], failedItems: refused }),
+      'POST /api/downstream-keys/batch': () => retry
+        ? { success: true, successIds: [2], failedItems: [] }
+        : { success: true, successIds: [1], failedItems },
     });
     renderPage(<KeysPage />);
     await cards();
@@ -296,9 +299,9 @@ describe('下游密钥', () => {
     const editor = await screen.findByRole('dialog', { name: '分组和标签' });
     fireEvent.click(within(editor).getByRole('button', { name: '清除分组' }));
     fireEvent.click(within(editor).getByRole('button', { name: '保存更改' }));
-    expect((await within(editor).findByRole('alert')).textContent).toContain('乙: 数据库正忙');
+    expect((await within(editor).findByRole('alert')).textContent).toContain(`乙: ${reason}`);
     expect(within(editor).getByText('1 把密钥')).toBeTruthy();
-    refused = [];
+    retry = true;
     fireEvent.click(within(editor).getByRole('button', { name: '保存更改' }));
     expect(await screen.findByText('分组和标签已更新')).toBeTruthy();
     expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => (body as { ids: number[] }).ids)).toEqual([[1, 2], [2]]);
@@ -374,14 +377,15 @@ describe('启用和停用', () => {
     await waitFor(async () => expect(await names()).toEqual(['乙', '丙', '丁', '戊', '己', '甲']));
   });
 
-  it('批量停用可以撤销，原来就停用的不受影响；没停成的继续选着', async () => {
+  it('批量停用跳过原来就停用的密钥，没停成的继续选着，重试只提交失败项', async () => {
+    const refused: Record<number, string> = { 2: '密钥已被修改' };
     serve(
       [
         downstreamKey({ id: 1, name: '甲' }),
         downstreamKey({ id: 2, name: '乙' }),
         downstreamKey({ id: 3, name: '丙', enabled: false }),
       ],
-      { 2: '密钥已被修改' },
+      refused,
     );
     renderPage(<KeysPage />);
     await cards();
@@ -392,75 +396,59 @@ describe('启用和停用', () => {
     expect(['甲', '乙', '丙'].map(isOn)).toEqual([false, true, false]);
     expect(toolbar().textContent).toContain('已选 1');
     expect(screen.getByRole('checkbox', { name: '选择 乙' }).getAttribute('aria-checked')).toBe('true');
-    press('撤销');
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    expect(['甲', '乙', '丙'].map(isOn)).toEqual([true, true, false]);
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    delete refused[2];
+    batch('停用');
+    expect(await screen.findByText('已停用 1 把密钥')).toBeTruthy();
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    expect(['甲', '乙', '丙'].map(isOn)).toEqual([false, false, false]);
     expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
       { ids: [1, 2], action: 'disable' },
-      { ids: [1], action: 'enable', expectedUpdatedAt: { 1: '2026-12-01T12:00:00.001Z' } },
+      { ids: [2], action: 'disable' },
     ]);
   });
 
-  it('旧版服务端没有返回更新时间时，不发送无条件撤销', async () => {
-    let enabled = true;
+  it.each([
+    { receipt: { successIds: [], failedItems: [] }, reason: '服务端未确认完成' },
+    { receipt: { failedItems: [] }, reason: '服务端未确认完成' },
+    { receipt: { successIds: [1], failedItems: [{ id: 1 }] }, reason: '操作失败' },
+  ])('批量启用时未成功的密钥弹回并保留选中，回执为 $receipt', async ({ receipt, reason }) => {
     server.on({
-      'GET /api/downstream-keys': () => ({
-        success: true, items: [downstreamKey({ id: 1, name: '甲', enabled }), downstreamKey({ id: 2 })],
-      }),
-      'POST /api/downstream-keys/batch': () => {
-        enabled = false;
-        return { success: true, successIds: [1], failedItems: [] };
-      },
+      'GET /api/downstream-keys': { success: true, items: [
+        downstreamKey({ id: 1, name: '甲', enabled: false }),
+        downstreamKey({ id: 2, name: '乙' }),
+      ] },
+      'POST /api/downstream-keys/batch': { success: true, ...receipt },
     });
     renderPage(<KeysPage />);
     await cards();
     pick('甲');
-    batch('停用');
-    await screen.findByText('已停用 1 把密钥');
-    press('撤销');
-    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销甲未收到密钥更新时间，无法撤销');
-    expect(server.requests('POST /api/downstream-keys/batch')).toHaveLength(1);
+    batch('启用');
+    expect(isOn('甲')).toBe(true);
+    expect(await alertText()).toBe(`1 把密钥没有启用甲${reason}`);
+    expect(screen.queryByText('已启用 1 把密钥')).toBeNull();
     expect(isOn('甲')).toBe(false);
+    expect(screen.getByRole('checkbox', { name: '选择 甲' }).getAttribute('aria-checked')).toBe('true');
+    expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
+      { ids: [1], action: 'enable' },
+    ]);
   });
 
-  it.each([false, true])('批量撤销使用提交回执里的时间，跨标签页冲突为 %s', async (conflict) => {
-    const committed = '2026-12-01T12:00:00.001Z';
-    const newer = '2026-12-01T12:00:00.003Z';
-    let key = downstreamKey({ id: 3, name: '命令行', updatedAt: '2026-12-01T12:00:00.000Z' });
+  it('重置用量缺少成功名单时保留所有选择，逐项显示未确认和失败原因', async () => {
     server.on({
-      'GET /api/downstream-keys': () => ({ success: true, items: [key, downstreamKey({ id: 4 })] }),
-      'POST /api/downstream-keys/batch': ({ body }: { body: { action: string; expectedUpdatedAt?: Record<string, string> } }) => {
-        if (body.action === 'disable') {
-          // 列表刷新时另一端可能已经把它启用又停用了，不能把新时间当成本次提交的时间。
-          key = { ...key, enabled: false, usedRequests: 9, updatedAt: conflict ? newer : committed };
-          return { success: true, successIds: [3], failedItems: [], updatedAtById: { 3: committed } };
-        }
-        if (body.expectedUpdatedAt?.[3] !== key.updatedAt) {
-          return { success: true, successIds: [], failedItems: [{ id: 3, message: '密钥状态已变化，无法撤销' }], updatedAtById: {} };
-        }
-        key = { ...key, enabled: true, updatedAt: newer };
-        return { success: true, successIds: [3], failedItems: [], updatedAtById: { 3: newer } };
-      },
+      'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '甲' }), downstreamKey({ id: 2, name: '乙' })] },
+      'POST /api/downstream-keys/batch': { success: true, failedItems: [{ id: 2 }] },
     });
     renderPage(<KeysPage />);
     await cards();
-    pick('命令行');
-    batch('停用');
-    await screen.findByText('已停用 1 把密钥');
-    await screen.findByText('9 次请求');
-    press('撤销');
-    if (conflict) {
-      expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销命令行密钥状态已变化，无法撤销');
-      expect(screen.queryByText('已撤销')).toBeNull();
-    } else {
-      expect(await screen.findByText('已撤销')).toBeTruthy();
-    }
-    expect(isOn('命令行')).toBe(!conflict);
-    expect(key.enabled).toBe(!conflict);
-    expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
-      { ids: [3], action: 'disable' },
-      { ids: [3], action: 'enable', expectedUpdatedAt: { 3: committed } },
-    ]);
+    pick('甲', '乙');
+    batch('重置用量');
+    const confirm = await screen.findByRole('dialog', { name: /重置所选/ });
+    fireEvent.click(within(confirm).getByRole('button', { name: '重置用量' }));
+    expect(await alertText()).toBe('部分操作未完成甲服务端未确认完成乙操作失败');
+    expect(toolbar().textContent).toContain('已选 2');
+    expect(screen.queryByText('用量已重置')).toBeNull();
+    expect(server.requests('POST /api/downstream-keys/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'resetUsage' });
   });
 
   it('批量删除要先确认，没删掉的继续选着并写明原因', async () => {

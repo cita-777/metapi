@@ -37,8 +37,6 @@ export type RouteConnection = {
   latency: number;
   balance: number | null;
   models: string[];
-  /** 新建路由时会不会自动加入。令牌停用了、站点停用了就不会。 */
-  offered?: boolean;
   /** 已保存的通道才有。 */
   record?: ChannelRecord;
 };

@@ -238,7 +238,6 @@ export const serverTranslations: Record<string, string> = {
   '排除站点列表无效，应为字符串或数组': 'Invalid excluded sites. Expected a string or array',
   '排除凭据列表无效，应为 JSON 字符串或数组': 'Invalid excluded credentials. Expected a JSON string or array',
   '密钥 ID 列表无效，应为正整数数组': 'Invalid key ID list. Expected an array of positive integers',
-  '密钥更新时间格式无效': 'Invalid key update timestamp format',
   '分组操作类型无效，应为字符串': 'Invalid group action. Expected a string',
   '标签操作类型无效，应为字符串': 'Invalid tag action. Expected a string',
 
@@ -403,8 +402,6 @@ export const serverTranslations: Record<string, string> = {
   '追加标签时至少填写一个标签': 'Provide at least one tag when appending tags',
   '密钥 ID 无效': 'Invalid key ID',
   '密钥不存在': 'Key not found',
-  '密钥状态已变化，无法撤销': 'The key status changed, so this action cannot be undone',
-  '密钥配置已变化，请重试': 'The key configuration changed. Try again',
   'id 无效': 'Invalid ID',
   'API key 不存在': 'API key not found',
   'name 不能为空': 'Name cannot be empty',

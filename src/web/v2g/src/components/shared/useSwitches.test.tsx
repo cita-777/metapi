@@ -83,7 +83,7 @@ it('保存好以后一直显示拨到的值，重新读到才换成服务器上�
   expect(shown()).toEqual([true]);
 });
 
-it('还没轮到保存就全拨了回来，什么也不发，也没有可撤销的', async () => {
+it('还没轮到保存就全拨了回来，不发请求也不提示已停用', async () => {
   const save = vi.fn(async () => {});
   const before = pause();
   void inTurn(() => before.done);
@@ -138,22 +138,25 @@ it('请求在途时读到新状态，失败后不把旧基线盖回去', async (
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('太多时分几次保存，哪一次没成功只算那一次的，成功的可以撤销', async () => {
+it('分批保存时只弹回失败的记录，重试只提交没保存上的', async () => {
+  let busy = true;
   const save = vi.fn(async (rows: Thing[], _on: boolean) => {
-    if (rows.some(({ name }) => name === '丙')) throw new Error('数据库正忙');
+    if (rows.some(({ name }) => name === '丙') && busy) throw new Error('数据库正忙');
   });
   renderPage(<List stored={things('甲', '乙', '丙')} save={save} atOnce={2} />);
   press('全部停用');
   expect(await alertText()).toBe('1 条没有停用丙数据库正忙');
   expect(await screen.findByText('已停用 2 条')).toBeTruthy();
   expect(shown()).toEqual([false, false, true]);
-  press('撤销');
-  expect(await screen.findByText('已撤销')).toBeTruthy();
-  expect(shown()).toEqual([true, true, true]);
+  expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+  busy = false;
+  press('全部停用');
+  await settled();
+  expect(shown()).toEqual([false, false, false]);
   expect(save.mock.calls.map(([rows, on]) => [rows.map(({ name }) => name), on])).toEqual([
     [['甲', '乙'], false],
     [['丙'], false],
-    [['甲', '乙'], true],
+    [['丙'], false],
   ]);
 });
 
@@ -225,89 +228,22 @@ it('一条都没保存上时，不接着做保存以后的事', async () => {
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
 });
 
-const laterChanges = [
-  { changed: ['甲', '乙'], message: '状态已变化，未撤销', expected: [false, false] },
-  { changed: ['甲'], message: '其余改动已撤销', expected: [false, true] },
-];
-
-it.each(laterChanges)('撤销前 $changed 已重新启用再停用，提示“$message”', async ({ changed, message, expected }) => {
-  const save = vi.fn(async (_rows: Thing[], _on: boolean) => {});
-  renderPage(<List stored={things('甲', '乙')} save={save} />);
+it('第一批还在保存时退出登录，后续批次不发送，也不运行保存回调', async () => {
+  const first = pause();
+  const onSaved = vi.fn();
+  const save = vi.fn(() => first.done);
+  renderPage(<List stored={things('甲', '乙')} save={save} atOnce={1} onSaved={onSaved} />);
   press('全部停用');
-  await screen.findByText('已停用 2 条');
-  changed.forEach(flip);
-  await settled();
-  changed.forEach(flip);
-  await settled();
-  expect(shown()).toEqual([false, false]);
-  expect(save).toHaveBeenCalledTimes(1 + changed.length * 2);
-  save.mockClear();
-  press('撤销');
-  expect(await screen.findByText(message)).toBeTruthy();
-  expect(shown()).toEqual(expected);
-  expect(save.mock.calls.map(([rows, on]) => [rows.map(({ name }) => name), on])).toEqual(
-    changed.length === 2 ? [] : [[['乙'], true]],
-  );
-});
-
-it.each(laterChanges)('撤销还在排队时又拨动了 $changed，提示“$message”', async ({ changed, message, expected }) => {
-  const save = vi.fn(async () => {});
-  renderPage(<List stored={things('甲', '乙')} save={save} />);
-  press('全部停用');
-  await screen.findByText('已停用 2 条');
-  const before = pause();
-  void inTurn(() => before.done);
-  press('撤销');
-  changed.forEach(flip);
-  before.finish();
-  await settled();
-  expect(await screen.findByText(message)).toBeTruthy();
-  expect(screen.queryByText('已撤销')).toBeNull();
-  expect(screen.queryByText('正在撤销…')).toBeNull();
-  expect(shown()).toEqual(expected);
-  expect(save).toHaveBeenCalledTimes(changed.length === 2 ? 1 : 2);
-});
-
-it('撤销前已经恢复到原值，不重复写入也不宣称刚刚撤销', async () => {
-  const save = vi.fn(async () => {});
-  renderPage(<List stored={things('甲')} save={save} />);
-  press('全部停用');
-  await screen.findByText('已停用 1 条');
-  press('重新读取');
-  expect(shown()).toEqual([true]);
-  press('撤销');
-  expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
-  expect(save).toHaveBeenCalledOnce();
-});
-
-it('撤销失败时保留名称和原因', async () => {
-  const save = async (_rows: Thing[], on: boolean) => on ? [{ id: 1, message: '已被删除' }] : [];
-  renderPage(<List stored={things('甲')} save={save} />);
-  press('全部停用');
-  await screen.findByText('已停用 1 条');
-  press('撤销');
-  expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销甲已被删除');
-  expect(shown()).toEqual([false]);
-});
-
-it.each(['点击前', '排队中'])('撤销%s切换会话，关闭进度且不写入、不提示成功', async (when) => {
-  const save = vi.fn(async () => {});
-  renderPage(<List stored={things('甲')} save={save} />);
-  press('全部停用');
-  await screen.findByText('已停用 1 条');
-  const before = pause();
-  void inTurn(() => before.done);
-  if (when === '点击前') clearAuthSession();
-  press('撤销');
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
   await act(async () => {
-    if (when === '排队中') clearAuthSession();
-    before.finish();
+    clearAuthSession();
+    first.finish();
     await inTurn(async () => {});
   });
-  await vi.waitFor(() => expect(screen.queryByText('正在撤销…')).toBeNull());
   expect(save).toHaveBeenCalledOnce();
-  expect(screen.queryByText('已撤销')).toBeNull();
-  expect(screen.queryByText('状态已变化，未撤销')).toBeNull();
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(screen.queryByText(/已停用/)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('退出登录以后，剩下的不再保存，也不再提示', async () => {

@@ -11,7 +11,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
 import { useSidebar } from '@/components/ui/sidebar';
-import { useAddress, useDrawerAddress, useFilters } from '@/components/shared/address';
+import { isDrawer, useAddress, useDrawerAddress, useFilters } from '@/components/shared/address';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { Drawers } from '@/components/shared/Drawers';
 import { FacetFilter } from '@/components/shared/FacetFilter';
@@ -29,7 +29,7 @@ import { flipPicked } from '@/components/shared/useSwitches';
 import type { ApiRequestOptions } from '../../../api';
 import { formatCompactNumber, formatInteger } from '../../../domain/displayFormat';
 import { ResourceFeedback } from './management/ResourceFeedback';
-import { api, useResourceAction } from './management/resourceQueries';
+import { api, commandResult, useResourceAction } from './management/resourceQueries';
 import { SplitBar } from './routes/SplitBar';
 import { RoutePanel, type RouteSummary } from './routes/RoutePanel';
 import {
@@ -128,7 +128,7 @@ export function RoutesPage() {
   const order = useFilters({ sort: SORTS.map((item) => item.value) });
   const { sort } = order.values;
 
-  const { closeDrawer } = useAddress();
+  const { closeDrawer, location } = useAddress();
   const { params, isOpen, open } = useDrawerAddress(DRAWER);
   const createFlag = isOpen && params.has('create');
   const editId = isOpen ? params.get('edit') : null;
@@ -289,7 +289,7 @@ export function RoutesPage() {
           for (const [index, { id, name, modelId }] of picked.entries()) {
             if (picked.length > 5) say(`正在处理 ${index + 1} / ${picked.length} 条路由`);
             try {
-              await job(Number(id), options);
+              commandResult(await job(Number(id), options));
             } catch (error) {
               if (picked.length === 1 || options.signal?.aborted) throw error;
               kept.add(id);
@@ -607,6 +607,7 @@ export function RoutesPage() {
             create={createFlag}
             resources={resources}
             onClose={closeEditor}
+            onCreated={(id) => open({ edit: id, ...(!isDrawer(location.state) && { model: null }) })}
           />
         )}
       </Drawers>

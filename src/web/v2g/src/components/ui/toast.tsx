@@ -24,10 +24,6 @@ export interface FailedThing {
   error: string | Error;
 }
 
-export type UndoResult =
-  | { aborted: true }
-  | { aborted: false; failed: readonly FailedThing[]; restored: boolean; superseded: boolean };
-
 interface ToastData {
   error: string | Error;
   failures?: readonly FailedThing[];
@@ -59,31 +55,7 @@ function show(options: {
 }
 
 export const toast = {
-  /** 传入 undo 时带“撤销”按钮，多留一会儿，撤销结果写在同一条提示里。 */
-  success(title: string, { id, undo }: Same & { undo?: () => Promise<UndoResult> } = {}): string {
-    const shown = show({
-      id,
-      title,
-      type: "success",
-      timeout: undo ? 8000 : 3200,
-      ...(undo && {
-        actionProps: {
-          children: "撤销",
-          onClick: () => {
-            toast.working("正在撤销…", { id: shown });
-            void undo().then((result) => {
-              if (result.aborted) toast.close(shown);
-              else if (result.failed.length > 0) toast.failed("没有撤销", result.failed, { id: shown });
-              else if (!result.restored) toast.info("状态已变化，未撤销", { id: shown });
-              else if (result.superseded) toast.info("其余改动已撤销", { id: shown });
-              else toast.success("已撤销", { id: shown });
-            });
-          },
-        },
-      }),
-    });
-    return shown;
-  },
+  success: (title: string, { id }: Same = {}): string => show({ id, title, type: "success", timeout: 3200 }),
   error: (error: string | Error): string =>
     show({ title: error instanceof Error ? error.message : error, type: "error", timeout: 5000, data: { error } }),
   info: (title: string, { id }: Same = {}): string => show({ id, title, type: "info", timeout: 3200 }),

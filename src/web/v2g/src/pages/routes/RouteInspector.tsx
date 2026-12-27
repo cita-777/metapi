@@ -27,6 +27,7 @@ import {
   isReachable,
   modeOf,
   routeKind,
+  routePayload,
   validateRoute,
   type RouteChannel,
   type RouteConnection,
@@ -35,10 +36,10 @@ import {
   type RouteMode,
 } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
-import { persistRouteDraft, RouteSaveError, type RoutesResources } from './useRoutesResources';
+import { persistRouteDraft, type RoutesResources } from './useRoutesResources';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { previewProtocolOptions } from '../../../../domain/protocolRouting';
-import { getAuthSession } from '../../../../authSession';
+import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { setSiteModelsDisabled, useResourceAction } from '../management/resourceQueries';
 import { createUuid } from '../../../../browser';
@@ -61,31 +62,12 @@ const ICON_OPTIONS = [
 
 /** 会保存的内容。和打开时一样，就是没有改过。 */
 function signatureOf(route: RouteItem): string {
-  return JSON.stringify({
-    id: route.id,
-    name: route.name?.trim() || undefined,
-    modelId: route.modelId,
-    enabled: route.enabled !== false,
-    strategy: route.strategy,
-    preset: route.preset,
-    routeMode: route.routeMode,
-    modelMapping: route.modelMapping,
-    sourceRouteIds: route.sourceRouteIds,
-    displayIcon: route.displayIcon || null,
-    channels: route.channels.map((ch) => ({
-      id: ch.id,
-      tokenId: ch.tokenId,
-      connId: ch.connId,
-      weight: ch.weight,
-      priority: ch.priority ?? 0,
-      on: ch.on,
-    })),
-  });
+  return JSON.stringify({ ...routePayload(route), channels: route.channels });
 }
 
 /** 刚加进来、还没有保存过的通道。 */
-const newChannel = (connection: RouteConnection, id: string, sortOrder: number): RouteChannel => ({
-  id,
+const newChannel = (connection: RouteConnection, sortOrder: number): RouteChannel => ({
+  id: createUuid(),
   connId: connection.id,
   accountId: connection.accountId,
   tokenId: connection.tokenId,
@@ -114,11 +96,13 @@ export function RouteInspector({
   create,
   resources,
   onClose,
+  onCreated,
 }: {
   initial: RouteItem;
   create: boolean;
   resources: RoutesResources;
   onClose: () => void;
+  onCreated: (id: string) => void;
 }) {
   const { t } = useI18n();
   const { resource, routes, accounts, connById, connectionSwitches } = resources;
@@ -130,11 +114,7 @@ export function RouteInspector({
   const [opened, setOpened] = useState({ from: initial, route: initial, connById });
   const [draft, setDraft] = useState(initial);
   const [typed, setTyped] = useState(() => typedOf(initial));
-  // 新建时手动删光预填通道也算改动。换模型后若还留着手动添加的其他来源，也按草稿保存。
-  const [editedChannels, setEditedChannels] = useState(false);
-  const taken = editedChannels || draft.channels.length > 0;
-  const manageChannels = !create || taken;
-  const changed = (create && taken) || signatureOf(draft) !== signatureOf(opened.route);
+  const changed = signatureOf(draft) !== signatureOf(opened.route);
   // 没有改过时，重新读到什么就显示什么；改过的留着，等保存。
   if (initial !== opened.from && !changed && !saving) {
     setOpened({ from: initial, route: initial, connById });
@@ -166,14 +146,9 @@ export function RouteInspector({
   const setModelOrGlob = useCallback(
     (modelId: string) => {
       setTyped((prev) => prev.mode === 'glob' ? { ...prev, glob: modelId } : { ...prev, exact: modelId });
-      patch((prev) => ({
-        modelId,
-        // 新建时换了模型，按原来的模型加的通道就用不上了。
-        ...(create && { channels: prev.channels.filter(({ sourceModel }) => sourceModel !== prev.modelId) }),
-      }));
-      setEditedChannels(false);
+      patch({ modelId });
     },
-    [create, patch],
+    [patch],
   );
 
   const setMode = (mode: RouteMode) => {
@@ -207,10 +182,10 @@ export function RouteInspector({
   );
   const matched = patterned ? matching.data : null;
   const patternError = matching.loading ? undefined : matched?.error;
-  const latest = useRef({ draft, manageChannels, patternError });
+  const latest = useRef({ draft, original: opened.route, patternError });
   useLayoutEffect(() => {
-    latest.current = { draft, manageChannels, patternError };
-  }, [draft, manageChannels, patternError]);
+    latest.current = { draft, original: opened.route, patternError };
+  }, [draft, opened.route, patternError]);
   /** 规则匹配到的模型。还没有重新匹配时，没改过规则的先用读到的。 */
   const matches = matched?.matches ?? (draft.modelId === opened.route.modelId ? opened.route.matchedModelIds : []);
   // 精确路由和合并路由只对应一个模型名，匹配规则要选一个模型才能算占比。
@@ -221,33 +196,13 @@ export function RouteInspector({
       : draft.modelId;
 
   const candidates = useMemo(
-    () => [...connById.values()].filter(({ id }) => id.startsWith('candidate:')),
-    [connById],
-  );
-  /** 新建时选好模型，会自动加入的通道就先列出来，马上能看到请求怎么分，也能直接改。 */
-  const planned = useMemo(
-    () =>
-      create && !taken && !grouped && isExact(draft.modelId)
-        ? candidates
-            .filter((connection) =>
-              connection.sourceModel === draft.modelId && isReachable(connection, connection) && connection.offered,
-            )
-            .map((connection, index) =>
-              newChannel(connection, `new:${connection.accountId}:${connection.tokenId ?? 'direct'}`, index),
-            )
-        : [],
-    [create, taken, grouped, draft.modelId, candidates],
-  );
-  /** 自动加入的通道只供预览，手动调整后才由 setChannels 写入草稿。 */
-  const shown = useMemo(
-    () => (planned.length > 0 ? { ...draft, channels: planned } : draft),
-    [draft, planned],
+    () => create ? [] : [...connById.values()].filter(({ id }) => id.startsWith('candidate:')),
+    [create, connById],
   );
   const setChannels = (next: (channels: RouteChannel[]) => RouteChannel[]) => {
-    patch((prev) => ({ channels: next(prev.channels.length > 0 ? prev.channels : planned) }));
-    setEditedChannels(true);
+    patch((prev) => ({ channels: next(prev.channels) }));
   };
-  const preview = useRoutePreview({ route: shown, model: requestModel, protocol, connById, data: resource.data, settled });
+  const preview = useRoutePreview({ route: draft, model: requestModel, protocol, connById, data: resource.data, settled });
 
   // 先列提供所选模型的连接，再按能否使用排序。
   const availableConns = useMemo(() => {
@@ -256,7 +211,7 @@ export function RouteInspector({
     return candidates
       .filter(
         (c) =>
-          !shown.channels.some(
+          !draft.channels.some(
             (ch) =>
               ch.accountId === c.accountId &&
               ch.tokenId === c.tokenId &&
@@ -274,7 +229,7 @@ export function RouteInspector({
           .filter(Boolean)
           .join('，'),
       }));
-  }, [candidates, draft, shown, t]);
+  }, [candidates, draft, t]);
 
   /** 通道的连接。编辑期间通道在服务器上没有了，还按打开时的写，保存时会重新添加。 */
   const connectionOf = (channel: RouteChannel): RouteConnection | undefined => {
@@ -297,7 +252,7 @@ export function RouteInspector({
       item.accountId === channel.accountId &&
       item.sourceModel === modelOf(channel) &&
       item.tokenId !== null &&
-      !shown.channels.some(
+      !draft.channels.some(
         (other) =>
           other !== channel &&
           other.accountId === item.accountId &&
@@ -316,13 +271,13 @@ export function RouteInspector({
   const addConnections = (connections: RouteConnection[]) =>
     setChannels((channels) => [
       ...channels,
-      ...connections.map((connection, index) => newChannel(connection, createUuid(), channels.length + index)),
+      ...connections.map((connection, index) => newChannel(connection, channels.length + index)),
     ]);
 
   // 凭据失效的连接启用了也不能用，在通道里提示更新凭据。
   const stopped = accounts.filter(
     ({ id, status }) =>
-      status === 'disabled' && shown.channels.some((channel) => channel.on && channel.accountId === id),
+      status === 'disabled' && draft.channels.some((channel) => channel.on && channel.accountId === id),
   );
   const enableStopped = () => {
     // 按钮随后就没有了，焦点移到第一条通道。
@@ -346,6 +301,7 @@ export function RouteInspector({
     setOpened((prev) => ({ ...prev, route: remaining(prev.route) }));
     // settled() 的等待者可能先于这次渲染恢复，先把同一份移除结果交给保存操作。
     latest.current.draft = remaining(latest.current.draft);
+    latest.current.original = remaining(latest.current.original);
     setDraft(remaining);
   };
   const excludeActionFor = (channel: RouteChannel) => {
@@ -384,35 +340,45 @@ export function RouteInspector({
     if (patternError) focusField('model');
     return !patternError;
   };
-  const handleSave = async () => {
+  const handleSave = async (leaving: boolean) => {
     if (operation.current || !valid(latest.current)) return;
     const controller = new AbortController();
     operation.current = controller;
     setSaving(true);
     setError(undefined);
     const session = getAuthSession();
+    const signal = AbortSignal.any([controller.signal, session.signal]);
+    const current = () => !signal.aborted && isCurrentAuthSession(session);
+    let created = false;
     try {
       await settled();
-      if (controller.signal.aborted || !valid(latest.current)) return;
-      const { draft: latestDraft, manageChannels: manage } = latest.current;
-      await persistRouteDraft(latestDraft, controller.signal, {
-        manageChannels: manage,
-        deferEnable: create && manage && latestDraft.routeMode !== 'explicit_group' && latestDraft.enabled !== false,
-      });
+      if (!current() || !valid(latest.current)) return;
+      const { draft: latestDraft, original } = latest.current;
+      const id = await persistRouteDraft(latestDraft, signal, create ? null : original);
+      created = create;
+      if (!current()) return;
       invalidateDomains(['routes', 'models'], session);
-      await resource.reload({ silent: true });
-      if (controller.signal.aborted) return;
+      const refreshed = await resource.reload({ silent: true, dedupe: true });
+      if (!current()) return;
+      if (create && !refreshed?.routes.some((route) => route.id === id)) {
+        // 创建已经成功。只允许重试读取，不能再次提交新建表单。
+        toast.info('路由已创建，列表刷新失败，请刷新后再调整通道');
+        onClose();
+        return;
+      }
       toast.success(create ? '路由已创建' : '路由已保存');
-      onClose();
+      if (create && !leaving) onCreated(String(id));
+      else onClose();
     } catch (error) {
-      if (controller.signal.aborted || isAbortError(error)) return;
-      if (error instanceof RouteSaveError && error.savedRouteId)
-        setDraft((previous) => ({ ...previous, id: String(error.savedRouteId) }));
+      if (!current() || isAbortError(error)) return;
       setError(error instanceof Error ? error : '保存失败');
       invalidateDomains(['routes', 'models'], session);
     } finally {
-      operation.current = null;
-      if (!controller.signal.aborted) setSaving(false);
+      // 新建成功后，直到面板退场都不能重新提交，即使列表回读失败。
+      if (!created) {
+        operation.current = null;
+        if (!controller.signal.aborted) setSaving(false);
+      }
     }
   };
 
@@ -532,16 +498,12 @@ export function RouteInspector({
   const accountOf = (channel: RouteChannel) => accounts.find(({ id }) => id === channel.accountId);
   const channelsNote = () => {
     if (preview.unavailable) return '没有可用的通道，请求会失败';
-    if (shown.channels.length === 0) {
-      if (manageChannels) return '没有通道时，请求会失败';
-      if (!isExact(draft.modelId)) return '不选则自动加入匹配到的连接';
-      return '没有可用的连接提供这个模型，请求会失败';
-    }
-    if (shown.channels.length === 1) return '只有一条通道，它不可用时请求会失败';
+    if (draft.channels.length === 0) return '没有通道时，请求会失败';
+    if (draft.channels.length === 1) return '只有一条通道，它不可用时请求会失败';
     if (draft.strategy === 'round_robin' || grouped) return '';
     // 有两条以上的通道在同一档里才有分界线。触屏上不能拖动通道。
     const divided = draft.strategy === 'weighted' &&
-      buildChannelPriorityBuckets(shown.channels).some(({ channels }) => channels.length > 1);
+      buildChannelPriorityBuckets(draft.channels).some(({ channels }) => channels.length > 1);
     return (
       <>
         <span className="[@media(hover:none)]:hidden">
@@ -570,7 +532,7 @@ export function RouteInspector({
       savingLabel={create ? '正在创建…' : undefined}
       error={error}
       onClose={onClose}
-      onSave={() => void handleSave()}
+      onSave={({ leaving }) => void handleSave(leaving)}
     >
       {!modelInAdvanced && (create || !grouped) && modelField}
 
@@ -616,10 +578,15 @@ export function RouteInspector({
               <p className="cb-faint text-xs leading-5">{ROUTE_MODES[mode].desc}</p>
             </div>
 
+            {create && (
+              <p className="cb-faint text-xs leading-5">
+                {grouped ? '合并后的通道请在来源路由中调整' : '保存后可调整自动匹配的通道'}
+              </p>
+            )}
             {/* 合并路由的通道在来源路由里维护，这里只展示。 */}
-            {(!grouped || (!create && shown.channels.length > 0)) && (
+            {!create && (!grouped || draft.channels.length > 0) && (
               <div role="group" aria-label="通道" className="grid gap-2.5">
-                {shown.channels.length > 0 && requestModel && (
+                {draft.channels.length > 0 && requestModel && (
                   <div className="mb-2 grid min-w-0 gap-2">
                     {patterned && matches.length > 1 && (
                       <Combobox
@@ -647,9 +614,9 @@ export function RouteInspector({
                   </div>
                 )}
                 <div id={`${fieldId}-channels`} data-guessing={preview.guessing || undefined}>
-                  {shown.channels.length > 0 ? (
+                  {draft.channels.length > 0 ? (
                     <RouteChannels
-                      route={shown}
+                      route={draft}
                       preview={preview}
                       locked={grouped}
                       action={

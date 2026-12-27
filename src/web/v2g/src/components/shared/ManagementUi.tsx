@@ -54,6 +54,7 @@ import { openRecord } from "./records";
 import { pressUnder, RecordSteps } from "./RecordSteps";
 import { CORBEL_CALM, CorbelRiseTitle } from "@/components/ui/corbel-dashboard";
 import { cn } from "@/lib/utils";
+import { getAuthSession, isCurrentAuthSession, type AuthSession } from '../../../../authSession';
 import { formatCompactNumber, formatInteger } from '../../../../domain/displayFormat';
 import { useI18n } from '../../../../i18n';
 
@@ -527,7 +528,8 @@ export function Editor({
   description?: ReactNode;
   children?: ReactNode;
   onClose: () => void;
-  onSave?: () => void;
+  /** 离开确认里的保存完成后应关闭面板，让原来的跳转继续。 */
+  onSave?: (options: { leaving: boolean }) => void;
   error?: string | Error | null;
   /** 保存过程中的进度，或失败后还剩哪些步骤。 */
   notice?: string;
@@ -567,7 +569,7 @@ export function Editor({
   const shut = () => (dirty ? setLeaving({}) : onClose());
   useEffect(() => (dirty ? guardBack((resume) => setLeaving({ next: resume })) : undefined), [dirty]);
   /** 选了“保存”，存好、面板关上以后去刚才要去的地方。没存成或者又接着改，就留在这里。 */
-  const next = useRef<(() => void) | undefined>(undefined);
+  const next = useRef<{ go: () => void; session: AuthSession } | undefined>(undefined);
   const unchecked = useRef(false);
   const checkForm = () => {
     if (form.current?.checkValidity()) return form.current;
@@ -578,11 +580,8 @@ export function Editor({
     return null;
   };
   const saveThenGo = () => {
+    checkForm()?.requestSubmit();
     setLeaving(null);
-    const valid = checkForm();
-    if (!valid) return;
-    next.current = leaving?.next;
-    valid.requestSubmit();
   };
   const previousContent = useRef(content);
   useEffect(() => {
@@ -593,9 +592,12 @@ export function Editor({
   }, [content, error, saving]);
   useEffect(() => {
     if (shell.present) return;
-    const go = next.current;
+    const target = next.current;
     next.current = undefined;
-    if (go) afterDrawerClose(location, go);
+    // 换登录身份也会收起面板，不能接着执行原会话选好的跳转。
+    if (target) afterDrawerClose(location, () => {
+      if (isCurrentAuthSession(target.session)) target.go();
+    });
   }, [shell.present, location]);
   /** 接着改：问的话收起来，焦点回到刚才在填的地方。 */
   const field = useRef<HTMLElement | null>(null);
@@ -716,7 +718,9 @@ export function Editor({
               className={cn("space-y-6", turned && "cb-turn cb-turn-back")}
               onSubmit={(e) => {
                 e.preventDefault();
-                onSave?.();
+                if (saving) return;
+                next.current = leaving?.next ? { go: leaving.next, session: getAuthSession() } : undefined;
+                onSave?.({ leaving: leaving !== null });
               }}
             >
               {children}

@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { lazy, useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -15,9 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ApiRequestOptions } from '../../../api';
-import { getAuthSession, isCurrentAuthSession } from '../../../authSession';
 import { ordinarySiteName } from '../../../domain/siteConnection';
-import { invalidateDomains } from '@/app/domainResources';
 import { useDrawerAddress, useFilters } from '@/components/shared/address';
 import { Drawers } from '@/components/shared/Drawers';
 import { FacetFilter } from '@/components/shared/FacetFilter';
@@ -113,7 +111,7 @@ const siteSwitch = {
   save: async (sites: readonly ManagementSite[], on: boolean, options: ApiRequestOptions) => {
     const ids = sites.map(({ id }) => id);
     const result = await api.batchUpdateSites({ ids, action: on ? 'enable' : 'disable' }, options, 'ordinary');
-    const failed = failedItemsOf(commandResult(result));
+    const failed = failedItemsOf(commandResult(result), ids);
     if (on && failed.length < sites.length) catchUpRoutes();
     return failed;
   },
@@ -173,10 +171,6 @@ export default function SitesPage() {
     ready ? siteSwitches.rows : NO_SITES,
     [...power.rows].sort(byOrder),
   );
-  const latestAccounts = useRef(accounts);
-  useLayoutEffect(() => {
-    latestAccounts.current = accounts;
-  }, [accounts]);
   const linkedOf = ({ id }: ManagementSite) => accountsOf.get(id) ?? NO_ACCOUNTS;
   const editableSites = sites.filter((site) => !sharedSiteIds.has(site.id));
   // 两个编辑器同时只开一个，打开其中一个就换掉另一个。
@@ -242,7 +236,7 @@ export default function SitesPage() {
     pickedAccounts: accounts.filter(({ id }) => ids.includes(connectionKey(id))),
   });
 
-  /** 所选的站点和连接一起启停。没成功的继续选着，成功的可以撤销。 */
+  /** 所选的站点和连接一起启停，没成功的继续选着。 */
   const setMany = async (ids: readonly string[], on: boolean, drop: (ids: readonly string[]) => void) => {
     const { pickedSites, pickedAccounts } = pickedOf(ids);
     const { isOn, blocked } = connectionSwitch;
@@ -251,18 +245,11 @@ export default function SitesPage() {
       .filter((site) => siteSwitch.isOn(site) === on)
       .flatMap(linkedOf)
       .filter((account) => isOn(account) !== on && !blocked(account, on) && !pickedAccounts.includes(account));
-    // 连带连接不会拨动自己的开关，记下当前版本。单独保存的连接要记保存完成后的版本。
-    const snapshot = ({ id, siteId, status, identityRevision }: ManagementAccount, linked: boolean) => ({
-      id, siteId, status, identityRevision, linked, version: power.versionOf(id),
-    });
-    const before = pickedSites.flatMap(linkedOf).map((account) => snapshot(account, true));
     const [flippedSites, flippedAccounts] = await Promise.all([
       siteSwitches.setAll(pickedSites, on),
       power.setAll([...pickedAccounts, ...rest], on),
     ]);
     if (flippedSites.aborted || flippedAccounts.aborted) return;
-    const siteVersions = new Map(flippedSites.done.map(({ id }) => [id, siteSwitches.versionOf(id)]));
-    for (const account of flippedAccounts.done) before.push(snapshot(account, false));
     const thing = (sites: number, connections: number) => {
       if (connections === 0) return `${sites} 个站点`;
       return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
@@ -276,71 +263,8 @@ export default function SitesPage() {
       ...flippedAccounts.failed.flatMap(({ row }) => [connectionKey(row.id), String(row.siteId)]),
     ]);
     drop(ids.filter((id) => !missed.has(id)));
-    const undo = async () => {
-      const session = getAuthSession();
-      const sitesToUndo = flippedSites.done.filter(({ id }) => siteSwitches.versionOf(id) === siteVersions.get(id));
-      const siteIdsToUndo = new Set(sitesToUndo.map(({ id }) => id));
-      const current = new Map(latestAccounts.current.map((row) => [row.id, row]));
-      const accountsToUndo: ManagementAccount[] = [];
-      let skippedAccounts = 0;
-      const strays: ManagementAccount[] = [];
-      const expired: { latest: ManagementAccount; version: number; linked: boolean }[] = [];
-      for (const account of before) {
-        const { id, siteId, status, identityRevision, version, linked } = account;
-        if (linked && !siteIdsToUndo.has(siteId)) continue;
-        const latest = current.get(id);
-        if (
-          !latest || latest.siteId !== siteId || latest.identityRevision !== identityRevision ||
-          power.versionOf(id) !== version || isOn(latest) !== on
-        ) {
-          if (!linked) skippedAccounts += 1;
-          continue;
-        }
-        if (!on && status === 'expired' && latest.status === 'disabled') expired.push({ latest, version, linked });
-        else if (!linked) accountsToUndo.push(latest);
-        // 站点改回去时，它的连接会一起变，原本就单独启停过的要再拨回来。
-        else if (isOn(account) === on) strays.push(latest);
-      }
-      const [restoredSites, restoredAccounts, restoredLinks] = await Promise.all([
-        siteSwitches.setAll(sitesToUndo, !on),
-        power.setAll(accountsToUndo, !on),
-        power.setAll(strays, on, { anyway: true }),
-      ]);
-      restoredSites.superseded += flippedSites.done.length - sitesToUndo.length;
-      restoredAccounts.superseded += skippedAccounts;
-      // 撤销停用要恢复失效标记，不能直接启用。连带连接只在站点重新启用后恢复。
-      const enabled = new Set(restoredSites.done.map(({ id }) => id));
-      const expiredToUndo = expired.filter(({ linked, latest }) => !linked || enabled.has(latest.siteId));
-      if (expiredToUndo.length > 0) {
-        await inTurn(async () => {
-          for (const { latest, version, linked } of expiredToUndo) {
-            if (!isCurrentAuthSession(session)) return;
-            const restored = linked ? restoredLinks : restoredAccounts;
-            if (power.versionOf(latest.id) !== version) {
-              restored.superseded += 1;
-              continue;
-            }
-            try {
-              commandResult(await api.updateManagementAccount(latest.id, {
-                status: 'expired',
-                expectedIdentityRevision: latest.identityRevision,
-              }, { signal: session.signal }));
-              restored.done.push(latest);
-              restored.count += 1;
-            } catch (error) {
-              restored.failed.push({
-                row: latest, name: latest.displayName, error: error instanceof Error ? error : '操作失败',
-              });
-            }
-          }
-          invalidateDomains(CONNECTION_DOMAINS, session);
-        });
-      }
-      return [restoredSites, restoredAccounts, restoredLinks];
-    };
     tellFlipped(on, {
       done: count > 0 && thing(flippedSites.count, flippedAccounts.count),
-      undo: flippedSites.done.length + flippedAccounts.done.length > 0 && undo,
       left: thing(flippedSites.failed.length, flippedAccounts.failed.length),
       failed,
     });

@@ -13,7 +13,7 @@ import { useSwitches } from '@/components/shared/useSwitches';
 import { resolveBrand } from '@/lib/modelPresentation';
 import type { Model } from '@/types';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
-import { commandResult } from '../management/resourceQueries';
+import { BATCH_LIMIT, commandResult, savedResourceId } from '../management/resourceQueries';
 import { connectionSwitch } from '../management/useConnectionSwitches';
 import {
   ACCOUNT_STATES,
@@ -82,7 +82,7 @@ export function projectRoutesResources(
     for (const account of model.accounts) {
       const credentials = account.tokens.length
         ? account.tokens
-        : [{ id: null, name: null, enabled: true, available: account.available }];
+        : [{ id: null, name: null }];
       for (const token of credentials) {
         const id = `candidate:${account.id}:${token.id ?? 'direct'}:${model.name}`;
         connections.set(id, {
@@ -96,8 +96,6 @@ export function projectRoutesResources(
           latency: account.latency ?? 0,
           balance: account.balance,
           models: [model.name],
-          offered:
-            token.enabled !== false && token.available !== false && (account.siteStatus ?? 'active') === 'active',
         });
       }
     }
@@ -164,29 +162,14 @@ export function projectRoutesResources(
   };
 }
 
-export class RouteSaveError extends Error {
-  constructor(
-    message: string,
-    readonly savedRouteId: number | null,
-  ) {
-    super(message);
-  }
-}
-
-/**
- * 换了档位或顺序的通道。档内顺序没变时沿用原来的序号，不牵动其他通道。
- * 刚建好的路由由服务器自己排过一遍；列出来以后没有再排过的，按服务器的来。
- */
-function changedOrder(
-  ordered: { actual: ManagedRouteChannel; priority: number; listed: number }[],
-  fresh: boolean,
-) {
+/** 档内顺序没变时沿用原来的序号，不牵动其他通道。 */
+function changedOrder(ordered: { actual: ManagedRouteChannel; priority: number }[]) {
   const tiers = new Map<number, typeof ordered>();
   for (const item of ordered) tiers.set(item.priority, [...(tiers.get(item.priority) ?? []), item]);
   return [...tiers.values()].flatMap((tier) => {
-    const kept = tier.every(({ actual, listed }, index) => {
+    const kept = tier.every(({ actual }, index) => {
       const previous = tier[index - 1];
-      return !previous || (fresh && previous.listed < listed) || previous.actual.sortOrder < actual.sortOrder
+      return !previous || previous.actual.sortOrder < actual.sortOrder
         || (previous.actual.sortOrder === actual.sortOrder && previous.actual.id < actual.id);
     });
     return tier.flatMap(({ actual, priority }, index) => {
@@ -201,20 +184,18 @@ function changedOrder(
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
-  { manageChannels = true, deferEnable = false }: { manageChannels?: boolean; deferEnable?: boolean } = {},
+  original: RouteItem | null,
 ): Promise<number> {
-  const existingId = Number(draft.id);
-  const saved = { id: Number.isSafeInteger(existingId) && existingId > 0 ? existingId : null };
+  const payload = routePayload(draft);
+  // 新建时由服务端匹配通道或写入来源路由，拿到有效 ID 就已完成创建。
+  if (!original) return savedResourceId(await api.addRoute(payload, { signal }));
+
+  const id = Number(original.id);
+  commandResult(await api.updateRoute(id, payload, { signal }));
+  // 只改路由属性时服务端也可能重新匹配通道，不能用打开时的旧名单覆盖。
+  if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
-    // 服务端创建时会自动填充通道。手动指定名单的新路由在同步完成前保持停用，重试也一样。
-    const payload = routePayload(draft);
-    const initial = deferEnable ? { ...payload, enabled: false } : payload;
-    if (saved.id === null) saved.id = (await api.addRoute(initial, { signal })).id;
-    if (saved.id === null) throw new Error('服务端未返回路由 ID');
-    if (saved.id === existingId) await api.updateRoute(saved.id, initial, { signal });
-    // 新建时由服务端自动管理的通道，即使部分保存后已有路由 ID，重试也不读写。
-    if (!manageChannels || draft.routeMode === 'explicit_group') return saved.id;
-    const current = await api.getManagementRouteChannels(saved.id, { signal });
+    const current = await api.getManagementRouteChannels(id, { signal });
     const retained = new Set<number>();
     for (const channel of draft.channels) {
       const actual =
@@ -234,13 +215,13 @@ export async function persistRouteDraft(
           ...(channel.weight !== stored.weight && { weight: channel.weight }),
           ...(channel.on !== stored.on && { enabled: channel.on }),
         };
-        if (Object.keys(changes).length > 0) await api.updateChannel(actual.id, changes, { signal });
+        if (Object.keys(changes).length > 0) commandResult(await api.updateChannel(actual.id, changes, { signal }));
         retained.add(actual.id);
         continue;
       }
       if (channel.oauthRouteUnitId) throw new Error('OAuth 路由池已变化，请回读后重试');
-      const created: { id: number } = await api.addChannel(
-        saved.id,
+      const created = await api.addChannel(
+        id,
         {
           accountId: channel.accountId,
           tokenId: channel.tokenId,
@@ -251,12 +232,14 @@ export async function persistRouteDraft(
         },
         { signal },
       );
-      retained.add(created.id);
+      retained.add(savedResourceId(created));
     }
+    // 编辑期间自动匹配的新通道不在原草稿里，不能当成用户移除的通道。
+    const opened = new Set(original.channels.map((channel) => Number(channel.id)));
     for (const channel of current) {
-      if (!retained.has(channel.id)) await api.deleteChannel(channel.id, { signal });
+      if (opened.has(channel.id) && !retained.has(channel.id)) commandResult(await api.deleteChannel(channel.id, { signal }));
     }
-    const reread = await api.getManagementRouteChannels(saved.id, { signal });
+    const reread = await api.getManagementRouteChannels(id, { signal });
     const ordered = draft.channels.flatMap((channel) => {
       const actual = reread.find(
         (item) =>
@@ -267,17 +250,15 @@ export async function persistRouteDraft(
               item.oauthRouteUnitId === channel.oauthRouteUnitId &&
               item.sourceModel === channel.sourceModel)),
       );
-      return actual ? [{ actual, priority: channel.priority, listed: channel.sortOrder }] : [];
+      return actual ? [{ actual, priority: channel.priority }] : [];
     });
-    const ordering = changedOrder(ordered, saved.id !== existingId);
-    if (ordering.length) await api.batchUpdateChannels(ordering, { signal });
-    if (deferEnable) await api.updateRoute(saved.id, payload, { signal });
-    return saved.id;
+    const ordering = changedOrder(ordered);
+    if (ordering.length) commandResult(await api.batchUpdateChannels(ordering, { signal }));
+    return id;
   } catch (error) {
-    throw new RouteSaveError(
-      `${[saved.id && `路由 ${saved.id} 已保存部分配置`, error instanceof Error ? error.message : '保存失败'].filter(Boolean).join('；')}。保留草稿后可重试。`,
-      saved.id,
-    );
+    const partial = `路由 ${id} 已保存部分配置`;
+    const reason = error instanceof Error ? error.message : '保存失败';
+    throw new Error(`${[partial, reason].join('；')}。保留草稿后可重试。`);
   }
 }
 
@@ -288,10 +269,16 @@ const routeSwitch = {
   /** 一次启停多条路由时，服务器只重建一次。 */
   save: async (routes: readonly RouteItem[], enabled: boolean, options: ApiRequestOptions) => {
     const ids = routes.map(({ id }) => Number(id));
-    if (ids.length === 1) await api.updateRoute(ids[0]!, { enabled }, options);
-    else commandResult(await api.batchUpdateRoutes({ ids, action: enabled ? 'enable' : 'disable' }, options));
+    if (ids.length === 1) {
+      commandResult(await api.updateRoute(ids[0]!, { enabled }, options));
+      return;
+    }
+    const { updatedCount } = commandResult(await api.batchUpdateRoutes({ ids, action: enabled ? 'enable' : 'disable' }, options));
+    // 回执没有逐条结果，交给 useSwitches 保留选择并重新读取实际状态。
+    if (typeof updatedCount === 'number' && updatedCount < ids.length)
+      throw new Error(`服务器仅更新了 ${ids.length} 条路由中的 ${updatedCount} 条`);
   },
-  atOnce: 500,
+  atOnce: BATCH_LIMIT,
 };
 
 /** `view` 是当前的筛选、排序和页码，`inspected` 是正在编辑的路由。 */

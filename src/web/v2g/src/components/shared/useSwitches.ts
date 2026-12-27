@@ -3,7 +3,7 @@ import type { ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { invalidateDomains, type DomainId } from '@/app/domainResources';
-import { toast, type FailedThing, type UndoResult } from '@/components/ui/toast';
+import { toast, type FailedThing } from '@/components/ui/toast';
 import { inTurn } from './inTurn';
 import type { Failure } from './RowFailure';
 
@@ -56,27 +56,12 @@ export interface SwitchOptions<T extends { id: Id }> {
 export interface Flipped<T> {
   /** 会话变了，旧操作不能再影响新会话。 */
   aborted: boolean;
-  /** 这次保存成功的，还是改动之前的样子。拨过去又拨回来、没有保存过的不算。 */
-  done: T[];
   /** 现在有几条是要的值，原来就是的也算；做完之前又拨走的不算。 */
   count: number;
-  /** 做完之前已被其他操作取代的行数。 */
-  superseded: number;
   failed: (FailedThing & { row: T })[];
 }
 
-export interface SwitchWriteOptions<T extends { id: Id }> {
-  anyway?: boolean;
-  save?: SwitchOptions<T>['save'];
-}
-
-/** 一次操作独享的保存与撤销，可以把这次保存的回执留给它自己的撤销。 */
-export interface BatchWrites<T extends { id: Id }> {
-  save: SwitchOptions<T>['save'];
-  undo: SwitchOptions<T>['save'];
-}
-
-const undone = (on: boolean) => (on ? '没有启用' : '没有停用');
+const failureTitle = (on: boolean) => (on ? '没有启用' : '没有停用');
 
 const readOf = ({ source, rows }: { source?: unknown; rows: unknown }) => source ?? rows;
 
@@ -110,12 +95,9 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     open: 0,
     /** 每一行最后一次拨动，之前的不再发送。 */
     latest: new Map<Id, object>(),
-    /** 拨动结束也保留版本，让旧的撤销能识别后来的决定。 */
-    versions: new Map<Id, number>(),
     /** 只在同一次读取内复用服务器上的值。上次没有保存成功时说不准，不记。 */
     saved: new Map<Id, { source: unknown; on: boolean }>(),
   });
-  const versionOf = useCallback((id: Id) => live.current.versions.get(id) ?? 0, []);
 
   useLayoutEffect(() => {
     live.current.options = options;
@@ -147,11 +129,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
 
   /** 退出登录以后剩下的不再保存，也没有结果可说，返回 undefined。 */
   const flip = useCallback(
-    async (
-      targets: readonly T[],
-      on: boolean,
-      { anyway, save }: SwitchWriteOptions<T> = {},
-    ): Promise<Pick<Flipped<T>, 'done' | 'failed'> | undefined> => {
+    async (targets: readonly T[], on: boolean): Promise<Flipped<T>['failed'] | undefined> => {
       const { current } = live;
       const session = getAuthSession();
       const mine = {};
@@ -160,10 +138,8 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       change((next) => {
         for (const row of targets) {
           const before = present(row, next, current.options);
-          if (anyway) current.saved.delete(row.id);
-          else if (!current.latest.has(row.id))
+          if (!current.latest.has(row.id))
             current.saved.set(row.id, { source: readOf(current.options), on: current.options.isOn(before) });
-          current.versions.set(row.id, versionOf(row.id) + 1);
           current.latest.set(row.id, mine);
           next.set(row.id, { was: next.get(row.id)?.was ?? before, to: on, saving: true });
         }
@@ -191,7 +167,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           if (part.length === 0) continue;
           const errors = new Map<Id, string | Error>();
           try {
-            const failed = await (save ?? current.options.save)(part, on, { signal: session.signal });
+            const failed = await current.options.save(part, on, { signal: session.signal });
             for (const { id, message } of failed ?? []) errors.set(id, message);
           } catch (error) {
             for (const { id } of part) errors.set(id, error instanceof Error ? error : '操作失败');
@@ -229,21 +205,17 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       });
       if (current.open === 0) invalidateDomains(current.options.domains, session);
       if (!isCurrentAuthSession(session)) return undefined;
-      // 后一次保存可能失败。已提交的改动仍要执行后续动作，只有未被取代的才算进提示和撤销。
-      const saved = (row: T) => sent.has(row.id) && errorOf(row) === undefined;
-      const committed = targets.filter(saved);
+      // 后一次保存可能失败。已提交的改动仍要执行后续动作，只报告未被取代的失败。
+      const committed = targets.filter((row) => sent.has(row.id) && errorOf(row) === undefined);
       if (committed.length > 0) current.options.onSaved?.(committed, on);
-      return {
-        done: settled.filter(saved),
-        failed: settled.flatMap((row) => {
-          const error = errorOf(row);
-          return error === undefined || isAbortError(error)
-            ? []
-            : [{ row, name: current.options.nameOf(row), error }];
-        }),
-      };
+      return settled.flatMap((row) => {
+        const error = errorOf(row);
+        return error === undefined || isAbortError(error)
+          ? []
+          : [{ row, name: current.options.nameOf(row), error }];
+      });
     },
-    [change, versionOf],
+    [change],
   );
 
   /** 拨一行。这一行已经不在眼前时，没保存上的原因改用提示说明。 */
@@ -251,22 +223,19 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     async (row: T, on: boolean) => {
       const { current } = live;
       const { view: place, drawer } = current.options;
-      const { failed = [] } = (await flip([row], on)) ?? {};
-      const [failure] = failed;
+      const failed = await flip([row], on);
+      const failure = failed?.[0];
       if (!failure) return;
       if (current.mounted && current.options.view === place && current.options.drawer === drawer)
         change((next) => next.set(row.id, { ...next.get(row.id), failed: { on, error: failure.error } }));
-      else toast.failed(undone(on), failed);
+      else toast.failed(failureTitle(on), failed);
     },
     [change, flip],
   );
 
-  /**
-   * 一次拨几行，只动和目标不同的，所以撤销时不会碰到原来就是这样的。
-   * 服务器会跟着别的开关改掉这几行时传 anyway，不管现在显示的是什么都保存一次。
-   */
+  /** 一次拨几行，只保存和目标状态不同的记录。 */
   const setAll = useCallback(
-    async (targets: readonly T[], on: boolean, write: SwitchWriteOptions<T> = {}): Promise<Flipped<T>> => {
+    async (targets: readonly T[], on: boolean): Promise<Flipped<T>> => {
       const { current } = live;
       const stuck = targets.flatMap((row) => {
         const error = current.options.blocked?.(row, on);
@@ -277,21 +246,14 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
         targets.filter((row) => !stuck.some((item) => item.row === row)),
         current.options.rows,
       );
-      const wrong = write.anyway ? free : free.filter((row) => current.options.isOn(now(row)) !== on);
-      const flipped = wrong.length > 0 ? await flip(wrong, on, write) : { done: [], failed: [] };
-      if (!flipped) return { aborted: true, done: [], count: 0, superseded: 0, failed: [] };
-      const { done, failed } = flipped;
+      const wrong = free.filter((row) => current.options.isOn(now(row)) !== on);
+      const failed = wrong.length > 0 ? await flip(wrong, on) : [];
+      if (!failed) return { aborted: true, count: 0, failed: [] };
       const missed = new Set(failed.map(({ row }) => row.id));
       const count = free.filter((row) =>
         !missed.has(row.id) && !current.latest.has(row.id) && current.options.isOn(now(row)) === on,
       ).length;
-      return {
-        aborted: false,
-        done,
-        count,
-        superseded: free.length - count - failed.length,
-        failed: [...stuck, ...failed],
-      };
+      return { aborted: false, count, failed: [...stuck, ...failed] };
     },
     [flip],
   );
@@ -329,7 +291,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
       const failed = marks.get(row.id)?.failed;
       // 重新读到的已经是想要的值，就不用再说没保存上。
       if (!failed || isOn(row) === failed.on) return undefined;
-      return { what: undone(failed.on), error: failed.error, retry: () => void set(row, failed.on) };
+      return { what: failureTitle(failed.on), error: failed.error, retry: () => void set(row, failed.on) };
     },
     /** 直接交给 Switch。 */
     propsOf: (row: T) => ({
@@ -339,7 +301,6 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     }),
     /** 拨动还没有保存完。 */
     saving,
-    versionOf,
     set,
     setAll,
     hold,
@@ -348,74 +309,41 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
 
 export type Switches<T extends { id: Id }> = ReturnType<typeof useSwitches<T>>;
 
-type Restore = () => Promise<Flipped<unknown>[]>;
-
-/** 一次撤销可能同时恢复站点和连接。提示可以跨页面保留，但不能跨登录会话。 */
-function undoInSession(restore: Restore) {
-  const session = getAuthSession();
-  return async (): Promise<UndoResult> => {
-    if (!isCurrentAuthSession(session)) return { aborted: true };
-    const results = await restore();
-    if (!isCurrentAuthSession(session) || results.some(({ aborted }) => aborted)) return { aborted: true };
-    return {
-      aborted: false,
-      failed: results.flatMap(({ failed }) => failed),
-      restored: results.some(({ done }) => done.length > 0),
-      // 点撤销之前就已经恢复的行计入 count，但没有实际写入。
-      superseded: results.some(({ superseded, count, done }) => superseded > 0 || count > done.length),
-    };
-  };
-}
-
-/** 说明一次启停几条的结果：成功的可以撤销，没成功的逐个写明原因。 */
+/** 说明一次启停几条的结果，没成功的逐个写明原因。 */
 export function tellFlipped(
   on: boolean,
   {
     done,
-    undo,
     left,
     failed,
   }: {
     /** 成功了几条什么，例如“3 把密钥”，一条都没有时为空。 */
     done: string | false;
-    /** 只恢复这次改动的，逐组返回恢复结果。没有改动时不传。 */
-    undo?: Restore | false;
     /** 没成功的是几条什么。 */
     left: string;
     failed: readonly FailedThing[];
   },
 ) {
-  if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`, { undo: undo ? undoInSession(undo) : undefined });
+  if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`);
   if (failed.length > 0) toast.failed(on ? `${left}没有启用` : `${left}没有停用`, failed);
 }
 
-/** 一次启停几行，成功的可以撤销。传入 drop 时，没成功的继续选着。 */
+/** 一次启停几行。传入 drop 时，没成功的继续选着。 */
 export async function flipPicked<T extends { id: Id }>(
-  { setAll, versionOf }: Pick<Switches<T>, 'setAll' | 'versionOf'>,
+  { setAll }: Pick<Switches<T>, 'setAll'>,
   picked: readonly T[],
   on: boolean,
   /** 几条什么，例如“3 把密钥”。 */
   thing: (count: number) => string,
   drop?: (ids: readonly string[]) => void,
-  writes?: BatchWrites<T>,
 ) {
-  const { done, count, failed } = await setAll(picked, on, { save: writes?.save });
+  const { aborted, count, failed } = await setAll(picked, on);
   // 做完之前又拨了回去，以后一次的结果为准。
-  if (count + failed.length === 0) return;
-  const versions = new Map(done.map(({ id }) => [id, versionOf(id)]));
-  const undo = async () => {
-    const still = done.filter(({ id }) => versionOf(id) === versions.get(id));
-    const skipped = done.length - still.length;
-    if (still.length === 0) return [{ aborted: false, done: [], count: 0, superseded: skipped, failed: [] }];
-    const restored = await setAll(still, !on, { save: writes?.undo });
-    restored.superseded += skipped;
-    return [restored];
-  };
+  if (aborted || count + failed.length === 0) return;
   const missed = new Set(failed.map(({ row }) => row.id));
   drop?.(picked.filter(({ id }) => !missed.has(id)).map(({ id }) => String(id)));
   tellFlipped(on, {
     done: count > 0 && thing(count),
-    undo: done.length > 0 && undo,
     left: thing(failed.length),
     failed,
   });

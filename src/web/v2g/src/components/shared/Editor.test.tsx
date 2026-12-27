@@ -113,6 +113,19 @@ describe('编辑抽屉', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
+  it('区分离开时的保存和随后直接保存，不依赖确认按钮的焦点', async () => {
+    const onSave = vi.fn();
+    renderPage(<Page onSave={onSave} />);
+    fireEvent.change(name(), { target: { value: '新的' } });
+    pressEscape();
+    const confirm = within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' });
+    confirm.blur();
+    fireEvent.click(confirm);
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ leaving: true });
+    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    expect(onSave).toHaveBeenLastCalledWith({ leaving: false });
+  });
+
   it('保存失败后焦点回到保存按钮', async () => {
     function Failing() {
       const [state, setState] = useState<{ saving: boolean; error?: string }>({ saving: false });

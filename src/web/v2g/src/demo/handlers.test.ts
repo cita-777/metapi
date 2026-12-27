@@ -343,26 +343,50 @@ describe('demo handlers', () => {
     expect([...everything.matchAll(/sk-[\w-]+/g)].filter(([value]) => !/^sk-de?m?$/.test(value))).toEqual([]);
   });
 
-  it('密钥启停只影响当前演示会话，撤销时核对每把密钥的更新时间', async () => {
+  it('批量启停只影响本次演示会话，每把密钥只处理一次，找不到的单独报告', async () => {
     const keys = (await api.getManagementDownstreamKeys()).items;
-    const ids = [1, 2];
-    const disabled = await api.batchDownstreamApiKeys({ ids, action: 'disable' });
-    expect(disabled.successIds).toEqual(ids);
-    expect(disabled.updatedAtById).toMatchObject({ 1: expect.any(String), 2: expect.any(String) });
-    await api.batchDownstreamApiKeys({ ids: [1], action: 'enable' });
-    const changed = await api.batchDownstreamApiKeys({ ids: [1], action: 'disable' });
-    expect(changed.updatedAtById?.[1]).not.toEqual(disabled.updatedAtById?.[1]);
-    const undo = await api.batchDownstreamApiKeys({ ids, action: 'enable', expectedUpdatedAt: disabled.updatedAtById });
-    expect(undo).toEqual({
-      success: true, successIds: [2], updatedAtById: { 2: expect.any(String) },
-      failedItems: [{ id: 1, message: '密钥状态已变化，无法撤销' }],
+    await expect(api.batchDownstreamApiKeys({ ids: [1, 2, 1, 999], action: 'disable' })).resolves.toEqual({
+      success: true, successIds: [1, 2], failedItems: [{ id: 999, message: 'API key 不存在' }],
     });
+    await api.batchDownstreamApiKeys({ ids: [2], action: 'enable' });
     expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
-      { id: 1, enabled: false, updatedAt: changed.updatedAtById?.[1] },
-      { id: 2, enabled: true, updatedAt: undo.updatedAtById?.[2] },
+      { id: 1, enabled: false }, { id: 2, enabled: true },
     ]);
     expect(dataset.keys()).toEqual(keys);
-    await expect(api.batchDownstreamApiKeys({ ids, action: 'delete' })).rejects.toMatchObject({ status: 405 });
+  });
+
+  it('批量分组、追加标签、重置用量和删除只改演示密钥副本', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    await api.batchDownstreamApiKeys({
+      ids: [1, 2], action: 'updateMetadata', groupOperation: 'set', groupName: ' 新分组 ',
+      tagOperation: 'append', tags: ['客户端', ' 测试 ', 'SDK', 'sdk'],
+    });
+    await api.batchDownstreamApiKeys({ ids: [1], action: 'resetUsage' });
+    await api.batchDownstreamApiKeys({ ids: [2], action: 'updateMetadata', groupOperation: 'clear' });
+    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+      { id: 1, groupName: '新分组', tags: ['客户端', '测试', 'SDK'], usedCost: 0, usedRequests: 0 },
+      { id: 2, groupName: null, tags: ['脚本', '定时任务', '客户端', '测试', 'SDK'] },
+    ]);
+    await expect(api.batchDownstreamApiKeys({ ids: [1], action: 'delete' })).resolves.toEqual({
+      success: true, successIds: [1], failedItems: [],
+    });
+    expect((await api.getManagementDownstreamKeys()).items.some(key => key.id === 1)).toBe(false);
+    await expect(api.getDownstreamKeyValue(1)).rejects.toMatchObject({ status: 404 });
+    expect(dataset.keys()).toEqual(keys);
+    // 同一页面重新登录，不能沿用上次登录时修改过的密钥。
+    persistAuthSession(undefined, DEMO_TOKEN);
+    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
+  });
+
+  it('演示模式先校验整次操作，分组或标签无效时不写入其他字段', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    await expect(api.batchDownstreamApiKeys({
+      ids: [1], action: 'updateMetadata', groupOperation: 'set', groupName: ' ', tagOperation: 'append', tags: ['测试'],
+    })).rejects.toMatchObject({ status: 400, message: '设置分组时必须填写分组名称' });
+    await expect(api.batchDownstreamApiKeys({
+      ids: [1], action: 'updateMetadata', groupOperation: 'clear', tagOperation: 'append', tags: [' '],
+    })).rejects.toMatchObject({ status: 400, message: '追加标签时至少填写一个标签' });
+    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
   });
 
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {

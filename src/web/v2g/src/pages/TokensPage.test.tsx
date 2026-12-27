@@ -128,7 +128,7 @@ describe('账号令牌', () => {
     expect(copied()).toEqual(['sk-full-value']);
   });
 
-  it('批量停用可以撤销，原来就停用的不受影响', async () => {
+  it('批量停用只提交还在启用的令牌，成功后清空选择', async () => {
     serve(many.map((item) => (item.id === 4 ? { ...item, enabled: false } : item)));
     renderPage(<TokensPage />);
     await rows();
@@ -136,13 +136,9 @@ describe('账号令牌', () => {
     batch('停用');
     expect(await screen.findByText('已停用 3 个令牌')).toBeTruthy();
     expect(['工作 1', '工作 2', '工作 3', '工作 4'].map(isOn)).toEqual([true, false, false, false]);
-    press('撤销');
-    expect(await screen.findByText('已撤销')).toBeTruthy();
-    expect(['工作 1', '工作 2', '工作 3', '工作 4'].map(isOn)).toEqual([true, true, true, false]);
-    expect(batches()).toEqual([
-      { ids: [2, 3], action: 'disable' },
-      { ids: [2, 3], action: 'enable' },
-    ]);
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    expect(batches()).toEqual([{ ids: [2, 3], action: 'disable' }]);
   });
 
   it('批量启用跳过不完整的令牌，写明原因并继续选着', async () => {

@@ -429,7 +429,29 @@ it('批量停用成功后清空选择', async () => {
   pick('第一个', '第二个');
   batch('停用');
   await selectionCleared();
-  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'disable' });
+  expect(await screen.findByText('已停用 2 个订阅账号')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+  expect(server.requests('POST /api/accounts/batch').map(({ body }) => body)).toEqual([{ ids: [1, 2], action: 'disable' }]);
+});
+
+it('批量停用只保留未保存的订阅账号，重试时只提交这一条', async () => {
+  server.on({
+    'POST /api/accounts/batch': () => {
+      accounts[0] = { ...accounts[0]!, status: 'disabled' };
+      return { success: true, successIds: [1], failedItems: [{ id: 2, message: '数据库正忙' }] };
+    },
+    'PUT /api/accounts/:id': { success: true, id: 2 },
+  });
+  open();
+  await wall();
+  pick('第一个', '第二个');
+  batch('停用');
+  expect((await screen.findByRole('alert')).textContent).toBe('1 个订阅账号没有停用第二个数据库正忙');
+  expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 1');
+  expect(screen.getByRole('checkbox', { name: '选择 第二个' }).getAttribute('aria-checked')).toBe('true');
+  batch('停用');
+  await selectionCleared();
+  expect(server.writes()).toEqual(['POST /api/accounts/batch', 'PUT /api/accounts/2']);
 });
 
 it('英文界面批量启用时显示正在验证的账号和英文原因，只保留失败项选中', async () => {

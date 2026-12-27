@@ -1,9 +1,8 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import type { RemoteCallback } from 'drizzle-orm/sqlite-proxy';
 
 type DbModule = typeof import('../../db/index.js');
 
@@ -462,199 +461,6 @@ describe('downstream api keys routes', () => {
     expect(await db.select().from(schema.downstreamApiKeys).all()).toHaveLength(0);
   });
 
-  async function batch(ids: number[], action: string, expectedUpdatedAt?: Record<string, string>) {
-    const response = await app.inject({
-      method: 'POST', url: '/api/downstream-keys/batch', payload: { ids, action, expectedUpdatedAt },
-    });
-    expect(response.statusCode).toBe(200);
-    return response.json();
-  }
-
-  // 第一笔请求读完快照、尚未写入时，让另一笔请求先提交。两次读写均走真实 SQLite。
-  async function concurrentWrites<T>(pending: () => Promise<T>, concurrent: () => Promise<T>) {
-    const session: { client: RemoteCallback } = db.session;
-    const query = session.client;
-    let earlier: T | undefined;
-    const hook = vi.spyOn(session, 'client').mockImplementation(async (sql, params, method) => {
-      const result = await query(sql, params, method);
-      if (method === 'get' && sql.includes('downstream_api_keys')) {
-        hook.mockRestore();
-        earlier = await concurrent();
-      }
-      return result;
-    });
-    try {
-      const later = await pending();
-      expect(earlier).toBeDefined();
-      return [earlier!, later];
-    } finally {
-      hook.mockRestore();
-    }
-  }
-
-  describe('密钥配置版本', () => {
-    const now = '2026-12-01T12:00:00.000Z';
-    beforeEach(() => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      vi.setSystemTime(new Date(now));
-    });
-    afterEach(() => vi.useRealTimers());
-
-    it('批量启用后正常调用与计费仍可撤销，编辑、重置用量和批量操作会使旧撤销失效', async () => {
-      const service = await import('../../services/downstreamApiKeyService.js');
-      const rows = await db.insert(schema.downstreamApiKeys).values(
-        ['usage', 'edit', 'reset', 'batch'].map((name) => ({ name, key: `sk-${name}`, enabled: false, updatedAt: now })),
-      ).returning().all();
-      const ids = rows.map((row: typeof schema.downstreamApiKeys.$inferSelect) => row.id);
-      const [usage, edit, reset, other] = ids;
-      const enabled = await batch(ids, 'enable');
-      expect(enabled.successIds).toEqual(ids);
-      vi.setSystemTime(new Date('2026-12-01T12:01:00.000Z'));
-      await service.consumeManagedKeyRequest(usage);
-      await service.recordManagedKeyCostUsage(usage, 0.25);
-      expect(await service.getDownstreamApiKeyById(usage)).toMatchObject({
-        enabled: true, updatedAt: enabled.updatedAtById[usage], usedRequests: 1, usedCost: 0.25,
-      });
-      expect((await app.inject({
-        method: 'PUT', url: `/api/downstream-keys/${edit}`, payload: { name: 'edited' },
-      })).statusCode).toBe(200);
-      expect((await app.inject({ method: 'POST', url: `/api/downstream-keys/${reset}/reset-usage` })).statusCode).toBe(200);
-      expect((await batch([other], 'enable')).successIds).toEqual([other]);
-
-      expect(await batch(ids, 'disable', enabled.updatedAtById)).toMatchObject({
-        successIds: [usage],
-        failedItems: [edit, reset, other].map((id) => ({ id, message: '密钥状态已变化，无法撤销' })),
-      });
-      expect(await service.getDownstreamApiKeyById(usage)).toMatchObject({ enabled: false, usedRequests: 1, usedCost: 0.25 });
-    });
-
-    it.each([now, null])('同一毫秒内并发停用两次，只有新版本可撤销（原版本 %s）', async (updatedAt) => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'disable', key: 'sk-disable', enabled: true, updatedAt,
-      }).returning().get();
-      const disable = () => batch([id], 'disable');
-      const results = await concurrentWrites(disable, disable);
-      const versions = results.map((result) => result.updatedAtById[id]);
-      expect(versions).toEqual(updatedAt === null
-        ? [now, '2026-12-01T12:00:00.001Z']
-        : ['2026-12-01T12:00:00.001Z', '2026-12-01T12:00:00.002Z']);
-      expect(await batch([id], 'enable', { [id]: versions[0] })).toMatchObject({
-        successIds: [], failedItems: [{ id, message: '密钥状态已变化，无法撤销' }],
-      });
-      expect(await batch([id], 'enable', { [id]: versions[1] })).toMatchObject({ successIds: [id], failedItems: [] });
-    });
-
-    it.each(['PUT', 'reset-usage'])('同一毫秒内并发编辑和重置用量（%s 先写入），各自返回本次版本', async (first) => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'edit', key: 'sk-edit', enabled: false, updatedAt: now, usedRequests: 3, usedCost: 0.5,
-      }).returning().get();
-      const url = `/api/downstream-keys/${id}`;
-      const edit = () => app.inject({ method: 'PUT', url, payload: { name: 'renamed' } });
-      const reset = () => app.inject({ method: 'POST', url: `${url}/reset-usage` });
-      const results = first === 'PUT' ? await concurrentWrites(reset, edit) : await concurrentWrites(edit, reset);
-      const versions = results.map((response) => response.json().item.updatedAt);
-      expect(versions).toEqual(['2026-12-01T12:00:00.001Z', '2026-12-01T12:00:00.002Z']);
-      expect(await db.select().from(schema.downstreamApiKeys).get()).toMatchObject({
-        name: 'renamed', usedCost: 0, usedRequests: 0, updatedAt: versions[1],
-      });
-      expect(await batch([id], 'enable', { [id]: versions[0] })).toMatchObject({
-        successIds: [], failedItems: [{ id, message: '密钥状态已变化，无法撤销' }],
-      });
-      expect(await batch([id], 'enable', { [id]: versions[1] })).toMatchObject({ successIds: [id], failedItems: [] });
-    });
-
-    it('部分编辑重试时从最新配置补齐请求未提供的字段', async () => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'edit', key: 'sk-edit', enabled: true, updatedAt: now,
-      }).returning().get();
-      const url = `/api/downstream-keys/${id}?view=management`;
-      const [, edited] = await concurrentWrites(
-        () => app.inject({ method: 'PUT', url, payload: { name: 'renamed' } }),
-        () => app.inject({ method: 'PUT', url, payload: { enabled: false, tags: ['新标签'] } }),
-      );
-      expect(edited.json().item).toMatchObject({
-        name: 'renamed', enabled: false, tags: ['新标签'], updatedAt: '2026-12-01T12:00:00.002Z',
-      });
-      expect(edited.json().item).not.toHaveProperty('key');
-    });
-
-    it('并发追加标签时保留另一笔写入的分组和标签', async () => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'metadata', key: 'sk-metadata', updatedAt: now,
-      }).returning().get();
-      const append = (tag: string, group?: string) => app.inject({
-        method: 'POST', url: '/api/downstream-keys/batch',
-        payload: {
-          ids: [id], action: 'updateMetadata', tagOperation: 'append', tags: [tag],
-          groupOperation: group ? 'set' : 'keep', groupName: group,
-        },
-      });
-      await concurrentWrites(() => append('B'), () => append('A', '新分组'));
-      const service = await import('../../services/downstreamApiKeyService.js');
-      expect(await service.getDownstreamApiKeyById(id)).toMatchObject({
-        groupName: '新分组', tags: expect.arrayContaining(['A', 'B']), updatedAt: '2026-12-01T12:00:00.002Z',
-      });
-    });
-
-    it('同一毫秒内启用又停用后，旧撤销只恢复未被再次修改的密钥', async () => {
-      const [first, second] = await db.insert(schema.downstreamApiKeys).values(
-        ['one', 'two'].map((name) => ({ name, key: `sk-batch-${name}`, enabled: true, updatedAt: now })),
-      ).returning().all();
-      const ids = [first.id, second.id];
-      const disabled = await batch(ids, 'disable');
-      expect(disabled.updatedAtById).toEqual({
-        [first.id]: '2026-12-01T12:00:00.001Z',
-        [second.id]: '2026-12-01T12:00:00.001Z',
-      });
-      const enabled = await batch([first.id], 'enable');
-      const disabledAgain = await batch([first.id], 'disable');
-      expect(enabled.updatedAtById[first.id]).toBe('2026-12-01T12:00:00.002Z');
-      expect(disabledAgain.updatedAtById[first.id]).toBe('2026-12-01T12:00:00.003Z');
-      const undo = await batch(ids, 'enable', disabled.updatedAtById);
-      expect(undo).toEqual({
-        success: true,
-        successIds: [second.id],
-        failedItems: [{ id: first.id, message: '密钥状态已变化，无法撤销' }],
-        updatedAtById: { [second.id]: '2026-12-01T12:00:00.002Z' },
-      });
-      const rows = await db.select().from(schema.downstreamApiKeys).orderBy(schema.downstreamApiKeys.id).all();
-      expect(rows).toMatchObject([
-        { enabled: false, updatedAt: disabledAgain.updatedAtById[first.id] },
-        { enabled: true, updatedAt: undo.updatedAtById[second.id] },
-      ]);
-    });
-
-    it('读取和条件更新之间有新决定时，不覆盖新状态也不报告成功', async () => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'one', key: 'sk-batch-one', enabled: false, updatedAt: now,
-      }).returning().get();
-      const [newer, undo] = await concurrentWrites(
-        () => batch([id], 'enable', { [id]: now }),
-        () => batch([id], 'disable'),
-      );
-      expect(undo).toEqual({
-        success: true, successIds: [], updatedAtById: {}, failedItems: [{ id, message: '密钥状态已变化，无法撤销' }],
-      });
-      expect(await db.select().from(schema.downstreamApiKeys).get()).toMatchObject({
-        enabled: false, updatedAt: newer.updatedAtById[id],
-      });
-    });
-
-    it('读完后密钥被删除，普通写入重新读取时返回不存在', async () => {
-      const { id } = await db.insert(schema.downstreamApiKeys).values({
-        name: 'removed', key: 'sk-removed', updatedAt: now,
-      }).returning().get();
-      const url = `/api/downstream-keys/${id}`;
-      const [deleted, edited] = await concurrentWrites(
-        () => app.inject({ method: 'PUT', url, payload: { name: 'renamed' } }),
-        () => app.inject({ method: 'DELETE', url }),
-      );
-      expect(deleted.statusCode).toBe(200);
-      expect(edited.statusCode).toBe(404);
-      expect(edited.json()).toEqual({ success: false, message: 'API key 不存在' });
-    });
-  });
-
   it('supports batch metadata update for group and tags', async () => {
     const inserted = await db.insert(schema.downstreamApiKeys).values([
       {
@@ -837,13 +643,6 @@ describe('downstream api keys routes', () => {
       success: false,
       message: '密钥 ID 列表无效，应为正整数数组',
     });
-    const invalidExpectation = await app.inject({
-      method: 'POST', url: '/api/downstream-keys/batch',
-      payload: { ids: [keyId], action: 'disable', expectedUpdatedAt: { [keyId]: 123 } },
-    });
-    expect(invalidExpectation.statusCode).toBe(400);
-    expect(invalidExpectation.json()).toMatchObject({ success: false, message: '密钥更新时间格式无效' });
-    expect((await db.select().from(schema.downstreamApiKeys).get())?.enabled).toBe(true);
   });
 
   it('returns summary, overview and trend aggregated from proxy logs', async () => {

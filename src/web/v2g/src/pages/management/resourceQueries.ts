@@ -4,7 +4,8 @@ import { toast } from '@/components/ui/toast';
 import { ApiError, api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
-import { isRecord } from '../../../../valueHelpers';
+import { toPositiveInteger } from '../../../../numberFormat';
+import { asTrimmedString, isRecord, recordsOf } from '../../../../valueHelpers';
 import { commandFailures, commandResult, commandWarnings, coverageRows, waitForCommandTasks } from '../../../../domain/commandResult';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
 import { inTurn } from '@/components/shared/inTurn';
@@ -71,9 +72,26 @@ export async function setSiteModelsDisabled(
   return saveSiteDisabledModels(siteId, disabled ? [...rest, ...models] : rest, options, scope);
 }
 
-/** 批量操作里没做成的几条。 */
-export function failedItemsOf(result: Record<string, unknown>): FailedItem[] {
-  return Array.isArray(result.failedItems) ? result.failedItems : [];
+export const BATCH_LIMIT = 500;
+
+/** 传入本批 ID 时只认明确的成功回执，失败优先。只读取失败明细的调用方可省略 ID。 */
+function failureReasons(result: Record<string, unknown>, ids?: readonly number[]) {
+  const reasons = new Map<number, string>();
+  for (const { id, message } of recordsOf(result.failedItems)) {
+    if (typeof id === 'number') reasons.set(id, asTrimmedString(message) || '操作失败');
+  }
+  if (!ids) return reasons;
+  const confirmed = new Set(Array.isArray(result.successIds) ? result.successIds : []);
+  const missed = new Map<number, string>();
+  for (const id of ids) {
+    const reason = reasons.get(id);
+    if (reason || !confirmed.has(id)) missed.set(id, reason ?? '服务端未确认完成');
+  }
+  return missed;
+}
+
+export function failedItemsOf(result: Record<string, unknown>, ids?: readonly number[]): FailedItem[] {
+  return Array.from(failureReasons(result, ids), ([id, message]) => ({ id, message }));
 }
 
 /** 本次操作读到的模型数；没有触发模型发现时为 undefined。 */
@@ -215,36 +233,57 @@ export async function runPicked<T extends { id: number }>(
   {
     nameOf,
     request,
+    atOnce,
     domains,
     message,
     drop,
   }: {
     nameOf: (row: T) => string;
     request: (ids: number[], options: ApiRequestOptions) => Promise<unknown>;
+    /** 接口限额更小时可以调低。 */
+    atOnce?: number;
     domains: DomainId[];
     message: string;
     /** 从选择里去掉做成了的。 */
     drop: (ids: readonly string[]) => void;
   },
 ): Promise<T[] | undefined> {
+  const session = getAuthSession();
+  const size = Math.min(toPositiveInteger(atOnce) ?? BATCH_LIMIT, BATCH_LIMIT);
   const result = await run(
     (options) =>
       inTurn(async () => {
-        const failed = failedItemsOf(commandResult(await request(picked.map(({ id }) => id), options)));
-        const reasons = new Map(failed.map((item) => [item.id, item.message]));
-        const left = picked.filter(({ id }) => reasons.has(id));
-        return {
-          success: true,
-          left,
-          failedItems: left.map((row) => ({ name: nameOf(row), message: reasons.get(row.id) })),
-        };
+        const done = new Set<number>();
+        const failedItems: { name: string; message: string }[] = [];
+        for (let from = 0; from < picked.length; from += size) {
+          if (options.signal?.aborted || !isCurrentAuthSession(session)) throw new DOMException('请求已取消', 'AbortError');
+          const part = picked.slice(from, from + size);
+          const ids = part.map(({ id }) => id);
+          let reasons: Map<number, string>;
+          try {
+            reasons = failureReasons(commandResult(await request(ids, options)), ids);
+          } catch (error) {
+            if (from === 0 || options.signal?.aborted || !isCurrentAuthSession(session)) throw error;
+            // 已经收到前面几批的回执。停止发送，保留这批和还没提交的记录。
+            const reason = error instanceof Error && error.message ? error.message : '操作失败';
+            for (const row of part) failedItems.push({ name: nameOf(row), message: reason });
+            for (const row of picked.slice(from + size)) failedItems.push({ name: nameOf(row), message: '前一批操作中断，尚未提交' });
+            break;
+          }
+          for (const row of part) {
+            const reason = reasons.get(row.id);
+            if (reason) failedItems.push({ name: nameOf(row), message: reason });
+            else done.add(row.id);
+          }
+        }
+        return { success: true, done, failedItems };
       }),
     domains,
     message,
   );
-  if (!result) return undefined;
-  drop(picked.filter((row) => !result.left.includes(row)).map(({ id }) => String(id)));
-  return result.left;
+  if (!result || !isCurrentAuthSession(session)) return undefined;
+  drop([...result.done].map(String));
+  return picked.filter(({ id }) => !result.done.has(id));
 }
 
 export function useTokens(accountId?: number) {

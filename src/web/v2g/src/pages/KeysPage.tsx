@@ -28,7 +28,7 @@ import {
   type ManagementDownstreamKey,
 } from "./management/resourceQueries";
 import { KeyCard } from "./management/KeyCard";
-import { KEY_DOMAINS, keyBatch, keyProblem, keySwitch } from "./management/keyState";
+import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
 import { ResourceFeedback } from "./management/ResourceFeedback";
 import type { KeyUsageTarget } from "./management/KeyUsage";
 import { useEditorParams } from "./management/useEditorParams";
@@ -236,7 +236,7 @@ export default function KeysPage() {
         batch={(ids, drop) => {
           const picked = all.filter((key) => ids.includes(String(key.id)));
           const setEnabled = (enabled: boolean) =>
-            void flipPicked(power, picked, enabled, (count) => `${count} 把密钥`, drop, keyBatch());
+            void flipPicked(power, picked, enabled, (count) => `${count} 把密钥`, drop);
           const update = (kind: "resetUsage" | "delete", message: string) =>
             void runPicked(action, picked, {
               nameOf: keySwitch.nameOf,
