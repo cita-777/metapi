@@ -66,6 +66,21 @@ describe('proxyUsageParser', () => {
     expect(usage.reportedCache).toEqual(read == null ? {} : { read });
   });
 
+  it.each([
+    [{ candidatesTokenCount: 6 }, 19, 6, 25, 0],
+    [{ thoughtsTokenCount: 3 }, 19, 5, 24, 0],
+    [{ toolUsePromptTokenCount: 2 }, 21, 2, 23, 0],
+    [{ cachedContentTokenCount: 5 }, 19, 2, 21, 5],
+  ] as const)('Gemini 后续帧只更新 %j 时，总数至少覆盖输入和输出', (usageMetadata, promptTokens, completionTokens, totalTokens, cacheReadTokens) => {
+    const frames = [
+      { usageMetadata: { promptTokenCount: 19, candidatesTokenCount: 2, totalTokenCount: 21 } },
+      { usageMetadata },
+    ];
+    const expected = { promptTokens, completionTokens, totalTokens, cacheReadTokens };
+    expect(frames.map(parseProxyUsage).reduce(mergeProxyUsage)).toMatchObject(expected);
+    expect(parseProxyUsage(frames)).toMatchObject(expected);
+  });
+
   it('Gemini 和封装的下划线用量按独立分项合并，重复快照、空占位和尾帧不重复计费', () => {
     const first = { usageMetadata: { promptTokenCount: 19, cachedContentTokenCount: 5, thoughtsTokenCount: 3 } };
     const next = { response: { usage_metadata: {

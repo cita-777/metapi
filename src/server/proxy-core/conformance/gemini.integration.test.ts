@@ -160,7 +160,8 @@ it.each(meteredRoutes.flatMap((row) => [false, true].map((stream) => ({ ...row, 
     const candidates = [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }];
     const frames = [
       { candidates, usageMetadata: { promptTokenCount: 19, candidatesTokenCount: 2, totalTokenCount: 21 } },
-      { usageMetadata: thinkingUsage },
+      { usageMetadata: { candidatesTokenCount: 6 } },
+      { usageMetadata: { thoughtsTokenCount: 3, cachedContentTokenCount: 5 } },
     ];
     seen.length = 0;
     replyBody = stream ? frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
@@ -195,7 +196,8 @@ it.each(meteredRoutes.flatMap((row) => [false, true].map((stream) => ({ ...row, 
 
     const events = stream ? sseData(raw) : [JSON.parse(raw)];
     if (format === 'gemini') {
-      expect(events.at(-1).usageMetadata).toEqual(thinkingUsage);
+      if (stream) expect(events).toEqual(frames);
+      else expect(events[0].usageMetadata).toEqual(thinkingUsage);
     } else if (format === 'chat') {
       expect(events.filter((event) => event.usage)).toMatchObject([{ usage: {
         prompt_tokens: 19, completion_tokens: 9, total_tokens: 28,

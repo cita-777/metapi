@@ -51,7 +51,7 @@ export function normalizeGeminiUsage(usage: GeminiUsageSummary) {
   return {
     promptTokens,
     completionTokens,
-    totalTokens: usage.totalTokenCount ?? (promptTokens + completionTokens),
+    totalTokens: Math.max(usage.totalTokenCount ?? 0, promptTokens + completionTokens),
     cachedTokens,
     cacheReadTokens: cachedTokens,
     cacheCreationTokens: 0,

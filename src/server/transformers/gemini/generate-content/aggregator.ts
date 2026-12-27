@@ -152,6 +152,7 @@ export type GeminiGenerateContentAggregateState = {
   thoughtSignatures: string[];
   usage: GeminiUsageSummary;
   usageMetadata?: GeminiRecord;
+  hasMergedUsage?: boolean;
   candidates: GeminiGenerateContentCandidateAggregate[];
 };
 
@@ -227,7 +228,8 @@ export function applyGeminiGenerateContentAggregate(
     if (isRecord(usageMetadata)) {
       // 明细取最近一次快照，计费用的分项只接受有效数字，避免后续空值抹掉已有用量。
       state.usageMetadata = { ...state.usageMetadata, ...cloneJsonValue(usageMetadata) };
-      applyGeminiUsageSummary(state.usage, item);
+      const hadUsage = Object.keys(state.usage).length > 0;
+      if (applyGeminiUsageSummary(state.usage, item) && hadUsage) state.hasMergedUsage = true;
       // 聚合响应由 state.usage 写回小驼峰计数，不能再输出旧的下划线别名。
       for (const [, alias] of geminiTokenFields) delete state.usageMetadata[alias];
     }
