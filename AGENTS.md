@@ -87,8 +87,11 @@ Metapi 是 AI 中转站的中转站。用户把分散在 New API、Sub2API、官
 ## PR 与分支
 
 - 分支用 `feature/`、`fix/`、`chore/` 等前缀，不用工具名。
-- PR 标题用方括号前缀，如 `[fix]`、`[feature]`、`[docs]`、`[refactor]`、`[perf]`、`[test]`、`[ci]`、`[chore]`。描述用中文，按模板写清问题、改法、实际跑过的检查和风险。使用 squash 合并。
-- 一件事一个 PR。没有用户可见变化时，不加 changelog 片段，由 `no-changelog` 标签说明。
+- 标题是方括号类型加一句大白话，写使用者会看到的变化，内部改动写达到的效果，不写实现方式，例如 `[fix] 事件记录实际发生时间`。类型有 `[fix]`、`[feature]`、`[docs]`、`[refactor]`、`[perf]`、`[test]`、`[ci]`、`[chore]`。使用 squash 合并，标题会成为 `main` 上的提交信息。
+- 描述用中文，按[模板](.github/pull_request_template.md)写，用不上的小节删掉。只写“测试通过”不算证据，要写看到了什么，以及哪些没有验证。
+- 描述最后一行写实际完成工作的模型和工具，例如“由 GPT-6.3 Astra 在 Codex 中编写，Claude Opus 5.6 在 Claude Code 中复核。”以会话或任务记录为准，不能确定型号就只写工具。
+- 一件事一个 PR，这件事需要的服务端、界面、测试和文档放在一起。没有用户可见变化时，不加 changelog 片段，由 `no-changelog` 标签说明。
+- 评审意见先对照代码核实。成立的就修，不成立的写明理由再关闭。
 
 ## 先读什么
 
