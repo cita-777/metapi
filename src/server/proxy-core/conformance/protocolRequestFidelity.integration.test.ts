@@ -2,6 +2,7 @@ import {
   downstreamFormats, downstreamPath, useProxyConformance, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
@@ -170,17 +171,27 @@ it.each(matrix)('$source → $target 保留输出约束、指示及图文顺序 
   }
 });
 
-it.each(downstreamFormats)('Gemini → %s 嵌套 responseSchema 只在跨协议时转换类型枚举', async (target) => {
+it.each(downstreamFormats)('Gemini → %s 只在跨协议时转换嵌套类型、边界和可空约束', async (target) => {
   const generationConfig = {
     responseMimeType: 'application/json',
-    responseSchema: { type: 'OBJECT', properties: { Tags: { type: 'ARRAY', items: { type: 'STRING' } } } },
+    responseSchema: { type: 'OBJECT', properties: {
+      Tags: { type: 'ARRAY', minItems: '1', items: { type: 'STRING', nullable: true, enum: ['A'] } },
+    } },
   };
-  const schema = { type: 'object', properties: { Tags: { type: 'array', items: { type: 'string' } } } };
+  const schema = { type: 'object', properties: {
+    Tags: { type: 'array', minItems: 1, items: { type: ['string', 'null'], enum: ['A', null] } },
+  } };
   const body = await forward('gemini', target, false, { generationConfig });
   if (target === 'gemini') expect(body.generationConfig).toEqual(generationConfig);
   if (target === 'chat') expect(body.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'response', schema } });
   if (target === 'responses') expect(body.text.format).toEqual({ type: 'json_schema', name: 'response', schema });
   if (target === 'messages') expect(body.output_config.format).toEqual({ type: 'json_schema', schema });
+});
+
+it('Responses 同时声明等价的 text.format 和 response_format 时只发送原生格式', async () => {
+  const body = await forward('responses', 'responses', false, { ...format.responses, ...format.chat });
+  expect(body.text).toEqual(format.responses.text);
+  expect(body).not.toHaveProperty('response_format');
 });
 
 it.each(matrix.filter(({ source, target }) => source !== 'chat' && !(source === 'responses' && target === 'chat')))(
@@ -243,25 +254,39 @@ it('成功的图文工具结果中与错误标记相同的文本原样发送到 
 
 const enumOutput = { generation_config: { response_mime_type: 'text/x.enum', response_schema: { type: 'STRING', enum: ['A', 'B'] } } };
 
-it('原生专用输出格式跳过不兼容通道，只向下一个 Gemini 通道发送一次原始约束', async () => {
+it.each([
+  enumOutput,
+  { generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'ARRAY', maxItems: '9007199254740993' } } },
+])('三个兼容通道在前时，第一次换通道就向原生 Gemini 发送原始约束 %j', async (body) => {
+  withConfig({ proxyMaxChannelAttempts: 3 });
   upstream.requests.length = bodies.length = 0;
-  const { model, key, channelIds, logs } = await harness.fixture('claude', [
-    { url: upstream.url, sourceModel }, { url: upstream.url, sourceModel, platform: 'gemini' },
-  ]);
-  const response = await harness.send('gemini', model, key.key, false, { body: enumOutput });
+  const channels = ['claude', 'new-api', 'openai', 'gemini'].map((platform) => ({ url: upstream.url, sourceModel, platform }));
+  const { model, key, channelIds, logs } = await harness.fixture('claude', channels);
+  const response = await harness.send('gemini', model, key.key, false, { body });
   expect(response.status, await response.text()).toBe(200);
   expect(upstream.requests).toMatchObject([{ path: downstreamPath('gemini', sourceModel, false) }]);
-  expect(JSON.parse(bodies[0])).toMatchObject(enumOutput);
-  expect(await logs()).toMatchObject([{ channelId: channelIds[1], status: 'success', retryCount: 1 }]);
+  expect(JSON.parse(bodies[0])).toMatchObject(body);
+  expect(await logs()).toMatchObject([{ channelId: channelIds[3], status: 'success', retryCount: 1 }]);
   const { db, schema } = await import('../../db/index.js');
-  const channels = await db.select().from(schema.routeChannels).all();
-  expect(channels.find((channel) => channel.id === channelIds[0])).toMatchObject({ failCount: 0, cooldownUntil: null });
+  const saved = await db.select().from(schema.routeChannels).all();
+  expect(saved.find((channel) => channel.id === channelIds[0])).toMatchObject({ failCount: 0, cooldownUntil: null });
 });
 
-it('只有兼容通道时明确返回不可转换的格式错误，不发送无约束请求', async () => {
+it.each([
+  { scenario: '只有兼容通道', native: false },
+  { scenario: '固定兼容通道', native: true, forced: true },
+  { scenario: '不允许重试', native: true, attempts: 1 },
+  { scenario: '非对象 responseSchema', native: true, body: { generationConfig: { responseSchema: 'x' } } },
+])('$scenario 时返回本地 400，不派发请求', async ({ native, forced, attempts, body = enumOutput }) => {
   upstream.requests.length = 0;
-  const { model, key } = await harness.fixture('claude', [{ url: upstream.url, sourceModel }]);
-  const response = await harness.send('gemini', model, key.key, false, { body: enumOutput });
+  if (attempts) withConfig({ proxyMaxChannelAttempts: attempts });
+  const { model, key, channelIds } = await harness.fixture('claude', [
+    { url: upstream.url, sourceModel },
+    ...(native ? [{ url: upstream.url, sourceModel, platform: 'gemini' }] : []),
+  ]);
+  const headers = forced
+    ? { 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[0]) } : undefined;
+  const response = await harness.send('gemini', model, key.key, false, { body, headers });
   expect(response.status).toBe(400);
   expect(await response.json()).toMatchObject({ error: { type: 'invalid_request_error', message: expect.stringContaining('generationConfig') } });
   expect(upstream.requests).toHaveLength(0);
@@ -275,6 +300,9 @@ it.each([
   { source: 'responses', body: { ...format.responses, response_format: { type: 'json_object' } } },
   { source: 'messages', body: { output_config: { format: { type: 'invalid', schema } } } },
   { source: 'gemini', body: { generationConfig: { responseMimeType: 'application/json', responseJsonSchema: 'bad' } } },
+  { source: 'gemini', body: { generationConfig: { responseSchema: { type: 'OBJECT', anyOf: [{ type: 'FOO' }] } } } },
+  { source: 'gemini', body: { generationConfig: { responseSchema: { type: 'ARRAY', minItems: '1.5' } } } },
+  { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name, schema: { $defs: { a: { type: 'FOO' } } } } } } },
 ] as const)('$source 无效或无法等价转换的输出约束在派发前返回 400 %#', async ({ source, body }) => {
   upstream.requests.length = 0;
   const { model, key } = await harness.fixture('claude', [{ url: upstream.url, sourceModel }]);

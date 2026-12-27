@@ -3,44 +3,85 @@ import type { CanonicalOutputFormat } from './types.js';
 
 const JSON_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'object', 'array', 'null']);
 const GEMINI_TYPES = new Map([...JSON_TYPES].map((type) => [type.toUpperCase(), type]));
+const GEMINI_SIZE_LIMITS = ['minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties'];
+
+type Schema = Record<string, unknown>;
+
+// 规范化与校验只进入相同的子 schema。属性名、示例和默认值都可能是用户数据。
+function visitSchemaChildren(schema: Schema, visit: (child: Schema) => boolean): boolean {
+  const child = (value: unknown) => typeof value === 'boolean' || (isRecord(value) && visit(value));
+  for (const map of [
+    schema.properties, schema.patternProperties, schema.defs, schema.$defs, schema.definitions, schema.dependentSchemas,
+  ]) {
+    if (map !== undefined && (!isRecord(map) || !Object.values(map).every(child))) return false;
+  }
+  for (const list of [schema.anyOf, schema.oneOf, schema.allOf, schema.prefixItems]) {
+    if (list !== undefined && (!Array.isArray(list) || !list.every(child))) return false;
+  }
+  for (const value of [
+    schema.items, schema.additionalProperties, schema.contains, schema.not, schema.if, schema.then, schema.else, schema.propertyNames,
+  ]) {
+    if (value !== undefined && !child(value)) return false;
+  }
+  return true;
+}
 
 function normalizeGeminiSchema(value: unknown) {
+  if (!isRecord(value)) return null;
   const schema = cloneJsonValue(value);
   const normalizeType = (type: unknown) => typeof type === 'string' ? GEMINI_TYPES.get(type) ?? type : type;
-  // 只进入子 schema。属性名、示例和默认值里的 type 都可能是用户数据。
-  function visit(node: unknown) {
-    if (!isRecord(node)) return;
+  function visit(node: Schema): boolean {
+    if (!visitSchemaChildren(node, visit)) return false;
     if (node.type !== undefined) {
       node.type = Array.isArray(node.type) ? node.type.map(normalizeType) : normalizeType(node.type);
     }
-    for (const map of [
-      node.properties, node.patternProperties, node.defs, node.$defs, node.definitions, node.dependentSchemas,
-    ]) {
-      if (isRecord(map)) Object.values(map).forEach(visit);
+    for (const key of GEMINI_SIZE_LIMITS) {
+      const raw = node[key];
+      if (raw === undefined) continue;
+      const limit = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) return false;
+      node[key] = limit;
     }
-    for (const list of [node.anyOf, node.oneOf, node.allOf, node.prefixItems]) {
-      if (Array.isArray(list)) list.forEach(visit);
+
+    const { nullable } = node;
+    if (nullable === undefined) return true;
+    if (typeof nullable !== 'boolean') return false;
+    delete node.nullable;
+    if (!nullable) return true;
+    if (node.type !== undefined) {
+      const types = Array.isArray(node.type) ? node.type : [node.type];
+      if (!types.length) return false;
+      if (!types.includes('null')) node.type = [...types, 'null'];
     }
-    for (const child of [
-      node.items, node.additionalProperties, node.contains, node.not, node.if, node.then, node.else, node.propertyNames,
-    ]) visit(child);
+    if (Array.isArray(node.enum) && !node.enum.includes(null)) node.enum.push(null);
+
+    // oneOf 的已有分支也可能接受 null，不能把 null 直接追加为互斥分支。
+    const constraints = ['oneOf', 'allOf', 'not', 'if', 'then', 'else', '$ref', 'const'];
+    if (constraints.some((key) => node[key] !== undefined)) {
+      const branch: Schema = {};
+      for (const key of [...constraints, 'anyOf']) {
+        if (node[key] === undefined) continue;
+        branch[key] = node[key];
+        delete node[key];
+      }
+      node.anyOf = [branch, { type: 'null' }];
+    } else if (Array.isArray(node.anyOf)) {
+      node.anyOf.push({ type: 'null' });
+    }
+    return true;
   }
-  visit(schema);
-  return schema;
+  return visit(schema) ? schema : null;
 }
 
-function validSchemaShape(schema: Record<string, unknown>): boolean {
+function validSchemaShape(schema: Schema): boolean {
   if (schema.type !== undefined) {
     const types = Array.isArray(schema.type) ? schema.type : [schema.type];
     if (!types.length || !types.every((type) => typeof type === 'string' && JSON_TYPES.has(type))) return false;
   }
   if (schema.required !== undefined && (!Array.isArray(schema.required)
     || !schema.required.every((key) => typeof key === 'string'))) return false;
-  const validChild = (value: unknown) => typeof value === 'boolean' || (isRecord(value) && validSchemaShape(value));
-  if (schema.properties !== undefined && (!isRecord(schema.properties)
-    || !Object.values(schema.properties).every(validChild))) return false;
-  if (schema.items !== undefined && !validChild(schema.items)) return false;
-  return schema.additionalProperties === undefined || validChild(schema.additionalProperties);
+  if (schema.enum !== undefined && !Array.isArray(schema.enum)) return false;
+  return visitSchemaChildren(schema, validSchemaShape);
 }
 
 // undefined 表示未声明，null 表示声明了无法投射的格式。后者不能降级成无约束生成。

@@ -186,6 +186,9 @@ function validateOutputFormat(body: GeminiRecord, native: boolean) {
   const generation = body[fieldName(body, 'generationConfig')];
   if (!isRecord(generation)) return;
   const config = selectFields(generation, GENERATION_FIELDS, 'compatible');
+  if (config.responseSchema !== undefined && !isRecord(config.responseSchema)) {
+    return invalidRequest('generationConfig.responseSchema must be an object');
+  }
   // 原生端点能直接接收非 JSON 的输出类型，兼容端点没有等价映射。
   if (native && config.responseJsonSchema === undefined) return;
   if (readGeminiFormat(config) === null) {

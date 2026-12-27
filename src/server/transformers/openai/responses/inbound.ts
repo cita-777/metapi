@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '../../../shared/values.js';
 import { invalidRequest } from '../../canonical/envelope.js';
 import { readOpenAiFormat } from '../../canonical/outputFormat.js';
@@ -20,15 +21,15 @@ export const openAiResponsesInbound = {
       return { error: invalidRequest('model is required') };
     }
 
-    const format = isRecord(rawBody.text) ? rawBody.text.format : undefined;
-    if ((format !== undefined && rawBody.response_format !== undefined)
-      || readOpenAiFormat(format, 'responses') === null || readOpenAiFormat(rawBody.response_format, 'chat') === null) {
+    const format = readOpenAiFormat(isRecord(rawBody.text) ? rawBody.text.format : undefined, 'responses');
+    const legacyFormat = readOpenAiFormat(rawBody.response_format, 'chat');
+    if (format === null || legacyFormat === null || (format && legacyFormat && !isDeepStrictEqual(format, legacyFormat))) {
       return { error: invalidRequest('Invalid or unsupported text.format or response_format') };
     }
 
     const isStream = rawBody.stream === true;
     const normalizedBody = sanitizeResponsesBodyForProxy(
-      rawBody,
+      format && legacyFormat ? { ...rawBody, response_format: undefined } : rawBody,
       requestedModel,
       isStream,
       { defaultEncryptedReasoningInclude: options?.defaultEncryptedReasoningInclude },

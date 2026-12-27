@@ -7,6 +7,65 @@ const schema = { type: 'object', properties: { user_id: { type: 'string' }, thin
 const args = { user_id: 'u', thinking_budget: 12 };
 const result = { system_instruction: 'data', function_call: { field_name: 'value' } };
 
+describe('Gemini 输出约束', () => {
+  const parse = (responseSchema: unknown) => gemini.parseRequest({ model, generationConfig: { responseSchema } });
+
+  it('只把 responseSchema 节点上的整数字符串边界转换成安全整数', () => {
+    const responseSchema = {
+      type: 'OBJECT', minProperties: '0', maxProperties: '2',
+      properties: { Tags: {
+        type: 'ARRAY', minItems: '1', maxItems: 10,
+        items: { type: 'STRING', minLength: '01', maxLength: '9007199254740991' },
+      } },
+      example: { minProperties: 'keep', nullable: 'keep' },
+    };
+    const original = structuredClone(responseSchema);
+    expect(parse(responseSchema).value?.outputFormat).toMatchObject({ schema: {
+      minProperties: 0, maxProperties: 2,
+      properties: { Tags: { minItems: 1, maxItems: 10, items: { minLength: 1, maxLength: Number.MAX_SAFE_INTEGER } } },
+      example: original.example,
+    } });
+    expect(responseSchema).toEqual(original);
+  });
+
+  it('可空类型和枚举只增加一次 null，无类型的组合约束也允许 null', () => {
+    const properties = {
+      tag: { type: 'STRING', enum: ['A'], nullable: true },
+      count: { type: ['INTEGER', 'NULL'], enum: [1, null], nullable: true },
+      choice: { anyOf: [{ type: 'INTEGER' }, { type: 'STRING' }], nullable: true },
+      exclusive: { oneOf: [{ type: 'INTEGER' }, { type: 'NULL' }], nullable: true },
+      ref: { $ref: '#/properties/tag', nullable: true },
+      flag: { type: 'BOOLEAN', nullable: false },
+    };
+    expect(parse({ type: 'OBJECT', properties }).value?.outputFormat).toEqual({
+      type: 'json_schema', name: 'response', schema: { type: 'object', properties: {
+        tag: { type: ['string', 'null'], enum: ['A', null] },
+        count: { type: ['integer', 'null'], enum: [1, null] },
+        choice: { anyOf: [{ type: 'integer' }, { type: 'string' }, { type: 'null' }] },
+        exclusive: { anyOf: [{ oneOf: [{ type: 'integer' }, { type: 'null' }] }, { type: 'null' }] },
+        ref: { anyOf: [{ $ref: '#/properties/tag' }, { type: 'null' }] },
+        flag: { type: 'boolean' },
+      } },
+    });
+  });
+
+  it.each([
+    { minItems: '1.5' }, { maxLength: '-1' }, { minLength: ' 1' }, { maxItems: '9007199254740993' },
+    { maxItems: 9007199254740992 }, { minProperties: -1 }, { maxProperties: 1.5 }, { minItems: null },
+    { nullable: 'true' }, { type: [], nullable: true }, { enum: 'A' },
+    { anyOf: [{ type: 'FOO' }] }, { oneOf: {} }, { allOf: [null] }, { prefixItems: 'a' },
+    { $defs: { item: { type: 'FOO' } } }, { defs: [] }, { definitions: { item: 1 } },
+    { patternProperties: { '^x': { enum: 0 } } }, { dependentSchemas: 'a' },
+    { not: 'a' }, { contains: [] }, { if: null }, { then: 1 }, { else: { type: 'FOO' } }, { propertyNames: [] },
+  ])('拒绝无法转换的嵌套约束 %j', (child) => {
+    expect(parse({ type: 'ARRAY', items: child }).error?.statusCode).toBe(400);
+  });
+
+  it.each([{ responseSchema: 'x' }, { responseSchema: null }, { responseSchema: [] }])('原生通道也拒绝非对象 responseSchema %j', (generationConfig) => {
+    expect(gemini.inbound.validateOutputFormat({ generationConfig }, true)?.statusCode).toBe(400);
+  });
+});
+
 describe('Gemini 请求字段写法', () => {
   it('只转换 responseSchema 中的类型枚举，保留属性名、示例值及原生请求', () => {
     const responseSchema = {

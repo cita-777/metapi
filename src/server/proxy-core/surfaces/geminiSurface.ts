@@ -321,7 +321,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       });
     }
 
-    const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
+    let policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
     const downstreamHeaders = withoutConnectionHeaders(request.headers);
     const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
@@ -415,9 +415,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         const { validateOutputFormat } = geminiGenerateContentTransformer.inbound;
         const error = validateOutputFormat(normalizedBody, isDirectGeminiFamily);
         if (error) {
-          // 只有兼容转换受限时才换通道。尚未派发，不记通道失败；没有后续通道时仍返回格式错误。
+          // 兼容端点都无法表达这份约束。后续只选原生通道，避免逐个跳过兼容通道耗尽重试次数。
           if (!isDirectGeminiFamily && !validateOutputFormat(normalizedBody, true)
             && canRetryChannelSelection(retryCount, forcedChannelId)) {
+            policy = { ...policy, protocolRouting: { ...policy.protocolRouting, protocol: 'gemini', mode: 'strict' } };
             lastStatus = error.statusCode;
             lastText = JSON.stringify(error.payload);
             lastContentType = 'application/json';
